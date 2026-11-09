@@ -42,6 +42,20 @@ Set your local display name in **Settings > Account > Local workspace > Display 
 Saving updates the name shown in local session presence immediately and keeps it for the next
 launch. Relay accounts keep their own display names.
 
+### Provider connections
+
+Open **Machine settings > Providers** to list the machine's provider connections. Select a
+connection to configure it. Each base provider (Claude, Codex or Gemini) can have several
+connections; adding one without a name assigns a default name. Quick setup creates one default
+connection for each base provider without duplicating existing connections.
+
+Choose **OAuth / setup token login** to use the vendor CLI's existing login, or **Base URL +
+API key** to use credentials saved in CADRE's configuration on that machine. Stored keys are
+never sent back to clients. The connection settings also keep the endpoint's model list.
+
+In a chat, selecting another connection of the same base provider restarts the agent and resumes
+the same conversation. Switching to a different base provider still opens a fork.
+
 ### On your phone
 
 The browser build has a phone layout at `/mobile.html` on the address your relay serves the client
@@ -68,7 +82,12 @@ missed.
 Fresh desktop installations open a tutorial across the app with one task per page:
 **Appearance > Daemon > Node runtime > Agents > Import sessions**. Choose language, mode and theme
 first. The System language option shows the detected language name in parentheses, such as
-**System (English)**. Mode choices are ordered System, Light, Dark. Other appearance
+**System (English)**. The interface supports English, Simplified Chinese and Japanese (日本語).
+Choose one explicitly to keep it across restarts, or choose System to follow your device
+language, including Japanese language tags such as `ja-JP`. The interface setting is separate
+from **Agent reply language**. Set that preference separately to request Japanese replies;
+**Same as the app** makes it follow the interface language. Plugin-provided content, agent replies and vendor/tool
+messages keep their own language. Mode choices are ordered System, Light, Dark. Other appearance
 preferences remain in Settings. It recognizes what is already
 configured. Continue advances; Back lets you revisit a task. Closing or pressing Escape
 keeps applied changes and defers the remaining setup.
@@ -121,6 +140,42 @@ finishes before the workspace is restored. Browser clients direct you to the des
 Finishing the full tutorial records completion. Reopening rechecks the actual machine;
 it does not reinstall resources or create duplicate projects. A configured agent whose test
 fails keeps its warning, and remains unavailable for New chat until the test succeeds.
+
+### Agent process sandbox
+
+Desktop launches run agent-originated child processes inside CADRE's OS process sandbox by default.
+The sandbox gives the agent's working folder and a temporary directory write access, blocks common
+credential locations such as `.ssh`, `.aws` and `.git-credentials`, and limits network access to
+the provider and package hosts CADRE needs. The restriction follows the whole child process tree,
+so a shell command that starts another program keeps the same boundary.
+
+On Windows, the first run needs one elevated setup step to provision the sandbox account and its
+network filter. The **Enable sandbox** button on the Windows **Daemon** page of Quick Setup opens
+the UAC prompt and checks the result when it completes. The button is shown again whenever setup
+is missing. A failed or missing setup is reported instead of silently launching an unsandboxed
+agent. `CADRE_SANDBOX=off` is reserved for local diagnostics and test doubles.
+
+Windows sandboxed agents use the SDK or ACP stdio adapters. PTY mode refuses to start because
+the runtime does not preserve terminal handles. Configured environment settings are forwarded
+without replacing the isolated account's profile or the sandbox's proxy settings. Provider API
+keys use runtime credential sentinels scoped to their provider endpoint, including a configured
+Anthropic or OpenAI base URL. Other configured keys/tokens require explicit destination hosts
+in `CADRE_SANDBOX_CREDENTIAL_HOSTS`, a JSON object such as
+`{"CUSTOM_API_KEY":["provider.example.com"]}`. Those hosts must also be permitted by
+`CADRE_SANDBOX_ALLOWED_DOMAINS` (comma-separated). This does not copy a provider login profile.
+
+To remove the Windows sandbox, use **Uninstall sandbox** on the same Quick Setup page or run
+`cadre sandbox uninstall`. Stop running agents first. Removal opens a UAC prompt and removes the
+shared sandbox account, its profile, group, registry setup, and network filters. This also affects
+Gear Zero and other apps using the same runtime. Runtime CA files in `%ProgramData%\sandbox-runtime`
+and `%LOCALAPPDATA%\sandbox-runtime` remain. Cadre keeps requiring the sandbox after removal;
+use **Enable sandbox** before starting agents again. macOS and Linux have no provisioned sandbox
+account to uninstall.
+
+The process sandbox and CADRE's `fs.*` authorization serve different callers. `fs.*` remains
+enabled because the desktop webview, browser clients, relay peers and plugins access files through
+the daemon, outside the agent child process. The daemon still checks every request against project
+roots, roles and protected roots; the OS sandbox adds a boundary around the agent itself.
 
 Daemon shows state, version, process and storage details; its small connection
 settings button opens the WebSocket address. Node runtime shows status, version and executable.
@@ -281,10 +336,10 @@ Double-click the edge to put it back at its default width. Once you have clicked
 tabbed to it, the arrow keys move it, by a larger step with Shift held, and Home and End take it
 to either limit.
 
-To hide the list, use the panel button in the list's top row, left of the Gear Cadre logo, or
-press **Cmd+B** on macOS / **Ctrl+B** elsewhere. While the list is hidden, the same button sits at the
-start of the editor's top row (left of the chat title in buddy mode, left of the first tab
-otherwise), and pressing it brings the list back. The chord works while you are typing in the
+To hide the sidebar, press **Cmd+B** on macOS / **Ctrl+B** elsewhere, or use the sidebar button.
+On macOS it stays in the window bar beside the close, minimize and zoom buttons. On Windows and
+Linux it is in the list's top row while the list is visible, and at the start of the editor's top
+row while the list is hidden. Press it again to bring the sidebar back. The chord works while you are typing in the
 composer. Inside a terminal it is left to the shell, since Ctrl+B is a common shell and tmux key
 there. You can rebind it under **Settings › Keybindings**. The app remembers the width and whether
 the list is hidden.
@@ -294,10 +349,9 @@ immediately; you can still move into the details to select text, or keep them op
 
 ### The top of the list
 
-The list's first row holds the button that hides it and the Gear Cadre logo (on macOS, after the
-window's own close, minimize and zoom buttons). The machine selector is the second row, with a
-search button on its right that opens **Search all chats** (also **Cmd+Shift+F** on macOS /
-**Ctrl+Shift+F** elsewhere).
+The list's first row holds the Gear Cadre logo and, on Windows and Linux, the button that hides the
+sidebar. The machine selector is the second row, with a search button on its right that opens **Search all chats** (also
+**Cmd+Shift+F** on macOS / **Ctrl+Shift+F** elsewhere).
 
 Search, the **Plugin Store** and **Archived** open as dialogs over whatever you were looking at.
 Press **Esc** or the **×** to close one, and you are back where you were.
@@ -316,17 +370,20 @@ be rebound under **Settings › Keybindings**, and the app remembers the choice.
 
 ### The window's top edge
 
-The desktop app has no title bar. Its own top rows do that job instead:
+On macOS, the title bar shows the current chat's title, with the native close, minimize and zoom
+buttons and the sidebar toggle on the left. Drag the bar to move the window, or double-click it to perform the
+action selected in **System Settings › Desktop & Dock › Double-click a window's title bar**. The
+buttons stay at the window's edge whether the workspace rail and chat list are shown or hidden.
+
+On Windows and Linux, the desktop app's own top rows serve as the title bar:
 
 - **The window buttons** sit where your system puts them. On Windows they are at the top right,
-  after the editor's own buttons. On macOS the traffic lights are at the top left of the chat list,
-  or at the start of the editor's top row when the list is hidden. On Linux they follow your
+  after the editor's own buttons. On Linux they follow your
   desktop's button layout (`gtk-decoration-layout`), on the left, the right or both, and only the
   buttons it asks for: GNOME's default is just Close.
 - **To move the window**, drag the empty stretch of any top row: after the tabs, after the chat's
-  title in buddy mode, or beside the traffic lights. There is always at least a little of it, even
-  with many tabs open or a very long title. Double-click it to maximize or restore the window (on
-  macOS, to do what **System Settings › Desktop & Dock › Double-click a window's title bar** says).
+  title in buddy mode, or beside the window buttons. There is always at least a little of it, even
+  with many tabs open or a very long title. Double-click it to maximize or restore the window.
 - The chat's title is only as wide as its name, so a short title leaves plenty to drag. A long one
   is cut off with an ellipsis while you are not editing it.
 
@@ -502,13 +559,281 @@ The chat shows the message as the agent received it. Prompts work with every age
 
 Plugin authors: see [Plugin tools, skills and prompts for agents](./plugin-agent-tools.md).
 
+### Game Library, starters and existing folders
+
+Enable **Game Library** in the Plugin Store and open it on a machine you own. Choose a **Game title** and **Starter** (Godot 4 2D/3D or Web 2D/WebGL 3D), set a default games directory if wanted, and choose **Review new game**. Review the unique new-folder path and exact file list before explicitly trusting the project scope and choosing **Create game**. Starters are original, self-contained files; no dependency install, build or agent runs during creation.
+
+To adopt an existing game, choose or enter its folder and select **Inspect folder**. The picker/inspection write nothing. Review the selected game/build root, actual registered repository root, recognized immediate-child candidates, nested repositories and project configuration paths. Choose a child candidate if that is the game you want. A bounded scan explicitly reports incomplete large/deep/unreadable trees. Trust applies to the entire named game/repository/parent configuration scope, including changes by its authors. Trusted settings and hooks may execute when you later start an agent.
+
+**Add to library** exclusively creates an absent `.cadre-game.json` and, if absent, `NOTES.md` inside the selected game folder. It preserves every existing file, Git/Perforce state and nested repository. Existing Game Ideas manifests retain identity and provenance. A changed preview requires a new review. Interrupted writes keep their partial folder and save its path for inspection; no automatic cleanup or repair occurs. Inspect and explicitly adopt/restore that folder before another creation/adoption writes to a different path, or choose **Dismiss notice and keep files** to forget only its notice. Copy the displayed path first if you want to inspect retained files later.
+
+Search matches titles and paths. **Pin**, **Move earlier/later**, **Rename title** and covers organize cards. Move controls reorder matching visible games within their pin group. Rename creates a local display-name override. New cards follow the project manifest title; **Use game name** clears an override. Older library names remain overrides until reset. Project covers also appear here. A local cover wins until the project cover ID changes; **Reset cover** returns to the project cover. **Unlist game** hides its card while retaining files, metadata and chat history; **Show unlisted** restores it. Inspecting its same manifest-bearing folder also restores the retained entry. Duplicate copied IDs or a missing/changed manifest at a listed path are refused instead of silently assigning old history to new content. A developed game can replace its original starter files while retaining the same manifest identity.
+
+**Open chat** requires another explicit folder trust review, then prepares a normal draft. Existing unsent chats are preserved; choose the provider/model and press **Send** when ready. Local organization, display overrides, uploaded local covers and the default directory are saved in this browser for the connection, machine and viewer, not synced to another device. Clearing browser data retains the actual game folders and manifests, which can be adopted again.
+
+### Game Design in project files
+
+Enable **Game Design** and open it from a project or chat's plugin picker. A game needs `.cadre-game.json`; create or adopt it in Game Library first. If the registered repository contains the game, enter its relative **Game subfolder** and choose **Open folder**. Leave it blank when the workspace is the game.
+
+**Notes** edits existing level-two chapters and offers suggested ones. **Save chapter** updates that chapter, retaining preamble, unknown chapters, Rules and unrelated newer edits. A changed or duplicate chapter refuses to save. Refresh keeps your draft and original baseline; compare the latest saved text, then discard or explicitly keep your draft against that baseline before saving again. Opening another folder asks before discarding drafts. Reopening reads the saved files.
+
+**Name & direction** saves the game title, localized names (`en = Name`, one per line), genre, art direction and comma-separated target languages to the manifest. Leaderboard plans have localized names, unique IDs, score order, run/total aggregation and finite bounds. Languages describe targets; translations and live leaderboard services are separate. **Values** edits actual `data/values.json`, using quick controls for scalar values or full JSON. Saving an absent file creates it explicitly. Whether a running game uses the new values depends on its own code.
+
+**Reference board** saves covers and visual references as real images under `references/cadre-design/`, linked from the manifest. Choose an image, then **Save selected image**; cancellation writes nothing. Edit captions, reorder or remove references without deleting image files. Removed images and interrupted attachments appear under retained images for explicit reuse. New uploads accept static PNG/JPEG/WebP up to 512 KiB, 4096 pixels per side and 16 million pixels; the board holds 24 references. Library cards resolve the same project title and cover while retaining explicit local overrides.
+
+The read-only `cadre_game_design__read_design` agent tool reads the actual notes, values, design and image paths. Agents can also read them normally. Saving starts no inference and does not change project instructions, README, build/engine configuration or Git settings. Each source is read separately; the result is not a multi-file transaction. Values and metadata saves refuse stale fingerprints, duplicate JSON keys and unsafe integers instead of dropping or rounding unknown data.
+
+### Game Assets: requirements and file evidence
+
+Enable **Game Design** and open **Game Assets** from a project/chat's plugin picker, the Game
+Design page, or either asset studio. Enter a relative **Game subfolder** when needed; leave it
+empty for the workspace game. Links carry the selected game folder into the destination tool,
+including a nested game; leave its subfolder empty there. The existing 2D/3D studios remain the editing tools.
+
+**Requirements** groups supported `data/things.json` and `data/needs.json` rows. Fold groups,
+search, filter kind/availability, add a stable ID, and explicitly save names, descriptions, make
+preferences, references, file bindings and Final/Placeholder declarations. Missing means no regular
+bound file; code looks and explicit markers are placeholders. Made means the file exists. **Final**
+is a separate explicit declaration, including when the file is missing, and is excluded from make
+requests. Unsupported adopted formats stay untouched with a warning. Source conflicts retain the
+original draft and fingerprint through refresh: compare, explicitly rebase, or discard. Rebase
+refuses a replacement game identity. A failed folder open keeps the current drafts.
+
+**Files** shelves `assets/` and `public/assets/`, with separate thing/need bindings, descriptions,
+mtime and literal code/data references, including relative paths and glTF resources. Used means
+a supported source contains the literal path;
+Unused means none was found in a complete scan; incomplete scans report Unknown. These labels,
+a preview and a made file never prove runtime integration. Explicitly **Record current file
+baseline** to persist SHA-256 fingerprints; only comparisons against that baseline produce New
+or Changed. Initial files are Untracked. No chat authorship or completed build is inferred.
+
+Select requirements, files or reference paths and choose **Add selection to chat** to review
+copyable quoted context. **Prepare make request** accepts requirements and excludes Final. The
+preview alone sends nothing. **Add draft to chat** revalidates the source and appends an unsent
+draft to the writable chat that opened this tab; review it and press Send yourself. Project-only
+instances offer copyable text. There is no provider, upload, generation, job or payment submission.
+
+Choosing a computer file stays local until **Import selected file**. Imports copy up to 4 MiB
+under a unique hash-prefixed `assets/imported/` name and refuse collisions; they do not bind a
+requirement or integrate code. Only that import prefix can be moved to retained project trash,
+after confirmation and fingerprint verification. Restore refuses occupied paths or changed payloads.
+Existing code references and requirement bindings remain in project files and may need repair. Staged
+imports and trash remain on disk; discard staged imports explicitly and inspect interrupted unknown
+parts outside the editor. No project files are deleted automatically.
+
+### Game Ideas before creating a project
+
+Enable **Game Ideas** in the Plugin Store on an online machine you can write to, then open it at the machine level. **New idea** creates no game files. Chat about the design, choose **Godot 4** or **Web**, and fill the eight-field brief. **Save brief** stores edits; switching ideas saves them too. Ideas and original reference images are saved in this client, scoped to the connection, machine and viewer. They do not sync to another device. Delete a saved idea only after its inline confirmation; created game folders are kept. If another tab changed an idea, **Reload saved idea** loads its saved version and preserves this tab’s brief edits under **Restore my unsaved edits** for review before saving.
+
+The assistant uses the machine's enabled Claude model under **Prompt enhancement**. It receives text and selected reference captions only, so it cannot see the images. Review a proposed brief and choose **Apply suggested brief** to adopt it. A changed design refuses old proposals. PNG, JPEG and WebP references can be marked in use or put aside; only those in use travel to the game.
+
+Fill all brief fields and run **Check design** for seven design points and the top risk. The check shows its provider/model. Editing the engine, brief or selected references makes it stale. **Make it a game** requires a current check and asks you for a parent folder. It creates a fresh game folder containing a minimal starter, `NOTES.md`, `.cadre-game.json`, a frozen conversation/check archive and the original selected images. Existing folders and unsent chats are kept. If writing fails, its partial folder is retained and the idea shows its path. If the creation reply is lost, the idea reports that the folder may exist; inspect that path before retrying.
+
+Failed assistance keeps the sent question. **Retry idea reply** answers that question without adding it again, including the final conversation turn. Starting assistance reserves storage for the reply; another window cannot consume that space with brief edits while it runs. If there is insufficient room, assistance refuses before using provider credits. Retrying an interrupted handover preserves all earlier incomplete folder paths in the idea.
+
+The action prepares a normal new-chat draft. Choose its provider/model and press **Send** to start implementation with the normal approvals. Opening an already prepared idea reopens that draft when no other unsent chat exists.
+
+### Game Build flows, skills and recipes
+
+Enable **Game Build** in the Plugin Store and open it on an online, writable machine. Create or
+import Markdown flows, copy the starter flow, and edit their quick/build category and genre focuses.
+Choose a project, flow, optional focus and work request, then **Freeze prepared snapshot**. Review
+it under **Snapshots** and choose **Open unsent build chat**. The normal composer lets you choose a
+provider and press **Send**. Preparing a snapshot starts no agent and does not replace an existing
+unsent chat. Later library edits do not change a saved snapshot.
+
+**Skills** separates user skills from packaged skills. Import a `SKILL.md` file or a folder of
+Markdown references, read/edit its instructions and references, and enable the user skills you
+want included in work prepared here. These are explicit prompt instructions for those runs, with
+optional engine filters. Packaged skills are read from the machine; their individual switches need
+an updated daemon and machine-owner permission, and affect the vendor's native skill loader in
+future chats. Plugin enablement/dependencies apply to native loading; existing chats retain their
+copies. You can inspect inert Markdown even when its owning plugin is disabled.
+
+**Recipes** holds techniques for a failed check or concrete reported defect. Two original starter
+techniques are included; add/import your own and use check ids or matching words to retrieve them.
+Unrelated project recipes and retired recipes are excluded. Retrieval changes no lessons or outcome
+statistics. **Lessons** preserves your explicitly authored/imported findings; automatic learning is
+disabled. Importing a backup appends items and snapshots instead of replacing existing content.
+
+The library is saved in this client's IndexedDB, separated by connection, machine and signed-in
+viewer, with up to 100 authored items, 24 snapshots and 4 MiB of saved data. Save edits before
+closing. **Export backup** downloads your library and frozen prompts; keep a backup before clearing
+site data. On a revision conflict, **Reload library** shows the saved version and keeps this tab's
+edits available under **Restore my unsaved edits for review**. Libraries do not sync across clients.
+
+### Coordinated build execution
+
+Enable **Game Build**, select a project and open **Run Game Build**. It requires the same local
+machine owner on macOS/Linux, an updated daemon, Git and a clean named branch without nested
+repositories. Choose a title/request, Claude or Codex and optional model, the original active-time
+ceiling, a smaller wrap reserve, 1–8 parallel workers and goal/duration completion. Enter 1–8 check
+programs with explicit argument arrays and timeouts. Select automatic landing only if you want the
+daemon to fast-forward the exact checked integration onto the unchanged accepted branch. Accept
+the frozen settings and confirm in Cadre's interface. Accepted runs continue after the tab closes.
+These are ordinary native sessions with your local account's process access and approvals.
+
+A real lead plans in its own worktree and proposes required outcomes, work parts and disjoint
+ASCII file/directory ownership. Review **Required outcomes and ownership**, then explicitly
+approve. Workers cannot start before that decision. Every task has its own retained worktree,
+immutable native session/input identity and durable receipt. The daemon observes managed native
+shutdown before checkpoint or integration. Committed changed paths, including deleted and renamed
+paths, must fit the approved ownership; dirty, nested or out-of-scope work remains retained.
+
+**Stop and pause** prevents new admissions and waits for attributed writers/check processes to
+settle. Only a clean pause offers **Resume with a fresh lead**; it preserves the original budget
+and accepted plan without replaying any previous input. **Wrap checked work** stops further
+workers and uses the remaining original ceiling to preserve/check committed integration. Resuming
+a wrapped pause keeps that cutoff: a fresh lead can inspect retained work, but no new worker or
+repair is admitted. A passing partial wrap remains incomplete. Goal mode finishes after every required part integrates,
+a settled lead reviews the same revision, and every frozen command passes. Duration mode remains
+available until wrap without generating artificial extra model turns. Parallel work counts once;
+owner plan decisions, all-native approval waits and explicit repair waits do not spend active time.
+
+The evidence view separates worker completion, integration, exact-revision command results and
+actual landing. Every check uses a fresh worktree of the same committed candidate and records its
+exit, output/command hashes, elapsed time and tracked-tree integrity. Commands need their own
+installed programs/dependencies; one command's generated files are not copied into another check.
+These command results do not measure gameplay or visual quality. First/latest passing
+commits remain referenced even if a later candidate fails. Landing refuses an original branch or
+revision that changed, uncommitted work and an incomplete/mismatched command bundle. Waiting for
+manual landing retains a clean paused budget; after restart, reconcile that pause before a fresh
+review or further landing decision.
+
+A known merge conflict pauses after writers settle. Inspect its retained integration worktree,
+resolve and commit that exact two-parent merge manually, then choose **Accept manually repaired
+merge**. Acceptance verifies the retained source/destination parents and original ownership seam.
+It never retries a merge, resets the project or edits a conflict automatically. Resume then asks a
+fresh lead to review and runs checks for the new revision. Work outside ownership stays held.
+
+After a daemon restart, active or uncertain execution requires manual process reconciliation.
+Inspect every recorded native/check process and retained worktree before recording cleanup and
+abandonment. Uncertain spending consumes at least the original ceiling and cannot be resumed.
+A previously clean pause (including a known conflict pause) can be adopted after your explicit
+cleanup assertion, preserving its known budget. This assertion cannot prove unknown descendants
+stopped. Unknown provider errors remain held; reset times are not guessed from error prose. The
+native run journal is private to the machine and remains separate from the client's build library.
+
+### Builds board and external reports
+
+After freezing prepared work, open **Builds**. Select an observed project chat to read its actual
+child sessions and held live turns; **Versions** reads commits through the selected chat's repository
+reader. Refresh explicitly. Bounded or unread history is labeled. A completed session or Git commit
+does not establish a delivered game, current playable version, merge outcome or passing check.
+
+For local-owner registered projects, explicitly select **Observed native run** to read the daemon's
+native execution and custody journal. Runs are listed in UUID order; selecting one does not infer
+an association with the prepared instructions. Workers and Steps preserve each native task's own
+state and ownership paths. Versions keeps exact first/latest passing commits, the last recorded
+integration checkpoint, frozen-command evidence and any matching guarded landing receipt. Later
+failures do not replace retained passing references. A closed run does not imply a completed game.
+
+**Morning** exports a text report of these observed facts, including accounting uncertainty,
+remaining original spending sample, repair/wait state and omitted history. It infers no start date
+and grants no execution or spending authority. Refresh explicitly; reconnecting, changing account,
+project registration or plugin state invalidates pending reads. An unavailable/mismatched journal
+is shown as unavailable instead of using a saved result.
+
+On macOS, a selected native run also reads application-owned capture receipts. **Worker game
+screens** appears only while the exact native task, session and capture are running; stale or
+unavailable frames disappear. A receipt shows its captured source digest separately from observed
+Git HEAD. Only a native build from a private checkout proves an exact Git revision. **Play this
+exact captured build** opens its retained bytes in Game Preview after rechecking native custody
+and integrity. This does not land code or modify the original project. The current-player label
+requires an actually attached matching player; saved receipt metadata alone is insufficient.
+
+In **Run Game Build**, select exact native target/build captures, enter an explicit Claude model
+and judging instructions, and request a quote. Review the full frozen prompt, provider configuration
+and image hashes, then accept the single appraisal. Cadre's own confirmation shows both exact
+images and the complete prompt before sending one paid tool-free Claude image turn. This
+confirmation is required even when standing confirmations are disabled. Changing the provider,
+images, quote or daemon invalidates acceptance. Codex image judging is unsupported. Cancel requests
+native shutdown; an unconfirmed exit remains uncertain and keeps the isolated slot quarantined.
+A daemon restart preserves interrupted judgments as uncertain and never replays them.
+
+Each appraisal retains the requested model, provider-reported model when available, exact PNG and
+source hashes, full prompt, raw reply and scoring uncertainty. The daemon sums the four bounded
+criteria only when every score is known. These model opinions do not certify complete gameplay,
+frame pacing or physical-phone performance. They are separate from command checks and landing.
+
+External scores and media still require an explicit JSON import tied to the saved snapshot. Every
+such report is labeled **origin unverified**; it cannot create a trusted native receipt, live worker
+image, playable handoff or paid-turn authority.
+
+Version-1 reports preserve exact full heads, reading revisions, round times and judge call ids,
+requested/served provider and model, fallback/parse status and prompt/response hashes. The current
+score requires the latest round to match the current reading, have a valid parse and explicitly say
+its build loaded. Frame/action group averages have equal weight; every item must also meet the
+reported bar minus two. Missing scores count zero within a group, while an invalid/stale round has
+no current score. Play measurements stay separate and unmeasured checks remain labeled.
+
+**Evidence** compares chosen embedded PNG/JPEG/WebP stills and WebM/MP4 clips. Imports check declared
+SHA-256 bytes and media headers and never fetch a URL/path. Browser decoding may still fail; hashes
+do not authenticate capture origin. Evidence references must match their round's exact head and
+reading. Optimization details preserve units, environment and limitations; desktop measurements do
+not certify phone performance. The plugin's report-format documentation describes the JSON contract.
+
+**Open weakest-first follow-up draft** requires confirmation and opens an unsent chat anchored to
+the exact report revision, head, reading and judge call. It sends nothing. Reports never authorize
+execution, spending, merging or preview selection. Up to 16 reports fit within the existing 4 MiB
+library limit; each import is at most 3 MiB. Backups include reports/media and remap snapshot ids
+atomically on import. Deleting a snapshot deletes its report.
+
 ### Opening a plugin from the Plugin Store
+
+The Store shows local and registry plugins in one list, with each plugin appearing once.
+**Official** and **Installed** are tags and independent filters: combine either or both with one
+contribution-type filter, such as **Editor** or **Agent**. With those filters off and **All**
+selected, the list includes every plugin returned by your registry. A newer compatible registry
+release offers **Update** on the existing row, including for bundled packages. Built-in providers
+update with CADRE; sideloaded packages stay under your control.
+
+Bundled plugins offer **Disable** while enabled and **Enable** while disabled; they cannot be
+uninstalled. Other installed plugins offer **Disable** and **Uninstall** separately. Disabling a
+plugin keeps it installed so you can enable it again, including plugins that open an editor tab.
+Its open frames and widgets stop, services revoke their live capabilities and stop their children,
+and its tools, prompts, extensions and status contributions are withdrawn. New agent starts omit
+its skills; an agent may retain instructions it already read, but cannot call the disabled tools.
+Services blocked by a disabled dependency stop too. Disabling a theme restores an available theme; enabling it again
+restores your saved choice.
 
 **Open** on a plugin in the Plugin Store opens its tab for the **project** you have selected, not
 for the chat in front of you. This is deliberate: the tab stays open when you switch between the
 project's chats. If the project has several folders on the machine, CADRE asks which one to use.
 The Store has no "for this chat" option. A plugin opens for the current chat only when it cannot
 open for a project, or when the selected project has no folder on this machine.
+
+### Toolbox drafts and local result versions
+
+Enable **Game Design**, then open **Toolbox** from its project/chat plugin picker or **Game Assets → Open Toolbox**. Select an adopted game subfolder and choose **Load game**. Actions use the displayed loaded game; loading a different game clears unsaved forms after confirmation.
+
+**Available tools** reads the bound machine's live plugin roster. An available studio means its surface is installed and enabled; open that studio to check provider readiness, model, quote and spending consent. 3D Asset Studio provides model inspection. Toolbox reuses the installed Gear Zero account service for supported image, model, video, sound, music and voice operations; **Read Gear Zero operations and parameters** shows the current account’s advertised operations and options. OAuth registration and sign-in are handled separately.
+
+Choose a request operation, write the request, and explicitly choose **Reference only** or an actual **Game thing**. Input media must be inspected before saving; changed inputs and thing declarations require refresh. Final things are excluded from generation drafts. **Save request draft** persists the request without starting work. **Retry as new draft** copies the full saved request and links the new draft to its predecessor; inspect input files again. **Review request in chat** revalidates sources and appends unsent text to the original writable chat. Review it and press Send yourself. Saving a draft still starts nothing. Choose **Execution provider**, then **Start saved request** on that draft. Native Codex uses ChatGPT included limits for static images with a mandatory usage confirmation and no API fallback. The configured image API uses its current model, estimate and mandatory host confirmation; action grids require a fingerprinted source image and use the existing animation service. Gear Zero operations use exact server coin prices and a finite allowance: enter a total from 0 to 200 coins and choose **Review finite Gear Zero allowance** for the original chat/account. A separate host review confirms each Toolbox dispatch. Read the advertised parameter descriptors before entering operation options as JSON. Model changes accept a retained source asset/job; image/audio input operations accept inspected local files or generated asset IDs. Multiview accepts two to four unique sides, including front, each with an asset ID or an inspected local path and SHA-256. Inputs and original game/thing declarations are revalidated before dispatch.
+
+**Provider execution** retains actual provider request/job identities and polls their status; **Refresh provider jobs** reads them explicitly. Host dispatch intents are flushed to this app profile before effects, bounded to 64 executions per game/chat and 256 per profile; execution history displays four at a time. Reviewed native subscription metadata and Gear Zero account/environment are pinned at admission. A draft can be admitted once. Lost replies remain uncertain and never replay automatically; read the original provider history before saving a different request. Gear Zero’s daemon journal separately retains its native reservation, actual server job and confirmed refund. Native/API cancellation uses the provider’s existing cancellation contract; Gear Zero exposes no supported cancellation endpoint here. Cancellation never promises a refund. Physical-origin execution checks currently support macOS/Linux; the existing Gear Zero desktop account surface remains local macOS.
+
+After completion, **Copy verified result … to shelf** asks the host to download and verify exact bytes, copy them into `references/imported/`, and record an immutable Toolbox snapshot. The provider original stays intact. Copying never attaches a game thing or writes a shipping asset; **Import this version** remains a separate action. The destination is retained before writing. An interrupted copy may be incomplete; inspect its path before recording manually. If a late conflict prevents the snapshot, the destination remains visible for recovery. Results over 4 MiB and sidecar models remain in provider history for separate handling.
+
+To keep a result, enter its workspace-relative media path, inspect the file, choose a result identity and optionally link a previous version or saved request. **Record immutable result snapshot** asks before copying exact bytes into the game's `.cadre/toolbox/results/`; it preserves the source and records SHA-256. Reference snapshots stay outside shipping assets. Supported extensions are PNG/JPEG/WebP, self-contained GLB, MP4/WebM and MP3/WAV/OGG/M4A. GLTF/FBX and GLB external sidecars are refused; snapshots do not convert or prove media/runtime validity. Each snapshot is at most 4 MiB; a game holds at most 64 requests, 64 results and 64 MiB of snapshots. Saved entries display eight at a time; target labels shorten long names and retain exact IDs. Copy retained recovery paths shown after a late conflict before leaving the tab.
+
+The shelf shows snapshot availability separately from original-source changes. **Import this version** confirms before creating a new unique `assets/imported/` file. Optionally choose a compatible thing; replacing a Final declaration requires acknowledgement and the whole things file must still match the loaded fingerprint. Old versions and originals remain intact. Import updates file declarations only: verify the engine actually consumes them. The agent's `read_toolbox` and `read_toolbox_request` tools read saved metadata/full drafts without executing work.
+
+Choose **Browse results across games** to read saved result metadata from up to 200 listed games in your local Game Library. The default filter is the loaded game; choose all games, other games or one game, then search names or filter media kinds. Unavailable games remain visible as partial-search warnings. This browser does not check snapshot/source bytes. **Open original game Toolbox** opens that game’s existing project tab, where normal inspection and import confirmations apply. This requires the local owner, an online local machine, and an already registered game project (or a subfolder of one); it does not register folders. Changes to your library or connection invalidate the search; searches expire after five minutes. The loaded-game forms remain bound to the displayed game.
+
+These local shelves and provider-backed execution are part of G23. Shared remote shelves remain separate work. Fake-provider validation establishes these contracts; production generation and vendor output quality require separate verification.
+
+### Sprite actions in 2D Asset Studio
+
+Open **2D Asset Studio → Sprite actions** to turn a local frame grid or a local action video into an animation. For a grid, choose its columns, rows and frame count. For a video, choose a start/end interval of up to ten seconds and 2–48 samples. Changes to source grid/count/interval clear the old output; extract again before export or import. Pixel cleanup runs locally in cancellable workers. Choose **Extract source frames**, then preview background colour removal, edge erosion, bottom-floor trimming and either a common crop that preserves motion or individual ground alignment. Set FPS and loop explicitly. **Drop final sampled frame** removes one endpoint; it does not synthesize a seamless loop.
+
+To generate a grid, use **AI & versions → Generate animation**, review the existing model/cost confirmation, then choose **Prepare sprite action** on the candidate. Action-video generation is unavailable. Local extraction spends nothing and sends no source media to a provider.
+
+**Open as new editable animation** creates a new Aseprite draft for the existing layer/frame editor. **Export sheet and descriptor** downloads the exact preview pixels and timing/layout metadata. To associate a sheet with a game, enter its subfolder (empty for the workspace root), choose **Load game things**, select an image thing and choose **Import new sheet and update thing declaration**. Review the confirmation. A Final thing retains its Final state and requires acknowledgement.
+
+Import creates a new PNG and version-1 JSON descriptor under `assets/imported/`, preserving previous files. It updates the actual `data/things.json` file/animation declarations only when the source fingerprint and game identity still match. A late conflict retains output and reports recovery paths; refresh things and review before retrying. The declaration records the sheet, exact frame rectangles, FPS, loop and descriptor path. Verify runtime wiring separately: a declared sprite does not prove that the game plays it.
+
+Images must be no larger than 20 MiB or 4096 pixels per side; videos no larger than 64 MiB or 4096 pixels per side. The browser must support the codec and report a finite duration. Video frames are sampled locally at up to 512 pixels per side; source frames share a 16 million pixel budget. Output frames are at most 256 pixels per side; imported sheets at most 4 MiB. Aseprite timing rounds to milliseconds. Cleanup is a visual aid; inspect small details and the loop seam before importing.
 
 ### Generating images in 2D Asset Studio
 
@@ -564,8 +889,12 @@ see them. Each is built into CADRE and turned on for every machine, and each can
 **Disable** like any other plugin. While an agent is off on a machine, its chats cannot be started
 or resumed there: the new-chat pickers show it as unavailable with the reason "Claude is turned off
 in this machine's Plugins", and a start asked for some other way is refused with the same sentence.
-Chats already running keep running, history stays readable, and sessions started in a terminal are
-still listed. Turn the plugin back on with **Enable**; nothing needs restarting. These three cannot be
+CADRE stops its running agents and makes their conversations read-only while keeping their CADRE
+transcripts readable. It pauses that provider's transcript discovery and live mirror tailers, and
+does not offer the provider in model or new-chat selection. Programs started outside CADRE keep
+running independently. The agent's machine-settings page shows one disabled-plugin line and an
+**Enable** button. Turn the plugin back on to resume chats and mirroring; nothing needs restarting.
+These three cannot be
 installed over from a file or the registry, because they update with CADRE itself.
 
 ### Updating Claude or Codex
@@ -625,8 +954,9 @@ kept out of the chat at the default detail level; set **Settings > Appearance > 
 detail** to **Debug** to see each one.
 
 A Codex chat in **Full access** runs Codex's own equivalent: approval policy `never` with the
-`danger-full-access` sandbox, so Codex asks nobody and runs without a sandbox, including network
-access and `git commit`. Codex can change this only when a new reply starts, so in a running chat:
+`danger-full-access` sandbox, so Codex asks nobody and removes its own restrictions, including on
+network access and `git commit`. Desktop launches still apply CADRE's outer process sandbox.
+Codex can change its own mode only when a new reply starts, so in a running chat:
 
 - **Switching to Full access during a reply** takes Codex's own mode from the next reply. Until
   then CADRE approves what the current reply asks for, as above.
@@ -647,6 +977,70 @@ The provider has to be installed on the machine you are starting the session **o
 the picker says **Not usable on this machine**. **Configure providers…** takes you to where CADRE
 finds each CLI, and the setup tutorial tells you whether it is installed, configured,
 and answering a test message.
+
+### Separate provider login accounts
+
+The local CLI keeps several Claude or Codex logins in separate private homes. These are coding
+provider accounts, separate from the relay accounts managed by `cadre accounts`. Create one,
+complete the vendor's own login, then select it explicitly:
+
+```sh
+cadre provider-accounts create claude Work
+cadre provider-accounts login claude <the-printed-account-id>
+cadre provider-accounts select claude <the-printed-account-id>
+cadre provider-accounts list
+```
+
+Use `codex` instead of `claude` for a Codex login. Login opens the vendor's interactive flow on
+this machine; CADRE does not copy an existing login or receive its tokens. Your usual CLI home
+and configuration are left alone. The commands use `CADRE_CONFIG_DIR`, or an explicit
+`provider-accounts --state-dir <path>`, to choose the same CADRE state directory as the engine.
+
+Managed-account chats and provider tests currently require the standalone CLI engine without the
+process sandbox. Desktop launches enable that sandbox by default and refuse managed accounts
+before pinning or sealing them; scoped private-home refresh access is not supported yet. Select
+`ambient` or an endpoint profile for sandboxed sessions. An ambient override cannot point inside
+any reserved `provider-accounts` directory, including one in a different state directory.
+
+Selection affects **future new chats in CLI-login auth mode**. Endpoint/API-token profiles
+and settings-file auth modes keep their existing meaning. A running chat, a resumed chat and a
+native fork keep their original account even when you change the default or restart the engine.
+Legacy chats with no account pin keep the ambient CLI home. Select `ambient` to use your usual
+CLI home for future new chats. The trusted local owner and verified machine owner over a relay
+may launch or restart managed accounts. Collaborators keep their existing input rights on live
+shared chats, but cannot start or restart a protected account. The owner-only provider **Test**
+action and owner-started prompt enhancement use the selected login without local plugin tools.
+
+After a managed account has been used, CADRE refuses another manual login into that home; create
+a new account for another identity. If CADRE is interrupted during login, that account stays
+reserved because the vendor login may still be running: retire it and create another account.
+Other accounts and running chats remain available while the vendor login is open.
+The vendor continues refreshing its own tokens. You can run
+`cadre provider-accounts retire claude <id>` to remove an account from future selection.
+**Retirement retains its credentials and history so existing chats can resume. It is not logout
+or credential erasure.** As with ordinary CLI logins, the OS account owner can modify its own
+files outside CADRE, and anyone you allow to control an agent can direct its tools.
+
+Managed accounts cannot be combined with binding-specific credential, endpoint, home or CLI
+argument overrides. Claude uses its own config directory; Codex uses its own `CODEX_HOME` and
+file credential storage. If policy prevents that storage or a pinned home is missing, CADRE
+reports the failure rather than switching accounts. Keep `provider-accounts/` with your CADRE
+state backups; on macOS Claude may additionally keep its directory-scoped login in Keychain.
+
+In **Machine settings › Providers › Claude/Codex › Coding-provider accounts**, the machine owner
+can create, select or retire accounts. Login itself stays in the local vendor-owned CLI flow on
+the named machine; use the displayed command and match the daemon's state directory. Interrupted
+login and first-use seal status appear beside each account. These private controls and readings
+are not shared with collaborators or observers.
+
+Each account can show its last native quota measurement, usage windows and reported reset times.
+Readings older than five minutes are marked stale. **Refresh quota** asks a running CADRE session
+pinned to that account; it never starts a paid turn or reads credentials. If no matching session
+is running or its provider cannot report quota, the controls show the reason and preserve the
+last reading. A reset time is the provider's report, not confirmation of replenished quota.
+Choose an alternate account with **Use for future chats** explicitly. Exhaustion never switches
+accounts or retries work automatically. The current session's
+[context and provider limits](#reply-language-and-long-conversations) remain available too.
 
 ### Enhancing a prompt before you send it
 
@@ -680,7 +1074,66 @@ Only the machine's **owner** can change these settings. On a shared machine, the
 **collaborators** can use Enhance prompt (it spends the owner's credits the way starting a session
 does); **observers** cannot, and do not see the button.
 
+### Reviewing a plan before starting
+
+Use the lightbulb beside Send to review a plan for **one message** in a new-chat draft or an idle,
+writable chat. Enter your task, enable **Review next plan**, then Send. The request
+runs in an isolated assistant turn; it does not start a chat or send anything into your working
+session. The Markdown card offers **Approve and start**, **Make changes**, and **Cancel plan**.
+Only Approve sends the original request together with the approved plan. Make changes generates
+a new revision and requires another explicit approval. Cancel preserves the original text and
+held attachments. Attachments are uploaded to the working folder only after approval.
+
+Plan assistance currently requires **Claude** selected and enabled in that machine's **Prompt
+enhancement** settings, with a recent Claude CLI supporting `--safe-mode`. The working chat may
+use another provider, including Codex. The card names the assistance provider and model, which
+can differ from the working chat. An older daemon, unsupported provider, missing configuration,
+provider error or incomplete result shows an unavailable/error message and starts no work.
+If assistance is unavailable, review stays armed; turn the lightbulb off to send normally.
+It uses the machine's provider sign-in and credits. The custom prompt-rewriting instruction is
+not used for plans.
+
+This is a plan of the **written request only**: the isolated assistant has no tools, repository
+access or attachment contents. Describe any context it needs in the request and review assumptions.
+Requests and revisions are limited to 20,000 characters, and generation times out after 120 seconds.
+Oversized input is refused rather than shortened. Plans stay in this mounted composer; unmounting or closing it, or relaunching does not save a pending review. Changes to the request, target,
+attachments, assistance configuration or write access invalidate approval.
+
+The existing **Plan only** permission mode remains Claude's native session mode. Approving this
+one-message review does not change the working session's permission mode or grant tool permissions;
+if you selected Plan only, the approved message still runs in that native mode.
+
 ### Reading what the agent did
+
+Code blocks in chat replies and Markdown documents have a **Copy** button. It copies the
+block's plain code, including indentation and blank lines. **Copied** appears only after the
+clipboard accepts it; if copying fails, select the code and copy it yourself.
+
+![A code block with its Copy button](images/markdown-code-copy/light.png)
+
+On macOS, Linux and unsandboxed Windows hosts, a completed assistant reply's single-line `sh`, `bash`, `zsh` or `shell`
+block also offers **Run** in a live local SDK session. It runs only when you click, in that
+session's folder. macOS and Linux use the host's default shell. Windows chooses Git for Windows'
+Bash (machine installation, then user installation), or system Windows PowerShell without a profile
+when Git Bash is absent. The fence label does not translate the command; use syntax that shell accepts.
+The displayed exit code is the shell's status. PowerShell normally reports `1` for a failed native
+command; use an explicit `exit $LASTEXITCODE` when its original native code is needed.
+Windows requires the daemon's sandbox to be explicitly off: the current sandbox runtime does not
+preserve PTY handles, so a sandboxed Windows command refuses. **Stop** ends the process group
+on macOS/Linux or the command's Windows job, **Run again**
+starts a new run, and **Command output** unfolds the retained output. **Open terminal** opens
+that same command, with keyboard input while it is running; closing the view leaves it running.
+The Copy button still copies the original command.
+
+![Reply commands on a Windows host, with completed output and Stop for a running command](images/windows-reply-commands/light-1280.png)
+
+A command that exits normally (including a nonzero exit code) submits its result once to the
+agent, waiting in the ordinary input queue if the agent is busy. The transcript labels and folds
+that result. Stopped commands do not submit a result. A session that ended or changed bindings
+before completion refuses the result. After a connection drop, **Check status** reattaches the
+existing run; an unacknowledged start cannot be run again until its status is known. See the
+[reply-command limits](known-limitations.md#commands-run-from-replies).
+
 
 Each command, file read, edit or search the agent makes shows up in the chat as one short line, for
 example "Ran cargo test" or "Read src/App.tsx". A spinning icon means the command is still running,
@@ -805,6 +1258,20 @@ With notifications on, a plugin job that finishes, fails or gets stuck also send
 notification (see [Being told when a session needs you](#being-told-when-a-session-needs-you)). A
 background command does not notify on its own: when it ends, the agent takes a turn over it, and
 that turn's end notifies as usual.
+
+### Video references
+
+Paste a video file, drop it onto the message field, or choose it with the paperclip in a new or
+existing chat. Each file is limited to 32 MiB. The card shows a local player, the original filename
+and byte size. Playback depends on the browser's codecs; an unavailable preview does not prevent
+sending. Remove the card to discard it before sending. Attachments do not survive closing the tab.
+
+Send saves the original bytes under `.cadre/attachments` in the chat's working folder on its
+machine, then includes that path, the original filename and size in the prompt. The original file
+on your computer is unchanged. CADRE sends a file reference, with no native video input or
+extracted frames, to every agent, including Claude and Codex. Ask the agent to use its available
+tools to inspect the clip or extract frames. A playable preview does not mean the agent can watch
+the video. Video URLs pasted as text remain links; download a clip to attach its bytes.
 
 ### Images in the chat
 
@@ -975,6 +1442,56 @@ with. An idle chat, a scheduled loop waiting for its next turn, a mirrored exter
 open terminal does not hold the machine awake. Arbitrary external plugin jobs need explicit
 activity integration. Preview console floods and CPU/memory pressure are outside this feature.
 
+### Rewinding a conversation
+
+Hover an earlier user message in a managed Claude or Codex chat and choose **Rewind**. The preview
+shows the original prompt and the number of recoverable attachments and later inputs. Confirm
+**Stop and recover draft** to stop the original agent and suspend that chat. Its history remains
+available as an audit record. **Project files stay as they are unless you select files in the preview.**
+On macOS/Linux, new managed turns capture bounded before/after checkpoints. The preview offers
+eligible paths individually, unchecked by default. Paths changed outside recorded answers are
+disabled; excluded paths are kept. Selecting an added file removes it, while selecting a modified
+or deleted file restores its earlier bytes when its original parent directory still exists.
+Missing parent directories and unsupported access settings disable the affected paths.
+Unselected paths and unrelated files are kept. Stop other agents and editors before restoring:
+changes made by an editor during an answer cannot be distinguished from that answer's changes.
+Managed launches wait and new chat inputs are refused while file restoration is active,
+including chats in other folders.
+Missing checkpoints and Windows leave file restoration unavailable without blocking conversation
+recovery.
+Each file scan has a two-second work budget. A scan that exceeds it leaves an incomplete
+checkpoint, so affected rewind previews keep files and explain that a completed checkpoint is missing.
+If the app cannot save its recovery reference, it refuses to stop the original chat; free storage
+and retry.
+
+The recovery opens as an editable, unsent draft with the original provider, model, folder and
+permissions. No continuation starts and no recovered attachment is written until you choose
+**Send**. That action creates a native continuation from before the selected prompt, stages its
+recoverable media, and sends your edited prompt. Each accepted send reveals the next recovered
+input for review; later inputs are never sent automatically. The original attribution is shown
+as context, while a resubmitted message is sent by you. **Finish recovery** discards the saved
+recovery after you have reviewed every input.
+
+Recoveries are saved by the machine and survive reconnecting or restarting the app or engine.
+Retry a lost reply using the saved draft. If a send's outcome is uncertain, inspect the created
+chat. Choose **Mark input delivered** if it arrived, or **Prepare another send** to enable an
+explicit retry that may repeat the message. A recovery reference saved before a cancelled
+confirmation asks for confirmation again; reopening it does not stop the source automatically.
+Discarding a recovery does not resume the original: use **Resume chat** on
+its locked composer when you want to continue it. Resuming never repeats an earlier rewind.
+A failed file restore may already have completed some selected paths. Retrying its saved
+operation resumes the same selection, preserving completed paths even if you subsequently
+edit them. Displaced originals remain beside their files as hidden `.cadre-rewind-*` backups;
+interrupted staging files use the same prefix. They are never automatically removed, including
+when a conversation recovery is discarded. Keep these backups until you have verified the
+result; removing them can make an unfinished restore impossible to retry. Resuming a chat
+never continues a partial file restore.
+
+Rewind refuses missing media, an ambiguous or unsupported native cut, oversized recovery, or
+inputs still being steered. Another person's or plugin's waiting input must first be sent or
+withdrawn by its owner. Update an older engine if the preview never answers. See the
+[rewind limits](./known-limitations.md#vendors) for the current bounds.
+
 ### Subagents
 
 When the agent hands part of the work to a **subagent** (Claude's Agent tool, Codex's spawned
@@ -1072,8 +1589,13 @@ can make you a collaborator.
 
 ### The Summary card
 
-Each chat has a **Summary** card at the top right, under the chat's header. It opens with the
-chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
+Each chat has a **Summary** card at the top right, under the chat's header. The bundled **Core**
+plugin supplies the session overview. The core plugin set comprises Core, Git, GitHub, Claude,
+Codex and Gemini: all six are always bundled with the desktop app, installed app-wide and enabled
+by default. They can be disabled; their bundled packages cannot be uninstalled. Existing app installations
+receive any missing core plugins once on upgrade. A later Disable choice is preserved across
+restarts. The optional studio plugins start off.
+The card opens with the chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
 tasks struck through - and the subagents it started (running, done or failed, and how long each
 took). Then, when the chat's folder is a git repository and the **Git** plugin is on (it comes
 with CADRE and is on by default; turn it off in the Store and the card has no git), the card has a
@@ -1263,6 +1785,20 @@ The same reading is shown on the model line under the message box, as a ring and
 or move focus to it with Tab, for the exact counts. It turns amber at 60% and red at 90%. It
 disappears after you switch model or the conversation is compacted, until the next turn reports
 again.
+
+The gauge button beside that reading opens **Context and provider limits**. **Compact now**
+summarizes the running agent's context while keeping CADRE's transcript. It is available only
+at rest and when the running adapter supports it: Codex uses its thread compaction RPC; Claude
+must advertise its native compact command. Typing `/compact` in the composer uses the same
+control. A request acknowledgement is not a completed compaction; the agent reports the outcome
+in the transcript. Unsupported agents and read-only sessions cannot be compacted here.
+
+**Refresh limits** asks this session's provider for its subscription windows, including 5-hour
+and weekly limits when reported. These are provider measurements, separate from context tokens
+and estimated API costs. Missing usage or reset times are labelled unknown. A reading older than
+one minute, past a reported reset, or retained after a failed refresh is labelled stale; CADRE
+never assumes a reset restored the quota. Some API/proxy sign-ins report no plan limits. No
+account is changed or switched by refreshing.
 
 ### Archiving a session
 
@@ -1460,6 +1996,136 @@ Changing worktrees needs the machine's owner or collaborator role; anyone who ca
 can see the list. On a shared machine, the actions are simply not shown to a reader who could not
 perform them.
 
+### Game Preview
+
+Enable **Game Preview** in the Plugin Store, then open it from the project's or
+chat's plugin menu on the local Mac desktop. Enter a relative built-output folder
+(default `dist`) and HTML entry (default `index.html`). **Inspect build** reports
+its captured revision and size. **Play** captures the current public export and
+renders it in a separate native game view. Inspect, Play and Reload capture
+existing files. Only the local machine owner can use the player.
+
+**Build and preview** first shows a desktop confirmation with the project, fixed
+package-manager command, complete build script and chosen output folder/entry.
+It requires a `package.json` build script, an installed package manager and the
+project’s dependencies. Lockfiles select pnpm, yarn, bun, then npm. Review the
+script before approving: it runs with your owner access, can change files and
+use the network, and has no OS sandbox. Cadre offers no dependency-install step,
+but scripts and package managers can download or install code themselves.
+Approval expires after one minute and applies once; changed manifest, lockfiles
+or executable require another review. Other source files and dependencies can
+still change after review. Output assets need relative URLs; for Vite set
+`base: "./"` in the project’s configuration. Absolute `/assets/...` paths do not
+resolve inside the player’s private serving path.
+
+The build requests termination after five minutes and shows up to 64 KiB of
+untrusted diagnostic text. Exit confirmation and filesystem cleanup may take
+longer. **Cancel build** requests termination. Build or capture failure before
+publication keeps the current player; successful output is captured before
+replacing it. A lost finish reply or native attachment failure after publication
+can stop the new player and does not restore the old one. Reopen explicitly
+when completion is unknown. Build source
+changes are not rolled back. Keep external writers stopped: the native writer
+fence coordinates participating operations on this daemon, not every process.
+If process exit is unconfirmed, custody stays held until daemon restart; inspect
+the project and remaining processes before retrying. No build retries or hidden
+playtests run automatically.
+
+The revision shown while playing stays fixed. A source-change hint means the
+current files differ from that capture. **Reload build** stops the old player,
+captures again, and starts the new revision. **Stop**, closing the tab, hiding the
+tab/document, disabling the plugin or losing its connection stops the run; Play
+captures again when you return. Host menus briefly hide the game surface.
+
+**Read game state** displays optional `window.cadreGame` v1 output, labelled
+untrusted. Ordinary canvas games can play without that contract. Load completion,
+a drawn canvas and a game's own `ready` value do not establish a successful
+playtest. **Capture game** takes only this game's native view, with a 2,048-pixel
+axis and 4 MiB PNG limit. It never captures the desktop or surrounding Cadre UI.
+The optional contract also accepts validated key, normalized pointer and reset
+actions through its fixed input method; it receives no arbitrary script API.
+
+**Comment on a spot** asks before capturing and stopping the game. Once both
+stop and native detach are confirmed, click a point or drag a rectangle on the
+retained still and add your own comment. A failed capture leaves the game alive;
+an unconfirmed stop offers Retry stop, Save still or Discard still. **Save a game
+frame** retains an unmarked still without stopping the game.
+
+**Keep recent frames** is opt-in: it retains actual thumbnails at most twice per
+second, for 12 seconds and 24 frames. It cannot recover earlier frames from before
+recording. **Saved evidence** holds stills, comments and explicit Before/After
+comparisons. Choose each retained side yourself; different views and revisions
+stay labelled. Saving completes only when the local transaction commits.
+
+The file-image viewer also supports comments on retained PNG/JPEG/WebP pixels.
+The model viewer's **Spot comments and saved evidence** panel captures its rendered
+view, with host-read resource hashes; the association between those resources,
+view settings and pixels is explicitly unverified.
+
+**Prepare comment** asks you to choose an existing writable chat in the exact
+same local workspace. Host dialogs show the complete text and pixels before
+staging files under `.cadre/attachments`, then show the final paths before placing
+an unsent draft in an empty composer. Ordinary **Send** is the only step that
+starts an agent turn. Preparation never starts a chat or sends automatically.
+
+**Pending drafts** retains operations and the latest composer text and ordinary
+attachments. Inspection never reinserts or sends; you can copy retained text and
+download retained original attachments. If an upload fails or you manually clear
+an evidence draft, clear its destination composer and explicitly discard the
+retained operation before preparing or sending a different draft. Review staged
+paths again before manually sending copied historical text. A profile or identity
+change fences the old draft; close and reopen its chat before starting a new one.
+
+Evidence custody is labelled **Local profile custody · not relay verified**. It
+is scoped to the local browser profile, authenticated local viewer, machine and
+exact workspace; losing or changing the profile identity makes its old records
+unavailable. Saved evidence has a 64 MiB logical budget, and pending operations
+have a separate 32 MiB / 16-operation limit. Delete or discard older entries when
+full. Browser storage can still refuse writes, in which case Saved/Send stays
+unavailable rather than reporting success.
+
+After the native game attaches, **Read controls** inspects the optional
+`window.cadreGame.controls` v1 descriptor. Supported games expose simulation
+pause/resume, 1×/2×/4× speed, named seeded starts and typed value edits. These
+affect only the cooperative simulation; arbitrary timers, audio, network and
+other game code may continue. The plugin bundles an original runtime and small
+static sample in its `live-controls` agent skill for games that opt in. The skill
+does not authorize installation, builds or automatic game-source changes.
+
+Apply changes values temporarily until reload. Each explicit command binds the captured run
+and current schema, and the panel refreshes the game's reported state. An
+acknowledgment alone does not prove the command's effect. Stale/invalid controls
+become unavailable without stopping ordinary play; an ambiguous command is never
+retried automatically. Read again before choosing another action.
+
+Games may additionally declare an authored `data/values.json` or
+`public/data/values.json` and its exact build-time file hash. **Read source
+changes** compares the complete typed runtime values with that file and shows
+old/new literals. **Save current values to source** saves only the previewed
+changes, preserving the rest of the file. Missing, changed or unsupported source
+leaves temporary controls available. A no-op preview offers no Save action.
+
+Saving preserves the captured game and marks it stale. Rebuild the export with
+the new source hash, then explicitly reload before saving source again. There is
+no automatic build, reload or retry. If completion is unknown, read the source
+file before another attempt. Stop external editors, shell jobs and sync writers
+before saving; the shared custody fence coordinates native agent processes and
+participating exclusive operations, not every filesystem writer.
+
+**Reset, keep runtime saves** preserves the runtime's temporary save map.
+**Reset and clear runtime saves** additionally requires explicit confirmation
+naming this run and the exact declared save scope. It clears only that runtime's
+bounded in-memory namespace, never browser-wide storage or game files. Reload
+starts a fresh nonpersistent player. Seeded replay also requires matching initial
+values, saves, callbacks, inputs and step sequence. Authored moment targets and
+game-reported observations are shown separately; they are not playtest scores.
+
+Only public static exports are supported. Keep credentials and private material
+out of the output folder. This player uses fresh temporary WebKit storage,
+restricted navigation, CSP and denied OS permissions; it has no OS network sandbox
+or CPU/memory quota. Build scripts run separately with owner access. Development
+servers, hot reload and hidden automated playtests remain separate work. See [limitations](known-limitations.md#game-preview).
+
 ## 3. Working with other people
 
 Everything in this section needs **Settings › Experiments › Remote workspaces** switched on in the
@@ -1573,7 +2239,19 @@ Two things to know:
 
 ### Being told when a session needs you
 
-CADRE can put a notification on your desktop when a session needs you:
+The **bell** at the foot of the workspace rail opens a persistent notification inbox. It lists
+unanswered questions and permissions (including native plan approvals), the latest unfinished plan,
+ongoing background tasks, and recent session activity. Opening it marks activity read; **Mark all
+read** also marks requests read, but requests keep their **Waiting for you** badge until answered,
+denied or withdrawn in the session. **Clear read activity** removes read history without dismissing
+outstanding work. Select a row to open its session; unavailable sessions cannot be activated.
+
+The bell and supported OS app icons count unread entries plus requests still waiting for you.
+The inbox keeps up to 200 entries per device, including read state across restarts, independently
+of the OS notification mode. It records only sessions/events this window receives, and does not
+connect to extra workspaces. Remote entries are hidden while remote features are disabled or their account is signed out.
+
+CADRE can also put a notification on your desktop when a session needs you:
 
 - an agent **finished** its turn, or **stopped** before finishing;
 - an agent is waiting for you to **approve a permission**;
@@ -1621,8 +2299,15 @@ The file is your account, so store it like a password; a new device accepts it u
 key instead** when it asks for your recovery code. See
 [state-directory.md](./state-directory.md#keep-your-own-copy-of-the-recovery-key).
 
-A new account is not shown a recovery code: your account password unlocks it on your other
-machines. If you want a code as well, Settings → Account → **Regenerate recovery code** makes one.
+A new Clerk account is shown a recovery code on its first device. Save it: signing in through
+Clerk proves your identity but cannot unlock your CADRE encryption keys on another device. Use
+the recovery code, an exported recovery key, or approval from a device that holds the key.
+Losing all three means losing access to the encrypted data; resetting a Clerk password cannot
+restore it. Existing accounts linked by an operator keep their original recovery material.
+
+For an account created with a local relay password, that password normally unlocks the key on
+another machine, so a new account is not shown a code. Settings → Account → **Regenerate
+recovery code** makes one.
 
 **Sessions are not backed up anywhere.** They live on the machine that runs them. If that machine,
 or that directory, is lost, the conversation's history is gone. This is deliberate in the alpha:
@@ -1653,7 +2338,7 @@ account:
 
 The note is read-only. There is no setting that switches an account into or out of Secure mode.
 Accounts that never chose it see no note; for them the password is normally enough on a new
-machine, and the sign-in asks for the recovery code only if the account's password copy of the key
+machine when using local password login, and sign-in asks for the recovery code if the account's password copy of the key
 is missing or out of date.
 
 ## 6. What the relay can see
@@ -1748,7 +2433,13 @@ needed, and a relay allows a few downloads an hour per account.
 
 To remove yourself from a relay entirely, delete your account: in the desktop app under
 **Settings › Account › Delete account...**, or in a browser at `https://<relay>/account`. Either
-asks for your account password, and neither can be undone. Deleting removes, on that relay:
+requires confirmation, and neither can be undone. Local accounts can confirm with their relay
+password. Clerk users choose **Open account in browser** from the desktop's deletion controls,
+or visit `/account` directly, sign in, and choose **Confirm with AlayaLab account** before
+deleting. Confirm with the same account; choosing another account leaves the original account
+signed in and refuses deletion.
+The browser confirmation expires after five minutes. Deleting the CADRE account does not delete
+your AlayaLab/Clerk account. Deleting removes, on that relay:
 
 - your devices and every sign-in: every copy of the app signed in as you stops working on that
   relay, and the membership has to be removed from it (the device you deleted from does that
@@ -1839,6 +2530,18 @@ few controls that are visible but do nothing. [Troubleshooting](./troubleshootin
 symptoms and fixes: a stale build, an agent CLI CADRE cannot find, a relay that will not answer,
 and a session stuck on `starting`.
 
+To prepare feedback, open **Settings → About → Prepare feedback**. Enter a subject and
+what happened, optionally include the current diagnostics, and choose a screenshot from your
+computer. **Review report** shows the redacted text; changing any field or attachment requires
+another review. Screenshots are decoded and saved as PNG without the original filename or
+metadata, but their visible contents are not redacted. Check the image before sharing it.
+PNG, JPEG and WebP inputs are limited to 5 MiB and 16 million pixels.
+
+**Save report (.json)** exports the reviewed text and selected image locally. **Open issue
+tracker** opens GitHub without sending the report; attach the saved file yourself. Nothing is
+uploaded automatically. Closing the dialog discards its draft. Diagnostics arriving after review
+are included only if you press **Review report** again.
+
 When you report a problem, include the diagnostics bundle: **Settings → About → Copy
 diagnostics**, or the same button on an error screen. It shows you everything it will copy, and
 lets you edit it, before anything reaches the clipboard. Common token shapes and paths under your
@@ -1847,3 +2550,103 @@ home directory at all, so read it and remove anything you would rather not share
 crash reports of its own. From the command line, `cadre --version` and
 `cadre daemon logs --lines 50` cover most of the same ground.
 Issues go to <https://github.com/AlayaGear/gear-cadre/issues>.
+
+### Draw with the native Codex ChatGPT sign-in
+
+In **2D Asset Studio → AI & History → Run with**, choose **Native Codex · ChatGPT limits**.
+Use **Check native Codex** to verify the local CLI's ChatGPT sign-in and advertised image
+capability. It spends no generation usage. Choose **Generate new asset** or **Modify current
+image / selection**, describe one static image, and confirm the included-limit notice before
+starting. No API key is used by this route, and failures never switch it to the API provider.
+
+Review the candidate before accepting edits. **Retained native requests** keeps completed
+results after closing and reopening Studio, and shows cancellation, quota and interrupted
+outcomes. A restart does not replay unfinished work. Use **Review retained image** to download
+it again, **Use as next reference** to guide a later image, **Place as reference** for the
+reference folder, or **Import into Game Assets** for an explicit asset copy. Requirement
+bindings and runtime integration remain separate catalogue actions. **Discard retained
+request** removes Cadre's retained result while preserving copies already placed in the project.
+Native Codex originals remain in its own storage; manage those separately.
+
+This option currently requires macOS or Linux. Built-in image generation counts toward general
+Codex usage limits; images use included limits 3–5 times faster on average than comparable
+turns without images. Cancelling may still consume usage. See
+[known limitations](./known-limitations.md) for output and retention bounds.
+## Gear Zero account and asset access
+
+The Gear Zero plugins offer Production (`https://gearzero.ai`), Legacy production
+(`https://zero.alayalab.ai`), Staging and local development. Credentials stay separate for each
+origin; switching to Production does not reuse a legacy token.
+
+From a local macOS connection, open **Asset Library** on the machine to browse, or on a project
+to import. Gear Zero decides whether the account may browse/search the shared library. An account
+with generation access can also enter a known **Asset ID** and open its own generated assets;
+the server checks access to each ID. This does not enable generation in this panel.
+
+Details show the current download cost and ownership. Previewing does not purchase an asset.
+Import is enabled only when Gear Zero explicitly reports a zero cost and allows reuse. Positive,
+missing or invalid prices disable import. Original bytes are checked for size and SHA-256, and
+existing project files are never overwritten.
+
+If the account supports coin billing, the wallet shows Gear Zero's balance and latest 20 valid
+movements. Expand it to inspect the last read, then select **Refresh wallet** for a new read;
+returning focus to the panel also refreshes. A failed read is labeled and never becomes a zero balance.
+For a paid asset, choose **Review purchase**. The host shows a freshly read exact price, account,
+environment and balance, and always asks before spending. Buying adds account ownership only;
+choose **Import into project** afterwards. A failed download or local import does not refund a
+purchase or remove ownership.
+
+A lost purchase reply or restart will not cause an automatic repeat. Use **Refresh ownership**;
+when Gear Zero reports a zero price, import may proceed. If it still reports a paid price, check
+Gear Zero: this version refuses another submission for that account/origin/asset. It retains up
+to 256 local purchase intents permanently, including successful purchases, across accounts and
+environments. There is no cleanup UI; new purchases are refused if storage is full or unreadable.
+General plugin approval settings never skip purchase confirmation. Coin-balance purchases are unavailable. Finite chat and native build generation allowances are described below.
+
+## Gear Zero chat generation allowance
+
+Open Asset Library from the target chat or native build’s original project on the local macOS desktop and connect your existing Gear Zero account. The server must advertise asset generation and coin billing. Choose the chat or native build under **Generation budget**, expand its allowance, set a finite total from 0 to 200 coins, and choose **Review allowance** or **Review +50 coins**. The host confirmation names the native chat or build, project, account, environment, existing spending, pending holds and resulting remainder. Build confirmation also identifies the owner and machine. This grants a local spending limit; it does not buy coins or submit a job. Each purse starts at zero. Switching the selector never transfers funds.
+
+The panel generates a text-only image at the displayed server price. Gear Zero generation tools and reviewed Toolbox requests also support the existing image, model, video and audio operation vocabulary, including supported local-file uploads. Server capabilities and parameter checks determine availability. Native build workers share their build’s purse automatically; they cannot select another build or draw an ordinary chat’s funds. Uploads retain the invoking worker’s own checkout access. Agent write-tool approvals still apply. Read an existing request to check its job; a new Generate click starts different work. Generated asset IDs can be opened in the library and imported separately.
+
+Limits count prior spending and pending holds across restarts, lower limits and regrants. **Revoke allowance** stops new admission; already admitted requests may still charge. A changed login requires a new reviewed grant without resetting spending. A lost/malformed submit reply retains its hold and is never automatically submitted again. Only a matching, previously accepted job with a server-confirmed refund restores that amount, once. Check Gear Zero directly if no job ID was returned.
+
+A chat purse belongs to one server, account, native chat and canonical workspace. A build purse belongs to one server, account, native build, original project, owner and machine. Other builds and ordinary chats have separate purses. Stop, wrapping, stale native custody or disabling the native build plugin prevents new build grants and dispatches; retained requests remain readable and confirmed refunds restore their original purse. Requests from a stopped/rebound agent registration cannot be newly admitted. The native journal retains up to 64 purses and 512 permanent request records (8 MiB); exhaustion stops new admission while keeping existing reconciliation and revocation available. There is no history eviction or reset button. Keep the daemon state when moving machines; deleting it loses the local limit and request history. Automatic spending is available only through the separate Settings decision below; natural-language requests alone never grant funds.
+### Gear Zero automatic spending
+
+On the local macOS desktop, open **Settings → Account → Gear Zero automatic spending** after connecting Gear Zero in Asset Library. Automatic spending starts off. Choose **Review unlimited automatic spending**, read the account, environment, machine and balance, then choose **Enable unlimited automatic spending** in Cadre’s host dialog. Opening Settings or reviewing without confirming authorizes nothing. Neither agents nor plugin frames can enable this setting.
+
+This grants generation requests from chats, native builds, Toolbox and game ideas on this machine access to the reviewed account **without a total coin limit**, including requests that exceed the finite 200-coin ceiling. The real account balance, unresolved account holds, server capabilities, native workspace/build custody and agent tool approvals still apply. Library purchases retain their separate review. Enabling this setting neither buys coins nor starts a generation.
+
+While enabled for the current login, automatic funding takes precedence over finite chat, build and message funding, including a zero or paused message budget. Finite spending records remain separate; changing or revoking a finite allowance does not disable automatic spending. The message control displays this exception. Use **Disable automatic spending for [account]** in Settings to stop new automatic dispatches. Admitted requests may still charge. Existing jobs remain readable by their original funding identity, and confirmed refunds return once to their original automatic purse. Asset Library shows eight retained requests per page; use **Older requests** and **Newer requests** to browse prior funding modes.
+
+The decision persists in this daemon state profile across restarts and is bound to the reviewed server, account and login credential. A changed login pauses the retained decision until you review it again; you can disable a retained decision without signing in. Refresh Settings after a lost reply before deciding whether to try again; Cadre never retries the confirmation automatically. Settings retains at most 16 account/environment decisions, and automatic history shares the journal’s 64-purse, 512-request and 8 MiB limits. Exhaustion stops new admission rather than discarding history. Keep the daemon state when moving machines.
+
+### Gear Zero message coins
+
+In a local macOS SDK chat with Gear Zero Assets enabled, expand **Message coins** below the composer and select **Review message coins on Send**. **Proposed coins per message** saves only a proposed default, initially zero and bounded to 200. It never authorizes future messages. A nonzero Send opens Cadre’s own review with the complete exact text, chat, canonical project, machine, Gear Zero account and environment, total, existing spend/holds, remainder and current balance. Approve **Send with message allowance** to submit those exact words once. Attachments, mentions, terminal input and fork drafts use ordinary Send.
+
+A zero-coin reviewed Send records the same exact native provenance without a spending dialog. Submitted or queued input is not accepted input. Cadre activates a message purse only after the native SDK adapter reports consumption and the receipt is durable. Pending steers, uncertain sends, mixed ordinary/reviewed batches, overlaps and stale native registrations pause funding. Beginning a new delivery invalidates prior message funding; an ordinary Send never silently falls back to an old standing allowance. Reviewing a new standing chat allowance in Asset Library explicitly leaves message mode. Native build workers continue to use their own build purse.
+
+For a spoken grant, enter an exact substring of the current accepted message under **Exact words from this accepted message**, choose a total and press **Review spoken grant**. The agent can also propose an exact quotation and amount with `propose_message_coins`; the proposal appears here but authorizes nothing. The default proposal is 50 coins and the maximum is 200. Cadre requires a fresh owner review even when setting zero. Quotes are case-sensitive literal substrings of at most 200 characters, and the accepted message must be less than an hour old. The total replaces that message’s previous total while preserving spend and pending holds; it does not add another purse. A job’s `messageId` keeps subsequent reconciliation and confirmed refunds attached to its original message after newer input.
+
+**Revoke message allowance** stops new admission for the displayed receipt. Existing paid dispatches may still charge. Cancelling review retains the exact draft with an explicit **Send without a message grant** action. An uncertain submit result retains the text for inspection, never automatically resends it and offers no immediate fallback Send. Check the conversation and native receipt before deciding what to do next. Restart preserves receipts and message mode but pauses funding until fresh accepted input or a fresh owner review; previous process registrations cannot resume it.
+
+Receipts contain exact message text in private local daemon storage. Text is limited to 32 KiB, with 512 permanent receipts, 64 tracked sessions and 8 MiB total storage; the spending journal separately retains at most 64 purses and 512 requests. Capacity or storage failure stops new reviewed submission without deleting history. Ordinary sending remains available. Preserve this state when moving machines; there is no receipt eviction or reset UI.
+
+### Native writer custody during Git operations
+A native build coordinator can reserve a folder while it changes Git state and publishes the
+result. Starting or awakening a Cadre agent in that folder, its parents or its children refuses
+until custody is released. A session whose shutdown cannot be confirmed keeps the folder
+fenced even after its chat stream ends. See [native writer custody limitations](./known-limitations.md#native-writer-custody) before retrying an uncertain operation.
+## Project Coordinator
+Enable Project Coordinator in the plugin store and open it for a project or project chat. It currently requires the local machine owner on macOS/Linux and a clean named Git branch. Create a working thread, choose Claude or Codex and write the request, then press **Start worker**. Each thread uses its own branch and worktree. Ordinary chat approvals still apply; workspaces use the owner's process access.
+Record progress and decisions in the thread. **Stop and checkpoint** waits for native shutdown and records the before/after revisions plus committed and uncommitted changed paths. It never commits or resets dirty files. Prepare another turn after checkpointing. Resolve a completed thread or delete it from the list; records, branches, worktrees and preservation refs remain, and reopening restores the same thread.
+**Preview landing** freezes the destination branch and both revisions. **Land reviewed changes** rechecks them and advances that branch only when the destination is an ancestor of the source. Divergence requires **Prepare repair thread**, which merges in a new worktree. Resolve and commit its conflicts there, then checkpoint and preview again. Both original commits must remain in its ancestry.
+Git results describe source changes; inspect the worker's test evidence separately before treating a game as ready. This explicit coordinator does not run timed builds. Interrupted dispatches are never automatically resent. Uncertain processes and native-stop failures retain project custody until reconciled. After a daemon interruption, personally stop every worker process before using **Acknowledge manual worker shutdown**; this records your assertion and still requires a fresh checkpoint. Stop any native chat writing in the original project before landing. Mutations require Cadre’s own confirmation; after an uncertain response, refresh before acting again.
+## Phone Check (desktop simulation)
+Enable **Phone Check** in the Plugin Store and open it from a local owner workspace or chat on the Mac desktop. Installed Google Chrome and Cadre's configured Node runtime are required. Select the public output folder and HTML entry, then run the full phase program: 15 seconds untouched, 30 seconds of play, up to four cooperative named starts for 15 seconds each, and 90 seconds of long play. Shorter profiles are explicitly partial. Each run uses a fresh hidden browser at 844 × 390 and 4× CPU slowdown, frozen export bytes, seed 7, real keyboard holds and central touch taps. Authored `data/touch.json` keys are used when available. Game reset/start/seed support and readback are game-reported; unsupported seeding is shown explicitly.
+The live game image and receipt bind actions, observations, timestamps and PNG hashes to the exact frozen export revision. JS heap and main-thread workload come from Chrome; animation callbacks and tracked WASM/audio/canvas allocations are partial instrumentation. GPU/process memory is unavailable. Long-play heap growth needs at least 60 seconds of measured long play and is not a memory-leak verdict. Nothing here establishes physical-phone performance, heat, battery use or crash safety.
+Receipts live in the daemon's private native state, rather than writable project JSON. Cadre retains up to 64 receipts, eight PNGs per receipt, and four playable sources within 512 MiB; expired source bytes fail explicitly. Active checks reserve their source budget first. One check per canonical workspace and two per machine are enforced across same-user daemons with kernel locks. Stopping/failing a run preserves previous completed reports; a closed panel can leave its bounded run active. Disable the plugin or stop the check to cancel it.
+**Automatically check successful builds** is an explicit per-project opt-in. Game Preview passes the already-frozen successful build directly to the same native checker. Its optional **Build exact source commit** checkbox requires a clean repository root and builds the quoted commit in a private detached checkout, without copying/linking `node_modules` or installing dependencies. Use a self-contained script or installed global tools. Tracked source and checkout HEAD are checked afterward. Only that path supplies a source-commit proof; a folder capture or ordinary build records content identity without claiming a commit produced it. Build scripts still run with your account's access.
+Inside a chat, **Ask agent to fix** re-reads the selected native completed report and uses the normal confirmed delegation flow for that chat. **Copy fix request** gives you text to paste elsewhere. Checks do not start model inference or paid remediation. Review changes, repeat the same check, and test on actual phones before making phone claims. Retained sources can be reopened through Game Preview by a host feature that offers the receipt handoff; the plugin receives run metadata, never a player bearer URL.

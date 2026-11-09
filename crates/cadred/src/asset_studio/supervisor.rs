@@ -480,7 +480,7 @@ impl Supervisor {
                 >= IDLE_SHUTDOWN_MS
     }
 
-    fn admits(&self, generation: u64) -> bool {
+    pub(super) fn admits(&self, generation: u64) -> bool {
         self.state.enabled.load(Ordering::SeqCst)
             && self.state.generation.load(Ordering::SeqCst) == generation
     }

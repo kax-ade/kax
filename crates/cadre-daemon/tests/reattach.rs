@@ -271,6 +271,7 @@ fn sdk() -> BindingSpec {
         vendor: Vendor::Claude,
         mode: SessionMode::Sdk,
         model: None,
+        profile_id: None,
         permission_mode: None,
         endpoint: None,
         mcp: None,

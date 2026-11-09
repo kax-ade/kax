@@ -1,0 +1,19 @@
+Independent fresh Codex session; inline artifacts only. Claude was attempted first but returned 503 (no available accounts).
+
+1. **P2 — Late selection replies overwrite another run’s playing status.**
+   `proof-view.ts / ProofPanel.refresh`: `this.selection = await ...` assigns before checking `generation`. Refresh A can await selection, refresh B can finish, then A’s reply overwrites B’s selection despite subsequently returning. B can display A’s captured build as currently playing. Await into a local variable, check run/generation, then assign.
+
+2. **P2 — An old poll can roll back a completed mutation.**
+   `execution-view.ts / ExecutionView.pollRun`: the guards check only `busy` and run ID. A poll can read revision N, overlap an action that completes revision N+1, then resume after `busy` becomes false and assign N. This regresses displayed state and makes the next mutation use a stale revision. Capture an operation generation and reject superseded polls; also prevent revision regression.
+
+3. **P2 — Context invalidation is not retained during consent preparation.**
+   `gameBuildProofBridge.ts / judge.start, current`: cleanup registration and invalidation watching begin only after `run.read` and both image reads. Permission or anchor loss followed by restoration during those awaits leaves no recorded invalidation; all later checks can pass and the old request reaches confirmation. Establish cleanup and a sticky invalidation guard before the first await, tied to the identity/anchor generation, and retain it through dispatch.
+
+4. **P2 — Failed polling leaves historical evidence labeled current indefinitely.**
+   `execution-view.ts / pollRun`; `proof-view.ts / ProofPanel.render`: a failed `run.read` only sets the execution error, leaving cached selection and images intact. Likewise, `uncertain` stops subsequent polling. A detached player or ended worker can therefore remain labeled “Currently playing” or “Latest native game frame.” Invalidate current-status claims on refresh failure or suspended polling, or render them explicitly as timestamped observations.
+
+5. **P2 — Prompt and reply digests are displayed without verifying their contents.**
+   `proof-model.ts / parseJudgment`: `digest()` checks only hexadecimal syntax. Changing `prompt`, or changing both `rawReply` and the matching appraisal, while retaining the previous hashes still passes parsing. The UI then presents incorrect provenance hashes. Recompute SHA-256 over the defined text encoding before publishing verified judgments or using their hashes in the consent surface.
+
+6. **P3 — JSON serialization can conceal invalid numeric scores in the retained reply.**
+   `proof-model.ts / parseJudgment / comparison`: `JSON.parse` accepts `1e400` as `Infinity`, and `JSON.stringify` converts it to `null`. A retained reply containing that score consequently compares equal to an appraisal containing `score: null`, although the reply did not report an unknown score. Validate the parsed reply against the same score schema before comparison, rejecting nonfinite and out-of-range numbers.

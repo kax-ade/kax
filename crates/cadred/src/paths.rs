@@ -2583,8 +2583,8 @@ pub fn plugins_path(state_dir: &Path) -> PathBuf {
 /// present is harmless to leave here: it is simply absent from `machine.plugins.result` the next
 /// time it is joined against the roster, rather than a stale key the roster has to explain.
 ///
-/// Every plugin starts **disabled**: an id absent from `enabled` — including every id, on a machine
-/// that has never written this file — is off. That is why the type has no separate "unset" state.
+/// An id absent from `enabled` is off. Startup migrations seed Core, Git/GitHub and the built-in
+/// providers once; their version stamps preserve later Disable choices.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct StoredPlugins {
     #[serde(default)]
@@ -2602,6 +2602,9 @@ pub struct StoredPlugins {
     /// the `cadre.git-panel` plugin, so Git (and GitHub with it) was turned on everywhere once.
     #[serde(default)]
     pub git_default_version: u8,
+    /// `1` once [`migrate_core_default`] has enabled the bundled session overview.
+    #[serde(default)]
+    pub core_default_version: u8,
     #[serde(default)]
     pub enabled: std::collections::BTreeSet<String>,
     /**
@@ -2777,6 +2780,38 @@ pub fn set_plugin_enabled(
         }
         Ok(true)
     })
+}
+
+/// Individual packaged-skill preferences; missing means all are enabled. Malformed state is an
+/// error so callers can fail closed rather than silently undoing a person's disable choices.
+///
+/// # Errors
+/// An unreadable or malformed existing file.
+pub fn read_disabled_skills(
+    state_dir: &Path,
+) -> std::io::Result<std::collections::BTreeSet<String>> {
+    Ok(read_plugin_json(&state_dir.join("agent-skills.json"))?.unwrap_or_default())
+}
+
+/// Change exactly one stable package/name key under the same cross-process lock as plugin writes.
+///
+/// # Errors
+/// An unreadable existing preference file or a failed atomic write.
+pub fn set_skill_enabled(
+    state_dir: &Path,
+    plugin: &str,
+    skill: &str,
+    enabled: bool,
+) -> std::io::Result<()> {
+    let _guard = lock_plugin_writes(state_dir)?;
+    let mut disabled = read_disabled_skills(state_dir)?;
+    let key = format!("{plugin}/{skill}");
+    if enabled {
+        disabled.remove(&key);
+    } else {
+        disabled.insert(key);
+    }
+    publish_json(&state_dir.join("agent-skills.json"), &disabled, true)
 }
 
 /// Turn one plugin on or off **and record that any pending permission question is answered**.
@@ -3092,6 +3127,21 @@ pub fn migrate_provider_split(state_dir: &Path) -> std::io::Result<()> {
             stored.enabled.insert(id.to_string());
         }
         stored.provider_split_version = 1;
+        Ok(true)
+    })?;
+    Ok(())
+}
+
+/// Enable Core's session overview once, preserving later disables and pending permission answers.
+pub fn migrate_core_default(state_dir: &Path) -> std::io::Result<()> {
+    update_enabled_plugins(state_dir, |stored| {
+        if stored.core_default_version >= 1 {
+            return Ok(false);
+        }
+        if !stored.awaiting_permission_answer.contains_key("cadre.core") {
+            stored.enabled.insert("cadre.core".into());
+        }
+        stored.core_default_version = 1;
         Ok(true)
     })?;
     Ok(())

@@ -154,6 +154,73 @@ mod platform {
             }
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn windows_sets_a_real_system_power_request() {
+            const PROBE: &str = "CADRE_TEST_WINDOWS_POWER_PROBE";
+            if std::env::var_os(PROBE).is_none() {
+                use std::os::windows::process::CommandExt as _;
+                let mut command = cadre_process::command(std::env::current_exe().unwrap());
+                command.creation_flags(0x0800_0000);
+                let result = command
+                    .args([
+                        "--exact",
+                        "power::platform::tests::windows_sets_a_real_system_power_request",
+                        "--nocapture",
+                    ])
+                    .env(PROBE, "1")
+                    .output()
+                    .unwrap();
+                assert!(
+                    result.status.success(),
+                    "{}{}",
+                    String::from_utf8_lossy(&result.stdout),
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                return;
+            }
+            fn handles() -> u32 {
+                use windows_sys::Win32::System::Threading::{
+                    GetCurrentProcess, GetProcessHandleCount,
+                };
+                let mut count = 0;
+                // SAFETY: the pseudo-handle denotes this process, and count is a valid output.
+                assert_ne!(
+                    unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut count) },
+                    0
+                );
+                count
+            }
+            // No other tests run in the probe process, so their handles cannot affect the count.
+            let baseline = handles();
+            for _ in 0..3 {
+                let guard = SleepInhibitor::acquire().expect("Windows system power request");
+                assert_eq!(handles(), baseline + 1);
+                // SAFETY: this test owns the live request. Clearing must succeed only after
+                // acquire activated it; restore it before the guard's normal release path.
+                unsafe {
+                    assert_ne!(
+                        PowerClearRequest(guard.0, PowerRequestSystemRequired),
+                        0,
+                        "{}",
+                        std::io::Error::last_os_error()
+                    );
+                    assert_ne!(
+                        PowerSetRequest(guard.0, PowerRequestSystemRequired),
+                        0,
+                        "{}",
+                        std::io::Error::last_os_error()
+                    );
+                }
+                drop(guard);
+                assert_eq!(handles(), baseline, "the native request handle leaked");
+            }
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

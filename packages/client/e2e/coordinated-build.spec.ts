@@ -1,0 +1,36 @@
+import { test, expect } from "./_fixtures.js";
+import { gotoScenario } from "./_ready.js";
+import { mkdirSync } from "node:fs";
+test.beforeAll(() => { mkdirSync("screenshots", { recursive: true }); });
+test("execution frame separates exact check evidence from landing and asks host confirmation", async ({ page }) => {
+  await gotoScenario(page, "coordinated-build-dark");
+  await page.getByRole("button", { name: /^Maximize (Top|Right) Pane/ }).click();
+  const view = page.frameLocator('iframe[title="Run Game Build"]');
+  await view.getByRole("button", { name: "Improve player movement · ready-to-land", exact: true }).click();
+  await expect(view.getByRole("heading", { name: "Configured check evidence", exact: true })).toBeVisible();
+  await expect(view.locator("pre").filter({ hasText: "smoke: Passed" })).toBeVisible();
+  await expect(view.getByText("Worker completion, integration, command checks and landing are separate facts. Command checks do not measure gameplay or visual quality; native vision appraisals are listed separately below.", { exact: true })).toBeVisible();
+  await expect(view.locator("pre").filter({ hasText: "Landed: None" })).toBeVisible();
+  await view.locator("pre").filter({ hasText: "Landed: None" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "screenshots/coordinated-build-dark.png" });
+  await view.getByRole("button", { name: "Land exact checked integration", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Allow once", exact: true }).click();
+  await expect(view.getByRole("button", { name: "Land exact checked integration", exact: true })).toHaveCount(0);
+  await expect(view.getByText(/Exact checked integration landed by guarded fast-forward/)).toBeVisible();
+});
+test("light narrow acceptance form revokes acceptance immediately when a setting changes", async ({ page }) => {
+  await page.setViewportSize({ width: 760, height: 1000 });
+  await gotoScenario(page, "coordinated-build-light");
+  await page.getByRole("button", { name: /^Maximize (Top|Right) Pane/ }).click();
+  const view = page.frameLocator('iframe[title="Run Game Build"]');
+  await expect(view.getByRole("heading", { name: "Accept a coordinated build", exact: true })).toBeVisible();
+  await expect(view.locator("html")).not.toHaveClass(/dark/);
+  const start = view.getByRole("button", { name: "Accept and start lead planning", exact: true });
+  await expect(start).toBeDisabled();
+  const acceptance = view.getByLabel("I accept this frozen provider, time ceiling, worker limit, check commands and landing choice", { exact: true });
+  await acceptance.check(); await expect(start).toBeEnabled();
+  await view.getByLabel("Build title", { exact: true }).fill("Improve camera framing");
+  await expect(acceptance).not.toBeChecked(); await expect(start).toBeDisabled();
+  await acceptance.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: "screenshots/coordinated-build-light.png" });
+});

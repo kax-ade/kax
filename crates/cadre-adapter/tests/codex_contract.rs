@@ -390,15 +390,10 @@ fn extract(dir: &Path, contract: &[MethodSpec]) -> Result<Value, String> {
         }) else {
             continue; // absent: `evaluate` reports the method, and its claims are not evaluated.
         };
-        let params_ref = entry["properties"]["params"]["$ref"]
-            .as_str()
-            .map(str::to_string);
-
-        let params: Option<(Value, Value)> = params_ref
-            .as_ref()
-            .map(|r| (json!({ "$ref": r }), defs.clone()));
-        let result: Option<(Value, Value)> = params_ref
-            .as_ref()
+        let params_node = entry["properties"].get("params");
+        let params = params_node.map(|node| (node.clone(), defs.clone()));
+        let result = params_node
+            .and_then(params_reference)
             .and_then(|r| response_schema(dir, r.rsplit('/').next().unwrap_or_default()));
 
         for (at, schema) in [(At::Params, params), (At::Result, result)] {
@@ -411,7 +406,22 @@ fn extract(dir: &Path, contract: &[MethodSpec]) -> Result<Value, String> {
                 }
                 Some((node, defs)) => {
                     let mut walk = Walk::new(&defs);
-                    let alternatives = walk.alternatives(&node);
+                    let mut alternatives = walk.alternatives(&node);
+                    // CADRE writes params/results as objects. A nullable object has
+                    // one authored shape; null carries no object requirements.
+                    if spec.role.authors(at)
+                        && alternatives.iter().any(|a| {
+                            a.types
+                                .as_ref()
+                                .is_some_and(|types| types.contains("object"))
+                        })
+                    {
+                        alternatives.retain(|a| {
+                            !a.types
+                                .as_ref()
+                                .is_some_and(|types| types.len() == 1 && types.contains("null"))
+                        });
+                    }
                     let required: Vec<String> = alternatives
                         .first()
                         .map(|a| a.required.iter().cloned().collect())
@@ -471,6 +481,86 @@ fn method_name_of(branch: &Value, defs: &Value) -> Option<String> {
         }
     }
     None
+}
+
+/// Nullable params use `anyOf: [$ref, null]` instead of a direct reference. A
+/// response name is unambiguous only when the wrappers contain one params type.
+fn params_reference(node: &Value) -> Option<&str> {
+    if let Some(reference) = node["$ref"].as_str() {
+        return Some(reference);
+    }
+    let branches = node
+        .get("anyOf")
+        .or_else(|| node.get("oneOf"))?
+        .as_array()?;
+    let mut non_null = branches.iter().filter(|branch| branch["type"] != "null");
+    let reference = params_reference(non_null.next()?)?;
+    non_null.next().is_none().then_some(reference)
+}
+
+#[test]
+fn only_nullable_wrappers_identify_a_single_response_schema() {
+    let reference = json!({"$ref":"#/definitions/FooParams"});
+    for other in [
+        json!({"type":"object"}),
+        json!({"type":"string"}),
+        json!({"$ref":"#/definitions/BarParams"}),
+    ] {
+        assert!(params_reference(&json!({"anyOf":[reference,other]})).is_none());
+    }
+    assert_eq!(
+        params_reference(&json!({"anyOf":[reference,{"type":"null"}]})),
+        Some("#/definitions/FooParams")
+    );
+}
+
+#[test]
+fn nullable_params_still_project_their_response_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    for role in [
+        Role::ClientRequest,
+        Role::ClientNotification,
+        Role::ServerRequest,
+        Role::ServerNotification,
+    ] {
+        let schema = if role == Role::ClientRequest {
+            json!({"oneOf":[{"properties":{"method":{"const":"account/rateLimits/read"},"params":{"anyOf":[{"$ref":"#/definitions/GetAccountRateLimitsParams"},{"type":"null"}]}}}],"definitions":{"GetAccountRateLimitsParams":{"type":"object","properties":{"capability":{"type":"boolean"}},"required":["capability"]}}})
+        } else {
+            json!({"oneOf":[]})
+        };
+        std::fs::write(
+            dir.path().join(role.union_file()),
+            serde_json::to_vec(&schema).unwrap(),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        dir.path().join("GetAccountRateLimitsResponse.json"),
+        serde_json::to_vec(&json!({"type":"object","properties":{"rateLimits":{"type":"object"}}}))
+            .unwrap(),
+    )
+    .unwrap();
+    let spec = CONTRACT
+        .iter()
+        .find(|spec| spec.method == "account/rateLimits/read")
+        .unwrap();
+    let snapshot = extract(dir.path(), std::slice::from_ref(spec)).unwrap();
+    assert_eq!(
+        snapshot["paths"]["ClientRequest|account/rateLimits/read|result|rateLimits"]["present"],
+        true
+    );
+    assert_eq!(
+        snapshot["objects"]["ClientRequest|account/rateLimits/read|params"]["present"],
+        true
+    );
+    assert_eq!(
+        snapshot["objects"]["ClientRequest|account/rateLimits/read|params"]["alternatives"],
+        1
+    );
+    assert!(evaluate(std::slice::from_ref(spec), &snapshot)
+        .iter()
+        .any(|finding| finding.code == FindingCode::RequiredUnwritten
+            && finding.subject == "params.capability"));
 }
 
 /// The response schema for a params type, by the generator's own naming convention

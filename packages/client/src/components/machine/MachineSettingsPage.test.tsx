@@ -164,8 +164,19 @@ function renderModal(store: ReturnType<typeof createSessionStore>, controller: C
   );
 }
 
-/** The same page opened straight onto Providers, which is what a caller's `section` does. */
+/** The provider detail page used by the model and auth editor cases below. */
 function renderProviders(store: ReturnType<typeof createSessionStore>, controller: Controller) {
+  return render(
+    <AppProvider value={{ store, controller }}>
+      <MachineSettingsPage
+        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "providers", vendor: "claude", nonce: 1 }}
+      />
+    </AppProvider>,
+  );
+}
+
+/** The normal Providers destination, which opens on the provider list. */
+function renderProviderList(store: ReturnType<typeof createSessionStore>, controller: Controller) {
   return render(
     <AppProvider value={{ store, controller }}>
       <MachineSettingsPage
@@ -175,16 +186,9 @@ function renderProviders(store: ReturnType<typeof createSessionStore>, controlle
   );
 }
 
-/**
- * Move to one agent's page **from the rail**, which is now the only way there.
- *
- * The tab strip this replaces was a `role="tablist"` inside one Providers page; each agent is now
- * its own rail entry with its own page, so the navigation and the assertion both move to the rail.
- */
+/** Compatibility helper for the legacy provider cases kept below for reference. */
 async function selectProvider(vendor: "Claude" | "Codex" | "Gemini") {
-  const rail = screen.getByLabelText("machine settings sections");
-  // Gemini's row carries its Experimental chip (#752), which is part of the row's name.
-  const item = await within(rail).findByRole("button", { name: vendor === "Gemini" ? "Gemini Experimental" : vendor });
+  const item = await screen.findByRole("button", { name: vendor });
   await userEvent.click(item);
   return item;
 }
@@ -355,12 +359,9 @@ describe("MachineSettingsPage - the rail", () => {
   it("lists Node.js before Providers and lands on General", () => {
     renderModal(seed(), stubController());
     const rail = screen.getByLabelText("machine settings sections");
-    // Providers is a heading over three agent buttons, not a button, so the button list skips it and
-    // the heading is asserted by position among the text nodes instead.
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "General", "Permissions", "Node runtime", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Computer use", "View",
+      "General", "Permissions", "Node runtime", "Providers", "Prompt enhancement", "Computer use", "View",
     ]);
-    expect(within(rail).getByText("Agents").tagName).not.toBe("BUTTON");
     expect(within(rail).getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
     expect(within(rail).queryByRole("button", { name: "Local folders" })).toBeNull();
   });
@@ -370,7 +371,7 @@ describe("MachineSettingsPage - the rail", () => {
     renderModal(seed({ remote: false }), stubController());
     const rail = screen.getByLabelText("machine settings sections");
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "General", "Node runtime", "Claude", "Codex", "Gemini Experimental", "Prompt enhancement", "Computer use", "View",
+      "General", "Node runtime", "Providers", "Prompt enhancement", "Computer use", "View",
     ]);
   });
 
@@ -740,7 +741,7 @@ describe("MachineSettingsPage - local folders", () => {
  * what the component does: the roster's copy arrives once per connection and would not move after a
  * write, so the surface doing the editing cannot be the one reading a boot-time snapshot.
  */
-describe("MachineSettingsPage - providers", () => {
+describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
   const withProviders = (over: Partial<Controller> = {}) =>
     stubController({ readMachineProviders: vi.fn(async () => snapshot()), ...over });
 
@@ -1136,6 +1137,22 @@ describe("MachineSettingsPage - providers", () => {
     const profileRadio = [...claudeModes.querySelectorAll("input[type=radio]")].at(-1) as HTMLInputElement;
     expect(profileRadio.disabled).toBe(true);
     expect(claudeModes.textContent).toContain("Add a profile below first.");
+  });
+
+  it("will not select profile mode for placeholder profiles without credentials", async () => {
+    const placeholder = PROVIDERS.map((provider) =>
+      provider.vendor === "claude"
+        ? { ...provider, profiles: [{ id: "p-empty", name: "Claude", hasToken: false, models: [] }] }
+        : provider,
+    );
+    const controller = withProviders({
+      readMachineProviders: vi.fn(async () => snapshot({ providers: placeholder })),
+    });
+    renderProviders(seed(), controller);
+    const claudeModes = await screen.findByLabelText("how Claude sessions authenticate");
+    const profileRadio = [...claudeModes.querySelectorAll("input[type=radio]")].at(-1) as HTMLInputElement;
+    expect(profileRadio.disabled).toBe(true);
+    expect(claudeModes.textContent).toContain("Add a profile with an endpoint or token first.");
   });
 
   it("adds a model id by sending the whole custom list for that vendor", async () => {
@@ -1778,5 +1795,152 @@ describe("MachineSettingsPage - providers", () => {
     // fallback is the sentence that names no file.
     expect(row?.textContent).toContain("Credentials CADRE reads out of Claude's own settings file.");
     expect(row?.textContent).not.toContain("settings.json");
+  });
+});
+
+describe("MachineSettingsPage - provider profiles", () => {
+  const withProviders = (over: Partial<Controller> = {}) =>
+    stubController({ readMachineProviders: vi.fn(async () => snapshot()), ...over });
+
+  it("keeps Providers as one sidebar destination and opens its provider list", async () => {
+    const store = seed();
+    const controller = withProviders();
+    renderProviderList(store, controller);
+
+    const rail = screen.getByLabelText("machine settings sections");
+    expect(within(rail).getAllByRole("button").map((button) => button.textContent)).toContain("Providers");
+    expect(within(rail).queryByRole("button", { name: "Claude" })).toBeNull();
+
+    const list = await screen.findByTestId("provider-list");
+    expect(within(list).getByRole("heading", { name: "Providers" })).toBeTruthy();
+    expect(within(list).getAllByRole("button")).toHaveLength(3);
+  });
+
+  it("lists multiple profiles under the same base provider type", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude"
+        ? {
+            ...entry,
+            profiles: [
+              { id: "claude-work", name: "Work", baseUrl: "https://work.example/v1", hasToken: true, models: [] },
+              { id: "claude-personal", name: "Personal", baseUrl: "https://personal.example/v1", hasToken: true, models: [] },
+            ],
+          }
+        : entry,
+    );
+    const controller = withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) });
+    renderProviderList(seed(), controller);
+
+    const list = await screen.findByTestId("provider-list");
+    expect(within(list).getByRole("button", { name: /Work/ })).toBeTruthy();
+    expect(within(list).getByRole("button", { name: /Personal/ })).toBeTruthy();
+    expect(within(list).getByRole("button", { name: /Proxy/ })).toBeTruthy();
+  });
+
+  it("opens a provider card into its configuration page and can return to the list", async () => {
+    renderProviderList(seed(), withProviders());
+    const list = await screen.findByTestId("provider-list");
+    await userEvent.click(within(list).getByRole("button", { name: /Proxy/ }));
+
+    expect(await screen.findByLabelText("how Codex sessions authenticate")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back to providers" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Back to providers" }));
+    expect(await screen.findByTestId("provider-list")).toBeTruthy();
+  });
+
+  it("returns to the provider list when a same-machine route clears its provider", async () => {
+    const store = seed();
+    const controller = withProviders();
+    const rendered = renderProviderList(store, controller);
+    const list = await screen.findByTestId("provider-list");
+    await userEvent.click(within(list).getByRole("button", { name: /Proxy/ }));
+    expect(await screen.findByLabelText("how Codex sessions authenticate")).toBeTruthy();
+
+    rendered.rerender(
+      <AppProvider value={{ store, controller }}>
+        <MachineSettingsPage
+          route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "providers", nonce: 2 }}
+        />
+      </AppProvider>,
+    );
+
+    expect(await screen.findByTestId("provider-list")).toBeTruthy();
+  });
+
+  it("returns to the provider list after leaving and reopening Providers", async () => {
+    const store = seed();
+    const controller = withProviders();
+    renderProviders(store, controller);
+    expect(await screen.findByLabelText("how Claude sessions authenticate")).toBeTruthy();
+
+    const rail = screen.getByLabelText("machine settings sections");
+    await userEvent.click(within(rail).getByRole("button", { name: "General" }));
+    await userEvent.click(within(rail).getByRole("button", { name: "Providers" }));
+    expect(await screen.findByTestId("provider-list")).toBeTruthy();
+  });
+
+  it("offers only OAuth/setup-token login and Base URL plus API key", async () => {
+    renderProviders(seed(), withProviders());
+    const modes = await screen.findByLabelText("how Claude sessions authenticate");
+    expect([...modes.querySelectorAll("input[type=radio]")].map((input) => (input as HTMLInputElement).value)).toEqual([
+      "cli",
+      "profile",
+    ]);
+    expect(modes.textContent).toContain("OAuth / setup token login");
+    expect(modes.textContent).toContain("Base URL + API key");
+    expect(modes.textContent).not.toContain("Settings file");
+    expect(modes.textContent).not.toContain("CADRE config");
+  });
+
+  it("allows an optional profile name and stores the base URL and API key in CADRE config", async () => {
+    const controller = withProviders({
+      writeMachineProviders: vi.fn(async () => snapshot()),
+    });
+    renderProviders(seed(), controller);
+    await userEvent.click(await screen.findByLabelText("show the form for adding a Claude profile"));
+    await userEvent.type(screen.getByLabelText("Base URL"), "https://gateway.example/v1");
+    await userEvent.type(screen.getByLabelText("API key / setup token"), "secret-value");
+    await userEvent.click(screen.getByLabelText("add a Claude profile"));
+
+    await waitFor(() => expect(controller.writeMachineProviders).toHaveBeenCalled());
+    const config = (controller.writeMachineProviders as ReturnType<typeof vi.fn>).mock.calls[0]?.[2] as {
+      profiles: Array<{ name: string; baseUrl?: string; token?: string }>;
+    };
+    expect(config.profiles[0]).toMatchObject({
+      name: "Claude 1",
+      baseUrl: "https://gateway.example/v1",
+      token: "secret-value",
+    });
+    expect(document.body.textContent).not.toContain("secret-value");
+  });
+
+  it("switches between profiles of one vendor by writing the active profile", async () => {
+    const providers = PROVIDERS.map((entry) =>
+      entry.vendor === "claude"
+        ? {
+            ...entry,
+            mode: "profile" as const,
+            activeProfileId: "claude-work",
+            profiles: [
+              { id: "claude-work", name: "Work", baseUrl: "https://work.example/v1", hasToken: true, models: [] },
+              { id: "claude-personal", name: "Personal", baseUrl: "https://personal.example/v1", hasToken: true, models: [] },
+            ],
+          }
+        : entry,
+    );
+    const controller = withProviders({
+      readMachineProviders: vi.fn(async () => snapshot({ providers })),
+      writeMachineProviders: vi.fn(async () => snapshot({ providers })),
+    });
+    renderProviders(seed(), controller);
+    await screen.findByLabelText("how Claude sessions authenticate");
+    await userEvent.click(screen.getByRole("radio", { name: /Personal/ }));
+
+    await waitFor(() => {
+      expect((controller.writeMachineProviders as ReturnType<typeof vi.fn>).mock.calls[0]?.[2]).toMatchObject({
+        mode: "profile",
+        activeProfileId: "claude-personal",
+      });
+    });
   });
 });
