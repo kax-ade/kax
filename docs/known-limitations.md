@@ -47,13 +47,21 @@ unchanged.
 
 ## Game Library
 
-[Game Library](./user-guide.md#game-library-starters-and-existing-folders) stores organization, covers and the default games directory in this client's IndexedDB, separated by connection/machine/viewer. There is no cross-device sync; clearing browser data loses that organization while retaining machine game files/manifests. Up to 200 entries and 512 KiB metadata are stored. Covers accept PNG/JPEG/WebP up to 512 KiB, 4096 pixels per side and 16 megapixels. Mutations require Web Locks; arbitrary folder inspection requires an updated daemon and machine-owner access.
+[Game Library](./user-guide.md#game-library-starters-and-existing-folders) stores organization, local display-name/cover overrides and the default games directory in this client's IndexedDB, separated by connection/machine/viewer. There is no cross-device sync; clearing browser data loses that organization while retaining machine game files/manifests. Up to 200 entries and 512 KiB metadata are stored. Covers accept PNG/JPEG/WebP up to 512 KiB, 4096 pixels per side and 16 megapixels. Mutations require Web Locks; arbitrary folder inspection requires an updated daemon and machine-owner access.
 
 Inspection scans selected/immediate-child game roots and bounds nested-repository/configuration discovery to 4,000 entries and 6 levels, reporting incomplete trees. Explicit trust covers the whole named scope, not a frozen content signature; normal Send/tool approvals still govern agent execution. Inspection uses the existing Git/Perforce detection probes and shows their warnings. The existing filesystem check-then-use symlink race remains; exclusive creation prevents replacement of existing target files. Adoption performs no Git conversion, dependency install or project-hook execution. Partial folders are retained for manual inspection, with no automatic repair/cleanup. Resolve a retained-folder notice by inspecting and explicitly adopting/restoring that folder before another creation or adoption can write into a different path. Copied duplicate manifest IDs and replaced/missing retained manifests are refused; there is no fork-ID UI yet. An authorized Open may leave its non-destructive project registration after the frame closes or connection changes; it will not create a stale draft. If storage remains unavailable during failure recording, the saved operation can remain marked as interrupted or running; its retained folder path is still shown. Original starters are minimal starting points; Godot launch and gameplay are separate from creating files.
 
 An unresolved folder notice can be explicitly dismissed with **Dismiss notice and keep files**.
 This forgets its recovery notice only; it never deletes, repairs or changes the folder. Copy
 the shown path before dismissing it if you want to inspect the retained files later.
+
+## Game Design
+
+[Game Design](./user-guide.md#game-design-in-project-files) edits game files, rather than syncing separate browser metadata. Local drafts last while the frame remains open; save before closing. A valid game manifest and a relative `NOTES.md` are required. Legacy Ideas references can be read up to 4 MiB. New images are static PNG/JPEG/WebP, up to 512 KiB and 16 million pixels; 24 linked references, 96 retained upload files and 32 MiB retained images are allowed. Files are never deleted automatically; manage retained files outside the editor when full. Language/leaderboard settings are design plans, not translations, published score services or a runtime settings contract.
+
+The service refuses linked paths, special files and hardlinked write targets, bounds reads, and rechecks fingerprints/file identity before atomic replacement. Portable Node paths cannot prevent a malicious concurrent process swapping directory components during reads/opens/replacements or writing after the final check; this is not a transactional sandbox. Reads are per file, not a cross-file snapshot. A dispatched write can finish after the tab closes. Chapters use unique title and exact body identity: moving unchanged text is allowed, and delete/recreate with identical text is indistinguishable.
+
+A stopped writer can leave `.cadre-design.lock`. An error offers **Recover stopped owner lock**, which only removes a verified stopped local host/PID after rechecking the lock. Unknown, remote or live owners remain for manual inspection; PID reuse safely refuses recovery. Refresh and retry explicitly after recovery.
 
 ## Game Ideas
 
@@ -213,12 +221,15 @@ can. Rewind inherits this limitation; actual byte ceilings do not close the path
 
 **Claude Code and Codex** are the supported agents in this alpha.
 
-**Several native provider accounts are currently a local CLI feature.**
-[`cadre provider-accounts`](./user-guide.md#separate-provider-login-accounts) creates isolated
-Claude/Codex login homes and selects one for future new local CLI-auth chats. Managed-account
-starts and resumes over relay connections are refused. Provider **Test** uses the selected login;
-prompt enhancement refuses managed selections for now. The desktop Providers page and per-account
-quota list do not yet expose these accounts. Retirement keeps credentials and existing sessions;
+**Native provider accounts require the machine owner.**
+[`cadre provider-accounts`](./user-guide.md#separate-provider-login-accounts) and the desktop
+Providers page create isolated Claude/Codex login homes and select one for future new CLI-auth
+chats. Login runs locally through the vendor CLI; authenticated relay machine owners can manage
+and launch accounts remotely. Collaborators cannot read the private account list or restart a
+protected account. Provider **Test** and owner-started prompt enhancement use the selected login.
+Per-account quota refresh needs a matching running session with native quota support; it never
+starts a paid turn. Missing measurements remain unknown and old readings are marked stale.
+Retirement keeps credentials and existing sessions;
 it does not sign an account out. A login interrupted with CADRE must be retired and replaced,
 so a surviving vendor login cannot change credentials under a session. Codex transcript restoration remains unavailable if the vendor
 has swept the original rollout file.
@@ -825,7 +836,7 @@ arriving after a newer prompt begins.
 Provider limits are read explicitly from the running session. Older Claude builds, API keys,
 proxies, and providers without structured plan telemetry may report no limits. Missing readings
 stay unknown, and expired readings stay stale until refreshed; displayed quota never changes the
-account or automatically retries work. No provider login or credential-copy flow is added.
+account or automatically retries work. Quota controls add no provider login or credential-copy flow.
 
 ## Where these come from
 

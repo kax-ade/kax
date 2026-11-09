@@ -85,3 +85,15 @@ build, all lint floors and safe development-pair restart are still pending.
 Pure UI tests omit native global setup and do not establish native integration.
 No paid inference, actual provider chats, registry publication or credentials
 were used.
+
+Current maindb40b9eb integrated with only3 schema census conflicts; regeneration
+measured658 definitions and718 Rust types. The merged plugin checkout is dbe264cc.
+Workspace typecheck, ESLint, Go lint, and production build passed. Exacl's notice
+was regenerated after the notices check correctly refused stale output. Go with
+the review Postgres failed only the recurring loadgen zero-median assertion;
+the aggregate stays red. Native checkpoint/backend and dialog source were
+unchanged by this merge. The integration review's single Unicode hypothesis was
+rejected: pinned Zod4.6 measures code points, and the existing provider-account
+supplementary-character test plus divergence suite passed all8 cases. A custom
+scalar refinement would have added needless schema drift. Full native, packages,
+browser/rendered checks, and development-pair restart remain pending.

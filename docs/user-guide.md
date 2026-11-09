@@ -553,9 +553,21 @@ To adopt an existing game, choose or enter its folder and select **Inspect folde
 
 **Add to library** exclusively creates an absent `.cadre-game.json` and, if absent, `NOTES.md` inside the selected game folder. It preserves every existing file, Git/Perforce state and nested repository. Existing Game Ideas manifests retain identity and provenance. A changed preview requires a new review. Interrupted writes keep their partial folder and save its path for inspection; no automatic cleanup or repair occurs. Inspect and explicitly adopt/restore that folder before another creation/adoption writes to a different path, or choose **Dismiss notice and keep files** to forget only its notice. Copy the displayed path first if you want to inspect retained files later.
 
-Search matches titles and paths. **Pin**, **Move earlier/later**, **Rename title** and covers organize cards. Move controls reorder matching visible games within their pin group. Rename changes only the library title. **Unlist game** hides its card while retaining files, metadata and chat history; **Show unlisted** restores it. Inspecting its same manifest-bearing folder also restores the retained entry. Duplicate copied IDs or a missing/changed manifest at a listed path are refused instead of silently assigning old history to new content. A developed game can replace its original starter files while retaining the same manifest identity.
+Search matches titles and paths. **Pin**, **Move earlier/later**, **Rename title** and covers organize cards. Move controls reorder matching visible games within their pin group. Rename creates a local display-name override. New cards follow the project manifest title; **Use game name** clears an override. Older library names remain overrides until reset. Project covers also appear here. A local cover wins until the project cover ID changes; **Reset cover** returns to the project cover. **Unlist game** hides its card while retaining files, metadata and chat history; **Show unlisted** restores it. Inspecting its same manifest-bearing folder also restores the retained entry. Duplicate copied IDs or a missing/changed manifest at a listed path are refused instead of silently assigning old history to new content. A developed game can replace its original starter files while retaining the same manifest identity.
 
-**Open chat** requires another explicit folder trust review, then prepares a normal draft. Existing unsent chats are preserved; choose the provider/model and press **Send** when ready. Library metadata/covers/default directory are saved in this browser for the connection, machine and viewer, not synced to another device. Clearing browser data retains the actual game folders and manifests, which can be adopted again.
+**Open chat** requires another explicit folder trust review, then prepares a normal draft. Existing unsent chats are preserved; choose the provider/model and press **Send** when ready. Local organization, display overrides, uploaded local covers and the default directory are saved in this browser for the connection, machine and viewer, not synced to another device. Clearing browser data retains the actual game folders and manifests, which can be adopted again.
+
+### Game Design in project files
+
+Enable **Game Design** and open it from a project or chat's plugin picker. A game needs `.cadre-game.json`; create or adopt it in Game Library first. If the registered repository contains the game, enter its relative **Game subfolder** and choose **Open folder**. Leave it blank when the workspace is the game.
+
+**Notes** edits existing level-two chapters and offers suggested ones. **Save chapter** updates that chapter, retaining preamble, unknown chapters, Rules and unrelated newer edits. A changed or duplicate chapter refuses to save. Refresh keeps your draft and original baseline; compare the latest saved text, then discard or explicitly keep your draft against that baseline before saving again. Opening another folder asks before discarding drafts. Reopening reads the saved files.
+
+**Name & direction** saves the game title, localized names (`en = Name`, one per line), genre, art direction and comma-separated target languages to the manifest. Leaderboard plans have localized names, unique IDs, score order, run/total aggregation and finite bounds. Languages describe targets; translations and live leaderboard services are separate. **Values** edits actual `data/values.json`, using quick controls for scalar values or full JSON. Saving an absent file creates it explicitly. Whether a running game uses the new values depends on its own code.
+
+**Reference board** saves covers and visual references as real images under `references/cadre-design/`, linked from the manifest. Choose an image, then **Save selected image**; cancellation writes nothing. Edit captions, reorder or remove references without deleting image files. Removed images and interrupted attachments appear under retained images for explicit reuse. New uploads accept static PNG/JPEG/WebP up to 512 KiB, 4096 pixels per side and 16 million pixels; the board holds 24 references. Library cards resolve the same project title and cover while retaining explicit local overrides.
+
+The read-only `cadre_game_design__read_design` agent tool reads the actual notes, values, design and image paths. Agents can also read them normally. Saving starts no inference and does not change project instructions, README, build/engine configuration or Git settings. Each source is read separately; the result is not a multi-file transaction. Values and metadata saves refuse stale fingerprints, duplicate JSON keys and unsafe integers instead of dropping or rounding unknown data.
 
 ### Game Ideas before creating a project
 
@@ -760,14 +772,14 @@ before pinning or sealing them; scoped private-home refresh access is not suppor
 `ambient` or an endpoint profile for sandboxed sessions. An ambient override cannot point inside
 any reserved `provider-accounts` directory, including one in a different state directory.
 
-Selection affects **future new local chats in CLI-login auth mode**. Endpoint/API-token profiles
+Selection affects **future new chats in CLI-login auth mode**. Endpoint/API-token profiles
 and settings-file auth modes keep their existing meaning. A running chat, a resumed chat and a
 native fork keep their original account even when you change the default or restart the engine.
 Legacy chats with no account pin keep the ambient CLI home. Select `ambient` to use your usual
-CLI home for future new chats. Managed accounts currently require the trusted local owner
-connection; starting or resuming one over a relay is refused. The owner-only provider **Test**
-action tests the selected login. Prompt enhancement currently refuses a managed selection;
-choose `ambient` or an endpoint profile to use enhancement until its owner routing is available.
+CLI home for future new chats. The trusted local owner and verified machine owner over a relay
+may launch or restart managed accounts. Collaborators keep their existing input rights on live
+shared chats, but cannot start or restart a protected account. The owner-only provider **Test**
+action and owner-started prompt enhancement use the selected login without local plugin tools.
 
 After a managed account has been used, CADRE refuses another manual login into that home; create
 a new account for another identity. If CADRE is interrupted during login, that account stays
@@ -785,9 +797,20 @@ file credential storage. If policy prevents that storage or a pinned home is mis
 reports the failure rather than switching accounts. Keep `provider-accounts/` with your CADRE
 state backups; on macOS Claude may additionally keep its directory-scoped login in Keychain.
 
-Account controls in the desktop Providers page and per-account cached quota readings are a
-follow-up. The current session's [context and provider limits](#reply-language-and-long-conversations)
-remain available where its vendor supports them.
+In **Machine settings › Providers › Claude/Codex › Coding-provider accounts**, the machine owner
+can create, select or retire accounts. Login itself stays in the local vendor-owned CLI flow on
+the named machine; use the displayed command and match the daemon's state directory. Interrupted
+login and first-use seal status appear beside each account. These private controls and readings
+are not shared with collaborators or observers.
+
+Each account can show its last native quota measurement, usage windows and reported reset times.
+Readings older than five minutes are marked stale. **Refresh quota** asks a running CADRE session
+pinned to that account; it never starts a paid turn or reads credentials. If no matching session
+is running or its provider cannot report quota, the controls show the reason and preserve the
+last reading. A reset time is the provider's report, not confirmation of replenished quota.
+Choose an alternate account with **Use for future chats** explicitly. Exhaustion never switches
+accounts or retries work automatically. The current session's
+[context and provider limits](#reply-language-and-long-conversations) remain available too.
 
 ### Enhancing a prompt before you send it
 

@@ -1,6 +1,9 @@
 import { notificationInbox } from "../notifications/inbox.js";
+import { ProviderAccounts } from "../components/machine/ProviderAccounts.js";
+import type { MachineProviderAccountsResultMsg } from "@cadre/protocol";
 import { ContextControlsContent } from "../components/transcript/ContextControls.js";
 import { replyCommandScenario } from "./replyCommands.js";
+import { installGameDesignFixture } from "./gameDesignFixture.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { seedMemorySessions, SessionMemoryScenario } from "./sessionMemory.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
@@ -4131,6 +4134,7 @@ function workbenchScenario(
     gearZeroAssetsEnabled?: boolean;
     gameIdeasEnabled?: boolean;
     gameLibraryEnabled?: boolean;
+    gameDesignEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -4225,6 +4229,7 @@ function workbenchScenario(
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
+        || (options.gameDesignEnabled === true && plugin.manifest.id === "cadre.game-design")
         || (options.gameLibraryEnabled === true && plugin.manifest.id === "cadre.game-library")
         || (options.gameIdeasEnabled === true && plugin.manifest.id === "cadre.game-ideas")
         || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
@@ -4254,6 +4259,7 @@ function workbenchScenario(
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
+    if (options.gameDesignEnabled) installGameDesignFixture();
     if (options.gameLibraryEnabled) installGameLibraryFixture(store);
     if (options.gameIdeasEnabled) installGameIdeasFixture(store);
     if (options.perforceEnabled === true) {
@@ -5674,6 +5680,7 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
+  "cadre.game-design": { action: "cadre.game-design:cadre.game-design.editor", title: "Game Design", openTitle: "Game Design" },
   "cadre.game-library": { action: "cadre.game-library:cadre.game-library.editor", title: "Game Library", openTitle: "Game Library" },
   "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
   "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
@@ -9102,6 +9109,12 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
 }
 
 export const SCENARIOS: Scenario[] = [
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `game-design-${themeMode}`, title: `Game Design ${themeMode}`,
+    description: "Product game design frame and host bridge with explicit daemon/file doubles.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameDesignEnabled: true, noSession: true,
+      openPlugin: "cadre.game-design" }); },
+  })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `game-library-${themeMode}`, title: `Game Library ${themeMode}`,
     description: "Product library frame/actions with real IndexedDB and explicit machine disk doubles.",
@@ -14515,6 +14528,42 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       activateServer(store);
       return renderComponent(store, controller, <PluginStorePage />);
+    },
+  },
+  {
+    id: "machine-provider-accounts",
+    title: "Coding-provider accounts and quota",
+    description: "Private account defaults, explicit alternate selection, stale usage and reported resets. Existing chats retain their login.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      const a = "00000000-0000-4000-8000-000000000001";
+      const b = "00000000-0000-4000-8000-000000000002";
+      let snapshot: MachineProviderAccountsResultMsg = {
+        type: "machine.providerAccounts.result", machineId: "machine-studio", requestId: "fixture", revision: "1",
+        accounts: [
+          { id: a, name: "Work", vendor: "codex", retired: false, sealed: true, loginPending: false,
+            lastQuota: { measuredAt: new Date(Date.now() - 600_000).toISOString(), available: true, windows: [
+              { id: "five-hour", label: "Five hours", usedPercent: 100, resetsAt: "2026-11-06T05:00:00Z" },
+              { id: "weekly", label: "Weekly", usedPercent: 72, resetsAt: "2026-11-09T00:00:00Z" },
+            ] } },
+          { id: b, name: "Personal", vendor: "codex", retired: false, sealed: false, loginPending: false,
+            lastQuota: { measuredAt: new Date(Date.now() - 600_000).toISOString(), available: false, windows: [] } },
+        ], selected: [{ vendor: "codex", accountId: a }],
+      };
+      return renderComponent(store, { ...controller,
+        readMachineProviderAccounts: async () => snapshot,
+        selectMachineProviderAccount: async (_machineId, vendor, accountId) => {
+          snapshot = { ...snapshot, selected: [{ vendor, ...(accountId === undefined ? {} : { accountId }) }] }; return snapshot;
+        },
+        createMachineProviderAccount: async (_machineId, vendor, name) => {
+          snapshot = { ...snapshot, accounts: [...snapshot.accounts, { id: "00000000-0000-4000-8000-000000000003", name, vendor, sealed: false, retired: false, loginPending: false }] }; return snapshot;
+        },
+        retireMachineProviderAccount: async (_machineId, vendor, id) => {
+          snapshot = { ...snapshot, accounts: snapshot.accounts.map((account) => account.id === id ? { ...account, retired: true } : account), selected: snapshot.selected.map((selection) => selection.accountId === id ? { vendor } : selection) }; return snapshot;
+        },
+        refreshMachineProviderAccountQuota: async () => { throw new Error("Quota unavailable: no running CADRE chat for this account"); },
+      }, <div className="mx-auto max-w-3xl p-6"><ProviderAccounts machineId="machine-studio" machineName="Studio" vendor="codex" /></div>);
     },
   },
   {

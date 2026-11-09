@@ -1927,6 +1927,7 @@ pub(crate) fn binding_host(
     // The same question the local socket answers, from the same registry.
     .with_provider_executables(provider_executables(&registry))
     .with_provider_cli(provider_cli(manager, &registry))
+    .with_provider_accounts(manager.clone())
     // And the same *verification*, from the same builder — so a machine cannot verify a vendor for
     // the person at its keyboard and refuse to for its owner over a relay. The role rule is applied
     // by the host, not here; see `RelayModelsHost::with_provider_probe`.
