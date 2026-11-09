@@ -411,6 +411,7 @@ describe("decodeDaemonEventTolerant", () => {
     ]));
 
     expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    expect(event).toMatchObject({plugins:[{manifest:{contributions:[manifest().contributions[0]]}}]});
     expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "malformed-manifest" }]);
   });
 
