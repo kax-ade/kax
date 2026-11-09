@@ -544,8 +544,8 @@ edits available under **Restore my unsaved edits for review**. Libraries do not 
 ### Coordinated build execution
 
 Enable **Game Build**, select a project and open **Run Game Build**. It requires the same local
-machine owner on macOS/Linux, an updated daemon, Git and a clean named branch without nested
-repositories. Choose a title/request, Claude or Codex and optional model, the original active-time
+machine owner on macOS/Linux, an updated daemon, Git and a clean named branch. Projects with
+nested repositories first require [snapshot review and consent](#nested-repository-consent-and-first-landing). Choose a title/request, Claude or Codex and optional model, the original active-time
 ceiling, a smaller wrap reserve, 1–8 parallel workers and goal/duration completion. Enter 1–8 check
 programs with explicit argument arrays and timeouts. Select automatic landing only if you want the
 daemon to fast-forward the exact checked integration onto the unchanged accepted branch. Accept
@@ -1981,6 +1981,38 @@ result. Starting or awakening a Cadre agent in that folder, its parents or its c
 until custody is released. A session whose shutdown cannot be confirmed keeps the folder
 fenced even after its chat stream ends. See [native writer custody limitations](./known-limitations.md#native-writer-custody) before retrying an uncertain operation.
 
+### Landing a build after the project advances
+
+A checked build can finish after another thread or the owner changes the same
+project branch. Its work stays retained. In **Run Game Build**, choose
+**Prepare merge with newer project changes** and confirm the decision in Cadre.
+The build must have settled into clean paused custody; the original named branch
+must still be selected and clean. This prepares a real merge in a separate
+retained worktree and shows its exact checked-build and newer-project parents.
+It leaves the original project unchanged.
+
+Inspect the displayed worktree, resolve any conflicts and commit the exact
+two-parent merge there. Stop external writers before choosing **Accept exact
+committed landing repair**. After Stop fully settles, this explicit acceptance
+still leaves the build stopped until a separate Resume. After a daemon restart,
+first reconcile the clean pause and personally stop all recorded processes.
+The new revision is unchecked: **Resume with a fresh
+lead** uses the original remaining budget for new review and every configured
+check on that exact commit. Earlier evidence stays attached to its earlier
+commit. Once ready, choose **Land exact checked integration** separately; the
+original automatic-landing choice never authorizes a repaired landing. If the
+project advances again, another reviewed handoff is needed. A run retains at
+most eight handoffs and never discards their worktrees or history.
+
+If someone already merged the exact checked integration into the current
+project branch, **Verify build already delivered** records its ancestry and the
+containing project commit without changing Git. The containing commit does not
+inherit the build's check results. This receipt requires complete settled lead
+review and checks and cannot bypass an unaccepted handoff. Interrupted
+preparation is retained for manual inspection and is never automatically
+replayed. Configured Git filters/external merge drivers and replacement, grafted
+or shallow histories are unsupported by this handoff.
+
 ## Project Coordinator
 
 Enable Project Coordinator in the plugin store and open it for a project or project chat. It currently requires the local machine owner on macOS/Linux and a clean named Git branch. Create a working thread, choose Claude or Codex and write the request, then press **Start worker**. Each thread uses its own branch and worktree. Ordinary chat approvals still apply; workspaces use the owner's process access.
@@ -1990,3 +2022,47 @@ Record progress and decisions in the thread. **Stop and checkpoint** waits for n
 **Preview landing** freezes the destination branch and both revisions. **Land reviewed changes** rechecks them and advances that branch only when the destination is an ancestor of the source. Divergence requires **Prepare repair thread**, which merges in a new worktree. Resolve and commit its conflicts there, then checkpoint and preview again. Both original commits must remain in its ancestry.
 
 Git results describe source changes; inspect the worker's test evidence separately before treating a game as ready. This explicit coordinator does not run timed builds. Interrupted dispatches are never automatically resent. Uncertain processes and native-stop failures retain project custody until reconciled. After a daemon interruption, personally stop every worker process before using **Acknowledge manual worker shutdown**; this records your assertion and still requires a fresh checkpoint. Stop any native chat writing in the original project before landing. Mutations require Cadre’s own confirmation; after an uncertain response, refresh before acting again.
+
+
+### Nested repository consent and first landing
+
+For a project containing nested game repositories, stop native chats writing in the original
+checkout and use **Review nested repositories** in Project Coordinator. The daemon checks the
+parent index and every committed checkout, then retains a frozen file-bearing copy. Review the
+listed paths, exact nested revisions, original branch and conversion commit. This first step does
+not grant consent or change the original nested repositories.
+
+Check **I accept this exact nested snapshot and understand its first-landing Git conversion**, then use
+**Accept this nested snapshot** in the Project Coordinator interface to grant consent to that exact review for both working threads and
+Run Game Build. New worker, integration and check copies contain ordinary nested files, so tools
+can see and edit them. Original files, branch, index and `.git` metadata stay intact while work
+proceeds. A changed original or stale consent blocks further admission; review a fresh snapshot
+instead of overwriting owner work.
+
+Review the candidate's normal landing preview before choosing **Land reviewed changes** or
+**Land exact checked integration** in Run Game Build. First landing always requires this explicit owner
+decision, including when automatic landing was configured. It renames each original nested `.git`
+to `.git.cadre-backup`, keeps those backups excluded locally, and starts tracking nested files in
+the parent repository. Original nested histories remain in the backups; subsequent file changes
+share the parent history. Cadre does not merge future independent repository histories. Model-facing service tools can inspect
+or prepare a review; they cannot accept consent, reconcile recovery or perform the first conversion.
+
+**Inspect nested repositories** displays actual original/candidate classification, metadata backup
+and retained administration paths, plus the original index backup and its SHA-256 when a landing
+has been admitted. An interrupted landing blocks both coordinators. Stop every project worker,
+preserve any edits and manually establish either the exact original state or the complete recorded
+candidate. Check the matching assertion that you inspected this landing and stopped every
+project worker, then use **Verify manually restored original** or **Verify manually completed
+landing**. These actions check and record the terminal state; they never restore files, reset,
+clean, advance refs or replay an uncertain operation. An incomplete or changed state remains held.
+
+Adoption currently requires macOS/Linux and clean committed bytes, with no staged parent index
+changes. Standalone repositories must be direct game-folder children; initialized gitlinks are
+followed recursively, including nested submodules. Unsupported repositories, checkout filters or
+encoding transformations, split indexes, mismatched object formats, any preexisting nested Git
+worktrees namespace (including stale registrations) and existing backup paths are retained and
+refused. Ignored child data must remain ignored under the candidate’s parent-compatible rules;
+child-only ignore rules that would expose local data after conversion cause refusal. Tracked ignore
+negations must also allow `.git.cadre-backup` to stay excluded in both original and candidate. The bounded snapshot supports at most 16 repositories, 4,096 files, 4 MiB per file and
+64 MiB total; filesystem inspection stops at 100,000 entries. Review/fork snapshots and metadata
+backups consume disk and are never discarded automatically.
