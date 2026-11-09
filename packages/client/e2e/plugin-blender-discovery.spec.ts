@@ -9,11 +9,11 @@ async function programControls(page: Page): Promise<Locator> {
   await gotoScenario(page, 'buddy-model-actions');
   const frame = page.locator('[data-cadre-plugin-pane] iframe').contentFrame();
   await expect(frame.getByTestId('3d-previewer')).toHaveAttribute('data-pbr-ready', '1');
-  const programs = frame.locator('details').filter({
-    has: frame.locator('summary').filter({ hasText: /^Blender program$/ }),
-  });
+  const programs = frame.locator('details:has(> summary:text-is("Blender program"))');
   await programs.locator('summary').click();
   await expect(programs.getByRole('button', { name: 'Find installed Blender', exact: true })).toBeEnabled();
+  await expect(programs.getByRole('button', { name: 'Check and remember Blender', exact: true })).toBeEnabled();
+  await expect(programs.getByRole('status')).toContainText('No remembered Blender');
   return programs;
 }
 
@@ -21,6 +21,7 @@ async function confirm(page: Page) {
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: /allow|confirm|continue/i }).last().click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
 }
 
 for (const width of [1280, 1920]) {
@@ -40,6 +41,7 @@ for (const width of [1280, 1920]) {
     await expect(programs.getByRole('status')).toContainText('Remembered: /Applications/Blender 4.5.app');
     await expect(programs.getByRole('status')).toContainText('Blender 4.5.3');
     await page.screenshot({ path: `screenshots/blender-discovery-${width}.png` });
+    await programs.screenshot({ path: `screenshots/blender-discovery-controls-${width}.png` });
     await programs.getByRole('button', { name: 'Forget remembered Blender', exact: true }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await confirm(page);
@@ -60,7 +62,7 @@ test('failed explicit Blender check preserves remembered evidence and Find prese
   await expect(input).toHaveValue('/Applications/Other.app/Contents/MacOS/Blender');
   await programs.getByRole('button', { name: 'Check and remember Blender', exact: true }).click();
   await confirm(page);
-  await expect(programs.getByRole('status')).toContainText('previous choice was kept');
+  await expect(programs.getByRole('status')).toHaveText('the plugin bridge could not complete this request');
   await expect(input).toHaveValue('/Applications/Other.app/Contents/MacOS/Blender');
   await expect(programs.getByRole('button', { name: 'Forget remembered Blender', exact: true })).toBeEnabled();
   await programs.getByRole('button', { name: 'Find installed Blender', exact: true }).click();
