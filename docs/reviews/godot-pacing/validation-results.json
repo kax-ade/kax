@@ -1,0 +1,161 @@
+{
+  "sourceCommit": "6b5bb01b66b2e1d19d0da5d3f30e1bc45dec98ed",
+  "binarySha256": "86f8d7fc5f7ce2845f8f7639f2ed8a4bcee8cb90e1d924d148befb852093c12c",
+  "stages": {
+    "unit": {
+      "exit": 0,
+      "seconds": 42.16,
+      "commands": [
+        [
+          "node",
+          "node_modules/vitest/vitest.mjs",
+          "run",
+          "--maxWorkers=2",
+          "--minWorkers=1"
+        ],
+        [
+          "node",
+          "--test",
+          "/Users/liu/gear/wt/zero-godot-pacing/packages/client/src-tauri/src/game_preview/controls.test.mjs",
+          "/Users/liu/gear/wt/zero-godot-pacing/packages/client/src-tauri/src/game_preview/scripts.test.mjs"
+        ]
+      ],
+      "binarySha256": "86f8d7fc5f7ce2845f8f7639f2ed8a4bcee8cb90e1d924d148befb852093c12c",
+      "logSha256": "c44fb86e6daa3bd3871148200389d6cef2e6f366b669e3d62c3189ad0e16255e",
+      "passed": 8220,
+      "skipped": 32,
+      "files": 562,
+      "nativeJavaScriptPassed": 11
+    },
+    "production": {
+      "exit": 0,
+      "seconds": 13.02,
+      "commands": [
+        [
+          "node",
+          "scripts/tsc.mjs",
+          "-b"
+        ],
+        [
+          "node",
+          "node_modules/vite/bin/vite.js",
+          "build"
+        ]
+      ],
+      "binarySha256": "86f8d7fc5f7ce2845f8f7639f2ed8a4bcee8cb90e1d924d148befb852093c12c",
+      "logSha256": "1d05398985f0798612acfadf8c8ca2fccf5303bf8ed24e620ea25be649469e33"
+    },
+    "focused": {
+      "exit": 0,
+      "seconds": 10.43,
+      "commands": [
+        [
+          "node",
+          "node_modules/@playwright/test/cli.js",
+          "test",
+          "--config",
+          "/tmp/cadre-godot-pacing-dev-broad.config.mts",
+          "--project=chromium",
+          "e2e/plugin-game-preview.spec.ts",
+          "e2e/plugin-godot-pacing.spec.ts",
+          "--workers=2",
+          "--reporter=line"
+        ]
+      ],
+      "binarySha256": "86f8d7fc5f7ce2845f8f7639f2ed8a4bcee8cb90e1d924d148befb852093c12c",
+      "logSha256": "d46d4f8e7e0242e84eead357acf6dbdce24e729f4badc62e9f5b418ef655a3d6",
+      "passed": 6
+    },
+    "screenshots": {
+      "exit": 0,
+      "seconds": 8.44,
+      "commands": [
+        [
+          "node",
+          "node_modules/@playwright/test/cli.js",
+          "test",
+          "--config",
+          "/tmp/cadre-godot-pacing-screenshots.config.mts",
+          "--grep",
+          "captures godot-pacing-",
+          "--workers=2",
+          "--reporter=line"
+        ]
+      ],
+      "binarySha256": "86f8d7fc5f7ce2845f8f7639f2ed8a4bcee8cb90e1d924d148befb852093c12c",
+      "logSha256": "e46b4ab22d83500b8be28a8f56e0edecffb9213ee47346e41b3d382c64eb9466",
+      "passed": 4,
+      "visuallyInspected": true
+    },
+    "broad": {
+      "exit": 0,
+      "seconds": 1138.26,
+      "commands": [
+        [
+          "node",
+          "node_modules/@playwright/test/cli.js",
+          "test",
+          "--config",
+          "/tmp/cadre-godot-pacing-dev-broad.config.mts",
+          "--project=chromium",
+          "--workers=2",
+          "--reporter=line"
+        ]
+      ],
+      "binarySha256": "86f8d7fc5f7ce2845f8f7639f2ed8a4bcee8cb90e1d924d148befb852093c12c",
+      "logSha256": "3aef66ccbd0982d29c896a0f94030d0b5d104f49537f6f763cbbc8a3316661b3",
+      "passed": 1141,
+      "skipped": 5,
+      "workers": 2,
+      "retries": 0
+    },
+    "timing": {
+      "exit": 0,
+      "seconds": 22.79,
+      "commands": [
+        [
+          "node",
+          "node_modules/@playwright/test/cli.js",
+          "test",
+          "--config",
+          "/tmp/cadre-godot-pacing-dev-broad.config.mts",
+          "--project=timing",
+          "--no-deps",
+          "--workers=1",
+          "--reporter=line"
+        ]
+      ],
+      "binarySha256": "86f8d7fc5f7ce2845f8f7639f2ed8a4bcee8cb90e1d924d148befb852093c12c",
+      "logSha256": "635a8c5e90a372ad66c2611fa1516ee1824bd80d1a9c64d55cc646677ebeb53c",
+      "passed": 1,
+      "titleFrameMilliseconds": 10.7,
+      "ceilingMilliseconds": 30
+    }
+  },
+  "preservedFirstCorrectedClientFailure": {
+    "exit": 1,
+    "seconds": 42.65,
+    "commands": [
+      [
+        "node",
+        "node_modules/vitest/vitest.mjs",
+        "run",
+        "--maxWorkers=2",
+        "--minWorkers=1"
+      ],
+      [
+        "node",
+        "--test",
+        "/Users/liu/gear/wt/zero-godot-pacing/packages/client/src-tauri/src/game_preview/controls.test.mjs",
+        "/Users/liu/gear/wt/zero-godot-pacing/packages/client/src-tauri/src/game_preview/scripts.test.mjs"
+      ]
+    ],
+    "binarySha256": "86f8d7fc5f7ce2845f8f7639f2ed8a4bcee8cb90e1d924d148befb852093c12c",
+    "passed": 8219,
+    "failed": 1,
+    "skipped": 32,
+    "unchangedFileRerunPassed": 13,
+    "logSha256": "8fae7f7a45a5c98c7109100f294226605c40d28900af0b1c8c2150701149f122",
+    "reason": "Unchanged ChatGif first-frame assertion observed its next frame; full file and full suite reran green without code or expectation changes."
+  }
+}

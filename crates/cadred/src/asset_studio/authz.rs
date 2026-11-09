@@ -44,6 +44,30 @@ pub struct StudioAuthorizer {
 }
 
 impl StudioAuthorizer {
+    /// A synchronous final session identity fence after asynchronous authorization.
+    /// The role and canonical native cwd must still match the authorized workspace.
+    pub(crate) fn check_session_root(
+        &self,
+        session_id: &str,
+        requester: &FsRequester,
+        expected_root: &str,
+    ) -> StudioResult<()> {
+        if self.fs.role_of(requester) != Some(Role::Owner)
+            || self
+                .sessions
+                .cwd_of(session_id)
+                .and_then(|cwd| std::fs::canonicalize(cwd).ok())
+                .as_deref()
+                != Some(std::path::Path::new(expected_root))
+        {
+            return Err(StudioError::recoverable(
+                "WORKSPACE_CHANGED",
+                "The native chat or its workspace changed. No generation was admitted.",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn role_of(&self, requester: &FsRequester) -> Option<Role> {
         self.fs.role_of(requester)
     }
@@ -187,6 +211,34 @@ impl StudioAuthorizer {
         Ok(workspace)
     }
 
+    /// Reauthorize an exact retained directory through a current grant's own spelling.
+    /// This preserves lexical grant checks when a legitimate root was registered via an alias.
+    pub async fn resolve_retained_root(
+        &self,
+        canonical: &std::path::Path,
+        requester: &FsRequester,
+        access: FsAccess,
+    ) -> StudioResult<Workspace> {
+        for grant in self.fs.roots_for(requester) {
+            let Ok(granted) = std::fs::canonicalize(&grant.path) else {
+                continue;
+            };
+            if let Ok(relative) = canonical.strip_prefix(&granted) {
+                let spelled = std::path::Path::new(&grant.path).join(relative);
+                let workspace = self
+                    .resolve_path(&spelled.to_string_lossy(), requester, access)
+                    .await?;
+                if std::fs::canonicalize(&workspace.root).is_ok_and(|root| root == canonical) {
+                    return Ok(workspace);
+                }
+            }
+        }
+        Err(StudioError::denied(
+            "no-workspace",
+            "The original project is no longer granted to you.",
+        ))
+    }
+
     async fn resolve_path(
         &self,
         cwd: &str,
@@ -234,6 +286,35 @@ mod project_tests {
         fn cwd_of(&self, _: &str) -> Option<String> {
             None
         }
+    }
+
+    #[tokio::test]
+    async fn retained_root_reauthorizes_containing_grants_with_alias_spellings() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("repo");
+        std::fs::create_dir(&project).unwrap();
+        let grant = dir.path().to_string_lossy().into_owned();
+        let roots = FsRootSources::new()
+            .projects(move || vec![RootSource::new("parent", grant.clone())])
+            .build();
+        let auth = StudioAuthorizer::new(
+            Arc::new(NoSessions),
+            Arc::new(FsAuthorizer::new(roots, Arc::new(|_| Some(Role::Owner)))),
+        );
+        let canonical = project.canonicalize().unwrap();
+        let caller = FsRequester::local("owner");
+        assert!(auth
+            .resolve_retained_root(&canonical, &caller, FsAccess::Write)
+            .await
+            .is_ok());
+        assert!(auth
+            .resolve_retained_root(
+                &dir.path().parent().unwrap().canonicalize().unwrap(),
+                &caller,
+                FsAccess::Write
+            )
+            .await
+            .is_err());
     }
 
     #[tokio::test]

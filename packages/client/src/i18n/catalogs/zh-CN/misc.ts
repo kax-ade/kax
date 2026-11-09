@@ -1,5 +1,32 @@
 /** misc strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
 export const misc = {
+  replyCommand: {
+    "queuedResult": "命令结果",
+    "limit": "命令历史记录已满。请重启守护进程并重新加载应用以清除记录。",
+    "notSent": "请求未发送。请重新连接以检查命令状态。",
+    "noAck": "守护进程尚未确认此命令。请先检查状态，再决定是否再次运行。",
+
+    "result": "已发送给智能体的命令结果",
+    "run": "运行",
+    "again": "再次运行",
+    "stop": "停止",
+    "terminal": "打开终端",
+    "check": "检查状态",
+    "pending": "正在等待守护进程…",
+    "running": "运行中",
+    "stopped": "已停止",
+    "exited": "已退出（{{code}}）",
+    "output": "命令输出",
+    "runHint": "使用主机默认 shell 在会话文件夹中运行此命令",
+    "terminalFailed": "无法打开终端。仍可在回复下方查看命令输出。"
+},
+  codeBlock: {
+    copy: "复制",
+    copyAria: "复制代码",
+    copying: "正在复制…",
+    copied: "已复制",
+    failed: "无法复制。请选中代码自行复制。",
+  },
   previewEmpty: {
     noFileOpen: "未打开文件",
     filesAppearHere: "从对话中打开的文件会显示在这里。",

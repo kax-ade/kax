@@ -1,4 +1,8 @@
-use super::policy::{frozen_entry, input_script, may_navigate, InputAction, Viewport};
+use super::policy::{
+    controls_script, frozen_entry, input_script, may_navigate, next_control_sequence,
+    recording_replay_script, ControlCommand, InputAction, InputRecording, Viewport,
+};
+use super::requests::{await_attachment, serialized};
 use crate::native_daemon::{Identity, Local, NativeService};
 use serde_json::{json, Value};
 use std::{
@@ -13,15 +17,29 @@ use tauri::{
     webview::{NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewBuilder},
     Emitter, Manager,
 };
-use tokio::sync::{oneshot, watch, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 
 struct Surface {
     label: String,
     window: String,
     identity: Identity,
     loaded: AtomicBool,
+    source_uncertain: AtomicBool,
     stopped: watch::Sender<bool>,
     requests: Arc<Semaphore>,
+    control_sequence: Mutex<u32>,
+    source: mpsc::Sender<SourceRequest>,
+    prepared_source: Mutex<Option<(String, Value)>>,
+}
+struct SourceRequest {
+    method: &'static str,
+    params: Value,
+    reply: oneshot::Sender<SourceReply>,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+struct SourceReply {
+    result: Result<Value, String>,
+    permit: tokio::sync::OwnedSemaphorePermit,
 }
 type Surfaces = HashMap<String, Arc<Surface>>;
 fn surfaces() -> &'static Mutex<Surfaces> {
@@ -29,7 +47,7 @@ fn surfaces() -> &'static Mutex<Surfaces> {
     SURFACES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 fn current(surface: &Arc<Surface>) -> bool {
-    if *surface.stopped.borrow() {
+    if *surface.stopped.borrow() || surface.source_uncertain.load(Ordering::SeqCst) {
         return false;
     }
     surfaces()
@@ -44,7 +62,9 @@ fn get(run_id: &str) -> Result<Arc<Surface>, String> {
         .unwrap()
         .get(run_id)
         .cloned()
-        .filter(|surface| !*surface.stopped.borrow())
+        .filter(|surface| {
+            !*surface.stopped.borrow() && !surface.source_uncertain.load(Ordering::SeqCst)
+        })
         .ok_or_else(|| "This game preview is no longer attached".into())
 }
 fn end(app: &tauri::AppHandle, surface: &Arc<Surface>) {
@@ -165,6 +185,7 @@ async fn drive(
     app: tauri::AppHandle,
     surface: Arc<Surface>,
     ready: oneshot::Sender<Result<(), String>>,
+    mut source_requests: mpsc::Receiver<SourceRequest>,
 ) {
     let mut stopped = surface.stopped.subscribe();
     let mut ready = Some(ready);
@@ -192,11 +213,24 @@ async fn drive(
             let _ = ready.send(Ok(()));
         }
         loop {
-            tick.tick().await;
-            if !current(&surface) {
-                break;
+            tokio::select! {
+                _=tick.tick()=>{
+                    if !current(&surface) { break; }
+                    local.call("run.renew", json!({})).await?;
+                }
+                request=source_requests.recv()=>{
+                    let Some(request)=request else { break; };
+                    if !current(&surface) { break; }
+                    let answer=local.call_classified(request.method,request.params).await;
+                    let uncertain=answer.as_ref().is_err_and(|error|error.completion_unknown);
+                    if uncertain { end(&app,&surface); }
+                    let _=request.reply.send(SourceReply {result:answer.map_err(|error|error.message),permit:request._permit});
+                    // Custody moves to the waiter through cache publication. A dropped
+                    // waiter releases it only after the RPC settles; unknown completion
+                    // closes the surface before sending the reply.
+                    if uncertain { local.close().await;return Err("Source completion is unknown. Read the file before retrying.".into()); }
+                }
             }
-            local.call("run.renew", json!({})).await?;
         }
         let _ = local.call("run.detach", json!({})).await;
         local.close().await;
@@ -227,13 +261,18 @@ pub async fn game_preview_attach(
         return Err("Only the desktop host can attach a game".into());
     }
     let (stopped, _) = watch::channel(false);
+    let (source, source_requests) = mpsc::channel(1);
     let surface = Arc::new(Surface {
         label: format!("game-{}", uuid::Uuid::new_v4()),
         window: host.window().label().into(),
         identity,
         loaded: AtomicBool::new(false),
+        source_uncertain: AtomicBool::new(false),
         stopped,
         requests: Arc::new(Semaphore::new(1)),
+        control_sequence: Mutex::new(0),
+        source,
+        prepared_source: Mutex::new(None),
     });
     {
         let mut entries = surfaces().lock().unwrap();
@@ -246,7 +285,7 @@ pub async fn game_preview_attach(
         entries.insert(surface.identity.run_id.clone(), surface.clone());
     }
     let (tx, rx) = oneshot::channel();
-    tauri::async_runtime::spawn(drive(app.clone(), surface.clone(), tx));
+    tauri::async_runtime::spawn(drive(app.clone(), surface.clone(), tx, source_requests));
     match tokio::time::timeout(Duration::from_secs(15), rx).await {
         Ok(Ok(Ok(()))) if current(&surface) => Ok(()),
         _ => {
@@ -309,11 +348,23 @@ async fn evaluate(
     surface: Arc<Surface>,
     script: String,
 ) -> Result<Value, String> {
-    let _permit = surface
-        .requests
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| "A game request is already pending")?;
+    let app = app.clone();
+    serialized(surface.requests.clone(), async move {
+        evaluate_held(&app, surface, script).await
+    })
+    .await
+}
+
+// Caller holds the surface operation permit for the entire descriptor/command
+// transaction. Sequence allocation and snapshots cannot interleave with input.
+async fn evaluate_held(
+    app: &tauri::AppHandle,
+    surface: Arc<Surface>,
+    script: String,
+) -> Result<Value, String> {
+    if !current(&surface) {
+        return Err("Preview attachment was cancelled".into());
+    }
     let view = app
         .get_webview(&surface.label)
         .ok_or("The native game is not attached")?;
@@ -371,6 +422,370 @@ pub async fn game_preview_input(
 }
 
 #[tauri::command]
+pub async fn game_preview_record_start(
+    app: tauri::AppHandle,
+    run_id: String,
+) -> Result<Value, String> {
+    evaluate(
+        &app,
+        get(&run_id)?,
+        include_str!("recording-start.js").into(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn game_preview_record_stop(
+    app: tauri::AppHandle,
+    run_id: String,
+) -> Result<Value, String> {
+    let value = evaluate(
+        &app,
+        get(&run_id)?,
+        include_str!("recording-stop.js").into(),
+    )
+    .await?;
+    if value["status"] == "recorded" {
+        let recording: InputRecording = serde_json::from_value(value["recording"].clone())
+            .map_err(|_| "Native game returned an invalid input recording".to_string())?;
+        let checked = recording.checked_json()?;
+        return Ok(json!({"status":"recorded","recording":checked}));
+    }
+    Ok(value)
+}
+
+#[tauri::command]
+pub async fn game_preview_record_replay(
+    app: tauri::AppHandle,
+    run_id: String,
+    recording: InputRecording,
+) -> Result<Value, String> {
+    let script = recording_replay_script(&recording)?;
+    evaluate(&app, get(&run_id)?, script).await
+}
+
+#[tauri::command]
+pub async fn game_preview_controls(app: tauri::AppHandle, run_id: String) -> Result<Value, String> {
+    evaluate(
+        &app,
+        get(&run_id)?,
+        controls_script(&json!({"kind":"describe"})),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn game_preview_control(
+    app: tauri::AppHandle,
+    run_id: String,
+    command: ControlCommand,
+) -> Result<Value, String> {
+    let mut command = command.checked_json()?;
+    let surface = get(&run_id)?;
+    serialized(surface.requests.clone(), async move {
+        let descriptor = evaluate_held(
+            &app,
+            surface.clone(),
+            controls_script(&json!({"kind":"describe"})),
+        )
+        .await?;
+        if descriptor["status"] != "available" {
+            return Err("This game does not provide valid Live controls".into());
+        }
+        let last = descriptor["descriptor"]["lastSequence"]
+            .as_u64()
+            .ok_or("Invalid Live sequence")?;
+        let sequence = {
+            let mut own = surface.control_sequence.lock().unwrap();
+            next_control_sequence(&mut own, last)?
+        };
+        command["sequence"] = json!(sequence);
+        command["commandId"] = json!(uuid::Uuid::new_v4().to_string());
+        evaluate_held(
+            &app,
+            surface,
+            controls_script(&json!({"kind":"apply","command":command})),
+        )
+        .await
+    })
+    .await
+}
+
+fn source_snapshot(answer: &Value) -> Result<Value, String> {
+    let d = &answer["descriptor"];
+    if answer["status"] != "available"
+        || d["simulation"]["faulted"] != false
+        || d["capabilities"]["values"] != true
+        || !d["sourceValues"].is_object()
+        || d["values"].as_array().is_none_or(|v| v.is_empty())
+    {
+        return Err("This cooperative game has no supported source values binding. Temporary controls remain available.".into());
+    }
+    Ok(
+        json!({"schemaRevision":d["schemaRevision"],"lastSequence":d["lastSequence"],"sourceValues":d["sourceValues"],"values":d["values"]}),
+    )
+}
+async fn source_call(
+    surface: &Arc<Surface>,
+    method: &'static str,
+    params: Value,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<(Value, tokio::sync::OwnedSemaphorePermit), String> {
+    let (reply, mut receive) = oneshot::channel();
+    surface
+        .source
+        .try_send(SourceRequest {
+            method,
+            params,
+            reply,
+            _permit: permit,
+        })
+        .map_err(|_| "A source operation is already pending")?;
+    let response = match tokio::time::timeout(Duration::from_secs(7), &mut receive).await {
+        Ok(Ok(response)) => response,
+        _ => {
+            // Invalidate host controls without signalling stop: the driver must
+            // retain the queued/in-flight RPC permit until its outcome settles.
+            // Its next current() check then closes this quarantined surface.
+            surface.source_uncertain.store(true, Ordering::SeqCst);
+            surface.prepared_source.lock().unwrap().take();
+            // Keep a buffered reply/permit alive until quarantine is visible.
+            drop(receive);
+            return Err("Source completion is unknown. Read the file before retrying.".into());
+        }
+    };
+    if !current(surface) {
+        return Err(
+            "Source completion is unknown. The preview changed; read the file before retrying."
+                .into(),
+        );
+    }
+    Ok((response.result?, response.permit))
+}
+
+#[tauri::command]
+pub async fn game_preview_source_prepare(
+    app: tauri::AppHandle,
+    run_id: String,
+) -> Result<Value, String> {
+    let surface = get(&run_id)?;
+    let permit = surface
+        .requests
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| "A game request is already pending")?;
+    surface.prepared_source.lock().unwrap().take();
+    let snapshot = source_snapshot(
+        &evaluate_held(
+            &app,
+            surface.clone(),
+            controls_script(&json!({"kind":"sourceDescribe"})),
+        )
+        .await?,
+    )?;
+    let (result, _permit) = source_call(
+        &surface,
+        "values.prepare",
+        json!({"snapshot":snapshot}),
+        permit,
+    )
+    .await?;
+    if result["status"] == "prepared" {
+        let token = result["token"]
+            .as_str()
+            .filter(|s| s.len() == 36)
+            .ok_or("Invalid source preparation")?
+            .to_owned();
+        *surface.prepared_source.lock().unwrap() = Some((token, snapshot));
+    } else if result["status"] != "unchanged" {
+        return Err("Invalid source preparation".into());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn game_preview_source_save(
+    app: tauri::AppHandle,
+    run_id: String,
+    token: String,
+) -> Result<Value, String> {
+    let surface = get(&run_id)?;
+    let permit = surface
+        .requests
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| "A game request is already pending")?;
+    // Consume before either native evaluation or RPC: ambiguous completion is never retried.
+    let (expected, snapshot) = surface
+        .prepared_source
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or("Read source changes before saving")?;
+    if token != expected {
+        return Err("The source preview changed. Read source changes again.".into());
+    }
+    let fresh = source_snapshot(
+        &evaluate_held(
+            &app,
+            surface.clone(),
+            controls_script(&json!({"kind":"sourceDescribe"})),
+        )
+        .await?,
+    )?;
+    if serde_json::to_vec(&fresh).map_err(|_| "Invalid source snapshot")?
+        != serde_json::to_vec(&snapshot).map_err(|_| "Invalid source snapshot")?
+    {
+        return Err("The game values changed after preview. Read source changes again.".into());
+    }
+    source_call(
+        &surface,
+        "values.save",
+        json!({"token":token,"snapshot":snapshot}),
+        permit,
+    )
+    .await
+    .map(|(result, _permit)| result)
+}
+
+fn source_snapshot(answer: &Value) -> Result<Value, String> {
+    let d = &answer["descriptor"];
+    if answer["status"] != "available"
+        || d["simulation"]["faulted"] != false
+        || d["capabilities"]["values"] != true
+        || !d["sourceValues"].is_object()
+        || d["values"].as_array().is_none_or(|v| v.is_empty())
+    {
+        return Err("This cooperative game has no supported source values binding. Temporary controls remain available.".into());
+    }
+    Ok(
+        json!({"schemaRevision":d["schemaRevision"],"lastSequence":d["lastSequence"],"sourceValues":d["sourceValues"],"values":d["values"]}),
+    )
+}
+async fn source_call(
+    surface: &Arc<Surface>,
+    method: &'static str,
+    params: Value,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<(Value, tokio::sync::OwnedSemaphorePermit), String> {
+    let (reply, mut receive) = oneshot::channel();
+    surface
+        .source
+        .try_send(SourceRequest {
+            method,
+            params,
+            reply,
+            _permit: permit,
+        })
+        .map_err(|_| "A source operation is already pending")?;
+    let response = match tokio::time::timeout(Duration::from_secs(7), &mut receive).await {
+        Ok(Ok(response)) => response,
+        _ => {
+            // Invalidate host controls without signalling stop: the driver must
+            // retain the queued/in-flight RPC permit until its outcome settles.
+            // Its next current() check then closes this quarantined surface.
+            surface.source_uncertain.store(true, Ordering::SeqCst);
+            surface.prepared_source.lock().unwrap().take();
+            // Keep a buffered reply/permit alive until quarantine is visible.
+            drop(receive);
+            return Err("Source completion is unknown. Read the file before retrying.".into());
+        }
+    };
+    if !current(surface) {
+        return Err(
+            "Source completion is unknown. The preview changed; read the file before retrying."
+                .into(),
+        );
+    }
+    Ok((response.result?, response.permit))
+}
+
+#[tauri::command]
+pub async fn game_preview_source_prepare(
+    app: tauri::AppHandle,
+    run_id: String,
+) -> Result<Value, String> {
+    let surface = get(&run_id)?;
+    let permit = surface
+        .requests
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| "A game request is already pending")?;
+    surface.prepared_source.lock().unwrap().take();
+    let snapshot = source_snapshot(
+        &evaluate_held(
+            &app,
+            surface.clone(),
+            controls_script(&json!({"kind":"sourceDescribe"})),
+        )
+        .await?,
+    )?;
+    let (result, _permit) = source_call(
+        &surface,
+        "values.prepare",
+        json!({"snapshot":snapshot}),
+        permit,
+    )
+    .await?;
+    if result["status"] == "prepared" {
+        let token = result["token"]
+            .as_str()
+            .filter(|s| s.len() == 36)
+            .ok_or("Invalid source preparation")?
+            .to_owned();
+        *surface.prepared_source.lock().unwrap() = Some((token, snapshot));
+    } else if result["status"] != "unchanged" {
+        return Err("Invalid source preparation".into());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn game_preview_source_save(
+    app: tauri::AppHandle,
+    run_id: String,
+    token: String,
+) -> Result<Value, String> {
+    let surface = get(&run_id)?;
+    let permit = surface
+        .requests
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| "A game request is already pending")?;
+    // Consume before either native evaluation or RPC: ambiguous completion is never retried.
+    let (expected, snapshot) = surface
+        .prepared_source
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or("Read source changes before saving")?;
+    if token != expected {
+        return Err("The source preview changed. Read source changes again.".into());
+    }
+    let fresh = source_snapshot(
+        &evaluate_held(
+            &app,
+            surface.clone(),
+            controls_script(&json!({"kind":"sourceDescribe"})),
+        )
+        .await?,
+    )?;
+    if serde_json::to_vec(&fresh).map_err(|_| "Invalid source snapshot")?
+        != serde_json::to_vec(&snapshot).map_err(|_| "Invalid source snapshot")?
+    {
+        return Err("The game values changed after preview. Read source changes again.".into());
+    }
+    source_call(
+        &surface,
+        "values.save",
+        json!({"token":token,"snapshot":snapshot}),
+        permit,
+    )
+    .await
+    .map(|(result, _permit)| result)
+}
+
+#[tauri::command]
 pub async fn game_preview_capture(app: tauri::AppHandle, run_id: String) -> Result<Value, String> {
     use base64::Engine;
     use block2::RcBlock;
@@ -380,11 +795,7 @@ pub async fn game_preview_capture(app: tauri::AppHandle, run_id: String) -> Resu
     use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
 
     let surface = get(&run_id)?;
-    let _permit = surface
-        .requests
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| "A game request is already pending")?;
+    serialized(surface.requests.clone(), async move {
     let view = app
         .get_webview(&surface.label)
         .ok_or("The native game is not attached")?;
@@ -487,6 +898,7 @@ pub async fn game_preview_capture(app: tauri::AppHandle, run_id: String) -> Resu
     Ok(
         json!({"source":"untrusted-game","mime":"image/png","width":width,"height":height,"base64":base64::engine::general_purpose::STANDARD.encode(png)}),
     )
+    }).await
 }
 
 pub fn window_closed(label: &str) {
@@ -535,8 +947,12 @@ mod tests {
                 run_id: id.clone(),
             },
             loaded: AtomicBool::new(false),
+            source_uncertain: AtomicBool::new(false),
             stopped,
             requests: Arc::new(Semaphore::new(1)),
+            control_sequence: Mutex::new(0),
+            source: mpsc::channel(1).0,
+            prepared_source: Mutex::new(None),
         });
         surfaces()
             .lock()
@@ -548,5 +964,95 @@ mod tests {
         assert!(!surfaces().lock().unwrap().contains_key(&id));
         assert!(!current(&surface));
         assert!(get(&id).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_waiter_timeout_keeps_native_serialization_in_the_queued_rpc() {
+        let (source, mut receiver) = mpsc::channel(1);
+        let (stopped, _) = watch::channel(false);
+        let id = uuid::Uuid::new_v4().to_string();
+        let surface = Arc::new(Surface {
+            label: "source-timeout".into(),
+            window: "source-timeout".into(),
+            identity: Identity {
+                machine_id: "machine".into(),
+                session_id: Some("session".into()),
+                workspace_path: None,
+                instance_id: "tab".into(),
+                run_id: id.clone(),
+            },
+            loaded: AtomicBool::new(true),
+            source_uncertain: AtomicBool::new(false),
+            stopped,
+            requests: Arc::new(Semaphore::new(1)),
+            control_sequence: Mutex::new(0),
+            source,
+            prepared_source: Mutex::new(None),
+        });
+        surfaces().lock().unwrap().insert(id, surface.clone());
+        let permit = surface.requests.clone().try_acquire_owned().unwrap();
+        assert!(source_call(&surface, "values.save", json!({}), permit)
+            .await
+            .is_err());
+        assert!(
+            surface.requests.clone().try_acquire_owned().is_err(),
+            "timed-out caller must not release queued native custody"
+        );
+        assert!(
+            !current(&surface),
+            "unknown completion must quarantine host controls"
+        );
+        assert!(get(&surface.identity.run_id).is_err());
+        let queued = receiver.recv().await.unwrap();
+        assert!(queued.reply.is_closed());
+        assert!(surface.requests.clone().try_acquire_owned().is_err());
+        drop(queued);
+        assert!(surface.requests.clone().try_acquire_owned().is_ok());
+        // A fresh attachment has independent publication custody.
+        surface.source_uncertain.store(false, Ordering::SeqCst);
+        let permit = surface.requests.clone().try_acquire_owned().unwrap();
+        let waiting = source_call(&surface, "values.prepare", json!({}), permit);
+        let respond = async {
+            let request = receiver.recv().await.unwrap();
+            let _ = request.reply.send(SourceReply {
+                result: Ok(json!({"status":"prepared"})),
+                permit: request._permit,
+            });
+        };
+        let (result, ()) = tokio::join!(waiting, respond);
+        let (_, publication_permit) = result.unwrap();
+        assert!(
+            surface.requests.clone().try_acquire_owned().is_err(),
+            "native cache publication must retain reply custody"
+        );
+        drop(publication_permit);
+        assert!(surface.requests.clone().try_acquire_owned().is_ok());
+        window_closed("source-timeout");
+    }
+
+    #[test]
+    fn source_snapshot_copies_only_bound_typed_state_and_refuses_unavailable_controls() {
+        let available = json!({"status":"available","descriptor":{"schemaRevision":"schema-1","lastSequence":2,"sourceValues":{"path":"data/values.json","version":"a".repeat(64)},"capabilities":{"values":true},"simulation":{"faulted":false},"values":[{"id":"motion.grid","kind":"boolean","label":"Grid","value":false}],"privateGameState":"excluded"}});
+        let snapshot = source_snapshot(&available).unwrap();
+        assert_eq!(snapshot.as_object().unwrap().len(), 4);
+        assert_eq!(snapshot["values"][0]["value"], false);
+        assert!(snapshot.get("privateGameState").is_none());
+        for pointer in ["/descriptor/sourceValues", "/descriptor/values"] {
+            let mut changed = available.clone();
+            *changed.pointer_mut(pointer).unwrap() = Value::Null;
+            assert!(source_snapshot(&changed).is_err());
+        }
+        for pointer in [
+            "/descriptor/simulation/faulted",
+            "/descriptor/capabilities/values",
+        ] {
+            let mut changed = available.clone();
+            let slot = changed.pointer_mut(pointer).unwrap();
+            *slot = json!(!slot.as_bool().unwrap());
+            assert!(source_snapshot(&changed).is_err());
+        }
+        let mut changed = available;
+        changed["status"] = json!("unavailable");
+        assert!(source_snapshot(&changed).is_err());
     }
 }

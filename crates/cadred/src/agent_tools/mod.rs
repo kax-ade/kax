@@ -21,7 +21,7 @@ pub mod server;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -257,6 +257,7 @@ impl AgentTools {
         );
         let (events, injected) = tokio::sync::mpsc::unbounded_channel();
         let tools = Arc::new(SessionTools {
+            active: Arc::new(AtomicBool::new(true)),
             session_id: session_id.to_owned(),
             cwd: cwd.to_owned(),
             approvals: ToolApprovals {
@@ -319,7 +320,8 @@ impl AgentTools {
         let roster = shared.roster();
         let enabled = crate::paths::read_enabled_plugins(shared.state_dir());
         let blocked = crate::plugins::extensions::blocked_reasons(&roster, &enabled);
-        let skills = crate::agent_skills::skill_catalog(&roster, &enabled, &blocked);
+        let mut skills = crate::agent_skills::skill_catalog(&roster, &enabled, &blocked);
+        crate::agent_skills::apply_preferences(shared.state_dir(), &mut skills);
         crate::agent_skills::materialize(shared.state_dir(), &skills)
     }
 
@@ -371,6 +373,7 @@ pub struct Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
+        self.tools.active.store(false, Ordering::SeqCst);
         if let Some(owner) = self.owner.upgrade() {
             owner.lock_sessions().remove(&self.token);
         }
@@ -380,6 +383,7 @@ impl Drop for Registration {
 
 /// One session's side of the tools: who it is, where it works, and its open approvals.
 pub struct SessionTools {
+    active: Arc<AtomicBool>,
     pub session_id: String,
     pub cwd: String,
     pub approvals: ToolApprovals,
@@ -544,6 +548,8 @@ async fn invoke(
         // sessions are given tools at all.
         connection_id: format!("agent-tools:{}", session.session_id),
         request_id,
+        session_id: session.session_id.clone(),
+        active: Arc::clone(&session.active),
         answer: Mutex::new(Some(tx)),
     });
     tokio::spawn(service.handle_authorized(call, ctx, generation));
@@ -594,12 +600,20 @@ fn result_of(event: DaemonEvent) -> Value {
 /// The reply context a tool's call is answered on: it keeps the first result or error for its own
 /// request and drops everything else.
 struct CallReply {
+    session_id: String,
+    active: Arc<AtomicBool>,
     connection_id: String,
     request_id: String,
     answer: Mutex<Option<tokio::sync::oneshot::Sender<DaemonEvent>>>,
 }
 
 impl cadre_fs::ReplyContext for CallReply {
+    fn agent_session(&self) -> Option<&str> {
+        Some(&self.session_id)
+    }
+    fn invocation_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
     fn connection_id(&self) -> &str {
         &self.connection_id
     }

@@ -63,6 +63,7 @@ pub mod cwd;
 pub mod env;
 pub mod manager;
 pub mod registry;
+pub mod reply_commands;
 
 pub use authorizer::{
     authorize_shell, owns_terminal, ElevationProbe, ShellAuthorizerDeps, ShellDecision,

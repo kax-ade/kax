@@ -1,0 +1,3 @@
+Fresh independent Codex session; supplied inline artifacts only, no source reads or test execution.
+
+None.
