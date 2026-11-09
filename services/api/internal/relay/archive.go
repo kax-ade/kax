@@ -52,6 +52,10 @@ type ArchiveKeyWrapRecipient string
 const (
 	WrapOwner ArchiveKeyWrapRecipient = "owner"
 	WrapOrg   ArchiveKeyWrapRecipient = "org"
+	// WrapRelay is the session key sealed to the relay's grant key in a trusted workspace (issue
+	// #980, design note 2026-10-26 addendum A). The relay re-seals it to authorised readers on
+	// `/contents` and never stores the re-seals; it is not a recovery key.
+	WrapRelay ArchiveKeyWrapRecipient = "relay"
 )
 
 // SessionArchive is a `public."SessionArchive"` row.
@@ -170,6 +174,9 @@ type WorkspaceArchiveSettings struct {
 	RecoveryMode         string
 	// OrgRecoveryPublicKey is nil when the workspace has none.
 	OrgRecoveryPublicKey *string
+	// Trusted is `trustMode = 'trusted'` (issue #980): the only workspaces whose archive keys the
+	// relay may hold and serve. False is the safe zero value for a store that does not say.
+	Trusted bool
 }
 
 // CreateArchiveInput is `POST /archives`'s body, after validation.
@@ -312,8 +319,11 @@ type archiveDeps struct {
 	Emitter archiveEmitter
 	// Storage is nil for a relay with no object store, which is a supported deployment.
 	Storage ArchiveStorage
-	Logger  *slog.Logger
-	NowFunc func() time.Time
+	// GrantKey is the relay's grant identity (issue #980); nil means no archive key is ever
+	// deposited for, or served from, the relay.
+	GrantKey *GrantKey
+	Logger   *slog.Logger
+	NowFunc  func() time.Time
 }
 
 func (d *archiveDeps) log() *slog.Logger { return d.Logger }

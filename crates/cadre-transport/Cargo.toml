@@ -45,6 +45,9 @@ futures = { workspace = true }
 # `cadre-crypto`, so this adds no new crate to the build.
 subtle = { workspace = true }
 base64 = { workspace = true }
+# HMAC-SHA256 and the OS random source for the daemon identity challenge (#995 §1). Already
+# compiled into this crate through rustls' `ring` provider, so this adds no crate to the build.
+ring = "0.17"
 
 # Pinned here rather than in `[workspace.dependencies]`, following the precedent
 # `cadre-protocol` set for `jsonschema`: no other crate in this workspace speaks WebSocket
@@ -91,6 +94,9 @@ webpki-roots = "1"
 bytes = "1"
 
 [dev-dependencies]
+# A port nothing listens on, below the ephemeral range, for tests that cannot use port 0 (#1546).
+cadre-test-ports = { path = "../cadre-test-ports" }
+cadre-process = { path = "../cadre-process" }
 # `test-util` is not in tokio's `full`: it is what lets the auth-deadline test advance the clock
 # two seconds without waiting two seconds.
 tokio = { workspace = true, features = ["test-util"] }

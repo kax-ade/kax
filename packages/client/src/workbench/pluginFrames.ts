@@ -20,19 +20,8 @@
  */
 
 import type { MachinePluginStateMsg, PluginManifestMsg, PluginPermission } from "@cadre/protocol";
-import assetStudioManifest from "../../../../plugins/asset-studio/manifest.json" with { type: "json" };
-import desktopPetManifest from "../../../../plugins/desktop-pet/manifest.json" with { type: "json" };
-import uiStudioManifest from "../../../../plugins/ui-studio/manifest.json" with { type: "json" };
-import threeDPreviewerManifest from "../../../../plugins/3d-previewer/manifest.json" with { type: "json" };
-import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
-import zeroThemeManifest from "../../../../plugins/zero-theme/manifest.json" with { type: "json" };
-import gearZeroSyncManifest from "../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
-import gearZeroHelpManifest from "../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
-import gearZeroAssetsManifest from "../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
-import gitPanelManifest from "../../../../plugins/git-panel/manifest.json" with { type: "json" };
-import githubManifest from "../../../../plugins/github/manifest.json" with { type: "json" };
-import gitlabManifest from "../../../../plugins/gitlab/manifest.json" with { type: "json" };
-import coreManifest from "../../../../plugins/core/manifest.json" with { type: "json" };
+// Through the seam (`plugins/bundled/api.ts`): empty in a checkout without `plugins/` (#740).
+import { BUNDLED_MANIFESTS } from "#bundled-plugins/manifests";
 
 /**
  * The frame-bearing contribution kinds. Every arm that names an `entry` is here -- an editor, a
@@ -49,7 +38,10 @@ import coreManifest from "../../../../plugins/core/manifest.json" with { type: "
  * `pluginPane.tsx`). A `panelView` cannot take that path: it has no `frame` field (`#1121`), and
  * the pane reads `native` off an editor only.
  */
-export type PluginFrameContributionKind = "editor" | "widget" | "panelSection" | "panelView";
+export const PLUGIN_FRAME_CONTRIBUTION_KINDS = ["editor", "widget", "panelSection", "panelView"] as const;
+
+/** One of {@link PLUGIN_FRAME_CONTRIBUTION_KINDS}. */
+export type PluginFrameContributionKind = (typeof PLUGIN_FRAME_CONTRIBUTION_KINDS)[number];
 
 /** The document a frame is built from, as one frame-bearing contribution declares it. */
 export interface PluginFrameEntry {
@@ -61,7 +53,7 @@ export interface PluginFrameEntry {
 }
 
 /**
- * The manifests this build ships packages for -- the same `plugins/<dir>/manifest.json` files the
+ * The manifests this build ships packages for (none in a checkout without `plugins/`) -- the same `plugins/<dir>/manifest.json` files the
  * daemon reads from its bundled package root (`crates/cadred/src/plugins/packages.rs::load_roster`),
  * so the two cannot describe a plugin differently. Read where the roster cannot answer: a roster
  * entry from a daemon whose manifests predate `scope`, which `pluginScope.ts` completes from the
@@ -69,7 +61,7 @@ export interface PluginFrameEntry {
  * for a tab restored before its machine's roster has been read.
  */
 const MANIFESTS: ReadonlyMap<string, PluginManifestMsg> = new Map(
-  [assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest]
+  BUNDLED_MANIFESTS
     .map((manifest) => [manifest.id, manifest as PluginManifestMsg] as const),
 );
 
@@ -164,6 +156,5 @@ export function pluginFrameEntry(plugin: MachinePluginStateMsg | undefined, cont
 export function isPluginFrameContribution(
   contribution: PluginManifestMsg["contributions"][number],
 ): contribution is Extract<PluginManifestMsg["contributions"][number], { entry: string }> & { kind: PluginFrameContributionKind } {
-  return contribution.kind === "editor" || contribution.kind === "widget"
-    || contribution.kind === "panelSection" || contribution.kind === "panelView";
+  return (PLUGIN_FRAME_CONTRIBUTION_KINDS as readonly string[]).includes(contribution.kind);
 }

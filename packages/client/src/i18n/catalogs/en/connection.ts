@@ -80,13 +80,6 @@ export const connection = {
    * Both revisions are in the sentence because the claim has to be checkable: `git log <sha>` says
    * what is actually missing, and a bug report can quote the pair.
    */
-  keyTrust: {
-    ariaLabel: "keys refused to a device",
-    title: "This machine refused to share keys with a device",
-    body: "A device the relay listed is not certified by its account's recovery key, or the account's key no longer matches the one this machine recorded. It gets no session keys. If it is yours, sign in on it again; if you do not recognise it, treat the relay as untrusted.",
-    more: "and {{count}} more",
-    dismiss: "Dismiss",
-  },
 
   staleEngine: {
     ariaLabel: "engine older than this app",
@@ -121,6 +114,16 @@ export const connection = {
     starting: "Starting…",
     openSettings: "Open settings",
     dismiss: "Dismiss",
+    titleUnresponsive: "The engine on this machine is not responding",
+    bodyUnresponsive: "It is still running but has stopped answering, so nothing here can reach it. Restarting it ends the process and starts a fresh one.",
+    restart: "Restart engine",
+    restarting: "Restarting…",
+    confirmRestart: "Restarting interrupts every conversation the engine is running; their history is kept, and you can resume them afterwards. Restart now?",
+    confirm: "Restart",
+    cancel: "Cancel",
+    autoRestartedAria: "the engine restarted automatically",
+    autoRestarted: "The engine stopped unexpectedly and was restarted automatically. Conversations it was running were interrupted; open one and send a message to continue it.",
+    autoRestartGaveUp: "The engine keeps stopping, so it is no longer restarted automatically. Its log may say why.",
   },
 
   daemonUpdate: {
@@ -177,7 +180,31 @@ export const connection = {
      */
     always: "Always install at launch",
     installing: "Installing...",
-    failed: "That update could not be installed. It will be offered again next time the app starts.",
+    /**
+     * The download's progress line (#1477). "Unknown" stands in for whatever the host cannot know -
+     * a total when the server sent no size, a speed before a second of data, a time left while the
+     * download is stalled - and is never shown as zero.
+     */
+    downloadingAria: "update download progress",
+    downloading: "Downloading the update...",
+    progressOf: "{{downloaded}} of {{total}}",
+    progressOfUnknown: "{{downloaded}} of unknown size",
+    speed: "{{speed}}/s",
+    speedUnknown: "speed unknown",
+    etaSeconds: "{{seconds}} s left",
+    etaMinutes: "about {{minutes}} min left",
+    etaHours: "about {{hours}} h {{minutes}} min left",
+    etaUnknown: "time left unknown",
+    cancel: "Cancel",
+    cancelled: "Download cancelled.",
+    failed: "The update did not finish: {{reason}}",
+    retry: "Retry",
+    /**
+     * Opens this version's GitHub Releases page in the browser, for a download that is too slow here
+     * to finish in the app.
+     */
+    manual: "Download manually",
+    manualFailed: "Could not open the browser. The installer is at {{url}}",
     dismiss: "Later",
     /**
      * A check that failed (#750). Quiet on purpose - offline is the common cause - but said, because
@@ -309,6 +336,7 @@ export const connection = {
      */
     operation: {
       deleteAccount: "deleting the account",
+      exportAccount: "downloading your data",
       getRootWrap: "getting a root wrap",
       storeRootWrap: "storing a root wrap",
       removeRootWrap: "removing a root wrap",
@@ -356,11 +384,4 @@ export const connection = {
    * (issue #876). A machine's key never changes under the same id, so this is a substitution, or a
    * corrupted pin -- never a routine event.
    */
-  machineKeyChanged: {
-    what: "{{machine}} is using a different key than before",
-    detail:
-      "A key for {{machine}} was sealed by {{offered}}, but this app first trusted {{pinned}}. " +
-      "A machine's key never changes, so the relay may be substituting its own. Nothing sealed by " +
-      "the new key was accepted. If {{machine}} was set up again, it will appear as a new machine.",
-  },
 };

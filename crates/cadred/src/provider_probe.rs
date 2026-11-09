@@ -270,6 +270,23 @@ fn cache_key(store: &ProvidersStore, vendor: Vendor, executables: &Executables) 
     use sha2::Digest as _;
     let mut parts: Vec<String> = Vec::new();
     parts.push(format!("vendor={}", vendor_wire_name(vendor)));
+    // Metadata only: managed credential files remain exclusively vendor-owned. Login or
+    // selection invalidates the prior account's verdict; sealing and relabeling do not.
+    let accounts = crate::provider_accounts::ProviderAccounts::new(store.state_dir());
+    if store.state_dir().join("provider-accounts").exists() {
+        match accounts.list() {
+            Ok(index) => {
+                let selected = index.selected.get(vendor_wire_name(vendor));
+                if let Some(account) = index.accounts.iter().find(|a| Some(&a.id) == selected) {
+                    parts.push(format!(
+                        "native-account={}:{}",
+                        account.id, account.login_revision
+                    ));
+                }
+            }
+            Err(error) => parts.push(format!("native-accounts-error={error}")),
+        }
+    }
     parts.push(format!(
         "route={}",
         route_wire(store.resolved_route(vendor))
@@ -573,7 +590,7 @@ async fn probe_one(
         return;
     };
     let route = store.resolved_route(vendor);
-    let outcome = spend_a_turn(registry, vendor).await;
+    let outcome = spend_a_turn(registry, vendor, Some(store.state_dir())).await;
     store_verdict(
         store.state_dir(),
         vendor,
@@ -613,16 +630,61 @@ fn bounded_error(message: &str) -> String {
 /// `Ok(())` means an assistant reply arrived. Every `Err` carries the vendor's own sentence, because
 /// composing a CADRE one here would throw away the only thing in the whole feature that tells a
 /// person what to fix.
-async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<(), String> {
+async fn spend_a_turn(
+    registry: &dm::AdapterRegistry,
+    vendor: Vendor,
+    state_dir: Option<&Path>,
+) -> Result<(), String> {
+    spend_a_turn_in(
+        registry,
+        vendor,
+        &crate::mirror::claude_projects_root(),
+        state_dir,
+    )
+    .await
+}
+
+/// The probe's scratch cwd, and the tidy-up after it: on drop -- every exit of
+/// [`spend_a_turn_in`], a failed start and a dropped future included -- the empty
+/// `~/.claude/projects/<scratch>/memory/` Claude made for it is removed (#998), then the scratch
+/// directory itself. Only directories named for this scratch and holding no file are touched; see
+/// [`crate::mirror::remove_empty_project_dirs`].
+struct ProbeScratch {
+    dir: tempfile::TempDir,
+    vendor: Vendor,
+    projects_root: std::path::PathBuf,
+}
+
+impl Drop for ProbeScratch {
+    fn drop(&mut self) {
+        if self.vendor == Vendor::Claude {
+            if let Some(name) = self.dir.path().file_name().and_then(|n| n.to_str()) {
+                crate::mirror::remove_empty_project_dirs(&self.projects_root, name);
+            }
+        }
+    }
+}
+
+/// [`spend_a_turn`] with Claude's projects root injected, so a test can point it at a temp home.
+async fn spend_a_turn_in(
+    registry: &dm::AdapterRegistry,
+    vendor: Vendor,
+    projects_root: &Path,
+    state_dir: Option<&Path>,
+) -> Result<(), String> {
     // `resolve(vendor, None)` — the adapter a `session.spawn` naming no adapter id gets, so the
     // probe verifies the route the *default* spawn takes rather than one of the vendor's others.
     let adapter = registry
         .resolve(vendor, None)
         .ok_or_else(|| format!("this daemon has no {} adapter", vendor_wire_name(vendor)))?;
-    let scratch = tempfile::Builder::new()
-        .prefix("cadre-probe-")
-        .tempdir()
-        .map_err(|e| format!("could not make a scratch directory to probe in: {e}"))?;
+    let mut scratch = ProbeScratch {
+        dir: tempfile::Builder::new()
+            .prefix("cadre-probe-")
+            .tempdir()
+            .map_err(|e| format!("could not make a scratch directory to probe in: {e}"))?,
+        vendor,
+        projects_root: projects_root.to_path_buf(),
+    };
     /*
       **The deadline is inside this function, not around it**, and that is the fix for a leak an
       independent review found rather than a stylistic choice.
@@ -637,9 +699,10 @@ async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<
       there is nothing to stop until it returns — and `AgentAdapter::start` failing is a fast local
       error rather than a wait.
     */
+    let probe_id = format!("provider-probe-{}", uuid::Uuid::new_v4());
     let started = adapter
         .start(dm::SpawnOptions {
-            cwd: scratch.path().display().to_string(),
+            cwd: scratch.dir.path().display().to_string(),
             // Internal adapter option: normal session spawns reserve this key because they must
             // remain resumable. A probe bypasses the session manager and must leave no transcript.
             args: BTreeMap::from([("persistSession".into(), serde_json::json!(false))]),
@@ -650,19 +713,33 @@ async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<
             // No vendor flag: CADRE's own gate answers approvals, and this probe answers them by
             // refusing. See the module header's fence 2.
             permission_mode: None,
+            bypass_approvals: false,
             // Empty, so nothing displaces the profile's own credentials
             // (`adapters::displaces_profile`).
             env: BTreeMap::new(),
             mcp_servers: BTreeMap::new(),
             cols: None,
             rows: None,
-            // No session, so no plugin tools: a probe is one internal turn.
-            session_id: None,
+            // Internal custody identity; owner_local stays false so no plugin tools are offered.
+            session_id: Some(probe_id.clone()),
             owner_local: false,
+            native_account_authorized: true,
+            provider_account_source: None,
+            tool_free_planning: false,
         })
-        .await
-        .map_err(|e| e.to_string())?;
-    let dm::StartedAgent { session, events } = started;
+        .await;
+    // The bridge pinned the actual launch before start, even when the vendor failed. Clean the
+    // scratch project under that home, rather than whichever profile is selected afterwards.
+    if vendor == Vendor::Claude {
+        if let Some(state_dir) = state_dir {
+            if let Ok(Some(home)) = crate::provider_accounts::ProviderAccounts::new(state_dir)
+                .transcript_home(vendor, Some(&probe_id), None)
+            {
+                scratch.projects_root = home.join("projects");
+            }
+        }
+    }
+    let dm::StartedAgent { session, events } = started.map_err(|e| e.to_string())?;
     // Everything from here to `stop` runs under one deadline and one handle. `await`ing this inner
     // future can never skip the stop below, because the timeout is applied to *it* rather than to
     // the whole function.
@@ -679,7 +756,8 @@ async fn spend_a_turn(registry: &dm::AdapterRegistry, vendor: Vendor) -> Result<
         });
     // Asked to stop whatever the verdict, and **on every path including the timeout**: a probe that
     // left a vendor process running would be a background CLI nobody can see, holding a turn lock on
-    // nothing. `scratch` is dropped after this, so the temp directory outlives the child.
+    // nothing. `scratch` is dropped after this, so the temp directory -- and the empty project
+    // directory Claude made for it -- outlive the child.
     let _ = session.stop().await;
     drop(scratch);
     verdict
@@ -786,9 +864,15 @@ mod tests {
         let adapter = Arc::new(RecordingAdapter(Mutex::new(None)));
         let mut registry = dm::AdapterRegistry::new();
         registry.register(adapter.clone());
-        assert!(spend_a_turn(&registry, Vendor::Claude).await.is_err());
+        assert!(spend_a_turn(&registry, Vendor::Claude, None).await.is_err());
         let recorded = adapter.0.lock().unwrap();
         let opts = recorded.as_ref().expect("the probe reached the adapter");
+        assert!(opts.native_account_authorized && !opts.owner_local);
+        assert!(opts
+            .session_id
+            .as_deref()
+            .unwrap()
+            .starts_with("provider-probe-"));
         assert_eq!(
             opts.args.get("persistSession"),
             Some(&serde_json::json!(false))
@@ -799,8 +883,116 @@ mod tests {
         );
     }
 
+    /// #998: Claude creates `~/.claude/projects/<sanitized cwd>/memory/` for the probe's scratch
+    /// cwd even with persistence off. The probe removes that empty directory, and nothing else: a
+    /// real project's (empty) memory directory stays. (A scratch-named directory holding a file is
+    /// kept too; the shared helper's own test in `prompt_enhance` covers that.)
+    #[tokio::test]
+    async fn a_claude_probe_removes_the_empty_project_dir_it_caused_and_nothing_else() {
+        /// Does what Claude Code 2.1.280 does on start: make the project's empty memory directory.
+        struct LitteringAdapter {
+            projects_root: std::path::PathBuf,
+            made: Mutex<Option<std::path::PathBuf>>,
+        }
+        #[async_trait::async_trait]
+        impl dm::AgentAdapter for LitteringAdapter {
+            fn id(&self) -> &str {
+                "claude"
+            }
+            fn vendor(&self) -> Vendor {
+                Vendor::Claude
+            }
+            fn capabilities(&self) -> dm::AdapterCapabilities {
+                dm::AdapterCapabilities {
+                    interactive_approvals: true,
+                    mode: None,
+                }
+            }
+            async fn start(
+                &self,
+                opts: dm::SpawnOptions,
+            ) -> Result<dm::StartedAgent, dm::AgentError> {
+                let sanitized: String = opts
+                    .cwd
+                    .chars()
+                    .map(|c| {
+                        if matches!(c, '/' | '\\' | ':' | '.') {
+                            '-'
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                let project = self.projects_root.join(sanitized);
+                std::fs::create_dir_all(project.join("memory")).unwrap();
+                *self.made.lock().unwrap() = Some(project);
+                Err(dm::AgentError::new("littered without starting a vendor"))
+            }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let projects_root = home.path().join(".claude").join("projects");
+        let real = projects_root.join("-Users-me-project").join("memory");
+        std::fs::create_dir_all(&real).unwrap();
+        let adapter = Arc::new(LitteringAdapter {
+            projects_root: projects_root.clone(),
+            made: Mutex::new(None),
+        });
+        let mut registry = dm::AdapterRegistry::new();
+        registry.register(adapter.clone());
+
+        assert!(
+            spend_a_turn_in(&registry, Vendor::Claude, &projects_root, None)
+                .await
+                .is_err()
+        );
+        let made = adapter
+            .made
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the probe started Claude");
+        assert!(
+            !made.exists(),
+            "the empty project directory the probe caused is removed: {}",
+            made.display()
+        );
+        assert!(
+            real.is_dir(),
+            "a real project's memory directory is untouched"
+        );
+    }
+
     fn store(dir: &Path) -> ProvidersStore {
         ProvidersStore::with_home(dir.join("state"), dir.join("home"))
+    }
+
+    #[test]
+    fn native_account_selection_and_login_invalidate_probe_but_sealing_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let accounts = crate::provider_accounts::ProviderAccounts::new(store.state_dir());
+        let a = accounts.create(Vendor::Claude, "A").unwrap();
+        let b = accounts.create(Vendor::Claude, "B").unwrap();
+        let ambient = cache_key(&store, Vendor::Claude, &Vec::new());
+        accounts.select(Vendor::Claude, Some(&a.id)).unwrap();
+        let before_login = cache_key(&store, Vendor::Claude, &Vec::new());
+        assert_ne!(ambient, before_login);
+        accounts.login(Vendor::Claude, &a.id, |_| Ok(())).unwrap();
+        let logged_in = cache_key(&store, Vendor::Claude, &Vec::new());
+        assert_ne!(before_login, logged_in);
+        accounts
+            .prepare(
+                Vendor::Claude,
+                "probe-test",
+                None,
+                &dir.path().join("ambient"),
+                true,
+                true,
+            )
+            .unwrap();
+        assert_eq!(logged_in, cache_key(&store, Vendor::Claude, &Vec::new()));
+        accounts.select(Vendor::Claude, Some(&b.id)).unwrap();
+        assert_ne!(logged_in, cache_key(&store, Vendor::Claude, &Vec::new()));
     }
 
     #[test]

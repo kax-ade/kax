@@ -1,17 +1,22 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { rowStatus } from "../store/sessionStatus.js";
+import { providerPluginOff } from "../store/providerPlugins.js";
 import { Trans } from "react-i18next";
 import { createPortal } from "react-dom";
-import { Key } from "lucide-react";
+import { Key, Loader2 } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { QueueEntry, SessionEventMsg, SessionState, SlashCommand } from "@cadre/protocol";
 import { providerCan, providerLabel, takeoverRefusal } from "@cadre/protocol";
 import { terminalAvailability } from "./SpawnModeChoice.js";
 import { joinHistory } from "./transcript/joinHistory.js";
+import { useCachedTranscript } from "./transcript/cachedTranscript.js";
+import { useTranscriptFirstPaint } from "./transcript/firstPaint.js";
 import { transcriptIsPending } from "./transcript/pending.js";
 import {
   TranscriptComposer,
   TranscriptRuntimeProvider,
   TranscriptThread,
+  seedComposerIn,
 } from "./transcript/Transcript.js";
 import { InlineMentionMenu } from "./transcript/InlineMentionMenu.js";
 import { SlashCommandMenu } from "./transcript/SlashCommandMenu.js";
@@ -22,6 +27,10 @@ import { resolveDraftMentions, type PickedUser } from "./transcript/mentionDraft
 import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
+import { LongConversationHint } from "./transcript/LongConversationHint.js";
+import { ContextControls } from "./transcript/ContextControls.js";
+import { ContextMeter } from "./transcript/ContextMeter.js";
+import { useOpenNewChat } from "./newChat.js";
 import {
   SummaryCard,
   SummaryPopoverRoot,
@@ -31,6 +40,8 @@ import {
 import { useSummaryCard } from "./summary/useSummaryCard.js";
 import { SubagentHeader } from "./SubagentHeader.js";
 import { WaitingAgents } from "./transcript/WaitingAgents.js";
+import { BackgroundTasks } from "./transcript/BackgroundTasks.js";
+import { ScreenControl } from "./transcript/ScreenControl.js";
 import { McpStrip } from "./transcript/McpStrip.js";
 import { openMcpPane } from "../workbench/openMcp.js";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
@@ -42,19 +53,29 @@ import { AgentQuestionCard } from "./AgentQuestionCard.js";
 import { agentQuestionState } from "./agentQuestions.js";
 import { LeaseCountdown } from "./LeaseCountdown.js";
 import { SessionHeader } from "./SessionHeader.js";
-import { BranchContext, type BranchIntent } from "./branch/BranchContext.js";
+import { BranchContext, RewindContext, type BranchIntent } from "./branch/BranchContext.js";
+import { RewindDialog } from "./branch/RewindDialog.js";
 import { BranchDialog } from "./branch/BranchDialog.js";
+import { SuspensionNotice } from "./branch/SuspensionNotice.js";
 import { branchPointFor } from "./branch/branchPoint.js";
 import type { BranchPoint } from "@cadre/protocol";
 import { DiffSummary } from "./DiffSummary.js";
 import { SendFailureNotice } from "./SendFailureNotice.js";
+import { useGearZeroMessageCoins } from "./GearZeroMessageCoins.js";
+import type { PluginIdentity } from "../plugins/pluginClient.js";
+import { effortForMessage } from "./effort.js";
+import { replyLanguageForMessage } from "../store/replyLanguage.js";
+import { hostLanguageTags } from "../i18n/locale.js";
 import { SessionViewSwitch } from "./SessionViewSwitch.js";
 import { TakeoverDialog } from "./TakeoverDialog.js";
 import { TerminalView } from "./terminal/TerminalView.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { cn } from "../lib/utils.js";
-import { useController, useSessionState } from "../react/context.js";
+import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { t as translate, useT, type MessageKey } from "../i18n/index.js";
+import { localEvidenceScope } from "../evidence/localCustody.js";
+import { evidenceScopeKey } from "../evidence/schema.js";
+import { pluginSessionWritable } from "../plugins/hostInstall.js";
 import { selectBoundLocalMachineId, selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import { useRelayOffline } from "./relayOffline.js";
 import { sessionTitle } from "./session-list.js";
@@ -377,7 +398,34 @@ export function SessionPanel({
     timestamp -- the two `seq` spaces share no key, but both carry the vendor's own clock.
   */
   const events = useMemo(() => joinHistory(older, live), [older, live]);
-  const roundHistory = useRoundHistory(sessionId, controller, live);
+  /*
+    **What the transcript draws**, which until the first history page lands may include the copy
+    kept last time - see `useCachedTranscript`. The same cut that removes the ring's overlap with
+    history removes the cached copy's overlap with whatever the daemon has already sent, so the
+    newest stretch on screen is always the live one and only what precedes it can be stale.
+
+    Drawn, and nothing else: `events` stays the daemon's account alone, because everything else in
+    this pane *acts* on it - the permission bar, a pending question, the stop button, the summary.
+    A stale copy that still showed a question answered yesterday must not offer to answer it again.
+  */
+  const contextId = useSessionState((s) => s.active.contextId);
+  const cached = useCachedTranscript(contextId, sessionId, controller, events.length === 0);
+  /*
+    Retired by the first history page to come back at all, not by the first non-empty one: an
+    empty page is the daemon saying there is nothing before the ring, and a copy drawn past that
+    answer would be showing something the daemon has just said is not there. A slice exists only
+    once a page has landed, and an evicted one stays as a tombstone - which still means the daemon
+    answered, so it keeps the copy retired rather than bringing last week's back over the ring.
+  */
+  const historyAnswered = useSessionState((s) => s.history.has(sessionId));
+  const drawn = useMemo(
+    () => (historyAnswered || cached === undefined ? events : joinHistory(cached.events, live)),
+    [historyAnswered, cached, events, live],
+  );
+  const indexedRounds = useRoundHistory(sessionId, controller, live, cached);
+  // A replay is not laid out like indexed history. Keep it out of the first visible frame while
+  // the index is pending; cached indexed previews already use the final presentation.
+  const roundHistory = indexedRounds;
   /*
     The branch point is resolved **when the button is pressed** and kept, never re-derived while the
     dialog is open: a history page landing in between could otherwise move a `seq` from one space to
@@ -388,11 +436,17 @@ export function SessionPanel({
   eventsRef.current = { older: roundHistory?.historyEvents ?? older, live: roundHistory?.liveEvents ?? live };
   const indexedHistoryRef = useRef(false);
   indexedHistoryRef.current = roundHistory !== undefined;
+  // A message drawn from the cached copy carries a `seq` from a ring the daemon has since renumbered,
+  // so resolving it against the live arrays could name an unrelated event. Branching waits the few
+  // hundred milliseconds until the daemon's own account is what is on screen.
+  const drawingCacheRef = useRef(false);
+  drawingCacheRef.current = roundHistory?.cached === true || (roundHistory === undefined && drawn !== events);
   const [branchIntent, setBranchIntent] = useState<
     { intent: BranchIntent; point: BranchPoint | undefined; opening: number } | undefined
   >(undefined);
   const branchOpenings = useRef(0);
   const openBranch = useCallback((intent: BranchIntent) => {
+    if (drawingCacheRef.current) return;
     const { older: pages, live: ring } = eventsRef.current;
     const point = intent.messageId === undefined
       ? undefined
@@ -413,7 +467,8 @@ export function SessionPanel({
    * daemon has not materialised, which is precisely the set that takes longest to open and the set
    * this whole line exists for.
    */
-  const transcriptPending = roundHistory === undefined ? transcriptIsPending(session, events.length) : roundHistory.initialLoading;
+  const transcriptPending = roundHistory === undefined ? transcriptIsPending(session, drawn.length) : roundHistory.initialLoading;
+  const firstPaint = useTranscriptFirstPaint(`${contextId}\u0000${sessionId}`, !transcriptPending);
   /**
    * Whether what is held opens mid-conversation, and the vendor that decides how to caveat it.
    *
@@ -496,7 +551,12 @@ export function SessionPanel({
   /** The retry's handle on the current `loadOlder`, which changes with the session. */
   const loadOlderRef = useRef(loadOlder);
   loadOlderRef.current = loadOlder;
-  const status = useSessionState((s) => s.sessions.get(sessionId)?.status);
+  // The effective status (#998 §4): an occupied mirror an older daemon still reports `ended` is
+  // running, so the panel names the occupant rather than saying the session ended.
+  const status = useSessionState((s) => {
+    const summary = s.sessions.get(sessionId);
+    return summary === undefined ? undefined : rowStatus(summary);
+  });
   /**
    * Read-only is a **consequence**, not a category: this conversation is unwritable exactly while a
    * process CADRE does not manage is executing it. A `dead` one is not read-only — typing into it
@@ -538,7 +598,11 @@ export function SessionPanel({
    * `process` and `caveat` in the dialog; `confirm` on its button; `pending` back on the overlay
    * while the daemon is at work.
    */
-  const occupancy: { line: string; says: string; process: ReactNode; caveat: string; confirm: string; pending: string } =
+  const occupancy: {
+    line: string; says: string; process: ReactNode; caveat: string; confirm: string; pending: string;
+    /** Present once a graceful stop failed in a way a forced stop can end. See `forceStop`. */
+    force?: { line: string; caveat: string; confirm: string; pending: string };
+  } =
     occupant?.kind === "process" && occupant.pid !== undefined
       ? (() => {
           // The executable's name beside the pid when the daemon read one (`claude.exe, process
@@ -572,6 +636,12 @@ export function SessionPanel({
           // process outside CADRE to stop and waits for it to finish writing, which is seconds
           // during which the only other feedback is silence.
           pending: t("session.sessionPanel.stoppingProcess"),
+          force: {
+            line: t("session.sessionPanel.forceStopLine", { who }),
+            caveat: t("session.sessionPanel.forceStopCaveat", { who }),
+            confirm: t("session.sessionPanel.forceStopCta"),
+            pending: t("session.sessionPanel.forceStopping"),
+          },
           };
         })()
       : {
@@ -660,7 +730,11 @@ export function SessionPanel({
    * before the command is sent rather than after. An observer is read-only, an occupied session
    * belongs to a process CADRE does not manage, and a session that is not running has no turn.
    */
-  const canStop = !isObserver && !occupied && status === "running";
+  const providerOff = useSessionState((s) => {
+    const row = s.sessions.get(sessionId);
+    return providerPluginOff(row ? s.machines.get(row.machineId) : undefined, row?.vendor);
+  });
+  const canStop = !providerOff && !isObserver && !occupied && status === "running";
   const turn = useSessionState((s) => s.turns.get(sessionId));
   const holder = turn?.holder ?? null;
   const iHoldIt = holder?.userId === userId;
@@ -695,7 +769,21 @@ export function SessionPanel({
    * did nothing.
    */
   const [sentCommand, setSentCommand] = useState<"takeover" | "keyboard" | undefined>(undefined);
-  const takeoverSent = sentCommand === "takeover";
+  /**
+   * The take-over stop this session has in flight, or the forceable failure of the last one -
+   * from the store, so every pane showing this session agrees and only one stop is sent at a time.
+   */
+  const takeoverStop = useSessionState((s) => s.takeoverStops.get(sessionId));
+  const stopPending = occupied && takeoverStop?.pending !== undefined;
+  const takeoverSent = sentCommand === "takeover" || stopPending;
+  /**
+   * Offer "Force stop" once a graceful stop came back `stopFailed` - on Windows, the first and only
+   * answer a graceful stop can get - and only where the occupant has a pid the strings can name.
+   */
+  const forceStop = occupied && !stopPending && takeoverStop?.forceable !== undefined ? occupancy.force : undefined;
+  const pendingLine = takeoverStop?.pending?.kill === true && occupancy.force !== undefined
+    ? occupancy.force.pending
+    : occupancy.pending;
   const keyboardSent = sentCommand === "keyboard";
   /**
    * Cleared by the outcome, whichever way it goes - the process is no longer holding the
@@ -775,7 +863,7 @@ export function SessionPanel({
    * forbids.
    */
   const adoptionRefused = dead && session !== undefined && takeoverRefusal(session.vendor) !== undefined;
-  const canRebind = !isObserver && status === "running" && (alive ? session?.mode !== undefined : dead);
+  const canRebind = !providerOff && !isObserver && status === "running" && (alive ? session?.mode !== undefined : dead);
   /**
    * Is a turn in flight - the one state the daemon refuses an in-place model change in (§4.2 makes a
    * rebind require an idle conversation).
@@ -825,6 +913,8 @@ export function SessionPanel({
    * `QueueStrip` a new `[]` per render and defeat its memo.
    */
   const queued = useSessionState((s) => s.queues.get(sessionId)) ?? NO_QUEUE;
+  // #1443: whether this session's agent can take a message mid-turn as a steer.
+  const steerable = useSessionState((s) => s.steerable.has(sessionId));
   /**
    * Can a terminal exist for this session at all — which is not a state of the session and not a
    * question this pane used to ask.
@@ -884,6 +974,7 @@ export function SessionPanel({
    */
   // "Send now" presses on the queue strip, so the transcript scrolls to the end as for a composer send.
   const [queueFlushes, setQueueFlushes] = useState(0);
+  const openNewChat = useOpenNewChat();
   // No relay, so no other people: every human turn here is the reader's ("You").
   const localContext = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
   const ownerUserId = machine?.ownerUserId;
@@ -972,13 +1063,13 @@ export function SessionPanel({
    * ends up drawing the other's controls.
    */
   const question = useMemo(() => agentQuestionState(events), [events]);
-  const composerBlock = composerReason({
+  const composerBlock = (providerOff ? t("machine.providers.pluginOff", { vendor: vendorName }) : undefined) ?? composerReason({
     state: session?.state,
     adoptionRefused,
     isObserver,
     vendorName,
     relayOffline: relayOffline && !reachableLocally,
-  });
+  }) ?? (session?.suspension === undefined ? undefined : t(session.suspension.reason === "rewound" ? "session.rewind.suspended" : "session.providerFork.suspended"));
   /**
    * **May this viewer write to this session at all** — a fact about their role and the session's
    * state, and deliberately *not* about whether a question happens to be open right now.
@@ -995,7 +1086,7 @@ export function SessionPanel({
    * the only one of these a reader can act on from where they are standing — the others describe
    * what the session *is*.
    */
-  const composerNote = question.blocking
+  const composerNote = !providerOff && question.blocking
     ? translate("session.question.composerBlocked")
     : composerBlock;
   /*
@@ -1123,7 +1214,13 @@ export function SessionPanel({
    * cannot be true at once: a line beginning with a CADRE command never reaches the send that would
    * have carried an attachment.
    */
-  const [composerProblem, setComposerProblem] = useState<string | undefined>(undefined);
+  const [composerProblem, setComposerProblemState] = useState<string | undefined>(undefined);
+  const composerProblemGeneration = useRef(0);
+  const setComposerProblem = useCallback((problem: string | undefined) => {
+    composerProblemGeneration.current += 1;
+    setComposerProblemState(problem);
+  }, []);
+  useEffect(() => () => { composerProblemGeneration.current += 1; }, [sessionId]);
   /**
    * What this session's `/` menu may offer — the daemon's word, empty until it has given one.
    *
@@ -1209,9 +1306,16 @@ export function SessionPanel({
    */
   const runCommand = useCallback(
     (intent: SlashIntent): void => {
+      const operation = ++composerProblemGeneration.current;
       const refuse = (name: string): void =>
         setComposerProblem(t("session.commands.refusedOnSend", { name }));
       switch (intent.kind) {
+        case "compact":
+          void controller.contextControl(sessionId, "compact").then(
+            () => { if (operation === composerProblemGeneration.current) setComposerProblem(t("session.contextControls.requested")); },
+            (error: unknown) => { if (operation === composerProblemGeneration.current) setComposerProblem(error instanceof Error ? error.message : String(error)); },
+          );
+          return;
         case "model":
           controller.setModel(sessionId, intent.id);
           return;
@@ -1277,11 +1381,18 @@ export function SessionPanel({
     },
     // `localRefusal` carries the pane's own conditions, so `viewKinds` — a fresh array every
     // render — is not a dependency here and cannot rebuild this on every store notification.
-    [controller, sessionId, session?.worktreeId, localRefusal, openView, t],
+    [controller, sessionId, session?.worktreeId, localRefusal, openView, t, setComposerProblem],
   );
 
+  const storeApi = useStoreApi();
+  const messageCoinsIdentity = useMemo<PluginIdentity | undefined>(() => session?.machineId === undefined || session.cwd === undefined ? undefined : ({ machineId: session.machineId, sessionId, workspacePath: session.cwd, contextId, pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", instanceId: `composer-${sessionId}` }), [session?.machineId, session?.cwd, sessionId, contextId]);
+  const ordinaryMessageSend = useCallback((text: string) => controller.sendInput(sessionId, text), [controller, sessionId]);
+  const isForkDraft = useSessionState(state => Object.values(state.forkDrafts).some(draft => draft.sessionId === sessionId));
+  const messageOptions = useCallback(() => { const state = storeApi.getState(), effort = effortForMessage(state, sessionId)?.send, replyLanguage = replyLanguageForMessage(state.replyLanguage, state.locale, hostLanguageTags()); return { steer: state.steerable.has(sessionId), ...(effort === undefined ? {} : { effort }), ...(replyLanguage === undefined ? {} : { replyLanguage }) }; }, [storeApi, sessionId]);
+  const messageCoins = useGearZeroMessageCoins({ identity: messageCoinsIdentity, available: (localContext || reachableLocally) && !isPty && !isForkDraft && !!machine?.plugins?.some(plugin => plugin.manifest.id === "cadre.gear-zero-assets" && plugin.enabled), disabled: !writable, ordinary: ordinaryMessageSend, messageOptions });
+  const sendWithMessageCoins = messageCoins.send;
   const sendInput = useCallback(
-    (text: string) => {
+    (text: string, reviewable = true) => {
       // A message that went out retires the failure that was holding it back. The adapter clears
       // this too, on the next accepted file, but someone who gave up on the attachment and sent the
       // text by itself never reaches that path and should not be left with the red line.
@@ -1301,10 +1412,11 @@ export function SessionPanel({
         runCommand(intent);
         return;
       }
-      controller.sendInput(sessionId, text, resolveDraftMentions(text, picked));
+      const mentions = resolveDraftMentions(text, picked);
+      if (!reviewable || mentions.length > 0 || !sendWithMessageCoins(text)) controller.sendInput(sessionId, text, mentions);
       setPicked([]);
     },
-    [controller, sessionId, picked, slashCommands, runCommand],
+    [controller, sessionId, picked, slashCommands, runCommand, sendWithMessageCoins],
   );
 
   const attachMachineId = session?.machineId;
@@ -1337,7 +1449,7 @@ export function SessionPanel({
             writeFile: (id, path, bytes, opts) => controller.writeFile(id, path, bytes, opts),
             onProblem: setComposerProblem,
           }),
-    [attachMachineId, attachCwd, attachPathStyle, controller],
+    [attachMachineId, attachCwd, attachPathStyle, controller, setComposerProblem],
   );
   useEffect(() => {
     if (!known) return;
@@ -1352,11 +1464,52 @@ export function SessionPanel({
     count as a chat panel on screen.
   */
   const [panelElement, setPanelElement] = useState<HTMLDivElement | null>(null);
+  /**
+   * A drafted message left for this conversation's composer - a subagent tab's "Ask the parent"
+   * (#999). Put in the field the way typing would, then cleared; **never sent**: the writer edits it
+   * and presses Send, or does not. Waits while this reader cannot write here, so a draft is not
+   * painted into a field whose send path would never take it.
+   */
+  const composerSeed = useSessionState((s) => s.composerSeeds.get(sessionId));
+  useEffect(() => {
+    if (composerSeed === undefined || panelElement === null || !writable || readOnlyChild) return;
+    const attempt = (): boolean => {
+      if (!seedComposerIn(panelElement, composerSeed)) return false;
+      storeApi.getState().takeComposerSeed(sessionId, composerSeed);
+      return true;
+    };
+    if (attempt()) return;
+    /*
+      Not there yet, or still disabled: assistant-ui enables its field a commit after this pane
+      became writable, and the composer may mount after the transcript does. Watch for either rather
+      than leaving the draft parked until some unrelated render happens to retry it.
+    */
+    const watcher = new MutationObserver(() => {
+      if (attempt()) watcher.disconnect();
+    });
+    watcher.observe(panelElement, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled"] });
+    return () => watcher.disconnect();
+  }, [composerSeed, panelElement, writable, readOnlyChild, sessionId, storeApi]);
   /** The transcript's scrollbar, which the dock gives up on the right so the two columns end together (#1085). */
   const transcriptGutter = useTranscriptGutter(panelElement);
+  const evidenceBinding = useMemo(() => {
+    const machineId = session?.machineId, cwd = session?.cwd;
+    if (!localContext || !machineId || !cwd || !writable) return undefined;
+    try {
+      const scope = localEvidenceScope(userId, machineId, cwd);
+      return { scope, current: () => {
+        const state = storeApi.getState(), live = state.sessions.get(sessionId);
+        if (state.active.contextId !== "local" || selectLocalMachineId(state) !== machineId || live?.machineId !== machineId || live.cwd !== cwd || !pluginSessionWritable(state, sessionId)) return false;
+        try { return evidenceScopeKey(localEvidenceScope(selectViewerUserId(state), machineId, cwd)) === evidenceScopeKey(scope); } catch { return false; }
+      } };
+    } catch { return undefined; }
+  }, [localContext, session?.machineId, session?.cwd, sessionId, userId, writable, storeApi]);
+
   const summaryContent = useSummaryContent(sessionId, events);
   const summary = useSummaryCard(kind === "chat" ? panelElement : null);
   const summaryToggle = useRef<HTMLButtonElement>(null);
+  // The background history reader's progress, for the toggle's "reading history" mark.
+  const readingHistory = useSessionState((s) => s.historyReading.has(sessionId));
   const summaryId = useId();
 
   // Connected, and the daemon still does not list it: the session is gone rather than slow to
@@ -1391,7 +1544,9 @@ export function SessionPanel({
     `seq` has to be resolved against (`branchPointFor`), and because the header's "Branch from here"
     and every message's button have to open the same dialog.
   */
-  const branchDialog = session && branchIntent ? (
+  const branchDialog = session && branchIntent ? branchIntent.intent.rewind ? (
+    <RewindDialog key={branchIntent.opening} source={session} at={branchIntent.point} onClose={() => setBranchIntent(undefined)} />
+  ) : (
     <BranchDialog
       key={branchIntent.opening}
       source={session}
@@ -1405,15 +1560,17 @@ export function SessionPanel({
     />
   ) : null;
   const branchAction = session && providerCan(session.vendor, "branching") ? openBranch : undefined;
+  const rewindAction = session?.tracked === true && writable && !readOnlyChild && session.suspension === undefined && branchAction ? openBranch : undefined;
   const header = session ? (
-    <BranchContext.Provider value={branchAction}>
+    <RewindContext.Provider value={rewindAction}><BranchContext.Provider value={branchAction}>
       <SessionHeader
         session={session}
         onClose={onClose}
-        summaryToggle={kind === "chat" ? <SummaryToggle ref={summaryToggle} state={summary} controls={summaryId} /> : undefined}
+        hoisted={headerSlot !== undefined}
+        summaryToggle={kind === "chat" ? <SummaryToggle ref={summaryToggle} state={summary} controls={summaryId} reading={readingHistory} /> : undefined}
       />
       {branchDialog}
-    </BranchContext.Provider>
+    </BranchContext.Provider></RewindContext.Provider>
   ) : null;
   const placedHeader = header !== null && headerSlot ? createPortal(header, headerSlot) : header;
 
@@ -1580,7 +1737,7 @@ export function SessionPanel({
   }
 
   return (
-    <BranchContext.Provider value={branchAction}>
+    <RewindContext.Provider value={rewindAction}><BranchContext.Provider value={branchAction}>
     {/*
       `data-session-panel` is the scope `PermissionPrompt` will take focus within, and no wider: a
       pending request in *this* pane must not pull focus out of the composer of another one.
@@ -1709,7 +1866,7 @@ export function SessionPanel({
         wrote what. What the switch adds is asking the reader to manage a lease with a countdown
         before they type.
       */}
-      {turnLockExperiment && !occupied && !readOnlyChild && status === "running" ? (
+      {turnLockExperiment && !providerOff && !occupied && !readOnlyChild && status === "running" ? (
         <div
           ref={keyboardRow}
           role="status"
@@ -1837,9 +1994,10 @@ export function SessionPanel({
       ) : null}
       <TranscriptRuntimeProvider
         responseIdentity={{ vendor: session?.vendor }}
-        events={roundHistory?.events ?? events}
+        events={roundHistory?.events ?? drawn}
         roundHistory={roundHistory}
         sessionId={sessionId}
+        evidenceBinding={evidenceBinding}
         onSend={sendInput}
         /*
           **Derived, never latched, and that is what keeps a failed answer from wedging the pane.**
@@ -1853,7 +2011,7 @@ export function SessionPanel({
           composer disabled with nothing left to answer — which is what the card did until an
           outside review pointed it out.
         */
-        disabled={!writable || question.blocking}
+        disabled={!writable || question.blocking || messageCoins.busy}
         attachments={attachments}
         viewerUserId={userId}
         ownsUnattributed={ownsUnattributed}
@@ -1878,7 +2036,12 @@ export function SessionPanel({
           standing notes sit above it. It holds no gutter for the card: the card floats over the
           margin beside the centred column, so there is nothing here to narrow.
         */}
-        <div className="relative flex min-h-0 flex-1 flex-col bg-inherit">
+        <div
+          ref={firstPaint.ref}
+          className="relative flex min-h-0 flex-1 flex-col bg-inherit"
+          data-transcript-first-paint={firstPaint.visible ? "visible" : firstPaint.loading ? "loading" : "settling"}
+        >
+        <div className="contents bg-inherit" style={{ visibility: firstPaint.visible ? undefined : "hidden" }} aria-hidden={firstPaint.visible ? undefined : true}>
         <TranscriptThread
           seam={seam}
           pending={transcriptPending}
@@ -1894,7 +2057,9 @@ export function SessionPanel({
           activity={
             <>
               <WaitingAgents sessionId={sessionId} events={events} canStop={canStop} />
-              <ActivityLine sessionId={sessionId} events={events} canStop={canStop} />
+              <BackgroundTasks events={events} />
+              <ScreenControl events={events} />
+              <ActivityLine sessionId={sessionId} events={events} canStop={canStop} pty={isPty} />
             </>
           }
         />
@@ -1905,6 +2070,7 @@ export function SessionPanel({
           state={summary}
           toggle={summaryToggle}
           onOpenMcp={() => void openMcpPane()}
+          readOnly={providerOff}
           /*
             The loop's three controls (#1063), reached from the card's `Loop` section. Bound to this
             session here for the same reason the strip's were: the card is a view of `content` and
@@ -1912,6 +2078,12 @@ export function SessionPanel({
           */
           onLoopStatus={(status) => controller.setLoopStatus(sessionId, status)}
         />
+        </div>
+        {firstPaint.loading ? (
+          <div role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
+            {t("session.transcript.loading")}
+          </div>
+        ) : null}
         </div>
         {/*
           **The dock: everything under the transcript, in the transcript's own column (#1085).**
@@ -1951,7 +2123,9 @@ export function SessionPanel({
                   // needs the *most specific* true statement. "The session ended" explains more
                   // than "you are observing", which explains more than the generic read-only.
                   readOnlyReason:
-                    status !== "running"
+                    providerOff
+                      ? t("machine.providers.pluginOff", { vendor: vendorName })
+                      : status !== "running"
                       ? t("session.sessionPanel.decisionSessionEnded")
                       : occupied
                         ? t("session.sessionPanel.decisionOccupied")
@@ -1976,6 +2150,8 @@ export function SessionPanel({
               onDecide={() => {}}
               withdrawal={withdrawal}
             />
+          ) : providerOff ? (
+            null
           ) : status !== "running" ? (
             <div className="my-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
               {t("session.sessionPanel.decisionSessionEnded")}
@@ -2012,7 +2188,7 @@ export function SessionPanel({
           send, and the card is a summary of the conversation rather than a place to report a
           failure the reader just caused.
         */}
-        <SendFailureNotice sessionId={sessionId} />
+        <SendFailureNotice sessionId={sessionId} onResend={writable ? (draft, mentions) => controller.sendInput(sessionId, draft, mentions) : undefined} />
         {/*
           **`status` is gone from this gate, and its presence was a hole.** `occupied` means a
           process CADRE does not manage is executing this conversation — a fact about a *process*,
@@ -2045,7 +2221,7 @@ export function SessionPanel({
               {t("session.subagents.openParent", { title: parentTitle ?? parentSessionId })}
             </button>
           </p>
-        ) : occupied && !(relayOffline && !reachableLocally) ? (
+        ) : occupied && !providerOff && !(relayOffline && !reachableLocally) ? (
           /*
             **Not while the relay is unreachable**, which is the one case the overlay must yield.
 
@@ -2083,13 +2259,21 @@ export function SessionPanel({
                   data-occupied-composer-notice
                   className="pointer-events-none relative z-30 col-start-1 row-start-1 flex min-h-16 items-center justify-center px-4 py-3 text-center text-xs text-muted-foreground [overflow-wrap:anywhere]"
                 >
-                  {isObserver ? <>{occupancy.says} {t(OBSERVER_NO_TAKEOVER)}</> : takeoverSent ? occupancy.pending : occupancy.line}
+                  {isObserver ? <>{occupancy.says} {t(OBSERVER_NO_TAKEOVER)}</> : takeoverSent ? (
+                    // The spinner is the whole point of this arm: stopping a process outside CADRE
+                    // takes seconds, and the line alone read as a control that did nothing.
+                    <span data-takeover-stopping className="inline-flex items-center gap-2">
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
+                      {pendingLine}
+                    </span>
+                  ) : forceStop !== undefined ? forceStop.line : occupancy.line}
                 </span>
               }
               footer={
                 // The provider menu stays live so the reader can fork into a chat of their own; the
                 // settings another program owns are visibly disabled rather than dressed as labels.
-                <div data-read-only-session-settings className="relative z-30 flex flex-wrap items-center justify-end gap-1 [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-50">
+                <div data-read-only-session-settings className="relative z-30 flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1 [&_button:disabled]:cursor-not-allowed [&_button:disabled]:opacity-50">
+                  <ContextMeter events={events} />
                   <ComposerModelPicker
                     sessionId={sessionId}
                     writable={false}
@@ -2142,7 +2326,8 @@ export function SessionPanel({
                   type="button"
                   data-occupied-takeover
                   className={cn(OCCUPIED_OVERLAY, "hover:text-foreground", takeoverSent ? "cursor-wait" : "cursor-pointer", FOCUS_RING)}
-                  aria-label={takeoverSent ? occupancy.pending : occupancy.line}
+                  data-force-stop={forceStop !== undefined ? "" : undefined}
+                  aria-label={takeoverSent ? pendingLine : forceStop !== undefined ? forceStop.line : occupancy.line}
                   aria-busy={takeoverSent}
                   onClick={() => setConfirmingTakeover(true)}
                 >
@@ -2154,17 +2339,24 @@ export function SessionPanel({
               the dialog *and* sends in one handler, so the pending line is on the overlay by the
               time focus comes back to it.
             */}
+            {/*
+              The same dialog asks the second question too. After a graceful stop came back
+              `stopFailed`, confirming sends `kill`, so the warning about what a forced stop costs is
+              the caveat - said before the kill, at the moment of deciding, not after.
+            */}
             <TakeoverDialog
               open={confirmingTakeover}
+              title={forceStop !== undefined ? t("session.sessionPanel.forceStopDialogTitle") : undefined}
+              destructive={forceStop !== undefined}
               process={occupancy.process}
-              caveat={occupancy.caveat}
-              confirmLabel={occupancy.confirm}
-              pendingLabel={occupancy.pending}
+              caveat={forceStop?.caveat ?? occupancy.caveat}
+              confirmLabel={forceStop?.confirm ?? occupancy.confirm}
+              pendingLabel={pendingLine}
               sent={takeoverSent}
               onConfirm={() => {
                 setConfirmingTakeover(false);
                 setSentCommand("takeover");
-                controller.takeover(sessionId);
+                controller.takeover(sessionId, false, forceStop !== undefined);
               }}
               onClose={() => setConfirmingTakeover(false)}
             />
@@ -2180,6 +2372,13 @@ export function SessionPanel({
             the same boolean the composer and the model picker use, so an observer sees the queue
             (it is part of the conversation) and can act on none of it.
           */}
+          {/* #1383: once the conversation fills much of the context window, suggest a new one —
+              in the same folder on the same machine, which is what "start over" means here. */}
+          <LongConversationHint
+            sessionId={sessionId}
+            events={events}
+            {...(session === undefined ? {} : { onNewChat: () => openNewChat(session.machineId, session.cwd) })}
+          />
           <QueueStrip
             entries={queued}
             userId={userId}
@@ -2188,6 +2387,9 @@ export function SessionPanel({
             onRemove={(queuedId) => controller.removeQueued(sessionId, queuedId)}
             onClear={() => controller.clearQueued(sessionId)}
             onFlush={() => { controller.flushQueued(sessionId); setQueueFlushes((n) => n + 1); }}
+            canSteer={steerable}
+            onSteer={(queuedId) => controller.steerQueued(sessionId, queuedId)}
+            onDefer={(queuedId) => controller.deferQueued(sessionId, queuedId)}
           />
           {/*
             The composer's disabled state used to be conveyed by `disabled:opacity-50` and nothing
@@ -2196,7 +2398,15 @@ export function SessionPanel({
             enforceable elsewhere (`disabled` above), so this only has to *say* which one applies.
           */}
           <TranscriptComposer
-            reason={composerNote}
+            reason={session?.suspension === undefined ? composerNote : undefined}
+            {...(session?.machineId === undefined ? {} : { planReview: {
+              machineId: session.machineId,
+              identity: JSON.stringify([sessionId, session.cwd, session.vendor, session.model, session.permissionMode]),
+              context: `${vendorName} session in ${session.cwd}`,
+              disabled: !writable || turnRunning,
+            } })}
+            fieldOverlay={session?.suspension === undefined ? undefined : <SuspensionNotice sessionId={sessionId}
+              disabled={isObserver || (relayOffline && !reachableLocally)} />}
             problem={composerProblem}
             leading={<McpStrip events={events} onOpen={() => void openMcpPane()} />}
             /*
@@ -2239,6 +2449,9 @@ export function SessionPanel({
             }
             footer={
               <>
+                {/* How full the context window is, at the start of the model line. */}
+                <ContextMeter events={events} />
+                {messageCoins.control}
                 {/*
                   Enhance prompt (#1001), beside the model picker where #114's reference puts it.
                   It runs on **this session's machine**, and renders nothing unless that machine
@@ -2269,6 +2482,6 @@ export function SessionPanel({
       </TranscriptRuntimeProvider>
     </div>
     </SummaryPopoverRoot>
-    </BranchContext.Provider>
+    </BranchContext.Provider></RewindContext.Provider>
   );
 }

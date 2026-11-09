@@ -15,6 +15,10 @@ import { openUiStudio } from "./_plugin-menu.js";
 import { gotoScenario } from "./_ready";
 import { UI_STUDIO_FIXTURE_PROJECT_ID, UI_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/uiStudioFixture.js";
 
+// Wide enough that buddy mode splits the two groups side by side, which is what these cases assert:
+// below a 1448px editor area the right group stacks above the chat (`BUDDY_STACK_BELOW_PX`).
+test.use({ viewport: { width: 1920, height: 800 } });
+
 function pluginFrames(page: Page): Locator {
   return page.locator("[data-cadre-plugin-pane] iframe");
 }

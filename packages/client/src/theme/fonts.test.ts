@@ -28,7 +28,14 @@ describe("AVAILABLE_FONTS bundling", () => {
     const families = [...new Set([...AVAILABLE_FONTS.display, ...AVAILABLE_FONTS.body, ...AVAILABLE_FONTS.mono])];
     for (const family of families) {
       const slug = family.toLowerCase().replace(/ /g, "-"); // "Hanken Grotesk" -> "hanken-grotesk"
-      expect(fontsLoader, `missing @fontsource import for "${family}"`).toContain(`@fontsource/${slug}/`);
+      // A family is either imported from its @fontsource package or declared by a stylesheet of our own
+      // under `src/fonts/`, which must then name the family exactly as the picker does.
+      const local = resolve(process.cwd(), `src/fonts/${slug}.css`);
+      if (fontsLoader.includes(`./fonts/${slug}.css`)) {
+        expect(readFileSync(local, "utf8"), `src/fonts/${slug}.css does not declare "${family}"`).toContain(`font-family: "${family}";`);
+      } else {
+        expect(fontsLoader, `missing @fontsource import for "${family}"`).toContain(`@fontsource/${slug}/`);
+      }
     }
   });
 });

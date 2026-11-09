@@ -54,4 +54,47 @@ describe("NotificationSettings", () => {
       expect(createSessionStore({ settings }).getState().notificationMode).toBe("background");
     }
   });
+
+  /** #1396: when a running chat with no progress is called stuck. Ten minutes unless chosen. */
+  it("offers the stalled-step threshold, ten minutes out of the box, and saves a choice", async () => {
+    const store = mount();
+    expect(store.getState().stallMinutes).toBe(10);
+    const user = userEvent.setup();
+    const trigger = screen.getByRole("combobox", { name: /Warn when a step makes no progress/ });
+    expect(trigger.textContent).toContain("After 10 min");
+    await user.click(trigger);
+    await user.click(await screen.findByRole("option", { name: "Never" }));
+    expect(store.getState().stallMinutes).toBe(0);
+    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    expect(createSessionStore({ settings: saved }).getState().stallMinutes).toBe(0);
+  });
+
+  it("reads a threshold it does not offer as the default", () => {
+    for (const value of [7, -1, "10", null, 1e9]) {
+      const settings = settingsFromDocument(JSON.stringify({ stallMinutes: value }));
+      expect(createSessionStore({ settings }).getState().stallMinutes).toBe(10);
+    }
+    {
+      const store = createSessionStore();
+      store.getState().setStallMinutes(7);
+      expect(store.getState().stallMinutes).toBe(10);
+    }
+  });
+
+  /** #1387: background-task notifications are on out of the box, can be switched off, and stay off. */
+  it("offers a switch for background-task notifications, on by default, and saves it", async () => {
+    const store = mount();
+    expect(store.getState().notifyBackgroundTasks).toBe(true);
+    const box = screen.getByRole("checkbox", { name: /Notify about background tasks/ }) as HTMLInputElement;
+    expect(box.checked).toBe(true);
+    await userEvent.setup().click(box);
+    expect(store.getState().notifyBackgroundTasks).toBe(false);
+    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
+    expect(createSessionStore({ settings: saved }).getState().notifyBackgroundTasks).toBe(false);
+    // A document that predates the switch, or holds something else, leaves it on.
+    for (const value of [undefined, "no", 0, null]) {
+      const settings = settingsFromDocument(JSON.stringify({ notifyBackgroundTasks: value }));
+      expect(createSessionStore({ settings }).getState().notifyBackgroundTasks).toBe(true);
+    }
+  });
 });

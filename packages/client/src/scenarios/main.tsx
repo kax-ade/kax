@@ -10,6 +10,7 @@ import { resetPluginHostRuntime } from "../plugins/hostRuntime.js";
 import "../fonts.js";
 import "../styles.css";
 import "./styles.css";
+import "../mobile/mobile.css";
 
 function ScenarioIndex({ unknownId }: { unknownId?: string }) {
   return (
@@ -24,7 +25,7 @@ function ScenarioIndex({ unknownId }: { unknownId?: string }) {
         <ul className="grid gap-2">
           {SCENARIOS.map((scenario) => (
             <li key={scenario.id} className="rounded-md bg-card p-3">
-              <a className="font-medium text-primary" href={`?scenario=${encodeURIComponent(scenario.id)}`}>
+              <a className="font-medium text-primary-ink" href={`?scenario=${encodeURIComponent(scenario.id)}`}>
                 {scenario.title}
               </a>
               <p className="font-mono text-xs text-muted-foreground">{scenario.id}</p>

@@ -277,6 +277,94 @@ function roundWith(images: Round["images"]): Round {
   };
 }
 
+describe("consecutive images in one answer (#1381)", () => {
+  const rowOf = (container: HTMLElement) => container.querySelector("[data-markdown] [data-image-strip]");
+
+  it("lays images in separate paragraphs side by side in one row, sharing one lightbox", async () => {
+    const reader = readerOf(async () => PNG);
+    const { container } = mountMarkdown(
+      "Three angles:\n\n![front](out/front.png)\n\n![side](out/side.png)\n\n![back](out/back.png)\n\nDone.",
+      reader,
+    );
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(3));
+
+    const row = rowOf(container);
+    expect(row).not.toBeNull();
+    expect(row!.getAttribute("role")).toBe("group");
+    expect(row!.getAttribute("aria-label")).toBe("Images in this answer");
+    expect(row!.className).toContain("flex-wrap");
+    expect(row!.querySelectorAll("[data-chat-image]")).toHaveLength(3);
+    // The prose around the run is untouched.
+    expect(container.querySelectorAll("p")).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open side larger" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("2 of 3");
+    fireEvent.keyDown(dialog, { key: "ArrowRight" });
+    expect(screen.getByRole("dialog").textContent).toContain("back");
+    expect(screen.getByRole("dialog").textContent).toContain("3 of 3");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "ArrowLeft" });
+    expect(screen.getByRole("dialog").textContent).toContain("2 of 3");
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("groups images on consecutive lines of one paragraph too", async () => {
+    const reader = readerOf(async () => PNG);
+    const { container } = mountMarkdown("![a](a.png)\n![b](b.png) ![c](c.png)", reader);
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(3));
+    expect(rowOf(container)!.querySelectorAll("[data-chat-image]")).toHaveLength(3);
+    expect(container.querySelector("br")).toBeNull();
+  });
+
+  it("keeps a video's own player in the row, and the lightbox walks only the images", async () => {
+    const reader = readerOf(async () => PNG);
+    const { container } = mountMarkdown("![one](one.png)\n\n![clip](clip.mp4)\n\n![two](two.png)", reader);
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(2));
+    const row = rowOf(container)!;
+    expect(row.querySelector("[data-chat-video]")).not.toBeNull();
+    // In the author's order: image, video, image.
+    expect([...row.children].map((tile) => (tile.hasAttribute("data-chat-video") ? "video" : "image"))).toEqual([
+      "image",
+      "video",
+      "image",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Open two larger" }));
+    expect((await screen.findByRole("dialog")).textContent).toContain("2 of 2");
+  });
+
+  it("groups reference-style images with inline ones", async () => {
+    const reader = readerOf(async () => PNG);
+    const { container } = mountMarkdown("![a][one]\n\n![b](b.png)\n\n[one]: a.png", reader);
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(2));
+    expect(rowOf(container)!.querySelectorAll("[data-chat-image]")).toHaveLength(2);
+  });
+
+  it("draws the same file twice as two tiles, each its own place in the lightbox", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const reader = readerOf(async () => PNG);
+    const { container } = mountMarkdown("![x](a.png)\n\n![y](a.png)\n\n![z](<a.png#1>)", reader);
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(3));
+    expect(errors.mock.calls.flat().join(" ")).not.toContain("same key");
+    errors.mockRestore();
+    fireEvent.click(screen.getByRole("button", { name: "Open y larger" }));
+    expect((await screen.findByRole("dialog")).textContent).toContain("2 of 3");
+  });
+
+  it("leaves a lone image, and an image in a sentence, where they are", async () => {
+    const reader = readerOf(async () => PNG);
+    const { container } = mountMarkdown("![solo](solo.png)\n\nSee ![inline](inline.png) and ![more](more.png) here.", reader);
+    await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(3));
+    expect(rowOf(container)).toBeNull();
+  });
+
+  it("does not group images in a document, whose author lays it out", () => {
+    const { container } = render(<MarkdownContent variant="document" text={"![a](a.png)\n\n![b](b.png)"} />);
+    expect(container.querySelector("cadre-image-row, [data-image-strip]")).toBeNull();
+    expect(container.querySelectorAll("p")).toHaveLength(2);
+  });
+});
+
 describe("the per-turn summary", () => {
   it("shows the turn's generated images as a strip, read from the session's machine", async () => {
     const reader = readerOf(async () => PNG);
@@ -308,5 +396,101 @@ describe("the per-turn summary", () => {
       </FileLinkProvider>,
     );
     expect(container.querySelector("[data-turn-summary]")?.childElementCount).toBe(0);
+  });
+});
+
+describe("a video or GIF in a chat turn (#1377)", () => {
+  const VIDEO = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]);
+
+  it("plays a video path in place: a <video> with controls over a blob: of the machine's bytes", async () => {
+    const reader = readerOf(async () => VIDEO);
+    const { container } = mountMarkdown("The playtest:\n\n![playtest](out/run.mp4)", reader);
+
+    await waitFor(() => expect(container.querySelector("[data-chat-video=ready]")).not.toBeNull());
+    expect(reader.read).toHaveBeenCalledWith("m-remote", "/srv/work/out/run.mp4");
+    const video = container.querySelector("video")!;
+    expect(video.getAttribute("src")).toBe("blob:test/1");
+    expect(video.hasAttribute("controls")).toBe(true);
+    expect(video.hasAttribute("autoplay")).toBe(false);
+    expect(video.getAttribute("aria-label")).toBe("Video: playtest");
+    // Typed by the allowlist, never by the file: the blob the element plays is `video/mp4`.
+    const blob = vi.mocked(URL.createObjectURL).mock.calls[0]![0] as Blob;
+    expect(blob.type).toBe("video/mp4");
+    // Not an image tile, and not the inert placeholder a non-image `src` used to be.
+    expect(container.querySelector("[data-chat-image]")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("loops only when asked, and says so on the toggle", async () => {
+    const { container } = mountMarkdown("![run](C:\\\\work\\\\run.webm)", readerOf(async () => VIDEO), host({
+      scope: { cwd: "C:\\work", roots: [{ kind: "project", path: "C:\\work" }], pathStyle: "windows" },
+    }));
+    await waitFor(() => expect(container.querySelector("video")).not.toBeNull());
+    const video = container.querySelector("video")!;
+    const toggle = screen.getByRole("button", { name: "Loop" });
+    expect(video.loop).toBe(false);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggle);
+    expect(video.loop).toBe(true);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(toggle);
+    expect(video.loop).toBe(false);
+  });
+
+  it("draws a codec the webview cannot decode as an unplayable tile, not a black box", async () => {
+    const { container } = mountMarkdown("![clip](out/clip.mov)", readerOf(async () => VIDEO));
+    await waitFor(() => expect(container.querySelector("video")).not.toBeNull());
+    fireEvent.error(container.querySelector("video")!);
+    await waitFor(() => expect(container.querySelector("[data-chat-video=error]")).not.toBeNull());
+    expect(screen.getByRole("alert").textContent).toContain("This video cannot be played here");
+    // A second read would decode no better.
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("says 'video', not 'image', when a video cannot be read", async () => {
+    const reader = readerOf(async () => {
+      throw Object.assign(new Error("ENOENT: no such file"), { code: "ENOENT" });
+    });
+    const { container } = mountMarkdown("![run](out/gone.mp4)", reader);
+    await waitFor(() => expect(container.querySelector("[data-chat-video=error]")).not.toBeNull());
+    expect(screen.getByRole("alert").textContent).toContain("Video not found on build-box");
+  });
+
+  it("lets go of a video's blob as soon as it fails to decode", async () => {
+    const { container } = mountMarkdown("![clip](out/clip.webm)", readerOf(async () => VIDEO));
+    await waitFor(() => expect(container.querySelector("video")).not.toBeNull());
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    fireEvent.error(container.querySelector("video")!);
+    await waitFor(() => expect(container.querySelector("[data-chat-video=error]")).not.toBeNull());
+    // Still mounted, as an error tile - and the blob is already gone.
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:test/1");
+  });
+
+  it("draws a GIF as an image tile, which animates by itself", async () => {
+    const GIF = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
+    const { container } = mountMarkdown("![walk](out/walk.gif)", readerOf(async () => GIF));
+    await waitFor(() => expect(container.querySelector("[data-chat-image-img]")).not.toBeNull());
+    expect((vi.mocked(URL.createObjectURL).mock.calls[0]![0] as Blob).type).toBe("image/gif");
+    expect(container.querySelector("video")).toBeNull();
+  });
+});
+
+describe("a read the engine did not answer (#1376)", () => {
+  it("names the stuck engine instead of 'could not load', and offers a retry that reads again", async () => {
+    let calls = 0;
+    const reader = readerOf(async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw Object.assign(new Error("ETIMEDOUT: fs.readFile.result timed out for '/srv/work/out/walk.gif'"), { code: "ETIMEDOUT" });
+      }
+      return new Uint8Array([0x47, 0x49, 0x46]);
+    });
+    const { container } = mountMarkdown("![walk](out/walk.gif)", reader);
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("The engine on build-box did not answer in time"));
+    expect(screen.getByRole("alert").textContent).not.toContain("Could not load");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(container.querySelector("[data-chat-image-img]")).not.toBeNull());
+    expect(reader.read).toHaveBeenCalledTimes(2);
   });
 });

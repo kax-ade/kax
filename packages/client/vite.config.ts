@@ -1,5 +1,5 @@
 // @ts-expect-error plain ESM build helper shared with Tauri's CSP wrapper.
-import { shippedCsp } from './scripts/plugin-frame-csp.mjs';
+import { baseCsp, shippedCsp } from './scripts/plugin-frame-csp.mjs';
 // @ts-expect-error plain ESM build helper: the package walk and the loader's output directory.
 import { LOADER_DIST, listPackages, packageIconFile } from "./scripts/build-plugin-packages.mjs";
 import { defineConfig, type Plugin, type UserConfig } from "vite";
@@ -13,6 +13,10 @@ import { extname, resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { assetsInlineLimit, katexWoff2Only } from "./vite.katex";
 import { BUILD_TARGET } from "./src/platform/supported";
+// @ts-expect-error plain ESM build helper: with or without plugins/ (#740), and the seam's alias.
+import { absentPluginsNotice, bundledPluginsAlias, pluginsMode } from "./scripts/bundled-plugins.mjs";
+// @ts-expect-error plain ESM build helper: the files a checkout without plugins/ leaves out.
+import { pluginDependentPaths } from "./scripts/plugin-dependent-files.mjs";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
@@ -82,13 +86,13 @@ const importMetaUrl = importMetaUrlPlugin as unknown as OptimizeEsbuildPlugin;
  * Verified rather than reasoned about: with Tauri's header alone a nonce'd inline script runs, and
  * with this meta also present the same script is refused.
  */
-const cspMeta: Plugin = {
+const cspMetaFrom = (policy: () => string): Plugin => ({
   name: "csp-meta-from-tauri-conf",
   apply: "build",
   transformIndexHtml: {
     order: "post",
     handler(html) {
-      const csp: string = shippedCsp();
+      const csp: string = policy();
       if (!csp) return html;
       const content = csp
         .split(";")
@@ -103,6 +107,34 @@ const cspMeta: Plugin = {
       if (charset) return html.replace(charset[0], `${charset[0]}\n    ${tag}`);
       return html.replace(/<head>/i, `<head>\n    ${tag}`);
     },
+  },
+});
+const cspMeta = cspMetaFrom(shippedCsp);
+/**
+ * The phone app's policy: the same `tauri.conf.json` one, without the plugin-frame hash it has no
+ * frame to need. Capacitor injects its bridge natively (a WKUserScript on iOS, the JavaScript
+ * interface on Android), which a page's policy does not govern, so the policy is not loosened for it.
+ */
+const capacitorCspMeta = cspMetaFrom(baseCsp);
+
+/**
+ * A Capacitor webview loads `index.html` from the root of `webDir`, and the phone entry is
+ * `mobile.html`. Renamed in the bundle rather than kept as a second copy.
+ *
+ * **`enforce: "post"`, and that is load-bearing:** Vite's own `vite:build-html` adds the HTML assets
+ * in *its* `generateBundle`, so a plugin running in the normal order finds nothing to rename and the
+ * app ships a blank page. Failing the build when the file is missing turns that into a loud error.
+ */
+const mobileEntryAsIndex: Plugin = {
+  name: "cadre-mobile-entry-as-index",
+  apply: "build",
+  enforce: "post",
+  generateBundle(_options, bundle) {
+    const entry = bundle["mobile.html"];
+    if (entry === undefined) this.error("the capacitor build emitted no mobile.html to serve as index.html");
+    entry.fileName = "index.html";
+    delete bundle["mobile.html"];
+    bundle["index.html"] = entry;
   },
 };
 
@@ -123,12 +155,22 @@ const cspMeta: Plugin = {
  *
  * where `<dir>` is whichever package's `dist/manifest.json` carries that id.
  */
+/**
+ * `"present"` or `"absent"`: whether this checkout has `plugins/` (#740). Throws -- failing the
+ * config, and so every build and test -- when it is missing and the build requires it
+ * (`CADRE_REQUIRE_PLUGINS=1`, or an official build). See `scripts/bundled-plugins.mjs`.
+ */
+const PLUGINS_MODE = pluginsMode() as "present" | "absent";
+/** Without plugins/: the files that cannot compile, of which vitest runs none. */
+const PLUGIN_DEPENDENT = PLUGINS_MODE === "absent" ? (pluginDependentPaths() as string[]) : [];
+const PLUGIN_DEPENDENT_TESTS = PLUGIN_DEPENDENT.filter((path) => /^src\/.*\.test\.tsx?$/.test(path));
+
 const PLUGIN_FRAME_HINT = "plugin frame not built: run `node scripts/build-plugin-packages.mjs`";
 const PLUGIN_FRAME_LOADER_URL = "/plugin-frames/plugin-frame-loader.html";
 type PluginPackage = { id: string; dir: string; manifest: { id: string; contributions: Array<{ kind: string; id: string; entry?: string }> } };
 
 /** The build script's own walk over `plugins/<dir>/manifest.json`, typed for this file. */
-const listPluginPackages = listPackages as () => PluginPackage[];
+const listPluginPackages = (): PluginPackage[] => (PLUGINS_MODE === "present" ? (listPackages as () => PluginPackage[])() : []);
 
 /** The built package directory whose `dist/manifest.json` carries `pluginId`, if it is built. */
 function builtPackageDir(pluginId: string): string | undefined {
@@ -169,7 +211,12 @@ const pluginFrames: Plugin = {
     });
   },
   generateBundle() {
-    this.emitFile({ type: "asset", fileName: "plugin-frames/pixel-engine-LICENSE.txt", source: readFileSync(resolve(__dirname, "../../plugins/asset-studio/pixel/LICENSE")) });
+    // Asset Studio's pixel engine licence ships beside its frame; a build without plugins/ (#740)
+    // ships no Asset Studio and so no licence for it.
+    const pixelLicence = resolve(__dirname, "../../plugins/asset-studio/pixel/LICENSE");
+    if (PLUGINS_MODE === "present") {
+      this.emitFile({ type: "asset", fileName: "plugin-frames/pixel-engine-LICENSE.txt", source: readFileSync(pixelLicence) });
+    }
     const loader = pluginFrameFile(PLUGIN_FRAME_LOADER_URL)!;
     if (!existsSync(loader)) throw new Error(`${PLUGIN_FRAME_HINT} (${PLUGIN_FRAME_LOADER_URL})`);
     this.emitFile({ type: "asset", fileName: PLUGIN_FRAME_LOADER_URL.slice(1), source: readFileSync(loader) });
@@ -213,6 +260,31 @@ const vscodeCssAsString: Plugin = {
     return undefined;
   },
 };
+
+// Resolve the evidence stylesheet before Vite applies package exports to the query suffix. The
+// plugin package exports the real CSS file, while the host needs its text for a local style node.
+const gamePreviewEvidenceCssAsString: Plugin = {
+  name: "resolve-game-preview-evidence-css",
+  enforce: "pre",
+  resolveId(source, importer) {
+    if (source !== "@cadre/game-preview-plugin/evidence.css?inline" || !importer) return undefined;
+    const file = createRequire(importer).resolve("@cadre/game-preview-plugin/evidence.css").replace(/\\/g, "/");
+    return file + "?raw";
+  },
+};
+
+const gamePreviewEvidenceCssEsbuild = {
+  name: "resolve-game-preview-evidence-css",
+  setup(build: { onResolve(options: { filter: RegExp }, callback: (args: { path: string; importer: string }) => unknown): void; onLoad(options: { filter: RegExp; namespace: string }, callback: (args: { path: string }) => unknown): void }) {
+    build.onResolve({ filter: /^@cadre\/game-preview-plugin\/evidence\.css\?inline$/ }, args => {
+      const file = createRequire(args.importer).resolve("@cadre/game-preview-plugin/evidence.css");
+      return { path: file, namespace: "cadre-game-preview-evidence-css" };
+    });
+    build.onLoad({ filter: /\.css$/, namespace: "cadre-game-preview-evidence-css" }, args => ({
+      contents: readFileSync(args.path, "utf8"), loader: "text",
+    }));
+  },
+} as unknown as OptimizeEsbuildPlugin;
 
 // @codingame/monaco-vscode-api declares both "./vscode/*.css" and "./vscode/*"
 // in its exports map, and Vite 5's exports resolver lets the first shadow the
@@ -371,6 +443,15 @@ const DEV_GATEWAY_WS = exactRoute(RELAY_WS);
 
 export default defineConfig(({ mode, command }) => {
   const isWeb = mode === "web";
+  /** `vite build --mode capacitor`: the phone entry alone, for the iOS / Android app's `webDir`. */
+  const isCapacitor = mode === "capacitor";
+  if (PLUGINS_MODE === "absent") {
+    console.log(absentPluginsNotice(
+      mode === "test"
+        ? `${PLUGIN_DEPENDENT_TESTS.length} plugin-dependent test files are skipped`
+        : "this build ships no bundled plugins and no scenario harness",
+    ));
+  }
   /**
    * `vite dev` -- and so `tauri dev`, whose `beforeDevCommand` is this same script.
    *
@@ -389,7 +470,11 @@ export default defineConfig(({ mode, command }) => {
   return {
     // The meta policy is for the **web** build only. See `cspMeta` for why putting it in the Tauri
     // build is not merely redundant but breaks the app outright.
-    plugins: [vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(), pluginFrames, ...(isWeb ? [cspMeta] : [])],
+    // The phone app carries no plugin frames: its entry runs no plugin host.
+    plugins: [
+      gamePreviewEvidenceCssAsString, vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(),
+      ...(isCapacitor ? [capacitorCspMeta, mobileEntryAsIndex] : [pluginFrames, ...(isWeb ? [cspMeta] : [])]),
+    ],
     clearScreen: false,
     // VS Code's workers are ES modules. This is global, but audited: the only
     // "?worker" imports in this package are the editor ones in monacoSetup.ts.
@@ -406,13 +491,13 @@ export default defineConfig(({ mode, command }) => {
     // node_modules, where that URL is already correct.
     optimizeDeps: {
       exclude: ["@vscode/diff"],
-      esbuildOptions: { plugins: [importMetaUrl] },
+      esbuildOptions: { plugins: [importMetaUrl, gamePreviewEvidenceCssEsbuild] },
     },
     // Emit an ASCII-only bundle: non-ASCII glyphs become \uXXXX escapes
     // instead of raw multibyte UTF-8.
     esbuild: { charset: "ascii" },
     define: {
-      CADRE_TARGET: JSON.stringify(isWeb ? "web" : "tauri"),
+      CADRE_TARGET: JSON.stringify(isCapacitor ? "capacitor" : isWeb ? "web" : "tauri"),
       CADRE_APP_VERSION: JSON.stringify(productVersion()),
       // #451: what this bundle was built *from*, as opposed to what it is called. See
       // `sourceRevision` for why it is a commit and not a build time, and
@@ -448,7 +533,13 @@ export default defineConfig(({ mode, command }) => {
         process.env.CADRE_OFFICIAL_RELAY_URL ?? (isDevServer ? `http://localhost:${DEV_PORT}` : ""),
       ),
     },
-    resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+    resolve: {
+      alias: [
+        { find: "@", replacement: fileURLToPath(new URL("./src", import.meta.url)) },
+        // The seam to the bundled plugins: the full modules, or `.none` without plugins/ (#740).
+        bundledPluginsAlias(PLUGINS_MODE),
+      ],
+    },
     server: {
       /**
        * Bind every interface, not just loopback, so a phone or a second machine on the LAN can
@@ -508,10 +599,16 @@ export default defineConfig(({ mode, command }) => {
        */
       target: [...BUILD_TARGET],
       ...(isWeb ? { outDir: "dist/web", emptyOutDir: true } : {}),
+      ...(isCapacitor ? { outDir: "dist/capacitor", emptyOutDir: true } : {}),
       rollupOptions: {
-        input: {
+        // The app is the phone shell and nothing else: no workbench entry, no scenario harness.
+        input: isCapacitor ? { mobile: resolve(__dirname, "mobile.html") } : {
           index: resolve(__dirname, "index.html"),
-          scenarios: resolve(__dirname, "scenarios.html"),
+          // The scenario harness is built on the bundled plugins' fixtures, so a build without
+          // plugins/ (#740) leaves it out rather than failing on them.
+          ...(PLUGINS_MODE === "present" ? { scenarios: resolve(__dirname, "scenarios.html") } : {}),
+          // The phone app (src/mobile/): the same store and transport, no workbench.
+          mobile: resolve(__dirname, "mobile.html"),
         },
       },
     },
@@ -519,7 +616,9 @@ export default defineConfig(({ mode, command }) => {
       environment: "jsdom",
       globals: true,
       include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
-      exclude: ["e2e/**", "dist/**", "node_modules/**"],
+      // Without plugins/ the plugin-dependent tests are left out, and the config says how many
+      // (#740). With plugins/ the list is empty and the run is unchanged.
+      exclude: ["e2e/**", "dist/**", "node_modules/**", ...PLUGIN_DEPENDENT_TESTS],
       setupFiles: ["./vitest.setup.ts"],
       environmentMatchGlobs: [["**/e2e.test.ts", "node"]],
       /**

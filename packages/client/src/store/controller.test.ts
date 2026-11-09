@@ -117,7 +117,9 @@ describe("controller", () => {
    * Issue #876: every relay client is handed the app's machine key pins, and a key change is said
    * out loud as a problem rather than left to a log line nobody can see.
    */
-  it("pins machine keys on relay clients and reports a key change as a problem", async () => {
+  // #980: the pin is still wired, but a key change is no longer a workbench problem -- the
+  // transport refuses and logs it, and a trusted workspace's relay re-seals keys itself.
+  it("pins machine keys on relay clients and raises no problem for a key change", async () => {
     const store = createSessionStore();
     activateRelayServer(store);
     const engine = fakeEngine();
@@ -135,11 +137,8 @@ describe("controller", () => {
     };
     expect(pinsAskedFor).toEqual(["http://relay.test"]);
     expect(transport.options.machineKeyPins).toBe(pinStore);
-    transport.options.onMachineKeyChanged?.({ machineId: "m-1", pinned: "PINNEDKEY-ABCDEFGH", offered: "OFFEREDKEY-12345678" });
-    expect(problems).toHaveLength(1);
-    expect(problems[0]![0]).toContain("different key");
-    expect(problems[0]![1]).toContain("PINNEDKEY-AB");
-    expect(problems[0]![1]).toContain("OFFEREDKEY-1");
+    expect(transport.options.onMachineKeyChanged).toBeUndefined();
+    expect(problems).toHaveLength(0);
     controller.dispose?.();
   });
 
@@ -416,6 +415,116 @@ describe("controller", () => {
 
     expect(store.getState().activeSessionId).toBe("s-7");
     expect(engine.sent).toContainEqual({ type: "session.attach", sessionId: "s-7", fromSeq: 0 });
+  });
+
+  describe("a take-over that stops a process", () => {
+    const occupy = (_store: ReturnType<typeof createSessionStore>, engine: ReturnType<typeof fakeEngine>, state: "occupied" | "alive" = "occupied") =>
+      engine.fire({
+        type: "session.lifecycle",
+        sessionId: "s-1",
+        change: "created",
+        summary: {
+          sessionId: "s-1", machineId: "m", vendor: "claude", cwd: "/x", name: "x", status: "running",
+          startedAt: "2026-06-08T10:00:00Z", lastSeq: -1, state,
+          ...(state === "occupied" ? { occupant: { kind: "process" as const, pid: 4821 } } : {}),
+        },
+      });
+    const refuse = (engine: ReturnType<typeof fakeEngine>, requestId: string, takeover?: string) =>
+      engine.fire({
+        type: "session.event", sessionId: "s-1", seq: -1, ts: "2026-06-08T10:00:01Z", requestId,
+        event: { kind: "error", data: { message: "take-over refused: cannot ask pid 4821", ...(takeover ? { takeover } : {}) } },
+      });
+    const takeovers = (engine: ReturnType<typeof fakeEngine>) =>
+      engine.sent.filter((c): c is Extract<ClientCommandMsg, { type: "session.takeover" }> => c.type === "session.takeover");
+
+    it("sends one stop per session at a time, and the refusal that answers it re-arms it", () => {
+      const store = createSessionStore();
+      store.getState().setUserId("tester");
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      occupy(store, engine);
+
+      controller.takeover("s-1");
+      controller.takeover("s-1");
+      expect(takeovers(engine)).toHaveLength(1);
+      const first = takeovers(engine)[0]!;
+      expect(store.getState().takeoverStops.get("s-1")?.pending?.clientMsgId).toBe(first.clientMsgId);
+
+      // A refusal for some other command does not settle it.
+      refuse(engine, "someone-else", "stopFailed");
+      expect(store.getState().takeoverStops.get("s-1")?.pending).toBeDefined();
+
+      refuse(engine, first.clientMsgId, "stopFailed");
+      expect(store.getState().takeoverStops.get("s-1")).toEqual({ forceable: "take-over refused: cannot ask pid 4821", pid: 4821 });
+
+      controller.takeover("s-1", false, true);
+      expect(takeovers(engine)).toHaveLength(2);
+      expect(takeovers(engine)[1]).toMatchObject({ kill: true });
+    });
+
+    it("does not offer a force stop for a refusal a kill cannot change, nor after a kill", () => {
+      const store = createSessionStore();
+      store.getState().setUserId("tester");
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      occupy(store, engine);
+
+      controller.takeover("s-1");
+      refuse(engine, takeovers(engine)[0]!.clientMsgId);
+      expect(store.getState().takeoverStops.has("s-1")).toBe(false);
+
+      controller.takeover("s-1", false, true);
+      refuse(engine, takeovers(engine)[1]!.clientMsgId, "stopFailed");
+      expect(store.getState().takeoverStops.has("s-1")).toBe(false);
+    });
+
+    it("drops a force-stop offer once a different process occupies the conversation", () => {
+      const store = createSessionStore();
+      store.getState().setUserId("tester");
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      occupy(store, engine);
+      controller.takeover("s-1");
+      refuse(engine, takeovers(engine)[0]!.clientMsgId, "stopFailed");
+      expect(store.getState().takeoverStops.get("s-1")).toMatchObject({ pid: 4821 });
+
+      // The same process, re-announced: the offer stands.
+      occupy(store, engine);
+      expect(store.getState().takeoverStops.get("s-1")?.forceable).toBeDefined();
+
+      engine.fire({
+        type: "session.lifecycle", sessionId: "s-1", change: "created",
+        summary: {
+          sessionId: "s-1", machineId: "m", vendor: "claude", cwd: "/x", name: "x", status: "running",
+          startedAt: "2026-06-08T10:00:00Z", lastSeq: -1, state: "occupied", occupant: { kind: "process", pid: 9999 },
+        },
+      });
+      expect(store.getState().takeoverStops.has("s-1")).toBe(false);
+    });
+
+    it("forgets the stop once the conversation is no longer occupied", () => {
+      const store = createSessionStore();
+      store.getState().setUserId("tester");
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      occupy(store, engine);
+      controller.takeover("s-1");
+      expect(store.getState().takeoverStops.has("s-1")).toBe(true);
+      occupy(store, engine, "alive");
+      expect(store.getState().takeoverStops.has("s-1")).toBe(false);
+    });
+
+    it("does not gate a take-over of a session that is not occupied", () => {
+      const store = createSessionStore();
+      store.getState().setUserId("tester");
+      const engine = fakeEngine();
+      const controller = createController(store, engine);
+      occupy(store, engine, "alive");
+      controller.takeover("s-1", true);
+      controller.takeover("s-1", true);
+      expect(takeovers(engine)).toHaveLength(2);
+      expect(store.getState().takeoverStops.size).toBe(0);
+    });
   });
 
   it("takeover sends session.takeover and attaches the forked created session", () => {
@@ -2715,6 +2824,20 @@ describe("a VCS failure the daemon reports on no session at all", () => {
     }]);
   });
 
+  /**
+   * #1382: the home directory refused as a project read as "a version-control action failed" --
+   * neither the action nor the reason. A refusal correlated to an add says what was refused.
+   */
+  it("names a refused folder add as one, not as a version-control failure", async () => {
+    const { engine, controller, problems } = harness();
+    const added = controller.addDaemonProject("local", "/Users/me");
+    const sent = engine.sent.find((command) => command.type === "project.add");
+    const reason = "/Users/me is your home directory, which is too broad to be a project";
+    engine.fire({ ...vcsError(reason), ...(sent && "requestId" in sent && sent.requestId ? { requestId: sent.requestId } : {}) });
+    await expect(added).rejects.toThrow(reason);
+    expect(problems).toEqual([{ what: "A folder could not be added as a project", detail: reason }]);
+  });
+
   it("says so rather than nothing when the daemon gave no message", () => {
     const { engine, problems } = harness();
     engine.fire(vcsError("  "));
@@ -3183,6 +3306,28 @@ describe("a refused plugin turn", () => {
     const clientMsgId = (engine.sent.find((c) => c.type === "session.input") as { clientMsgId: string }).clientMsgId;
     return { store, engine, controller, clientMsgId };
   }
+
+  /**
+   * **#1371.** `unknown session <id>` about the conversation the reader is looking at is true and
+   * useless - sending again only earns it again. The notice says what will help instead, and still
+   * hands the typed text back.
+   */
+  it("an unknown-session refusal says to start a new conversation, and keeps the draft", () => {
+    const { store, engine, clientMsgId } = sent(false);
+    engine.fire(refusal("s-1", clientMsgId, "unknown session s-1"));
+
+    const failure = store.getState().sendFailures.get("s-1");
+    expect(failure?.reason).toMatch(/Start a new conversation to carry on/);
+    expect(failure?.reason).not.toMatch(/unknown session/);
+    expect(failure?.draft).toBe("draw a knight");
+  });
+
+  it("quotes any other refusal verbatim", () => {
+    const { store, engine, clientMsgId } = sent(false);
+    engine.fire(refusal("s-1", clientMsgId, "unknown session s-1 was renamed"));
+
+    expect(store.getState().sendFailures.get("s-1")?.reason).toBe("unknown session s-1 was renamed");
+  });
 
   it("does not come back as a composer draft", () => {
     const { store, engine, clientMsgId } = sent(true);
@@ -3969,3 +4114,40 @@ describe("machines with a session list outstanding", () => {
     });
     await expect(mine).resolves.toMatchObject({ worktreeId: "w-1" });
   });
+
+describe("individual packaged-skill controls", () => {
+  it("never sends an individual toggle to an older daemon that did not advertise support", async () => {
+    const store = createSessionStore(), engine = fakeEngine(), controller = createController(store, engine, { fsTimeoutMs: 1000 });
+    const pending = controller.setMachineSkillEnabled("local", "acme.camera", "framing", false);
+    await vi.waitFor(() => expect(engine.sent.some(command => command.type === "machine.plugins.read")).toBe(true));
+    const command = engine.sent.find(command => command.type === "machine.plugins.read")!;
+    engine.fire({ type: "machine.plugins.result", machineId: "local", requestId: command.requestId,
+      plugins: [{ manifest: { id: "acme.camera", name: "Camera", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] }, enabled: true }] });
+    await expect(pending).rejects.toThrow(/does not support/);
+    expect(engine.sent.some(command => command.type === "machine.plugins.setEnabled")).toBe(false); await controller.disconnect();
+  });
+  it("checks scope again after capability discovery before a native toggle", async () => {
+    const store = createSessionStore(), engine = fakeEngine(), controller = createController(store, engine, { fsTimeoutMs: 1000 });
+    const pending = controller.setMachineSkillEnabled("local", "acme.camera", "framing", false, { stillWanted: () => false });
+    await vi.waitFor(() => expect(engine.sent.some(command => command.type === "machine.plugins.read")).toBe(true));
+    const command = engine.sent.find(command => command.type === "machine.plugins.read")!;
+    engine.fire({ type: "machine.plugins.result", machineId: "local", requestId: command.requestId,
+      plugins: [{ manifest: { id: "acme.camera", name: "Camera", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] }, enabled: true, agentSkills: [{ name: "framing", enabled: true }] }] });
+    await expect(pending).rejects.toThrow(/connection changed/);
+    expect(engine.sent.some(command => command.type === "machine.plugins.setEnabled")).toBe(false); await controller.disconnect();
+  });
+});
+
+it("sends an advertised individual skill toggle and receives the package still enabled", async () => {
+  const store = createSessionStore(), engine = fakeEngine(), controller = createController(store, engine, { fsTimeoutMs: 1000 });
+  const pending = controller.setMachineSkillEnabled("local", "acme.camera", "framing", false);
+  await vi.waitFor(() => expect(engine.sent.some(command => command.type === "machine.plugins.read")).toBe(true));
+  const read = engine.sent.find(command => command.type === "machine.plugins.read")!;
+  const plugin = { manifest: { id: "acme.camera", name: "Camera", version: "1.0.0", engines: { cadre: "*" }, permissions: [], contributions: [] }, enabled: true, agentSkills: [{ name: "framing", enabled: true }] };
+  engine.fire({ type: "machine.plugins.result", machineId: "local", requestId: read.requestId, plugins: [plugin] });
+  await vi.waitFor(() => expect(engine.sent.some(command => command.type === "machine.plugins.setEnabled")).toBe(true));
+  const toggle = engine.sent.find(command => command.type === "machine.plugins.setEnabled")!;
+  expect(toggle).toMatchObject({ machineId: "local", pluginId: "acme.camera", skill: "framing", enabled: false });
+  engine.fire({ type: "machine.plugins.result", machineId: "local", requestId: toggle.requestId, plugins: [{ ...plugin, agentSkills: [{ name: "framing", enabled: false }] }] });
+  const result = await pending; expect(result.plugins[0]?.enabled).toBe(true); expect(result.plugins[0]?.agentSkills?.[0]?.enabled).toBe(false); await controller.disconnect();
+});

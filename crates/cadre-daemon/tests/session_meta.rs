@@ -571,6 +571,8 @@ async fn a_summary_built_before_the_metadata_is_read_is_not_filed() {
             kept: false,
             branched_from: None,
             pending_branch_seed: None,
+            suspension: None,
+            rewind_ledger: None,
         }])
         .await
         .expect("save");
@@ -1039,6 +1041,8 @@ fn stored_name(session_id: &str, name: &str) -> SessionMetaRecord {
         kept: false,
         branched_from: None,
         pending_branch_seed: None,
+        suspension: None,
+        rewind_ledger: None,
     }
 }
 
@@ -1380,8 +1384,10 @@ fn say(session_id: &str, user: (&str, &str), text: &str) -> ClientCommand {
         client_msg_id: "m-1".to_string(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     })
 }
 

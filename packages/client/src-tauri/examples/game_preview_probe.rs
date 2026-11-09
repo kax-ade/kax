@@ -1,0 +1,197 @@
+//! Isolated actual WebKit player fixture. Its parent owns a fresh daemon and run.
+#[cfg(target_os = "macos")]
+#[path = "game_preview_probe/build_preview.rs"]
+mod build_preview_probe;
+#[cfg(target_os = "macos")]
+#[path = "../src/game_preview/mod.rs"]
+mod game_preview;
+#[cfg(target_os = "macos")]
+#[path = "../src/host_ipc.rs"]
+mod host_ipc;
+#[cfg(target_os = "macos")]
+#[path = "game_preview_probe/live_controls.rs"]
+mod live_controls_probe;
+#[cfg(target_os = "macos")]
+#[path = "../src/native_daemon.rs"]
+mod native_daemon;
+#[cfg(target_os = "macos")]
+#[path = "game_preview_probe/source_values.rs"]
+mod source_values_probe;
+#[cfg(target_os = "macos")]
+mod paths {
+    pub fn state_dir() -> Result<std::path::PathBuf, String> {
+        std::env::var("CADRE_CONFIG_DIR")
+            .map(std::path::PathBuf::from)
+            .map_err(|_| "The probe requires an isolated state directory".into())
+    }
+}
+#[cfg(target_os = "macos")]
+static SECRET_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn probe_secret() -> &'static str {
+    SECRET_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    "fixture-secret"
+}
+#[cfg(target_os = "macos")]
+fn main() {
+    use base64::Engine;
+    use native_daemon::Identity;
+    use serde_json::{json, Value};
+    use std::{io::Cursor, time::Duration};
+    use tauri::Manager;
+
+    fn pixels(value: &Value, green: bool) -> Result<(), String> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(value["base64"].as_str().ok_or("missing PNG")?)
+            .map_err(|_| "invalid base64")?;
+        let decoder = png::Decoder::new(Cursor::new(bytes));
+        let mut reader = decoder.read_info().map_err(|_| "PNG header")?;
+        let mut output = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut output).map_err(|_| "PNG pixels")?;
+        let channels = match info.color_type {
+            png::ColorType::Rgb => 3,
+            png::ColorType::Rgba => 4,
+            _ => return Err("unexpected PNG colors".into()),
+        };
+        if info.width == 0 || info.height == 0 || info.width > 2048 || info.height > 2048 {
+            return Err("PNG bounds".into());
+        }
+        let mut total = 0usize;
+        let mut expected = 0usize;
+        for pixel in output[..info.buffer_size()].chunks_exact(channels) {
+            total += 1;
+            let matches = if green {
+                pixel[0] < 60 && pixel[1] > 150 && pixel[2] < 60
+            } else {
+                pixel[0] > 180 && pixel[1] < 60 && pixel[2] < 60
+            };
+            expected += usize::from(matches);
+            if pixel[0] > 180 && pixel[2] > 180 && pixel[1] < 60 {
+                return Err("snapshot included the magenta host surface".into());
+            }
+        }
+        if expected * 100 < total * 95 {
+            return Err(format!(
+                "PNG did not show the game color: {expected}/{total}"
+            ));
+        }
+        Ok(())
+    }
+    let machine = std::env::var("CADRE_GAME_PROBE_MACHINE").expect("isolated machine");
+    let project = std::env::var("CADRE_GAME_PROBE_PROJECT").expect("isolated project");
+    let run = std::env::var("CADRE_GAME_PROBE_RUN").expect("isolated run");
+    let output = std::env::var("CADRE_GAME_PROBE_OUTPUT").expect("isolated evidence path");
+    let mode = std::env::var("CADRE_GAME_PROBE_MODE").unwrap_or_else(|_| "baseline".into());
+    let mut context = tauri::generate_context!();
+    context.config_mut().app.windows.clear();
+    // Keep the whole shared helper in the real build; this fixture uses its second service.
+    let _ = native_daemon::NativeService::GodotPlay;
+    tauri::Builder::default()
+        .invoke_handler(host_ipc::main_only(tauri::generate_handler![
+            game_preview::game_preview_attach, game_preview::game_preview_viewport,
+            game_preview::game_preview_detach, game_preview::game_preview_observe,
+            game_preview::game_preview_input, game_preview::game_preview_capture, probe_secret,
+            game_preview::game_preview_controls, game_preview::game_preview_control,
+            game_preview::game_preview_source_prepare, game_preview::game_preview_source_save,
+            game_preview::game_preview_build_start,
+        ]))
+        .register_uri_scheme_protocol("game-probe", |_, _| tauri::http::Response::builder().header("Content-Type", "text/html").body(b"<!doctype html><body style='margin:0;background:#ff00ff'><h1>HOST ONLY</h1>".to_vec()).unwrap())
+        .on_window_event(|window,event| {if matches!(event,tauri::WindowEvent::Destroyed) {game_preview::window_closed(window.label())}})
+        .setup(move |app| {
+            let main = tauri::WebviewWindowBuilder::new(app,"main",tauri::WebviewUrl::External("game-probe://localhost/host".parse()?)).title("Cadre isolated game fixture").inner_size(640.,480.).build()?;
+            // A second empty host window keeps the test process alive after main closes.
+            let _sentinel = tauri::WebviewWindowBuilder::new(app,"sentinel",tauri::WebviewUrl::External("game-probe://localhost/host".parse()?)).visible(false).build()?;
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let run_test = async {
+                    let mut run = run;
+                    let mut identity = Identity {machine_id:machine,session_id:None,workspace_path:Some(project),instance_id:"native-fixture-tab".into(),run_id:run.clone()};
+                    if mode == "build-preview" {
+                        run = build_preview_probe::verify(&main,&identity,&output).await?;
+                        identity.run_id = run.clone();
+                    }
+                    game_preview::game_preview_attach(handle.clone(),main.as_ref().clone(),identity.clone()).await?;
+                    game_preview::game_preview_viewport(handle.clone(),run.clone(),serde_json::from_value(json!({"x":40,"y":70,"width":320,"height":240,"visible":true})).unwrap()).await?;
+                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    // Exercise command extraction after the host has become a
+                    // multi-WebView window. A direct Rust call cannot catch an
+                    // incompatible injected WebviewWindow argument.
+                    let retry = json!({"identity":{"machineId":identity.machine_id,"workspacePath":identity.workspace_path,"instanceId":identity.instance_id,"runId":identity.run_id}});
+                    main.eval(format!("window.__probeAttach=null;window.__TAURI_INTERNALS__.invoke('game_preview_attach',{retry}).then(()=>window.__probeAttach='unexpected-success',error=>window.__probeAttach=String(error))")).map_err(|_| "submit actual host attach IPC")?;
+                    let mut ipc_answer = None;
+                    for _ in 0..40 {
+                        let (tx,rx)=tokio::sync::oneshot::channel();
+                        let tx=std::sync::Mutex::new(Some(tx));
+                        main.eval_with_callback("window.__probeAttach ?? null",move |value|{if let Some(tx)=tx.lock().unwrap().take(){let _=tx.send(value);}}).map_err(|_| "read actual host attach IPC")?;
+                        if let Ok(Ok(value))=tokio::time::timeout(Duration::from_millis(500),rx).await {
+                            if let Ok(Value::String(answer))=serde_json::from_str(&value) {ipc_answer=Some(answer);break;}
+                        }
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    if ipc_answer.as_deref()!=Some("This run already has a native surface") {return Err(format!("host attach IPC extraction failed: {ipc_answer:?}"));}
+                    if mode == "source-values" {
+                        source_values_probe::verify(&handle,&run,&output).await?;
+                        game_preview::game_preview_detach(handle.clone(),run.clone()).await?;
+                        return Ok(());
+                    }
+                    if mode == "live-controls" {
+                        live_controls_probe::verify(&handle,&run,&output).await?;
+                        game_preview::game_preview_detach(handle.clone(),run.clone()).await?;
+                        if game_preview::game_preview_controls(handle.clone(),run.clone()).await.is_ok() {return Err("detached Live controls still answer".into());}
+                        return Ok(());
+                    }
+                    let before = game_preview::game_preview_observe(handle.clone(),run.clone()).await?;
+                    if before["loaded"] != true || before["observation"]["state"]["count"] != 0 || before["observation"]["state"]["rtcBlocked"] != true || before["observation"]["state"]["ipcDenied"] != true || before["observation"]["state"]["coreDenied"] != true || SECRET_READS.load(std::sync::atomic::Ordering::SeqCst) != 0 {return Err(format!("unexpected initial state: {before}"));}
+                    let shot = game_preview::game_preview_capture(handle.clone(),run.clone()).await?;
+                    pixels(&shot,false)?;
+                    let png = base64::engine::general_purpose::STANDARD.decode(shot["base64"].as_str().unwrap()).unwrap();
+                    std::fs::write(format!("{output}-red.png"),png).map_err(|_| "write fixture PNG")?;
+                    let actions = serde_json::from_value(json!([{"kind":"key","key":"ArrowLeft","pressed":true}])).unwrap();
+                    let delivered = game_preview::game_preview_input(handle.clone(),run.clone(),actions).await?;
+                    if delivered["delivered"] != 1 {return Err("contract input was not delivered".into());}
+                    let after = game_preview::game_preview_observe(handle.clone(),run.clone()).await?;
+                    if after["observation"]["state"]["count"] != 1 {return Err("contract input did not change actual game state".into());}
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let shot = game_preview::game_preview_capture(handle.clone(),run.clone()).await?;
+                    pixels(&shot,true)?;
+                    let png = base64::engine::general_purpose::STANDARD.decode(shot["base64"].as_str().unwrap()).unwrap();
+                    std::fs::write(format!("{output}-green.png"),png).map_err(|_| "write fixture PNG")?;
+                    // The reset contract tries to navigate to a data URL. The native allowlist
+                    // must keep the original game and its count available afterwards.
+                    let actions=serde_json::from_value(json!([{"kind":"reset"}])).unwrap();
+                    game_preview::game_preview_input(handle.clone(),run.clone(),actions).await?;
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    let confined=game_preview::game_preview_observe(handle.clone(),run.clone()).await?;
+                    if confined["observation"]["state"]["navigationAttempt"] != true || confined["observation"]["state"]["count"] != 1 {return Err("game navigation escaped its frozen entry".into());}
+                    eprintln!("NATIVE_GAME_READY mode={mode}");
+                    if mode == "daemon-loss" {
+                        let mut stopped=false;
+                        for _ in 0..80 {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            if game_preview::game_preview_observe(handle.clone(),run.clone()).await.is_err() {stopped=true;break;}
+                        }
+                        if !stopped {return Err("daemon loss retained the native game".into());}
+                    } else if mode == "window-close" {
+                        main.close().map_err(|_| "close fixture window")?;
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    } else {
+                        game_preview::game_preview_detach(handle.clone(),run.clone()).await?;
+                    }
+                    if game_preview::game_preview_observe(handle.clone(),run.clone()).await.is_ok() {return Err("stopped game still answers".into());}
+                    if handle.webviews().keys().any(|label|label.starts_with("game-")) {return Err("stopped game retained a native WebView".into());}
+                    Ok::<(),String>(())
+                };
+                match tokio::time::timeout(Duration::from_secs(35),run_test).await {
+                    Ok(Ok(())) => {eprintln!("NATIVE_GAME_PASS actual-webkit game-only-png input navigation isolation teardown");handle.exit(0)}
+                    result => {eprintln!("NATIVE_GAME_FAIL {result:?}");handle.exit(1)}
+                }
+            });
+            Ok(())
+        }).run(context).expect("isolated native fixture");
+}
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("The native game fixture currently requires macOS");
+    std::process::exit(1)
+}

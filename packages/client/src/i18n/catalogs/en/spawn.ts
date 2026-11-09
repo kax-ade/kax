@@ -18,6 +18,7 @@
 export const spawn = {
   /** The reasoning-effort pill beside the model, in a chat's composer and on the new-chat card. */
   effort: {
+    reset: "Back to default",
     aria: "Reasoning effort for the next message",
     /** Each level's name. A level the vendor adds later is shown as its own word. */
     levels: {
@@ -61,6 +62,8 @@ export const spawn = {
   draft: {
     /** The editor tab. `{{machine}}` is a machine's own name and is never translated. */
     tabTitle: "New chat · {{machine}}",
+    /** The draft header's close button in buddy mode, which throws the unsent chat away. */
+    discard: "Close and discard this new chat",
     /** The control row's accessible name, so its controls are announced as one group. */
     controlsAria: "new chat settings",
     /**
@@ -92,6 +95,11 @@ export const spawn = {
      * inventing a specific reason is the thing this whole feature exists to stop.
      */
     vendorUnusable: "Not usable on this machine",
+    /**
+     * The headline over a vendor the machine cannot launch (#1366), above the daemon's own sentence
+     * saying why and how to fix it. `{{vendor}}` is the product name, untranslated.
+     */
+    vendorUnavailable: "{{vendor}} unavailable",
     configureProviders: "Configure providers…",
     modelAria: "model",
     modelPlaceholder: "Model",
@@ -269,6 +277,7 @@ export const spawn = {
     withReason: "{{what}}: {{reason}}",
     noConnection: "{{what}} - there is no connection to the daemon. Reconnect and send it again.",
     dismiss: "Dismiss",
+    resend: "Send again",
   },
 
   /**
@@ -291,6 +300,11 @@ export const spawn = {
      * lands.
      */
     keyRefused: "{{machine}} has not released a key to you, so nothing sent to it arrives. Ask its owner to give you access.",
+    /**
+     * The `reason` half for `unknown session <id>` (#1371): the daemon no longer has this
+     * conversation at all, so sending again cannot help. Says what will.
+     */
+    unknownSession: "this conversation has ended and the engine no longer has it, so it cannot continue here. Start a new conversation to carry on.",
     message: "Your message was not sent",
     /** The two question outcomes are separate strings: "answer" and "skip" are different acts. */
     questionAnswer: "Your answer was not sent",

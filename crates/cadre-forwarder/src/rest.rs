@@ -306,6 +306,14 @@ impl RelayRest {
             )
             .await?;
         let challenge: ChallengeResponse = parse(CHALLENGE, &challenge)?;
+        // A sign-in signs the nonce's bytes as they are, so anything but the relay's 32 random
+        // bytes is refused before it is signed: a relay that sent the bytes of a key-binding
+        // transcript would otherwise get a binding proof out of a sign-in (#995 §2).
+        if !cadre_crypto::is_challenge_nonce(&challenge.nonce) {
+            return Err(RelayRestError::Signing(
+                "the relay issued a malformed challenge nonce".to_string(),
+            ));
+        }
 
         let signature = cadre_crypto::sign_detached(&challenge.nonce, &self.secret_key)
             .map_err(|err| RelayRestError::Signing(err.to_string()))?;
@@ -509,6 +517,81 @@ impl RelayRest {
         Ok(rows
             .into_iter()
             .filter_map(|row| serde_json::from_value::<KeyGrant>(row).ok())
+            .collect())
+    }
+
+    /// `GET /machines/:id/relay-key` (issue #980). Never an error: see [`RelayKeyAnswer`] for which
+    /// answers may be acted on.
+    pub async fn relay_key_answer(&self) -> RelayKeyAnswer {
+        const ROUTE: &str = "GET /machines/:id/relay-key";
+        let url = format!("{}/machines/{}/relay-key", self.relay_url, self.machine_id);
+        let Ok(response) = self.authorized_get(ROUTE, &url).await else {
+            return RelayKeyAnswer::Unknown;
+        };
+        if response.status == 404 {
+            return RelayKeyAnswer::NoRoute;
+        }
+        if !response.ok() {
+            return RelayKeyAnswer::Unknown;
+        }
+        let Ok(body) = serde_json::from_slice::<serde_json::Value>(&response.body) else {
+            return RelayKeyAnswer::Unknown;
+        };
+        let text = |name: &str| {
+            body.get(name)
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        match body.get("held").and_then(serde_json::Value::as_bool) {
+            Some(false) => RelayKeyAnswer::Absent,
+            Some(true) => match (text("publicKey"), text("deviceId"), text("workspaceId")) {
+                (Some(public_key), Some(device_id), Some(workspace_id)) => RelayKeyAnswer::Held {
+                    public_key,
+                    device_id,
+                    workspace_id,
+                },
+                _ => RelayKeyAnswer::Unknown,
+            },
+            None => RelayKeyAnswer::Unknown,
+        }
+    }
+
+    /// `GET /machines` — every machine this **user** can see.
+    ///
+    /// The one REST call in this file a *user* principal makes: every other route here is scoped to
+    /// the `machine_id` this client was built for, and `RelayRest` is normally built by a machine
+    /// uplink. A client-side caller (the desktop, and the daemon's farm bridge) builds one with the
+    /// account's keys and reads the roster through it — `cadre-cli`'s `fetch_machines` is the same
+    /// call written against `HttpTransport` directly, and this is the version that shares the token
+    /// cache, so a roster read and the calls that follow it present one credential.
+    ///
+    /// Rows are parsed **per element**, like [`Self::shares`] and for the same reason: one machine
+    /// a newer relay grew a member of must not cost the roster every other row. A row that fails is
+    /// dropped rather than failing the list.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayRestError`] when the request did not happen, no token could be minted, or the relay
+    /// refused the list. Unlike [`Self::key_grants`] an ordinary refusal is not `Ok(vec![])`: the
+    /// farm's roster is the answer to "which machines can I cook on", and an empty answer produced
+    /// by a `500` would read as "none" rather than as "the relay did not answer".
+    pub async fn machines(
+        &self,
+    ) -> Result<Vec<cadre_protocol::generated::MachineInfo>, RelayRestError> {
+        const ROUTE: &str = "GET /machines";
+        let url = format!("{}/machines", self.relay_url);
+        let response = self.authorized_get(ROUTE, &url).await?;
+        if !response.ok() {
+            return Err(RelayRestError::Status {
+                route: ROUTE,
+                status: response.status,
+            });
+        }
+        let rows: Vec<serde_json::Value> = parse(ROUTE, &response.body)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| serde_json::from_value(row).ok())
             .collect())
     }
 
@@ -971,4 +1054,26 @@ mod tests {
             unreachable!("this test performs no request")
         }
     }
+}
+
+/// What `GET /machines/:id/relay-key` answered (issue #980).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RelayKeyAnswer {
+    /// The relay holds this machine's keys under this key.
+    Held {
+        /// The relay grant key's ed25519 public half (b64).
+        public_key: String,
+        /// The grantee device id relay-held rows carry.
+        device_id: String,
+        /// The trusted workspace the relay holds them for.
+        workspace_id: String,
+    },
+    /// The relay's explicit `{"held": false}`: the only answer that may **withdraw** a relay grantee.
+    Absent,
+    /// A 404: a relay too old to have the route, which therefore re-seals nothing. A client may read
+    /// it as `Absent`; the daemon must not withdraw on it, because a proxy's 404 says nothing.
+    NoRoute,
+    /// Anything else -- a transport error, a refusal, a 5xx, a body that does not say. Nothing may be
+    /// decided on it, including a trust-on-first-use pin.
+    Unknown,
 }

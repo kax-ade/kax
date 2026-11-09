@@ -7,7 +7,7 @@ mod bundle_tests;
 mod download;
 #[cfg(test)]
 mod download_tests;
-mod ignore;
+pub(crate) mod ignore;
 #[cfg(test)]
 mod ignore_tests;
 mod presentation;
@@ -1343,7 +1343,7 @@ fn operation_dir(dir: &Path, state: &State) -> Result<PathBuf> {
     Ok(dir.join(id))
 }
 fn open(url: &str) -> Result<()> {
-    std::process::Command::new("/usr/bin/open")
+    cadre_process::command("/usr/bin/open")
         .arg(url)
         .spawn()
         .map_err(project::io)?;

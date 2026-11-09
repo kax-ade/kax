@@ -161,12 +161,15 @@ mod automation_ops;
 pub mod branch;
 pub mod contact_channel;
 pub mod durability;
+pub mod input_provenance;
 pub mod liveness;
 pub mod manager;
 pub mod plugin_prompts;
 pub mod pty;
+pub mod reattach;
 pub mod registry;
 pub mod testing;
+pub mod writer_fence;
 
 mod commands_registry;
 mod disk_commands;
@@ -175,11 +178,15 @@ mod ops;
 mod pty_ops;
 mod queue;
 mod rebind;
+mod reply_language;
+mod rewind;
 mod session;
 mod state;
 
 pub use ops::{MirrorParent, MirrorSpawnOrigin};
-pub use state::{fs_write_root_refusal, MirrorFactory, FS_WRITES_DISABLED_PHASE};
+pub use state::{
+    fs_write_root_refusal, fs_write_root_refusal_with, MirrorFactory, FS_WRITES_DISABLED_PHASE,
+};
 
 pub use adapter::{
     AdapterAvailability, AdapterCapabilities, AgentAdapter, AgentError, AgentSession,
@@ -194,10 +201,14 @@ pub use contact_channel::{
     ApprovalContext, ChannelDecision, ContactChannel, InMemoryContactChannel,
 };
 pub use durability::VendorTranscriptPath;
-pub use liveness::LivenessProbe;
+pub use liveness::{LivenessProbe, StopRefusal};
 pub use manager::{
     ConnectionChannel, Deps, PtyTuning, ReplyContext, ResolvedTarget, SessionManager,
     SpawnTargetResolver, Timers,
 };
 pub use plugin_prompts::PluginPrompts;
 pub use registry::{AdapterAdvertisement, AdapterRegistry};
+
+mod context_controls;
+/// File checkpoints are supplied by the machine composition root.
+pub mod rewind_files;

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useSyncExternalStore } from "react";
 import { useT } from "./i18n.js";
 import { Account } from "./pages/Account.js";
 import { Device } from "./pages/Device.js";
@@ -8,6 +8,8 @@ import { Reclaim } from "./pages/Reclaim.js";
 import { Register } from "./pages/Register.js";
 import { Verify } from "./pages/Verify.js";
 import { STYLES } from "./styles.js";
+import { ClerkReturn, LoginPolicy } from "./pages/Clerk.js";
+import { useAuthConfig } from "./auth-config.js";
 
 const NAVIGATE_EVENT = "cadre:navigate";
 
@@ -47,24 +49,21 @@ export function navigate(path: string): void {
   window.dispatchEvent(new Event(NAVIGATE_EVENT));
 }
 
+function subscribePath(update: () => void): () => void {
+ window.addEventListener("popstate", update);
+ window.addEventListener(NAVIGATE_EVENT, update);
+ return () => { window.removeEventListener("popstate", update); window.removeEventListener(NAVIGATE_EVENT, update); };
+}
+
 function usePathname(): string {
-  const [pathname, setPathname] = useState(() => location.pathname);
-
-  useEffect(() => {
-    const update = () => setPathname(location.pathname);
-    window.addEventListener("popstate", update);
-    window.addEventListener(NAVIGATE_EVENT, update);
-    return () => {
-      window.removeEventListener("popstate", update);
-      window.removeEventListener(NAVIGATE_EVENT, update);
-    };
-  }, []);
-
-  return pathname;
+ // Re-check after subscribing: /device can navigate from its mount effect,
+ // before the router's subscription exists on a direct browser entry.
+ return useSyncExternalStore(subscribePath, () => location.pathname);
 }
 
 function Welcome(): JSX.Element {
   const t = useT();
+  const config = useAuthConfig();
   return (
     <main className="shell">
       <section className="panel">
@@ -72,7 +71,7 @@ function Welcome(): JSX.Element {
         <p>{t("app.tagline")}</p>
         <div className="actions">
           <button type="button" onClick={() => navigate("/login")}>{t("app.logIn")}</button>
-          <button type="button" onClick={() => navigate("/register")}>{t("app.register")}</button>
+          {config?.localLoginEnabled ? <button type="button" onClick={() => navigate("/register")}>{t("app.register")}</button> : null}
         </div>
         {/* Always offered: the page itself sends a visitor who is not signed in to log in first, and
             this page keeps only a five-minute access token, so "is there a token here" says nothing
@@ -88,28 +87,36 @@ function Welcome(): JSX.Element {
   );
 }
 
+function AccountPage(): JSX.Element {
+ const config = useAuthConfig();
+ return <Account navigate={navigate} authConfig={config ?? undefined} />;
+}
+
 export function App(): JSX.Element {
   const pathname = usePathname();
   let page: JSX.Element;
 
   switch (pathname) {
     case "/login":
-      page = <Login navigate={navigate} />;
+      page = <LoginPolicy navigate={navigate}><Login navigate={navigate} /></LoginPolicy>;
+      break;
+    case "/login/clerk":
+      page = <ClerkReturn navigate={navigate} />;
       break;
     case "/register":
-      page = <Register navigate={navigate} />;
+      page = <LoginPolicy navigate={navigate}><Register navigate={navigate} /></LoginPolicy>;
       break;
     case "/verify":
-      page = <Verify navigate={navigate} />;
+      page = <LoginPolicy navigate={navigate}><Verify navigate={navigate} /></LoginPolicy>;
       break;
     case "/reclaim":
-      page = <Reclaim navigate={navigate} />;
+      page = <LoginPolicy navigate={navigate}><Reclaim navigate={navigate} /></LoginPolicy>;
       break;
     case "/device":
       page = <Device navigate={navigate} />;
       break;
     case "/account":
-      page = <Account navigate={navigate} />;
+      page = <AccountPage />;
       break;
     case "/privacy":
       page = <Suspense fallback={<LegalLoading />}><Legal doc="privacy" navigate={navigate} /></Suspense>;

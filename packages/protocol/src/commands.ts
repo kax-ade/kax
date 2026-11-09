@@ -1,9 +1,16 @@
-import { z } from "zod";
+import { SessionContext } from "./context-controls.js";
+import { ReplyCommandInput, ReplyCommandResize, ReplyCommandRun, ReplyCommandAttach, ReplyCommandStop, ReplyCommandDetach } from "./reply-command.js";
+import {
+  MachineProviderAccountsReadCmd, MachineProviderAccountsCreateCmd,
+  MachineProviderAccountsSelectCmd, MachineProviderAccountsRetireCmd,
+  MachineProviderAccountsQuotaCmd,
+} from "./provider-accounts.js";
+import { z } from "./zod.js";
 import { PluginTurnOrigin } from "./events.js";
 import { BinaryEnvelope } from "./binary.js";
 import {
-  FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd, FsStatCmd,
-  FsWriteFileCmd,
+  FsDeleteCmd, FsListDirCmd, FsMkdirCmd, FsOpenNativeCmd, FsReadFileCmd, FsRenameCmd, FsRootsCmd,
+  FsStatCmd, FsWriteFileCmd,
 } from "./fs.js";
 import { CustomModelInput, ModelEffort, PermissionMode, ProviderAuthMode, ProviderExecutableMethod, ProviderProfileInput, RebindTarget, RebindTier, SpawnArgs } from "./binding.js";
 import { MentionRef } from "./mentions.js";
@@ -12,8 +19,9 @@ import { SessionSearchCmd } from "./search.js";
 import { SessionHistoryCmd } from "./history.js";
 import { SessionRoundsCmd } from "./round-history.js";
 import { SessionBranch, SessionBranchExport } from "./branch.js";
+import { SessionRewind } from "./rewind.js";
 import { SessionTaskOutputCmd } from "./task-output.js";
-import { VcsDiffCmd, VcsRemoteCmd, VcsSummaryCmd } from "./vcs.js";
+import { VcsDiffCmd, VcsRemoteCmd, VcsStatusRequest, VcsSummaryCmd } from "./vcs.js";
 // `events.ts` does not import this module, so this direction forms no cycle. The two request enums
 // live there beside the statuses they narrow, which is the only place the subset relation is visible.
 import { GoalStatusRequest, LoopSchedule, LoopStatusRequest } from "./events.js";
@@ -28,6 +36,13 @@ import {
   PluginCall,
 } from "./plugins.js";
 import { MachineNodeInstallCmd, MachineNodeReadCmd, MachineNodeWriteCmd } from "./node-runtime.js";
+import {
+  MachineComputerUseGrantCmd,
+  MachineComputerUseInstallCmd,
+  MachineComputerUseReadCmd,
+  MachineComputerUseWriteCmd,
+} from "./computer-use.js";
+import { MachineEnvironmentCheckCmd, MachineEnvironmentFixCmd, MachineEnvironmentUndoCmd } from "./environment.js";
 import { MachineCodexDaemonRestartCmd } from "./codex-daemon.js";
 import { MachineProviderCliPlanCmd, MachineProviderCliUpdateCmd } from "./provider-cli.js";
 import {
@@ -80,7 +95,7 @@ export const SessionSpawn = z.object({
    * `forkSession`, …) must keep flowing through untouched — but the four keys that make up the
    * binding now carry a declared shape. See {@link SpawnArgs}.
    */
-  args: SpawnArgs.default({}),
+  args: SpawnArgs.prefault({}),
   /**
    * Continue an existing durable conversation (§2) instead of starting one. Absent means "new
    * conversation", which is every spawn today; the daemon mints an id.
@@ -114,6 +129,13 @@ export type SessionSpawnMsg = z.infer<typeof SessionSpawn>;
  * model picker needs no tier machinery. The daemon still refuses rather than silently restarting
  * when the adapter cannot do it in place — see `SessionRebind.acceptTier`.
  */
+export const SessionResume = z.object({
+  type: z.literal("session.resume"),
+  sessionId: SessionId,
+  clientMsgId: z.string(),
+});
+export type SessionResumeMsg = z.infer<typeof SessionResume>;
+
 export const SessionSetModel = z.object({
   type: z.literal("session.setModel"),
   sessionId: SessionId,
@@ -290,6 +312,22 @@ export const SessionInput = z.object({
    */
   queueWhenBusy: z.boolean().default(false),
   /**
+   * Whether a message sent into a running turn should **steer** it rather than wait for its end
+   * (#1443).
+   *
+   * Only meaningful beside `queueWhenBusy: true`. When the session's agent can steer
+   * ({@link SessionCommands.canSteer}), the daemon hands the message to the agent at once and the
+   * agent reads it at its next tool-call gap, without the turn being interrupted. Until the agent
+   * reports reading it, the message stays in {@link QueueState} marked `steering`, so a person can
+   * still take it back or defer it to the turn's end; once read, it is logged as a `user_message`
+   * with {@link UserMessageData.steer} where it actually landed.
+   *
+   * When the agent cannot steer — an older CLI, a vendor without the capability — this is ignored
+   * and the message queues exactly as `queueWhenBusy` alone would. Defaulted, so every client built
+   * before this field keeps meaning what it meant.
+   */
+  steer: z.boolean().default(false),
+  /**
    * **The plugin that asked for this turn, when one did.**
    *
    * A plugin acts over the signed-in person's own connection, so at the daemon this command is
@@ -323,6 +361,20 @@ export const SessionInput = z.object({
    * before this field sends.
    */
   effort: ModelEffort.optional(),
+  /**
+   * The language the sender wants the agent to reply in, as the client's settings name it — for
+   * example `"Simplified Chinese (简体中文)"` (#1383).
+   *
+   * **Restated on every turn, not set once**, because "once" is what failed: a project's
+   * `CLAUDE.md` saying "always reply in Chinese" sat in a long conversation's context and the model
+   * still drifted into English. The daemon appends a short instruction to the turn the agent
+   * receives (`reply_language` in {@link UserMessageData.injected}), so the reminder is always the
+   * most recent thing in context. The bubble keeps what the person typed.
+   *
+   * Absent sends nothing extra, which is what every client built before this field sends. The daemon
+   * flattens it to one line and caps it, since it becomes prompt text.
+   */
+  replyLanguage: z.string().trim().min(1).max(80).optional(),
 });
 export type SessionInputMsg = z.infer<typeof SessionInput>;
 
@@ -370,6 +422,38 @@ export const SessionQueueFlush = z.object({
   userId: UserId,
 });
 export type SessionQueueFlushMsg = z.infer<typeof SessionQueueFlush>;
+
+/**
+ * Steer the running turn with one waiting message **now**, without interrupting it (#1443).
+ *
+ * The 立即引导 button. The message is handed to the agent, which reads it at its next tool-call gap;
+ * it stays in {@link QueueState} marked `steering` until it has been read. Own messages only, like
+ * {@link SessionQueueRemove}. Refused when the agent cannot steer; silent when the id is unknown —
+ * the turn may have ended and the queue flushed meanwhile.
+ */
+export const SessionQueueSteer = z.object({
+  type: z.literal("session.queue.steer"),
+  sessionId: SessionId,
+  userId: UserId,
+  queuedId: QueuedMessageId,
+});
+export type SessionQueueSteerMsg = z.infer<typeof SessionQueueSteer>;
+
+/**
+ * Take a steering message back and send it **after this turn ends** instead (#1443).
+ *
+ * The 等这一轮结束再发 button. If the agent has not read the message yet it is withdrawn from the
+ * agent and waits in the queue for the turn boundary. If the agent read it first, the steer has
+ * already happened and the daemon says so with an `error` reply naming the message — it cannot be
+ * un-said. Own messages only; silent when the id is unknown.
+ */
+export const SessionQueueDefer = z.object({
+  type: z.literal("session.queue.defer"),
+  sessionId: SessionId,
+  userId: UserId,
+  queuedId: QueuedMessageId,
+});
+export type SessionQueueDeferMsg = z.infer<typeof SessionQueueDefer>;
 
 export const PermissionDecision = z.object({
   type: z.literal("permission.decision"),
@@ -450,9 +534,21 @@ export const SessionTakeover = z.object({
    * `occupied` one all proceed without it — none of them interrupts anyone.
    *
    * Deliberately **not** a general override: it does not force a process that will not stop, and
-   * `stop`'s refusal ignores it.
+   * `stop`'s refusal ignores it. That is {@link SessionTakeover}'s `kill`.
    */
   force: z.boolean().default(false),
+  /**
+   * End the occupying process **forcibly** when it will not stop when asked (`TerminateProcess` on
+   * Windows, `SIGKILL` elsewhere).
+   *
+   * Sent only after a take-over came back refused with `takeover: "stopFailed"` and the person
+   * confirmed a warning that the process is ended mid-write. On Windows that refusal is the only
+   * answer a graceful stop can get - there is no polite request a console process answers - so
+   * without this an occupied conversation there could never be taken over. It escalates nothing
+   * else: a refusal that is not `stopFailed` (the pid is no longer the process CADRE saw, a Codex
+   * app-server running other conversations) is refused again with it set.
+   */
+  kill: z.boolean().default(false),
 });
 export type SessionTakeoverMsg = z.infer<typeof SessionTakeover>;
 
@@ -642,6 +738,11 @@ export const RoleGrant = z.object({
 export type RoleGrantMsg = z.infer<typeof RoleGrant>;
 
 export const ProjectListCmd = z.object({ type: z.literal("project.list") });
+/** Read-only owner-only preview of registration and game roots. Runs no project hooks. */
+export const ProjectInspectCmd = z.object({
+  type: z.literal("project.inspect"), machineId: MachineId,
+  path: z.string().min(1).max(32768), requestId: RequestId,
+});
 export const ProjectAddCmd = z.object({
   type: z.literal("project.add"),
   machineId: MachineId,
@@ -656,9 +757,35 @@ export const ProjectAddCmd = z.object({
    */
   parentProjectId: ProjectId.optional(),
 });
+/**
+ * Ask a machine which of these folders are worth offering as a project, **before** importing them
+ * (#1382). Read-only: nothing is registered, and the answer is `project.vetFolders.result`.
+ *
+ * The import page lists the folders local sessions ran in, and those include the home directory,
+ * temporary folders, CADRE's own install folder, Codex's dated scratch folders and folders deleted
+ * since. Only the machine can tell which is which — the client knows neither the home directory nor
+ * the temp directory, and cannot see whether a path still exists — so the page asks before it ticks.
+ *
+ * Additive: a daemon that predates it answers nothing, and the client's deadline reads that as "no
+ * verdicts", which leaves the list as it was before this command existed.
+ */
+export const ProjectVetFoldersCmd = z.object({
+  type: z.literal("project.vetFolders"),
+  /** Which machine to ask. The paths are that machine's. */
+  machineId: MachineId,
+  /** At most 500: a list page, not a crawl. */
+  paths: z.array(z.string().min(1)).max(500),
+  requestId: RequestId,
+});
+export type ProjectVetFoldersCmdMsg = z.infer<typeof ProjectVetFoldersCmd>;
 export const ProjectRemoveCmd = z.object({ type: z.literal("project.remove"), projectId: ProjectId });
 export const ProjectReconnectCmd = z.object({ type: z.literal("project.reconnect"), projectId: ProjectId });
-export const WorktreeListCmd = z.object({ type: z.literal("worktree.list"), projectId: ProjectId });
+/**
+ * List a project's checkouts. `sizes` also measures each **idle** checkout's directory and reports it
+ * as `WorktreeInfo.diskBytes` (#1385) — a walk of the tree, so asked for by the cleanup that shows it
+ * rather than by every listing. Absent measures nothing.
+ */
+export const WorktreeListCmd = z.object({ type: z.literal("worktree.list"), projectId: ProjectId, sizes: z.boolean().optional() });
 /**
  * Cut a linked worktree on `ref` (created from `base`, `HEAD` when absent, unless the branch already
  * exists, in which case it is checked out as it is).
@@ -691,6 +818,17 @@ export const WorktreeRemoveCmd = z.object({
   worktreeId: WorktreeId,
   deleteRef: z.boolean().optional(),
   force: z.boolean().optional(),
+  /**
+   * Remove it **only if it is still idle** (see `WorktreeInfo.idle`), judged again by the daemon at
+   * the moment of removal: a conversation started, a file written or a commit made since the listing
+   * is a refusal naming what would be lost (#1385). What a cleanup of idle worktrees sends.
+   *
+   * It takes the place of `force`, which is ignored beside it: the daemon removes the checkout with
+   * git's `--force` only when the checkout holds initialised submodules — which git refuses to remove
+   * any other way — and only after it has found nothing in them to lose. A detached checkout's
+   * `deleteRef` is ignored, since there is no branch to delete.
+   */
+  onlyIfIdle: z.boolean().optional(),
   requestId: RequestId.optional(),
 });
 export const WorktreeMergeCmd = z.object({ type: z.literal("worktree.merge"), worktreeId: WorktreeId, into: z.string().optional() });
@@ -704,6 +842,21 @@ export const WorktreeOpenReviewCmd = z.object({ type: z.literal("worktree.openRe
  */
 export const DaemonInfoCmd = z.object({ type: z.literal("daemon.info") });
 export type DaemonInfoCmdMsg = z.infer<typeof DaemonInfoCmd>;
+
+/**
+ * Ask the daemon to prove it holds the loopback token **before** the client sends it (#995 §1).
+ *
+ * The client mints `nonce` (32 random bytes, base64) per connection and expects
+ * `daemon.challenge.result` carrying `HMAC-SHA256(token, "cadre-daemon-identity:v1:<port>:<nonce>")`.
+ * Answered by the transport before authentication, at most once per connection, and answering it
+ * authenticates nothing. A daemon that predates it drops the frame, which is how a client tells an
+ * older daemon apart (see `docs/superpowers/specs/2026-10-26-daemon-identity-and-key-binding-proofs.md`).
+ */
+export const DaemonChallengeCmd = z.object({
+  type: z.literal("daemon.challenge"),
+  nonce: z.string().min(16).max(128),
+});
+export type DaemonChallengeCmdMsg = z.infer<typeof DaemonChallengeCmd>;
 
 /**
  * Ask the daemon to exit cleanly. A request rather than a signal because Windows has no portable
@@ -1146,6 +1299,9 @@ export type MachineProvidersProbeCmdMsg = z.infer<typeof MachineProvidersProbeCm
 export const ClientCommand = z.discriminatedUnion("type", [
   DaemonInfoCmd,
   DaemonShutdownCmd,
+  // Additive (#995 §1): a daemon that predates it drops it, and the client falls back to the
+  // pre-auth nonce comparison for that daemon.
+  DaemonChallengeCmd,
   // Additive: a daemon that predates them drops what it cannot parse, and a client that gets no
   // `machine.models.result` learns this machine cannot be configured from here.
   MachineModelsReadCmd,
@@ -1181,7 +1337,9 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // this machine cannot branch — the source session is untouched either way.
   SessionBranch,
   SessionBranchExport,
+  SessionRewind,
   SessionSetModel,
+  SessionResume,
   // Additive: a daemon that predates it drops what it cannot parse, and a client that never sees
   // the mode move in `binding_changed` learns the gate here is not switchable — which is the safe
   // way round, because the gate it could not switch off is still on.
@@ -1196,12 +1354,22 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // fresh `mcp_status` back learns this machine cannot re-query — which is the safe way round,
   // because the roster it could not refresh is the one it was already showing.
   SessionMcpRefresh,
+  SessionContext,
+  MachineProviderAccountsReadCmd,
+  MachineProviderAccountsCreateCmd,
+  MachineProviderAccountsSelectCmd,
+  MachineProviderAccountsRetireCmd,
+  MachineProviderAccountsQuotaCmd,
   SessionInput,
   // Additive: a daemon that predates them drops what it cannot parse, and a client whose
   // `queueWhenBusy` was likewise ignored never has a queue to remove anything from.
   SessionQueueRemove,
   SessionQueueClear,
   SessionQueueFlush,
+  // Additive (#1443): a daemon that predates them drops what it cannot parse, and never advertised
+  // `canSteer`, so a client has no reason to send them.
+  SessionQueueSteer,
+  SessionQueueDefer,
   PermissionDecision,
   // Additive: a daemon that predates it drops what it cannot parse, and a client whose answer is
   // never acknowledged by a `question_answered` learns this machine cannot answer questions —
@@ -1232,6 +1400,12 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // A plain shell terminal: its own family, because a shell is not a session and every one of these
   // is authorized independently. Additive — a daemon that predates them drops what it cannot parse,
   // and a client that gets no answer learns shells are unsupported there.
+  ReplyCommandInput,
+  ReplyCommandResize,
+  ReplyCommandRun,
+  ReplyCommandAttach,
+  ReplyCommandStop,
+  ReplyCommandDetach,
   ShellOpen,
   ShellList,
   ShellAttach,
@@ -1242,7 +1416,11 @@ export const ClientCommand = z.discriminatedUnion("type", [
   ShellClaim,
   ShellClose,
   ProjectListCmd,
+  ProjectInspectCmd,
   ProjectAddCmd,
+  // Additive (#1382): a daemon that predates it answers nothing, and the import page's deadline
+  // reads that as "no verdicts" — the list it drew before this command existed.
+  ProjectVetFoldersCmd,
   ProjectRemoveCmd,
   ProjectReconnectCmd,
   WorktreeListCmd,
@@ -1260,6 +1438,8 @@ export const ClientCommand = z.discriminatedUnion("type", [
   FsMkdirCmd,
   FsDeleteCmd,
   FsRenameCmd,
+  // Additive (#1378): an older daemon drops it and the client's deadline reports the silence.
+  FsOpenNativeCmd,
   // Search across a machine's whole conversation history. Additive, and its older-daemon
   // failure mode is silence rather than a refusal: `SessionManager::handle` drops a command it
   // does not know, so the client's per-request deadline is what reports "this machine cannot
@@ -1280,6 +1460,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   VcsSummaryCmd,
   VcsDiffCmd,
   VcsRemoteCmd,
+  VcsStatusRequest,
   RequestCancel,
   // Additive: a daemon that predates the plugin system drops what it cannot parse, and a
   // client that gets no `machine.plugins.result` learns this machine has no plugin roster.
@@ -1301,6 +1482,17 @@ export const ClientCommand = z.discriminatedUnion("type", [
   MachineNodeReadCmd,
   MachineNodeWriteCmd,
   MachineNodeInstallCmd,
+  // Additive, with the same failure mode: a daemon that predates computer use drops these, and the
+  // Settings page that asked says the machine does not offer it.
+  MachineComputerUseReadCmd,
+  MachineComputerUseWriteCmd,
+  MachineComputerUseInstallCmd,
+  MachineComputerUseGrantCmd,
+  // Additive (#1380): a daemon that predates them answers nothing, and Home's deadline reads that
+  // as "this machine does not run the check" -- the panel it drew before they existed.
+  MachineEnvironmentCheckCmd,
+  MachineEnvironmentFixCmd,
+  MachineEnvironmentUndoCmd,
   MachineCodexDaemonRestartCmd,
   // Additive: a daemon that predates CLI updates drops these and the client's request times out.
   MachineProviderCliPlanCmd,

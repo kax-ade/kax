@@ -306,7 +306,7 @@ describe("send", () => {
     await choose(user, /folder/i, "C:/work/cadre");
     await choose(user, /provider/i, "claude");
     await choose(user, /model/i, "Default");
-    await choose(user, /Approvals for this conversation/i, "No approvals");
+    await choose(user, /Approvals for this conversation/i, "Full access");
     await user.type(message(), "just do it");
     await user.click(send());
 
@@ -1059,14 +1059,24 @@ describe("the / menu in a draft", () => {
     expect(controller.spawnTo).not.toHaveBeenCalled();
   });
 
-  /** A vendor's command is text to CADRE: it goes where the first message goes. */
-  it("a vendor command travels as the first message", async () => {
+  it("refuses compaction before a live session exists, even when the vendor advertises it", async () => {
     const listCommands = vi.fn(async () => [...CADRE_SIX, { name: "compact", source: "vendor" as const }]);
     const { user, controller } = await ready({ listCommands });
     await user.click(message());
     await user.type(message(), "/compact");
     await user.keyboard("{Escape}{Enter}");
+    expect(await screen.findByText("/compact is not available here.")).toBeDefined();
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+  });
+
+  /** A vendor's command is text to CADRE: it goes where the first message goes. */
+  it("a vendor command travels as the first message", async () => {
+    const listCommands = vi.fn(async () => [...CADRE_SIX, { name: "cost", source: "vendor" as const }]);
+    const { user, controller } = await ready({ listCommands });
+    await user.click(message());
+    await user.type(message(), "/cost");
+    await user.keyboard("{Escape}{Enter}");
     await waitFor(() => expect(controller.spawnTo).toHaveBeenCalled());
-    expect((controller.spawnTo as ReturnType<typeof vi.fn>).mock.calls[0]![4]).toEqual({ text: "/compact" });
+    expect((controller.spawnTo as ReturnType<typeof vi.fn>).mock.calls[0]![4]).toEqual({ text: "/cost" });
   });
 });

@@ -66,6 +66,16 @@ fn resolutions(h: &Harness) -> Vec<serde_json::Value> {
         .collect()
 }
 
+/// The mode the latest `session.lifecycle` summary reports -- what every picker draws.
+fn reported_mode(h: &Harness) -> Option<serde_json::Value> {
+    h.out.events().into_iter().rev().find_map(|e| match e {
+        cadre_protocol::generated::DaemonEvent::SessionLifecycle(l) => {
+            serde_json::to_value(l.summary.permission_mode).ok()
+        }
+        _ => None,
+    })
+}
+
 fn requests_seen(h: &Harness) -> usize {
     h.out.session_events(EventKind::PermissionRequest).len()
 }
@@ -93,6 +103,9 @@ async fn bypass_answers_the_next_request_in_the_name_of_whoever_switched_it_off(
         json!({
             "requestId": "r-1", "userId": "u-owner", "name": "Owner",
             "decision": "allow", "scope": "once",
+            // Nobody was asked, and the record says so (#1417) -- what lets a renderer keep the
+            // pair out of the chat while the ledger keeps the name.
+            "automatic": true,
         })
     );
     // And it really reached the agent, rather than being recorded and dropped.
@@ -206,6 +219,29 @@ async fn only_the_owner_may_switch_approvals_off_for_everybody() {
         replies.errors(),
         Vec::<String>::new(),
         "narrowing is nobody's privilege"
+    );
+}
+
+/// "Approve for me" takes a person out of some approvals (a reviewer decides first), so it is the
+/// owner's to choose for everybody, as no-approval mode is (owner, 2026-10-24).
+#[tokio::test]
+async fn only_the_owner_may_hand_approvals_to_a_reviewer() {
+    let h = live().await;
+    let replies = Sink::new();
+    let mate = ctx("c-mate", Some(("u-mate", "Mate")), &replies);
+    let session = h.adapter.sessions().pop().expect("a started session");
+
+    h.manager
+        .handle(set_mode("u-mate", PermissionMode::Auto), &mate)
+        .await;
+    assert!(
+        replies.error_text().contains("owner"),
+        "got: {}",
+        replies.error_text()
+    );
+    assert!(
+        session.permission_modes().is_empty(),
+        "a refused switch must not reach the vendor"
     );
 }
 
@@ -365,6 +401,7 @@ async fn a_general_rebind_cannot_move_the_gate_and_says_where_to_send_it_instead
                 r#type: SessionRebind::TYPE.to_string(),
                 session_id: "s-1".to_string(),
                 to: RebindTarget {
+                    profile_id: None,
                     permission_mode: Some(PermissionMode::Bypass),
                     vendor: None,
                     mode: None,
@@ -427,7 +464,7 @@ async fn a_spawn_that_asks_for_bypass_is_answered_in_the_spawners_name() {
         resolutions(&h).pop().unwrap(),
         json!({
             "requestId": "r-1", "userId": "u-owner", "name": "Owner",
-            "decision": "allow", "scope": "once",
+            "decision": "allow", "scope": "once", "automatic": true,
         }),
         "the spawner owns the decision they asked for",
     );
@@ -508,6 +545,190 @@ async fn plan_reaches_the_vendor_and_leaving_it_says_default() {
         vec!["plan".to_string(), "default".to_string()],
         "ask/bypass must send the CLI nothing",
     );
+}
+
+/// "Approve for me" is the vendor's reviewer, in both directions, like `plan`: entering says `auto`,
+/// leaving says `default`, and CADRE's gate keeps asking a person for whatever still reaches it.
+#[tokio::test]
+async fn approve_for_me_reaches_the_vendor_and_leaving_it_says_default() {
+    let h = live().await;
+    let owner = quiet_ctx("c-owner", Some(OWNER));
+    let session = h.adapter.sessions().pop().expect("a started session");
+
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Auto), &owner)
+        .await;
+    assert_eq!(session.permission_modes(), vec!["auto".to_string()]);
+    h.settle().await;
+    ask(&h, "r-auto", "Bash").await;
+    assert!(
+        resolutions(&h).is_empty(),
+        "a request the reviewer passed on still goes to a person"
+    );
+
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Ask), &owner)
+        .await;
+    assert_eq!(
+        session.permission_modes(),
+        vec!["auto".to_string(), "default".to_string()]
+    );
+}
+
+// ------------------------------------------------- the vendor's own bypass (#1417)
+
+/// **A spawn in no-approval mode tells the driver**, so Claude can launch in its own bypass and
+/// raise no request at all. Without it every tool call put a request and an approval in the chat.
+#[tokio::test]
+async fn a_spawn_in_no_approval_mode_asks_the_driver_to_bypass() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
+    let mut command = spawn_command();
+    if let ClientCommand::SessionSpawn(spawn) = &mut command {
+        spawn.args.permission_mode = Some(PermissionMode::Bypass);
+    }
+    h.manager
+        .handle(command, &quiet_ctx("c-owner", Some(OWNER)))
+        .await;
+    h.settle().await;
+    let start = h.adapter.starts().pop().expect("a start");
+    assert!(
+        start.bypass_approvals,
+        "no-approval mode must reach the driver"
+    );
+    // Still not a vendor mode: the driver decides what bypass means for its vendor.
+    assert_eq!(start.permission_mode, None);
+
+    // And a session that asks is never told to bypass.
+    let asking = live().await;
+    assert!(
+        !asking
+            .adapter
+            .starts()
+            .pop()
+            .expect("a start")
+            .bypass_approvals
+    );
+}
+
+/// **Live switches tell the driver, in the order that never leaves a plan bypassing**: leaving
+/// no-approval mode before the vendor's mode moves, entering it after.
+#[tokio::test]
+async fn a_live_switch_tells_the_driver_in_and_out_of_the_bypass() {
+    let h = live().await;
+    let owner = quiet_ctx("c-owner", Some(OWNER));
+    let session = h.adapter.sessions().pop().expect("a started session");
+
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Bypass), &owner)
+        .await;
+    assert_eq!(session.approvals_bypassed(), vec![(true, 0)]);
+
+    // bypass -> plan: out of the bypass first (0 vendor modes sent), then `plan`.
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Plan), &owner)
+        .await;
+    assert_eq!(session.approvals_bypassed(), vec![(true, 0), (false, 0)]);
+    assert_eq!(session.permission_modes(), vec!["plan".to_string()]);
+
+    // plan -> bypass: `default` leaves the plan, and only then the bypass.
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Bypass), &owner)
+        .await;
+    assert_eq!(
+        session.permission_modes(),
+        vec!["plan".to_string(), "default".to_string()]
+    );
+    assert_eq!(
+        session.approvals_bypassed(),
+        vec![(true, 0), (false, 0), (true, 2)]
+    );
+}
+
+/// **A driver that cannot leave its bypass refuses the switch back to asking**, and the gate stays
+/// what the session reports: a picker that says "asks" over a CLI still approving by itself is the
+/// outcome this must not have.
+#[tokio::test]
+async fn a_bypass_the_driver_cannot_leave_refuses_the_switch() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        approvals_bypassed_error: Some("permission mode is locked".to_string()),
+        ..HarnessOptions::default()
+    });
+    h.spawn(&quiet_ctx("c-owner", Some(OWNER))).await;
+    let replies = Sink::new();
+    let owner = ctx("c-owner", Some(OWNER), &replies);
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Bypass), &owner)
+        .await;
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Ask), &owner)
+        .await;
+    h.settle().await;
+    assert!(
+        replies.error_text().contains("permission mode is locked"),
+        "{}",
+        replies.error_text()
+    );
+    // Still bypass, so the gate still answers -- the mode and the vendor agree.
+    ask(&h, "r-1", "Bash").await;
+    assert_eq!(resolutions(&h).len(), 1);
+}
+
+/// **A driver that can leave its bypass only between turns** (Codex, #1417): the switch back to
+/// asking is refused mid-turn with the driver's reason, the session stays in no-approval mode with
+/// the gate still answering, and the same switch at rest goes through and makes the next request
+/// wait for a person.
+#[tokio::test]
+async fn a_switch_back_to_asking_refused_mid_turn_goes_through_at_rest() {
+    let h = live().await;
+    let session = h.adapter.sessions().pop().expect("a started session");
+    let replies = Sink::new();
+    let owner = ctx("c-owner", Some(OWNER), &replies);
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Bypass), &owner)
+        .await;
+
+    session.refuse_leaving_bypass(Some("Codex is still replying with approvals off"));
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Ask), &owner)
+        .await;
+    h.settle().await;
+    assert!(
+        replies
+            .error_text()
+            .contains("Codex is still replying with approvals off"),
+        "the reason reaches the person who asked: {}",
+        replies.error_text()
+    );
+    assert_eq!(
+        reported_mode(&h),
+        Some(json!("bypass")),
+        "the picker stays on what is true"
+    );
+    ask(&h, "r-1", "Bash").await;
+    assert_eq!(
+        resolutions(&h).len(),
+        1,
+        "still answered for the running turn"
+    );
+
+    // The turn ended.
+    session.refuse_leaving_bypass(None);
+    h.manager
+        .handle(set_mode("u-owner", PermissionMode::Ask), &owner)
+        .await;
+    h.settle().await;
+    assert_eq!(reported_mode(&h), Some(json!("ask")));
+    assert_eq!(
+        session.approvals_bypassed(),
+        vec![(true, 0), (false, 0)],
+        "the refused attempt told the driver nothing it kept"
+    );
+    ask(&h, "r-2", "Write").await;
+    assert_eq!(resolutions(&h).len(), 1, "r-2 waits for a person");
 }
 
 /// The mode a session is in reaches **every** viewer, on the summary.

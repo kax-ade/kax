@@ -151,6 +151,9 @@ impl Inner {
     /// injection into somebody else's session.
     pub(crate) async fn fire_loop(self: Arc<Self>, session_id: String, generation: u64) {
         let decision = self.with_state(|state| {
+            if state.provider_suspended(&session_id) {
+                return None;
+            }
             // Gone: forget the automation rather than leaving a map entry behind for a session id
             // nothing will ever mention again.
             if !state.summaries.contains_key(&session_id) {
@@ -193,8 +196,11 @@ impl Inner {
                     });
                     // A real `user_message`, which is what makes the turn open a transcript round
                     // and clear the sub-agent board. See `UserMessageData.origin`.
+                    // Dated from before the send, as every remembered turn is (#1133).
+                    let attribution = cadre_daemon_support::turn_attribution::attribution_of(&data)
+                        .map(|attribution| (attribution, now.clone()));
                     state.emit_session_event(&session_id, EventKind::UserMessage, data);
-                    Some((agent, text))
+                    Some((agent, text, attribution))
                 }
                 // Skipped because the session was busy — the engine recorded it as overdue and the
                 // next idle will arm at once. Nothing is published: the state a reader can see has
@@ -203,13 +209,40 @@ impl Inner {
             }
         });
 
-        let Some((agent, text)) = decision else {
+        let Some((agent, text, attribution)) = decision else {
             return;
         };
         // Outside the lock, exactly as `input` does it, and the failure is reported the same way: a
         // refused send never happened, so the lifecycle is not told a turn started.
-        match agent.send(&text).await {
+        let delivery = self.with_state(|state| {
+            state
+                .sessions
+                .get(&session_id)
+                .map(|s| Arc::clone(&s.effort))
+        });
+        let _delivery = match delivery {
+            Some(lock) => Some(lock.lock_owned().await),
+            None => None,
+        };
+        if self.with_state(|state| state.provider_suspended(&session_id)) {
+            return;
+        }
+        let input_delivery =
+            self.with_state(|state| state.begin_input(&session_id, &agent, &[None]));
+        let outcome = agent.send(&text).await;
+        self.with_state(|state| state.finish_input(input_delivery.as_ref(), outcome.is_ok()));
+        match outcome {
             Ok(()) => self.with_state(|state| {
+                // A loop's turn reads back from the transcript as a loop's, not a person's (#1133).
+                if let Some((attribution, sent_at)) = &attribution {
+                    state.remember_turn_attribution(
+                        &session_id,
+                        &text,
+                        &text,
+                        attribution,
+                        sent_at,
+                    );
+                }
                 state.note_operation(&session_id, cadre_protocol::lifecycle::Operation::Send);
                 // Only now may a `maxFires`-exhausted loop clear itself: `cleared` is terminal and
                 // unresumable, so a send that failed must not spend the last fire. See

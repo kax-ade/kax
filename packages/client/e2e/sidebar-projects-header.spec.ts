@@ -151,7 +151,7 @@ test("switching the language in Settings retitles the workbench section and its 
 
   await page.getByRole("button", { name: "open settings" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Appearance", exact: true }).click();
-  await page.getByRole("combobox", { name: "language" }).click();
+  await page.getByRole("combobox", { name: "language", exact: true }).click();
   await page.getByRole("option", { name: /中文/ }).click();
 
   // Read by attribute: the Settings modal is still open, so the sidebar is `aria-hidden` behind it.

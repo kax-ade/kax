@@ -150,6 +150,83 @@ describe("the refusals the route names", () => {
 describe("the welcome page", () => {
   it("always offers account deletion, signed in or not", () => {
     render(<App />);
-    expect(screen.getByRole("link", { name: "Delete your account" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Download your data or delete your account" })).toBeTruthy();
+  });
+});
+
+/**
+ * Reads the saved blob whichever realm made it. `response.blob()` comes from Node's own fetch, and
+ * which `Blob` it builds depends on the Node version: on 22 (CI) it is Node's, which has `.text()`
+ * but which jsdom's FileReader refuses as "not of type 'Blob'"; on 26 it is jsdom's, which has no
+ * `.text()` and is only readable through FileReader.
+ */
+function readBlob(blob: Blob): Promise<string> {
+  if (typeof blob.text === "function") return blob.text();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+}
+
+describe("downloading my data (#992)", () => {
+  it("fetches the export with the bearer and saves it under the relay's file name", async () => {
+    setToken(LIVE);
+    const fetchMock = stubFetch(
+      () =>
+        new Response(JSON.stringify({ format: "cadre.account-export", version: 1 }), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            "content-disposition": 'attachment; filename="cadre-account-export-2026-10-26.json"',
+          },
+        }),
+    );
+    const saveImpl = vi.fn();
+    render(<Account navigate={vi.fn()} saveImpl={saveImpl} />);
+    await userEvent.click(screen.getByRole("button", { name: "Download my data" }));
+
+    await waitFor(() => expect(saveImpl).toHaveBeenCalledTimes(1));
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe("/auth/account/export");
+    expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${LIVE}`);
+    expect(init?.method ?? "GET").toBe("GET");
+    const [filename, blob] = saveImpl.mock.calls[0] as [string, Blob];
+    expect(filename).toBe("cadre-account-export-2026-10-26.json");
+    expect(JSON.parse(await readBlob(blob))).toEqual({ format: "cadre.account-export", version: 1 });
+    expect(screen.getByText("Your data was handed to the browser to download.").getAttribute("role")).toBe("status");
+    // A download deletes nothing and keeps the session.
+    expect(getToken()).toBe(LIVE);
+  });
+
+  it("sends an expired session through login and back", async () => {
+    setToken(LIVE);
+    stubFetch(() => json({ error: "unauthorized" }, 401));
+    const navigate = vi.fn();
+    const saveImpl = vi.fn();
+    render(<Account navigate={navigate} saveImpl={saveImpl} />);
+    await userEvent.click(screen.getByRole("button", { name: "Download my data" }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/login?next=%2Faccount"));
+    expect(saveImpl).not.toHaveBeenCalled();
+    expect(getToken()).toBeNull();
+  });
+
+  it("says so when the relay refuses, without saving anything", async () => {
+    setToken(LIVE);
+    stubFetch(
+      () =>
+        new Response(JSON.stringify({ statusCode: 429, error: "Too Many Requests" }), {
+          status: 429,
+          headers: { "content-type": "application/json", "retry-after": "1800" },
+        }),
+    );
+    const saveImpl = vi.fn();
+    render(<Account navigate={vi.fn()} saveImpl={saveImpl} />);
+    await userEvent.click(screen.getByRole("button", { name: "Download my data" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).not.toBe("");
+    expect(alert.textContent).not.toContain("Too Many Requests");
+    expect(saveImpl).not.toHaveBeenCalled();
   });
 });

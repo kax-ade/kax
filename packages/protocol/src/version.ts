@@ -1,4 +1,4 @@
-export const PROTOCOL_VERSION = "0.1.0";
+export const PROTOCOL_VERSION = "0.1.1";
 
 /**
  * WebSocket close code used when a daemon refuses a connection for protocol-version skew.

@@ -58,10 +58,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../ui/dialog.js";
-import { closeWorkspacePage, getWorkspaceRoute, openMachineSettings } from "./route.js";
+import { closeWorkspacePage, getWorkspaceDialog, openMachineSettings } from "./route.js";
+import { prefillDetected } from "./pluginSettingDetected.js";
 import { PAGE_TITLE, SECTION_LABEL, EYEBROW } from "../ui/typography.js";
 import { PERMISSION_KEYS, PluginInstallDialog, type PluginInstallDetails } from "./PluginInstallDialog.js";
-import { PluginCatalogList, type CatalogState } from "./PluginCatalogList.js";
+import { isOfficialCatalogEntry, PluginCatalogList, type CatalogState } from "./PluginCatalogList.js";
+import { CORE_PLUGIN_IDS } from "../../plugins/corePlugins.js";
 import { canInstallFromFile, parseInstallUrl, type InstallUrlRefusal } from "./pluginInstallSources.js";
 import { pickPluginArchive } from "../../tauri/pluginArchive.js";
 import { hasTauriBridge } from "../../store/credentials.js";
@@ -81,6 +83,7 @@ function sameSet(a: readonly string[], b: readonly string[] | undefined): boolea
 }
 const appOnly = (plugin: PluginState) => plugin.manifest.contributions.every((item) => item.kind === "theme" || contributionScope(plugin.manifest, item.id)?.min === "app");
 const APP_CATALOG: readonly PluginState[] = bundledPluginManifests().map((manifest) => ({ manifest, enabled: false })).filter(appOnly);
+const OFFICIAL_PLUGIN_IDS = new Set([...bundledPluginManifests().map((manifest) => manifest.id), ...CORE_PLUGIN_IDS]);
 type PluginAction = "install" | "uninstall" | "enable" | "disable";
 type Contribution = PluginState["manifest"]["contributions"][number];
 
@@ -214,7 +217,12 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
   const [secretsSet, setSecretsSet] = useState<readonly string[]>([]);
   const [phase, setPhase] = useState<"loading" | "ready" | "saving" | "saved" | "readFailed" | "saveFailed">("loading");
   const [message, setMessage] = useState<string>();
+  // What the daemon found on its machine per setting, and which boxes it filled in unsaved (#1384).
+  const [detected, setDetected] = useState<Readonly<Record<string, readonly string[]>>>({});
+  const [filled, setFilled] = useState<ReadonlySet<string>>(() => new Set());
   const generation = useRef(0);
+  const fieldsRef = useRef(fields);
+  fieldsRef.current = fields;
 
   useEffect(() => {
     const mine = ++generation.current;
@@ -222,7 +230,10 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
     controller.readPluginConfig(machineId, pluginId).then(
       (snapshot) => {
         if (generation.current !== mine) return;
-        setValues({ ...snapshot.values });
+        const prefilled = prefillDetected(fieldsRef.current, snapshot.values, snapshot.detected);
+        setValues(prefilled.values);
+        setFilled(prefilled.filled);
+        setDetected(snapshot.detected ?? {});
         setSecretsSet(snapshot.secretsSet);
         setSecretDrafts({});
         setSecretClears(new Set());
@@ -263,6 +274,8 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
       );
       if (generation.current !== mine) return;
       setValues({ ...snapshot.values });
+      setFilled(new Set());
+      if (snapshot.detected !== undefined) setDetected(snapshot.detected);
       setSecretsSet(snapshot.secretsSet);
       setSecretDrafts({});
       setSecretClears(new Set());
@@ -375,19 +388,55 @@ function PluginSettingsForm({ machineId, plugin, writable }: { machineId: string
         </div>
       );
     }
+    /*
+      What the daemon found for this setting (#1384): one install already fills an empty box, so the
+      choices are listed only when there is something to choose -- several, or one that is not what
+      the box says.
+    */
+    const found = detected[field.key] ?? [];
+    const current = values[field.key] ?? "";
+    const choices = found.length > 1 || (found.length === 1 && found[0] !== current) ? found : [];
+    const choose = (value: string) => {
+      setValues((existing) => ({ ...existing, [field.key]: value }));
+      setFilled((existing) => { const next = new Set(existing); next.delete(field.key); return next; });
+    };
     return (
-      <label key={field.key} className="grid gap-1 text-xs" htmlFor={id}>
-        <span className="font-medium">{label}</span>
+      <div key={field.key} className="grid gap-1 text-xs">
+        <label className="font-medium" htmlFor={id}>{label}</label>
         <Input
           id={id}
           className="h-8 text-xs md:text-xs"
-          value={values[field.key] ?? ""}
+          value={current}
           placeholder={field.placeholder}
           disabled={disabled}
-          onChange={(event) => setValues((current) => ({ ...current, [field.key]: event.target.value }))}
+          onChange={(event) => choose(event.target.value)}
         />
+        {filled.has(field.key) ? (
+          <span className="text-muted-foreground" data-testid={`plugin-setting-detected-filled-${field.key}`}>
+            {t("workspace.pluginStore.detectedFilled")}
+          </span>
+        ) : null}
+        {choices.length > 0 ? (
+          <div className="grid gap-1" role="group" aria-label={t("workspace.pluginStore.detectedChoose")} data-testid={`plugin-setting-detected-${field.key}`}>
+            <span className="text-muted-foreground">{t("workspace.pluginStore.detectedChoose")}</span>
+            {choices.map((path) => (
+              <Button
+                key={path}
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-pressed={path === current}
+                disabled={disabled}
+                className={cn("h-auto min-h-7 justify-start whitespace-normal py-1 text-left font-mono text-xs [overflow-wrap:anywhere]", path === current && "border-primary")}
+                onClick={() => choose(path)}
+              >
+                {path}
+              </Button>
+            ))}
+          </div>
+        ) : null}
         {description ? <span className="text-muted-foreground">{description}</span> : null}
-      </label>
+      </div>
     );
   };
 
@@ -688,6 +737,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
   const [selectedId, setSelectedId] = useState<string>();
   const [query, setQuery] = useState("");
   const [installedOnly, setInstalledOnly] = useState(false);
+  const [officialOnly, setOfficialOnly] = useState(false);
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   /*
     The package layer's own state. All of it is about *files on a machine* and none of it touches
@@ -965,7 +1015,8 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     const bridgedNow = current.active.contextId !== "local" && machineId === selectLocalMachineId(current);
     if (!currentPlugin || !machineId || !machineWritableNow(current)
       || (!bridgedNow && machineRowNow(current, machineId)?.online === false)) return;
-    const action: PluginAction = !enabled ? "disable" : isInstalled(currentPlugin) ? "enable" : "install";
+    const action: PluginAction = !enabled ? "disable"
+      : isInstalled(currentPlugin) || currentPlugin.installed?.source === "bundled" ? "enable" : "install";
     const mine = generation.current;
     setPendingActions((current) => new Map(current).set(pluginId, action));
     setBusyIds((current) => new Set(current).add(pluginId));
@@ -1247,6 +1298,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
         name: entry.displayName,
         publisher: entry.publisher,
         version,
+        permissions: result.value.manifest.permissions,
         ...(only === undefined ? {} : { sha256: only.sha256 }),
       });
       setPendingSource({ kind: "registry", registry: base, pluginId: entry.id, version });
@@ -1334,12 +1386,16 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
    */
   async function openEditor(plugin: PluginState, editor: TabContribution) {
     if (!machineId) return;
-    const requestedFrom = getWorkspaceRoute();
+    const requestedFrom = getWorkspaceDialog();
     const mine = generation.current;
     setBusyIds((current) => new Set(current).add(plugin.manifest.id));
     setError(undefined);
     const action = { pluginId: plugin.manifest.id, contributionId: editor.id, title: editor.title };
-    // The store replaces the project sidebar: project-capable tools must survive chat switches.
+    // **Store tabs are project-scoped by design** (#998 §5, owner decision 2026-10-26). The store
+    // replaces the project sidebar, so a tool that can serve a project opens for the active project
+    // whenever it has a checkout on this machine, and survives chat switches. There is deliberately
+    // no chat-scoped "Open" beside it: a chat-scoped tab is opened from the chat, not from here.
+    // The active chat is used only when no project checkout can serve the tool.
     const projectKey = store.getState().activeProjectKey;
     const hasProject = contributionOffered(plugin, editor.id, "project", store.getState().installedPlugins)
       && projectTargets.some((target) => target.machineId === machineId
@@ -1352,15 +1408,15 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
         contextId,
         projects: projectTargets.filter((target) => target.machineId === machineId),
         // The reader left this page, or the chat this open was for is no longer the one in front of them.
-        stillWanted: (state) => getWorkspaceRoute() === requestedFrom
+        stillWanted: (state) => getWorkspaceDialog() === requestedFrom
           && (!hasProject || state.activeProjectKey === projectKey)
           && (known.sessionId === undefined || state.activeSessionId === known.sessionId),
       });
-      if (getWorkspaceRoute() !== requestedFrom) return;
+      if (getWorkspaceDialog() !== requestedFrom) return;
       if (outcome === "opened") closeWorkspacePage();
       else if (typeof outcome === "object") setError(t(REFUSAL_KEYS[outcome.refused], { plugin: plugin.manifest.name }));
     } catch (reason) {
-      if (getWorkspaceRoute() === requestedFrom) {
+      if (getWorkspaceDialog() === requestedFrom) {
         setError(reason instanceof Error ? reason.message : String(reason));
       }
     } finally {
@@ -1412,7 +1468,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
   // reads both) -- so the roster *is* the catalog. An allowlist here once hid Desktop Pet from the
   // only page that can turn a plugin on. The directories it found and could *not* load are listed
   // apart, above the catalog.
-  const catalogPlugins = plugins ?? [];
+  const catalogPlugins = [...new Map((plugins ?? []).map((plugin) => [plugin.manifest.id, plugin])).values()];
   const selected = catalogPlugins.find((plugin) => plugin.manifest.id === selectedId);
   const installedPlugins = catalogPlugins.filter(isInstalled);
   // Orthogonal to the installed filter: that one is about what is *installed* (the app layer), this
@@ -1461,7 +1517,17 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     moved away from.
   */
   const currentCatalog = catalogSnapshot?.registryUrl === registryUrl ? catalogSnapshot : undefined;
-  const catalogEntries = currentCatalog?.ok === true ? currentCatalog.entries : [];
+  const catalogEntries = currentCatalog?.ok === true ? [...new Map(currentCatalog.entries.map((entry) => [entry.id, entry])).values()] : [];
+  const catalogById = new Map(catalogEntries.map((entry) => [entry.id, entry]));
+  const rosterIds = new Set(catalogPlugins.map((plugin) => plugin.manifest.id));
+  const isOfficial = (plugin: PluginState) => {
+    const entry = catalogById.get(plugin.manifest.id);
+    return OFFICIAL_PLUGIN_IDS.has(plugin.manifest.id) || (entry !== undefined && isOfficialCatalogEntry(entry));
+  };
+  const officialCount = catalogPlugins.filter(isOfficial).length
+    + catalogEntries.filter((entry) => !rosterIds.has(entry.id) && isOfficialCatalogEntry(entry)).length;
+  const installedCount = installedPlugins.length
+    + catalogEntries.filter((entry) => !rosterIds.has(entry.id) && isPluginInstalled(installedSet, entry.id)).length;
   /*
     Filtered **here**, not by asking the registry again with `?q=`.
 
@@ -1470,9 +1536,11 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     reader watched. One page is what a catalog of this size is, and the box already filters the
     machine's own list the same way.
   */
-  const visibleCatalog = needle.length === 0
-    ? catalogEntries
-    : catalogEntries.filter((entry) => [entry.displayName, entry.id, entry.publisher, entry.description ?? ""]
+  const visibleCatalog = catalogEntries.filter((entry) => !rosterIds.has(entry.id)
+    && (!installedOnly || isPluginInstalled(installedSet, entry.id))
+    && (!officialOnly || isOfficialCatalogEntry(entry))
+    && activeKind === "all"
+    && [entry.displayName, entry.id, entry.publisher, entry.description ?? ""]
       .join("\n").toLocaleLowerCase().includes(needle));
   const catalogState: CatalogState = registry === undefined
     ? { kind: "idle" }
@@ -1499,12 +1567,14 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
   }, [updates.length, setPluginUpdateCount]);
   const visiblePlugins = catalogPlugins.filter((plugin) => {
     if (installedOnly && !isInstalled(plugin)) return false;
+    if (officialOnly && !isOfficial(plugin)) return false;
     if (activeKind !== "all" && !plugin.manifest.contributions.some((c) => c.kind === activeKind)) return false;
     if (needle.length === 0) return true;
     const haystack = [
       plugin.manifest.name,
       plugin.manifest.id,
       plugin.manifest.description ?? "",
+      catalogById.get(plugin.manifest.id)?.publisher ?? "",
       ...plugin.manifest.contributions.map(contributionName),
       ...plugin.manifest.contributions.map((c) => t(KIND_KEYS[c.kind])),
     ].join("\n").toLocaleLowerCase();
@@ -1522,7 +1592,6 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
 
   const actionButtons = (plugin: PluginState) => {
     const editors = plugin.manifest.contributions.filter(isTabContribution);
-    const editor = editors[0];
     const zeroPlugin = ["cadre.gear-zero-sync", "cadre.gear-zero-help"].includes(plugin.manifest.id);
     /*
       Two kinds of busy, and they must not be confused. `appBusy` is a command *this page* has in
@@ -1538,6 +1607,8 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
     const busy = appBusy || installingHere;
     const locallyAvailable = installableHere(plugin);
     const installed = isInstalled(plugin);
+    const bundled = plugin.installed?.source === "bundled" || APP_CATALOG.includes(plugin);
+    const enabled = installed && isEnabled(plugin);
     const pending = pendingActions.get(plugin.manifest.id);
     const action = installed ? "uninstall" : "install";
     const waiting = appBusy && (pending === action || pending === undefined);
@@ -1623,7 +1694,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
             {t("workspace.pluginStore.catalogUpdate", { version: update.to })}
           </Button>
         ) : null}
-        <Button
+        {!bundled ? <Button
           size="sm"
           variant={installed ? "secondary" : "default"}
           className={cn("h-7 rounded-full px-3 text-xs", installed && "shadow-none")}
@@ -1633,17 +1704,17 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
           onClick={() => void setInstalled(plugin.manifest.id, !installed)}
         >
           {actionLabel}
-        </Button>
-        {installed && (!isEnabled(plugin) || editor === undefined) ? (
-          <Button size="sm" variant={isEnabled(plugin) ? "secondary" : "default"}
-            className={cn("h-7 rounded-full px-3 text-xs", isEnabled(plugin) && "shadow-none")}
+        </Button> : null}
+        {bundled || installed ? (
+          <Button size="sm" variant={enabled ? "secondary" : "default"}
+            className={cn("h-7 rounded-full px-3 text-xs", enabled && "shadow-none")}
             disabled={busy || !locallyAvailable || (!appOnly(plugin) && (!writable || offline))}
             aria-busy={appBusy && (pending === "disable" || pending === "enable")}
-            aria-label={t(isEnabled(plugin) ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
-            onClick={() => void setInstalled(plugin.manifest.id, !isEnabled(plugin), true)}>
+            aria-label={t(enabled ? "workspace.pluginStore.disableAria" : "workspace.pluginStore.enableAria", { plugin: plugin.manifest.name })}
+            onClick={() => void setInstalled(plugin.manifest.id, !enabled, true)}>
             {t(appBusy && (pending === "disable" || pending === "enable")
-              ? isEnabled(plugin) ? "workspace.pluginStore.disabling" : "workspace.pluginStore.enabling"
-              : isEnabled(plugin) ? "workspace.pluginStore.disable" : "workspace.pluginStore.enable")}
+              ? enabled ? "workspace.pluginStore.disabling" : "workspace.pluginStore.enabling"
+              : enabled ? "workspace.pluginStore.disable" : "workspace.pluginStore.enable")}
           </Button>
         ) : null}
         {packageAction ? (
@@ -1725,19 +1796,26 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
         <div className="flex flex-col items-start gap-5 py-5">
           <div role="group" aria-label={t("workspace.pluginStore.filterAria")} className="flex flex-wrap gap-x-1.5 gap-y-3">
             {(["all", ...kinds] as const).map((kind) => (
-              <button key={kind} type="button" aria-pressed={!installedOnly && activeKind === kind}
+              <button key={kind} type="button" aria-pressed={activeKind === kind}
                 className={cn("rounded-full border px-3 py-1 text-xs transition-colors", FOCUS_RING,
-                  !installedOnly && activeKind === kind ? "border-foreground bg-foreground text-background" : "border-border hover:bg-accent")}
-                onClick={() => { setKindFilter(kind); setInstalledOnly(false); }}>
+                  activeKind === kind ? "border-foreground bg-foreground text-background" : "border-border hover:bg-accent")}
+                onClick={() => setKindFilter(kind)}>
                 {kind === "all" ? t("workspace.pluginStore.filterAll") : t(KIND_KEYS[kind])}
               </button>
             ))}
             <button type="button" aria-pressed={installedOnly}
               className={cn("inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors", FOCUS_RING,
                 installedOnly ? "border-foreground bg-foreground text-background" : "border-border hover:bg-accent")}
-              onClick={() => { setInstalledOnly(true); setKindFilter("all"); }}>
+              onClick={() => setInstalledOnly((value) => !value)}>
               <CircleCheck className="h-3.5 w-3.5" aria-hidden />{t("workspace.pluginStore.installed")} {"·"}
-              <span className="opacity-60">{installedPlugins.length}</span>
+              <span className="opacity-60">{installedCount}</span>
+            </button>
+            <button type="button" aria-pressed={officialOnly}
+              className={cn("inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors", FOCUS_RING,
+                officialOnly ? "border-foreground bg-foreground text-background" : "border-border hover:bg-accent")}
+              onClick={() => setOfficialOnly((value) => !value)}>
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden />{t("workspace.pluginStore.official")} {"·"}
+              <span className="opacity-60">{officialCount}</span>
             </button>
           </div>
           <div className="flex w-full flex-wrap items-center gap-2">
@@ -1909,16 +1987,17 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
             </ul>
           </section>
         ) : null}
-        <section aria-labelledby="plugin-store-catalog" className="grid gap-3 pt-3">
-          <SectionHeading
-            id="plugin-store-catalog"
-            title={t("workspace.pluginStore.catalogSection")}
-            aside={t("workspace.pluginStore.catalogCount", { count: catalogPlugins.length })}
-          />
-
-          {catalogPlugins.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t("workspace.pluginStore.empty")}</p>
-          ) : visiblePlugins.length === 0 ? (
+        <PluginCatalogList
+          state={catalogState}
+          client={registry}
+          daemonVersion={daemonVersion}
+          installed={catalogPlugins}
+          appInstalledIds={installedSet}
+          busyIds={busyIds}
+          disabled={!writable || offline || adding}
+          query={query}
+          onGet={(entry) => void getFromRegistry(entry, entry.latest.version)}
+          emptyContent={
             <div className="grid justify-items-center gap-2 py-8 text-center">
               {/* A live region: the rows and their per-plugin statuses just unmounted, so this is the
                   one thing left that can tell a screen reader the list went to zero. */}
@@ -1935,6 +2014,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
                 onClick={() => {
                   setQuery("");
                   setInstalledOnly(false);
+                  setOfficialOnly(false);
                   setKindFilter("all");
                   searchBox.current?.focus();
                 }}
@@ -1942,8 +2022,8 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
                 {t("workspace.pluginStore.clearFilters")}
               </Button>
             </div>
-          ) : (
-            <ul className="grid gap-x-8 gap-y-0 [grid-template-columns:repeat(auto-fit,minmax(min(100%,max(13rem,calc(50%_-_1rem))),1fr))]" aria-label={t("workspace.page.pluginsTitle")}>
+          }
+        >
               {visiblePlugins.map((plugin) => {
                 const availability = offline
                   ? t("workspace.pluginStore.offlineBadge")
@@ -1985,6 +2065,12 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
                           <span className="mt-1 line-clamp-2 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{plugin.manifest.description}</span>
                         ) : null}
                         <SourceBadge plugin={plugin} />
+                        {isOfficial(plugin) ? (
+                          <span className="mt-1 mr-1 inline-flex rounded-full bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground">{t("workspace.pluginStore.official")}</span>
+                        ) : null}
+                        {isInstalled(plugin) ? (
+                          <span className="mt-1 mr-1 inline-flex rounded-full bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground">{t("workspace.pluginStore.installed")}</span>
+                        ) : null}
                         {availability ? (
                           <span className="mt-1 inline-flex rounded-full bg-accent px-1.5 py-0.5 text-2xs text-muted-foreground">{availability}</span>
                         ) : null}
@@ -2015,27 +2101,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
                   </li>
                 );
               })}
-            </ul>
-          )}
-        </section>
-
-        {/*
-          The registry's catalog, last, because it is the only list on this page that is not a fact
-          about the machine: everything above is what the daemon has, this is what a service the
-          user configured says it could have. It is also the only one that can be *missing*, and
-          putting it here means a registry that is down costs a quiet line at the bottom rather than
-          anything the reader came for.
-        */}
-        <PluginCatalogList
-          state={catalogState}
-          client={registry}
-          daemonVersion={daemonVersion}
-          installed={catalogPlugins}
-          busyIds={busyIds}
-          disabled={!writable || offline || adding}
-          query={query}
-          onGet={(entry) => void getFromRegistry(entry, entry.latest.version)}
-        />
+        </PluginCatalogList>
         </> : null}
       </div>
 
@@ -2104,7 +2170,7 @@ function PluginStoreContent({ preferredMachineId, registryClientForTests, localU
               <DialogTitle>{selected.manifest.name}</DialogTitle>
               <DialogDescription>{selected.manifest.description}</DialogDescription>
               <div className="flex flex-wrap gap-1.5 pt-2 text-xs">
-                <span className="rounded-full bg-accent px-2 py-1">{t("workspace.pluginStore.official")}</span>
+                {isOfficial(selected) ? <span className="rounded-full bg-accent px-2 py-1">{t("workspace.pluginStore.official")}</span> : null}
                 {isInstalled(selected) ? (
                   <span className="inline-flex items-center gap-1 rounded-full bg-accent px-2 py-1">
                     <Check className="h-3 w-3" aria-hidden />{t(isEnabled(selected) ? "workspace.pluginStore.installed" : "workspace.pluginStore.disabled")}

@@ -9,6 +9,7 @@ import {
   type TranscriptNormalizeOptions,
 } from "../mirror/transcript.js";
 import type { NormalizedEvent } from "../types.js";
+import type { VendorRecord } from "../vendor-record.js";
 
 export type { TranscriptNormalizeOptions };
 
@@ -36,7 +37,9 @@ export type { TranscriptNormalizeOptions };
  *   assistant                 -> assistant_text / tool_call / status(thinking)
  *   user                      -> user_message / tool_result (see userRecord)
  *   system                    -> status, or error when `level: "error"`
- *   attachment                -> dropped: context injected into the model's prompt
+ *   attachment                -> dropped: context injected into the model's prompt -- except a
+ *                                queued `task-notification`, a background task's end
+ *                                (see `queuedTaskNotification`)
  *                                (system-reminders, hook output, skill/agent
  *                                listings), not conversation the human sees
  *   last-prompt               -> dropped: duplicate of the user turn, for resume UI
@@ -66,7 +69,7 @@ export function normalizeClaudeTranscriptLine(
     return unclassified(line, "<unparseable>", opts);
   }
   if (!parsed || typeof parsed !== "object") return unclassified(line, "<non-object>", opts, parsed);
-  return normalizeClaudeTranscriptRecord(parsed as Record<string, any>, line, opts);
+  return normalizeClaudeTranscriptRecord(parsed as VendorRecord, line, opts);
 }
 
 /**
@@ -77,7 +80,7 @@ export function normalizeClaudeTranscriptLine(
  * the raw fallback under `rawUnknownLines`.
  */
 export function normalizeClaudeTranscriptRecord(
-  rec: Record<string, any>,
+  rec: VendorRecord,
   line: string,
   opts: TranscriptNormalizeOptions = {},
 ): NormalizedEvent[] {
@@ -89,7 +92,7 @@ export function normalizeClaudeTranscriptRecord(
 }
 
 function classifyRecord(
-  rec: Record<string, any>,
+  rec: VendorRecord,
   line: string,
   opts: TranscriptNormalizeOptions,
 ): NormalizedEvent[] {
@@ -108,6 +111,8 @@ function classifyRecord(
     // one used to be *in* that set.
     case "pr-link":
       return prLinkRecord(rec);
+    case "attachment":
+      return queuedTaskNotification(rec);
     case "permission-mode":
       return typeof rec.permissionMode === "string" && rec.permissionMode.trim()
         ? [{ kind: "status", data: { phase: "session_metadata", permissionMode: rec.permissionMode } }] : [];
@@ -115,6 +120,21 @@ function classifyRecord(
       if (typeof rec.type === "string" && DROPPED_TYPES.has(rec.type)) return [];
       return unclassified(line, String(rec.type), opts, rec);
   }
+}
+
+/**
+ * An `attachment` that is a background task's **end notice**, as the same `status` aside a
+ * `<task-notification>` user turn becomes; every other attachment is dropped. Newer Claude Code
+ * writes the notice as a `queued_command` attachment with `commandMode: "task-notification"` and
+ * no user turn, and dropping it left the shell "running" forever. A queued `prompt` stays dropped:
+ * it is replayed as a real user turn when dequeued. Mirrors `queued_task_notification` in
+ * `crates/cadre-adapter/src/claude_tail/normalize.rs`.
+ */
+function queuedTaskNotification(rec: VendorRecord): NormalizedEvent[] {
+  const attachment = rec.attachment;
+  if (typeof attachment !== "object" || attachment === null) return [];
+  if (attachment.type !== "queued_command" || attachment.commandMode !== "task-notification") return [];
+  return typeof attachment.prompt === "string" ? userMessage(attachment.prompt) : [];
 }
 
 /**
@@ -139,7 +159,7 @@ function classifyRecord(
  * validates, so a hostile URL is rejected at the parse rather than being
  * rewritten here into something that merely looks checked.
  */
-function prLinkRecord(rec: Record<string, any>): NormalizedEvent[] {
+function prLinkRecord(rec: VendorRecord): NormalizedEvent[] {
   const data: Record<string, unknown> = {};
   // `Number.isSafeInteger` rather than a bare `typeof === "number"`, and it enforces the
   // **whole** range in one call: fractional and non-finite values would fail the schema's
@@ -191,7 +211,7 @@ function unclassified(
   return unclassifiedRecord("claude-tail", line, type, opts, parsed);
 }
 
-function blocksOf(rec: Record<string, any>): Record<string, any>[] {
+function blocksOf(rec: VendorRecord): VendorRecord[] {
   const content = rec.message?.content;
   return Array.isArray(content) ? content : [];
 }
@@ -205,7 +225,7 @@ function blocksOf(rec: Record<string, any>): Record<string, any>[] {
  * not `assistant_text`: reasoning is not output, and conflating them is
  * unrecoverable downstream.
  */
-function assistantRecord(rec: Record<string, any>, opts: TranscriptNormalizeOptions): NormalizedEvent[] {
+function assistantRecord(rec: VendorRecord, opts: TranscriptNormalizeOptions): NormalizedEvent[] {
   const model = rec.message?.model;
   const metadata: NormalizedEvent[] = typeof model === "string" && model.trim() && model !== "<synthetic>"
     ? [{ kind: "status", data: { phase: "session_metadata", model } }] : [];
@@ -251,7 +271,7 @@ function assistantRecord(rec: Record<string, any>, opts: TranscriptNormalizeOpti
  * next to the `system`/`compact_boundary` record rather than being attributed to
  * the user.
  */
-function userRecord(rec: Record<string, any>, opts: TranscriptNormalizeOptions): NormalizedEvent[] {
+function userRecord(rec: VendorRecord, opts: TranscriptNormalizeOptions): NormalizedEvent[] {
   const content = rec.message?.content;
   const text = typeof content === "string" ? content : undefined;
 
@@ -339,7 +359,7 @@ function userMessage(text: string): NormalizedEvent[] {
  * transcript marks what Claude Code prints in red (`api_error` and friends), and
  * that belongs in `error`, not in a dim status line.
  */
-function systemRecord(rec: Record<string, any>): NormalizedEvent[] {
+function systemRecord(rec: VendorRecord): NormalizedEvent[] {
   const phase = typeof rec.subtype === "string" ? rec.subtype : "system";
   const detail = typeof rec.content === "string" && rec.content.length > 0 ? rec.content : undefined;
   if (rec.level === "error") return [{ kind: "error", data: { message: detail ?? phase } }];

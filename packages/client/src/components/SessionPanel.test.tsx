@@ -61,6 +61,8 @@ function noop(): Controller {
     openSession: vi.fn(),
     branchSession: vi.fn(async () => "s-branched"),
     exportBranch: vi.fn(),
+    rewindSession: vi.fn(),
+    resumeSession: vi.fn(),
     renameSession: vi.fn(),
     setSessionDone: vi.fn(() => true),
     setLoopStatus: vi.fn(() => true),
@@ -73,8 +75,11 @@ function noop(): Controller {
     removeQueued: vi.fn(),
     clearQueued: vi.fn(),
     flushQueued: vi.fn(),
+    steerQueued: vi.fn(),
+    deferQueued: vi.fn(),
     interrupt: vi.fn(),
     refreshMcp: vi.fn(),
+    contextControl: vi.fn(),
     stopSubagent: vi.fn(),
     backgroundSubagent: vi.fn(),
     restartAgent: vi.fn(),
@@ -104,16 +109,26 @@ function noop(): Controller {
     mergeWorktree: vi.fn(),
     openReview: vi.fn(),
     browseRoots: vi.fn(async () => ({ home: "", roots: [], separator: "/" })),
+    openNative: vi.fn(async () => {}),
     browseDir: vi.fn(async () => ({ machineId: "", path: "", parent: null, entries: [] })),
     makeDir: vi.fn(async () => {}),
     writeFile: vi.fn(async () => {}),
     addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
     readMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     readMachineName: vi.fn(async () => ({ name: null, hostname: "stub", version: "v0" })),
+    inspectProject: vi.fn(),
+    vetFolders: vi.fn(async () => []),
+    checkMachineEnvironment: vi.fn(async () => []),
+    fixMachineEnvironment: vi.fn(async () => { throw new Error("not in this test"); }),
+    undoMachineEnvironment: vi.fn(async () => { throw new Error("not in this test"); }),
     writeMachineName: vi.fn(async () => ({ name: null, hostname: "stub", version: "v0" })),
     readMachineNode: vi.fn(async () => ({ resolution: NO_NODE, version: "v0", installing: false })),
     writeMachineNode: vi.fn(async () => ({ resolution: NO_NODE, version: "v0", installing: false })),
     installMachineNode: vi.fn(async () => ({ resolution: NO_NODE, version: "v0", installing: false })),
+    readMachineComputerUse: vi.fn(async () => ({ resolution: { driver: null, error: "not installed", managedVersion: "0.38.0", installPath: null, unsupported: null, permissions: null }, enabled: true, installing: false, active: false })),
+    writeMachineComputerUse: vi.fn(async () => ({ resolution: { driver: null, error: "not installed", managedVersion: "0.38.0", installPath: null, unsupported: null, permissions: null }, enabled: true, installing: false, active: false })),
+    installMachineComputerUse: vi.fn(async () => ({ resolution: { driver: null, error: "not installed", managedVersion: "0.38.0", installPath: null, unsupported: null, permissions: null }, enabled: true, installing: false, active: false })),
+    grantMachineComputerUse: vi.fn(async () => ({ resolution: { driver: null, error: "not installed", managedVersion: "0.38.0", installPath: null, unsupported: null, permissions: null }, enabled: true, installing: false, active: false })),
     readPromptEnhancement: vi.fn(async () => ({ settings: { enabled: false }, version: "v0", ready: false, blocked: "disabled" })),
     writePromptEnhancement: vi.fn(async () => ({ settings: { enabled: false }, version: "v0", ready: false, blocked: "disabled" })),
     enhancePrompt: vi.fn(async () => ({ type: "prompt.enhance.result" as const, machineId: "m", requestId: "r", outcome: "cancelled" as const })),
@@ -124,6 +139,7 @@ function noop(): Controller {
     probeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     readMachinePlugins: vi.fn(async () => ({ plugins: [], broken: [], unreadable: [], installing: [] })),
     listCommands: vi.fn(async () => []),
+    setMachineSkillEnabled: vi.fn(async () => ({ plugins: [], broken: [], unreadable: [], installing: [] })),
     setMachinePluginEnabled: vi.fn(async () => ({ plugins: [], broken: [], unreadable: [], installing: [] })),
     installMachinePlugin: vi.fn(async () => ({ plugins: [], broken: [], unreadable: [], installing: [] })),
     uninstallMachinePlugin: vi.fn(async () => ({ plugins: [], broken: [], unreadable: [], installing: [] })),
@@ -135,6 +151,7 @@ function noop(): Controller {
     readTaskOutput: vi.fn(async () => ({ text: "", offset: 0, size: 0 })),
     readVcsSummary: vi.fn(async (sessionId: string) => ({ type: "vcs.summary.result" as const, requestId: "r", sessionId, notRepo: true })),
     readVcsDiff: vi.fn(async (sessionId: string, target: string) => ({ type: "vcs.diff.result" as const, requestId: "r", sessionId, target, files: [] })),
+    readVcsStatus: vi.fn(async (_m: string, root: string) => ({ type: "vcs.status.result" as const, requestId: "r", root, kind: "none", available: false, files: [] })),
     readVcsRemote: vi.fn(async (sessionId: string) => ({ type: "vcs.remote.result" as const, requestId: "r", sessionId, unavailable: "gh is not installed" })),
     readSessionHistory: vi.fn(async () => ({ type: "session.history.result" as const, requestId: "r", machineId: "m", sessionId: "s", events: [], hasMore: false })),
     discoverProviderModels: vi.fn(async () => ({
@@ -337,7 +354,7 @@ describe("SessionPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: /click to take over/ }));
       fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Take over" }));
       expect(controller.takeover).toHaveBeenCalledTimes(1);
-      expect(controller.takeover).toHaveBeenCalledWith("s-1");
+      expect(controller.takeover).toHaveBeenCalledWith("s-1", false, false);
       expect(screen.queryByRole("dialog")).toBeNull();
       // ...and the region says so, and stays focusable: the dialog hands focus back to it, and a
       // `disabled` button cannot take focus - `TakeKeyboardConfirm` learned the same thing. The
@@ -351,6 +368,46 @@ describe("SessionPanel", () => {
       expect(confirm.disabled).toBe(true);
       fireEvent.click(confirm);
       expect(controller.takeover).toHaveBeenCalledTimes(1);
+    });
+
+    /**
+     * Stopping a process outside CADRE takes seconds, so the locked composer says it is working with
+     * a spinner - and says so in every pane, because the stop in flight is the store's, not this
+     * pane's click.
+     */
+    it("spins on the composer while the store has a stop in flight", () => {
+      const store = createSessionStore(); occupiedSeed(store);
+      store.getState().setTakeoverStop("s-1", { pending: { clientMsgId: "c-1", kill: false } });
+      const { container } = render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      const stopping = container.querySelector("[data-takeover-stopping]");
+      expect(stopping?.textContent).toMatch(/Stopping that process/);
+      expect(stopping?.querySelector(".animate-spin")).not.toBeNull();
+      expect(screen.getByRole("button", { name: /Stopping that process/ }).getAttribute("aria-busy")).toBe("true");
+    });
+
+    /**
+     * Windows: the graceful stop can never be delivered, so the take-over came back `stopFailed`.
+     * The overlay then offers a forced stop, and the dialog warns what it costs before it sends
+     * `kill`.
+     */
+    it("offers a warned force stop once the graceful stop failed, and sends kill", () => {
+      const store = createSessionStore(); occupiedSeed(store);
+      store.getState().setTakeoverStop("s-1", { forceable: "take-over refused: cannot ask pid 4821" });
+      const controller = noop();
+      render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      fireEvent.click(screen.getByRole("button", { name: /did not stop when asked - click to force stop/ }));
+      const dialog = screen.getByRole("dialog", { name: "Force stop this process?" });
+      expect(dialog.textContent).toMatch(/ends process 4821 immediately, without letting it finish/);
+      expect(dialog.textContent).toMatch(/may be lost/);
+      fireEvent.click(within(dialog).getByRole("button", { name: "Force stop" }));
+      expect(controller.takeover).toHaveBeenCalledWith("s-1", false, true);
+    });
+
+    it("says it is force stopping while a kill is in flight", () => {
+      const store = createSessionStore(); occupiedSeed(store);
+      store.getState().setTakeoverStop("s-1", { pending: { clientMsgId: "c-2", kill: true }, forceable: "refused" });
+      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+      expect(screen.getByRole("button", { name: /Force stopping that process/ })).toBeDefined();
     });
 
     /**
@@ -922,6 +979,23 @@ describe("SessionPanel", () => {
     expect(controller.decide).toHaveBeenCalledWith("s-1", "r-1", "allow");
   });
 
+  // #998 §4: an occupied mirror that an older daemon still reports `ended` is running. The list
+  // shows it running, so the panel must name the occupant rather than say the session ended.
+  it("explains a permission_request on an occupied session reported ended as occupied, not ended", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({
+      type: "session.lifecycle", sessionId: "s-1", change: "ended",
+      summary: { sessionId: "s-1", machineId: "local", vendor: "codex", cwd: "/x", name: "x", status: "ended", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "occupied" as const, tracked: false },
+    });
+    store.getState().applyEvent({
+      type: "session.event", sessionId: "s-1", seq: 0, ts: "2026-06-09T10:00:00Z",
+      event: { kind: "permission_request", data: { requestId: "r-1", tool: "Bash" } },
+    });
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    expect(screen.getByText(/Something outside CADRE is running this session/)).toBeDefined();
+    expect(screen.queryByText(/decision no longer applicable/)).toBeNull();
+  });
+
   it("shows the disabled note (not an Allow button) for a permission_request on an ended session", () => {
     const store = createSessionStore();
     store.getState().applyEvent({
@@ -1259,7 +1333,7 @@ describe("saying why there is no terminal", () => {
     expect(dialog.textContent).toMatch(/being run by process 4821, working in \/x/);
     expect(dialog.textContent).toMatch(/asks process 4821 to finish what it is writing and exit/);
     fireEvent.click(within(dialog).getByRole("button", { name: "Take over" }));
-    expect(controller.takeover).toHaveBeenCalledWith("s-1");
+    expect(controller.takeover).toHaveBeenCalledWith("s-1", false, false);
     // ...and it is acknowledged as sent on the region, which stays focusable for the dialog's
     // focus restore (the guard against a second send is the dialog's dead confirm).
     expect(screen.getByRole("button", { name: /Stopping that process/ }).getAttribute("aria-busy")).toBe("true");
@@ -1647,7 +1721,7 @@ describe("controls an observer's role forbids", () => {
     expect(screen.queryByLabelText("takeover unavailable")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /click to take over/i }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Take over" }));
-    expect(controller.takeover).toHaveBeenCalledWith("s-1");
+    expect(controller.takeover).toHaveBeenCalledWith("s-1", false, false);
     // Acknowledged as sent rather than left looking clickable.
     expect(screen.getByText(/Stopping that process/)).toBeDefined();
   });
@@ -2244,12 +2318,12 @@ describe("SessionPanel - agent activity", () => {
     });
   }
 
-  it("says what the agent is doing, and stops the turn when Stop is pressed", () => {
+  it("says what the agent is doing, and stops the turn when Stop is pressed", async () => {
     const store = createSessionStore(); seed(store, "alive"); working(store);
     const controller = noop();
     render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
     expect(screen.getByText("Reading convert.ts…")).toBeDefined();
-    fireEvent.click(screen.getByRole("button", { name: /stop the agent/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /stop the agent/i }));
     expect(controller.interrupt).toHaveBeenCalledWith("s-1");
   });
 
@@ -2410,6 +2484,20 @@ describe("SessionPanel: the / commands", () => {
     return controller;
   }
 
+  it("keeps a newer composer error when compaction acknowledges late", async () => {
+    const controller = mount();
+    let resolve: (value: import("@cadre/protocol").SessionContextResultMsg) => void = () => {};
+    vi.mocked(controller.contextControl).mockReturnValue(new Promise((done) => { resolve = done; }));
+    type("/compact");
+    await waitFor(() => expect(controller.contextControl).toHaveBeenCalledWith("s-1", "compact"));
+    type("/goal");
+    await waitFor(() => expect(screen.getByText("/goal needs something after it.")).toBeDefined());
+    await act(async () => { resolve({ type: "session.context.result", sessionId: "s-1", requestId: "r-compact", ok: true, canCompact: true, canReadQuota: true }); });
+    expect(screen.getByText("/goal needs something after it.")).toBeDefined();
+    expect(screen.queryByText(/Compaction requested/)).toBeNull();
+    expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
   it("sets a goal instead of sending it to the agent", async () => {
     const controller = mount();
     type("/goal the suite is green");
@@ -2494,10 +2582,10 @@ describe("SessionPanel: the / commands", () => {
   it("passes a vendor command to the agent unchanged", async () => {
     const controller = mount([
       ...CADRE_COMMANDS.map((name) => ({ name, source: "cadre" as const })),
-      { name: "compact", source: "vendor" },
+      { name: "cost", source: "vendor" },
     ]);
-    type("/compact");
-    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith("s-1", "/compact", []));
+    type("/cost");
+    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith("s-1", "/cost", []));
   });
 
   it("passes a command nobody advertised to the agent unchanged", async () => {
@@ -2555,6 +2643,9 @@ describe("older history that cannot be loaded (#750)", () => {
     Object.defineProperty(viewport, "scrollHeight", { value: 4000, configurable: true });
     Object.defineProperty(viewport, "clientHeight", { value: 400, configurable: true });
     Object.defineProperty(viewport, "scrollTop", { value: 0, configurable: true, writable: true });
+    // The reader's gesture, as a real scroll-up has one: a move away from the end with none behind it
+    // is a layout clamp, and the transcript puts it back (`readerIsScrolling` in `Transcript.tsx`).
+    fireEvent.wheel(viewport);
     fireEvent.scroll(viewport);
   }
 
@@ -2595,5 +2686,64 @@ describe("older history that cannot be loaded (#750)", () => {
     expect(load).toHaveBeenCalledTimes(2);
     problems.resetWorkbenchProblems();
     quiet.mockRestore();
+  });
+});
+
+describe("history read in the background", () => {
+  it("shows the history already held when the panel opens", () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    store.getState().applyHistoryPage("s-1", {
+      events: [{ type: "session.event", sessionId: "s-1", seq: 40, ts: "2026-06-09T09:00:00Z", event: { kind: "assistant_text", data: { text: "read before it opened" } } }],
+      hasMore: false,
+    });
+    const { container } = render(
+      <AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>,
+    );
+    expect(container.textContent).toContain("read before it opened");
+  });
+});
+
+/** #999: a subagent tab's "Ask the parent" leaves a draft for this pane's composer. */
+describe("a drafted message left for the composer", () => {
+  it("is put in the field, focused, cleared from the store - and sent only by Send", async () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    store.getState().seedComposer("s-1", "Please use SendMessage to send your subagent X this message:\n\n");
+    const controller = noop();
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+
+    const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
+    await waitFor(() => expect(box.value).toBe("Please use SendMessage to send your subagent X this message:\n\n"));
+    expect(document.activeElement).toBe(box);
+    expect(store.getState().composerSeeds.has("s-1")).toBe(false);
+    expect(controller.sendInput).not.toHaveBeenCalled();
+
+    fireEvent.change(box, { target: { value: `${box.value}stop and report` } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith(
+      "s-1", "Please use SendMessage to send your subagent X this message:\n\nstop and report", [],
+    ));
+  });
+
+  it("keeps what was already typed, and waits while the reader cannot write", async () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    store.getState().setUserId("u-me");
+    store.getState().applyEvent({ type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }] });
+    store.getState().seedComposer("s-1", "drafted");
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
+    expect(box.value).toBe("");
+    expect(store.getState().composerSeeds.get("s-1")).toBe("drafted");
+
+    act(() => {
+      store.getState().applyEvent({ type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "collaborator" }] });
+    });
+    await waitFor(() => expect(box.disabled).toBe(false));
+    fireEvent.change(box, { target: { value: "mine " } });
+    act(() => store.getState().seedComposer("s-1", "drafted"));
+    // What was typed is kept as typed, trailing space and all.
+    await waitFor(() => expect(box.value).toBe("mine \n\ndrafted"));
   });
 });

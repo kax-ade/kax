@@ -1,13 +1,42 @@
-import { useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import {
   APP_UPDATE_CHECK_INTERVAL_MS,
+  cancelAppUpdate,
   checkForAppUpdate,
   installAppUpdate,
   type AppUpdateStatus,
+  type InstallOutcome,
+  type UpdateProgress,
 } from "../platform/appUpdate.js";
+import { usePlatform } from "../platform/context.js";
+import {
+  STALL_TICK_MS,
+  advanceEstimate,
+  describeEstimate,
+  etaMessage,
+  startEstimate,
+  type RateState,
+} from "../platform/updateProgress.js";
+import { formatBytes } from "./project/idleWorktrees.js";
 import { Button } from "./ui/button.js";
+
+/**
+ * Where the install is (#1477). It used to be two booleans, `installing` and `failed`, which was
+ * enough when the only thing on screen was "Installing..." for the whole of a download that can take
+ * fifteen minutes. Now the download has a bar, can be cancelled, and a failure carries its reason.
+ */
+type InstallState =
+  | { phase: "idle" }
+  | { phase: "downloading"; estimate: RateState; cancelling: boolean }
+  | { phase: "installing" }
+  | { phase: "cancelled" }
+  | { phase: "failed"; reason: string };
+
+function reasonOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /** The dismissal a failed check records: not a version, so it cannot hide an update banner. */
 const FAILED_DISMISSED = "\u0000failed";
@@ -55,17 +84,79 @@ export function AppUpdateNotice({
   /** Injectable so tests drive the states directly instead of standing up a fake host bridge. */
   check = checkForAppUpdate,
   install = installAppUpdate,
+  cancel = cancelAppUpdate,
+  now = () => performance.now(),
 }: {
   check?: () => Promise<AppUpdateStatus>;
-  install?: () => Promise<void>;
+  /** Resolves only on a cancel: a successful install ends this process. See `installAppUpdate`. */
+  install?: (onProgress: (progress: UpdateProgress) => void) => Promise<InstallOutcome>;
+  cancel?: () => Promise<boolean>;
+  /** The clock speed and time left are measured on, in milliseconds. Injectable for tests. */
+  now?: () => number;
 } = {}): ReactElement | null {
   const t = useT();
+  const platform = usePlatform();
   const auto = useSessionState((s) => s.autoInstallUpdates);
   const setAuto = useSessionState((s) => s.setAutoInstallUpdates);
   const [status, setStatus] = useState<AppUpdateStatus>({ state: "disabled" });
-  const [installing, setInstalling] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [installState, setInstallState] = useState<InstallState>({ phase: "idle" });
+  const [manualFailed, setManualFailed] = useState(false);
   const [dismissed, setDismissed] = useState<string | null>(null);
+  const busy = installState.phase === "downloading" || installState.phase === "installing";
+  const failed = installState.phase === "failed";
+  const nowRef = useRef(now);
+  nowRef.current = now;
+
+  /*
+    One entry point for both the button and the launch-time auto-install, so both show the same
+    progress and both can be cancelled. No success branch: a successful install ends this process
+    (Windows exits inside the installer, macOS restarts after it), so the only answers that arrive
+    are a cancel and a failure.
+  */
+  const startInstall = useCallback((): void => {
+    setManualFailed(false);
+    setInstallState({ phase: "downloading", estimate: startEstimate(nowRef.current()), cancelling: false });
+    const onProgress = (progress: UpdateProgress): void => {
+      if (progress.phase === "installing") {
+        setInstallState({ phase: "installing" });
+        return;
+      }
+      const at = nowRef.current();
+      setInstallState((previous) =>
+        previous.phase === "downloading"
+          ? { ...previous, estimate: advanceEstimate(previous.estimate, progress.downloaded, progress.total, at) }
+          : previous,
+      );
+    };
+    void install(onProgress).then(
+      (outcome) => {
+        if (outcome.state === "cancelled") setInstallState({ phase: "cancelled" });
+      },
+      (error: unknown) => setInstallState({ phase: "failed", reason: reasonOf(error) }),
+    );
+  }, [install]);
+
+  /*
+    A stalled download sends nothing, and without this its last speed would stay on screen as if
+    bytes were still arriving. Each tick re-reads the same byte count, so the smoothed speed decays
+    towards zero and the time left turns to "unknown" (`updateProgress.ts`).
+  */
+  const downloading = installState.phase === "downloading";
+  useEffect(() => {
+    if (!downloading) return;
+    const timer = setInterval(() => {
+      const at = nowRef.current();
+      setInstallState((previous) =>
+        previous.phase === "downloading" && at - previous.estimate.windowStart >= STALL_TICK_MS
+          ? {
+              ...previous,
+              estimate: advanceEstimate(previous.estimate, previous.estimate.downloaded, previous.estimate.total, at),
+            }
+          : previous,
+      );
+    }, STALL_TICK_MS);
+    return () => clearInterval(timer);
+  }, [downloading]);
 
   /*
     Whether the status on screen arrived at launch. The install effect below may act on that status
@@ -125,18 +216,14 @@ export function AppUpdateNotice({
     launch one, which let a `current` launch result leave it armed for the tick that later found the
     release. The "does not install on a timer tick" case is what caught that.
   */
-  const armed = auto && status.state === "available" && !installing && !failed;
+  const armed = auto && status.state === "available" && !busy && !failed;
   const decided = useRef(false);
   useEffect(() => {
     if (status.state !== "available" || !fromLaunch.current || decided.current) return;
     decided.current = true;
     if (!armed) return;
-    setInstalling(true);
-    void install().catch(() => {
-      setInstalling(false);
-      setFailed(true);
-    });
-  }, [status, armed, install]);
+    startInstall();
+  }, [status, armed, startInstall]);
 
   if (status.state === "failed") {
     // Dismissed until a check next succeeds, whatever the wording of the next failure: an offline
@@ -161,17 +248,23 @@ export function AppUpdateNotice({
   }
   if (status.state !== "available" || dismissed === status.version) return null;
 
-  const onInstall = (): void => {
-    setInstalling(true);
-    setFailed(false);
-    // No `.then`: on Windows Tauri terminates this process during the install, so the success path
-    // is unobservable by construction. Only the rejection is worth wiring up — an install that
-    // failed leaves the app running, and a button stuck on "Installing..." forever would be the
-    // only sign of it.
-    void install().catch(() => {
-      setInstalling(false);
-      setFailed(true);
-    });
+  const onCancel = (): void => {
+    setInstallState((previous) => (previous.phase === "downloading" ? { ...previous, cancelling: true } : previous));
+    // `false` means it was too late — the installer already has the bytes — and the `installing`
+    // report is on its way; either way the pending install settles the state, not this.
+    void cancel().then(
+      (stopped) => {
+        if (!stopped) setInstallState((previous) => (previous.phase === "downloading" ? { ...previous, cancelling: false } : previous));
+      },
+      () => setInstallState((previous) => (previous.phase === "downloading" ? { ...previous, cancelling: false } : previous)),
+    );
+  };
+
+  const releasePage = status.releasePage;
+  const onManual = (): void => {
+    if (releasePage === undefined) return;
+    setManualFailed(false);
+    void Promise.resolve(platform.openExternal(releasePage)).catch(() => setManualFailed(true));
   };
 
   return (
@@ -184,42 +277,149 @@ export function AppUpdateNotice({
         {t("connection.appUpdate.title", { version: status.version })}
       </p>
       <p className="mt-1 text-muted-foreground">{t("connection.appUpdate.body")}</p>
-      {failed ? (
-        <p className="mt-1 text-destructive">{t("connection.appUpdate.failed")}</p>
+      {installState.phase === "downloading" || installState.phase === "installing" ? (
+        <DownloadProgress state={installState} />
       ) : null}
-      <div className="mt-2 flex flex-wrap gap-2">
-        <Button
-          type="button"
-          size="xs" variant="outline"
-          aria-busy={installing}
-          disabled={installing}
-          onClick={onInstall}
-        >
-          {installing ? t("connection.appUpdate.installing") : t("connection.appUpdate.install")}
-        </Button>
+      {installState.phase === "cancelled" ? (
+        <p className="mt-1 text-muted-foreground">{t("connection.appUpdate.cancelled")}</p>
+      ) : null}
+      {installState.phase === "failed" ? (
+        <p className="mt-1 break-words text-destructive">
+          {t("connection.appUpdate.failed", { reason: installState.reason })}
+        </p>
+      ) : null}
+      {manualFailed && releasePage !== undefined ? (
+        <p className="mt-1 break-all text-destructive">{t("connection.appUpdate.manualFailed", { url: releasePage })}</p>
+      ) : null}
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {installState.phase === "downloading" ? (
+          <Button
+            type="button"
+            size="xs" variant="outline"
+            disabled={installState.cancelling}
+            onClick={onCancel}
+          >
+            {t("connection.appUpdate.cancel")}
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            size="xs" variant="outline"
+            aria-busy={busy}
+            disabled={busy}
+            onClick={startInstall}
+          >
+            {installState.phase === "installing"
+              ? t("connection.appUpdate.installing")
+              : failed
+                ? t("connection.appUpdate.retry")
+                : t("connection.appUpdate.install")}
+          </Button>
+        )}
         {/* Offered only while the answer is still "ask". Once someone has opted in this branch is
             unreachable anyway, because the effect above installs before the banner renders. */}
-        {auto ? null : (
+        {auto || busy ? null : (
           <Button
             type="button"
             size="xs" variant="ghost"
-            disabled={installing}
             onClick={() => {
               setAuto(true);
-              onInstall();
+              startInstall();
             }}
           >
             {t("connection.appUpdate.always")}
           </Button>
         )}
-        <Button
-          type="button"
-          size="xs" variant="ghost"
-          onClick={() => setDismissed(status.version)}
-        >
-          {t("connection.appUpdate.dismiss")}
-        </Button>
+        {busy ? null : (
+          <Button
+            type="button"
+            size="xs" variant="ghost"
+            onClick={() => setDismissed(status.version)}
+          >
+            {t("connection.appUpdate.dismiss")}
+          </Button>
+        )}
+        {releasePage === undefined || installState.phase === "installing" ? null : (
+          <Button type="button" size="xs" variant="link" className="px-0" onClick={onManual}>
+            {t("connection.appUpdate.manual")}
+          </Button>
+        )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The bar and the line under it: "12 MB of 40 MB · 44 KB/s · about 11 min left". Whatever is not
+ * known yet — the size, the speed, the time — says "unknown" in its place rather than showing zero,
+ * and a download of unknown size gets a bar that moves without claiming a percentage.
+ */
+function DownloadProgress({
+  state,
+}: {
+  state: Extract<InstallState, { phase: "downloading" } | { phase: "installing" }>;
+}): ReactElement {
+  const t = useT();
+  if (state.phase === "installing") {
+    return (
+      <div className="mt-2">
+        <div
+          role="progressbar"
+          aria-label={t("connection.appUpdate.downloadingAria")}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={100}
+          className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+        >
+          <div className="h-full w-full bg-primary" />
+        </div>
+      </div>
+    );
+  }
+  const estimate = describeEstimate(state.estimate);
+  const percent = estimate.fraction === null ? null : Math.round(estimate.fraction * 100);
+  const size = estimate.total === null
+    ? t("connection.appUpdate.progressOfUnknown", { downloaded: formatBytes(estimate.downloaded) })
+    : t("connection.appUpdate.progressOf", {
+        downloaded: formatBytes(estimate.downloaded),
+        total: formatBytes(estimate.total),
+      });
+  const speed = estimate.bytesPerSecond === null
+    ? t("connection.appUpdate.speedUnknown")
+    : t("connection.appUpdate.speed", { speed: formatBytes(estimate.bytesPerSecond) });
+  const eta = estimate.secondsLeft === null ? null : etaMessage(estimate.secondsLeft);
+  const left = eta === null
+    ? t("connection.appUpdate.etaUnknown")
+    : eta.key === "etaSeconds"
+      ? t("connection.appUpdate.etaSeconds", eta.params)
+      : eta.key === "etaMinutes"
+        ? t("connection.appUpdate.etaMinutes", eta.params)
+        : t("connection.appUpdate.etaHours", eta.params);
+  /*
+    `aria-live="off"`: the banner is a `status` region, which announces every change, and this line
+    changes four times a second. The bar carries the same text as `aria-valuetext` for a reader who
+    asks for it.
+  */
+  return (
+    <div className="mt-2" aria-live="off">
+      <div
+        role="progressbar"
+        aria-label={t("connection.appUpdate.downloadingAria")}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        {...(percent === null ? {} : { "aria-valuenow": percent })}
+        aria-valuetext={`${size} · ${speed} · ${left}`}
+        className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+      >
+        {percent === null ? (
+          <div className="h-full w-full animate-pulse bg-primary/40" />
+        ) : (
+          <div className="h-full bg-primary transition-[width] duration-300" style={{ width: `${percent}%` }} />
+        )}
+      </div>
+      <p className="mt-1 tabular-nums text-muted-foreground">
+        {t("connection.appUpdate.downloading")} {size} · {speed} · {left}
+      </p>
     </div>
   );
 }

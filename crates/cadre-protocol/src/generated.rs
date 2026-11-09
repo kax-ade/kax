@@ -32,7 +32,7 @@ pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 /// an enum with an `Unknown(String)` arm that round-trips. Derived from the
 /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
 /// where an unrecognised value degrades to `None` instead.
-pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "FsDenialReason", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "ModelOrigin", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PluginUnreadableReason", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderDriverKind", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "SubagentStatus", "ToolCallStatus", "ToolKind"];
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["AgentQuestionKind", "AutomationOrigin", "AutomationSource", "ConfigEditAction", "ConfigEditTarget", "EnvironmentIssueKind", "FolderCaution", "FolderRefusal", "FsDenialReason", "FsNativeAction", "GoalStatus", "InjectedSpanKind", "LoopStatus", "McpServerOrigin", "McpServerStatus", "ModeRefusalReason", "ModelHarvestOutcome", "ModelOrigin", "PermissionMode", "PermissionWithdrawalCause", "PlanEntryPriority", "PlanEntryStatus", "PluginUnreadableReason", "PromptEnhanceErrorCode", "ProviderAuthMode", "ProviderDriverKind", "ProviderExecutableMethod", "ProviderExecutableState", "ProviderProbeState", "SearchAuthor", "SearchHas", "SessionActivityState", "SessionSpawnSource", "SlashCommandRefusal", "StopReason", "SubagentStatus", "ToolCallStatus", "ToolKind"];
 
 /// `#/$defs/AgentPtyTarget`
 ///
@@ -203,6 +203,8 @@ pub struct AnsweredQuestion {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ApprovalResolvedData {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub automatic: Option<bool>,
     pub decision: ApprovalResolvedDataDecision,
     pub name: DisplayName,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -346,7 +348,7 @@ pub struct ArchiveInfo {
 pub struct ArchiveKeyWrapPostRequest {
     pub boxed: String,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub fence_epoch: Option<SharedFenceEpoch>,
+    pub fence_epoch: Option<i64>,
     #[serde(rename = "keyId", default = "default_archive_key_wrap_post_request_key_id")]
     pub key_id: i64,
     pub nonce: String,
@@ -354,7 +356,7 @@ pub struct ArchiveKeyWrapPostRequest {
     #[serde(rename = "senderPublicKey")]
     pub sender_public_key: String,
     #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub writer_id: Option<SharedWriterId>,
+    pub writer_id: Option<String>,
 }
 
 /// `#/$defs/ArchiveKeyWrapRecipientSchema`
@@ -364,6 +366,8 @@ pub enum ArchiveKeyWrapRecipientSchema {
     Owner,
     #[serde(rename = "org")]
     Org,
+    #[serde(rename = "relay")]
+    Relay,
 }
 
 /// `#/$defs/ArchiveProjectionEntry`
@@ -389,13 +393,13 @@ pub struct ArchiveProjectionEntry {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveRotateKeyRequest {
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub fence_epoch: Option<SharedFenceEpoch>,
+    pub fence_epoch: Option<i64>,
     #[serde(rename = "operationId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub operation_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub reason: Option<String>,
     #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub writer_id: Option<SharedWriterId>,
+    pub writer_id: Option<String>,
 }
 
 /// `#/$defs/ArchiveRotateKeyResponse`
@@ -413,10 +417,10 @@ pub struct ArchiveRotateKeyResponse {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveStatusPatch {
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub fence_epoch: Option<SharedFenceEpoch>,
+    pub fence_epoch: Option<i64>,
     pub status: ArchiveStatusSchema,
     #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub writer_id: Option<SharedWriterId>,
+    pub writer_id: Option<String>,
 }
 
 /// `#/$defs/ArchiveStatusSchema`
@@ -546,6 +550,336 @@ pub enum ArchiveVendorSchema {
     Gemini,
 }
 
+/// `#/$defs/AtifAgent`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifAgent {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model_name: Option<String>,
+    pub name: String,
+    pub version: String,
+}
+
+/// `#/$defs/AtifCadreAsset`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreAsset {
+    pub data: String,
+    #[serde(rename = "mediaType")]
+    pub media_type: String,
+    pub size: i64,
+}
+
+/// `#/$defs/AtifCadreAttachment`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreAttachment {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub asset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub inband: Option<bool>,
+    #[serde(rename = "mediaType")]
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub missing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub size: Option<i64>,
+}
+
+/// `#/$defs/AtifCadreEvent`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub attachments: Option<Vec<AtifCadreAttachment>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub data: Option<serde_json::Value>,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub lift: Option<AtifLift>,
+    pub seq: i64,
+    #[serde(rename = "sourceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub synthetic: Option<bool>,
+    pub ts: Timestamp,
+}
+
+/// `#/$defs/AtifCadreEvents`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreEvents {
+    pub events: Vec<serde_json::Value>,
+}
+
+/// `#/$defs/AtifCadreRoot`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreRoot {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub assets: Option<std::collections::BTreeMap<String, AtifCadreAsset>>,
+    pub coverage: PortableTranscriptCoverage,
+    pub evidence: Vec<PortableExecutionEvidence>,
+    pub format: String,
+    #[serde(rename = "producedAt")]
+    pub produced_at: Timestamp,
+    pub producer: AtifCadreRootProducer,
+    pub provider: String,
+    pub revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub subagents: Option<AtifCadreRootSubagents>,
+    pub version: i64,
+}
+
+impl AtifCadreRoot {
+    /// The value the artifact pins `format` to.
+    pub const FORMAT: &'static str = "cadre.portable-transcript";
+}
+
+/// `AtifCadreRoot.producer`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreRootProducer {
+    pub name: String,
+    pub reader: String,
+}
+
+/// `AtifCadreRoot.subagents`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifCadreRootSubagents {
+    pub embedded: i64,
+    pub omitted: i64,
+}
+
+/// `#/$defs/AtifFinalMetrics`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifFinalMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub total_cached_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub total_completion_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub total_prompt_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub total_steps: Option<i64>,
+}
+
+/// `#/$defs/AtifLift`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifLift {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub index: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub key: Option<String>,
+    pub to: AtifLiftTarget,
+}
+
+/// `#/$defs/AtifLiftTarget`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum AtifLiftTarget {
+    #[serde(rename = "message")]
+    Message,
+    #[serde(rename = "reasoning")]
+    Reasoning,
+    #[serde(rename = "tool_call")]
+    ToolCall,
+    #[serde(rename = "observation")]
+    Observation,
+}
+
+/// `#/$defs/AtifMetrics`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifMetrics {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cached_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub completion_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub extra: Option<AtifMetricsExtra>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub prompt_tokens: Option<i64>,
+}
+
+/// `AtifMetrics.extra`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifMetricsExtra {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cache_creation_input_tokens: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reasoning_output_tokens: Option<i64>,
+}
+
+/// `#/$defs/AtifObservationResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifObservationResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub content: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub extra: Option<AtifObservationResultExtra>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub source_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub subagent_trajectory_ref: Option<Vec<AtifSubagentTrajectoryRef>>,
+}
+
+/// `AtifObservationResult.extra`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifObservationResultExtra {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cadre: Option<AtifCadreEvents>,
+}
+
+/// `#/$defs/AtifStep`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifStep {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub extra: Option<AtifStepExtra>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub llm_call_count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub message: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub metrics: Option<AtifMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub observation: Option<AtifStepObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reasoning_content: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reasoning_effort: Option<String>,
+    pub source: AtifStepSource,
+    pub step_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub timestamp: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub tool_calls: Option<Vec<AtifToolCall>>,
+}
+
+/// `AtifStep.extra`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifStepExtra {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cadre: Option<AtifCadreEvents>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub context_management: Option<AtifStepExtraContextManagement>,
+}
+
+/// `AtifStep.extra.context_management`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifStepExtraContextManagement {
+    pub boundary: String,
+    pub r#type: String,
+}
+
+/// `AtifStep.observation`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifStepObservation {
+    pub results: Vec<AtifObservationResult>,
+}
+
+/// `#/$defs/AtifStepSource`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum AtifStepSource {
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "agent")]
+    Agent,
+}
+
+/// `#/$defs/AtifSubagentTrajectoryRef`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifSubagentTrajectoryRef {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub session_id: Option<String>,
+    pub trajectory_id: String,
+}
+
+/// `#/$defs/AtifToolCall`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifToolCall {
+    pub arguments: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub extra: Option<AtifToolCallExtra>,
+    pub function_name: String,
+    pub tool_call_id: String,
+}
+
+/// `AtifToolCall.extra`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifToolCallExtra {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cadre: Option<AtifCadreEvents>,
+}
+
+/// `#/$defs/AtifTrajectory`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifTrajectory {
+    pub agent: AtifAgent,
+    pub extra: AtifTrajectoryExtra,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub final_metrics: Option<AtifFinalMetrics>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub notes: Option<String>,
+    pub schema_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub session_id: Option<SessionId>,
+    pub steps: Vec<AtifStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub subagent_trajectories: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub trajectory_id: Option<String>,
+}
+
+/// `AtifTrajectory.extra`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AtifTrajectoryExtra {
+    pub cadre: AtifCadreRoot,
+}
+
 /// `#/$defs/AttributionOrigin`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum AttributionOrigin {
@@ -577,8 +911,12 @@ pub struct AuthChallengeResponse {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AuthConfigResponse {
+    #[serde(rename = "clerkEnabled", default = "default_auth_config_response_clerk_enabled")]
+    pub clerk_enabled: bool,
     #[serde(rename = "emailVerificationRequired")]
     pub email_verification_required: bool,
+    #[serde(rename = "localLoginEnabled", default = "default_auth_config_response_local_login_enabled")]
+    pub local_login_enabled: bool,
 }
 
 /// `#/$defs/AuthKeyCreateRequest`
@@ -681,6 +1019,8 @@ pub enum AutomationOrigin {
     LoopFire,
     /// `plugin`
     Plugin,
+    /// `reply_command`
+    ReplyCommand,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -693,7 +1033,7 @@ pub enum AutomationOrigin {
 
 impl AutomationOrigin {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["goal_continuation", "loop_fire", "plugin"];
+    pub const KNOWN: &'static [&'static str] = &["goal_continuation", "loop_fire", "plugin", "reply_command"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -702,6 +1042,7 @@ impl AutomationOrigin {
             Self::GoalContinuation => "goal_continuation",
             Self::LoopFire => "loop_fire",
             Self::Plugin => "plugin",
+            Self::ReplyCommand => "reply_command",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -719,6 +1060,7 @@ impl From<String> for AutomationOrigin {
             "goal_continuation" => Self::GoalContinuation,
             "loop_fire" => Self::LoopFire,
             "plugin" => Self::Plugin,
+            "reply_command" => Self::ReplyCommand,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -909,7 +1251,7 @@ pub struct BindingChangedData {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BindingSpec {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub cols: Option<SharedCols>,
+    pub cols: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -919,8 +1261,10 @@ pub struct BindingSpec {
     pub model: Option<String>,
     #[serde(rename = "permissionMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub permission_mode: Option<PermissionMode>,
+    #[serde(rename = "profileId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub rows: Option<SharedCols>,
+    pub rows: Option<i64>,
     pub vendor: Vendor,
 }
 
@@ -999,11 +1343,11 @@ pub struct ChunkConfirmRequest {
     #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub expected_key_id: Option<i64>,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub fence_epoch: Option<SharedFenceEpoch>,
+    pub fence_epoch: Option<i64>,
     pub nonce: String,
     pub size: i64,
     #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub writer_id: Option<SharedWriterId>,
+    pub writer_id: Option<String>,
 }
 
 /// `#/$defs/ChunkInfo`
@@ -1027,10 +1371,10 @@ pub struct ChunkRegisterRequest {
     #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub expected_key_id: Option<i64>,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub fence_epoch: Option<SharedFenceEpoch>,
+    pub fence_epoch: Option<i64>,
     pub index: i64,
     #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub writer_id: Option<SharedWriterId>,
+    pub writer_id: Option<String>,
 }
 
 /// `#/$defs/ChunkRegisterResponse`
@@ -1063,6 +1407,8 @@ pub enum ClientCommand {
     DaemonInfoCmd(DaemonInfoCmd),
     /// `type`: `daemon.shutdown`
     DaemonShutdownCmd(DaemonShutdownCmd),
+    /// `type`: `daemon.challenge`
+    DaemonChallengeCmd(DaemonChallengeCmd),
     /// `type`: `machine.models.read`
     MachineModelsReadCmd(MachineModelsReadCmd),
     /// `type`: `machine.models.refresh`
@@ -1093,8 +1439,12 @@ pub enum ClientCommand {
     SessionBranch(SessionBranch),
     /// `type`: `session.branchExport`
     SessionBranchExport(SessionBranchExport),
+    /// `type`: `session.rewind`
+    SessionRewind(SessionRewind),
     /// `type`: `session.setModel`
     SessionSetModel(SessionSetModel),
+    /// `type`: `session.resume`
+    SessionResume(SessionResume),
     /// `type`: `session.setPermissionMode`
     SessionSetPermissionMode(SessionSetPermissionMode),
     /// `type`: `session.rebind`
@@ -1107,6 +1457,18 @@ pub enum ClientCommand {
     SessionSubagentBackground(SessionSubagentBackground),
     /// `type`: `session.mcp.refresh`
     SessionMcpRefresh(SessionMcpRefresh),
+    /// `type`: `session.context`
+    SessionContext(SessionContext),
+    /// `type`: `machine.providerAccounts.read`
+    MachineProviderAccountsReadCmd(MachineProviderAccountsReadCmd),
+    /// `type`: `machine.providerAccounts.create`
+    MachineProviderAccountsCreateCmd(MachineProviderAccountsCreateCmd),
+    /// `type`: `machine.providerAccounts.select`
+    MachineProviderAccountsSelectCmd(MachineProviderAccountsSelectCmd),
+    /// `type`: `machine.providerAccounts.retire`
+    MachineProviderAccountsRetireCmd(MachineProviderAccountsRetireCmd),
+    /// `type`: `machine.providerAccounts.quota`
+    MachineProviderAccountsQuotaCmd(MachineProviderAccountsQuotaCmd),
     /// `type`: `session.input`
     SessionInput(SessionInput),
     /// `type`: `session.queue.remove`
@@ -1115,6 +1477,10 @@ pub enum ClientCommand {
     SessionQueueClear(SessionQueueClear),
     /// `type`: `session.queue.flush`
     SessionQueueFlush(SessionQueueFlush),
+    /// `type`: `session.queue.steer`
+    SessionQueueSteer(SessionQueueSteer),
+    /// `type`: `session.queue.defer`
+    SessionQueueDefer(SessionQueueDefer),
     /// `type`: `permission.decision`
     PermissionDecision(PermissionDecision),
     /// `type`: `question.answer`
@@ -1155,6 +1521,18 @@ pub enum ClientCommand {
     PtyInput(PtyInput),
     /// `type`: `pty.resize`
     PtyResize(PtyResize),
+    /// `type`: `reply.command.input`
+    ReplyCommandInput(ReplyCommandInput),
+    /// `type`: `reply.command.resize`
+    ReplyCommandResize(ReplyCommandResize),
+    /// `type`: `reply.command.run`
+    ReplyCommandRun(ReplyCommandRun),
+    /// `type`: `reply.command.attach`
+    ReplyCommandAttach(ReplyCommandAttach),
+    /// `type`: `reply.command.stop`
+    ReplyCommandStop(ReplyCommandStop),
+    /// `type`: `reply.command.detach`
+    ReplyCommandDetach(ReplyCommandDetach),
     /// `type`: `shell.open`
     ShellOpen(ShellOpen),
     /// `type`: `shell.list`
@@ -1175,8 +1553,12 @@ pub enum ClientCommand {
     ShellClose(ShellClose),
     /// `type`: `project.list`
     ProjectListCmd(ProjectListCmd),
+    /// `type`: `project.inspect`
+    ProjectInspectCmd(ProjectInspectCmd),
     /// `type`: `project.add`
     ProjectAddCmd(ProjectAddCmd),
+    /// `type`: `project.vetFolders`
+    ProjectVetFoldersCmd(ProjectVetFoldersCmd),
     /// `type`: `project.remove`
     ProjectRemoveCmd(ProjectRemoveCmd),
     /// `type`: `project.reconnect`
@@ -1207,6 +1589,8 @@ pub enum ClientCommand {
     FsDeleteCmd(FsDeleteCmd),
     /// `type`: `fs.rename`
     FsRenameCmd(FsRenameCmd),
+    /// `type`: `fs.openNative`
+    FsOpenNativeCmd(FsOpenNativeCmd),
     /// `type`: `session.search`
     SessionSearchCmd(SessionSearchCmd),
     /// `type`: `session.history`
@@ -1221,6 +1605,8 @@ pub enum ClientCommand {
     VcsDiffCmd(VcsDiffCmd),
     /// `type`: `vcs.remote`
     VcsRemoteCmd(VcsRemoteCmd),
+    /// `type`: `vcs.status`
+    VcsStatusRequest(VcsStatusRequest),
     /// `type`: `request.cancel`
     RequestCancel(RequestCancel),
     /// `type`: `machine.plugins.read`
@@ -1245,6 +1631,20 @@ pub enum ClientCommand {
     MachineNodeWriteCmd(MachineNodeWriteCmd),
     /// `type`: `machine.node.install`
     MachineNodeInstallCmd(MachineNodeInstallCmd),
+    /// `type`: `machine.computerUse.read`
+    MachineComputerUseReadCmd(MachineComputerUseReadCmd),
+    /// `type`: `machine.computerUse.write`
+    MachineComputerUseWriteCmd(MachineComputerUseWriteCmd),
+    /// `type`: `machine.computerUse.install`
+    MachineComputerUseInstallCmd(MachineComputerUseInstallCmd),
+    /// `type`: `machine.computerUse.grant`
+    MachineComputerUseGrantCmd(MachineComputerUseGrantCmd),
+    /// `type`: `machine.environment.check`
+    MachineEnvironmentCheckCmd(MachineEnvironmentCheckCmd),
+    /// `type`: `machine.environment.fix`
+    MachineEnvironmentFixCmd(MachineEnvironmentFixCmd),
+    /// `type`: `machine.environment.undo`
+    MachineEnvironmentUndoCmd(MachineEnvironmentUndoCmd),
     /// `type`: `machine.codexDaemon.restart`
     MachineCodexDaemonRestartCmd(MachineCodexDaemonRestartCmd),
     /// `type`: `machine.providerCli.plan`
@@ -1282,6 +1682,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("daemon.shutdown") => serde_json::from_value(value)
                 .map(Self::DaemonShutdownCmd)
+                .map_err(D::Error::custom),
+            Some("daemon.challenge") => serde_json::from_value(value)
+                .map(Self::DaemonChallengeCmd)
                 .map_err(D::Error::custom),
             Some("machine.models.read") => serde_json::from_value(value)
                 .map(Self::MachineModelsReadCmd)
@@ -1328,8 +1731,14 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("session.branchExport") => serde_json::from_value(value)
                 .map(Self::SessionBranchExport)
                 .map_err(D::Error::custom),
+            Some("session.rewind") => serde_json::from_value(value)
+                .map(Self::SessionRewind)
+                .map_err(D::Error::custom),
             Some("session.setModel") => serde_json::from_value(value)
                 .map(Self::SessionSetModel)
+                .map_err(D::Error::custom),
+            Some("session.resume") => serde_json::from_value(value)
+                .map(Self::SessionResume)
                 .map_err(D::Error::custom),
             Some("session.setPermissionMode") => serde_json::from_value(value)
                 .map(Self::SessionSetPermissionMode)
@@ -1349,6 +1758,24 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("session.mcp.refresh") => serde_json::from_value(value)
                 .map(Self::SessionMcpRefresh)
                 .map_err(D::Error::custom),
+            Some("session.context") => serde_json::from_value(value)
+                .map(Self::SessionContext)
+                .map_err(D::Error::custom),
+            Some("machine.providerAccounts.read") => serde_json::from_value(value)
+                .map(Self::MachineProviderAccountsReadCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providerAccounts.create") => serde_json::from_value(value)
+                .map(Self::MachineProviderAccountsCreateCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providerAccounts.select") => serde_json::from_value(value)
+                .map(Self::MachineProviderAccountsSelectCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providerAccounts.retire") => serde_json::from_value(value)
+                .map(Self::MachineProviderAccountsRetireCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providerAccounts.quota") => serde_json::from_value(value)
+                .map(Self::MachineProviderAccountsQuotaCmd)
+                .map_err(D::Error::custom),
             Some("session.input") => serde_json::from_value(value)
                 .map(Self::SessionInput)
                 .map_err(D::Error::custom),
@@ -1360,6 +1787,12 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.queue.flush") => serde_json::from_value(value)
                 .map(Self::SessionQueueFlush)
+                .map_err(D::Error::custom),
+            Some("session.queue.steer") => serde_json::from_value(value)
+                .map(Self::SessionQueueSteer)
+                .map_err(D::Error::custom),
+            Some("session.queue.defer") => serde_json::from_value(value)
+                .map(Self::SessionQueueDefer)
                 .map_err(D::Error::custom),
             Some("permission.decision") => serde_json::from_value(value)
                 .map(Self::PermissionDecision)
@@ -1421,6 +1854,24 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("pty.resize") => serde_json::from_value(value)
                 .map(Self::PtyResize)
                 .map_err(D::Error::custom),
+            Some("reply.command.input") => serde_json::from_value(value)
+                .map(Self::ReplyCommandInput)
+                .map_err(D::Error::custom),
+            Some("reply.command.resize") => serde_json::from_value(value)
+                .map(Self::ReplyCommandResize)
+                .map_err(D::Error::custom),
+            Some("reply.command.run") => serde_json::from_value(value)
+                .map(Self::ReplyCommandRun)
+                .map_err(D::Error::custom),
+            Some("reply.command.attach") => serde_json::from_value(value)
+                .map(Self::ReplyCommandAttach)
+                .map_err(D::Error::custom),
+            Some("reply.command.stop") => serde_json::from_value(value)
+                .map(Self::ReplyCommandStop)
+                .map_err(D::Error::custom),
+            Some("reply.command.detach") => serde_json::from_value(value)
+                .map(Self::ReplyCommandDetach)
+                .map_err(D::Error::custom),
             Some("shell.open") => serde_json::from_value(value)
                 .map(Self::ShellOpen)
                 .map_err(D::Error::custom),
@@ -1451,8 +1902,14 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("project.list") => serde_json::from_value(value)
                 .map(Self::ProjectListCmd)
                 .map_err(D::Error::custom),
+            Some("project.inspect") => serde_json::from_value(value)
+                .map(Self::ProjectInspectCmd)
+                .map_err(D::Error::custom),
             Some("project.add") => serde_json::from_value(value)
                 .map(Self::ProjectAddCmd)
+                .map_err(D::Error::custom),
+            Some("project.vetFolders") => serde_json::from_value(value)
+                .map(Self::ProjectVetFoldersCmd)
                 .map_err(D::Error::custom),
             Some("project.remove") => serde_json::from_value(value)
                 .map(Self::ProjectRemoveCmd)
@@ -1499,6 +1956,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
             Some("fs.rename") => serde_json::from_value(value)
                 .map(Self::FsRenameCmd)
                 .map_err(D::Error::custom),
+            Some("fs.openNative") => serde_json::from_value(value)
+                .map(Self::FsOpenNativeCmd)
+                .map_err(D::Error::custom),
             Some("session.search") => serde_json::from_value(value)
                 .map(Self::SessionSearchCmd)
                 .map_err(D::Error::custom),
@@ -1519,6 +1979,9 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("vcs.remote") => serde_json::from_value(value)
                 .map(Self::VcsRemoteCmd)
+                .map_err(D::Error::custom),
+            Some("vcs.status") => serde_json::from_value(value)
+                .map(Self::VcsStatusRequest)
                 .map_err(D::Error::custom),
             Some("request.cancel") => serde_json::from_value(value)
                 .map(Self::RequestCancel)
@@ -1555,6 +2018,27 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("machine.node.install") => serde_json::from_value(value)
                 .map(Self::MachineNodeInstallCmd)
+                .map_err(D::Error::custom),
+            Some("machine.computerUse.read") => serde_json::from_value(value)
+                .map(Self::MachineComputerUseReadCmd)
+                .map_err(D::Error::custom),
+            Some("machine.computerUse.write") => serde_json::from_value(value)
+                .map(Self::MachineComputerUseWriteCmd)
+                .map_err(D::Error::custom),
+            Some("machine.computerUse.install") => serde_json::from_value(value)
+                .map(Self::MachineComputerUseInstallCmd)
+                .map_err(D::Error::custom),
+            Some("machine.computerUse.grant") => serde_json::from_value(value)
+                .map(Self::MachineComputerUseGrantCmd)
+                .map_err(D::Error::custom),
+            Some("machine.environment.check") => serde_json::from_value(value)
+                .map(Self::MachineEnvironmentCheckCmd)
+                .map_err(D::Error::custom),
+            Some("machine.environment.fix") => serde_json::from_value(value)
+                .map(Self::MachineEnvironmentFixCmd)
+                .map_err(D::Error::custom),
+            Some("machine.environment.undo") => serde_json::from_value(value)
+                .map(Self::MachineEnvironmentUndoCmd)
                 .map_err(D::Error::custom),
             Some("machine.codexDaemon.restart") => serde_json::from_value(value)
                 .map(Self::MachineCodexDaemonRestartCmd)
@@ -1648,6 +2132,249 @@ impl CommandsListResult {
     pub const TYPE: &'static str = "commands.list.result";
 }
 
+/// `#/$defs/ComputerUseDriver`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ComputerUseDriver {
+    pub path: String,
+    pub version: String,
+}
+
+/// `#/$defs/ComputerUsePermissionState`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ComputerUsePermissionState {
+    #[serde(rename = "granted")]
+    Granted,
+    #[serde(rename = "denied")]
+    Denied,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+/// `#/$defs/ComputerUsePermissions`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ComputerUsePermissions {
+    pub accessibility: ComputerUsePermissionState,
+    #[serde(rename = "screenRecording")]
+    pub screen_recording: ComputerUsePermissionState,
+}
+
+/// `#/$defs/ComputerUseResolution`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ComputerUseResolution {
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub driver: Option<ComputerUseDriver>,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub error: Option<String>,
+    #[serde(rename = "installPath", deserialize_with = "crate::serde_support::required_nullable")]
+    pub install_path: Option<String>,
+    #[serde(rename = "managedVersion")]
+    pub managed_version: String,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub permissions: Option<ComputerUsePermissions>,
+    #[serde(deserialize_with = "crate::serde_support::required_nullable")]
+    pub unsupported: Option<String>,
+}
+
+/// `#/$defs/ConfigEdit`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ConfigEdit {
+    pub action: ConfigEditAction,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub before: Option<String>,
+    pub file: String,
+    pub key: String,
+    pub path: Vec<String>,
+    pub target: ConfigEditTarget,
+}
+
+/// `#/$defs/ConfigEditAction`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ConfigEditAction {
+    /// `disable-mcp`
+    DisableMcp,
+    /// `remove-key`
+    RemoveKey,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl ConfigEditAction {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["disable-mcp", "remove-key"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::DisableMcp => "disable-mcp",
+            Self::RemoveKey => "remove-key",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for ConfigEditAction {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "disable-mcp" => Self::DisableMcp,
+            "remove-key" => Self::RemoveKey,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for ConfigEditAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for ConfigEditAction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ConfigEditAction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/ConfigEditRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ConfigEditRequest {
+    pub action: ConfigEditAction,
+    pub path: Vec<String>,
+    pub target: ConfigEditTarget,
+}
+
+/// `#/$defs/ConfigEditTarget`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ConfigEditTarget {
+    /// `claude-json`
+    ClaudeJson,
+    /// `codex-config`
+    CodexConfig,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl ConfigEditTarget {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["claude-json", "codex-config"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::ClaudeJson => "claude-json",
+            Self::CodexConfig => "codex-config",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for ConfigEditTarget {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "claude-json" => Self::ClaudeJson,
+            "codex-config" => Self::CodexConfig,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for ConfigEditTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for ConfigEditTarget {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ConfigEditTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
 /// `#/$defs/ConversationId`
 pub type ConversationId = String;
 
@@ -1692,6 +2419,35 @@ pub struct DaemonBuild {
     pub committed_at: Timestamp,
 }
 
+/// `#/$defs/DaemonChallengeCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DaemonChallengeCmd {
+    pub nonce: String,
+    pub r#type: String,
+}
+
+impl DaemonChallengeCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "daemon.challenge";
+}
+
+/// `#/$defs/DaemonChallengeResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DaemonChallengeResult {
+    pub nonce: String,
+    pub proof: String,
+    pub r#type: String,
+}
+
+impl DaemonChallengeResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "daemon.challenge.result";
+}
+
 /// `#/$defs/DaemonEvent`
 ///
 /// Dispatched on `type`. `#[serde(untagged)]` would be the obvious
@@ -1705,10 +2461,14 @@ pub enum DaemonEvent {
     DaemonInfoResult(DaemonInfoResult),
     /// `type`: `daemon.shutdown.ack`
     DaemonShutdownAck(DaemonShutdownAck),
+    /// `type`: `daemon.challenge.result`
+    DaemonChallengeResult(DaemonChallengeResult),
     /// `type`: `machine.models.result`
     MachineModelsResult(MachineModelsResult),
     /// `type`: `machine.name.result`
     MachineNameResult(MachineNameResult),
+    /// `type`: `project.vetFolders.result`
+    ProjectVetFoldersResult(ProjectVetFoldersResult),
     /// `type`: `machine.providers.result`
     MachineProvidersResult(MachineProvidersResult),
     /// `type`: `machine.providers.discovered`
@@ -1717,6 +2477,10 @@ pub enum DaemonEvent {
     SessionEvent(SessionEvent),
     /// `type`: `session.inputAccepted`
     SessionInputAccepted(SessionInputAccepted),
+    /// `type`: `session.context.result`
+    SessionContextResult(SessionContextResult),
+    /// `type`: `machine.providerAccounts.result`
+    MachineProviderAccountsResult(MachineProviderAccountsResult),
     /// `type`: `session.list.result`
     SessionListResult(SessionListResult),
     /// `type`: `session.lifecycle`
@@ -1739,6 +2503,10 @@ pub enum DaemonEvent {
     PtyOutput(PtyOutput),
     /// `type`: `pty.activity`
     PtyActivity(PtyActivity),
+    /// `type`: `reply.command.state`
+    ReplyCommandState(ReplyCommandState),
+    /// `type`: `reply.command.error`
+    ReplyCommandError(ReplyCommandError),
     /// `type`: `shell.opened`
     ShellOpened(ShellOpened),
     /// `type`: `shell.list.result`
@@ -1757,6 +2525,8 @@ pub enum DaemonEvent {
     ShellError(ShellError),
     /// `type`: `project.list.result`
     ProjectListResult(ProjectListResult),
+    /// `type`: `project.inspect.result`
+    ProjectInspectResult(ProjectInspectResult),
     /// `type`: `project.lifecycle`
     ProjectLifecycle(ProjectLifecycle),
     /// `type`: `worktree.list.result`
@@ -1781,6 +2551,8 @@ pub enum DaemonEvent {
     FsDeleteResult(FsDeleteResult),
     /// `type`: `fs.rename.result`
     FsRenameResult(FsRenameResult),
+    /// `type`: `fs.openNative.result`
+    FsOpenNativeResult(FsOpenNativeResult),
     /// `type`: `session.search.result`
     SessionSearchResult(SessionSearchResult),
     /// `type`: `session.history.result`
@@ -1789,6 +2561,8 @@ pub enum DaemonEvent {
     SessionRoundsResult(SessionRoundsResult),
     /// `type`: `session.branchExport.result`
     SessionBranchExportResult(SessionBranchExportResult),
+    /// `type`: `session.rewind.result`
+    SessionRewindResult(SessionRewindResult),
     /// `type`: `session.taskOutput.result`
     SessionTaskOutputResult(SessionTaskOutputResult),
     /// `type`: `vcs.summary.result`
@@ -1797,6 +2571,8 @@ pub enum DaemonEvent {
     VcsDiffResult(VcsDiffResult),
     /// `type`: `vcs.remote.result`
     VcsRemoteResult(VcsRemoteResult),
+    /// `type`: `vcs.status.result`
+    VcsStatusResult(VcsStatusResult),
     /// `type`: `daemon.protocol.mismatch`
     DaemonProtocolMismatch(DaemonProtocolMismatch),
     /// `type`: `request.cancelled`
@@ -1811,6 +2587,12 @@ pub enum DaemonEvent {
     PluginError(PluginError),
     /// `type`: `machine.node.result`
     MachineNodeResult(MachineNodeResult),
+    /// `type`: `machine.computerUse.result`
+    MachineComputerUseResult(MachineComputerUseResult),
+    /// `type`: `machine.environment.result`
+    MachineEnvironmentResult(MachineEnvironmentResult),
+    /// `type`: `machine.environment.fix.result`
+    MachineEnvironmentFixResult(MachineEnvironmentFixResult),
     /// `type`: `machine.codexDaemon.result`
     MachineCodexDaemonResult(MachineCodexDaemonResult),
     /// `type`: `machine.providerCli.planned`
@@ -1847,11 +2629,17 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
             Some("daemon.shutdown.ack") => serde_json::from_value(value)
                 .map(Self::DaemonShutdownAck)
                 .map_err(D::Error::custom),
+            Some("daemon.challenge.result") => serde_json::from_value(value)
+                .map(Self::DaemonChallengeResult)
+                .map_err(D::Error::custom),
             Some("machine.models.result") => serde_json::from_value(value)
                 .map(Self::MachineModelsResult)
                 .map_err(D::Error::custom),
             Some("machine.name.result") => serde_json::from_value(value)
                 .map(Self::MachineNameResult)
+                .map_err(D::Error::custom),
+            Some("project.vetFolders.result") => serde_json::from_value(value)
+                .map(Self::ProjectVetFoldersResult)
                 .map_err(D::Error::custom),
             Some("machine.providers.result") => serde_json::from_value(value)
                 .map(Self::MachineProvidersResult)
@@ -1864,6 +2652,12 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("session.inputAccepted") => serde_json::from_value(value)
                 .map(Self::SessionInputAccepted)
+                .map_err(D::Error::custom),
+            Some("session.context.result") => serde_json::from_value(value)
+                .map(Self::SessionContextResult)
+                .map_err(D::Error::custom),
+            Some("machine.providerAccounts.result") => serde_json::from_value(value)
+                .map(Self::MachineProviderAccountsResult)
                 .map_err(D::Error::custom),
             Some("session.list.result") => serde_json::from_value(value)
                 .map(Self::SessionListResult)
@@ -1898,6 +2692,12 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
             Some("pty.activity") => serde_json::from_value(value)
                 .map(Self::PtyActivity)
                 .map_err(D::Error::custom),
+            Some("reply.command.state") => serde_json::from_value(value)
+                .map(Self::ReplyCommandState)
+                .map_err(D::Error::custom),
+            Some("reply.command.error") => serde_json::from_value(value)
+                .map(Self::ReplyCommandError)
+                .map_err(D::Error::custom),
             Some("shell.opened") => serde_json::from_value(value)
                 .map(Self::ShellOpened)
                 .map_err(D::Error::custom),
@@ -1924,6 +2724,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("project.list.result") => serde_json::from_value(value)
                 .map(Self::ProjectListResult)
+                .map_err(D::Error::custom),
+            Some("project.inspect.result") => serde_json::from_value(value)
+                .map(Self::ProjectInspectResult)
                 .map_err(D::Error::custom),
             Some("project.lifecycle") => serde_json::from_value(value)
                 .map(Self::ProjectLifecycle)
@@ -1961,6 +2764,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
             Some("fs.rename.result") => serde_json::from_value(value)
                 .map(Self::FsRenameResult)
                 .map_err(D::Error::custom),
+            Some("fs.openNative.result") => serde_json::from_value(value)
+                .map(Self::FsOpenNativeResult)
+                .map_err(D::Error::custom),
             Some("session.search.result") => serde_json::from_value(value)
                 .map(Self::SessionSearchResult)
                 .map_err(D::Error::custom),
@@ -1973,6 +2779,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
             Some("session.branchExport.result") => serde_json::from_value(value)
                 .map(Self::SessionBranchExportResult)
                 .map_err(D::Error::custom),
+            Some("session.rewind.result") => serde_json::from_value(value)
+                .map(Self::SessionRewindResult)
+                .map_err(D::Error::custom),
             Some("session.taskOutput.result") => serde_json::from_value(value)
                 .map(Self::SessionTaskOutputResult)
                 .map_err(D::Error::custom),
@@ -1984,6 +2793,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("vcs.remote.result") => serde_json::from_value(value)
                 .map(Self::VcsRemoteResult)
+                .map_err(D::Error::custom),
+            Some("vcs.status.result") => serde_json::from_value(value)
+                .map(Self::VcsStatusResult)
                 .map_err(D::Error::custom),
             Some("daemon.protocol.mismatch") => serde_json::from_value(value)
                 .map(Self::DaemonProtocolMismatch)
@@ -2005,6 +2817,15 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("machine.node.result") => serde_json::from_value(value)
                 .map(Self::MachineNodeResult)
+                .map_err(D::Error::custom),
+            Some("machine.computerUse.result") => serde_json::from_value(value)
+                .map(Self::MachineComputerUseResult)
+                .map_err(D::Error::custom),
+            Some("machine.environment.result") => serde_json::from_value(value)
+                .map(Self::MachineEnvironmentResult)
+                .map_err(D::Error::custom),
+            Some("machine.environment.fix.result") => serde_json::from_value(value)
+                .map(Self::MachineEnvironmentFixResult)
                 .map_err(D::Error::custom),
             Some("machine.codexDaemon.result") => serde_json::from_value(value)
                 .map(Self::MachineCodexDaemonResult)
@@ -2378,6 +3199,8 @@ pub enum DeviceKind {
     Desktop,
     #[serde(rename = "web")]
     Web,
+    #[serde(rename = "mobile")]
+    Mobile,
 }
 
 /// `#/$defs/DeviceRegisterRequest`
@@ -2415,6 +3238,8 @@ pub struct EnrollMachineWithKeyRequest {
     #[serde(rename = "authKey")]
     pub auth_key: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub proof: Option<KeyProof>,
     #[serde(rename = "publicKey")]
     pub public_key: String,
 }
@@ -2455,6 +3280,139 @@ pub struct EnrollUserRequest {
     pub display_name: String,
     #[serde(rename = "publicKey")]
     pub public_key: String,
+}
+
+/// `#/$defs/EnvironmentIssue`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EnvironmentIssue {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub edit: Option<ConfigEdit>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub file: Option<String>,
+    pub id: String,
+    pub kind: EnvironmentIssueKind,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub models: Option<Vec<String>>,
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub vendor: Option<Vendor>,
+}
+
+/// `#/$defs/EnvironmentIssueKind`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EnvironmentIssueKind {
+    /// `mcp-unreachable`
+    McpUnreachable,
+    /// `mcp-command-missing`
+    McpCommandMissing,
+    /// `config-unknown-key`
+    ConfigUnknownKey,
+    /// `notify-missing`
+    NotifyMissing,
+    /// `endpoint-unreachable`
+    EndpointUnreachable,
+    /// `model-not-served`
+    ModelNotServed,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl EnvironmentIssueKind {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["mcp-unreachable", "mcp-command-missing", "config-unknown-key", "notify-missing", "endpoint-unreachable", "model-not-served"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::McpUnreachable => "mcp-unreachable",
+            Self::McpCommandMissing => "mcp-command-missing",
+            Self::ConfigUnknownKey => "config-unknown-key",
+            Self::NotifyMissing => "notify-missing",
+            Self::EndpointUnreachable => "endpoint-unreachable",
+            Self::ModelNotServed => "model-not-served",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for EnvironmentIssueKind {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "mcp-unreachable" => Self::McpUnreachable,
+            "mcp-command-missing" => Self::McpCommandMissing,
+            "config-unknown-key" => Self::ConfigUnknownKey,
+            "notify-missing" => Self::NotifyMissing,
+            "endpoint-unreachable" => Self::EndpointUnreachable,
+            "model-not-served" => Self::ModelNotServed,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for EnvironmentIssueKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for EnvironmentIssueKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for EnvironmentIssueKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/EnvironmentUndo`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EnvironmentUndo {
+    pub backup: String,
+    pub path: Vec<String>,
+    pub target: ConfigEditTarget,
+    pub written: String,
 }
 
 /// `#/$defs/EventKind`
@@ -2523,6 +3481,8 @@ pub enum FileEntryStatus {
     Conflicted,
     #[serde(rename = "clean")]
     Clean,
+    #[serde(rename = "ignored")]
+    Ignored,
 }
 
 /// `#/$defs/FileStatusEntry`
@@ -2532,6 +3492,206 @@ pub enum FileEntryStatus {
 pub struct FileStatusEntry {
     pub path: String,
     pub status: FileEntryStatus,
+}
+
+/// `#/$defs/FolderCaution`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FolderCaution {
+    /// `missing`
+    Missing,
+    /// `temp`
+    Temp,
+    /// `install`
+    Install,
+    /// `system`
+    System,
+    /// `scratch`
+    Scratch,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl FolderCaution {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["missing", "temp", "install", "system", "scratch"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Missing => "missing",
+            Self::Temp => "temp",
+            Self::Install => "install",
+            Self::System => "system",
+            Self::Scratch => "scratch",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for FolderCaution {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "missing" => Self::Missing,
+            "temp" => Self::Temp,
+            "install" => Self::Install,
+            "system" => Self::System,
+            "scratch" => Self::Scratch,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for FolderCaution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for FolderCaution {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FolderCaution {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/FolderRefusal`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FolderRefusal {
+    /// `filesystem-root`
+    FilesystemRoot,
+    /// `home`
+    Home,
+    /// `contains-home`
+    ContainsHome,
+    /// `system`
+    System,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl FolderRefusal {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["filesystem-root", "home", "contains-home", "system"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::FilesystemRoot => "filesystem-root",
+            Self::Home => "home",
+            Self::ContainsHome => "contains-home",
+            Self::System => "system",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for FolderRefusal {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "filesystem-root" => Self::FilesystemRoot,
+            "home" => Self::Home,
+            "contains-home" => Self::ContainsHome,
+            "system" => Self::System,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for FolderRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for FolderRefusal {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FolderRefusal {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/FolderVerdict`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FolderVerdict {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub caution: Option<FolderCaution>,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub refusal: Option<FolderRefusal>,
 }
 
 /// `#/$defs/FrameScope`
@@ -2611,6 +3771,10 @@ pub enum FsDenialReason {
     TooManyRequests,
     /// `incomplete`
     Incomplete,
+    /// `not-local`
+    NotLocal,
+    /// `executable`
+    Executable,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -2623,7 +3787,7 @@ pub enum FsDenialReason {
 
 impl FsDenialReason {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["outside-roots", "symlink-escape", "read-only-role", "no-role", "no-policy", "no-binary-channel", "too-large", "too-many-requests", "incomplete"];
+    pub const KNOWN: &'static [&'static str] = &["outside-roots", "symlink-escape", "read-only-role", "no-role", "no-policy", "no-binary-channel", "too-large", "too-many-requests", "incomplete", "not-local", "executable"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -2638,6 +3802,8 @@ impl FsDenialReason {
             Self::TooLarge => "too-large",
             Self::TooManyRequests => "too-many-requests",
             Self::Incomplete => "incomplete",
+            Self::NotLocal => "not-local",
+            Self::Executable => "executable",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -2661,6 +3827,8 @@ impl From<String> for FsDenialReason {
             "too-large" => Self::TooLarge,
             "too-many-requests" => Self::TooManyRequests,
             "incomplete" => Self::Incomplete,
+            "not-local" => Self::NotLocal,
+            "executable" => Self::Executable,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -2816,6 +3984,135 @@ pub struct FsMkdirResult {
 impl FsMkdirResult {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "fs.mkdir.result";
+}
+
+/// `#/$defs/FsNativeAction`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FsNativeAction {
+    /// `reveal`
+    Reveal,
+    /// `open`
+    Open,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
+}
+
+impl FsNativeAction {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["reveal", "open"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Reveal => "reveal",
+            Self::Open => "open",
+            Self::Unknown(member) => member.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for FsNativeAction {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "reveal" => Self::Reveal,
+            "open" => Self::Open,
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
+        }
+    }
+}
+
+impl std::fmt::Display for FsNativeAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for FsNativeAction {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FsNativeAction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
+    }
+}
+
+
+/// `#/$defs/FsOpenNativeCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FsOpenNativeCmd {
+    pub action: FsNativeAction,
+    #[serde(rename = "allowExecutable", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub allow_executable: Option<bool>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub path: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub session_id: Option<String>,
+    pub r#type: String,
+}
+
+impl FsOpenNativeCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "fs.openNative";
+}
+
+/// `#/$defs/FsOpenNativeResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FsOpenNativeResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(rename = "errorDetail", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error_detail: Option<FsError>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub path: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl FsOpenNativeResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "fs.openNative.result";
 }
 
 /// `#/$defs/FsReadFileCmd`
@@ -3275,6 +4572,8 @@ pub enum InjectedSpanKind {
     QueuedAttribution,
     /// `branch_context`
     BranchContext,
+    /// `reply_language`
+    ReplyLanguage,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -3287,7 +4586,7 @@ pub enum InjectedSpanKind {
 
 impl InjectedSpanKind {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation", "queued_attribution", "branch_context"];
+    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions", "human_side_conversation", "queued_attribution", "branch_context", "reply_language"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -3302,6 +4601,7 @@ impl InjectedSpanKind {
             Self::HumanSideConversation => "human_side_conversation",
             Self::QueuedAttribution => "queued_attribution",
             Self::BranchContext => "branch_context",
+            Self::ReplyLanguage => "reply_language",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -3325,6 +4625,7 @@ impl From<String> for InjectedSpanKind {
             "human_side_conversation" => Self::HumanSideConversation,
             "queued_attribution" => Self::QueuedAttribution,
             "branch_context" => Self::BranchContext,
+            "reply_language" => Self::ReplyLanguage,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -3724,6 +5025,202 @@ impl MachineCodexDaemonResult {
     pub const TYPE: &'static str = "machine.codexDaemon.result";
 }
 
+/// `#/$defs/MachineComputerUseGrantCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineComputerUseGrantCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineComputerUseGrantCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.computerUse.grant";
+}
+
+/// `#/$defs/MachineComputerUseInstallCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineComputerUseInstallCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineComputerUseInstallCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.computerUse.install";
+}
+
+/// `#/$defs/MachineComputerUseReadCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineComputerUseReadCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineComputerUseReadCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.computerUse.read";
+}
+
+/// `#/$defs/MachineComputerUseResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineComputerUseResult {
+    pub active: bool,
+    pub enabled: bool,
+    pub installing: bool,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub resolution: ComputerUseResolution,
+    pub r#type: String,
+}
+
+impl MachineComputerUseResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.computerUse.result";
+}
+
+/// `#/$defs/MachineComputerUseWriteCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineComputerUseWriteCmd {
+    pub enabled: bool,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineComputerUseWriteCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.computerUse.write";
+}
+
+/// `#/$defs/MachineEnvironmentCheckCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineEnvironmentCheckCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl MachineEnvironmentCheckCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.environment.check";
+}
+
+/// `#/$defs/MachineEnvironmentFixCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineEnvironmentFixCmd {
+    pub edit: ConfigEditRequest,
+    #[serde(rename = "expectedBefore", deserialize_with = "crate::serde_support::required_nullable")]
+    pub expected_before: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl MachineEnvironmentFixCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.environment.fix";
+}
+
+/// `#/$defs/MachineEnvironmentFixResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineEnvironmentFixResult {
+    pub backup: String,
+    pub file: String,
+    pub key: String,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub restored: Option<MachineEnvironmentFixResultRestored>,
+    pub r#type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub undo: Option<EnvironmentUndo>,
+}
+
+impl MachineEnvironmentFixResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.environment.fix.result";
+}
+
+/// `MachineEnvironmentFixResult.restored`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum MachineEnvironmentFixResultRestored {
+    #[serde(rename = "file")]
+    File,
+    #[serde(rename = "key")]
+    Key,
+}
+
+/// `#/$defs/MachineEnvironmentResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineEnvironmentResult {
+    pub issues: Vec<EnvironmentIssue>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl MachineEnvironmentResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.environment.result";
+}
+
+/// `#/$defs/MachineEnvironmentUndoCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineEnvironmentUndoCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub undo: EnvironmentUndo,
+}
+
+impl MachineEnvironmentUndoCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.environment.undo";
+}
+
 /// `#/$defs/MachineFencedEvent`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -4084,10 +5581,27 @@ pub struct MachineOwnerResponse {
     pub display_name: String,
     #[serde(rename = "publicKey")]
     pub public_key: String,
+    #[serde(rename = "relayGrantee", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub relay_grantee: Option<MachineOwnerResponseRelayGrantee>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub upk: Option<String>,
     #[serde(rename = "userId")]
     pub user_id: UserId,
+}
+
+/// `MachineOwnerResponse.relayGrantee`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineOwnerResponseRelayGrantee {
+    #[serde(rename = "deviceId")]
+    pub device_id: String,
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+    #[serde(rename = "workspaceId")]
+    pub workspace_id: String,
 }
 
 /// `#/$defs/MachinePermission`
@@ -4145,6 +5659,8 @@ pub struct MachinePluginBroken {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachinePluginState {
+    #[serde(rename = "agentSkills", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub agent_skills: Option<Vec<PluginAgentSkillState>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub blocked: Option<Vec<String>>,
     pub enabled: bool,
@@ -4215,6 +5731,8 @@ impl MachinePluginsConfigReadCmd {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachinePluginsConfigResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub detected: Option<std::collections::BTreeMap<String, Vec<String>>>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     #[serde(rename = "pluginId")]
@@ -4335,6 +5853,8 @@ pub struct MachinePluginsSetEnabledCmd {
     pub plugin_id: PluginId,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub skill: Option<PluginAgentName>,
     pub r#type: String,
 }
 
@@ -4388,8 +5908,12 @@ impl MachinePromptEnhancementReadCmd {
 pub struct MachinePromptEnhancementResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub blocked: Option<PromptEnhanceErrorCode>,
+    #[serde(rename = "ideaChat", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub idea_chat: Option<bool>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(rename = "planReview", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub plan_review: Option<bool>,
     pub ready: bool,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
@@ -4446,6 +5970,122 @@ pub struct MachineProvider {
     #[serde(rename = "settingsFile", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub settings_file: Option<ProviderSettingsFile>,
     pub vendor: Vendor,
+}
+
+/// `#/$defs/MachineProviderAccountsCreateCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderAccountsCreateCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub name: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderAccountsCreateCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerAccounts.create";
+}
+
+/// `#/$defs/MachineProviderAccountsQuotaCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderAccountsQuotaCmd {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderAccountsQuotaCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerAccounts.quota";
+}
+
+/// `#/$defs/MachineProviderAccountsReadCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderAccountsReadCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl MachineProviderAccountsReadCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerAccounts.read";
+}
+
+/// `#/$defs/MachineProviderAccountsResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderAccountsResult {
+    pub accounts: Vec<ProviderAccount>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub revision: String,
+    pub selected: Vec<ProviderAccountSelection>,
+    pub r#type: String,
+}
+
+impl MachineProviderAccountsResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerAccounts.result";
+}
+
+/// `#/$defs/MachineProviderAccountsRetireCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderAccountsRetireCmd {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderAccountsRetireCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerAccounts.retire";
+}
+
+/// `#/$defs/MachineProviderAccountsSelectCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderAccountsSelectCmd {
+    #[serde(rename = "accountId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub account_id: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderAccountsSelectCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerAccounts.select";
 }
 
 /// `#/$defs/MachineProviderCliOutput`
@@ -5716,6 +7356,8 @@ pub enum PermissionDecisionScope {
 pub enum PermissionMode {
     /// `ask`
     Ask,
+    /// `auto`
+    Auto,
     /// `bypass`
     Bypass,
     /// `plan`
@@ -5732,13 +7374,14 @@ pub enum PermissionMode {
 
 impl PermissionMode {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["ask", "bypass", "plan"];
+    pub const KNOWN: &'static [&'static str] = &["ask", "auto", "bypass", "plan"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
     pub fn as_str(&self) -> &str {
         match self {
             Self::Ask => "ask",
+            Self::Auto => "auto",
             Self::Bypass => "bypass",
             Self::Plan => "plan",
             Self::Unknown(member) => member.as_str(),
@@ -5756,6 +7399,7 @@ impl From<String> for PermissionMode {
     fn from(value: String) -> Self {
         match value.as_str() {
             "ask" => Self::Ask,
+            "auto" => Self::Auto,
             "bypass" => Self::Bypass,
             "plan" => Self::Plan,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
@@ -6115,6 +7759,15 @@ pub struct PluginAgentSkill {
     pub name: PluginAgentName,
 }
 
+/// `#/$defs/PluginAgentSkillState`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginAgentSkillState {
+    pub enabled: bool,
+    pub name: PluginAgentName,
+}
+
 /// `#/$defs/PluginAgentTool`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -6454,6 +8107,8 @@ impl PluginContributionPanelView {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PluginContributionService {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cancellable: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub entry: Option<PluginServiceEntry>,
     pub id: PluginContributionId,
@@ -6798,6 +8453,8 @@ pub struct PluginManifest {
     pub settings: Option<Vec<PluginSettingField>>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub skills: Option<Vec<PluginAgentSkill>>,
+    #[serde(rename = "vcsStatus", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub vcs_status: Option<PluginVcsStatus>,
     pub version: PluginVersion,
 }
 
@@ -7197,6 +8854,16 @@ impl<'de> serde::Deserialize<'de> for PluginUnreadableReason {
 }
 
 
+/// `#/$defs/PluginVcsStatus`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PluginVcsStatus {
+    pub kinds: Vec<String>,
+    pub method: String,
+    pub version: String,
+}
+
 /// `#/$defs/PluginVersion`
 pub type PluginVersion = String;
 
@@ -7332,7 +8999,7 @@ impl Presence {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PresenceViewer {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub avatar: Option<SharedAvatar>,
+    pub avatar: Option<String>,
     pub name: DisplayName,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub role: Option<Role>,
@@ -7392,6 +9059,84 @@ pub struct ProjectInfo {
     #[serde(rename = "projectId")]
     pub project_id: ProjectId,
     pub vcs: VcsDescriptor,
+}
+
+/// `#/$defs/ProjectInspectCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectInspectCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub path: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl ProjectInspectCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "project.inspect";
+}
+
+/// `#/$defs/ProjectInspectResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectInspectResult {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub inspection: Option<ProjectInspection>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl ProjectInspectResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "project.inspect.result";
+}
+
+/// `#/$defs/ProjectInspection`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectInspection {
+    pub candidates: Vec<ProjectInspectionCandidatesItem>,
+    #[serde(rename = "configurationPaths")]
+    pub configuration_paths: Vec<String>,
+    pub incomplete: bool,
+    #[serde(rename = "nestedRepositories")]
+    pub nested_repositories: Vec<String>,
+    pub path: String,
+    #[serde(rename = "registrationRoot")]
+    pub registration_root: String,
+    pub vcs: String,
+    pub warnings: Vec<String>,
+}
+
+/// `ProjectInspection.candidates[]`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectInspectionCandidatesItem {
+    pub engine: ProjectInspectionCandidatesItemEngine,
+    pub markers: Vec<String>,
+    pub path: String,
+}
+
+/// `ProjectInspection.candidates[].engine`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ProjectInspectionCandidatesItemEngine {
+    #[serde(rename = "godot")]
+    Godot,
+    #[serde(rename = "web")]
+    Web,
+    #[serde(rename = "unknown")]
+    Unknown,
 }
 
 /// `#/$defs/ProjectLifecycle`
@@ -7479,6 +9224,42 @@ impl ProjectRemoveCmd {
     pub const TYPE: &'static str = "project.remove";
 }
 
+/// `#/$defs/ProjectVetFoldersCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectVetFoldersCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub paths: Vec<String>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl ProjectVetFoldersCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "project.vetFolders";
+}
+
+/// `#/$defs/ProjectVetFoldersResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProjectVetFoldersResult {
+    pub folders: Vec<FolderVerdict>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl ProjectVetFoldersResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "project.vetFolders.result";
+}
+
 /// `#/$defs/ProjectionConfirmRequest`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -7487,11 +9268,11 @@ pub struct ProjectionConfirmRequest {
     #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub expected_key_id: Option<i64>,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub fence_epoch: Option<SharedFenceEpoch>,
+    pub fence_epoch: Option<i64>,
     pub nonce: String,
     pub size: i64,
     #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub writer_id: Option<SharedWriterId>,
+    pub writer_id: Option<String>,
 }
 
 /// `#/$defs/ProjectionRegisterRequest`
@@ -7504,10 +9285,10 @@ pub struct ProjectionRegisterRequest {
     #[serde(rename = "expectedKeyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub expected_key_id: Option<i64>,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub fence_epoch: Option<SharedFenceEpoch>,
+    pub fence_epoch: Option<i64>,
     pub revision: i64,
     #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub writer_id: Option<SharedWriterId>,
+    pub writer_id: Option<String>,
 }
 
 /// `#/$defs/ProjectionRegisterResponse`
@@ -7552,8 +9333,12 @@ pub struct PromptEnhanceCmd {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub context: Option<String>,
     pub draft: String,
+    #[serde(rename = "expectedSettingsVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expected_settings_version: Option<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub purpose: Option<PromptEnhanceCmdPurpose>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     pub r#type: String,
@@ -7562,6 +9347,15 @@ pub struct PromptEnhanceCmd {
 impl PromptEnhanceCmd {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "prompt.enhance";
+}
+
+/// `PromptEnhanceCmd.purpose`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PromptEnhanceCmdPurpose {
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "idea")]
+    Idea,
 }
 
 /// `#/$defs/PromptEnhanceErrorCode`
@@ -7692,6 +9486,8 @@ pub struct PromptEnhanceResult {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model: Option<String>,
     pub outcome: PromptEnhanceResultOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub purpose: Option<PromptEnhanceResultPurpose>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -7728,6 +9524,15 @@ pub enum PromptEnhanceResultOutcome {
     Error,
 }
 
+/// `PromptEnhanceResult.purpose`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum PromptEnhanceResultPurpose {
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "idea")]
+    Idea,
+}
+
 /// `#/$defs/PromptEnhancementSettings`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -7740,6 +9545,32 @@ pub struct PromptEnhancementSettings {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub vendor: Option<Vendor>,
+}
+
+/// `#/$defs/ProviderAccount`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderAccount {
+    pub id: String,
+    #[serde(rename = "lastQuota", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub last_quota: Option<ProviderQuota>,
+    #[serde(rename = "loginPending")]
+    pub login_pending: bool,
+    pub name: String,
+    pub retired: bool,
+    pub sealed: bool,
+    pub vendor: Vendor,
+}
+
+/// `#/$defs/ProviderAccountSelection`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderAccountSelection {
+    #[serde(rename = "accountId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub account_id: Option<String>,
+    pub vendor: Vendor,
 }
 
 /// `#/$defs/ProviderAuthMode`
@@ -7837,6 +9668,8 @@ impl<'de> serde::Deserialize<'de> for ProviderAuthMode {
 pub struct ProviderCapabilities {
     #[serde(rename = "appServerRestart", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub app_server_restart: Option<bool>,
+    #[serde(rename = "autoApproval", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub auto_approval: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub branching: Option<bool>,
     #[serde(rename = "forkNeedsSameFolder", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -8374,6 +10207,33 @@ pub struct ProviderProfileInput {
     pub token: Option<String>,
 }
 
+/// `#/$defs/ProviderQuota`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderQuota {
+    pub available: bool,
+    #[serde(rename = "measuredAt")]
+    pub measured_at: Timestamp,
+    pub windows: Vec<ProviderQuotaWindow>,
+}
+
+/// `#/$defs/ProviderQuotaWindow`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderQuotaWindow {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub minutes: Option<f64>,
+    #[serde(rename = "resetsAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub resets_at: Option<Timestamp>,
+    #[serde(rename = "usedPercent", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub used_percent: Option<f64>,
+}
+
 /// `#/$defs/ProviderReference`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -8652,10 +10512,16 @@ pub enum QuestionAnsweredDataOutcome {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct QueueEntry {
     pub at: Timestamp,
+    #[serde(rename = "clientMsgId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub client_msg_id: Option<ClientMsgId>,
     pub id: QueuedMessageId,
     pub name: DisplayName,
     #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub plugin_origin: Option<PluginTurnOrigin>,
+    #[serde(rename = "replyCommandRunId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reply_command_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub steering: Option<bool>,
     pub text: String,
     #[serde(rename = "userId")]
     pub user_id: UserId,
@@ -8696,7 +10562,7 @@ pub struct RebindActor {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RebindTarget {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub cols: Option<SharedCols>,
+    pub cols: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub endpoint: Option<String>,
     #[serde(rename = "mcpServers", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -8707,10 +10573,12 @@ pub struct RebindTarget {
     pub model: Option<String>,
     #[serde(rename = "permissionMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub permission_mode: Option<PermissionMode>,
+    #[serde(rename = "profileId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub restart: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub rows: Option<SharedCols>,
+    pub rows: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub vendor: Option<Vendor>,
 }
@@ -8831,12 +10699,12 @@ pub struct RecoveryStatusResponse {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RecoveryWrapEntry {
-    pub boxed: SharedBoxed,
+    pub boxed: String,
     #[serde(rename = "deviceId")]
-    pub device_id: SharedDeviceId,
-    pub nonce: SharedNonce,
+    pub device_id: String,
+    pub nonce: String,
     #[serde(rename = "senderPublicKey")]
-    pub sender_public_key: SharedSenderPublicKey,
+    pub sender_public_key: String,
 }
 
 /// `#/$defs/RecoveryWrapPostRequest`
@@ -8844,12 +10712,12 @@ pub struct RecoveryWrapEntry {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RecoveryWrapPostRequest {
-    pub boxed: SharedBoxed,
+    pub boxed: String,
     #[serde(rename = "deviceId")]
-    pub device_id: SharedDeviceId,
-    pub nonce: SharedNonce,
+    pub device_id: String,
+    pub nonce: String,
     #[serde(rename = "senderPublicKey")]
-    pub sender_public_key: SharedSenderPublicKey,
+    pub sender_public_key: String,
 }
 
 /// `#/$defs/RecoveryWrapResponse`
@@ -9181,6 +11049,166 @@ impl RelayViewerLeft {
     pub const TYPE: &'static str = "relay.viewer.left";
 }
 
+/// `#/$defs/ReplyCommandAttach`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandAttach {
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandAttach {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.attach";
+}
+
+/// `#/$defs/ReplyCommandDetach`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandDetach {
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandDetach {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.detach";
+}
+
+/// `#/$defs/ReplyCommandError`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandError {
+    pub message: String,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandError {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.error";
+}
+
+/// `#/$defs/ReplyCommandInfo`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandInfo {
+    pub command: String,
+    pub cwd: String,
+    #[serde(rename = "exitCode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub exit_code: Option<i64>,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "sourceId")]
+    pub source_id: String,
+    pub status: ReplyCommandInfoStatus,
+    #[serde(rename = "terminalId")]
+    pub terminal_id: TerminalId,
+}
+
+/// `ReplyCommandInfo.status`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ReplyCommandInfoStatus {
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "exited")]
+    Exited,
+    #[serde(rename = "stopped")]
+    Stopped,
+}
+
+/// `#/$defs/ReplyCommandInput`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandInput {
+    #[serde(rename = "dataB64")]
+    pub data_b64: String,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandInput {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.input";
+}
+
+/// `#/$defs/ReplyCommandResize`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandResize {
+    pub cols: i64,
+    pub rows: i64,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandResize {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.resize";
+}
+
+/// `#/$defs/ReplyCommandRun`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandRun {
+    pub command: String,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "sourceId")]
+    pub source_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandRun {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.run";
+}
+
+/// `#/$defs/ReplyCommandState`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandState {
+    pub run: ReplyCommandInfo,
+    pub r#type: String,
+}
+
+impl ReplyCommandState {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.state";
+}
+
+/// `#/$defs/ReplyCommandStop`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ReplyCommandStop {
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub r#type: String,
+}
+
+impl ReplyCommandStop {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "reply.command.stop";
+}
+
 /// `#/$defs/RequestCancel`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -9231,6 +11259,107 @@ pub enum RequestCancelledOutcome {
 
 /// `#/$defs/RequestId`
 pub type RequestId = String;
+
+/// `#/$defs/RewindAttachment`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RewindAttachment {
+    pub base64: String,
+    #[serde(rename = "mediaType")]
+    pub media_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
+}
+
+/// `#/$defs/RewindFilePreview`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RewindFilePreview {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub checkpoint: Option<String>,
+    pub files: Vec<RewindFilePreviewFilesItem>,
+    pub omitted: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reason: Option<String>,
+    pub state: RewindFilePreviewState,
+}
+
+/// `RewindFilePreview.files[]`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RewindFilePreviewFilesItem {
+    pub bytes: i64,
+    pub change: RewindFilePreviewFilesItemChange,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub conflict: Option<String>,
+    pub path: String,
+}
+
+/// `RewindFilePreview.files[].change`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum RewindFilePreviewFilesItemChange {
+    #[serde(rename = "restore")]
+    Restore,
+    #[serde(rename = "remove")]
+    Remove,
+}
+
+/// `RewindFilePreview.state`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum RewindFilePreviewState {
+    #[serde(rename = "available")]
+    Available,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+/// `#/$defs/RewindInput`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RewindInput {
+    pub attachments: Vec<RewindAttachment>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub metadata: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub name: Option<String>,
+    #[serde(rename = "queuedId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub queued_id: Option<String>,
+    #[serde(rename = "replyLanguage", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reply_language: Option<String>,
+    pub text: String,
+    #[serde(rename = "userId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub user_id: Option<String>,
+}
+
+/// `#/$defs/RewindRecovery`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RewindRecovery {
+    pub at: BranchPoint,
+    #[serde(rename = "filePreview", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub file_preview: Option<RewindFilePreview>,
+    pub files: String,
+    #[serde(rename = "followUps")]
+    pub follow_ups: Vec<RewindInput>,
+    pub prompt: RewindInput,
+    #[serde(rename = "restoredFiles", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub restored_files: Option<Vec<String>>,
+    #[serde(rename = "retainedQueueCount")]
+    pub retained_queue_count: i64,
+    pub seed: BranchSeed,
+}
+
+impl RewindRecovery {
+    /// The value the artifact pins `files` to.
+    pub const FILES: &'static str = "unavailable";
+}
 
 /// `#/$defs/Role`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -9658,8 +11787,12 @@ pub struct SessionBranch {
     pub machine_id: MachineId,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model: Option<String>,
+    #[serde(rename = "providerSwitch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub provider_switch: Option<bool>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
+    #[serde(rename = "rewindRequestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub rewind_request_id: Option<RequestId>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub seed: Option<BranchSeed>,
     #[serde(rename = "sourceMachineId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -9710,6 +11843,8 @@ pub struct SessionBranchExportResult {
     pub error: Option<String>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(rename = "providerSwitchSupported", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub provider_switch_supported: Option<bool>,
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -9754,6 +11889,8 @@ pub struct SessionBranchOrigin {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionCommands {
+    #[serde(rename = "canSteer", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub can_steer: Option<bool>,
     pub commands: Vec<SlashCommand>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
@@ -9763,6 +11900,63 @@ pub struct SessionCommands {
 impl SessionCommands {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.commands";
+}
+
+/// `#/$defs/SessionContext`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionContext {
+    pub action: SessionContextAction,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionContext {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.context";
+}
+
+/// `SessionContext.action`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionContextAction {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "compact")]
+    Compact,
+    #[serde(rename = "quota")]
+    Quota,
+}
+
+/// `#/$defs/SessionContextResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionContextResult {
+    #[serde(rename = "canCompact")]
+    pub can_compact: bool,
+    #[serde(rename = "canReadQuota")]
+    pub can_read_quota: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub quota: Option<ProviderQuota>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionContextResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.context.result";
 }
 
 /// `#/$defs/SessionDetach`
@@ -9788,6 +11982,8 @@ pub struct SessionErrorData {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub denied: Option<ModeRefusalReason>,
     pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub takeover: Option<String>,
 }
 
 /// `#/$defs/SessionEvent`
@@ -9975,8 +12171,12 @@ pub struct SessionInput {
     pub plugin_origin: Option<PluginTurnOrigin>,
     #[serde(rename = "queueWhenBusy", default = "default_session_input_queue_when_busy")]
     pub queue_when_busy: bool,
+    #[serde(rename = "replyLanguage", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reply_language: Option<String>,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
+    #[serde(default = "default_session_input_steer")]
+    pub steer: bool,
     pub text: String,
     pub r#type: String,
     #[serde(rename = "userId")]
@@ -10225,6 +12425,25 @@ impl SessionQueueClear {
     pub const TYPE: &'static str = "session.queue.clear";
 }
 
+/// `#/$defs/SessionQueueDefer`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionQueueDefer {
+    #[serde(rename = "queuedId")]
+    pub queued_id: QueuedMessageId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionQueueDefer {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.queue.defer";
+}
+
 /// `#/$defs/SessionQueueFlush`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -10259,6 +12478,25 @@ pub struct SessionQueueRemove {
 impl SessionQueueRemove {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.queue.remove";
+}
+
+/// `#/$defs/SessionQueueSteer`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionQueueSteer {
+    #[serde(rename = "queuedId")]
+    pub queued_id: QueuedMessageId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
+impl SessionQueueSteer {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.queue.steer";
 }
 
 /// `#/$defs/SessionRebind`
@@ -10297,6 +12535,112 @@ pub struct SessionRename {
 impl SessionRename {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.rename";
+}
+
+/// `#/$defs/SessionResume`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionResume {
+    #[serde(rename = "clientMsgId")]
+    pub client_msg_id: String,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionResume {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.resume";
+}
+
+/// `#/$defs/SessionRewind`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionRewind {
+    pub action: SessionRewindAction,
+    pub at: BranchPoint,
+    #[serde(rename = "expectedVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub expected_version: Option<String>,
+    #[serde(rename = "fileSelection", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub file_selection: Option<Vec<String>>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    pub r#type: String,
+}
+
+impl SessionRewind {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.rewind";
+}
+
+/// `SessionRewind.action`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionRewindAction {
+    #[serde(rename = "preview")]
+    Preview,
+    #[serde(rename = "apply")]
+    Apply,
+    #[serde(rename = "discard")]
+    Discard,
+}
+
+/// `#/$defs/SessionRewindResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionRewindResult {
+    pub action: SessionRewindResultAction,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub outcome: SessionRewindResultOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub recovery: Option<RewindRecovery>,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "sessionId")]
+    pub session_id: SessionId,
+    #[serde(rename = "sourceSuspended", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub source_suspended: Option<bool>,
+    pub r#type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub version: Option<String>,
+}
+
+impl SessionRewindResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "session.rewind.result";
+}
+
+/// `SessionRewindResult.action`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionRewindResultAction {
+    #[serde(rename = "preview")]
+    Preview,
+    #[serde(rename = "apply")]
+    Apply,
+    #[serde(rename = "discard")]
+    Discard,
+}
+
+/// `SessionRewindResult.outcome`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionRewindResultOutcome {
+    #[serde(rename = "preview")]
+    Preview,
+    #[serde(rename = "applied")]
+    Applied,
+    #[serde(rename = "discarded")]
+    Discarded,
+    #[serde(rename = "error")]
+    Error,
 }
 
 /// `#/$defs/SessionRotateKeyEvent`
@@ -10772,6 +13116,8 @@ pub struct SessionSummary {
     pub mode: Option<SessionMode>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub model: Option<String>,
+    #[serde(rename = "modelSwitchDefers", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub model_switch_defers: Option<bool>,
     #[serde(rename = "modifiedAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub modified_at: Option<Timestamp>,
     #[serde(default = "default_session_summary_name")]
@@ -10782,8 +13128,12 @@ pub struct SessionSummary {
     pub parent_session_id: Option<SessionId>,
     #[serde(rename = "parentToolCallId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub parent_tool_call_id: Option<String>,
+    #[serde(rename = "pendingModel", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub pending_model: Option<String>,
     #[serde(rename = "permissionMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub permission_mode: Option<PermissionMode>,
+    #[serde(rename = "profileId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub profile_id: Option<String>,
     #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub project_id: Option<ProjectId>,
     #[serde(rename = "repoRoot", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -10800,6 +13150,8 @@ pub struct SessionSummary {
     pub state: SessionState,
     pub status: SessionStatus,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub suspension: Option<SessionSummarySuspension>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub title: Option<String>,
     #[serde(rename = "titlePending", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub title_pending: Option<bool>,
@@ -10808,6 +13160,30 @@ pub struct SessionSummary {
     pub vendor: Vendor,
     #[serde(rename = "worktreeId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub worktree_id: Option<WorktreeId>,
+}
+
+/// `SessionSummary.suspension`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionSummarySuspension {
+    pub at: Timestamp,
+    pub reason: SessionSummarySuspensionReason,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    #[serde(rename = "targetSessionId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub target_session_id: Option<SessionId>,
+    #[serde(rename = "targetVendor")]
+    pub target_vendor: Vendor,
+}
+
+/// `SessionSummary.suspension.reason`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum SessionSummarySuspensionReason {
+    #[serde(rename = "provider-switched")]
+    ProviderSwitched,
+    #[serde(rename = "rewound")]
+    Rewound,
 }
 
 /// `#/$defs/SessionTakeover`
@@ -10819,6 +13195,8 @@ pub struct SessionTakeover {
     pub client_msg_id: ClientMsgId,
     #[serde(default = "default_session_takeover_force")]
     pub force: bool,
+    #[serde(default = "default_session_takeover_kill")]
+    pub kill: bool,
     #[serde(rename = "sessionId")]
     pub session_id: SessionId,
     pub r#type: String,
@@ -10890,39 +13268,6 @@ pub enum ShareRole {
     #[serde(rename = "observer")]
     Observer,
 }
-
-/// `#/$defs/Shared_avatar`
-pub type SharedAvatar = String;
-
-/// `#/$defs/Shared_boxed`
-pub type SharedBoxed = String;
-
-/// `#/$defs/Shared_cols`
-pub type SharedCols = i64;
-
-/// `#/$defs/Shared_cols_2`
-pub type SharedCols2 = i64;
-
-/// `#/$defs/Shared_deviceId`
-pub type SharedDeviceId = String;
-
-/// `#/$defs/Shared_fenceEpoch`
-pub type SharedFenceEpoch = i64;
-
-/// `#/$defs/Shared_nonce`
-pub type SharedNonce = String;
-
-/// `#/$defs/Shared_rows`
-pub type SharedRows = i64;
-
-/// `#/$defs/Shared_senderPublicKey`
-pub type SharedSenderPublicKey = String;
-
-/// `#/$defs/Shared_url`
-pub type SharedUrl = String;
-
-/// `#/$defs/Shared_writerId`
-pub type SharedWriterId = String;
 
 /// `#/$defs/ShellActivity`
 ///
@@ -11052,14 +13397,14 @@ impl ShellError {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellInfo {
-    pub cols: SharedCols2,
+    pub cols: i64,
     pub controlling: bool,
     #[serde(rename = "createdAt")]
     pub created_at: String,
     pub cwd: String,
     #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub project_id: Option<ProjectId>,
-    pub rows: SharedRows,
+    pub rows: i64,
     pub shell: String,
     #[serde(rename = "terminalId")]
     pub terminal_id: TerminalId,
@@ -11118,7 +13463,7 @@ impl ShellListResult {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellOpen {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub cols: Option<SharedCols2>,
+    pub cols: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub cwd: Option<String>,
     #[serde(rename = "projectId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -11126,7 +13471,7 @@ pub struct ShellOpen {
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub rows: Option<SharedRows>,
+    pub rows: Option<i64>,
     pub r#type: String,
 }
 
@@ -11191,8 +13536,8 @@ impl ShellPtyTarget {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellResize {
-    pub cols: SharedCols2,
-    pub rows: SharedRows,
+    pub cols: i64,
+    pub rows: i64,
     pub target: ShellPtyTarget,
     pub r#type: String,
 }
@@ -11207,10 +13552,10 @@ impl ShellResize {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShellSnapshot {
-    pub cols: SharedCols2,
+    pub cols: i64,
     #[serde(rename = "dataB64")]
     pub data_b64: String,
-    pub rows: SharedRows,
+    pub rows: i64,
     pub seq: i64,
     #[serde(rename = "terminalId")]
     pub terminal_id: TerminalId,
@@ -11495,7 +13840,7 @@ pub struct SpawnArgs {
     #[serde(rename = "adapterId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub adapter_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub cols: Option<SharedCols>,
+    pub cols: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -11508,8 +13853,10 @@ pub struct SpawnArgs {
     pub model: Option<String>,
     #[serde(rename = "permissionMode", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub permission_mode: Option<PermissionMode>,
+    #[serde(rename = "profileId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub profile_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub rows: Option<SharedCols>,
+    pub rows: Option<i64>,
     /// Keys the protocol does not model, carried through untouched (`z.passthrough()`).
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
@@ -12165,7 +14512,7 @@ pub struct UplinkHello {
     #[serde(rename = "defaultName", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub default_name: Option<String>,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub fence_epoch: Option<SharedFenceEpoch>,
+    pub fence_epoch: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub models: Option<MachineModelsField>,
     /// **Degrades instead of failing.** An unrecognised value reads as `None` rather than
@@ -12177,7 +14524,7 @@ pub struct UplinkHello {
     pub sessions: Vec<RegistrySession>,
     pub r#type: String,
     #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub writer_id: Option<SharedWriterId>,
+    pub writer_id: Option<String>,
 }
 
 impl UplinkHello {
@@ -12373,6 +14720,8 @@ pub type UserId = String;
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct UserMessageData {
+    #[serde(rename = "clientMsgId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub client_msg_id: Option<ClientMsgId>,
     #[serde(rename = "fullText", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub full_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -12384,6 +14733,10 @@ pub struct UserMessageData {
     pub origin: Option<AutomationOrigin>,
     #[serde(rename = "pluginOrigin", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub plugin_origin: Option<PluginTurnOrigin>,
+    #[serde(rename = "replyCommandRunId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reply_command_run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub steer: Option<bool>,
     pub text: String,
     #[serde(rename = "userId")]
     pub user_id: UserId,
@@ -12636,7 +14989,8 @@ pub struct VcsRemoteResultIssuesItem {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub state: Option<String>,
     pub title: String,
-    pub url: SharedUrl,
+    /// `format: uri` in the artifact — asserted by nobody.
+    pub url: String,
 }
 
 /// `VcsRemoteResult.prs[]`
@@ -12648,7 +15002,8 @@ pub struct VcsRemoteResultPrsItem {
     pub branch: Option<String>,
     pub number: i64,
     pub title: String,
-    pub url: SharedUrl,
+    /// `format: uri` in the artifact — asserted by nobody.
+    pub url: String,
 }
 
 /// `#/$defs/VcsRepoSummary`
@@ -12682,6 +15037,59 @@ pub struct VcsRepoSummary {
     pub session_commits_complete: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub upstream: Option<String>,
+}
+
+/// `#/$defs/VcsStatusAnswer`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsStatusAnswer {
+    pub applies: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub files: Option<Vec<FileStatusEntry>>,
+}
+
+/// `#/$defs/VcsStatusRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsStatusRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub ignored: Option<bool>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub root: String,
+    pub r#type: String,
+}
+
+impl VcsStatusRequest {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "vcs.status";
+}
+
+/// `#/$defs/VcsStatusResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VcsStatusResult {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub error: Option<String>,
+    pub files: Vec<FileStatusEntry>,
+    pub kind: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub root: String,
+    pub r#type: String,
+}
+
+impl VcsStatusResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "vcs.status.result";
 }
 
 /// `#/$defs/VcsSummaryCmd`
@@ -12750,7 +15158,7 @@ pub struct VendorUnavailable {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Viewer {
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub avatar: Option<SharedAvatar>,
+    pub avatar: Option<String>,
     pub name: DisplayName,
     #[serde(rename = "userId")]
     pub user_id: UserId,
@@ -12922,6 +15330,10 @@ pub type WorktreeId = String;
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WorktreeInfo {
+    #[serde(rename = "diskBytes", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub disk_bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub idle: Option<bool>,
     #[serde(rename = "isPrimary")]
     pub is_primary: bool,
     #[serde(rename = "lastActivityAt", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -12972,6 +15384,8 @@ pub enum WorktreeLifecycleChange {
 pub struct WorktreeListCmd {
     #[serde(rename = "projectId")]
     pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub sizes: Option<bool>,
     pub r#type: String,
 }
 
@@ -13037,6 +15451,8 @@ pub struct WorktreeRemoveCmd {
     pub delete_ref: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub force: Option<bool>,
+    #[serde(rename = "onlyIfIdle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub only_if_idle: Option<bool>,
     #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub request_id: Option<RequestId>,
     pub r#type: String,
@@ -13100,9 +15516,9 @@ impl WorktreeStatusEvent {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WriterLease {
     #[serde(rename = "fenceEpoch")]
-    pub fence_epoch: SharedFenceEpoch,
+    pub fence_epoch: i64,
     #[serde(rename = "writerId")]
-    pub writer_id: SharedWriterId,
+    pub writer_id: String,
 }
 
 /// `#/$defs/WriterLeaseFields`
@@ -13111,9 +15527,9 @@ pub struct WriterLease {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WriterLeaseFields {
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub fence_epoch: Option<SharedFenceEpoch>,
+    pub fence_epoch: Option<i64>,
     #[serde(rename = "writerId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub writer_id: Option<SharedWriterId>,
+    pub writer_id: Option<String>,
 }
 
 // ---- `.default()` values, copied verbatim from the artifact ----
@@ -13131,6 +15547,16 @@ fn default_archive_info_current_key_id() -> f64 {
 /// `ArchiveKeyWrapPostRequest.keyId`'s `default` in the artifact: `0`.
 fn default_archive_key_wrap_post_request_key_id() -> i64 {
     serde_json::from_str("0").expect("artifact default parses as its own field type")
+}
+
+/// `AuthConfigResponse.clerkEnabled`'s `default` in the artifact: `false`.
+fn default_auth_config_response_clerk_enabled() -> bool {
+    serde_json::from_str("false").expect("artifact default parses as its own field type")
+}
+
+/// `AuthConfigResponse.localLoginEnabled`'s `default` in the artifact: `true`.
+fn default_auth_config_response_local_login_enabled() -> bool {
+    serde_json::from_str("true").expect("artifact default parses as its own field type")
 }
 
 /// `AuthKeyCreateRequest.maxUses`'s `default` in the artifact: `1`.
@@ -13223,6 +15649,11 @@ fn default_session_input_queue_when_busy() -> bool {
     serde_json::from_str("false").expect("artifact default parses as its own field type")
 }
 
+/// `SessionInput.steer`'s `default` in the artifact: `false`.
+fn default_session_input_steer() -> bool {
+    serde_json::from_str("false").expect("artifact default parses as its own field type")
+}
+
 /// `SessionRebind.acceptTier`'s `default` in the artifact: `"T0"`.
 fn default_session_rebind_accept_tier() -> RebindTier {
     serde_json::from_str("\"T0\"").expect("artifact default parses as its own field type")
@@ -13250,6 +15681,11 @@ fn default_session_summary_state() -> SessionState {
 
 /// `SessionTakeover.force`'s `default` in the artifact: `false`.
 fn default_session_takeover_force() -> bool {
+    serde_json::from_str("false").expect("artifact default parses as its own field type")
+}
+
+/// `SessionTakeover.kill`'s `default` in the artifact: `false`.
+fn default_session_takeover_kill() -> bool {
     serde_json::from_str("false").expect("artifact default parses as its own field type")
 }
 
@@ -13281,6 +15717,8 @@ mod default_selfcheck {
     fn every_default_parses_as_its_field_type() {
         let _ = super::default_archive_info_current_key_id();
         let _ = super::default_archive_key_wrap_post_request_key_id();
+        let _ = super::default_auth_config_response_clerk_enabled();
+        let _ = super::default_auth_config_response_local_login_enabled();
         let _ = super::default_auth_key_create_request_max_uses();
         let _ = super::default_auth_key_create_request_role();
         let _ = super::default_binding_changed_data_lost();
@@ -13299,12 +15737,14 @@ mod default_selfcheck {
         let _ = super::default_session_attach_from_seq();
         let _ = super::default_session_input_mentions();
         let _ = super::default_session_input_queue_when_busy();
+        let _ = super::default_session_input_steer();
         let _ = super::default_session_rebind_accept_tier();
         let _ = super::default_session_rebind_interrupt();
         let _ = super::default_session_spawn_args();
         let _ = super::default_session_summary_name();
         let _ = super::default_session_summary_state();
         let _ = super::default_session_takeover_force();
+        let _ = super::default_session_takeover_kill();
         let _ = super::default_shell_snapshot_truncated();
         let _ = super::default_uplink_hello_capabilities();
         let _ = super::default_workspace_invite_request_role();

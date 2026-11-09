@@ -100,6 +100,67 @@ Beyond Docker, TLS termination needs two things that are not in this repo:
 Neither applies if you are only testing locally; see
 [Testing TLS without a domain](#testing-tls-without-a-domain).
 
+## Clerk login
+
+Self-hosted relays default to local email/password login. Clerk is optional:
+
+| Setting | Result |
+| --- | --- |
+| No Clerk settings | Local passwords only |
+| Clerk settings, auth mode unset or `mixed` | Clerk and local passwords |
+| Clerk settings, `CADRE_API_AUTH_MODE=clerk` | Clerk only |
+| `CADRE_API_DEPLOYMENT=official` | Requires Clerk only; startup refuses local/mixed modes |
+
+Create a **confidential web OAuth application for CADRE** in Clerk. Enable the authorization
+code grant, PKCE, and scopes `openid profile email`. Register the exact redirect URI
+`<WEB_BASE_URL>/auth/clerk/callback`. Use CADRE's own client credentials, not a desktop/public
+OAuth client or another product's credentials. Set these on every API replica:
+
+```dotenv
+CADRE_CLERK_ISSUER=https://clerk.alayalab.ai
+CADRE_CLERK_CLIENT_ID=<cadre-web-client-id>
+CADRE_CLERK_CLIENT_SECRET=<cadre-web-client-secret>
+CADRE_API_AUTH_MODE=mixed
+```
+
+The API exchanges codes and reads identity from the configured issuer's userinfo over HTTPS.
+It keeps its own CADRE tokens, device keys, authorization epochs and suspension rules. Provider
+tokens are not persisted. API replicas use the shared signing seed to encrypt short-lived OAuth
+cookies; rotating that seed invalidates in-flight browser attempts, which can be retried.
+
+For the official relay, set the three Clerk credentials in `.env`, then apply the official policy:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.official.yml up -d --build
+```
+
+This override enforces `CADRE_API_DEPLOYMENT=official` and `CADRE_API_AUTH_MODE=clerk`.
+Login, registration, email verification/reclaim and ALTCHA acquisition routes are refused in
+Clerk-only mode. Existing refresh tokens, device-key authentication and machine enrollment remain
+valid. New desktop/CLI sign-ins use browser device approval. CADRE mail and ALTCHA are unnecessary
+in this mode; remove unused SMTP/verification settings from the example. A mixed public relay
+still needs the local registration guards described below.
+
+**Migrate existing accounts before switching to Clerk-only.** The service never links an
+existing account by email. On historical non-verifying relays, an email address did not prove
+ownership. After independently verifying both the CADRE account owner and their immutable Clerk
+subject, run on the migrated API:
+
+```sh
+docker compose exec cadre-api /cadre-api admin link-clerk -issuer https://clerk.alayalab.ai -subject <verified-clerk-user-id> <cadre-account-id-or-email>
+```
+
+The link preserves the account, workspaces and encryption keys, is idempotent for the same
+binding, and refuses reassignment. Use the exact issuer configured on the API. An unlinked
+Clerk identity with an existing CADRE email is refused with an operator-linking message.
+Users without a verified email can create a passwordless CADRE account too.
+
+Clerk does not hold CADRE recovery keys. Users must retain their first-device recovery code or
+exported key, or approve from another device. Passwordless account deletion is available at
+`<WEB_BASE_URL>/account` after a separate Clerk confirmation bound to the signed-in CADRE account.
+Switching Clerk accounts during confirmation is refused. Deletion removes the CADRE binding,
+not the external Clerk account.
+
 ## Run
 
 1. `cp .env.example .env` and fill in real values. **Every secret the example ships is
@@ -444,7 +505,10 @@ never decrypts the relay's traffic:
 
 This replaces `nginx/relay.example.com.conf`, the vhost that terminated TLS in nginx and
 proxied plain HTTP to caddy. That shape needed a second certificate for the same name, and it
-put CORS into nginx. CORS now lives in the Caddyfile, so every shape gets it.
+put CORS into nginx. CORS now lives in the Caddyfile, so every shape gets it, and the vhost no
+longer adds any of its own: two proxies both adding `Access-Control-Allow-Origin` gave every real
+response the header twice, which browsers refuse. The allow-list covers the desktop app's and the
+phone app's webview origins.
 
 Steps:
 
@@ -652,6 +716,35 @@ Independent of the switch and always on: the request limiter
 (`rate-limit-store=redis` when Redis is configured, so the limit holds across replicas)
 and the relay's per-address socket cap (`sockets=`). See `.env.example` for both.
 
+### Relay-held keys (`CADRE_RELAY_GRANT_KEY`)
+
+Off by default. With an ed25519 key set (`CADRE_RELAY_GRANT_KEY`, or a file named by
+`CADRE_RELAY_GRANT_KEY_FILE`), `cadre-relay` becomes one more holder of every machine and session
+key in a **trusted** workspace (#980): daemons seal their keys to it, and `GET /machines/{id}/keys`
+re-seals them to any reader the relay's authorization admits. A reader then never sits connected
+with nothing to decrypt because a daemon missed one of their devices.
+
+Session **archives** in those workspaces are covered too: the daemon also wraps each archive key to
+the relay, and `GET /archives/{id}/contents` re-seals it to any reader the archive routes admit
+(the producing machine's permissions, then the workspace role), so an archive stays readable to its
+members — and to an owner who has lost their recovery key — without a per-device grant. Archives in
+an untrusted workspace, and every archive on a relay without this key, are untouched.
+
+What it costs: the relay can read the session traffic **and the archived transcripts** of trusted
+workspaces. That is what `trustMode: "trusted"` already trusts it with, but it is no longer only a
+policy, so update the privacy notice you publish before you turn it on — including what it says
+about archives. Every node must share one key. Changing it makes every daemon rotate its keys
+(live keys, and each active archive moves to a new epoch), and removing it does the same. After a
+change the relay can no longer serve archive epochs sealed to the old key; readers keep whatever
+other key material they had for them.
+
+The hosted relay at `cadre.tc-imba.com` does **not** set this key (owner decision, 2026-10-26): it
+stays off there until the hosted privacy notice is updated and signed off. Self-hosters can opt in.
+
+Generate one with `openssl rand -base64 32`. A malformed value, or both variables set, stops the
+service, and the message never quotes the key. The design is
+[`2026-10-26-relay-held-keys-design.md`](../docs/superpowers/specs/2026-10-26-relay-held-keys-design.md).
+
 ### Device-key proof (`CADRE_API_REQUIRE_KEY_PROOF`)
 
 When a client binds a device key to an account (`POST /auth/devices`, `/auth/device/start`), it
@@ -666,6 +759,25 @@ they would get a failed sign-in instead. The CLI does not read the floor, so an 
 fails at `cadre login <relay-url>` with `key proof required`, and the fix is to update it. See
 [Relay compatibility](../docs/releasing.md#relay-compatibility-minclientversion) in
 `docs/releasing.md` for the order.
+
+**What the proof signs (#995 §2).** From 0.3.0 a client signs
+`cadre-key-binding:v1:<route>:<publicKey>:<nonce>` rather than the bare nonce, so a binding proof
+can never be replayed as a sign-in signature, or the reverse. The relay still accepts the
+bare-nonce form older clients send, and logs `legacy key proof accepted route=…` each time it does.
+It stops accepting that form once `minClientVersion` reaches `KeyBindingProofSince` (0.3.0), so the
+floor raise in `docs/releasing.md` ends the window and needs no setting of its own. A 0.3.0 client
+talking to a relay older than this retries once with the bare form when the relay answers
+`key proof invalid`.
+
+### Machine enrolment proof (`CADRE_API_REQUIRE_ENROLL_PROOF`)
+
+`POST /enroll/machine` accepts an optional `proof` that the caller holds the machine key being
+enrolled, signed over the `enroll-machine` transcript above. `cadre-api` always checks a proof
+that is sent, before it spends the auth key. `CADRE_API_REQUIRE_ENROLL_PROOF=true` also refuses an
+enrolment that carries none. The default is `false`, because CLI and desktop builds before 0.3.0
+send no proof. This is a separate switch from `CADRE_API_REQUIRE_KEY_PROOF` on purpose: that one is
+safe for every client at 0.2.18 or later, and those clients do not send an enrolment proof. Turn it
+on only once `minClientVersion` is 0.3.0 or later.
 
 ### Secrets are checked, not trusted
 
@@ -799,6 +911,24 @@ every archive upload is the failure this is built to prevent:
 `deploy/archive-guard.test.sh` pins each row, and `deploy-drill.yml` runs it.
 `services-image.yml` starts Garage from the pinned image, runs `garage-init.sh` twice (the
 second run must change nothing) and boots the registry against it.
+
+#### Archive retention (`archiveRetentionDays`)
+
+Each workspace has an **`archiveRetentionDays`** setting, set by a workspace owner or admin with
+`PUT /workspaces/{id}/archive-settings`. It is kept and enforced (#169 §D, decided 2026-10-26):
+
+- **Units: whole days**, counted from the archive's **last write** (`updatedAt`), not from when it
+  was created. A session still being written to is never expired. An archive last written exactly
+  N days ago is deleted on the next sweep; one written more recently is kept.
+- **`0` means keep forever.** It is the default, and a workspace that never set it loses nothing.
+  Negative values are refused with 400; any positive value is accepted. A value above 106,751
+  days (about 292 years) is stored but also keeps forever.
+- **It takes effect only when `CADRE_RELAY_ARCHIVE_GC=true`.** The relay's sweep enforces it, on
+  start and then every `ARCHIVE_GC_INTERVAL_MS` (default one hour). With the flag off, the value is
+  still accepted and stored, but nothing deletes anything: the startup line says so, and `/health`
+  reports `"archivegc": "disabled"` (see [Health](#health)).
+- A workspace's setting only ever deletes **that workspace's** archives: the archive row, its
+  chunk and projection objects in the bucket, and nothing belonging to another workspace.
 
 ### The browser UI
 

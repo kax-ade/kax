@@ -67,8 +67,10 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+pub mod atif;
 pub mod availability;
 pub mod branch;
+mod child_lifetime;
 pub mod claude;
 pub mod claude_host;
 pub mod claude_tail;
@@ -77,15 +79,19 @@ pub mod codex_app_server;
 pub mod codex_tail;
 pub mod commands;
 pub mod contract;
+pub mod facts;
 pub mod history;
 pub mod jsonrpc;
+pub mod media;
 pub mod mirror;
 pub mod models;
 pub mod path_search;
 pub mod plan;
 pub mod portable;
+pub mod provider_auth;
 pub mod pty;
 pub mod queue;
+pub mod rewind;
 pub mod search;
 pub mod testing;
 pub mod types;
@@ -96,6 +102,8 @@ pub use models::{model_catalog, ModelCatalog};
 pub use queue::{EventSink, Events};
 pub use types::{
     AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
-    NormalizedEvent, PtyChannel, SpawnOptions, Subscription,
+    AutoAllow, NormalizedEvent, PtyChannel, SpawnOptions, Subscription,
 };
 pub use version::{Drift, VendorVersion, VersionProbe, VersionReport};
+
+mod provider_quota;

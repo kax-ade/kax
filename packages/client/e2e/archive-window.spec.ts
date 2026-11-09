@@ -139,7 +139,9 @@ test("a window step keeps the reader's place even when the content reflowed whil
   // Standing in the band asks for the step, because the scroll *is* the request. Retried: the reader
   // starts at the end, and a `scroll` is dispatched once per frame with wherever the box ended up.
   await expect(async () => {
-    await viewport.evaluate((el, top) => { el.scrollTop = top; }, READER_AT);
+    // The reader's wheel before the move: a transcript stops following its end only for the reader's
+    // own input, and a bare `scrollTop` write is what a layout clamp looks like (`readerIsScrolling`).
+    await viewport.evaluate((el, top) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = top; }, READER_AT);
     await frame(page);
     expect(await page.evaluate(() => window.__cadreArchiveGate?.pending ?? 0)).toBeGreaterThanOrEqual(1);
   }).toPass({ timeout: 5_000 });
@@ -245,7 +247,7 @@ test("a window step keeps the reader's place when the reflow lands in the same t
   expect(await page.evaluate(() => window.__cadreArchiveGate!.pending)).toBe(0);
 
   await expect(async () => {
-    await viewport.evaluate((el, top) => { el.scrollTop = top; }, READER_AT);
+    await viewport.evaluate((el, top) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = top; }, READER_AT);
     await frame(page);
     expect(await page.evaluate(() => window.__cadreArchiveGate?.pending ?? 0)).toBeGreaterThanOrEqual(1);
   }).toPass({ timeout: 5_000 });

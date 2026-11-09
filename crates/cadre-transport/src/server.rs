@@ -53,7 +53,7 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use cadre_protocol::generated::{
-    BinaryFrameHeader, ClientCommand, DaemonEvent, DaemonProtocolMismatch,
+    BinaryFrameHeader, ClientCommand, DaemonChallengeResult, DaemonEvent, DaemonProtocolMismatch,
 };
 use futures::{SinkExt, StreamExt};
 use subtle::ConstantTimeEq;
@@ -261,6 +261,11 @@ pub struct TransportServerOptions {
     /// than in the protocol. `cadred` sets it by default (#746); only `CADRE_REQUIRE_TOKEN=0` and
     /// the tests leave it `None`.
     pub require_token: Option<String>,
+    /// The key the daemon identity challenge (#995 §1) is answered with. `None` falls back to
+    /// [`Self::require_token`]; `cadred` sets it to its token **always**, so a daemon started with
+    /// `CADRE_REQUIRE_TOKEN=0` can still prove it is the daemon `daemon.lock` names. With neither
+    /// set, the challenge is not answered, which a client treats as "cannot prove itself".
+    pub identity_key: Option<String>,
     /// The protocol version this daemon speaks. Defaults to [`PROTOCOL_VERSION`]; injectable so
     /// the gate is testable without shipping two builds.
     pub protocol_version: Option<String>,
@@ -291,6 +296,7 @@ impl std::fmt::Debug for TransportServerOptions {
             .field("on_error", &self.on_error.is_some())
             // Never the token itself: this type ends up in a daemon's debug log.
             .field("require_token", &self.require_token.is_some())
+            .field("identity_key", &self.identity_key.is_some())
             .field("protocol_version", &self.protocol_version)
             .field("require_protocol_version", &self.require_protocol_version)
             .field("origin_policy", &self.origin_policy)
@@ -482,6 +488,9 @@ fn spawn_connection(
     alive: mpsc::Sender<()>,
     pre_auth_permit: PreAuthSlot,
 ) {
+    // The port this connection reached, read from the socket: it is what the identity challenge
+    // binds (#995 §1), so a listener on one port cannot pass off another port's answer.
+    let local_port = stream.local_addr().map_or(options.port, |addr| addr.port());
     tokio::spawn(async move {
         let _alive = alive;
         // The upgrade races shutdown, and that is not tidiness. `accept_async` waits for HTTP
@@ -520,8 +529,16 @@ fn spawn_connection(
                 // The peer address is read **from the accepted socket, once, before any frame** —
                 // so it describes the connection rather than anything the peer went on to claim.
                 let peer = peer.map(|addr| addr.ip().to_string());
-                serve_upgraded_holding(host, options, ws, peer, shutdown, Some(pre_auth_permit))
-                    .await;
+                serve_upgraded_holding(
+                    host,
+                    options,
+                    ws,
+                    peer,
+                    local_port,
+                    shutdown,
+                    Some(pre_auth_permit),
+                )
+                .await;
             }
             Err(err) => report(options.on_error.as_ref(), &ServerError::Handshake(err)),
         }
@@ -588,7 +605,8 @@ pub async fn serve_upgraded<S>(
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
 {
-    serve_upgraded_holding(host, options, ws, peer, shutdown, None).await;
+    let local_port = options.port;
+    serve_upgraded_holding(host, options, ws, peer, local_port, shutdown, None).await;
 }
 
 /// [`serve_upgraded`], holding one of the server's unauthenticated-connection slots until the
@@ -598,6 +616,7 @@ async fn serve_upgraded_holding<S>(
     options: Arc<TransportServerOptions>,
     ws: WebSocketStream<S>,
     peer: Option<String>,
+    local_port: u16,
     mut shutdown: watch::Receiver<bool>,
     mut pre_auth_permit: Option<PreAuthSlot>,
 ) where
@@ -625,6 +644,19 @@ async fn serve_upgraded_holding<S>(
     ));
 
     let required = options.require_token.clone();
+    let identity_key = options
+        .identity_key
+        .clone()
+        .or_else(|| options.require_token.clone());
+    // The pre-auth `daemon.info` goes out through this, which blanks the nonce and the paths
+    // (#995 §1). An authenticated one uses `ctx` and is whole.
+    let pre_auth_ctx = Arc::new(ReplyContext::new(
+        connection_id.clone(),
+        is_loopback_address(peer.as_deref()),
+        Arc::new(RedactingChannel {
+            inner: Arc::clone(&channel) as Arc<dyn ReplyChannel>,
+        }) as Arc<dyn ReplyChannel>,
+    ));
     // `require_protocol_version` also makes the hello mandatory. Without this, turning the flag on
     // would refuse a client that declares the wrong version while letting through one that
     // declares none by never saying hello at all — a gate you can walk around is not a gate. It has
@@ -668,6 +700,8 @@ async fn serve_upgraded_holding<S>(
     // The one pre-auth command is answerable once. A peer that pipelines `daemon.info` and never
     // reads would otherwise make the daemon queue answers for as long as it cared to (#874).
     let mut pre_auth_info_answered = false;
+    // The identity challenge is answered once per connection, like the pre-auth `daemon.info`.
+    let mut challenge_answered = false;
 
     loop {
         tokio::select! {
@@ -724,6 +758,34 @@ async fn serve_upgraded_holding<S>(
                     }
                     Message::Text(text) => {
                         let Some(command) = decode_client_frame(text.as_str()) else { continue };
+                        // Answered by the transport itself, before or after authentication, and
+                        // never handed to the host: it proves this process holds the token without
+                        // the client having to send it (#995 §1). Answering authenticates nothing.
+                        if let ClientCommand::DaemonChallengeCmd(challenge) = &command {
+                            // The schema's bound (`DaemonChallengeCmd.nonce`, 16..=128), enforced
+                            // here because the generated decoder checks only the type: an
+                            // unauthenticated peer must not have a megabyte nonce MACed and echoed.
+                            let sized = (crate::identity::CHALLENGE_NONCE_MIN
+                                ..=crate::identity::CHALLENGE_NONCE_MAX)
+                                .contains(&challenge.nonce.len());
+                            if sized && !challenge_answered {
+                                challenge_answered = true;
+                                if let Some(key) = identity_key.as_deref() {
+                                    channel.reply(&DaemonEvent::DaemonChallengeResult(
+                                        DaemonChallengeResult {
+                                            r#type: DaemonChallengeResult::TYPE.to_owned(),
+                                            nonce: challenge.nonce.clone(),
+                                            proof: crate::identity::identity_proof(
+                                                key,
+                                                local_port,
+                                                &challenge.nonce,
+                                            ),
+                                        },
+                                    ));
+                                }
+                            }
+                            continue;
+                        }
                         if let ClientCommand::ClientHello(hello) = &command {
                             if let Some(required) = required.as_deref() {
                                 if !token_matches(hello.token.as_deref(), required) {
@@ -795,6 +857,8 @@ async fn serve_upgraded_holding<S>(
                         if !authenticated {
                             if pre_auth_info_answered || !is_pre_auth_command(&command) { continue; }
                             pre_auth_info_answered = true;
+                            host.handle(command, &pre_auth_ctx);
+                            continue;
                         }
                         dispatched_any = true;
                         host.handle(command, &ctx);
@@ -850,6 +914,34 @@ fn subscribe(host: &dyn SessionHost, ctx: &Arc<ReplyContext>) -> Subscription {
     host.on_event(Arc::new(move |event: &DaemonEvent| {
         ctx.reply(event);
     }))
+}
+
+/// The channel a pre-auth `daemon.info` is answered through: the nonce, `stateDir` and `logFile`
+/// become [`cadre_protocol::DAEMON_INFO_REDACTED`] (#995 §1). Before this, the nonce was the one
+/// thing a client could check a listener against, and anyone could read it; now only the token
+/// proves identity, and the nonce is kept for an authenticated caller. Every other event passes
+/// through unchanged, though nothing else is answered before authentication.
+struct RedactingChannel {
+    inner: Arc<dyn ReplyChannel>,
+}
+
+impl ReplyChannel for RedactingChannel {
+    fn reply(&self, event: &DaemonEvent) {
+        if let DaemonEvent::DaemonInfoResult(info) = event {
+            let mut info = info.clone();
+            let redacted = cadre_protocol::DAEMON_INFO_REDACTED.to_owned();
+            info.nonce.clone_from(&redacted);
+            info.state_dir.clone_from(&redacted);
+            info.log_file = redacted;
+            self.inner.reply(&DaemonEvent::DaemonInfoResult(info));
+            return;
+        }
+        self.inner.reply(event);
+    }
+
+    fn buffered_bytes(&self) -> Option<u64> {
+        self.inner.buffered_bytes()
+    }
 }
 
 /// Compare a presented token with the required one in time independent of where they differ

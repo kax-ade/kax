@@ -16,6 +16,7 @@ import {
   AttachmentPrimitive,
   ComposerPrimitive,
   useAuiState,
+  useAui,
   MessagePrimitive,
   ThreadPrimitive,
   unstable_useThreadMessageIds,
@@ -44,17 +45,21 @@ import { DEFAULT_LOG_LEVEL, type LogLevel } from "./levels.js";
 import { AssistantPart, USER_PART_COMPONENTS, resolveUserTurn, useUserTurn, type CadrePluginOrigin } from "./parts.js";
 import { RoundBlock, useRoundState } from "./Round.js";
 import { RoundNav } from "./RoundNav.js";
-import { RoundHistoryContext, type RoundHistoryState } from "./roundHistory.js";
+import { RoundHistoryContext, indexedRoundSummary, roundMessageKey, type RoundHistoryState } from "./roundHistory.js";
 import { VIEWPORT_ATTR } from "./useAnchoredToggle.js";
 import {
   indexRounds,
   planAgentRun,
+  roundSummaryAt,
   splitRounds,
   type Round,
   type RoundMessageLike,
   type RoundStub,
+  type RoundSummary,
 } from "./rounds.js";
 import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./scroll-anchor.js";
+import { evidenceComposers, type EvidenceComposerRegistration } from "../../evidence/composer.js";
+import type { EvidenceScope } from "../../evidence/schema.js";
 import { ToolRun } from "./ToolRun.js";
 import { summarizeRun, thinkingHeadline } from "./tool-kind.js";
 import { MessageActions, messageText } from "./MessageActions.js";
@@ -63,9 +68,15 @@ import { FileLinkProvider } from "./fileLinks.js";
 import { TranscriptSessionProvider } from "./transcriptSession.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 import { responseIdentities, type ResponseIdentity } from "./responseIdentity.js";
+import { Tooltip } from "../ui/tooltip.js";
+import { isVideoReference } from "./videoReference.js";
+import { VideoReferencePreview } from "./VideoReferencePreview.js";
+import { usePlanReview } from "../PlanReview.js";
 
 const ResponseIdentityContext = createContext<{ identities: Map<number, ResponseIdentity>; fallback: ResponseIdentity }>({ identities: new Map(), fallback: {} });
 const EMPTY_IDENTITY: ResponseIdentity = {};
+const EvidenceComposerGate = createContext<{ blocked: boolean; problem?: string }>({ blocked: false });
+export interface TranscriptEvidenceBinding { scope: EvidenceScope; current(): boolean }
 
 /**
  * The transcript, mounted on assistant-ui (spec §8).
@@ -103,12 +114,12 @@ const EMPTY_IDENTITY: ResponseIdentity = {};
  */
 const IDENTITY = (message: ConverterMessage): ConverterMessage => message;
 
-function firstText(message: AppendMessage): string {
-  return message.content
+function firstText(message: AppendMessage, trim = true): string {
+  const text = message.content
     .filter((part): part is { type: "text"; text: string } => part.type === "text")
     .map((part) => part.text)
-    .join("")
-    .trim();
+    .join("");
+  return trim ? text.trim() : text;
 }
 
 /**
@@ -185,6 +196,107 @@ const WINDOW_SLACK = 40;
 const AT_BOTTOM_PX = 32;
 
 /**
+ * How long after the reader's last input on a transcript a scroll away from its end is still
+ * theirs. See {@link readerIsScrolling}. A held pointer counts for as long as it is held.
+ */
+const READER_INPUT_MS = 800;
+
+/** Keys that scroll a focused scroll box. Typing in a text field is not a reason to stop following. */
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " ", "Tab"]);
+
+/**
+ * **Only the reader stops a transcript following its end.**
+ *
+ * A `scroll` event cannot say who moved the viewport, and two very different things move it away
+ * from the end: the reader, and **the browser clamping** `scrollTop` when the content gets shorter
+ * for a moment. The clamp's event is delivered a frame later, by which time the content may have
+ * grown back - so it reads exactly like a scroll-up. Measured against a real daemon tailing a
+ * mirrored Claude session (`e2e/mirror-follows-tail.spec.ts`): the transcript collapses and regrows
+ * within ~25ms whenever the round-history view re-reads its index or a round folds and unfolds, the
+ * clamp's event arrived 348-700px from the end, and both this file's listener and assistant-ui's
+ * took it for the reader leaving and stopped following - so every later tool call and paragraph of
+ * a live session landed off-screen.
+ *
+ * Telling a clamp from a scroll by the geometry was tried first and is unsound: a shrink and regrow
+ * between two `scroll` events leaves the endpoints identical. What a reader does that a clamp never
+ * does is **touch the transcript**: a wheel, a touch, a pointer press or drag (held until release -
+ * a scrollbar drag can outlast any window), a scroll key or a focus move inside it, or a press on
+ * its round rail, which scrolls the viewport from beside it. So while following, a move away from
+ * the end with none of that behind it is put back, and only the reader's own move ends it.
+ *
+ * **Per viewport**, so scrolling one open transcript cannot excuse a clamp in another. Listeners are
+ * document-level and registered once, filtered to the transcript each event is aimed at.
+ *
+ * **What it cannot hear**, accepted knowingly: a browser's own find-in-page (the browser client's
+ * Cmd+F; the desktop webview has none) and a screen reader's virtual cursor can scroll the page
+ * without any DOM event. While a transcript is following its end, such a scroll is put back. A reader
+ * who first scrolls the transcript themselves, or is not at the end, is unaffected.
+ * `docs/known-limitations.md` says so.
+ */
+const readerInputAt = new WeakMap<Element, number>();
+const heldViewports = new Set<Element>();
+let readerInputListening = false;
+
+/** The transcript viewport an input is aimed at: the one it is inside, or the one a rail dot drives. */
+function viewportAimedAt(target: EventTarget | null): Element | undefined {
+  const element = target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  if (!element) return undefined;
+  const own = element.closest(`[${VIEWPORT_ATTR}]`);
+  if (own) return own;
+  if (!element.closest("[data-round-dot]")) return undefined;
+  // The rail and the viewport share a frame (`RoundNav`'s `viewportOf`): the nearest ancestor holding one.
+  for (let up = element.parentElement; up; up = up.parentElement) {
+    const viewport = up.querySelector(`[${VIEWPORT_ATTR}]`);
+    if (viewport) return viewport;
+  }
+  return undefined;
+}
+
+function listenForReaderInput(): void {
+  if (readerInputListening || typeof window === "undefined") return;
+  readerInputListening = true;
+  const mark = (event: Event) => {
+    const viewport = viewportAimedAt(event.target);
+    if (viewport) readerInputAt.set(viewport, performance.now());
+    return viewport;
+  };
+  const options = { capture: true, passive: true } as const;
+  // `click` as well as `pointerdown`: assistive technology activates a control with a click alone.
+  for (const type of ["wheel", "touchstart", "touchmove", "focusin", "click"] as const) {
+    window.addEventListener(type, mark, options);
+  }
+  window.addEventListener("pointerdown", (event) => {
+    const viewport = mark(event);
+    if (viewport) heldViewports.add(viewport);
+  }, options);
+  const release = () => {
+    const now = performance.now();
+    for (const viewport of heldViewports) readerInputAt.set(viewport, now);
+    heldViewports.clear();
+  };
+  window.addEventListener("pointerup", release, options);
+  window.addEventListener("pointercancel", release, options);
+  // A release this window never hears - the press dragged out of it and let go elsewhere - would
+  // otherwise leave the transcript "held" for good, excusing every later clamp. Losing the window
+  // is as good as letting go.
+  window.addEventListener("blur", release);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") release(); });
+  window.addEventListener("keydown", (event) => {
+    if (!SCROLL_KEYS.has(event.key)) return;
+    const target = event.target as Element | null;
+    if (event.key !== "Tab" && target?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable='true']")) return;
+    mark(event);
+  }, options);
+}
+
+/** Whether the reader is, or just was, acting on `viewport`. See {@link READER_INPUT_MS}. */
+export function readerIsScrolling(viewport: Element, now = performance.now()): boolean {
+  // A held transcript that has left the document is not held by anyone, and is not kept alive here.
+  for (const held of heldViewports) if (!held.isConnected) heldViewports.delete(held);
+  return heldViewports.has(viewport) || now - (readerInputAt.get(viewport) ?? Number.NEGATIVE_INFINITY) <= READER_INPUT_MS;
+}
+
+/**
  * Where the live window starts, given where the reader has asked it to start and how many messages
  * there are now.
  *
@@ -245,6 +357,29 @@ export function liveWindowStart(requestedStart: number, count: number, atBottom:
  * Entry 0 can never be a tool entry (`convert.ts` only emits one when it has already emitted the
  * call it folds into), so the walk always terminates on a message.
  */
+/**
+ * Where the window's request goes after `conversation` may have grown at the **front**.
+ *
+ * `head` is the message that headed the window at the last commit. When it is now further down,
+ * messages arrived above it: `prepended` is true, and the request moves down with it so the same
+ * messages stay mounted — unless `accepted`, i.e. the reader asked for the prepend by reaching the
+ * top (the scroll anchor keeps their place) or is at the bottom (following the tail does). Found by
+ * identity, which the converter's memo keeps stable across a prepend.
+ */
+export function followPrepend(
+  conversation: readonly ConverterMessage[],
+  requestedStart: number,
+  head: { message: ConverterMessage; index: number } | undefined,
+  accepted: boolean,
+): { request: number; prepended: boolean } {
+  // Measured from where the head *was committed*, not from the request: a rail reveal lowers the
+  // request without anything arriving, and that must not read as a prepend.
+  if (head === undefined || conversation[head.index] === head.message) return { request: requestedStart, prepended: false };
+  const moved = conversation.indexOf(head.message, head.index);
+  if (moved <= head.index) return { request: requestedStart, prepended: false };
+  return { request: accepted ? requestedStart : requestedStart + (moved - head.index), prepended: true };
+}
+
 export function windowHead(messages: readonly ConverterMessage[], start: number): number {
   let head = start;
   while (head > 0 && messages[head]?.role === "tool") head -= 1;
@@ -300,6 +435,14 @@ interface TranscriptWindow {
    */
   reveal: (index: number) => void;
   /**
+   * What a rail dot's hover panel says about its round: question, final answer, when.
+   *
+   * Resolved on hover, never per event: the panel for one dot is all anybody reads at once, and the
+   * answer needs the per-part pass {@link rounds} keeps off the index. From the conversation when the
+   * round is in it, else from the daemon's round index, whose previews carry the same three things.
+   */
+  describe: (round: RoundStub) => RoundSummary | undefined;
+  /**
    * A rail reveal whose scroll has not been observed yet.
    *
    * The one condition under which {@link atBottom} being false is *not* an observation about where
@@ -335,6 +478,7 @@ const WHOLE_CONVERSATION: TranscriptWindow = {
   extend: () => {},
   rounds: [],
   reveal: () => {},
+  describe: () => undefined,
   revealInFlight: { current: false },
   reachedStart: { current: undefined },
 };
@@ -368,14 +512,16 @@ export function TranscriptRuntimeProvider({
   logLevel = DEFAULT_LOG_LEVEL,
   roundHistory,
   responseIdentity = EMPTY_IDENTITY,
+  evidenceBinding,
   children,
 }: {
   events: readonly SessionEventMsg[];
+  evidenceBinding?: TranscriptEvidenceBinding | undefined;
   roundHistory?: RoundHistoryState | undefined;
   responseIdentity?: ResponseIdentity | undefined;
   sessionId: string;
   /** Omitted for a read-only transcript (archives, and any view with no controller). */
-  onSend?: ((text: string) => void) | undefined;
+  onSend?: ((text: string, reviewable?: boolean) => void) | undefined;
   /**
    * Turns a pasted or dropped file into something the session can be told about.
    *
@@ -464,6 +610,8 @@ export function TranscriptRuntimeProvider({
    */
   const [requestedStart, setRequestedStart] = useState(() => Math.max(0, conversation.length - WINDOW_STEP));
   const atBottom = useRef(true);
+  /** The message that headed the window at the last render, for the prepend rule above `start`. */
+  const headRef = useRef<{ message: ConverterMessage; index: number } | undefined>(undefined);
   /**
    * Whether a rail reveal has been asked for and its scroll has not been observed yet.
    *
@@ -484,8 +632,17 @@ export function TranscriptRuntimeProvider({
    * inline arrow -- which `SessionPanel` does. A ref keeps the identity stable and the callback
    * current, which is the pair a scroll handler needs.
    */
+  /**
+   * Set when the reader reached the top and asked for older transcript, until that prepend is seen.
+   * A prepend the reader asked for is mounted where they are (the scroll anchor in
+   * `WindowedMessages` keeps their place); one nobody asked for is not. See {@link headRef}.
+   */
+  const pulled = useRef(false);
   const reachedStart = useRef(onReachedStart);
-  reachedStart.current = roundHistory?.extend ?? onReachedStart;
+  reachedStart.current = roundHistory?.extend ?? (onReachedStart === undefined ? undefined : () => {
+    pulled.current = true;
+    onReachedStart();
+  });
   /** The conversation this window's state belongs to; see the reset below. */
   const windowedSession = useRef(sessionId);
   /** The last *committed* window start, so `extend` can step from it without re-creating itself. */
@@ -498,11 +655,31 @@ export function TranscriptRuntimeProvider({
    * is a commit too late, and that commit is the expensive one.
    */
   const retargeted = windowedSession.current !== sessionId;
+  /*
+    **A prepend nobody asked for must not change what is mounted.** History is now also read in the
+    background (`Controller`'s history prefetch), so older messages can land at the front of
+    `conversation` while the reader is scrolled half way up. The window counts from the front, so
+    without this the same `requestedStart` would point at different messages and everything on
+    screen would move. So the request follows the message that headed the window: it is found again
+    by identity (the converter's memo keeps message identities stable) and the request moves down by
+    however many messages arrived above it.
+
+    Not at the bottom, where following the tail already keeps the reader's place, and where a short
+    transcript with no scroll at all must still show what arrived. Not for a prepend the reader asked
+    for by reaching the top: that one is mounted, and `WindowedMessages` anchors the scroll for it.
+  */
+  let request = requestedStart;
+  if (roundHistory === undefined && !retargeted) {
+    const followed = followPrepend(conversation, requestedStart, headRef.current, pulled.current || atBottom.current);
+    if (followed.prepended) pulled.current = false;
+    request = followed.request;
+  }
+  if (request !== requestedStart) setRequestedStart(request);
   const start = roundHistory === undefined ? windowHead(
     conversation,
     retargeted
       ? Math.max(0, conversation.length - WINDOW_STEP)
-      : liveWindowStart(requestedStart, conversation.length, atBottom.current),
+      : liveWindowStart(request, conversation.length, atBottom.current),
   ) : 0;
   /**
    * The slice the library sees. Memoized on the slice's own inputs rather than rebuilt per render:
@@ -538,8 +715,10 @@ export function TranscriptRuntimeProvider({
       revealInFlight.current = false;
     }
     committedStart.current = start;
+    const headMessage = conversation[start];
+    headRef.current = headMessage === undefined ? undefined : { message: headMessage, index: start };
     if (start !== requestedStart) setRequestedStart(start);
-  }, [start, requestedStart, sessionId]);
+  }, [start, requestedStart, sessionId, conversation]);
 
   /**
    * Stable across every event, so the viewport's scroll listener is bound once rather than rebound
@@ -605,6 +784,28 @@ export function TranscriptRuntimeProvider({
     setRequestedStart((current) => Math.min(current, Math.max(0, index)));
   }, []);
 
+  /*
+    Refs, so the function is stable and a streamed token does not re-render every dot: it is read
+    only when a panel opens, and then it wants whatever is current.
+  */
+  const conversationRef = useRef(conversation);
+  conversationRef.current = conversation;
+  const roundHistoryRef = useRef(roundHistory);
+  roundHistoryRef.current = roundHistory;
+  const describe = useCallback((round: RoundStub): RoundSummary | undefined => {
+    const messages = conversationRef.current as readonly RoundMessageLike[];
+    const at = round.key === "" ? round.index : messages.findIndex((message) => message.id === round.key);
+    const local = at < 0 ? undefined : roundSummaryAt(messages, at);
+    if (local !== undefined) return local;
+    const indexed = roundHistoryRef.current?.byId.get(round.key);
+    if (indexed === undefined) return undefined;
+    // An indexed round's key is the daemon's id, not a message id; once its events are loaded the
+    // conversation holds it under its prompt's message key, and says at least what the preview does.
+    const opening = indexed.prompt ?? indexed.head;
+    const loaded = messages.findIndex((message) => message.id === roundMessageKey(sessionId, opening.seq));
+    return (loaded < 0 ? undefined : roundSummaryAt(messages, loaded)) ?? indexedRoundSummary(indexed);
+  }, [sessionId]);
+
   const liveWindow = useMemo<TranscriptWindow>(
     () => ({ start, sessionId, atBottom, extend: roundHistory?.extend ?? extend,
       rounds: roundHistory?.rounds ?? rounds,
@@ -612,23 +813,49 @@ export function TranscriptRuntimeProvider({
         atBottom.current = false;
         revealInFlight.current = true;
         roundHistory.reveal(index);
-      }, reachedStart, revealInFlight }),
-    [start, sessionId, extend, rounds, reveal, roundHistory],
+      }, describe, reachedStart, revealInFlight }),
+    [start, sessionId, extend, rounds, reveal, roundHistory, describe],
   );
 
+  const evidenceRegistration = useRef<EvidenceComposerRegistration | undefined>(undefined);
+  const retainedEvidenceGuards = useRef<EvidenceComposerRegistration[]>([]);
+  const [evidenceGate, setEvidenceGate] = useState<{ blocked: boolean; problem?: string }>({ blocked: false });
   const [composerSends, setSent] = useState(0);
   // A send this pane made outside the composer (the queue strip's "send now"), counted by the caller.
   const sent = composerSends + externalSends;
   const onNew = useCallback(
     async (message: AppendMessage) => {
       if (!onSend) return READ_ONLY_ON_NEW();
+      const dispatchGuards: (() => void)[] = [];
+      retainedEvidenceGuards.current = retainedEvidenceGuards.current.filter(guard => guard.retained());
+      if (evidenceBinding || evidenceRegistration.current || retainedEvidenceGuards.current.length) {
+        try {
+          for (const guard of retainedEvidenceGuards.current) {
+            const dispatch = await guard.beforeSend(firstText(message, false), message.attachments);
+            if (dispatch) dispatchGuards.push(dispatch);
+          }
+          const registration = evidenceRegistration.current;
+          if (!registration) throw new Error("This evidence composer is unavailable");
+          const dispatch = await registration.beforeSend(firstText(message, false), message.attachments);
+          if (dispatch) dispatchGuards.push(() => {
+            if (evidenceRegistration.current !== registration) throw new Error("This evidence composer changed before Send");
+            dispatch();
+          });
+          for (const check of dispatchGuards) check();
+        }
+        catch (error) {
+          setEvidenceGate({ blocked: true, problem: error instanceof Error ? error.message : "Evidence draft persistence failed" });
+          throw error;
+        }
+      }
       const text = withAttachments(firstText(message), message);
       if (text.length > 0) {
-        onSend(text);
+        if (message.attachments?.length) onSend(text, false);
+        else onSend(text);
         setSent((n) => n + 1);
       }
     },
-    [onSend],
+    [onSend, evidenceBinding],
   );
 
   const adapter = useMemo(
@@ -644,6 +871,24 @@ export function TranscriptRuntimeProvider({
     [messages, onNew, disabled, onSend, attachments],
   );
   const runtime = useExternalStoreRuntime(adapter);
+  useEffect(() => {
+    if (!evidenceBinding) return;
+    const registration = evidenceComposers.register({ scope: evidenceBinding.scope, sessionId,
+      current: evidenceBinding.current,
+      snapshot: () => runtime.thread.composer.getState(),
+      setText: text => runtime.thread.composer.setText(text),
+      subscribe: listener => runtime.thread.composer.subscribe(listener),
+      blocked: (blocked, problem) => setEvidenceGate({ blocked, ...(problem ? { problem } : {}) }),
+    });
+    evidenceRegistration.current = registration;
+    return () => {
+      registration.dispose();
+      // Keep old custody fences separate from the active binding. Reviewed discard can
+      // release these detached guards without leaving the current composer unreachable.
+      if (registration.retained()) retainedEvidenceGuards.current.push(registration);
+      if (evidenceRegistration.current === registration) evidenceRegistration.current = undefined;
+    };
+  }, [runtime, sessionId, evidenceBinding]);
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -662,7 +907,7 @@ export function TranscriptRuntimeProvider({
               session the store does not know - an archive, read with no daemon behind it - yields
               no host, and the paths in it render as prose. See `fileLinks.tsx`. */}
           <TranscriptSessionProvider sessionId={sessionId}>
-            <FileLinkProvider sessionId={sessionId}>{children}</FileLinkProvider>
+            <FileLinkProvider sessionId={sessionId}><EvidenceComposerGate.Provider value={evidenceGate}>{children}</EvidenceComposerGate.Provider></FileLinkProvider>
           </TranscriptSessionProvider>
         </ViewerProvider>
       </SentContext.Provider>
@@ -744,13 +989,13 @@ function AssistantMessage() {
               {/* The calls and the thinking between them, in the order they happened: the header shows
                   the latest thought on one line, and opening the run shows every one in full. */}
               {slot.members.map((index) => (
-                <AssistantPart key={index} part={content[index]} />
+                <AssistantPart key={index} part={content[index]} partIndex={index} />
               ))}
             </ToolRun>
           );
         }
         if (slot.visibility === "intermediate" && !expanded && !closing) return null;
-        return <AssistantPart key={slot.index} part={content[slot.index]} />;
+        return <AssistantPart key={slot.index} part={content[slot.index]} partIndex={slot.index} />;
       })}
       {answers ? (
         <MessageActions messageId={id} side="assistant" text={messageText(content)} details={details} />
@@ -842,7 +1087,7 @@ function SpeakerName({
   userId?: string;
   visible?: boolean;
 }) {
-  const label = <span data-turn-speaker className={visible ? "px-1 text-xs font-medium text-primary" : "sr-only"}>{name}</span>;
+  const label = <span data-turn-speaker className={visible ? "px-1 text-xs font-medium text-primary-ink" : "sr-only"}>{name}</span>;
   /*
     **Only the visible heading opens a card**, and the asymmetry is deliberate rather than an
     oversight. This name is `sr-only` on most turns -- the reader's own, and every continuation of a
@@ -948,6 +1193,8 @@ function ComposedBy({ plugin, automation }: { plugin?: CadrePluginOrigin; automa
     // A `"plugin"` event whose identity could not be read — an older peer, or a field the daemon
     // dropped. The class still says a machine composed it, which is the honest reading; naming no
     // plugin is better than inventing one.
+    : automation === "reply_command"
+      ? tr("misc.replyCommand.result")
     : automation === "plugin"
       ? tr("session.transcript.composedByPluginUnnamed")
       : automation === "goal_continuation"
@@ -1215,6 +1462,12 @@ function WindowedMessages({
   */
   const sent = useContext(SentContext);
   const indexedHistory = useContext(RoundHistoryContext);
+  // Correct the new DOM before paint; observers run too late to hide a handoff's wrong offset.
+  useLayoutEffect(() => {
+    if (!atBottom.current || anchor.current || revealInFlight.current) return;
+    const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
+    if (viewport && !readerIsScrolling(viewport)) viewport.scrollTop = viewport.scrollHeight;
+  });
   useEffect(() => {
     if (sent === 0 || viewportStore === null) return;
     // Reading an older page of indexed history: the end of *that* page is not where the message
@@ -1390,8 +1643,24 @@ function WindowedMessages({
       sessionId,
       awaited,
     });
+    listenForReaderInput();
     const onScroll = () => {
-      atBottom.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= AT_BOTTOM_PX;
+      const fromEnd = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      /*
+        Following the end, off it, and the reader did not do it: a clamp (see `readerIsScrolling`).
+        Back to the end, still following. Off the *exact* end rather than past `AT_BOTTOM_PX`, so the
+        `scroll` event this write delivers lands assistant-ui's own `isAtBottom` (a 1px rule) back on
+        true as well - it read the clamp as a scroll-up too, and gates its own pinning on that flag.
+
+        The scrolls this file and `RoundNav` make away from the end are not caught here: `reveal`
+        clears `atBottom` before its scroll, an anchor is only restored for a reader already away
+        from the end, and a rail dot's press is the reader's input on this viewport.
+      */
+      if (atBottom.current && fromEnd > 1 && !readerIsScrolling(viewport)) {
+        viewport.scrollTop = viewport.scrollHeight;
+        return;
+      }
+      atBottom.current = fromEnd <= AT_BOTTOM_PX;
       /*
         The reveal's scroll has been observed, so the window the store guard exists to cover is over.
 
@@ -1788,7 +2057,7 @@ export function TranscriptThread({
   const rounds = useMemo(() => splitRounds(messages as readonly RoundMessageLike[]), [messages]);
   // The index of the *whole* conversation, for the rail. Computed above the runtime, because that is
   // the only place the whole conversation exists — see `TranscriptWindow.rounds`.
-  const { rounds: allRounds, reveal, sessionId } = useContext(WindowContext);
+  const { rounds: allRounds, reveal, sessionId, describe } = useContext(WindowContext);
   const indexedHistory = useContext(RoundHistoryContext);
   /*
     **At most the last round**, and only while the session says it is working.
@@ -1836,6 +2105,7 @@ export function TranscriptThread({
         sessionId={sessionId}
         frameRef={frame}
         onReveal={reveal}
+        describe={describe}
       />
       {/*
         `role="log"`, because that is what this is: an append-only record whose newest entry is at
@@ -2175,6 +2445,32 @@ export function appendToComposer(text: string): boolean {
 }
 
 /**
+ * Put a drafted message into the composer **inside `root`**, for the writer to edit and send.
+ *
+ * Scoped, unlike {@link appendToComposer}: the draft is addressed to one conversation (#999, a
+ * subagent's "ask the parent"), and with a split editor the first composer in the document is
+ * whichever pane happens to come first. Same keystroke route, for the same reason. Text already in
+ * the field is kept **exactly** - whitespace included - and the draft goes after it on a new
+ * paragraph, so nothing the writer typed is lost or reformatted.
+ *
+ * Refuses (returns false) when there is no composer there yet or it is disabled - a disabled field
+ * would show the text and the send path would never take it. Never sends.
+ */
+export function seedComposerIn(root: ParentNode, text: string): boolean {
+  const node = root.querySelector<HTMLTextAreaElement>(`textarea[${COMPOSER_FOCUS_ATTR}]`);
+  if (node === null || node.disabled) return false;
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  if (setter === undefined) return false;
+  const current = node.value;
+  const gap = current === "" || current.endsWith("\n\n") ? "" : current.endsWith("\n") ? "\n" : "\n\n";
+  setter.call(node, `${current}${gap}${text}`);
+  node.dispatchEvent(new Event("input", { bubbles: true }));
+  node.focus();
+  node.setSelectionRange(node.value.length, node.value.length);
+  return true;
+}
+
+/**
  * `ComposerPrimitive.Input` is a `<textarea>`, not an `<input>`. The placeholder text is load
  * bearing - `e2e/interactions.spec.ts` and `e2e/workbench.spec.ts` both find the composer by it.
  *
@@ -2192,7 +2488,7 @@ export function appendToComposer(text: string): boolean {
  *   else: no text, and the explanatory prop was never passed in production. `reason` is rendered and
  *   is the field's description, so "why can I not type" is answerable without guessing.
  */
-export function TranscriptComposer({
+function TranscriptComposerBase({
   readOnly = false,
   reason,
   problem,
@@ -2200,6 +2496,10 @@ export function TranscriptComposer({
   footer,
   overlay,
   fieldOverlay,
+  onRequestSend,
+  planCard,
+  planAction,
+  planLocked = false,
 }: {
   readOnly?: boolean;
   reason?: string;
@@ -2234,6 +2534,10 @@ export function TranscriptComposer({
   overlay?: ReactNode;
   /** A notice sharing the input's grid cell, allowing wrapped text to reserve enough space. */
   fieldOverlay?: ReactNode;
+  onRequestSend?: () => boolean;
+  planCard?: ReactNode;
+  planAction?: ReactNode;
+  planLocked?: boolean;
 }) {
   const tr = useT();
   // The fallback names a *state*, never an origin. "Read-only mirror - started outside CADRE" was
@@ -2241,7 +2545,8 @@ export function TranscriptComposer({
   // from, which is exactly the conflation `SessionState` replaced. Read-only is a consequence now,
   // so the honest fallback says only that writing is unavailable; every caller that knows *why*
   // passes `reason`, which wins.
-  const note = reason ?? (readOnly ? tr("session.transcript.composerReadOnly") : undefined);
+  const evidenceGate = useContext(EvidenceComposerGate);
+  const note = evidenceGate.problem ?? reason ?? (readOnly ? tr("session.transcript.composerReadOnly") : undefined);
   // `useId`, not a constant: a split editor mounts two session panes at once, and two elements
   // sharing an id makes `aria-describedby` resolve to whichever one the document happens to hold
   // first.
@@ -2263,13 +2568,17 @@ export function TranscriptComposer({
    */
   const canAttach = useAuiState((s) => s.thread.capabilities.attachments);
   const threadDisabled = useAuiState((s) => s.thread.isDisabled);
-  const attachable = canAttach && !threadDisabled;
+  const attachable = canAttach && !threadDisabled && !planLocked;
   const describedBy = [note !== undefined ? noteId : "", problem !== undefined ? problemId : ""]
     .filter((id) => id !== "")
     .join(" ");
   return (
-    <ComposerPrimitive.Root data-cadre-composer-root className="relative py-2">
+    <ComposerPrimitive.Root data-cadre-composer-root className="relative py-2"
+      onKeyDownCapture={event => { if (evidenceGate.blocked && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.stopPropagation(); } }}
+      onSubmitCapture={event => { if (evidenceGate.blocked) { event.preventDefault(); event.stopPropagation(); } }}
+      onSubmit={event => { if (onRequestSend?.() === false) event.preventDefault(); }}>
       {overlay}
+      {planCard}
       {/*
         The dropzone *is* the card. Making the bordered block and the drop target one element is what
         lets the drag ring land on the thing a file is actually being dropped onto; while they were
@@ -2286,7 +2595,7 @@ export function TranscriptComposer({
           // does not follow the shape it is marking. Inset also means it cannot reflow the composer
           // when it appears, and a field that shifts under a file the user is still holding is a
           // field they miss.
-          "data-[dragging=true]:ring-2 data-[dragging=true]:ring-inset data-[dragging=true]:ring-primary",
+          "data-[dragging=true]:ring-2 data-[dragging=true]:ring-inset data-[dragging=true]:ring-primary-ink",
         )}
       >
         {/*
@@ -2297,7 +2606,7 @@ export function TranscriptComposer({
         <div className="flex flex-wrap gap-1 px-3 pt-2 empty:hidden">
           <ComposerPrimitive.Attachments>
             {({ attachment }) => (
-              <AttachmentPrimitive.Root className="flex max-w-[14rem] items-center gap-1 rounded-md bg-accent py-0.5 pl-1.5 pr-0.5 text-xs">
+              <AttachmentPrimitive.Root className={cn("flex flex-wrap items-center gap-1 rounded-md bg-accent py-0.5 pl-1.5 pr-0.5 text-xs", attachment.file && isVideoReference(attachment.file) ? "max-w-[18rem]" : "max-w-[14rem]")}>
                 {attachment.type === "image" ? (
                   <ImageIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                 ) : (
@@ -2305,10 +2614,11 @@ export function TranscriptComposer({
                 )}
                 {/* `AttachmentPrimitive.Name` renders a bare fragment and takes no props, so the
                     truncation has to live on something wrapped around it. */}
-                <span className="truncate">
+                <span className="min-w-0 flex-1 truncate">
                   <AttachmentPrimitive.Name />
                 </span>
                 <AttachmentPrimitive.Remove
+                  disabled={planLocked}
                   aria-label={`Remove ${attachment.name}`}
                   className={cn(
                     "shrink-0 rounded-sm p-0.5 text-muted-foreground hover:text-foreground",
@@ -2318,12 +2628,18 @@ export function TranscriptComposer({
                 >
                   <X className="size-3" aria-hidden />
                 </AttachmentPrimitive.Remove>
+                {attachment.file && isVideoReference(attachment.file) ? <VideoReferencePreview file={attachment.file} /> : null}
               </AttachmentPrimitive.Root>
             )}
           </ComposerPrimitive.Attachments>
         </div>
         <div className={cn("relative", fieldOverlay !== undefined && "grid")}>
           <ComposerPrimitive.Input
+            readOnly={planLocked}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing &&
+                (planLocked || ((event.ctrlKey || event.metaKey) && onRequestSend?.() === false))) event.preventDefault();
+            }}
             /*
               `minRows`/`maxRows` rather than `rows` plus a height class, because this is
               `react-textarea-autosize`: it writes the height inline on every measure, so anything the
@@ -2362,23 +2678,28 @@ export function TranscriptComposer({
               and the library's own hook would leave it enabled - it reports disabled only for
               `!composer.isEditing`, which a thread composer never is. */}
           {canAttach ? (
-            <ComposerPrimitive.AddAttachment
-              disabled={!attachable}
-              aria-label={tr("session.transcript.attachAria")}
-              className={COMPOSER_ICON_BUTTON}
-            >
-              <Paperclip className="h-3.5 w-3.5" aria-hidden />
-            </ComposerPrimitive.AddAttachment>
+            <Tooltip label={tr("session.transcript.attachAria")}>
+              <ComposerPrimitive.AddAttachment
+                disabled={!attachable}
+                aria-label={tr("session.transcript.attachAria")}
+                className={COMPOSER_ICON_BUTTON}
+              >
+                <Paperclip className="h-3.5 w-3.5" aria-hidden />
+              </ComposerPrimitive.AddAttachment>
+            </Tooltip>
           ) : null}
           {leading}
           {/*
-            One right-edge group, so the model controls stay beside Send even if a narrow composer
-            wraps the toolbar. A free-standing flex spacer would remain on the first line and leave
-            a wrapped second line packed against the left edge.
+            Fill the remaining row so access mode can sit at its left edge while the model and
+            Send controls stay together at the right.
           */}
-          <div className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1">
+          <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center justify-end gap-1">
             {footer}
-            <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND}>
+            {planAction}
+            <Tooltip label={tr("session.transcript.sendAria")}>
+            <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND} disabled={planLocked || evidenceGate.blocked} onClick={(event) => {
+              if (onRequestSend?.() === false) event.preventDefault();
+            }}>
               {/*
                 An icon, not the word. The new-chat card has always sent with this glyph in this
                 position, and a rectangular `Send` here was the last thing making the two composers read
@@ -2387,6 +2708,7 @@ export function TranscriptComposer({
               */}
               <SendHorizontal className="h-3.5 w-3.5" aria-hidden />
             </ComposerPrimitive.Send>
+            </Tooltip>
           </div>
         </div>
       </ComposerPrimitive.AttachmentDropzone>
@@ -2402,6 +2724,25 @@ export function TranscriptComposer({
       ) : null}
     </ComposerPrimitive.Root>
   );
+}
+
+type TranscriptComposerProps = Parameters<typeof TranscriptComposerBase>[0] & {
+  planReview?: { machineId: string; identity: string; context: string; disabled: boolean };
+};
+
+/** An archive/read-only composer needs no controller. Only live callers opt in to planning. */
+export function TranscriptComposer(props: TranscriptComposerProps) {
+  return props.planReview === undefined ? <TranscriptComposerBase {...props} /> : <SessionPlanningComposer {...props} planReview={props.planReview} />;
+}
+
+function SessionPlanningComposer({ planReview, ...props }: TranscriptComposerProps & { planReview: NonNullable<TranscriptComposerProps["planReview"]> }) {
+  const aui = useAui();
+  const text = useAuiState((s) => s.composer.text);
+  const attachments = useAuiState((s) => s.composer.attachments.map((attachment) => attachment.id).join(","));
+  const review = usePlanReview({ ...planReview, request: text, identity: `${planReview.identity}\n${attachments}`,
+    dispatch: (approved) => { aui.composer.setText(approved); aui.composer.send(); },
+  });
+  return <TranscriptComposerBase {...props} onRequestSend={review.requestSend} planCard={review.card} planAction={review.action} planLocked={review.locked} />;
 }
 
 /** Transcript with no controller behind it: the archive reader, and anything else read-only. */

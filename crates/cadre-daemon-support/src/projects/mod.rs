@@ -111,6 +111,47 @@ pub struct SessionActivitySource(Arc<Mutex<Option<SessionActivityProbe>>>);
 #[derive(Clone, Default)]
 pub struct ShellCwdSource(Arc<Mutex<Option<ShellCwdProbe>>>);
 
+/// Per-file VCS status from a **plugin** (`cadre.vcsStatusProvider@1`), asked before the built-in
+/// provider (owner, 2026-10-21: VCS status is the VCS plugins' job).
+///
+/// `None` from [`FileStatusSource::file_statuses`] means no enabled plugin claims this VCS kind, and
+/// the watcher falls back to the provider it was built with. `Some(Err)` is a plugin that claims the
+/// kind but could not answer, which the watcher reports as no file list rather than as the built-in
+/// answer -- falling back there would show one provider's view under another's name.
+#[async_trait::async_trait]
+pub trait FileStatusSource: Send + Sync {
+    async fn file_statuses(
+        &self,
+        kind: &str,
+        root: &std::path::Path,
+        ignored: bool,
+    ) -> Option<Result<Vec<cadre_protocol::generated::FileStatusEntry>, String>>;
+
+    /// The VCS kinds an enabled plugin claims right now, in the order they are asked. Read per call,
+    /// because a plugin installed after boot claims its kind from then on.
+    fn claimed_kinds(&self) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+/// The slot a composition root drops the plugin [`FileStatusSource`] into, late, for the same
+/// circular-wiring reason as [`SessionActivitySource`]: the plugin host is built after the project
+/// manager. Empty means "no plugins", and every kind falls back to its built-in provider.
+#[derive(Clone, Default)]
+pub struct FileStatusSlot(Arc<Mutex<Option<Arc<dyn FileStatusSource>>>>);
+
+impl FileStatusSlot {
+    pub fn set(&self, source: Arc<dyn FileStatusSource>) {
+        *self.0.lock().expect("file status") = Some(source);
+    }
+
+    /// The installed source, cloned out so no lock is held across the call.
+    #[must_use]
+    pub fn get(&self) -> Option<Arc<dyn FileStatusSource>> {
+        self.0.lock().expect("file status").clone()
+    }
+}
+
 impl ShellCwdSource {
     pub fn set(&self, probe: ShellCwdProbe) {
         *self.0.lock().expect("shell cwds") = Some(probe);
@@ -189,6 +230,10 @@ pub enum ProjectCommand {
     },
     WorktreeList {
         project_id: String,
+        /// Measure each idle checkout's directory (#1385). See [`WorktreeManager::list_judged`].
+        ///
+        /// [`WorktreeManager::list_judged`]: worktree_manager::WorktreeManager::list_judged
+        sizes: bool,
     },
     WorktreeCreate {
         project_id: String,
@@ -202,6 +247,8 @@ pub enum ProjectCommand {
         delete_ref: bool,
         /// Remove a checkout holding uncommitted changes. `false` lets git refuse one.
         force: bool,
+        /// Remove it only if it is still idle, judged now; `force` is then ignored (#1385).
+        only_if_idle: bool,
         /// Echoed on the `removed` lifecycle and on a refusal (#1138).
         request_id: Option<String>,
     },

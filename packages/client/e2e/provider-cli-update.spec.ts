@@ -14,7 +14,10 @@ for (const width of [390, 1280]) {
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText("/home/ada/.local/bin/claude update");
     await expect(dialog).toContainText("2 CADRE chats using Claude will be stopped");
-    const rows = dialog.getByRole("listitem");
+    // Which chats the update stops, named, so the reader knows which conversation is interrupted
+    // (#1371) -- a list of its own beside the process list.
+    await expect(dialog.getByRole("list", { name: "CADRE chats using Claude that will be stopped" }).getByRole("listitem")).toHaveCount(2);
+    const rows = dialog.getByRole("list", { name: /processes will be closed/ }).getByRole("listitem");
     await expect(rows).toHaveCount(4);
     // One line per process: the program and its release, the folder it works in, and its PID.
     await expect(rows.first()).toContainText("claude");

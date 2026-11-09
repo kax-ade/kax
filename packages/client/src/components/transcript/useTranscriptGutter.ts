@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { VIEWPORT_ATTR } from "./useAnchoredToggle.js";
 
 /**
@@ -14,14 +14,15 @@ import { VIEWPORT_ATTR } from "./useAnchoredToggle.js";
  * Measured rather than reserved with `scrollbar-gutter` on the dock: a gutter only exists on a
  * scroll container, and making the dock one would clip the `@` and `/` menus, which are positioned
  * above the composer and outside the dock's box. And measured rather than assumed, because the bar is
- * only there while the transcript overflows - a short conversation has none.
+ * reserved by `scrollbar-gutter: stable` even for a short conversation. Measure before paint so
+ * a newly mounted composer's first frame already matches the transcript.
  *
- * A `ResizeObserver` on the scroll box sees the bar arrive and leave: either changes its content
- * box. `offsetWidth - clientWidth` is the bar plus the vertical borders, and the scroll box has none.
+ * A `ResizeObserver` keeps the measurement current when scrollbar settings or the pane change.
+ * `offsetWidth - clientWidth` includes the reserved gutter; the scroll box has no vertical borders.
  */
 export function useTranscriptGutter(panel: HTMLElement | null): number {
   const [gutter, setGutter] = useState(0);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const viewport = panel?.querySelector<HTMLElement>(`[${VIEWPORT_ATTR}]`);
     if (!viewport || typeof ResizeObserver === "undefined") {
       setGutter(0);

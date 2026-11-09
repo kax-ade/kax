@@ -257,6 +257,13 @@ pub struct RelayForwarderOptions {
     /// root — and the audit then reports what the relay claims without being able to contradict it.
     /// It is **not** an empty pin: treating one as a pin would refuse every certificate on earth.
     pub pinned_owner_root: Option<String>,
+    /// The workspace this machine's binding was enrolled into, from `Binding::workspace_id`.
+    ///
+    /// The relay offers itself as a grantee (`MachineOwnerResponse.relayGrantee`) only for a machine
+    /// in a trusted workspace, and names that workspace; this uplink seals to it only when the
+    /// names agree (issue #980). `None` — a binding written before the field — never seals to the
+    /// relay, so a relay cannot volunteer for a machine it was not enrolled under.
+    pub workspace_id: Option<String>,
     /// Where this uplink keeps the account roots it pins on first use (issue #924): every sharee's,
     /// and the owner's when [`Self::pinned_owner_root`] is `None`. Defaults to memory, which holds for
     /// the life of the process; `cadred` passes a file per binding so a pin survives a restart.
@@ -330,6 +337,7 @@ impl RelayForwarderOptions {
             // Nothing pinned by default: a caller that has a binding passes its recorded root, and
             // one that does not gets an audit against the relay's claim rather than an empty pin.
             pinned_owner_root: None,
+            workspace_id: None,
             root_pins: None,
             log: None,
             relay_client: None,
@@ -472,6 +480,8 @@ struct Inner {
     grantee_refresh_interval: std::time::Duration,
     /// See [`RelayForwarderOptions::pinned_owner_root`].
     pinned_owner_root: Option<String>,
+    /// See [`RelayForwarderOptions::workspace_id`].
+    workspace_id: Option<String>,
     /// The last owner audit this uplink emitted, so an unchanged one is not repeated every minute.
     /// See [`RelayForwarder::audit_owner_devices`].
     last_owner_audit: Mutex<Vec<String>>,
@@ -643,6 +653,7 @@ impl RelayForwarder {
                     .grantee_refresh_interval
                     .unwrap_or(GRANTEE_REFRESH_INTERVAL),
                 pinned_owner_root: options.pinned_owner_root,
+                workspace_id: options.workspace_id.filter(|id| !id.is_empty()),
                 last_owner_audit: Mutex::new(Vec::new()),
                 root_pins: options
                     .root_pins
@@ -717,6 +728,26 @@ impl RelayForwarder {
             .lock()
             .expect("grantees mutex poisoned")
             .set_owner(&owner);
+        // Silently as far as live keys go, for the owner's reason just above: `announce` publishes
+        // the initial grants to every grantee, the relay included, and acting on the change here
+        // would seal twice. Archive keys are another matter: `announce` never reaches them, so a
+        // relay grantee that appeared, changed or went away while this uplink was down is handed
+        // to the host exactly as a refresh would hand it (#980, design note addendum E).
+        let relay_change = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .set_relay(self.relay_grantee_of(&owner));
+        match relay_change {
+            crate::grants::RelayChange::Unchanged => {}
+            crate::grants::RelayChange::Sealed(_) => {
+                self.inner.host.refresh_archive_relay_wraps(false);
+            }
+            crate::grants::RelayChange::Removed | crate::grants::RelayChange::Replaced => {
+                self.inner.host.refresh_archive_relay_wraps(true);
+            }
+        }
         // `Grantees` is about *keys*: it decides who a registry snapshot is sealed to. The host
         // needs the same fact as a *role*, because the relay never shares a machine with its own
         // owner and so nothing else would ever tell the daemon that this user may read its disk.
@@ -958,6 +989,8 @@ impl RelayForwarder {
         if !self.owns_session(session_id) {
             return;
         }
+        // The key is read and published under the sealing lock, for `announce`'s reason.
+        let _sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
         let Some(key) = self
             .inner
             .keys
@@ -1555,6 +1588,11 @@ impl RelayForwarder {
 
     /// Everything a connect publishes, in the order it must be published in. See the module docs.
     fn announce(&self) {
+        // Read and published under the sealing lock, so a rotation cannot install a fresh key
+        // between this read and the publish and then have its grant overwritten by the stale one
+        // (the relay upserts on one primary key). Released before `to_registry_session` below,
+        // which takes the same lock to mint.
+        let sealing = self.inner.sealing.lock().expect("sealing mutex poisoned");
         self.publish_grant(&GrantScope::Machine, &self.machine_key());
 
         let summaries = self.inner.host.list_sessions();
@@ -1581,6 +1619,7 @@ impl RelayForwarder {
                 );
             }
         }
+        drop(sealing);
 
         let sessions: Vec<RegistrySession> = summaries
             .iter()
@@ -1749,6 +1788,93 @@ impl RelayForwarder {
     /// exactly the half-fix issue #103 was filed about. [`crate::rest::RelayRest::shares`] answers
     /// `None` rather than an empty list when the request fails, so a relay that is down or too old
     /// revokes nobody.
+    /// The relay grantee this machine should seal to, from the relay's own offer (issue #980).
+    ///
+    /// `Some` only when the relay offered one **for the workspace this binding was enrolled into**.
+    /// A relay that names another workspace, or offers itself to a binding with no workspace, is
+    /// ignored with a line: the relay is trusted only where its workspace is, and the binding's
+    /// record of that workspace was written by the operator at enrolment, not by the relay later.
+    fn relay_grantee_of(&self, owner: &MachineOwnerResponse) -> Option<GranteeDevice> {
+        let offer = owner.relay_grantee.as_ref()?;
+        if offer.user_id != crate::grants::RELAY_GRANTEE_USER_ID {
+            self.log(&format!(
+                "[cadred:relay] ignored a relay grantee named {}: the relay's reserved id is {}",
+                describe_payload_id(&offer.user_id),
+                crate::grants::RELAY_GRANTEE_USER_ID,
+            ));
+            return None;
+        }
+        if self.inner.workspace_id.as_deref() != Some(offer.workspace_id.as_str()) {
+            self.log(&format!(
+                "[cadred:relay] ignored the relay's offer to hold this machine's keys: it names \
+                 workspace {}, and this machine was enrolled into {}",
+                describe_payload_id(&offer.workspace_id),
+                self.inner
+                    .workspace_id
+                    .as_deref()
+                    .map_or_else(|| "no workspace".to_owned(), describe_payload_id),
+            ));
+            return None;
+        }
+        Some(GranteeDevice {
+            device_id: Some(offer.device_id.clone()),
+            public_key: offer.public_key.clone(),
+        })
+    }
+
+    /// Record the relay grantee from a fresh owner answer, and act on a change (issue #980).
+    ///
+    /// A new or re-keyed relay grantee is sealed every current key. A relay grantee that disappears
+    /// — the workspace stopped being trusted, the relay's key was withdrawn, or the binding moved —
+    /// held every key published so far, so they rotate exactly as for a revoked sharee.
+    fn apply_relay_grantee(&self, owner: &MachineOwnerResponse) {
+        let wanted = self.relay_grantee_of(owner);
+        self.apply_relay_wanted(wanted);
+    }
+
+    /// Record the relay grantee this machine should seal to, and act on the change.
+    fn apply_relay_wanted(&self, wanted: Option<GranteeDevice>) {
+        let change = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .set_relay(wanted);
+        match change {
+            crate::grants::RelayChange::Unchanged => {}
+            crate::grants::RelayChange::Sealed(device) => {
+                self.publish_all_to(crate::grants::RELAY_GRANTEE_USER_ID, &[device]);
+                // Archive keys are the archiver's, not this crate's: ask for a relay wrap of each
+                // active archive's current epoch (design note 2026-10-26, addendum E).
+                self.inner.host.refresh_archive_relay_wraps(false);
+            }
+            crate::grants::RelayChange::Removed => {
+                self.log(
+                    "[cadred:relay] the relay no longer holds this machine's keys; rotating them",
+                );
+                self.rotate_scope_keys();
+                self.inner.host.refresh_archive_relay_wraps(true);
+            }
+            crate::grants::RelayChange::Replaced => {
+                self.log(
+                    "[cadred:relay] the relay's grant key changed; rotating this machine's keys so \
+                     the retired key opens nothing sealed from now on",
+                );
+                self.rotate_scope_keys();
+                self.inner.host.refresh_archive_relay_wraps(true);
+            }
+        }
+    }
+
+    fn holds_relay_grantee(&self) -> bool {
+        self.inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .relay()
+            .is_some()
+    }
+
     /// Drop the owner device keys this machine will not seal to, and log why.
     ///
     /// The judgement lives in [`crate::device_cert::admit_owner_devices`], which is a pure function
@@ -2034,6 +2160,23 @@ impl RelayForwarder {
             });
     }
 
+    /// The relay grantee an archiver on this binding may seal archive keys to (issue #980, design
+    /// note 2026-10-26 addendum B), or `None`.
+    ///
+    /// Exactly the grantee this forwarder accepted — offered on `/owner` for the workspace the
+    /// binding was enrolled into (see `relay_grantee_of`) — so the workspace named is the binding's
+    /// own. An `ArchiveEnvironment` answers `relay_grantee_for` from this.
+    #[must_use]
+    pub fn relay_archive_grantee(&self) -> Option<cadre_archive::RelayArchiveGrantee> {
+        let workspace_id = self.inner.workspace_id.clone()?;
+        let grantees = self.inner.grantees.lock().expect("grantees mutex poisoned");
+        let relay = grantees.relay()?;
+        Some(cadre_archive::RelayArchiveGrantee {
+            public_key: relay.public_key.clone(),
+            workspace_id,
+        })
+    }
+
     /// What this machine's owner should be told about the keys it refused to seal to (issue #924):
     /// a device the account did not certify, or an account whose root no longer matches its pin.
     ///
@@ -2173,6 +2316,38 @@ impl RelayForwarder {
             // this line because `publish_all_to` never awaits and takes no lock held here.
             if changed {
                 self.publish_all_to(&owner.user_id, &owner_devices(&owner));
+            }
+            self.apply_relay_grantee(&owner);
+        }
+        // `/owner` conceals an owner with no live device, so a withdrawal made then would never be
+        // seen through it (design §7). Ask the machine-readable route instead, and act only on the
+        // relay's explicit "I hold no key here" -- never on an error.
+        //
+        // A `held` answer for a different key is a **replacement** and rotates, for the reason it
+        // does through `/owner`; one for another workspace is not this machine's to seal to.
+        if owner_error.is_some() && self.holds_relay_grantee() {
+            match self.inner.rest.relay_key_answer().await {
+                crate::rest::RelayKeyAnswer::Absent => {
+                    self.log(
+                        "[cadred:relay] the owner lookup is unavailable and /relay-key says the \
+                         relay holds no key for this machine",
+                    );
+                    self.apply_relay_wanted(None);
+                }
+                crate::rest::RelayKeyAnswer::Held {
+                    public_key,
+                    device_id,
+                    workspace_id,
+                } => {
+                    let wanted = (self.inner.workspace_id.as_deref()
+                        == Some(workspace_id.as_str()))
+                    .then_some(GranteeDevice {
+                        device_id: Some(device_id),
+                        public_key,
+                    });
+                    self.apply_relay_wanted(wanted);
+                }
+                crate::rest::RelayKeyAnswer::NoRoute | crate::rest::RelayKeyAnswer::Unknown => {}
             }
         }
         // Inside the `Ok`, so a failed lookup leaves the last known owner in place rather than
@@ -3753,14 +3928,13 @@ impl RelayForwarder {
         {
             return true;
         }
-        // The re-entrant call. `cadre-daemon` supports it — see this crate's `lib.rs` — and the
-        // result is cached so a session is asked about once rather than per event.
-        let owns = self
-            .inner
-            .host
-            .list_sessions()
-            .iter()
-            .any(|summary| summary.session_id == session_id);
+        // The re-entrant call. `cadre-daemon` supports it — see this crate's `lib.rs`. Only a *yes*
+        // is cached, so a session another binding owns (or no binding: every mirrored local
+        // session) is asked about on every one of its events — twice, from `on_daemon_event`.
+        // That is why this must be the host's O(1) question and not `list_sessions()`, which built
+        // every summary on the machine per event and held the daemon's delivery loop for seconds
+        // on a mirror's first attach.
+        let owns = self.inner.host.owns_session(session_id);
         if owns {
             self.inner
                 .owned_sessions

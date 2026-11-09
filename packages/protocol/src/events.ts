@@ -1,8 +1,11 @@
-import { z } from "zod";
+import { SessionContextResult } from "./context-controls.js";
+import { ReplyCommandState, ReplyCommandError } from "./reply-command.js";
+import { MachineProviderAccountsResult } from "./provider-accounts.js";
+import { z } from "./zod.js";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, PermissionMode, SessionMode, VendorUnavailable } from "./binding.js";
 import { EventKind } from "./event-kind.js";
-import { openEnum } from "./open-enum.js";
+import { type OpenEnum, openEnum } from "./open-enum.js";
 import { MentionRef } from "./mentions.js";
 import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
@@ -12,21 +15,24 @@ import {
 } from "./shell.js";
 import { BinaryEnvelope } from "./binary.js";
 import {
-  FsDeleteResult, FsListDirResult, FsMkdirResult, FsReadFileResult, FsRenameResult, FsRootsResult,
-  FsStatResult, FsWriteFileResult,
+  FsDeleteResult, FsListDirResult, FsMkdirResult, FsOpenNativeResult, FsReadFileResult, FsRenameResult,
+  FsRootsResult, FsStatResult, FsWriteFileResult,
 } from "./fs.js";
 import { SessionSearchResult } from "./search.js";
 import { SessionHistoryResult } from "./history.js";
 import { SessionRoundsResult } from "./round-history.js";
 import { SessionBranchExportResult, SessionBranchOrigin } from "./branch.js";
+import { SessionRewindResult } from "./rewind.js";
 import { SessionTaskOutputResult } from "./task-output.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginContributionId, PluginError, PluginId, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
+import { MachineComputerUseResult } from "./computer-use.js";
+import { MachineEnvironmentFixResult, MachineEnvironmentResult } from "./environment.js";
 import { MachineCodexDaemonResult } from "./codex-daemon.js";
 import { MachineProviderCliOutput, MachineProviderCliPlan, MachineProviderCliUpdated } from "./provider-cli.js";
 import { MachinePromptEnhancementResult, PromptEnhanceResult } from "./prompt-enhance.js";
 import {
-  FileStatusEntry, ProjectInfo, VcsDiffResult, VcsRemoteResult, VcsSummaryResult,
+  FileStatusEntry, ProjectInfo, VcsDiffResult, VcsRemoteResult, VcsStatusResult, VcsSummaryResult,
   WorktreeInfo, WorktreeStatus,
 } from "./vcs.js";
 
@@ -65,7 +71,7 @@ export const SessionEvent = z.object({
   ts: Timestamp,
   event: z.object({
     kind: EventKind,
-    data: z.unknown(),
+    data: z.unknown().optional(),
   }),
   /**
    * The command this event answers, when it answers one — set today only on a spawn refusal, whose
@@ -106,6 +112,17 @@ export type SessionEventMsg = z.infer<typeof SessionEvent>;
 export const SessionErrorData = z.object({
   message: z.string(),
   denied: ModeRefusalReason.optional(),
+  /**
+   * Why a `session.takeover` that had to stop a process did not. Absent for every other refusal.
+   *
+   * - **stopFailed** - the process was identified and would not stop gracefully (on Windows it
+   *   cannot be asked at all). A take-over with `kill` can end it.
+   * - **stopInProgress** - another take-over of this session is already stopping it; only one runs
+   *   at a time.
+   *
+   * Open, like `denied`: an unknown value reads as "refused, reason unspecified".
+   */
+  takeover: openEnum(["stopFailed", "stopInProgress"] as const).optional(),
 });
 export type SessionErrorData = z.infer<typeof SessionErrorData>;
 
@@ -417,7 +434,32 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * defaulting would assert `sdk` for a mirror, which is the one value it is certainly not.
    */
   mode: SessionMode.optional(),
+  /** The selected CADRE provider instance, when the daemon knows one. */
+  profileId: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
+  /**
+   * A model somebody chose **while a turn was running**, waiting for that turn to settle (#1418).
+   *
+   * Not `model`, because `model` is the daemon's word for what the running conversation *is*
+   * executing, and the turn in flight keeps the model it started under: the switch is applied
+   * when the lifecycle next reaches `idle`, before any queued message is delivered, so the next
+   * turn is the first one under it. Then this clears and `model` moves, with the ordinary
+   * `binding_changed`.
+   *
+   * On the summary rather than in the client that picked it, for `permissionMode`'s reason: every
+   * window has to be able to say "takes effect next turn", including the one that did not choose.
+   * Absent means nothing is waiting, which is also what a daemon older than the field reports.
+   */
+  pendingModel: z.string().min(1).optional(),
+  /**
+   * This daemon holds a `session.setModel` sent mid-turn for the next turn rather than applying it
+   * to the running one (#1418). A property of the daemon, stamped on every summary it writes so a
+   * client can ask it per session without a machine-level handshake.
+   *
+   * **Absent means an older daemon**, which applies a mid-turn switch at once - into the turn in
+   * flight. A client therefore offers the model picker during a turn only when this is `true`.
+   */
+  modelSwitchDefers: z.boolean().optional(),
   /**
    * How much of CADRE's approval gate is off — flattened onto the summary for a reason stronger
    * than the round trip the fields above save.
@@ -504,6 +546,14 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * *subagent* and would file the branch under its source as a child.
    */
   branchedFrom: SessionBranchOrigin.optional(),
+  /** Explicit resume is required before sending to a source stopped by a provider switch. */
+  suspension: z.object({
+    reason: z.enum(["provider-switched", "rewound"]),
+    requestId: RequestId,
+    targetVendor: Vendor,
+    targetSessionId: SessionId.optional(),
+    at: Timestamp,
+  }).optional(),
 }));
 export type SessionSummary = z.infer<typeof SessionSummary>;
 
@@ -619,6 +669,12 @@ export const InjectedSpanKind = openEnum([
    * then that.
    */
   "branch_context",
+  /**
+   * The reply-language reminder CADRE appends to a turn when the sender pinned a reply language
+   * (#1383, `SessionInput.replyLanguage`). The fourth member CADRE produces: `text` is what the
+   * person typed, `fullText` is that followed by a `<reply-language>` line.
+   */
+  "reply_language",
 ]);
 export type InjectedSpanKind = z.infer<typeof InjectedSpanKind>;
 
@@ -642,7 +698,7 @@ export type InjectedSpan = z.infer<typeof InjectedSpan>;
  * automated round with no head, which is the defect this field exists to prevent. `origin` is what
  * lets a client draw them as machine-authored without throwing the structure away.
  */
-export const AutomationOrigin = openEnum(["goal_continuation", "loop_fire", "plugin"]);
+export const AutomationOrigin = openEnum(["goal_continuation", "loop_fire", "plugin", "reply_command"]);
 export type AutomationOrigin = z.infer<typeof AutomationOrigin>;
 
 /**
@@ -738,6 +794,8 @@ export const UserMessageData = z.object({
    * derivations working untouched and still lets a reader see the turn was not theirs.
    */
   origin: AutomationOrigin.optional(),
+  /** Daemon-owned command result; never accepted from session.input. */
+  replyCommandRunId: z.string().optional(),
   /**
    * The plugin that composed this turn, when one did — see {@link PluginTurnOrigin}.
    *
@@ -746,6 +804,25 @@ export const UserMessageData = z.object({
    * have no plugin to name.
    */
   pluginOrigin: PluginTurnOrigin.optional(),
+  /**
+   * This message **steered a running turn** rather than starting one (#1443).
+   *
+   * Logged where the agent actually read it — at a tool-call gap inside the turn — so it sits
+   * between that turn's tool calls rather than opening a new round. A renderer labels it 引导 /
+   * "Steer" and must not start a new round on it. Absent for every ordinary turn.
+   */
+  steer: z.boolean().optional(),
+  /**
+   * The `clientMsgId` of the `session.input` this message was logged for (#1503).
+   *
+   * Lets the client that sent it confirm *which* of its sends arrived without matching on text —
+   * two identical prompts around a dropped connection are indistinguishable by text and order.
+   * Present on every path that logs a client's send: direct delivery, a queued send drained after a
+   * turn, a steer, and a held @mention. Absent when no client sent the turn (automation, a mirrored
+   * terminal prompt) and on every event from a daemon older than this field, so a client must keep a
+   * fallback for its absence. Other viewers see an opaque id they did not mint and ignore it.
+   */
+  clientMsgId: ClientMsgId.optional(),
 });
 export type UserMessageData = z.infer<typeof UserMessageData>;
 
@@ -768,6 +845,14 @@ export const ApprovalResolvedData = z.object({
   scope: z.enum(["once", "session"]),
   /** See {@link AttributionOrigin}. */
   origin: AttributionOrigin.optional(),
+  /**
+   * `true` when nobody was asked: the session is in no-approval mode and CADRE's gate allowed the
+   * request on the name of whoever switched approvals off (#1417). A renderer files the pair — this
+   * and its `permission_request` — below the default log level, because one tool call in that mode
+   * otherwise puts two rows in the chat. The record itself is unchanged and still names the person.
+   * Absent for every decision a person or a stored rule made.
+   */
+  automatic: z.boolean().optional(),
 });
 export type ApprovalResolvedData = z.infer<typeof ApprovalResolvedData>;
 
@@ -1623,7 +1708,7 @@ export const MentionState = z.object({
    * package is single-argument for the same reason — see `binding.ts`'s `env` and `mcpServers`,
    * whose keys are likewise constrained only in prose.
    */
-  pending: z.record(z.number().int().positive()),
+  pending: z.record(z.string(), z.number().int().positive()),
 });
 export type MentionStateMsg = z.infer<typeof MentionState>;
 
@@ -1652,6 +1737,22 @@ export const QueueEntry = z.object({
    * report and not something the daemon verified — see `SessionInput.pluginOrigin`.
    */
   pluginOrigin: PluginTurnOrigin.optional(),
+  /** Daemon-owned result waiting for the agent. */
+  replyCommandRunId: z.string().optional(),
+  /**
+   * Already handed to the agent as a steer, which has not read it yet (#1443).
+   *
+   * The agent reads it at its next tool-call gap, at which point it leaves the queue and is logged
+   * as a `user_message` with `steer: true`. Until then it can still be removed or deferred to the
+   * turn's end ({@link SessionQueueDefer}). Absent means it waits for the turn boundary.
+   */
+  steering: z.boolean().optional(),
+  /**
+   * The `clientMsgId` of the `session.input` that queued it (#1503), and the same id its
+   * `user_message` carries once it drains. Lets the sender confirm *this* send was queued rather
+   * than an identical one; absent from a daemon older than the field.
+   */
+  clientMsgId: ClientMsgId.optional(),
 });
 export type QueueEntry = z.infer<typeof QueueEntry>;
 
@@ -1774,6 +1875,14 @@ export const SessionCommands = z.object({
   type: z.literal("session.commands"),
   sessionId: SessionId,
   commands: z.array(SlashCommand),
+  /**
+   * Whether this session's running agent can take a message mid-turn as a **steer** (#1443).
+   *
+   * Asked of the live agent, like `commands`, so a rebind onto a vendor that cannot steer withdraws
+   * it. Absent — every daemon built before this field, and every agent that cannot — means a message
+   * sent mid-turn waits for the turn boundary, and a client offers only the queue.
+   */
+  canSteer: z.boolean().optional(),
 });
 export type SessionCommandsMsg = z.infer<typeof SessionCommands>;
 
@@ -1842,8 +1951,74 @@ export function takeoverKind(
   }
 }
 
+/** Folder adoption preview; all paths belong to the addressed machine. */
+export const ProjectInspection = z.object({
+  path: z.string(), registrationRoot: z.string(), vcs: z.string(),
+  candidates: z.array(z.object({ path: z.string(), engine: z.enum(["godot", "web", "unknown"]), markers: z.array(z.string()) })).max(101),
+  nestedRepositories: z.array(z.string()).max(1000),
+  configurationPaths: z.array(z.string()).max(1000),
+  incomplete: z.boolean(), warnings: z.array(z.string()).max(100),
+});
+export type ProjectInspectionMsg = z.infer<typeof ProjectInspection>;
+export const ProjectInspectResult = z.object({
+  type: z.literal("project.inspect.result"), requestId: RequestId, machineId: MachineId,
+  inspection: ProjectInspection.optional(), error: z.string().optional(),
+});
+export type ProjectInspectResultMsg = z.infer<typeof ProjectInspectResult>;
+
 export const ProjectListResult = z.object({ type: z.literal("project.list.result"), projects: z.array(ProjectInfo) });
 export type ProjectListResultMsg = z.infer<typeof ProjectListResult>;
+
+/**
+ * Why a folder **cannot** be a project: `project.add` would refuse it (#878). The import page leaves
+ * these out of its list and says why, rather than offering a tick that can only fail.
+ *
+ * - `filesystem-root`: `/`, a drive root, or a mounted volume's root.
+ * - `home`: the home directory itself.
+ * - `contains-home`: a folder above the home directory.
+ * - `system`: a top-level system directory (`/usr`, `C:\Windows`, `C:\Users`, ...).
+ *
+ * Open, so a reason added later does not fail an older client's parse; an unknown one reads as
+ * "refused, reason unspecified".
+ */
+export const FOLDER_REFUSALS = ["filesystem-root", "home", "contains-home", "system"] as const;
+export const FolderRefusal = openEnum(FOLDER_REFUSALS);
+export type FolderRefusal = OpenEnum<(typeof FOLDER_REFUSALS)[number]>;
+
+/**
+ * Why a folder that **could** be a project probably should not be one: the import page lists it but
+ * does not tick it, and auto register skips it (#1382).
+ *
+ * - `missing`: the folder no longer exists (or is not a folder).
+ * - `temp`: inside the machine's temporary directory.
+ * - `install`: inside the folder CADRE itself is installed in.
+ * - `system`: inside a system directory (`C:\Windows\System32`, `/usr/lib`, `/Library`, ...).
+ * - `scratch`: a folder an agent app made for a chat with no project — Codex's
+ *   `Documents/Codex/<date>/...`.
+ *
+ * Open, for the reason {@link FolderRefusal} is; an unknown one reads as "not ticked by default".
+ */
+export const FOLDER_CAUTIONS = ["missing", "temp", "install", "system", "scratch"] as const;
+export const FolderCaution = openEnum(FOLDER_CAUTIONS);
+export type FolderCaution = OpenEnum<(typeof FOLDER_CAUTIONS)[number]>;
+
+/** One folder's verdict. Neither field set: an ordinary folder, offered and ticked. */
+export const FolderVerdict = z.object({
+  /** Echoed exactly as it was asked, so the client matches by its own spelling. */
+  path: z.string(),
+  refusal: FolderRefusal.optional(),
+  caution: FolderCaution.optional(),
+});
+export type FolderVerdictMsg = z.infer<typeof FolderVerdict>;
+
+/** The answer to `project.vetFolders`: one verdict per path asked, in the order asked. */
+export const ProjectVetFoldersResult = z.object({
+  type: z.literal("project.vetFolders.result"),
+  requestId: RequestId,
+  machineId: MachineId,
+  folders: z.array(FolderVerdict),
+});
+export type ProjectVetFoldersResultMsg = z.infer<typeof ProjectVetFoldersResult>;
 
 export const ProjectLifecycle = z.object({
   type: z.literal("project.lifecycle"),
@@ -2273,6 +2448,28 @@ export const MachineProviderModelsDiscovered = z.object({
 });
 export type MachineProviderModelsDiscoveredMsg = z.infer<typeof MachineProviderModelsDiscovered>;
 
+/**
+ * The daemon's answer to `daemon.challenge` (#995 §1): `proof` is base64
+ * `HMAC-SHA256(key = UTF-8 loopback token, message = "cadre-daemon-identity:v1:<port>:<nonce>")`.
+ * Only a process holding the token from `daemon.lock` can produce it, so a client checks it before
+ * it hands the token over. `nonce` echoes the client's.
+ */
+export const DaemonChallengeResult = z.object({
+  type: z.literal("daemon.challenge.result"),
+  nonce: z.string().min(1),
+  proof: z.string().min(1),
+});
+export type DaemonChallengeResultMsg = z.infer<typeof DaemonChallengeResult>;
+
+/**
+ * What a daemon sends in place of `nonce`, `stateDir` and `logFile` on a `daemon.info.result`
+ * answered **before** authentication (#995 §1). The fields stay required so an older client's strict
+ * decode still accepts the message; an authenticated `daemon.info` carries the real values.
+ *
+ * Mirrored by `DAEMON_INFO_REDACTED` in `crates/cadre-protocol/src/lib.rs`.
+ */
+export const DAEMON_INFO_REDACTED = "(redacted before authentication)";
+
 export const DaemonShutdownAck = z.object({
   type: z.literal("daemon.shutdown.ack"),
   /** False when the daemon declined, with `reason` saying why (e.g. sessions still running). */
@@ -2328,16 +2525,22 @@ export type SessionInputAcceptedMsg = z.infer<typeof SessionInputAccepted>;
 export const DaemonEvent = z.discriminatedUnion("type", [
   DaemonInfoResult,
   DaemonShutdownAck,
+  // Additive (#995 §1): only a client that sent `daemon.challenge` expects it.
+  DaemonChallengeResult,
   MachineModelsResult,
   // Additive, and safe to drop for the reason the discovery result is: an older client never sent
   // the command that produces it.
   MachineNameResult,
+  // Additive (#1382), and safe to drop: an older client never sent the command that produces it.
+  ProjectVetFoldersResult,
   MachineProvidersResult,
   // Additive: an older client drops what it cannot parse, which is exactly right here — it never
   // sent the command that produces this.
   MachineProviderModelsDiscovered,
   SessionEvent,
   SessionInputAccepted,
+  SessionContextResult,
+  MachineProviderAccountsResult,
   SessionListResult,
   SessionLifecycle,
   Presence,
@@ -2361,6 +2564,8 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   PtyActivity,
   // The shell terminal's own stream. Never `pty.*` with an absent session id: a shell's activity must
   // not be able to enter session bookkeeping, and a message that could name either object would.
+  ReplyCommandState,
+  ReplyCommandError,
   ShellOpened,
   ShellListResult,
   ShellSnapshot,
@@ -2370,6 +2575,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   ShellClosed,
   ShellError,
   ProjectListResult,
+  ProjectInspectResult,
   ProjectLifecycle,
   WorktreeListResult,
   WorktreeLifecycle,
@@ -2382,6 +2588,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   FsMkdirResult,
   FsDeleteResult,
   FsRenameResult,
+  FsOpenNativeResult,
   // Additive: a client that predates it drops what it cannot parse, and a daemon whose reply
   // is dropped has already done the work — which is why the client's coverage report treats a
   // machine that never answers as "did not search" rather than as "found nothing".
@@ -2392,6 +2599,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   SessionRoundsResult,
   // Additive (#1027): only a client that asked for an export receives one.
   SessionBranchExportResult,
+  SessionRewindResult,
   // Additive for the same reason: a window of a shell's output nobody asked for is dropped.
   SessionTaskOutputResult,
   // Additive, and by the same argument: a git summary, a diff or a remote nobody asked for is
@@ -2400,6 +2608,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   VcsSummaryResult,
   VcsDiffResult,
   VcsRemoteResult,
+  VcsStatusResult,
   DaemonProtocolMismatch,
   RequestCancelled,
   // Additive, and safe to drop: a client built before the plugin system existed never asked
@@ -2409,6 +2618,11 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   PluginResult,
   PluginError,
   MachineNodeResult,
+  // Additive, and safe to drop: an older client never asks for computer use.
+  MachineComputerUseResult,
+  // Additive (#1380), and safe to drop: an older client never sent the commands that produce them.
+  MachineEnvironmentResult,
+  MachineEnvironmentFixResult,
   MachineCodexDaemonResult,
   MachineProviderCliPlan,
   MachineProviderCliOutput,

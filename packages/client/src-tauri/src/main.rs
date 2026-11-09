@@ -6,15 +6,19 @@ mod config;
 mod credentials;
 mod enroll;
 mod exec;
+mod game_preview;
 #[cfg(target_os = "macos")]
 mod godot_play;
 mod godot_play_bridge;
+mod host_ipc;
 mod loopback_token;
 // Installed on macOS only, but compiled into every test build: CI runs this crate's tests on
 // Windows, and `menu.rs`'s tests check data, not AppKit.
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod menu;
+#[cfg(target_os = "macos")]
+mod native_daemon;
 mod notify;
 mod paths;
 mod plugin_archive;
@@ -22,6 +26,7 @@ mod recovery;
 mod reveal;
 mod studio_export;
 mod update;
+mod window_chrome;
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -47,7 +52,8 @@ use tauri::Manager;
 // minting a workspace auth key and redeeming it inside one `cadre` process, so the key never
 // reaches a command line the rest of the machine can read. See `enroll.rs`.
 //
-// `cadre_update_check` and `cadre_update_install` are the fourteenth and fifteenth, and they follow
+// `cadre_update_check` and `cadre_update_install` are the fourteenth and fifteenth (with
+// `cadre_update_cancel`, #1477, which can only stop the download `install` started), and they follow
 // `save_recovery_kit`'s pattern rather than `tauri-plugin-updater`'s: the plugin is registered
 // (its managed state is what `updater_builder()` reads) but the capability grants no `updater:`
 // permission, so the page cannot call `plugin:updater|install` on an endpoint of its own choosing.
@@ -134,10 +140,12 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
         resource_dir.as_deref(),
         &paths::any_child_has_manifest,
     );
-    // The bundled Claude host, if this build shipped one. `None` in dev and in a build packed
-    // without `CADRE_BUNDLE_CLAUDE_HOST`, and `None` is the honest answer: the daemon then reports
-    // a missing host rather than a host that is silently absent.
+    // The bundled Claude host. Every installer ships one (#1366); `None` in dev and in a local
+    // build packed with `CADRE_BUNDLE_CLAUDE_HOST=0`, and `None` is the honest answer there: the
+    // daemon then reports a missing host rather than a host that is silently absent.
     let claude_host = paths::resolve_claude_host_bundle(is_dev, resource_dir.as_deref());
+    let sandbox_runtime =
+        paths::resolve_sandbox_runtime(is_dev, resource_dir.as_deref(), &|path| path.is_file());
 
     Ok(paths::Paths {
         native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),
@@ -145,6 +153,7 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
         is_dev,
         plugin_root: plugin_root.map(|root| root.to_string_lossy().into_owned()),
         claude_host: claude_host.map(|root| root.to_string_lossy().into_owned()),
+        sandbox_runtime: sandbox_runtime.map(|path| path.to_string_lossy().into_owned()),
         os_user: paths::os_user(),
     })
 }
@@ -184,8 +193,8 @@ fn cadre_exec(
     // a service is the daemon's own business -- found on the machine, or chosen or downloaded from
     // Settings -- and no longer travels in this environment.
     //
-    // `CADRE_CLAUDE_HOST` is set only when a host was actually bundled: a build packed without
-    // `CADRE_BUNDLE_CLAUDE_HOST` ships none, and setting the variable to a directory that does not
+    // `CADRE_CLAUDE_HOST` is set only when a host was actually bundled: a local build packed with
+    // `CADRE_BUNDLE_CLAUDE_HOST=0` ships none, and setting the variable to a directory that does not
     // exist would send `discover` looking in the wrong place instead of falling through to its own
     // candidates and reporting a clean "not found".
     let mut plugin_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = Vec::new();
@@ -194,6 +203,10 @@ fn cadre_exec(
     }
     if let Some(root) = &resolved.claude_host {
         plugin_env.push(("CADRE_CLAUDE_HOST".into(), root.into()));
+    }
+    plugin_env.push(("CADRE_SANDBOX".into(), "on".into()));
+    if let Some(runtime) = &resolved.sandbox_runtime {
+        plugin_env.push(("CADRE_SANDBOX_RUNTIME".into(), runtime.into()));
     }
     exec::run_engine(Path::new(native), &checked, &plugin_env, timeout)
 }
@@ -408,6 +421,8 @@ fn main() {
             // On the main thread, before anything can post: macOS routes a click through the
             // notification center's delegate, and that has to be installed here. See `notify.rs`.
             notify::init(app.handle());
+            // Also on the main thread, which Linux needs: GTK settings are bound to it. See `window_chrome.rs`.
+            window_chrome::init(app.handle());
             Ok(())
         })
         // `tauri_plugin_opener` is deliberately **not** registered: `open_external_url` calls its
@@ -416,9 +431,22 @@ fn main() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 godot_play_bridge::window_closed(window.label());
+                game_preview::window_closed(window.label());
+            }
+            // AppKit lays the traffic lights out again on some of these; put them back where the page wants
+            // them. The main window only: the inset is that window's, and no other window asks for one.
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Resized(_)
+                        | tauri::WindowEvent::ScaleFactorChanged { .. }
+                        | tauri::WindowEvent::Focused(true)
+                )
+            {
+                window_chrome::reapply(window);
             }
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(host_ipc::main_only(tauri::generate_handler![
             cadre_paths,
             cadre_exec,
             cadre_credentials_list,
@@ -440,12 +468,26 @@ fn main() {
             studio_export::studio_export_cancel,
             update::cadre_update_check,
             update::cadre_update_install,
+            update::cadre_update_cancel,
             godot_play_bridge::godot_play_attach,
             godot_play_bridge::godot_play_viewport,
             godot_play_bridge::godot_play_detach,
+            game_preview::game_preview_attach,
+            game_preview::game_preview_viewport,
+            game_preview::game_preview_detach,
+            game_preview::game_preview_observe,
+            game_preview::game_preview_controls,
+            game_preview::game_preview_control,
+            game_preview::game_preview_source_prepare,
+            game_preview::game_preview_source_save,
+            game_preview::game_preview_build_start,
+            game_preview::game_preview_input,
+            game_preview::game_preview_capture,
             loopback_token::cadre_loopback_token,
-            notify::cadre_notify
-        ])
+            notify::cadre_notify,
+            window_chrome::window_chrome,
+            window_chrome::set_traffic_light_inset
+        ]))
         .run(tauri::generate_context!())
         .expect("error while running CADRE");
 }

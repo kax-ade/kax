@@ -215,3 +215,34 @@ export function codexEditsTranscript(cwd: string): SeedTranscriptEvent[] {
     { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
   ];
 }
+
+/**
+ * Two turns whose files are not all the session's own, for the turn card's scoping: one worked in a
+ * sibling worktree and left a temp script and a home-directory edit behind, the other changed the
+ * same file in two checkouts. `worktree` must be a worktree of the session's project.
+ */
+export function scopedEditsTranscript(cwd: string, worktree: string, home: string): SeedTranscriptEvent[] {
+  const edit = (id: string, file: string, from: string, to: string): SeedTranscriptEvent[] => [
+    { kind: "tool_call", data: { toolCallId: id, name: "Edit", input: { file_path: file, old_string: from, new_string: to } } },
+    { kind: "tool_result", data: { toolCallId: id, output: `The file ${file} has been updated successfully.`, isError: false } },
+  ];
+  const write = (id: string, file: string, content: string): SeedTranscriptEvent[] => [
+    { kind: "tool_call", data: { toolCallId: id, name: "Write", input: { file_path: file, content } } },
+    { kind: "tool_result", data: { toolCallId: id, output: `File created successfully at: ${file}`, isError: false } },
+  ];
+  const idle: SeedTranscriptEvent = { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } };
+  return [
+    { kind: "user_message", data: { text: "Fix the flaky sidebar test in the feat/sidebar worktree" } },
+    ...edit("toolu_scope_0", `${worktree}/packages/client/src/components/Sidebar.tsx`, "onSelect(row)", "onSelect(row.id)"),
+    ...edit("toolu_scope_1", `${worktree}/packages/client/src/components/Sidebar.test.tsx`, "await tick();", "await settled();\n    await tick();"),
+    ...write("toolu_scope_2", `${home}/AppData/Local/Temp/repro-sidebar.ps1`, "pnpm --filter @cadre/client test Sidebar\n"),
+    ...edit("toolu_scope_3", `${home}/.gitconfig`, "autocrlf = true", "autocrlf = input"),
+    { kind: "assistant_text", data: { text: "The row passed itself where the handler wanted its id; fixed, and the test now waits for the list to settle." } },
+    idle,
+    { kind: "user_message", data: { text: "Bump the client version in both checkouts" } },
+    ...edit("toolu_scope_4", `${cwd}/packages/client/package.json`, '"version": "0.2.30"', '"version": "0.2.31"'),
+    ...edit("toolu_scope_5", `${worktree}/packages/client/package.json`, '"version": "0.2.30"', '"version": "0.2.31"'),
+    { kind: "assistant_text", data: { text: "Bumped to 0.2.31 in both." } },
+    idle,
+  ];
+}

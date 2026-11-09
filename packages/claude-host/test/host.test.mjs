@@ -205,6 +205,40 @@ describe("the start frame, through the host and the real SDK, to the process it 
     return { reply, launch: JSON.parse(readFileSync(recordPath, "utf8")) };
   }
 
+  it("delivers exact inline PNG bytes through the host and real SDK to the fake CLI", { timeout: 60_000 }, async () => {
+    const inputDir = mkdtempSync(join(tmpdir(), "cadre-image-input-"));
+    try {
+      const input = join(inputDir, "input.json");
+      const { reply } = await startAgainstFake({ env: { CADRE_FAKE_CLAUDE_INPUT: input } });
+      expect(reply.error).toBeUndefined();
+      const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1kAAAAASUVORK5CYII=";
+      running.send(request(2, METHOD.INPUT, { text: "Judge this capture", uuid: "capture-turn", images: [png] }));
+      expect((await running.next((h) => h.id === 2)).result.accepted).toBe(true);
+      await running.next((h) => h.method === "event" && h.params?.message?.type === "result");
+      const received = JSON.parse(readFileSync(input, "utf8"));
+      expect(received.uuid).toBe("capture-turn");
+      expect(received.message.content).toEqual([
+        { type: "text", text: "Judge this capture" },
+        { type: "image", source: { type: "base64", media_type: "image/png", data: png } },
+      ]);
+    } finally {
+      rmSync(inputDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports the managed Claude child exit before acknowledging graceful close", { timeout: 60_000 }, async () => {
+    const { reply } = await startAgainstFake({});
+    expect(reply.error).toBeUndefined();
+    expect(running.heads.some((head) => head.method === "writer_exit")).toBe(false);
+    running.send(request(2, METHOD.CLOSE));
+    await running.next((head) => head.id === 2, 10_000);
+    const receipt = running.heads.findIndex((head) => head.method === "writer_exit");
+    const acknowledged = running.heads.findIndex((head) => head.id === 2);
+    expect(receipt).toBeGreaterThanOrEqual(0);
+    expect(receipt).toBeLessThan(acknowledged);
+    expect(running.heads[receipt].params.observed).toBe(true);
+  });
+
   it("forwards extraArgs onto the spawned claude's argv, a null value as a bare flag", { timeout: 60_000 }, async () => {
     const { reply, launch } = await startAgainstFake({
       extraArgs: { "strict-mcp-config": null, "append-system-prompt": "be brief" },
@@ -219,13 +253,71 @@ describe("the start frame, through the host and the real SDK, to the process it 
     expect(launch.argv.join(" ")).toContain("probe-server");
   });
 
+  it("keeps the empty tools value and safe planning fences on the actual CLI argv", { timeout: 60_000 }, async () => {
+    const { reply, launch } = await startAgainstFake({
+      permissionMode: "plan",
+      persistSession: false,
+      extraArgs: { tools: "", "strict-mcp-config": null, "safe-mode": null },
+    });
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    const tools = launch.argv.indexOf("--tools");
+    expect(tools).toBeGreaterThanOrEqual(0);
+    expect(launch.argv[tools + 1]).toBe("");
+    expect(launch.argv).toContain("--strict-mcp-config");
+    expect(launch.argv).toContain("--safe-mode");
+    expect(launch.argv).toContain("--no-session-persistence");
+    const permission = launch.argv.indexOf("--permission-mode");
+    expect((permission >= 0 && launch.argv[permission + 1] === "plan") || launch.argv.includes("--permission-mode=plan")).toBe(true);
+  });
+
+  it("forwards sessionId onto the spawned claude's argv (#1476)", { timeout: 60_000 }, async () => {
+    // End to end, because a field dropped between the frame and the SDK is invisible to a unit test
+    // of either half -- which is how this one was lost in the port to the SDK.
+    const id = "0f8f2b6e-5d1c-4c62-9a43-3c7f3d1f2a10";
+    const { reply, launch } = await startAgainstFake({ sessionId: id });
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    const at = launch.argv.indexOf("--session-id");
+    const split = at >= 0 && launch.argv[at + 1] === id;
+    const joined = launch.argv.includes(`--session-id=${id}`);
+    expect(split || joined, `argv: ${JSON.stringify(launch.argv)}`).toBe(true);
+  });
+
   it("forwards skillsDir onto the spawned claude's argv as a plugin directory without MCP", { timeout: 60_000 }, async () => {
     const { reply, launch } = await startAgainstFake({ skillsDir: "/state/agent-skills/abc" });
     expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
     // `skipMcpDiscovery` is this flag, not `--plugin-dir`: the daemon owns the MCP roster.
+    // Agent SDK 0.3.295 joins a named option to its value (`--flag=value`); older releases sent
+    // them as two arguments. `claude` reads either, so either passes.
+    const dir = "/state/agent-skills/abc";
     const at = launch.argv.indexOf("--plugin-dir-no-mcp");
-    expect(at, `argv: ${JSON.stringify(launch.argv)}`).toBeGreaterThanOrEqual(0);
-    expect(launch.argv[at + 1]).toBe("/state/agent-skills/abc");
+    const split = at >= 0 && launch.argv[at + 1] === dir;
+    const joined = launch.argv.includes(`--plugin-dir-no-mcp=${dir}`);
+    expect(split || joined, `argv: ${JSON.stringify(launch.argv)}`).toBe(true);
+  });
+
+  /*
+    **No-approval mode reaches `claude` as its own bypass (#1417).** The reporter's transcript said
+    `permissionMode: default` on every line, because CADRE's gate answered each request itself and
+    every tool call left two rows in the chat. Read off the argv, so the SDK's own translation of the
+    option is part of what is checked.
+  */
+  it("launches claude in bypassPermissions, and makes bypass available only then", { timeout: 60_000 }, async () => {
+    // `IS_SANDBOX` so a root CI runner does not take the root downgrade, which is tested apart.
+    const { reply, launch } = await startAgainstFake({ permissionMode: "bypassPermissions", env: { IS_SANDBOX: "1" } });
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    const argv = launch.argv.join(" ");
+    expect(argv).toMatch(/--permission-mode[ =]bypassPermissions/);
+    expect(launch.argv).toContain("--allow-dangerously-skip-permissions");
+    // The Rust side reads this to know the vendor, not CADRE's gate, is answering.
+    expect(reply.result.permissionMode).toBe("bypassPermissions");
+  });
+
+  it("never makes bypass available to a session that asks", { timeout: 60_000 }, async () => {
+    const { reply, launch } = await startAgainstFake({});
+    expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
+    expect(launch.argv).not.toContain("--allow-dangerously-skip-permissions");
+    expect(launch.argv.join(" ")).not.toContain("bypassPermissions");
+    expect(reply.result.permissionMode).toBeNull();
   });
 
   it("adds no flag when extraArgs is null, which is what the Rust side sends for none", { timeout: 60_000 }, async () => {
@@ -233,6 +325,8 @@ describe("the start frame, through the host and the real SDK, to the process it 
     expect(reply.error, `start failed: ${reply.error?.message}`).toBeUndefined();
     expect(launch.argv).not.toContain("--strict-mcp-config");
     expect(launch.argv).not.toContain("--append-system-prompt");
+    // The one flag the host always adds: where a steer landed is read off its replay (#1443).
+    expect(launch.argv).toContain("--replay-user-messages");
   });
 
   /**

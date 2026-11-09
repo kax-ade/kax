@@ -2,7 +2,17 @@ import { test, expect } from "./_fixtures.js";
 import { openPluginEditor } from "./_plugin-menu.js";
 import { gotoScenario } from "./_ready.js";
 
+/**
+ * Budget for a wait that spans a whole scene load: the scene list, the extracted preview and the
+ * GLB drawn by PBRRender, which the cards and the status line both wait for. Alone that takes
+ * 1.2-2.2 s on a developer Mac; with four workers beside it, 3.2-4.1 s - and CI's six-core runner,
+ * rendering in software, went past the 5 s default on every attempt of run 41270191407 while the
+ * snapshot taken a moment later shows the scene loaded. Waits for anything quicker keep the default.
+ */
+const SCENE_LOAD = { timeout: 20_000 };
+
 test("a failed scene model read clears the old renderer and can be retried",async({page})=>{
+  test.setTimeout(60_000);
   await gotoScenario(page,"buddy-3d-previewer");await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());
   await openPluginEditor(page,"3D Asset Studio");
   const frame=page.locator("[data-cadre-plugin-pane] iframe").contentFrame();
@@ -20,7 +30,7 @@ test("a failed scene model read clears the old renderer and can be retried",asyn
   await frame.locator(".pbr-stage").evaluate(stage=>stage.dispatchEvent(new CustomEvent("pbr-object-select",{detail:{path:"KeyChest",additive:false}})));
   await expect(frame.getByRole("textbox",{name:"资产改进要求"})).toBeHidden();
   await frame.getByRole("button",{name:/^Refresh$|^刷新$/}).click();
-  await expect(frame.locator(".scene-card")).toHaveCount(3);
+  await expect(frame.locator(".scene-card")).toHaveCount(3,SCENE_LOAD);
   await expect(frame.locator(".scene-thumbnail img").first()).toBeVisible();
 });
 
@@ -31,7 +41,7 @@ test("asset thumbnails use real geometry without disturbing the selected preview
   const frame=page.locator("[data-cadre-plugin-pane] iframe").contentFrame();
   await expect(frame.getByTestId("3d-previewer")).toHaveAttribute("data-pbr-ready","1");
   await frame.getByRole("button",{name:"Godot 场景",exact:true}).click();
-  await expect(frame.locator(".scene-card")).toHaveCount(3);
+  await expect(frame.locator(".scene-card")).toHaveCount(3,SCENE_LOAD);
   await expect(frame.locator(".scene-thumbnail img").first()).toBeVisible();
   await frame.locator(".scene-card").last().scrollIntoViewIfNeeded();
   await expect(frame.locator(".scene-card").last().locator("img")).toBeVisible();
@@ -75,13 +85,14 @@ test("asset thumbnails use real geometry without disturbing the selected preview
 });
 
 test("saved scene assets can be selected, isolated, grouped, restored and sent for improvement", async ({page}) => {
+  test.setTimeout(60_000);
   await gotoScenario(page,"buddy-3d-previewer");
   await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());
   await openPluginEditor(page,"3D Asset Studio");
   const frame=page.locator("[data-cadre-plugin-pane] iframe").contentFrame();
   await expect(frame.getByTestId("3d-previewer")).toHaveAttribute("data-pbr-ready","1");
   await frame.getByRole("button",{name:"Godot 场景",exact:true}).click();
-  await expect(frame.getByRole("status")).toContainText("4 个场景节点");
+  await expect(frame.getByRole("status")).toContainText("4 个场景节点",SCENE_LOAD);
   await frame.getByRole("button",{name:"KeyChest",exact:true}).click();
   await frame.locator(".scene-inspector > summary").click();
   await expect(frame.locator(".scene-details")).toContainText("StaticBody3D");
@@ -96,7 +107,7 @@ test("saved scene assets can be selected, isolated, grouped, restored and sent f
   await frame.getByRole("button",{name:"保存资产组"}).click();
   await expect(frame.getByRole("status")).toContainText("资产组已保存");
   await frame.getByRole("button",{name:/^Refresh$|^刷新$/}).click();
-  await expect(frame.getByRole("status")).toContainText("4 个场景节点");
+  await expect(frame.getByRole("status")).toContainText("4 个场景节点",SCENE_LOAD);
   await frame.getByRole("combobox",{name:"已保存资产组"}).selectOption({label:"庭院树木"});
   await expect(frame.getByRole("checkbox",{name:"TreeTrunk",exact:true})).toBeChecked();
   await expect(frame.getByRole("checkbox",{name:"TreeCanopy",exact:true})).toBeChecked();

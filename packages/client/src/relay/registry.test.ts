@@ -33,7 +33,7 @@ function harness(overrides: {
   const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
     requests.push({ url, init });
     if (url.endsWith("/auth/challenge")) {
-      return overrides.challenge?.() ?? { ok: true, status: 200, json: async () => ({ challengeId: "c", nonce: "AAAA" }) };
+      return overrides.challenge?.() ?? { ok: true, status: 200, json: async () => ({ challengeId: "c", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" }) };
     }
     if (url.endsWith("/auth/verify")) {
       return (
@@ -89,11 +89,11 @@ describe("relay registry client", () => {
     expect(bodyOf(challenge?.init)).toEqual({ publicKey: identity.publicKey });
 
     // The signature must cover the nonce the relay just issued, made with our secret key.
-    expect(h.signImpl).toHaveBeenCalledWith("AAAA", identity.secretKey);
+    expect(h.signImpl).toHaveBeenCalledWith("//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=", identity.secretKey);
     const verify = h.requestTo("/auth/verify");
     expect(verify?.url).toBe("http://relay.test/auth/verify");
     expect(verify?.init?.method).toBe("POST");
-    expect(bodyOf(verify?.init)).toEqual({ challengeId: "c", signature: "sig(AAAA)" });
+    expect(bodyOf(verify?.init)).toEqual({ challengeId: "c", signature: "sig(//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=)" });
 
     const machines = h.requestTo("/machines");
     expect(machines?.url).toBe("http://relay.test/machines");

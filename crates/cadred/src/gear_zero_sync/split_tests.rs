@@ -150,3 +150,93 @@ fn github_is_enabled_once_wherever_git_was_and_a_later_disable_holds() {
     crate::paths::migrate_forge_split(fresh.path()).unwrap();
     assert!(!crate::paths::read_enabled_plugins(fresh.path()).contains("cadre.github"));
 }
+
+#[test]
+fn git_is_enabled_once_everywhere_with_github_only_where_git_was_off() {
+    // A machine that never wrote plugins.json: Git and GitHub both come on.
+    let fresh = tempfile::tempdir().unwrap();
+    crate::paths::migrate_forge_split(fresh.path()).unwrap();
+    crate::paths::migrate_git_default(fresh.path()).unwrap();
+    let enabled = crate::paths::read_enabled_plugins(fresh.path());
+    assert!(enabled.contains("cadre.git-panel"), "{enabled:?}");
+    assert!(enabled.contains("cadre.github"), "{enabled:?}");
+    // A later disable holds across the next start.
+    crate::paths::set_plugin_enabled(fresh.path(), "cadre.git-panel", false).unwrap();
+    crate::paths::migrate_git_default(fresh.path()).unwrap();
+    assert!(!crate::paths::read_enabled_plugins(fresh.path()).contains("cadre.git-panel"));
+    // A machine that already had Git on and turned GitHub off keeps GitHub off.
+    let had_git = tempfile::tempdir().unwrap();
+    crate::paths::set_plugin_enabled(had_git.path(), "cadre.git-panel", true).unwrap();
+    crate::paths::migrate_forge_split(had_git.path()).unwrap();
+    crate::paths::set_plugin_enabled(had_git.path(), "cadre.github", false).unwrap();
+    crate::paths::migrate_git_default(had_git.path()).unwrap();
+    let enabled = crate::paths::read_enabled_plugins(had_git.path());
+    assert!(enabled.contains("cadre.git-panel"), "{enabled:?}");
+    assert!(!enabled.contains("cadre.github"), "{enabled:?}");
+}
+
+#[test]
+fn git_default_leaves_a_plugin_awaiting_a_permission_answer_off() {
+    for (pending_id, git_on, github_on) in [
+        ("cadre.git-panel", false, false),
+        ("cadre.github", true, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        crate::paths::migrate_forge_split(dir.path()).unwrap();
+        let question = crate::paths::AwaitingAnswer {
+            id: "q-1".into(),
+            version: "9.9.9".into(),
+            permissions: vec!["network".into()],
+        };
+        crate::paths::mark_awaiting_permission_answer(dir.path(), pending_id, question).unwrap();
+        crate::paths::migrate_git_default(dir.path()).unwrap();
+        let enabled = crate::paths::read_enabled_plugins(dir.path());
+        assert_eq!(
+            enabled.contains("cadre.git-panel"),
+            git_on,
+            "{pending_id}: {enabled:?}"
+        );
+        assert_eq!(
+            enabled.contains("cadre.github"),
+            github_on,
+            "{pending_id}: {enabled:?}"
+        );
+        // Stamped all the same: the answer, when it comes, is the person's.
+        crate::paths::set_plugin_enabled(dir.path(), "cadre.git-panel", false).unwrap();
+        crate::paths::migrate_git_default(dir.path()).unwrap();
+        assert!(!crate::paths::read_enabled_plugins(dir.path()).contains("cadre.git-panel"));
+    }
+}
+
+#[test]
+fn core_default_is_enabled_once_on_fresh_and_existing_machines() {
+    for existing in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        if existing {
+            crate::paths::set_plugin_enabled(dir.path(), "cadre.asset-studio", true).unwrap();
+        }
+        crate::paths::migrate_core_default(dir.path()).unwrap();
+        let enabled = crate::paths::read_enabled_plugins(dir.path());
+        assert!(enabled.contains("cadre.core"));
+        assert_eq!(enabled.contains("cadre.asset-studio"), existing);
+        crate::paths::set_plugin_enabled(dir.path(), "cadre.core", false).unwrap();
+        crate::paths::migrate_core_default(dir.path()).unwrap();
+        assert!(!crate::paths::read_enabled_plugins(dir.path()).contains("cadre.core"));
+    }
+}
+
+#[test]
+fn core_default_does_not_answer_pending_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let question = crate::paths::AwaitingAnswer {
+        id: "core-question".into(),
+        version: "9.9.9".into(),
+        permissions: vec!["network".into()],
+    };
+    crate::paths::mark_awaiting_permission_answer(dir.path(), "cadre.core", question).unwrap();
+    crate::paths::migrate_core_default(dir.path()).unwrap();
+    assert!(!crate::paths::read_enabled_plugins(dir.path()).contains("cadre.core"));
+    crate::paths::set_plugin_enabled(dir.path(), "cadre.core", false).unwrap();
+    crate::paths::migrate_core_default(dir.path()).unwrap();
+    assert!(!crate::paths::read_enabled_plugins(dir.path()).contains("cadre.core"));
+}

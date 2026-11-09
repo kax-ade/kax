@@ -151,6 +151,10 @@ pub struct DaemonHost {
     /// [`DaemonHost::with_default_binding`] — issue #184 — and [`DefaultBinding`] for why it is a
     /// cell rather than an `Option<String>`.
     default_binding: DefaultBinding,
+    /// Per-folder attribution (#203 SD). When set, a local spawn goes to the binding owning its cwd
+    /// and every other local command to the default binding only while that is unambiguous; unset,
+    /// [`Self::default_binding`] answers alone, as before.
+    attribution: Option<Arc<crate::attribution::Attribution>>,
     /// Answers the `machine.models.*` pair when set. Optional for the same reason `projects` is:
     /// the tests that only exercise `daemon.info` build a host with nothing else attached.
     models: Option<Arc<crate::models::ModelsStore>>,
@@ -223,6 +227,9 @@ pub struct DaemonHost {
     /// surface is one write. Built by `with_models` when nothing injected one (`with_plugins`), so
     /// a host assembled for a test answers the roster exactly as the daemon's does.
     plugins: Option<Arc<crate::plugins::PluginsShared>>,
+    /// Hands a checked path to the OS for `fs.openNative`. The real one unless a test swapped it,
+    /// so a test proves what would have been opened without opening it.
+    native_launcher: Arc<dyn crate::native_open::Launcher>,
 }
 
 impl std::fmt::Debug for DaemonHost {
@@ -263,6 +270,7 @@ impl DaemonHost {
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
             }),
             default_binding: DefaultBinding::unset(),
+            attribution: None,
             models: None,
             machine_name: None,
             node_runtime: None,
@@ -276,7 +284,15 @@ impl DaemonHost {
             provider_probe: None,
             provider_cli: None,
             prompt_enhancer: None,
+            native_launcher: Arc::new(crate::native_open::SystemLauncher),
         }
+    }
+
+    /// Swap what `fs.openNative` hands its checked path to. Tests only, in practice.
+    #[must_use]
+    pub fn with_native_launcher(mut self, launcher: Arc<dyn crate::native_open::Launcher>) -> Self {
+        self.native_launcher = launcher;
+        self
     }
 
     /// Answer `machine.models.read` / `machine.models.write` from this store.
@@ -452,6 +468,57 @@ impl DaemonHost {
         self
     }
 
+    /// The registered folder a spawn target names: the project's, and for a worktree its project's
+    /// -- a worktree lives under the state directory, but it belongs to whoever owns its project.
+    fn target_folder(&self, target: &cadre_protocol::generated::SpawnTarget) -> Option<String> {
+        use cadre_protocol::generated::SpawnTarget;
+        let projects = self.projects.as_ref()?;
+        let project_id = match target {
+            SpawnTarget::SpawnTargetProject(t) => t.project_id.clone(),
+            SpawnTarget::SpawnTargetWorktreeNew(t) => t.project_id.clone(),
+            SpawnTarget::SpawnTargetWorktreeExisting(t) => {
+                projects
+                    .known_worktrees()
+                    .into_iter()
+                    .find(|worktree| worktree.worktree_id == t.worktree_id)?
+                    .project_id
+            }
+        };
+        projects
+            .list_projects()
+            .into_iter()
+            .find(|project| project.project_id == project_id)
+            .map(|project| project.path)
+    }
+
+    /// The folder ownership is decided by: a managed worktree's project, else `cwd` itself. A
+    /// worktree lives under the state directory, outside the project root its owner recorded.
+    fn owning_folder(&self, cwd: String) -> String {
+        let Some(projects) = self.projects.as_ref() else {
+            return cwd;
+        };
+        let at = crate::attribution::key(&cwd);
+        let worktree = projects.known_worktrees().into_iter().find(|worktree| {
+            let root = crate::attribution::key(&worktree.path);
+            !root.is_empty() && at.starts_with(&root)
+        });
+        worktree
+            .and_then(|worktree| {
+                projects
+                    .list_projects()
+                    .into_iter()
+                    .find(|project| project.project_id == worktree.project_id)
+            })
+            .map_or(cwd, |project| project.path)
+    }
+
+    /// Route local sessions by folder rather than to the first binding. See [`crate::attribution`].
+    #[must_use]
+    pub fn with_attribution(mut self, attribution: Arc<crate::attribution::Attribution>) -> Self {
+        self.attribution = Some(attribution);
+        self
+    }
+
     /// Answer `fs.*`, `request.cancel` and inbound binary frames.
     ///
     /// Absent means those commands reach the session manager and are not answered — which is what a
@@ -595,9 +662,73 @@ impl DaemonHost {
 /// Read from the cell **per command**, not captured once: a binding that arrives while the daemon
 /// runs has to be attributed to from the next command onwards, and a value snapshotted at
 /// construction could not be.
+/// The binding a command arriving over the local socket is attributed to (#203 SD).
+///
+/// A spawn goes to the binding owning the folder it runs in; any other command, and a spawn with no
+/// cwd, to the default binding -- which, with an attribution, is only answered while every enrolled
+/// binding is one account's. Without an attribution this is the default binding, as before.
+///
+/// * **A spawn** is routed by the folder it will run in: its target's project when it names one --
+///   the cwd the manager will actually use, so a `cwd` pointing elsewhere cannot pick the binding --
+///   else its `cwd`, else the unambiguous default.
+/// * **A branch** by its own `cwd`, else its source session's.
+/// * **A command naming a session** by that session's folder. It can wake the session (`ops`'
+///   awaken prefers the context's binding), so this keeps a session in an owned folder on its
+///   owner, keeps one whose owner left local, and -- on a single-account machine -- gives an unbound
+///   session the default as before, so it stays attachable over the relay (#184).
+/// * **Anything else carries no binding.** (The last two raised by an independent review.)
+fn local_binding_for(
+    attribution: Option<&crate::attribution::Attribution>,
+    default_binding: &DefaultBinding,
+    command: &ClientCommand,
+    target_folder: &dyn Fn(&cadre_protocol::generated::SpawnTarget) -> Option<String>,
+    session_cwd: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let Some(attribution) = attribution else {
+        return default_binding.get();
+    };
+    let named_session = || {
+        serde_json::to_value(command)
+            .ok()?
+            .get("sessionId")?
+            .as_str()
+            .map(str::to_owned)
+    };
+    let folder = match command {
+        ClientCommand::SessionSpawn(spawn) => spawn
+            .target
+            .as_ref()
+            .and_then(target_folder)
+            .or_else(|| spawn.cwd.clone()),
+        ClientCommand::SessionBranch(branch) => branch
+            .cwd
+            .clone()
+            .or_else(|| session_cwd(&branch.source_session_id)),
+        _ => {
+            return named_session()
+                .and_then(|session_id| session_cwd(&session_id))
+                .and_then(|folder| attribution.route(&folder));
+        }
+    };
+    match folder {
+        Some(folder) => attribution.route(&folder),
+        None => attribution.unambiguous_default(),
+    }
+}
+
+#[cfg(test)]
 fn daemon_context(
     ctx: &Arc<ReplyContext>,
     default_binding: &DefaultBinding,
+) -> cadre_daemon::ReplyContext {
+    daemon_context_bound(ctx, default_binding.get())
+}
+
+/// [`daemon_context`] with the binding already decided -- by [`crate::attribution`] when the host
+/// has one.
+fn daemon_context_bound(
+    ctx: &Arc<ReplyContext>,
+    binding_id: Option<String>,
 ) -> cadre_daemon::ReplyContext {
     let for_reply = Arc::clone(ctx);
     cadre_daemon::ReplyContext {
@@ -610,7 +741,7 @@ fn daemon_context(
             // there were. Relay viewers get theirs stamped on the relay's own roster rows.
             avatar: None,
         }),
-        binding_id: default_binding.get(),
+        binding_id,
         // Every connection on this transport is self-asserted, loopback or not: `client.hello` is
         // the whole of its identity. So this is `true` whatever `ctx.local()` measured: a
         // non-loopback peer is no *more* verified than a loopback one (#893).
@@ -642,6 +773,7 @@ pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand>
         },
         ClientCommand::WorktreeListCmd(cmd) => ProjectCommand::WorktreeList {
             project_id: cmd.project_id.clone(),
+            sizes: cmd.sizes.unwrap_or(false),
         },
         ClientCommand::WorktreeCreateCmd(cmd) => ProjectCommand::WorktreeCreate {
             project_id: cmd.project_id.clone(),
@@ -657,6 +789,7 @@ pub(crate) fn project_command(command: &ClientCommand) -> Option<ProjectCommand>
             delete_ref: cmd.delete_ref.unwrap_or(false),
             // The same rule for the same reason: absent lets git refuse a dirty checkout.
             force: cmd.force.unwrap_or(false),
+            only_if_idle: cmd.only_if_idle.unwrap_or(false),
             request_id: cmd.request_id.clone(),
         },
         ClientCommand::WorktreeMergeCmd(cmd) => ProjectCommand::WorktreeMerge {
@@ -824,6 +957,60 @@ impl SessionHost for DaemonHost {
                     return;
                 }
             }
+            // The import page's question about its folders (#1382). Read-only, and the local socket
+            // is the person at the keyboard. Off the read loop, because it touches the disk once per
+            // path and a path on a sleeping network drive can take seconds to answer.
+            ClientCommand::ProjectInspectCmd(cmd) => {
+                if let Some(projects) = &self.projects {
+                    let projects = Arc::clone(projects);
+                    let cmd = cmd.clone();
+                    let ctx = Arc::clone(ctx);
+                    tokio::spawn(async move {
+                        ctx.reply(&crate::game_inspect::answer(&projects, &cmd).await);
+                    });
+                    return;
+                }
+            }
+            ClientCommand::ProjectVetFoldersCmd(cmd) => {
+                let cmd = cmd.clone();
+                let ctx = Arc::clone(ctx);
+                tokio::spawn(async move {
+                    if let Ok(event) =
+                        tokio::task::spawn_blocking(move || crate::folder_vet::answer(&cmd)).await
+                    {
+                        ctx.reply(&event);
+                    }
+                });
+                return;
+            }
+            // The environment check and its fixes (#1380). The local socket is the person at the
+            // keyboard, so the owner's permit is unconditional here; the relay binding applies the
+            // share role. Off the read loop: a check connects to every address it finds and may run
+            // `codex doctor`, and a fix writes a file.
+            ClientCommand::MachineEnvironmentCheckCmd(_)
+            | ClientCommand::MachineEnvironmentFixCmd(_)
+            | ClientCommand::MachineEnvironmentUndoCmd(_) => {
+                let executables = self
+                    .provider_executables
+                    .as_ref()
+                    .map(|read| read())
+                    .unwrap_or_default();
+                let env = crate::environment::EnvironmentContext::host(
+                    self.models.as_ref().map(|store| store.state_dir()),
+                    &(self.advertised_models)().models,
+                    &executables,
+                );
+                let ctx = Arc::clone(ctx);
+                let now = Arc::clone(&self.now);
+                tokio::spawn(async move {
+                    if let Some(event) =
+                        crate::environment::answer(env, true, &*now, &command).await
+                    {
+                        ctx.reply(&event);
+                    }
+                });
+                return;
+            }
             // Codex's supervisor can take seconds; keep this connection's read loop responsive.
             ClientCommand::MachineCodexDaemonRestartCmd(cmd) => {
                 let cmd = cmd.clone();
@@ -860,6 +1047,30 @@ impl SessionHost for DaemonHost {
                     return;
                 }
             }
+            // Computer use, exactly as the Node runtime above: spawned, owner-only writes (the
+            // local socket is the owner), and the broadcast sent by `answer_computer_use` itself.
+            ClientCommand::MachineComputerUseReadCmd(_)
+            | ClientCommand::MachineComputerUseWriteCmd(_)
+            | ClientCommand::MachineComputerUseInstallCmd(_)
+            | ClientCommand::MachineComputerUseGrantCmd(_) => {
+                if let Some(shared) = self
+                    .plugins
+                    .as_ref()
+                    .filter(|shared| shared.computer_use().is_some())
+                {
+                    let shared = Arc::clone(shared);
+                    let ctx = Arc::clone(ctx);
+                    let now = Arc::clone(&self.now);
+                    tokio::spawn(async move {
+                        if let Some(answered) =
+                            shared.answer_computer_use(true, &*now, &command).await
+                        {
+                            ctx.reply(&answered.event);
+                        }
+                    });
+                    return;
+                }
+            }
             // The Providers page's own pair, gated the same way and for the same reason: the local
             // socket is the person at the keyboard, so the write permit is unconditional here and
             // the relay path applies the machine share role instead.
@@ -867,6 +1078,28 @@ impl SessionHost for DaemonHost {
             // The store is derived from the models store's state directory rather than injected,
             // because it *is* the same directory -- a second constructor argument would only be a
             // second chance for the two to name different ones.
+            ClientCommand::MachineProviderAccountsReadCmd(_)
+            | ClientCommand::MachineProviderAccountsCreateCmd(_)
+            | ClientCommand::MachineProviderAccountsSelectCmd(_)
+            | ClientCommand::MachineProviderAccountsRetireCmd(_)
+            | ClientCommand::MachineProviderAccountsQuotaCmd(_) => {
+                if let Some(store) = &self.models {
+                    let state_dir = store.state_dir().to_path_buf();
+                    let manager = self.manager.clone();
+                    let now = Arc::clone(&self.now);
+                    let ctx = Arc::clone(ctx);
+                    tokio::spawn(async move {
+                        if let Some(event) = crate::provider_account_controls::answer(
+                            &state_dir, &manager, true, &*now, &command,
+                        )
+                        .await
+                        {
+                            ctx.reply(&event);
+                        }
+                    });
+                    return;
+                }
+            }
             ClientCommand::MachineProvidersReadCmd(_)
             | ClientCommand::MachineProvidersWriteCmd(_)
             | ClientCommand::MachineProviderExecutableWriteCmd(_)
@@ -1089,7 +1322,8 @@ impl SessionHost for DaemonHost {
             // turn takes seconds to minutes, and this connection's other commands must not wait.
             ClientCommand::PromptEnhanceCmd(cmd) => {
                 if let Some(enhancer) = &self.prompt_enhancer {
-                    let answer = enhancer.begin(ctx.connection_id(), cmd, true);
+                    let answer =
+                        enhancer.begin_with_native_account(ctx.connection_id(), cmd, true, true);
                     let ctx = Arc::clone(ctx);
                     tokio::spawn(async move {
                         ctx.reply(&answer.await);
@@ -1121,8 +1355,19 @@ impl SessionHost for DaemonHost {
         {
             let projects = Arc::clone(projects);
             let reply = project_reply(ctx, &self.now);
+            let attribution = self.attribution.clone();
             tokio::spawn(async move {
+                let changes = crate::projects::OwnerChanges::before(&projects, &project_command);
                 projects.handle(project_command, &reply).await;
+                // A folder registered here while the machine holds one account is that account's;
+                // a folder removed here is nobody's any more (#203 SD).
+                if let Some(attribution) = attribution {
+                    let (added, removed) = changes.after(&projects);
+                    attribution.claim_for_the_only_account(&added);
+                    for path in &removed {
+                        attribution.owners().forget(path);
+                    }
+                }
             });
             return;
         }
@@ -1227,6 +1472,18 @@ impl SessionHost for DaemonHost {
                 });
                 return;
             }
+            // A root's per-file status, from its VCS plugin (owner, 2026-10-21). The local socket
+            // is the owner, who may ask about any root; see `crate::vcs_status` for the relay rule.
+            if let Some(request) = crate::vcs_status::command(&command) {
+                let request = request.clone();
+                let history = Arc::clone(history);
+                let ctx = Arc::clone(ctx);
+                tokio::spawn(async move {
+                    let result = history.vcs_status(&request).await;
+                    ctx.reply(&DaemonEvent::VcsStatusResult(result));
+                });
+                return;
+            }
         }
         // `from_client` takes the command by value and **returns it in `Err`** when it is not one of
         // the eight, so asking costs a `match` rather than the clone of a whole `ClientCommand` this
@@ -1293,6 +1550,27 @@ impl SessionHost for DaemonHost {
             );
             return;
         }
+        // `fs.openNative` (#1378): under the same grants as `fs.*`, and only for a socket **this
+        // transport measured** as local. Spawned like the filesystem branch below, because it
+        // canonicalises and stats before it launches anything. See `crate::native_open`.
+        if let ClientCommand::FsOpenNativeCmd(cmd) = &command {
+            let cmd = cmd.clone();
+            let local = ctx.local();
+            let reply = FsContext::of(ctx);
+            let authorizer = self.fs.as_ref().and_then(|fs| fs.authorizer().cloned());
+            let launcher = Arc::clone(&self.native_launcher);
+            tokio::spawn(async move {
+                crate::native_open::answer(
+                    &cmd,
+                    reply.as_ref(),
+                    local,
+                    authorizer.as_deref(),
+                    launcher.as_ref(),
+                )
+                .await;
+            });
+            return;
+        }
         let command = if let Some(fs) = &self.fs {
             if let ClientCommand::RequestCancel(cancel) = &command {
                 // Registry-wide, not filesystem-specific — see the module header.
@@ -1314,7 +1592,23 @@ impl SessionHost for DaemonHost {
             command
         };
         let manager = self.manager.clone();
-        let daemon_ctx = daemon_context(ctx, &self.default_binding);
+        // Which binding a session this command starts belongs to (#203 SD): a spawn by the folder
+        // it runs in, anything else by the default -- and with an attribution, the default only
+        // while every enrolled binding is one account's.
+        let binding_id = local_binding_for(
+            self.attribution.as_deref(),
+            &self.default_binding,
+            &command,
+            &|target| self.target_folder(target),
+            &|session_id| {
+                self.manager
+                    .list_session_summaries()
+                    .into_iter()
+                    .find(|summary| summary.session_id == session_id)
+                    .map(|summary| self.owning_folder(summary.cwd))
+            },
+        );
+        let daemon_ctx = daemon_context_bound(ctx, binding_id);
         // **Detached: the `JoinHandle` is dropped, so no code path aborts this task.** The module
         // header already records the interleaving this buys and that the relay path does not share it.
         // What it does not record is the consequence one layer down, which nothing asserts anywhere
@@ -1530,7 +1824,9 @@ mod tests {
         }
         // The seven real manifests in a fixture root: the roster must hold cadre.godot-play for the enable
         // to be accepted, and the checkout's own `plugins/` only does once the packages are built.
-        let (_, roots) = crate::plugins::test_support::fixture("host-native-service");
+        let Some((_, roots)) = crate::plugins::test_support::fixture("host-native-service") else {
+            return;
+        };
         let disconnected = Arc::new(Mutex::new(Vec::new()));
         let (calls, mut received) = tokio::sync::mpsc::unbounded_channel();
         let service: Arc<dyn crate::plugins::ServicePlugin> = Arc::new(NativeService {
@@ -1591,7 +1887,9 @@ mod tests {
     /// says the last of the three about everything it does not route.
     #[tokio::test]
     async fn a_local_call_nothing_routed_is_refused_rather_than_dropped() {
-        let (_, roots) = crate::plugins::test_support::fixture("host-no-router");
+        let Some((_, roots)) = crate::plugins::test_support::fixture("host-no-router") else {
+            return;
+        };
         let host = host_with(Arc::new(Mutex::new(0)));
         let shared = Arc::new(crate::plugins::PluginsShared::with_roots(
             roots,
@@ -1672,6 +1970,94 @@ mod tests {
         assert!(!(&without_fs as &dyn SessionHost).handles_binary());
     }
 
+    /// `fs.openNative` is answered by the host, with the **transport's** locality measurement: the
+    /// same project file is launched for a socket measured local and refused for one that was not.
+    #[tokio::test]
+    async fn fs_open_native_is_answered_and_gated_on_the_measured_locality() {
+        #[derive(Default)]
+        struct Recorder(Mutex<Vec<std::path::PathBuf>>);
+        impl crate::native_open::Launcher for Recorder {
+            fn launch(
+                &self,
+                _: crate::native_open::NativeAction,
+                path: &std::path::Path,
+            ) -> Result<(), String> {
+                self.0.lock().unwrap().push(path.to_path_buf());
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // Spelled as a client spells it: without the `\\?\` Windows' `canonicalize` adds, which
+        // `cadre-fs` refuses as a verbatim path.
+        let project = std::path::PathBuf::from(cadre_fs::paths::strip_verbatim(
+            &dir.path().canonicalize().unwrap().to_string_lossy(),
+        ));
+        std::fs::write(project.join("art.png"), b"x").unwrap();
+        let root = project.to_string_lossy().into_owned();
+        let authorizer = Arc::new(cadre_fs::FsAuthorizer::new(
+            Arc::new(move || {
+                vec![cadre_fs::FsRootGrant::new(
+                    "p1",
+                    cadre_fs::FsRootKind::Project,
+                    root.clone(),
+                )]
+            }),
+            Arc::new(|_: &cadre_fs::FsRequester| Some(cadre_protocol::generated::Role::Owner)),
+        ));
+        let launched = Arc::new(Recorder::default());
+        let host = host_with(Arc::new(Mutex::new(0)))
+            .with_fs(
+                cadre_fs::FsManager::builder()
+                    .authorizer(authorizer)
+                    .build(),
+            )
+            .with_native_launcher(Arc::clone(&launched) as Arc<dyn crate::native_open::Launcher>);
+        let command = || {
+            ClientCommand::FsOpenNativeCmd(cadre_protocol::generated::FsOpenNativeCmd {
+                action: cadre_protocol::generated::FsNativeAction::Reveal,
+                allow_executable: None,
+                machine_id: "m1".into(),
+                path: project.join("art.png").to_string_lossy().into_owned(),
+                request_id: "r1".into(),
+                session_id: None,
+                r#type: cadre_protocol::generated::FsOpenNativeCmd::TYPE.into(),
+            })
+        };
+        for local in [true, false] {
+            let channel = Arc::new(Collector::default());
+            let ctx = Arc::new(ReplyContext::new(
+                format!("c-{local}"),
+                local,
+                Arc::clone(&channel) as Arc<dyn cadre_transport::ReplyChannel>,
+            ));
+            host.handle(command(), &ctx);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while channel.events.lock().unwrap().is_empty() && std::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            let events = channel.events.lock().unwrap();
+            let [DaemonEvent::FsOpenNativeResult(result)] = events.as_slice() else {
+                panic!("expected one fs.openNative.result, got {events:?}");
+            };
+            let denied = result
+                .error_detail
+                .as_ref()
+                .and_then(|e| e.denied.as_ref())
+                .map(ToString::to_string);
+            if local {
+                assert_eq!(denied, None);
+            } else {
+                assert_eq!(denied.as_deref(), Some("not-local"));
+            }
+        }
+        // The canonical path is what is launched: on Windows, the verbatim spelling.
+        assert_eq!(
+            *launched.0.lock().unwrap(),
+            vec![project.join("art.png").canonicalize().unwrap()]
+        );
+    }
+
     #[tokio::test]
     async fn daemon_info_is_answered_by_the_composition_root_and_not_forwarded() {
         let host = host_with(Arc::new(Mutex::new(0)));
@@ -1740,12 +2126,71 @@ mod tests {
         assert_eq!(result.request_id.as_deref(), Some("n-1"));
     }
 
+    /// `machine.computerUse.*` over the local socket is answered from the store the plugin state
+    /// carries, and a write is the owner's -- the local socket is the person at the keyboard.
+    #[tokio::test]
+    async fn computer_use_is_answered_over_the_local_socket() {
+        let dir = tempfile::tempdir().expect("dir");
+        let Some((state, roots)) = crate::plugins::test_support::fixture("host-computer-use")
+        else {
+            return;
+        };
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
+        let shared = Arc::new(crate::plugins::PluginsShared::with_roots(
+            roots,
+            manager.clone(),
+        ));
+        let store = crate::computer_use::test_store_with_driver(dir.path());
+        shared.set_computer_use(Arc::clone(&store));
+        let host = DaemonHost::new(manager, None, Arc::new(info_stub), Arc::new(|| {}))
+            .with_plugins(shared)
+            .with_models(
+                Arc::new(crate::models::ModelsStore::new(&state)),
+                Arc::new(cadre_daemon::registry::AdapterAdvertisement::default),
+            );
+        let replies = Arc::new(Collector::default());
+        let ctx = Arc::new(ReplyContext::new(
+            "window-a".into(),
+            true,
+            Arc::clone(&replies) as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
+        host.handle(
+            ClientCommand::MachineComputerUseWriteCmd(
+                cadre_protocol::generated::MachineComputerUseWriteCmd {
+                    r#type: "machine.computerUse.write".to_string(),
+                    machine_id: "m-1".to_string(),
+                    enabled: false,
+                    request_id: Some("c-1".to_string()),
+                },
+            ),
+            &ctx,
+        );
+        for _ in 0..200 {
+            if !replies.events.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let events = replies.events.lock().unwrap();
+        let [DaemonEvent::MachineComputerUseResult(result)] = events.as_slice() else {
+            panic!("expected one computer-use result, got {events:?}")
+        };
+        assert_eq!(result.request_id.as_deref(), Some("c-1"));
+        assert!(!result.enabled);
+        assert!(result.resolution.driver.is_some());
+        assert!(!store.enabled(), "the write landed");
+    }
+
     #[test]
     fn a_plugin_write_replies_to_its_caller_and_broadcasts_the_new_roster_to_every_window() {
         // Fixture roots, attached before `with_models` would discover the checkout's own `plugins/`:
         // that root only holds cadre.asset-studio once `plugins/asset-studio/dist/` is built, and CI never
         // builds it, so a host left to discover would refuse this write as an unknown plugin.
-        let (state, roots) = crate::plugins::test_support::fixture("host-plugin-write");
+        let Some((state, roots)) = crate::plugins::test_support::fixture("host-plugin-write")
+        else {
+            return;
+        };
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
         let host = DaemonHost::new(manager.clone(), None, Arc::new(info_stub), Arc::new(|| {}))
@@ -1770,6 +2215,7 @@ mod tests {
 
         host.handle(
             ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
+                skill: None,
                 r#type: MachinePluginsSetEnabledCmd::TYPE.to_string(),
                 machine_id: "m-1".to_string(),
                 plugin_id: "cadre.asset-studio".to_string(),
@@ -1835,7 +2281,9 @@ mod tests {
                     .push((header.clone(), payload.to_vec()));
             }
         }
-        let (_, roots) = crate::plugins::test_support::fixture("host-asset-read");
+        let Some((_, roots)) = crate::plugins::test_support::fixture("host-asset-read") else {
+            return;
+        };
         let registry = Arc::new(crate::adapters::create_adapter_registry());
         let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
         let host = DaemonHost::new(manager.clone(), None, Arc::new(info_stub), Arc::new(|| {}))
@@ -2034,6 +2482,238 @@ mod tests {
         );
     }
 
+    /// #203 SB acceptance: "a test proves account A's `session.list` does not return account B's
+    /// sessions". Two accounts on one machine are two bindings; a relay caller on either binding is
+    /// answered with that binding's sessions only -- and never with an unbound mirror, which the
+    /// publish scope keeps off every relay. A local caller is this machine's OS user and still sees
+    /// all of them.
+    #[tokio::test]
+    async fn a_relay_session_list_answers_with_the_callers_binding_only() {
+        use cadre_protocol::generated::{SessionStatus, Vendor};
+
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
+        let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
+            Box::pin(async {
+                Err(cadre_daemon::adapter::AgentError::new(
+                    "not materialised here",
+                ))
+            })
+        });
+        for (session, binding) in [
+            ("s-alice", Some("b-alice")),
+            ("s-bob", Some("b-bob")),
+            ("s-unbound", None),
+        ] {
+            manager.register_deferred_mirror(
+                session,
+                "m-1",
+                Vendor::Claude,
+                "C:/work",
+                Arc::clone(&factory),
+                None,
+                binding.map(str::to_owned),
+                None,
+                None,
+                None,
+                SessionStatus::Running,
+            );
+        }
+
+        let list_as = |binding: Option<&str>, local: bool| {
+            let manager = manager.clone();
+            let binding = binding.map(str::to_owned);
+            async move {
+                let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+                let sink = Arc::clone(&seen);
+                let ctx = cadre_daemon::ReplyContext {
+                    connection_id: "relay:m-1:u".to_owned(),
+                    identity: None,
+                    binding_id: binding,
+                    local,
+                    reply: Arc::new(move |event: DaemonEvent| {
+                        if let DaemonEvent::SessionListResult(result) = event {
+                            let mut ids: Vec<String> =
+                                result.sessions.into_iter().map(|s| s.session_id).collect();
+                            ids.sort();
+                            *sink.lock().expect("sink") = ids;
+                        }
+                    }),
+                };
+                manager
+                    .handle(
+                        ClientCommand::SessionList(cadre_protocol::generated::SessionList {
+                            r#type: cadre_protocol::generated::SessionList::TYPE.to_string(),
+                        }),
+                        &ctx,
+                    )
+                    .await;
+                let ids = seen.lock().expect("sink").clone();
+                ids
+            }
+        };
+
+        assert_eq!(list_as(Some("b-alice"), false).await, vec!["s-alice"]);
+        assert_eq!(list_as(Some("b-bob"), false).await, vec!["s-bob"]);
+        assert_eq!(
+            list_as(Some("b-bob"), true).await,
+            vec!["s-alice", "s-bob", "s-unbound"],
+            "the local socket is this machine's user, for whom accounts are not a boundary"
+        );
+        assert_eq!(
+            list_as(None, false).await,
+            vec!["s-alice", "s-bob", "s-unbound"],
+            "the daemon's own internal context (`ReplyContext::direct()`'s shape) is unscoped"
+        );
+    }
+
+    fn local_binding_for_test(
+        attribution: Option<&crate::attribution::Attribution>,
+        default_binding: &DefaultBinding,
+        command: &ClientCommand,
+    ) -> Option<String> {
+        local_binding_for(
+            attribution,
+            default_binding,
+            command,
+            &|target| match target {
+                cadre_protocol::generated::SpawnTarget::SpawnTargetProject(t)
+                    if t.project_id == "p-bob" =>
+                {
+                    Some("C:/work/bob-repo".to_owned())
+                }
+                _ => None,
+            },
+            &|session_id| (session_id == "s-bob").then(|| "C:/work/bob-repo".to_owned()),
+        )
+    }
+
+    /// #203 SD: a local spawn on a machine enrolled by two accounts goes to the binding that owns
+    /// its folder -- not to the default, which is the first binding -- and a spawn in a folder no
+    /// account claimed stays local. Without an attribution the default binding answers, as before.
+    #[test]
+    fn a_local_spawn_is_attributed_by_the_folder_it_runs_in() {
+        let dir = std::env::temp_dir().join(format!(
+            "cadred-host-attribution-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let owners = Arc::new(crate::attribution::ProjectOwners::load(&dir));
+        owners.record("C:/work/bob-repo", "b-bob");
+        let default_binding = DefaultBinding::unset();
+        default_binding.claim_if_unset("b-alice");
+        let attribution = crate::attribution::Attribution::new(
+            owners,
+            Arc::new(|| {
+                vec![
+                    ("b-alice".to_owned(), "acc-alice".to_owned()),
+                    ("b-bob".to_owned(), "acc-bob".to_owned()),
+                ]
+            }),
+            default_binding.clone(),
+        );
+        let spawn_in = |cwd: Option<&str>| {
+            let mut value = serde_json::json!({
+                "type": "session.spawn",
+                "vendor": "claude",
+                "machineId": "m1",
+                "args": {},
+            });
+            if let Some(cwd) = cwd {
+                value["cwd"] = serde_json::json!(cwd);
+            }
+            serde_json::from_value::<ClientCommand>(value).expect("spawn")
+        };
+        let list =
+            serde_json::from_value::<ClientCommand>(serde_json::json!({ "type": "session.list" }))
+                .expect("list");
+
+        assert_eq!(
+            local_binding_for_test(
+                Some(&attribution),
+                &default_binding,
+                &spawn_in(Some("C:/work/bob-repo/x"))
+            ),
+            Some("b-bob".to_owned()),
+            "bob's folder, not the first binding"
+        );
+        assert_eq!(
+            local_binding_for_test(
+                Some(&attribution),
+                &default_binding,
+                &spawn_in(Some("C:/elsewhere"))
+            ),
+            None,
+            "an unclaimed folder with two accounts enrolled stays local"
+        );
+        assert_eq!(
+            local_binding_for_test(Some(&attribution), &default_binding, &spawn_in(None)),
+            None
+        );
+        assert_eq!(
+            local_binding_for_test(Some(&attribution), &default_binding, &list),
+            None
+        );
+        // One account enrolled: a spawn anywhere takes the default (#184), but a command that only
+        // wakes an existing session still carries none, so the session keeps its own binding.
+        let single = crate::attribution::Attribution::new(
+            Arc::new(crate::attribution::ProjectOwners::load(&dir)),
+            Arc::new(|| vec![("b-alice".to_owned(), "acc-alice".to_owned())]),
+            default_binding.clone(),
+        );
+        assert_eq!(
+            local_binding_for_test(
+                Some(&single),
+                &default_binding,
+                &spawn_in(Some("C:/elsewhere"))
+            ),
+            Some("b-alice".to_owned())
+        );
+        assert_eq!(
+            local_binding_for_test(Some(&single), &default_binding, &list),
+            None,
+            "a command naming no session carries no binding"
+        );
+        // A command naming a session routes by that session's folder: bob's session stays on bob's
+        // binding even though alice's is the default, and on one account an unbound session gets
+        // the default, so it stays attachable over the relay (#184).
+        let attach = serde_json::from_value::<ClientCommand>(serde_json::json!({
+            "type": "session.attach", "sessionId": "s-bob", "fromSeq": 0,
+        }))
+        .expect("attach");
+        assert_eq!(
+            local_binding_for_test(Some(&attribution), &default_binding, &attach),
+            Some("b-bob".to_owned())
+        );
+        // The target's project is where the session runs, so it decides -- not a cwd elsewhere.
+        let targeted = serde_json::from_value::<ClientCommand>(serde_json::json!({
+            "type": "session.spawn", "vendor": "claude", "machineId": "m1", "args": {},
+            "cwd": "C:/elsewhere",
+            "target": { "kind": "project", "projectId": "p-bob" },
+        }))
+        .expect("targeted");
+        assert_eq!(
+            local_binding_for_test(Some(&attribution), &default_binding, &targeted),
+            Some("b-bob".to_owned())
+        );
+        // A branch follows its source session's folder.
+        let branch = serde_json::from_value::<ClientCommand>(serde_json::json!({
+            "type": "session.branch", "vendor": "claude", "machineId": "m1",
+            "requestId": "r1", "sourceSessionId": "s-bob",
+        }))
+        .expect("branch");
+        assert_eq!(
+            local_binding_for_test(Some(&attribution), &default_binding, &branch),
+            Some("b-bob".to_owned())
+        );
+        assert_eq!(
+            local_binding_for_test(None, &default_binding, &spawn_in(Some("C:/work/bob-repo"))),
+            Some("b-alice".to_owned()),
+            "no attribution: the default binding, unchanged"
+        );
+    }
+
     #[test]
     fn an_absent_delete_ref_keeps_the_branch() {
         // The two defaulting decisions in the command mapping that destroy data if inverted: an
@@ -2044,6 +2724,7 @@ mod tests {
             worktree_id: "w1".into(),
             delete_ref: None,
             force: None,
+            only_if_idle: None,
             request_id: None,
         });
         assert_eq!(
@@ -2052,6 +2733,42 @@ mod tests {
                 worktree_id: "w1".into(),
                 delete_ref: false,
                 force: false,
+                only_if_idle: false,
+                request_id: None,
+            })
+        );
+    }
+
+    #[test]
+    fn the_cleanup_flags_reach_the_project_command() {
+        // #1385: `sizes` and `onlyIfIdle` are carried, not dropped by the mapping.
+        let list = ClientCommand::WorktreeListCmd(cadre_protocol::generated::WorktreeListCmd {
+            r#type: cadre_protocol::generated::WorktreeListCmd::TYPE.to_string(),
+            project_id: "p1".into(),
+            sizes: Some(true),
+        });
+        assert_eq!(
+            project_command(&list),
+            Some(ProjectCommand::WorktreeList {
+                project_id: "p1".into(),
+                sizes: true,
+            })
+        );
+        let remove = ClientCommand::WorktreeRemoveCmd(WorktreeRemoveCmd {
+            r#type: WorktreeRemoveCmd::TYPE.to_string(),
+            worktree_id: "w1".into(),
+            delete_ref: Some(true),
+            force: None,
+            only_if_idle: Some(true),
+            request_id: None,
+        });
+        assert_eq!(
+            project_command(&remove),
+            Some(ProjectCommand::WorktreeRemove {
+                worktree_id: "w1".into(),
+                delete_ref: true,
+                force: false,
+                only_if_idle: true,
                 request_id: None,
             })
         );

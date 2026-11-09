@@ -17,15 +17,99 @@
  *   a bare verb phrase cannot be translated on its own.
  */
 export const session = {
+  /** #1383: suggested once the conversation fills much of the model's context window. */
+  /** The context meter on the composer's model line (`ContextMeter.tsx`): exact counts on hover. */
+  contextControls: {
+    title: "Context and provider limits",
+    explanation: "Compaction summarizes the agent’s context. The conversation transcript is kept.",
+    compact: "Compact now",
+    compacting: "Requesting compaction…",
+    compactUnavailable: "This running agent does not support manual compaction.",
+    wait: "Wait for the current turn to finish before compacting.",
+    requested: "Compaction requested. The agent’s transcript reports its outcome.",
+    quota: "Provider limits",
+    refresh: "Refresh limits",
+    refreshing: "Refreshing…",
+    fiveHour: "5-hour limit",
+    weekly: "Weekly limit",
+    minutes: "{{count}}-minute limit",
+    window: "Limit window",
+    unknown: "Unknown usage",
+    used: "{{percent}}% used",
+    resetUnknown: "Reset time unknown",
+    resets: "Resets {{at}}",
+    stale: "Last reading is stale. Refresh to check current limits.",
+    notRead: "Limits have not been read. Refresh to ask this session’s provider.",
+    quotaUnavailable: "This provider or sign-in does not report plan limits.",
+    measured: "Measured {{at}}",
+    retry: "Try again",
+    timeout: "Context control timed out; the agent did not confirm the result.",
+    notSent: "Context control was not sent: no connection to this machine.",
+    invalidResponse: "Context response named another session.",
+    refused: "Context control was refused.",
+    connectedApps: "Connected apps",
+  },
+  contextMeter: {
+    label: "Context: {{used}} of {{size}} tokens ({{percent}}%)",
+  },
+  longConversation: {
+    title: "This conversation is using {{percent}}% of the model's context",
+    body: "Instructions from early on, such as which language to reply in, are followed less reliably in a long conversation. Starting a new chat keeps answers focused.",
+    newChat: "New chat",
+    dismiss: "Dismiss",
+  },
+  rewind: {
+    reconcile: "Check the created chat before deciding whether this input arrived. Preparing another send may repeat it.",
+    markDelivered: "Mark input delivered",
+    prepareResend: "Prepare another send",
+    title: "Rewind from this prompt",
+    messageAction: "Rewind and recover this prompt",
+    warning: "Stop and suspend the original conversation, preserve it as an audit record, and recover this prompt and later inputs into an unsent draft. The continuation is created only when you press Send.",
+    filesUnavailable: "File restore is unavailable. Rewind leaves project files as they are.",
+    unavailable: "This prompt cannot be rewound on the current machine.",
+    filesOptional: "Project files stay as they are unless you select paths below. Only files with verified checkpoints can be restored. Pause other writers; edits made during an answer cannot be distinguished.",
+    restoreFiles: "Restore selected project files (optional)",
+    noFiles: "No eligible file changes at this checkpoint.",
+    removeFile: "remove added file",
+    restoreFile: "restore earlier bytes",
+    filesProtected: "{{count}} excluded paths kept. Hidden paths, instruction/key files, ignored files and nested repositories are never restored.",
+    filesRestored: "Restored {{count}} selected files. Other project files were kept.",
+    filesKept: "Project files were kept. No file restoration was selected.",
+    filesUncertain: "The file restoration outcome is not yet known. Selected files may already have changed.",
+    saveFailed: "The recovery reference could not be saved. Free some storage and try again.",
+    sourceSuspended: "The original is suspended; retry this operation or resume it explicitly.",
+    recoveredCount: "{{media}} attachments · {{followUps}} later inputs · {{retained}} queued inputs retained with their original owners",
+    mediaOnly: "Media-only input",
+    preparing: "Preparing recovery…",
+    confirm: "Stop and recover draft",
+    inProgress: "This rewind request is already in progress.",
+    silent: "The machine did not answer. Retry the same rewind to recover its outcome; it may already have suspended the source.",
+    draftTitle: "Recovered rewind draft",
+    loading: "Loading the preserved conversation…",
+    unsent: "Nothing is sent automatically. Each recovered input needs its own Send.",
+    attribution: "Original author: {{name}} · {{media}} attachments",
+    followUps: "Recovered later inputs ({{count}})",
+    retained: "{{count}} other people’s or plugins’ queued inputs remain with the suspended original.",
+    retry: "Retry recovery",
+    discard: "Discard recovered draft",
+    finish: "Finish and release recovery",
+    completed: "All recovered inputs were accepted. Finish to release this saved recovery.",
+    suspended: "This conversation is suspended after rewind. Resume it explicitly to continue here.",
+    resumeNote: "Resuming unlocks this original conversation. Your recovered draft and its continuation remain available.",
+  },
   providerFork: {
     title: "Switch provider",
-    warning: "Switching to {{vendor}} will fork this chat. The new session will be created when you send your first message.",
+    warning: "Switching to {{vendor}} will fork this chat. The new session will be created when you send your first message. Until then, its history stays in sync. Sending stops and suspends the original chat with the reason: provider switched.",
     confirm: "Switch provider",
     cancel: "Cancel",
     preparing: "Preparing history...",
     contextChanged: "The workspace changed. Open the source chat and try again.",
     draftTitle: "{{vendor}} fork draft",
-    virtual: "Unsent fork. No new provider session has been created.",
+    virtual: "Unsent fork. History stays in sync with the original chat until you send. Closing this tab discards it.",
+    suspended: "Suspended: provider switched. Click to resume this chat.",
+    suspendedLabel: "Suspended",
+    resume: "Resume chat",
+    resumeNote: "This unlocks the original chat. Its provider restarts when you send your next message. The switched chat keeps its own history and is not affected.",
     created: "The fork was created. Your message is kept here until delivery is confirmed.",
     truncated: "Some history was shortened or omitted to fit the destination context.",
     missing: "This fork draft is no longer available.",
@@ -143,7 +227,23 @@ export const session = {
     takeOverPidCaveat:
       "Taking over asks {{who}} to finish what it is writing and exit, then continues this "
       + "conversation in CADRE. If it cannot be asked, or will not exit, CADRE leaves it running "
-      + "and tells you.",
+      + "and offers to force stop it.",
+    /**
+     * The overlay once a graceful stop failed in a way a forced stop can end - on Windows, every
+     * time, because there is no request a console process answers there.
+     */
+    forceStopLine: "{{who}} did not stop when asked - click to force stop it.",
+    forceStopDialogTitle: "Force stop this process?",
+    /**
+     * The warning the user asked for, said before the kill rather than after: what a forced stop
+     * does that a graceful one does not, and what it can cost.
+     */
+    forceStopCaveat:
+      "Force stopping ends {{who}} immediately, without letting it finish. Anything it is in the "
+      + "middle of - a reply, a tool call, a file it is writing - is cut off, and the last entry of "
+      + "this conversation may be lost. CADRE then continues the conversation here.",
+    forceStopCta: "Force stop",
+    forceStopping: "Force stopping that process…",
     /**
      * Found but not identified. "Cannot tell which one" is the honest limit and it stays, but it
      * is no longer the whole sentence: the reader is told what it means for them (read-only) and,
@@ -706,10 +806,11 @@ export const session = {
     nameAria: "session name",
     /**
      * Closes the view, never the conversation: the agent keeps running and the chat stays in the
-     * sidebar. The tooltip says so because "close" beside a running agent could read as "stop".
+     * sidebar. (It had a tooltip saying so; close buttons carry none since 2026-10-28.)
      */
     close: "Close",
-    closeHint: "Close ({{combo}}). The chat keeps running and stays in the sidebar.",
+    /** The same verb as a "…" menu item, where buddy mode puts it beside the window's own close. */
+    closeInMenu: "Close chat",
     merge: "Merge",
     discard: "Discard",
     /** What a refused Discard says, above the notice that carries the daemon's own reason. */
@@ -772,6 +873,13 @@ export const session = {
     failureProjectionPartial:
       "The archive's own portable transcript was rebuilt from part of the session: the oldest "
       + "{{omitted}} events are not in it.",
+    exportAtif: "Export as ATIF",
+    exportAtifNote: "Saves a decrypted copy of this history and its images, readable by ATIF tools.",
+    exportAtifFailed: "Could not export this archive as ATIF.",
+    mediaMissing_one:
+      "{{count}} image or file from this session is not in the archive. Its place in the conversation is marked.",
+    mediaMissing_other:
+      "{{count}} images or files from this session are not in the archive. Their places in the conversation are marked.",
     seamNote:
       "Earlier history is above this line and is not loaded: this page holds the last {{size}} of {{total}}.",
     seamRewindCaveat:
@@ -898,6 +1006,26 @@ export const session = {
      */
     stopAria: "{{hint}}, stop the agent",
     stopHint: "esc to interrupt",
+    /*
+     * The stalled-step notice (#1396). `{{minutes}}` is a whole number of minutes, `{{step}}` the
+     * activity line's own phrase (`Running sleep…`), and `{{tool}}` the vendor's tool name, untranslated.
+     */
+    noProgress: "no progress for {{minutes}} min",
+    stalledAria: "stalled step",
+    stalled: "{{step}} has made no progress for {{minutes}} min.",
+    stalledAfter: "Nothing has happened for {{minutes}} min since the {{tool}} call finished.",
+    stalledIdle: "Nothing has happened for {{minutes}} min.",
+    stalledHint: "The agent may be stuck. Interrupt and continue stops this step and asks it to carry on.",
+    stalledHintPty: "The agent may be stuck. Interrupt stops this step; then tell it what to do next.",
+    interruptAndContinue: "Interrupt and continue",
+    interruptOnly: "Interrupt",
+    interrupting: "Interrupting…",
+    keepWaiting: "Keep waiting",
+    /** Sent to the agent as the person's own message, so it is in their language. */
+    continuePrompt:
+      "The previous step made no progress for {{minutes}} minutes, so I interrupted it. Please continue "
+      + "the task from where you left off. If you still need that step's result, first check whether it "
+      + "actually finished before running it again.",
     boardAria: "plan and sub-agents",
     boardExpand: "Show the plan and sub-agents",
     boardCollapse: "Hide the plan and sub-agents",
@@ -923,6 +1051,30 @@ export const session = {
    * page, the child pane). `agent.board*` describes the same delegations as the parent's tool
    * calls; these describe them as things you can open. Vendor names are product names, untranslated.
    */
+  /** The row under the chat while the agent is using this machine's screen (`ScreenControl.tsx`). */
+  screenControl: {
+    /** `{{tool}}` is the computer-use tool running, e.g. `click`. */
+    active: "Using this machine's screen — {{tool}}",
+  },
+  /**
+   * The background-tasks row under the chat (#1387, `BackgroundTasks.tsx`): background shells and
+   * plugin jobs such as an image generation. `{{summary}}` is the joined counts, `{{status}}` one of
+   * the status words below.
+   */
+  backgroundTasks: {
+    heading: "Background tasks: {{summary}}",
+    count: "{{count}} {{status}}",
+    queued: "queued",
+    running: "running",
+    stuck: "stuck",
+    failed: "failed",
+    done: "done",
+    cancelled: "cancelled",
+    kindShell: "shell",
+    kindJob: "job",
+    /** After a stuck job: how long since anything was heard of it. */
+    quietFor: "no update for {{minutes}} min",
+  },
   subagents: {
     aria: "subagents of this chat",
     running_one: "{{count}} subagent running",
@@ -966,6 +1118,23 @@ export const session = {
     headerAria: "subagent details",
     refresh: "Refresh",
     refreshAria: "Reload this subagent's transcript",
+    /**
+     * #999: the header's way to steer a subagent - nothing outside the agent can send to it, so this
+     * drafts a message in the parent chat's composer, addressed to it, for the reader to edit and
+     * send. It never sends by itself. The reasons say why it is off, in `readOnly`'s terms.
+     */
+    askParent: "Ask the parent",
+    askParentAria: "Ask the parent chat to message this subagent: drafts a message in the parent's composer, not sent until you send it",
+    askParentEnded: "The parent chat has ended, so there is no agent left that can message this subagent.",
+    askParentOccupied: "Another program outside CADRE is running the parent chat, so it is read-only here.",
+    askParentObserver: "You are an observer in the parent chat, so you cannot write to it. An owner can make you a collaborator.",
+    /**
+     * The draft itself, one whole sentence per case so each language orders its own words.
+     * `{{name}}` and `{{id}}` are the subagent's as the parent's agent knows it; `{{tool}}` is the
+     * vendor's tool for it (Claude's `SendMessage`, Codex's `send_input`) and is not translated.
+     */
+    askParentDraft: "Please use {{tool}} to send your subagent {{name}} (id: {{id}}) this message:",
+    askParentDraftNoTool: "Please send your subagent {{name}} (id: {{id}}) this message:",
   },
 
   /**
@@ -1101,8 +1270,10 @@ export const session = {
   permissions: {
     aria: "Approvals for this conversation",
     /** The pill's own text: short, because it sits in a toolbar beside three other pills. */
-    ask: "Ask me",
-    bypass: "No approvals",
+    /* Codex desktop's names for the same three postures (owner, 2026-10-24), for both vendors. */
+    ask: "Ask for approval",
+    auto: "Approve for me",
+    bypass: "Full access",
     plan: "Plan only",
     /**
      * The menu row's second line — what the mode actually does, in the terms a person is deciding
@@ -1114,13 +1285,17 @@ export const session = {
      * what it will feel like at 2am, and that is the sentence worth reading before clicking.
      */
     askDetail: "Every tool call waits for a person to allow it. The default.",
+    autoDetail: "The agent's own reviewer approves what it judges safe. Only the rest comes to you.",
     bypassDetail: "Every tool call runs immediately. Nobody is asked, including you.",
     planDetail: "The agent writes a plan instead of acting on it.",
     /** Why a row is dead, said on the row rather than after the click. */
     planUnsupported: "{{vendor}} has no plan mode.",
+    autoUnsupported: "{{vendor}} has no reviewer that can approve for you.",
     ownerOnly: "Only this conversation's owner can switch approvals off.",
     /** The pill's tooltip while the gate is off, so the state has a sentence and not just a colour. */
     bypassWhy: "Approvals are off for this conversation. Every tool call runs without asking.",
+    /** The pill's tooltip under "Approve for me": some requests are approved without a person. */
+    autoWhy: "A reviewer approves the requests it judges safe. Only the rest come to you.",
     /** A mode a newer daemon reported that this build cannot name. Preserved rather than guessed. */
     unknown: "Unknown ({{mode}})",
     unknownDetail: "This session is in a mode this version of CADRE does not know about.",
@@ -1169,6 +1344,27 @@ export const session = {
     fileOutside: "Outside this project - {{folder}} on {{machine}}",
     fileMissing: "Not found on {{machine}}",
     fileOpenFailed: "Could not open this file: {{reason}}",
+    /**
+     * The floating toolbar on a file link or a file tile (#1378, #1379, #1386). "Show in folder"
+     * rather than "Explorer" or "Finder", because one string serves every desktop.
+     */
+    fileActions: "Actions for {{name}}",
+    fileActionOpenInCadre: "Open in Cadre",
+    fileActionReveal: "Show in folder",
+    fileActionOpenDefault: "Open with default app",
+    fileActionCopyPath: "Copy path",
+    fileActionCopied: "Path copied",
+    fileActionCopyFailed: "Could not copy the path",
+    /** Why the two native actions are greyed out: the file is on a machine this window is not on. */
+    fileActionNotLocal: "{{machine}} is not this computer, so its files open there, not here",
+    /** The same pair while the window is connected through a server: even this computer's daemon refuses a relay caller. */
+    fileActionViaServer: "Only in local mode: through a server, files cannot be opened in other apps",
+    fileRunTitle: "Run {{name}}?",
+    fileRunBody:
+      "Opening {{name}} with its default program will run it as you, with everything you can reach. Only continue if you trust this file.",
+    fileRunConfirm: "Run it",
+    fileRunReveal: "Show in folder instead",
+    fileRunCancel: "Cancel",
     agentSpeaker: "Agent",
     /**
      * A person's turn when nobody could establish who wrote it. Never the role noun "Human": a turn
@@ -1198,6 +1394,10 @@ export const session = {
     placeholder: "Type a message...",
     sendAria: "Send message",
     attachAria: "Attach a file",
+    videoPreview: "Preview {{name}}",
+    videoPreviewUnavailable: "This video cannot be previewed in this browser. You can still send the file.",
+    videoSource: "Source: {{name}} · {{bytes}} bytes · user-supplied file",
+    videoPathOnly: "Sent as a file path. No native video input or frames are sent; the agent needs tools to analyze it.",
     /**
      * The model picker on the composer's footer row. `spawn.draft.model*` says the same words for
      * the new-chat card and is deliberately *not* reused: these belong to a live session, the
@@ -1227,6 +1427,12 @@ export const session = {
      * `{{vendor}}` is the vendor as a person writes it (`Claude`, `Codex`), never the wire enum.
      */
     modelBusyWhy: "Wait for the current turn to finish before changing the model.",
+    /**
+     * Beside the model picker while a model chosen mid-turn waits for the running turn to end
+     * (#1418). The daemon's word (`SessionSummary.pendingModel`), not the click's.
+     */
+    modelNextTurn: "Takes effect next turn",
+    modelNextTurnWhy: "{{model}} is used from the next turn. The reply in progress keeps its current model.",
     modelVendorWhy: "{{vendor}} cannot change model without restarting the agent.",
     modelUnavailableWhy: "This session cannot be written to from here.",
     /**
@@ -1340,6 +1546,8 @@ export const session = {
        * a paraphrase costs a click and teaches the reader to stop clicking.
        */
       interrupted: "Turn interrupted",
+      /** #1443: a message read mid-turn, at the agent's next tool call; the text follows. */
+      steer: "Steer from {{name}}:",
       /** Codex's own compaction, whose payload is the whole handoff summary. */
       compacted: "Context compacted",
       /** Claude's, where the payload is the model-written summary that replaced the history. */
@@ -1689,6 +1897,15 @@ export const session = {
       expand_one: "Show {{count}} file",
       expand_other: "Show {{count}} files",
       binary: "binary",
+      /** After the title when every file lies in one worktree that is not the session's own. */
+      checkout: "in {{name}}",
+      /** The folded row holding files outside the session's folder and its project's worktrees. */
+      outside_one: "{{count}} other file",
+      outside_other: "{{count}} other files",
+      /** Beside a file under the system's temp directory. */
+      temp: "temp",
+      /** Beside a file its checkout's VCS ignores (a `.gitignore` rule), in the Other files group. */
+      ignored: "ignored",
     },
   },
   /** Images drawn in the chat: inline, in the per-turn strip, in the lightbox and the right panel. */
@@ -1696,18 +1913,55 @@ export const session = {
     loading: "Loading image",
     denied: "No permission to read this image on {{machine}}",
     missing: "Image not found on {{machine}}",
-    tooLarge: "Image is too large to show",
+    tooLarge: "Too large to show in the chat",
     unavailable: "This machine is not reachable, so the image cannot be read",
+    /** The read timed out: the engine is usually busy or stuck (#1376). */
+    timedOut: "The engine on {{machine}} did not answer in time. It may be busy or stuck",
+    /** A video the webview cannot decode (#1377). */
+    unplayable: "This video cannot be played here: its format is not supported",
     failed: "Could not load this image",
+    /** Videos in the chat (#1377). */
+    loadingVideo: "Loading video",
+    /** The image failures above, for a video: a missing MP4 must not say "image". */
+    videoDenied: "No permission to read this video on {{machine}}",
+    videoMissing: "Video not found on {{machine}}",
+    videoUnavailable: "This machine is not reachable, so the video cannot be read",
+    videoFailed: "Could not load this video",
+    video: "Video: {{name}}",
+    loop: "Loop",
+    /** Videos an answer named past the per-message cap (follow-up to #1377). */
+    moreVideos_one: "{{count}} more video",
+    moreVideos_other: "{{count}} more videos",
+    /** An animated GIF's controls, which match a video's (follow-up to #1377). */
+    play: "Play",
+    pause: "Pause",
+    seek: "Seek",
+    /** The seek bar's position, read out by a screen reader. */
+    gifPosition: "Frame {{frame}} of {{count}}",
+    openLarger: "Open larger",
     retry: "Retry",
     open: "Open {{name}} larger",
     openInPanel: "Open in right panel",
     openInPanelFailed: "Could not open the image in the right panel",
     toolImages: "Images from this tool call",
+    /** Consecutive images in one answer, laid out side by side (#1381). */
+    rowLabel: "Images in this answer",
     stripLabel: "Images from this turn",
     stripHeading_one: "{{count}} image",
     stripHeading_other: "{{count}} images",
     attachments: "Attached images",
+    files: "Attached files",
+    fileFallback: "attachment",
+    imageFallback: "image",
+    saveFile: "Save {{name}}",
+    notKept: {
+      tooLarge: "too large to keep in the archive",
+      overBudget: "not kept: the archive's space for images was full",
+      unreadable: "not kept: the file could not be read",
+      remote: "not kept: stored outside this session",
+      malformed: "not kept: the data was not readable",
+      other: "not kept in the archive",
+    },
     lightboxPosition: "{{index}} of {{count}}",
     previous: "Previous image",
     next: "Next image",
@@ -1804,6 +2058,14 @@ export const session = {
     jumpTo: "Jump to: {{prompt}}",
     /** A prompt whose text is empty — an attachment-only turn, or a mirrored transcript's. */
     jumpToUntitled: "Jump to this prompt",
+    /** The panel a hovered dot opens: the round's question, its final answer, and when it ran. */
+    summaryQuestion: "Question",
+    summaryAnswer: "Final answer",
+    /** A dot for a reply loaded without its prompt. */
+    summaryUntitled: "No prompt loaded",
+    summaryRunning: "Still working…",
+    /** The round ended on work, or was stopped, before saying anything. */
+    summaryNoAnswer: "No final answer",
   },
   /**
    * The send queue above the composer.
@@ -1832,6 +2094,12 @@ export const session = {
      * alternative is a person watching a message sit there and wondering whether it is stuck.
      */
     explain: "These are sent together when the agent finishes its turn.",
+    /** #1443: a steer is handed to the running turn and read at the agent's next tool call. */
+    steerNow: "Steer now",
+    defer: "Send after this turn",
+    /** On an entry the agent holds but has not read yet. */
+    steering: "Steering",
+    explainSteer: "Steering messages reach the agent at its next tool call, without stopping the turn.",
   },
   /**
    * The composer's **Enhance prompt** action (#1001). It rewrites the draft on the chat's machine and
@@ -1908,5 +2176,25 @@ export const session = {
     errorTargetOffline: "there is no connection to that machine",
     pickTarget: "Choose a machine you can start chats on, and a provider it can run.",
     truncated: "Older messages were shortened to fit this model's context.",
+  },
+  planReview: {
+    cannotSend: "Plan review needs a writable, idle composer.",
+    unavailable: "Configure Claude in this machine’s Prompt enhancement settings. Plan review also needs an updated daemon.",
+    needsTask: "Enter a written task to plan. Slash commands cannot be reviewed as a plan.",
+    noPlan: "No complete plan was returned. Nothing was sent to the working session.",
+    changed: "The request, destination, attachments, or access changed. Generate a new plan before approval.",
+    toggleHint: "Review a plan before sending this message",
+    toggle: "Review next plan",
+    armed: "Send will generate a plan for this message. Only Approve starts the work.",
+    title: "Review plan",
+    scope: "Assistance: {{provider}} · {{model}}. Written request only; no repository or attachment inspection.",
+    defaultModel: "default model",
+    planning: "Generating plan… Nothing has been sent to the working session.",
+    revisionLabel: "What should change?",
+    approve: "Approve and start",
+    requestRevision: "Generate revised plan",
+    revise: "Make changes",
+    retry: "Retry",
+    cancel: "Cancel plan",
   },
 };

@@ -67,10 +67,46 @@ struct PendingAuthor {
     user_id: String,
     name: String,
     text: String,
+    /// The `clientMsgId` of the send that parked this author, stamped onto the tail's event with
+    /// the name so the sender can confirm the send arrived (#1503).
+    client_msg_id: Option<String>,
     /// Epoch ms, or `None` when the injected clock produced something unparseable. A bad clock keeps
     /// entries rather than dropping them all — the TypeScript gets this from `NaN` comparisons
     /// always being false, which is easy to reproduce and easy to lose.
     at: Option<i64>,
+}
+
+/// What an interrupted turn's late `result` still means (#1372).
+///
+/// The CLI writes an interrupted turn's `result` after it acknowledges the interrupt, sometimes
+/// seconds later. The adapter marks every event made from it with
+/// [`cadre_protocol::lifecycle::INTERRUPTED_TURN_KEY`]. A `superseded` mark is dropped outright: a
+/// later message reached the agent, and this daemon logged it first. A `stopped` mark is decided
+/// here.
+///
+/// **Decided here, at the moment the event is applied, because nowhere earlier can.** A delivery logs
+/// its `user_message` — opening the new round — before it calls `send`, and may change the reasoning
+/// effort in between (Race A). The adapter only learns of the new turn at `send`, and an event it
+/// relayed before then can still be waiting in the pump. Under the state lock, the daemon knows
+/// exactly whether it has opened the round yet.
+///
+/// **Reset when the next interrupt is requested**, so a refused interrupt leaves that turn's own
+/// `stopped` `result` to end it. The cost is one narrow case: a second Stop pressed inside a send-now
+/// delivery's own window, then refused, lets the first turn's `result` settle the new round — which
+/// the delivery's `send` re-opens at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InterruptedTurn {
+    /// No confirmed interrupt is waiting on its turn's `result`, or one is being requested. A marked
+    /// event settles as usual: if the interrupt is then refused, it is what ends the turn.
+    #[default]
+    None,
+    /// An interrupt was confirmed and no round has opened since. A marked event still settles: after
+    /// a plain Stop, a killed tool's late `tool_result` can have put the session back to `running`,
+    /// and this `result` is what settles it again.
+    Stopped,
+    /// A round opened after the confirmed interrupt. A marked event belongs to the turn that round
+    /// replaced, and is dropped: it would end the new round, as `cancelled` or as finished.
+    Replaced,
 }
 
 pub(crate) struct Session {
@@ -82,6 +118,9 @@ pub(crate) struct Session {
     pub epoch: u64,
     /// Hold queue delivery and new sends until Stop has settled or failed.
     pub interrupting: bool,
+    /// Whether a round has opened since the last confirmed interrupt, which decides what becomes of
+    /// that turn's late `result`. See [`InterruptedTurn`].
+    pub interrupted_turn: InterruptedTurn,
     /// The reasoning effort this agent was last given, behind the lock every delivery holds from
     /// applying a message's level until its send returns — so two deliveries cannot interleave one's
     /// level with the other's text. Per registration, like the agent: a rebuilt process starts at the
@@ -110,6 +149,10 @@ pub(crate) struct Session {
     buffer_limit: usize,
     buffer_bytes_limit: usize,
     pending_authors: Vec<PendingAuthor>,
+    /// The remembered delivery rows this session's tail has already matched to a rebuilt turn
+    /// (#1133), so one delivery attributes one transcript record. Per agent, like the tail it serves:
+    /// a fresh tail re-reads the transcript from the start and starts with none spent.
+    pub(crate) attributed_rows: cadre_daemon_support::turn_attribution::Consumed,
     /// Messages addressed to a colleague, waiting for somebody to address the agent (`mentions.rs`).
     held: Vec<HeldMessage>,
     /// `userId` -> mentions this person has not yet answered. Absent means zero; see
@@ -199,9 +242,34 @@ pub(crate) struct QueuedMessage {
     /// the person whose connection it arrived on, which is exactly the failure the protocol field
     /// exists to prevent.
     pub plugin_origin: Option<cadre_protocol::generated::PluginTurnOrigin>,
+    pub reply_command_run_id: Option<String>,
+    /// The `clientMsgId` of the `session.input` that queued this message, echoed on the
+    /// `user_message` it becomes — drained or steered — so the sender can confirm it by id (#1503).
+    /// Separate from `id` for the reason `id` gives.
+    pub client_msg_id: Option<String>,
     /// The reasoning effort this message was sent at, which waits with it: the turn it starts is the
     /// one the level was chosen for.
     pub effort: Option<String>,
+    /// The reply language its sender pinned (#1383), already sanitized. Waits with the message for
+    /// the same reason the effort does — see `reply_language.rs`.
+    pub reply_language: Option<String>,
+    /// Handed to the agent as a **steer** that it has not read yet (#1443). A flush skips it — the
+    /// agent already has it — and it leaves the queue only when the agent reports reading it, or
+    /// goes back to waiting when the steer fails or is withdrawn.
+    pub steering: bool,
+    pub reviewed: Option<crate::input_provenance::ReviewedInput>,
+    pub input_delivery: Option<crate::input_provenance::InputDelivery>,
+}
+
+/// What a message asked of the turn it starts, beside what it says: chosen per message, and held
+/// with it when it is queued.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TurnChoices {
+    pub reply_command_run_id: Option<String>,
+    /// See [`QueuedMessage::effort`].
+    pub effort: Option<String>,
+    /// See [`QueuedMessage::reply_language`].
+    pub reply_language: Option<String>,
 }
 
 /// How many messages one session will hold for a turn boundary.
@@ -282,6 +350,7 @@ impl Session {
             agent,
             epoch,
             interrupting: false,
+            interrupted_turn: InterruptedTurn::default(),
             effort: Arc::default(),
             activity: tokio::sync::watch::channel(
                 cadre_protocol::generated::SessionActivityState::Idle,
@@ -296,6 +365,7 @@ impl Session {
                 .buffer_bytes_limit
                 .unwrap_or(DEFAULT_BUFFER_BYTES_LIMIT),
             pending_authors: Vec::new(),
+            attributed_rows: cadre_daemon_support::turn_attribution::Consumed::default(),
             held: Vec::new(),
             pending: BTreeMap::new(),
             mentions_seeded: false,
@@ -582,6 +652,7 @@ impl Session {
     /// Refusing is the whole contract here; see [`QUEUE_LIMIT`]. The caller turns the refusal into
     /// the ordinary `clientMsgId`-addressed error, which is what hands the draft back to whoever
     /// typed it.
+    #[allow(clippy::too_many_arguments)] // one call site, each argument a field of the entry it builds
     pub fn enqueue(
         &mut self,
         user_id: &str,
@@ -589,8 +660,9 @@ impl Session {
         text: &str,
         at: &str,
         plugin_origin: Option<cadre_protocol::generated::PluginTurnOrigin>,
-        effort: Option<String>,
-    ) -> Result<(), QueueRefusal> {
+        client_msg_id: Option<String>,
+        choices: TurnChoices,
+    ) -> Result<String, QueueRefusal> {
         if self.queued.len() >= QUEUE_LIMIT {
             return Err(QueueRefusal::TooMany);
         }
@@ -605,21 +677,66 @@ impl Session {
         let id = format!("{}-q{}", self.session_id, self.queued_counter);
         self.queued_bytes += text.len();
         self.queued.push(QueuedMessage {
-            id,
+            id: id.clone(),
             user_id: user_id.to_string(),
             name: name.to_string(),
             text: text.to_string(),
             at: at.to_string(),
             plugin_origin,
-            effort,
+            reply_command_run_id: choices.reply_command_run_id,
+            client_msg_id,
+            effort: choices.effort,
+            reply_language: choices.reply_language,
+            steering: false,
+            reviewed: None,
+            input_delivery: None,
         });
-        Ok(())
+        Ok(id)
     }
 
-    /// Take everything waiting, leaving the queue empty.
+    /// Take everything **waiting**, leaving only what the agent already holds as a steer (#1443).
     pub fn drain_queued(&mut self) -> Vec<QueuedMessage> {
-        self.queued_bytes = 0;
-        std::mem::take(&mut self.queued)
+        let (steering, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queued)
+            .into_iter()
+            .partition(|m| m.steering);
+        self.queued = steering;
+        self.queued_bytes = self.queued.iter().map(|m| m.text.len()).sum();
+        waiting
+    }
+
+    /// Whether anything waits for the turn boundary — a steer the agent holds does not.
+    pub fn has_waiting(&self) -> bool {
+        self.queued.iter().any(|m| !m.steering)
+    }
+
+    /// Mark or unmark one message as handed to the agent; `true` if it is still queued.
+    pub fn set_steering(&mut self, id: &str, steering: bool) -> bool {
+        match self.queued.iter_mut().find(|m| m.id == id) {
+            Some(message) => {
+                message.steering = steering;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn queued_message_mut(&mut self, id: &str) -> Option<&mut QueuedMessage> {
+        self.queued.iter_mut().find(|message| message.id == id)
+    }
+
+    /// One queued message by id, if `user_id` may act on it (`None` means anyone).
+    pub fn queued_message(&self, id: &str, user_id: Option<&str>) -> Option<&QueuedMessage> {
+        self.queued
+            .iter()
+            .find(|m| m.id == id && user_id.is_none_or(|u| m.user_id == u))
+    }
+
+    /// Take one message out by id — the agent read it as a steer (#1443).
+    pub fn take_queued(&mut self, id: &str) -> Option<QueuedMessage> {
+        let at = self.queued.iter().position(|m| m.id == id)?;
+        let taken = self.queued.remove(at);
+        self.queued_bytes = self.queued_bytes.saturating_sub(taken.text.len());
+        Some(taken)
     }
 
     /// Put a drained batch back at the **front**, oldest first, because the delivery it was drained
@@ -637,6 +754,10 @@ impl Session {
     pub fn restore_queued(&mut self, mut messages: Vec<QueuedMessage>) {
         if messages.is_empty() {
             return;
+        }
+        for message in &mut messages {
+            message.reviewed = None;
+            message.input_delivery = None;
         }
         self.queued_bytes += messages.iter().map(|m| m.text.len()).sum::<usize>();
         messages.append(&mut self.queued);
@@ -663,10 +784,10 @@ impl Session {
         true
     }
 
-    /// Drop every message `user_id` queued; `true` if anything went.
-    pub fn clear_queued(&mut self, user_id: &str) -> bool {
+    /// Drop every message `user_id` queued **except** steers the agent holds; `true` if any went.
+    pub fn clear_waiting(&mut self, user_id: &str) -> bool {
         let before = self.queued.len();
-        self.queued.retain(|m| m.user_id != user_id);
+        self.queued.retain(|m| m.user_id != user_id || m.steering);
         if self.queued.len() == before {
             return false;
         }
@@ -782,16 +903,41 @@ impl Session {
     /// honest outcome — spending the oldest pending identity on whatever arrives would eventually
     /// put one person's name on another's words.
     #[allow(dead_code)]
-    pub fn expect_user_message(&mut self, user_id: &str, name: &str, text: &str, now: &str) {
+    pub fn expect_user_message(
+        &mut self,
+        user_id: &str,
+        name: &str,
+        text: &str,
+        client_msg_id: Option<&str>,
+        now: &str,
+    ) {
         self.drop_stale_authors(now);
         self.pending_authors.push(PendingAuthor {
             user_id: user_id.to_string(),
             name: name.to_string(),
             text: text.to_string(),
+            client_msg_id: client_msg_id.map(str::to_string),
             at: parse_ms(now),
         });
         while self.pending_authors.len() > MAX_PENDING_AUTHORS {
             self.pending_authors.remove(0);
+        }
+    }
+
+    /// Un-park the author a send parked, because that send was refused and its turn will never come
+    /// back (#1503 review).
+    ///
+    /// Left parked, it would be spent on the next identical turn — a later send of the same words,
+    /// or the same words typed straight into the terminal — stamping that turn with this send's name
+    /// and `clientMsgId`, which tells this send's client a refused message arrived. Matched on the id
+    /// rather than the text, so an identical send that *was* accepted keeps its own entry.
+    pub fn forget_expected(&mut self, client_msg_id: &str) {
+        if let Some(index) = self
+            .pending_authors
+            .iter()
+            .position(|p| p.client_msg_id.as_deref() == Some(client_msg_id))
+        {
+            self.pending_authors.remove(index);
         }
     }
 
@@ -851,6 +997,9 @@ impl Session {
         let mut filled = object.clone();
         filled.insert("userId".into(), Value::String(author.user_id));
         filled.insert("name".into(), Value::String(author.name));
+        if let Some(id) = author.client_msg_id {
+            filled.insert("clientMsgId".into(), Value::String(id));
+        }
         Value::Object(filled)
     }
 }
@@ -909,6 +1058,10 @@ pub(crate) fn approval_resolved_json(data: &ApprovalResolvedData) -> Value {
     // Only when set, so a relay-stamped decision reads exactly as it always has.
     if let Some(origin) = data.origin {
         out["origin"] = json!(origin);
+    }
+    // Likewise only when true (#1417): a decision somebody made reads exactly as it always has.
+    if data.automatic == Some(true) {
+        out["automatic"] = json!(true);
     }
     out
 }

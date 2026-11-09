@@ -112,6 +112,12 @@ export const SPAWN_TOOLS: ReadonlySet<string> = new Set(["Task", "Agent", "spawn
 export const CLOSE_TOOL = "close_agent";
 /** Claude's shell tool. A call becomes a row only when its result names a background task. */
 const BASH_TOOL = "Bash";
+/**
+ * Claude's tools for stopping a background task: `TaskStop` (`task_id`), and `KillShell`
+ * (`shell_id`) before it. A shell stopped this way gets **no** `<task-notification>`, so the
+ * stop's own successful result is the shell's end; without it the row stayed "running" for good.
+ */
+const STOP_TOOLS: Readonly<Record<string, string>> = { TaskStop: "task_id", KillShell: "shell_id" };
 /** The `status` phase `human_turn` gives a turn that was nothing but a `<task-notification>`. */
 const NOTIFICATION_PHASE = "task_notification";
 
@@ -227,6 +233,10 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
   // turn; the one whose result names a background task becomes a row, and needs the call's
   // description, command and time — none of which the result repeats.
   const bashCalls = new Map<string, { command: string; label: string; ts: string }>();
+  // Every stop call still awaiting its result, by id: the task it names. Its result says whether it
+  // worked. Kept across a turn boundary, unlike `bashCalls`: a stop's result is the only end its
+  // shell will ever get, so losing the pair to a message typed in between would strand the row.
+  const stopCalls = new Map<string, string>();
 
   for (const event of events) {
     // A subagent's own calls are not this session's board (#1033): its shells are not ours.
@@ -294,6 +304,13 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
         }
         continue;
       }
+      const stopKey = typeof data.name === "string" && Object.hasOwn(STOP_TOOLS, data.name) ? STOP_TOOLS[data.name] : undefined;
+      if (stopKey !== undefined) {
+        const toolCallId = idOf(data);
+        const target = text(input[stopKey], 200);
+        if (toolCallId !== undefined && target !== undefined) stopCalls.set(toolCallId, target);
+        continue;
+      }
       if (data.name === CLOSE_TOOL) {
         // Codex's spawn call returns as soon as the child exists, so its result is not the end of
         // the child; `close_agent` is. Matched by the child's id, which the spawn's result named.
@@ -325,6 +342,14 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
       const data = dataOf(event);
       const toolCallId = idOf(data);
       if (toolCallId === undefined) continue;
+      const stopped = stopCalls.get(toolCallId);
+      if (stopped !== undefined) {
+        stopCalls.delete(toolCallId);
+        // A stop that failed (no such task, already ended) ends nothing.
+        const shell = data.isError === true ? undefined : shells.find((row) => row.taskId === stopped);
+        if (shell && shell.status === "running") closeOnNotification(shell, "killed", event.ts);
+        continue;
+      }
       const bash = bashCalls.get(toolCallId);
       if (bash) {
         // A `Bash` result that names a task is a command that went on without the agent — asked

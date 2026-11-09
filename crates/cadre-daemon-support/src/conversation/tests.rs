@@ -16,6 +16,7 @@ fn spec(mode: SessionMode) -> BindingSpec {
         vendor: Vendor::Claude,
         mode,
         model: None,
+        profile_id: None,
         // Never persisted -- see the read in `store.rs` for why an awakened binding starts asking.
         permission_mode: None,
         endpoint: None,
@@ -126,13 +127,29 @@ async fn round_trips_a_pty_bindings_terminal_size() {
     let binding = BindingSpec {
         cols: Some(120),
         rows: Some(40),
+        profile_id: Some("work".into()),
         ..spec(SessionMode::Pty)
     };
     store
         .open_binding("c-1", binding.clone(), "T1")
         .await
         .unwrap();
-    assert_eq!(store.live_binding("c-1").await.unwrap(), Some(binding));
+    assert_eq!(
+        store.live_binding("c-1").await.unwrap(),
+        Some(binding.clone())
+    );
+    assert_eq!(
+        store
+            .binding_history("c-1")
+            .await
+            .unwrap()
+            .last()
+            .unwrap()
+            .spec
+            .profile_id
+            .as_deref(),
+        Some("work")
+    );
 }
 
 /// **new.** The same rule as the test below, for the column that was missed by it.
@@ -296,6 +313,8 @@ async fn reads_session_meta_back_in_the_order_it_was_written() {
         kept: false,
         branched_from: None,
         pending_branch_seed: None,
+        suspension: None,
+        rewind_ledger: None,
     };
     store
         .save(&[row("z", "T1"), row("a", "T2"), row("m", "T1")])
@@ -359,6 +378,8 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
             kept: false,
             branched_from: Some(r#"{"sessionId":"src"}"#.into()),
             pending_branch_seed: Some("frozen handover history".into()),
+            suspension: None,
+            rewind_ledger: None,
         }])
         .await
         .unwrap();
@@ -579,6 +600,82 @@ async fn dedups_artifacts_by_native_session_id_so_rediscovery_is_idempotent() {
         store.conversation_for_native_id("nope").await.unwrap(),
         None
     );
+}
+
+/// #1476: the repair's candidates are every conversation a vendor ran in with a `cwd`, each with
+/// every binding span and whether a transcript of that vendor is filed under it already.
+#[tokio::test]
+async fn lists_the_conversations_a_vendor_ran_in_and_which_have_a_transcript_filed() {
+    let (_dir, _path, store) = temp_store();
+    for (id, cwd) in [
+        ("c-1", Some("C:\\work\\wt-1")),
+        ("c-2", Some("/work/wt-2")),
+        ("c-3", None),
+    ] {
+        store
+            .create_conversation(NewConversation {
+                id: id.into(),
+                cwd: cwd.map(Into::into),
+                at: "T0".into(),
+                ..NewConversation::default()
+            })
+            .await
+            .unwrap();
+    }
+    store
+        .open_binding("c-1", spec(SessionMode::Sdk), "2026-10-26T01:00:00.000Z")
+        .await
+        .unwrap();
+    store
+        .open_binding("c-1", spec(SessionMode::Sdk), "2026-10-26T02:00:00.000Z")
+        .await
+        .unwrap();
+    store
+        .open_binding("c-2", spec(SessionMode::Sdk), "2026-10-26T01:00:00.000Z")
+        .await
+        .unwrap();
+    store
+        .open_binding("c-3", spec(SessionMode::Sdk), "2026-10-26T01:00:00.000Z")
+        .await
+        .unwrap();
+    store
+        .record_artifact(ArtifactRecord {
+            conversation_id: "c-2".into(),
+            ..artifact(Vendor::Claude, "n-2", "/n-2.jsonl")
+        })
+        .await
+        .unwrap();
+
+    let bound = store.conversations_bound_to(Vendor::Claude).await.unwrap();
+    assert_eq!(
+        bound,
+        vec![
+            BoundConversation {
+                id: "c-1".into(),
+                cwd: "C:\\work\\wt-1".into(),
+                bindings: vec![
+                    (
+                        "2026-10-26T01:00:00.000Z".into(),
+                        Some("2026-10-26T02:00:00.000Z".into())
+                    ),
+                    ("2026-10-26T02:00:00.000Z".into(), None),
+                ],
+                filed: false,
+            },
+            BoundConversation {
+                id: "c-2".into(),
+                cwd: "/work/wt-2".into(),
+                bindings: vec![("2026-10-26T01:00:00.000Z".into(), None)],
+                filed: true,
+            },
+        ]
+    );
+    // No Codex binding ran anywhere, so there is no Codex transcript to look for.
+    assert!(store
+        .conversations_bound_to(Vendor::Codex)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]
@@ -998,6 +1095,28 @@ async fn survives_a_failing_pass_rather_than_taking_the_session_down() {
     loop_.start();
     loop_.stop().await;
     assert_eq!(passes.load(Ordering::SeqCst), 1);
+}
+
+/// #1476: a poke runs the next pass now, on the loop's own task, rather than at the end of the
+/// interval — how the daemon files a chat's artifact as soon as the agent names its transcript.
+#[tokio::test]
+async fn a_poke_runs_the_next_pass_without_waiting_for_the_timer() {
+    let passes = Arc::new(AtomicUsize::new(0));
+    let loop_ = CaptureLoop::new(
+        counting_pass(Arc::clone(&passes), false),
+        Duration::from_secs(1_000_000),
+    );
+    loop_.start();
+    loop_.poke();
+    for _ in 0..200 {
+        if passes.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(passes.load(Ordering::SeqCst), 1, "the poke ran no pass");
+    loop_.stop().await;
+    assert_eq!(passes.load(Ordering::SeqCst), 2);
 }
 
 /// **new** — `start()` after `stop()` must stay stopped. The TypeScript guards it with a
@@ -1477,4 +1596,66 @@ async fn upgrades_a_mirror_entry_table_written_before_the_subagent_columns() {
     assert_eq!(rows[0].rules, Some(LOCATE_RULES));
     assert!(rows[0].matches(10, 20));
     store.close().await.unwrap();
+}
+
+/// A delivered turn's attribution survives the daemon that delivered it (#1133), read back through
+/// a second store over the same file, oldest first, and pruned to the cap oldest-first.
+#[tokio::test]
+async fn a_turn_attribution_is_read_back_after_a_restart_and_pruned_oldest_first() {
+    use crate::turn_attribution::{text_hash, TurnAttributionRecord, TurnAttributionStore};
+
+    let dir = TempDir::new("cadre-turn-attribution");
+    let path = dir.join("cadre.db");
+    let row = |text: &str| TurnAttributionRecord {
+        vendor: "claude".into(),
+        native_session_id: "s-1".into(),
+        text_hash: text_hash(text),
+        sent_hash: text_hash(text),
+        sent_at: "2026-10-24T10:00:00.000Z".into(),
+        attribution: r#"{"origin":"plugin","pluginOrigin":{"pluginId":"cadre.example"}}"#.into(),
+    };
+    let writer = SqliteConversationStore::new(&path);
+    for text in ["a", "b", "c"] {
+        TurnAttributionStore::put(&writer, &row(text), 2)
+            .await
+            .unwrap();
+    }
+    writer.close().await.unwrap();
+
+    let reopened = SqliteConversationStore::new(&path);
+    assert_eq!(
+        TurnAttributionStore::load(&reopened).await.unwrap(),
+        vec![row("b"), row("c")],
+        "the oldest row is the one the cap dropped"
+    );
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn upgrades_an_existing_session_meta_table_and_retains_rewind_recovery_after_reopen() {
+    use crate::session_meta::SessionMetaStore;
+    let dir = TempDir::new("cadre-rewind-meta-upgrade");
+    let path = dir.join("cadre.db");
+    {
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy.execute_batch("CREATE TABLE session_meta (
+            session_id TEXT PRIMARY KEY, name TEXT, done INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL, kept INTEGER NOT NULL DEFAULT 0,
+            branched_from TEXT, pending_branch_seed TEXT, suspension TEXT);
+            INSERT INTO session_meta VALUES ('source', 'source title', 0, 'T1', 0, NULL, NULL, NULL);").unwrap();
+    }
+    let store = SqliteConversationStore::new(&path);
+    let mut rows = store.load().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].rewind_ledger.is_none());
+    let ledger =
+        r#"{"generation":1,"operations":[{"requestId":"op","recovery":{"prompt":"unsent"}}]}"#;
+    rows[0].rewind_ledger = Some(ledger.into());
+    store.save(&rows).await.unwrap();
+    store.close().await.unwrap();
+    let reopened = SqliteConversationStore::new(&path);
+    let loaded = reopened.load().await.unwrap();
+    assert_eq!(loaded, rows);
+    assert_eq!(loaded[0].rewind_ledger.as_deref(), Some(ledger));
+    reopened.close().await.unwrap();
 }

@@ -48,10 +48,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
-use cadre_protocol::generated::{DaemonEvent, DaemonInfoCmd, DaemonInfoResultStartedBy};
+use cadre_protocol::generated::DaemonInfoResultStartedBy;
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the record's shape changes; an unparseable record is treated as absent.
@@ -96,6 +95,75 @@ pub struct DaemonLock {
     path: PathBuf,
     record: Mutex<LockRecord>,
     released: Arc<std::sync::atomic::AtomicBool>,
+    /// The record this lock replaced, when taking it meant reaping one (#1369).
+    predecessor: Option<Predecessor>,
+}
+
+/// A daemon whose lock was still on disk when this one started — so it did **not** shut down.
+///
+/// A clean stop removes the lock ([`DaemonLock::release`]); a panic does not (see `Drop`), and the
+/// panic hook has already logged it. The rest are every way a daemon can end without running a
+/// line of its own code: a hard kill (Task Manager, `taskkill /F`, an uninstaller), a Windows
+/// logoff or shutdown reaching a detached process, or a native crash the panic hook never sees.
+/// None of those can write to `daemon.log`, so the **next** daemon writes it for them (#1369).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Predecessor {
+    /// The record that was reaped. `None` when the file could not be read.
+    pub record: Option<LockRecord>,
+    pub ending: PredecessorEnding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PredecessorEnding {
+    /// Its process is gone, and it never released the lock.
+    Exited,
+    /// Its process is still there but did not answer `daemon.info` past the grace window: a wedged
+    /// daemon, whose lock this one took over (residual hole 3 above).
+    Unresponsive,
+    /// The lock file could not be parsed.
+    Unreadable,
+}
+
+impl Predecessor {
+    /// The `daemon.log` line that says what happened to the previous daemon.
+    #[must_use]
+    pub fn log_line(&self) -> String {
+        let who = self.record.as_ref().map_or_else(
+            || "the previous daemon".to_string(),
+            |record| {
+                format!(
+                    "the previous daemon (pid {}, port {}, started {} by {})",
+                    record.pid,
+                    record.port,
+                    record.started_at,
+                    started_by_label(record.started_by)
+                )
+            },
+        );
+        match self.ending {
+            PredecessorEnding::Exited => format!(
+                "{who} exited without shutting down: it left its lock behind and logged no reason, \
+                 so it was ended from outside (Task Manager, taskkill, a logoff or shutdown, an \
+                 uninstaller) or crashed in a way no handler could record"
+            ),
+            PredecessorEnding::Unresponsive => format!(
+                "{who} is still running but stopped answering, so its lock was taken over; it may \
+                 still hold its port"
+            ),
+            PredecessorEnding::Unreadable => {
+                "the previous daemon's lock could not be read, so it was replaced".to_string()
+            }
+        }
+    }
+}
+
+fn started_by_label(started_by: DaemonInfoResultStartedBy) -> &'static str {
+    match started_by {
+        DaemonInfoResultStartedBy::App => "the desktop app",
+        DaemonInfoResultStartedBy::Cli => "cadre daemon start",
+        DaemonInfoResultStartedBy::Login => "login autostart",
+        DaemonInfoResultStartedBy::Foreground => "cadre up",
+    }
 }
 
 impl std::fmt::Debug for DaemonLock {
@@ -122,6 +190,12 @@ impl DaemonLock {
 
     pub fn record(&self) -> LockRecord {
         self.record.lock().expect("lock record").clone()
+    }
+
+    /// The daemon whose lock this one reaped, if it had to (#1369). See [`Predecessor`].
+    #[must_use]
+    pub fn predecessor(&self) -> Option<&Predecessor> {
+        self.predecessor.as_ref()
     }
 
     /// Remove the file, **if it is still this daemon's**. Idempotent.
@@ -157,6 +231,12 @@ impl DaemonLock {
 
 impl Drop for DaemonLock {
     fn drop(&mut self) {
+        // **Kept while unwinding** (review of #1368). A lock dropped by a panic is a daemon that
+        // died, and the lock left on disk is what tells the next start (`Predecessor`) and the app
+        // (`uncleanExit`) so. Releasing it here made a crash look like a clean stop.
+        if std::thread::panicking() {
+            return;
+        }
         self.release();
     }
 }
@@ -189,7 +269,8 @@ pub async fn classify_holder(record: &LockRecord) -> HolderState {
     classify_holder_with(record, &DefaultProcessProbe::new(), probe_daemon_info).await
 }
 
-type Probe = fn(String, String) -> futures::future::BoxFuture<'static, bool>;
+type Probe =
+    fn(String, cadre_transport::LoopbackCredentials) -> futures::future::BoxFuture<'static, bool>;
 
 async fn classify_holder_with(
     record: &LockRecord,
@@ -202,7 +283,10 @@ async fn classify_holder_with(
     if record.port > 0
         && probe(
             format!("ws://127.0.0.1:{}", record.port),
-            record.nonce.clone(),
+            cadre_transport::LoopbackCredentials {
+                token: record.token.clone(),
+                boot_nonce: Some(record.nonce.clone()),
+            },
         )
         .await
     {
@@ -236,41 +320,36 @@ async fn classify_holder_with(
     }
 }
 
-/// One `daemon.info` round trip. `true` when the answer carries this nonce.
-fn probe_daemon_info(url: String, nonce: String) -> futures::future::BoxFuture<'static, bool> {
+/// Is the daemon this lock names the one answering on its port?
+///
+/// The identity challenge (#995 §1), keyed by the token from the lock being judged: only the holder
+/// that minted it can answer. A current daemon no longer reports its nonce before authentication, so
+/// comparing nonces would call every live holder silent. A holder that predates the challenge is
+/// still recognised by the nonce it does report (the legacy path in
+/// [`cadre_transport::verify_daemon_identity`]). Nothing secret is sent either way.
+fn probe_daemon_info(
+    url: String,
+    credentials: cadre_transport::LoopbackCredentials,
+) -> futures::future::BoxFuture<'static, bool> {
     Box::pin(async move {
         let client = cadre_transport::TransportClient::new(
-            url,
+            url.clone(),
             cadre_transport::TransportClientOptions {
                 connect_timeout_ms: PROBE_TIMEOUT_MS,
             },
         );
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let tx = Arc::new(Mutex::new(Some(tx)));
-        // `daemon.info` is exempt from the token requirement, so no `client.hello` is needed —
-        // which is the property that makes this probe possible from a process that does not have
-        // the holder's token (it is in the file we are deciding whether to trust).
-        let _subscription = client.on_event(Arc::new(move |event: &DaemonEvent| {
-            if let DaemonEvent::DaemonInfoResult(info) = event {
-                if let Some(tx) = tx.lock().expect("probe channel").take() {
-                    let _ = tx.send(info.nonce.clone());
-                }
-            }
-        }));
-        if client.connect().await.is_err() {
+        if cadre_transport::SessionTransport::connect(&client)
+            .await
+            .is_err()
+        {
             return false;
         }
-        client.send(&cadre_protocol::generated::ClientCommand::DaemonInfoCmd(
-            DaemonInfoCmd {
-                r#type: DaemonInfoCmd::TYPE.to_string(),
-            },
-        ));
-        let answered = tokio::time::timeout(Duration::from_millis(PROBE_TIMEOUT_MS), rx)
-            .await
-            .ok()
-            .and_then(Result::ok);
+        let proven =
+            cadre_transport::verify_daemon_identity(&client, &url, &credentials, PROBE_TIMEOUT_MS)
+                .await
+                .is_ok();
         client.close().await;
-        answered.as_deref() == Some(nonce.as_str())
+        proven
     })
 }
 
@@ -311,7 +390,7 @@ pub async fn acquire(options: &AcquireOptions) -> Result<DaemonLock, LockError> 
         token: options.token.clone(),
     };
     if try_create(&path, &record)? {
-        return Ok(held(path, record));
+        return Ok(held(path, record, None));
     }
     let holder = read_lock_record(&options.state_dir);
     match &holder {
@@ -326,9 +405,23 @@ pub async fn acquire(options: &AcquireOptions) -> Result<DaemonLock, LockError> 
         _ => {}
     }
     // Stale, or unparseable — reap and try exactly once more.
+    // Decided before the file is removed: a record that vanished on its own between the
+    // `create_new` and the read is a holder that released it, and nothing to report.
+    let ending = match &holder {
+        None if path.exists() => Some(PredecessorEnding::Unreadable),
+        None => None,
+        Some(holder) if DefaultProcessProbe::new().is_alive(i64::from(holder.pid)) => {
+            Some(PredecessorEnding::Unresponsive)
+        }
+        Some(_) => Some(PredecessorEnding::Exited),
+    };
+    let predecessor = ending.map(|ending| Predecessor {
+        ending,
+        record: holder,
+    });
     let _ = std::fs::remove_file(&path);
     if try_create(&path, &record)? {
-        return Ok(held(path, record));
+        return Ok(held(path, record, predecessor));
     }
     Err(LockError::Held(format!(
         "another cadre daemon took the lock on {} while this one was reaping a stale record",
@@ -336,11 +429,12 @@ pub async fn acquire(options: &AcquireOptions) -> Result<DaemonLock, LockError> 
     )))
 }
 
-fn held(path: PathBuf, record: LockRecord) -> DaemonLock {
+fn held(path: PathBuf, record: LockRecord, predecessor: Option<Predecessor>) -> DaemonLock {
     DaemonLock {
         path,
         record: Mutex::new(record),
         released: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        predecessor,
     }
 }
 
@@ -415,11 +509,17 @@ mod tests {
         }
     }
 
-    fn never_answers(_url: String, _nonce: String) -> futures::future::BoxFuture<'static, bool> {
+    fn never_answers(
+        _url: String,
+        _credentials: cadre_transport::LoopbackCredentials,
+    ) -> futures::future::BoxFuture<'static, bool> {
         Box::pin(async { false })
     }
 
-    fn always_answers(_url: String, _nonce: String) -> futures::future::BoxFuture<'static, bool> {
+    fn always_answers(
+        _url: String,
+        _credentials: cadre_transport::LoopbackCredentials,
+    ) -> futures::future::BoxFuture<'static, bool> {
         Box::pin(async { true })
     }
 
@@ -532,6 +632,86 @@ mod tests {
         );
     }
 
+    /// #1369: a daemon that ended without shutting down left its lock, and the next one says so.
+    #[tokio::test]
+    async fn reaping_a_dead_daemons_lock_reports_that_it_exited_without_shutting_down() {
+        let dir = temp_dir("predecessor-dead");
+        let mut stale = record(
+            0,
+            7878,
+            (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
+        );
+        stale.started_by = DaemonInfoResultStartedBy::App;
+        write_record(&crate::paths::lock_path(&dir), &stale).expect("plant");
+        let options = AcquireOptions {
+            state_dir: dir.clone(),
+            port: 7878,
+            nonce: "fresh".into(),
+            token: "t".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            started_by: DaemonInfoResultStartedBy::Foreground,
+        };
+        let lock = acquire(&options).await.expect("reaped");
+        let predecessor = lock.predecessor().expect("the reaped record is reported");
+        assert_eq!(predecessor.ending, PredecessorEnding::Exited);
+        assert_eq!(predecessor.record.as_ref().map(|r| r.pid), Some(0));
+        let line = predecessor.log_line();
+        assert!(line.contains("pid 0"), "{line}");
+        assert!(line.contains("the desktop app"), "{line}");
+        assert!(line.contains("without shutting down"), "{line}");
+
+        // A clean stop removes the lock, so the daemon after it has nothing to report.
+        lock.release();
+        let next = acquire(&options).await.expect("clean acquire");
+        assert_eq!(next.predecessor(), None);
+    }
+
+    #[test]
+    fn a_lock_dropped_by_a_panic_is_left_on_disk() {
+        let dir = temp_dir("panic-keeps");
+        let options = AcquireOptions {
+            state_dir: dir.clone(),
+            port: 7878,
+            nonce: "n".into(),
+            token: "t".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            started_by: DaemonInfoResultStartedBy::Foreground,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("rt");
+        let lock = runtime.block_on(acquire(&options)).expect("acquire");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = lock;
+            panic!("deliberate");
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            crate::paths::lock_path(&dir).exists(),
+            "a crash must leave its lock behind"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_lock_is_reported_as_replaced() {
+        let dir = temp_dir("predecessor-garbage");
+        std::fs::write(crate::paths::lock_path(&dir), "not json").expect("plant");
+        let lock = acquire(&AcquireOptions {
+            state_dir: dir.clone(),
+            port: 7878,
+            nonce: "fresh".into(),
+            token: "t".into(),
+            started_at: chrono::Utc::now().to_rfc3339(),
+            started_by: DaemonInfoResultStartedBy::Foreground,
+        })
+        .await
+        .expect("reaped");
+        assert_eq!(
+            lock.predecessor().map(|p| p.ending),
+            Some(PredecessorEnding::Unreadable)
+        );
+    }
+
     #[tokio::test]
     async fn a_reaped_daemon_does_not_delete_its_successors_lock_on_the_way_out() {
         // The window: this daemon was declared stale (alive but silent past the grace period), a
@@ -584,5 +764,78 @@ mod tests {
         assert_eq!(read_lock_record(&dir).expect("record").port, 0);
         lock.set_port(51234).expect("publish port");
         assert_eq!(read_lock_record(&dir).expect("record").port, 51234);
+    }
+
+    /// A host that answers only `daemon.info`, as a real daemon does; the identity challenge is
+    /// the transport's own and never reaches it.
+    struct SilentHost;
+    impl cadre_transport::SessionHost for SilentHost {
+        fn handle(
+            &self,
+            command: cadre_protocol::generated::ClientCommand,
+            ctx: &Arc<cadre_transport::ReplyContext>,
+        ) {
+            if matches!(
+                command,
+                cadre_protocol::generated::ClientCommand::DaemonInfoCmd(_)
+            ) {
+                let info = serde_json::from_value(serde_json::json!({
+                    "type": "daemon.info.result",
+                    "pid": 1, "port": 1, "url": "ws://127.0.0.1:1",
+                    "stateDir": "/s", "logFile": "/s/l", "nonce": "nonce-1",
+                    "cadreVersion": "0.0.0", "protocolVersion": "0.1.1",
+                    "nodeVersion": "none", "startedBy": "foreground",
+                    "startedAt": "2026-08-16T00:00:00.000Z", "capabilities": [], "bindings": []
+                }))
+                .expect("a valid daemon.info.result");
+                ctx.reply(&cadre_protocol::generated::DaemonEvent::DaemonInfoResult(
+                    info,
+                ));
+            }
+        }
+        fn on_event(
+            &self,
+            _handler: cadre_transport::EventHandler,
+        ) -> cadre_transport::Subscription {
+            cadre_transport::Subscription::noop()
+        }
+        fn on_disconnect(&self, _connection_id: &str) {}
+    }
+
+    async fn serving(key: &str) -> (cadre_transport::TransportServer, u16) {
+        let server = cadre_transport::TransportServer::new(
+            Arc::new(SilentHost),
+            cadre_transport::TransportServerOptions {
+                require_token: Some(key.to_owned()),
+                ..Default::default()
+            },
+        );
+        server.start().await.expect("binds");
+        let port = server.port();
+        (server, port)
+    }
+
+    /// #995 §1: a live current daemon no longer reports its nonce before authentication, so the
+    /// holder probe must recognise it by the challenge -- or a second daemon would reap its lock
+    /// after the grace window.
+    #[tokio::test]
+    async fn the_holder_probe_recognises_a_current_daemon_by_its_token() {
+        let (server, port) = serving("t").await;
+        let old = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        let state =
+            classify_holder_with(&record(1, port, old), &FixedProbe(true), probe_daemon_info).await;
+        assert_eq!(state, HolderState::Live);
+        server.stop().await;
+    }
+
+    /// …and a listener keyed with another token is not the holder.
+    #[tokio::test]
+    async fn the_holder_probe_refuses_a_listener_with_another_token() {
+        let (server, port) = serving("not-the-locks-token").await;
+        let old = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        let state =
+            classify_holder_with(&record(1, port, old), &FixedProbe(true), probe_daemon_info).await;
+        assert_eq!(state, HolderState::Stale);
+        server.stop().await;
     }
 }

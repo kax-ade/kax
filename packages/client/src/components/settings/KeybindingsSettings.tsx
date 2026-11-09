@@ -11,6 +11,9 @@ const ROWS = [
   { key: "navForward", labelKey: "settings.keybindings.navForward" },
   { key: "openSearch", labelKey: "settings.keybindings.openSearch" },
   { key: "closeSession", labelKey: "settings.keybindings.closeSession" },
+  { key: "toggleSidebar", labelKey: "settings.keybindings.toggleSidebar" },
+  { key: "toggleRailAutoHide", labelKey: "settings.keybindings.toggleRailAutoHide" },
+  { key: "enhancePrompt", labelKey: "settings.keybindings.enhancePrompt" },
 ] as const satisfies readonly { key: keyof KeyBindings; labelKey: MessageKey }[];
 
 const MODIFIERS = new Set(["Control", "Alt", "Shift", "Meta"]);
@@ -75,6 +78,8 @@ export function KeybindingsSettings() {
                   : t("settings.keybindings.rebindAria", { label, combo: keybindings[key] })
               }
               className="min-w-[120px] font-mono"
+              // Read by `useKeybindings`, whose captured chords would otherwise get here first.
+              data-keybinding-capture={listening === key ? "" : undefined}
               onClick={() => { setListening(key); setRejected(undefined); }}
               onKeyDown={(e) => { if (listening === key) capture(e, key); }}
             >

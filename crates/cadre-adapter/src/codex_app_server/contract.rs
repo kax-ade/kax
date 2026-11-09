@@ -37,8 +37,11 @@
 //! than left to the reader of the code.
 //!
 //! 1. **The pinned Codex version, and how CI obtains it.** [`RECORDED_AGAINST`] —
-//!    `codex-cli 0.162.1`, re-recorded for `thread/attachmentOwner/list` and
-//!    `thread/prediction/updated`, two methods CADRE does not model (#1217).
+//!    `codex-cli 0.164.0`. Recorded on 0.162.1 for `thread/attachmentOwner/list` and
+//!    `thread/prediction/updated`, two methods CADRE does not model (#1217), again for the
+//!    policy fields and methods no-approval mode uses (#1417), and for `turn/steer`'s
+//!    params (#1443); re-recorded on 0.164.0 for `feedback/save` and
+//!    `thread/readState/changed`, two more it does not model (#1340).
 //!    **CI obtains no `codex` at all.**
 //!    The Codex npm package supplies the platform-specific binary, so this is a choice
 //!    and not a limitation: pinning the
@@ -135,7 +138,7 @@
 /// because it makes an old measurement look current. Same rule as
 /// [`crate::claude::wire::RECORDED_AGAINST`] — which, unlike this one, has nothing left to
 /// re-measure it.
-pub const RECORDED_AGAINST: &str = "codex-cli 0.162.1";
+pub const RECORDED_AGAINST: &str = "codex-cli 0.164.0";
 
 /// The exact command that produces the schema this crate is checked against.
 ///
@@ -393,6 +396,11 @@ pub const CONTRACT: &[MethodSpec] = &[
             Claim::writes(At::Params, "ephemeral", Shape::Boolean, "adapter.rs::init (provider probes only)"),
             Claim::writes(At::Params, "model", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "config", Shape::Object, "adapter.rs::init"),
+            Claim::writes(At::Params, "sandbox", Shape::Text, "adapter.rs::init (no-approval mode only)"),
+            Claim::writes(At::Params, "approvalsReviewer", Shape::Text, "adapter.rs::init (Approve for me, or leaving it)"),
+            Claim::reads(At::Result, "approvalsReviewer", Shape::Text, "policy.rs::ThreadPolicy::record_reviewer"),
+            Claim::reads(At::Result, "approvalPolicy", Shape::Opaque, "policy.rs::ThreadPolicy::record_thread"),
+            Claim::reads(At::Result, "sandbox", Shape::Object, "policy.rs::ThreadPolicy::record_thread"),
             Claim::reads(At::Result, "thread.id", Shape::Text, "adapter.rs::init"),
         ],
         note: "`model` is omitted entirely when the binding names none, so the claim is about the \
@@ -413,6 +421,11 @@ pub const CONTRACT: &[MethodSpec] = &[
             Claim::writes(At::Params, "approvalPolicy", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "model", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "config", Shape::Object, "adapter.rs::init"),
+            Claim::writes(At::Params, "sandbox", Shape::Text, "adapter.rs::init (no-approval mode only)"),
+            Claim::writes(At::Params, "approvalsReviewer", Shape::Text, "adapter.rs::init (Approve for me, or leaving it)"),
+            Claim::reads(At::Result, "approvalsReviewer", Shape::Text, "policy.rs::ThreadPolicy::record_reviewer"),
+            Claim::reads(At::Result, "approvalPolicy", Shape::Opaque, "policy.rs::ThreadPolicy::record_thread"),
+            Claim::reads(At::Result, "sandbox", Shape::Object, "policy.rs::ThreadPolicy::record_thread"),
             Claim::reads(At::Result, "thread.id", Shape::Text, "adapter.rs::init"),
         ],
         note: "Take-over and reconnect land here. A `thread.id` that stopped resolving would leave \
@@ -430,6 +443,11 @@ pub const CONTRACT: &[MethodSpec] = &[
             Claim::writes(At::Params, "approvalPolicy", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "model", Shape::Text, "adapter.rs::init"),
             Claim::writes(At::Params, "config", Shape::Object, "adapter.rs::init"),
+            Claim::writes(At::Params, "sandbox", Shape::Text, "adapter.rs::init (no-approval mode only)"),
+            Claim::writes(At::Params, "approvalsReviewer", Shape::Text, "adapter.rs::init (Approve for me, or leaving it)"),
+            Claim::reads(At::Result, "approvalsReviewer", Shape::Text, "policy.rs::ThreadPolicy::record_reviewer"),
+            Claim::reads(At::Result, "approvalPolicy", Shape::Opaque, "policy.rs::ThreadPolicy::record_thread"),
+            Claim::reads(At::Result, "sandbox", Shape::Object, "policy.rs::ThreadPolicy::record_thread"),
             Claim::reads(At::Result, "thread.id", Shape::Text, "adapter.rs::init"),
         ],
         note: "\"Branch in new chat\" (#1027). `lastTurnId` is the cut: \"turns after `last_turn_id` \
@@ -483,12 +501,86 @@ pub const CONTRACT: &[MethodSpec] = &[
         claims: &[
             Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::send"),
             Claim::writes(At::Params, "input", Shape::Array, "adapter.rs::send"),
+            Claim::writes(At::Params, "approvalPolicy", Shape::Text, "adapter.rs::send (no-approval switch)"),
+            Claim::writes(At::Params, "sandboxPolicy", Shape::Object, "adapter.rs::send (no-approval switch)"),
+            Claim::writes(At::Params, "approvalsReviewer", Shape::Text, "adapter.rs::send (Approve for me switch)"),
             Claim::reads(At::Result, "turn.id", Shape::Text, "adapter.rs::send"),
             Claim::reads(At::Result, "turn.status", Shape::Text, "adapter.rs::send"),
         ],
         note: "Every user message. The `input` element shape (`{type:text,text,text_elements}`) is \
                below the granularity this gate checks; the claim is that `input` is still an array \
                on the params object.",
+    },
+    MethodSpec {
+        method: "thread/compact/start",
+        role: Role::ClientRequest,
+        provenance: Provenance::Inferred,
+        claims: &[Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::compact")],
+        note: "Explicit context compaction, verified against the pinned 0.164.0 generated schema. \
+               Its empty result acknowledges dispatch; the correlated native turn completion \
+               releases the operation reservation.",
+    },
+    MethodSpec {
+        method: "account/rateLimits/read",
+        role: Role::ClientRequest,
+        provenance: Provenance::Inferred,
+        claims: &[
+            Claim::reads(At::Result, "rateLimits", Shape::Object, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimitsByLimitId", Shape::Object, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimits.primary.usedPercent", Shape::Integer, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimits.primary.windowDurationMins", Shape::Integer, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimits.primary.resetsAt", Shape::Integer, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimits.secondary.usedPercent", Shape::Integer, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimits.secondary.windowDurationMins", Shape::Integer, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimits.secondary.resetsAt", Shape::Integer, "provider_quota.rs::codex"),
+        ],
+        note: "Provider quota snapshots, verified against the pinned 0.164.0 generated schema. \
+               The dynamic multi-bucket map uses the same RateLimitSnapshot definition as the \
+               legacy bucket; its keys cannot be addressed by this gate. Parser tests fence \
+               those entries and treat missing or invalid values as unknown.",
+    },
+    MethodSpec {
+        method: "thread/compacted",
+        role: Role::ServerNotification,
+        provenance: Provenance::Inferred,
+        claims: &[Claim::reads(At::Params, "threadId", Shape::Text, "normalize.rs::notification_thread")],
+        note: "Deprecated native occupancy invalidation, verified against the pinned 0.164.0 \
+               generated schema. It does not release compaction reservations because it can \
+               trail an earlier turn; turn/completed supplies the authoritative turn identity.",
+    },
+    MethodSpec {
+        method: "config/read",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::writes(At::Params, "cwd", Shape::Text, "adapter.rs::configured_sandbox"),
+            Claim::reads(At::Result, "config", Shape::Object, "policy.rs::sandbox_from_config"),
+        ],
+        note: "Leaving no-approval mode (#1417): the sandbox \"Ask me\" restores when the thread's own \
+               answer could not say (a no-approval start, or a resume that came back full access). \
+               Inside `config`, `sandbox_mode`, `sandbox_workspace_write` and `projects.<path>.\
+               trust_level` are read in `config.toml`'s own vocabulary; the object is open at the \
+               recorded build, so the gate can only claim it. Measured on codex-cli 0.163.0: the \
+               mapping matched `thread/start`'s answer for an explicit mode, a trusted project and an \
+               untrusted one. A failure falls back to read-only, never to full access.",
+    },
+    MethodSpec {
+        method: "thread/archive",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::unload_subagents")],
+        note: "Leaving no-approval mode (#1417) unloads each subagent, which keeps the sandbox it was \
+               spawned with until then. Measured on codex-cli 0.163.0: a child spawned under full \
+               access ran an out-of-workspace write unasked after the parent went back to \
+               `on-request`, and asked once archived and reloaded.",
+    },
+    MethodSpec {
+        method: "thread/unarchive",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::unload_subagents")],
+        note: "Puts the subagent `thread/archive` unloaded back in the person's thread list. It stays \
+               unloaded, so its next use still reloads it under the parent's policy (measured).",
     },
     MethodSpec {
         method: "model/list",
@@ -624,6 +716,42 @@ pub const CONTRACT: &[MethodSpec] = &[
                is why the walker has to treat `allOf` as a conjunction rather than a branch.",
     },
     MethodSpec {
+        method: "mcpServer/elicitation/request",
+        role: Role::ServerRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::reads(At::Params, "serverName", Shape::Text, "adapter.rs::McpToolApproval::of"),
+            Claim::reads(At::Params, "message", Shape::Text, "adapter.rs::McpToolApproval::of"),
+            Claim::writes_one_of(
+                At::Result,
+                "action",
+                &["accept", "decline"],
+                "adapter.rs::McpToolApproval::reply",
+            ),
+        ],
+        note: "Answered only when it is Codex asking to run an MCP tool whose `approval_mode` is \
+               `prompt` (`_meta.codex_approval_kind: \"mcp_tool_call\"`), which the computer-use \
+               server's non-read-only tools are. Recorded against codex-cli 0.163.0 by hand: the \
+               tool's name is only in `message`, its arguments in `_meta.tool_params`, and an \
+               `accept` with empty `content` runs it. Any other elicitation is a server's own form \
+               question and is left unanswered.",
+    },
+    MethodSpec {
+        method: "turn/steer",
+        role: Role::ClientRequest,
+        provenance: Provenance::Inferred,
+        claims: &[
+            Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::steer"),
+            Claim::writes(At::Params, "expectedTurnId", Shape::Text, "adapter.rs::steer"),
+            Claim::writes(At::Params, "input", Shape::Array, "adapter.rs::steer"),
+        ],
+        note: "A message sent into the running turn (#1443). From the schema codex-cli 0.163.0 \
+               generates (`TurnSteerParams`), and exercised live against that build: accepted \
+               mid-turn, logged as a `userMessage` item, and the turn neither interrupted nor \
+               restarted. With no active turn it answers JSON-RPC -32600 `no active turn to steer`, \
+               which the adapter reads as NoTurn. The result (`turnId`) is not read.",
+    },
+    MethodSpec {
         method: "turn/interrupt",
         role: Role::ClientRequest,
         provenance: Provenance::Inferred,
@@ -722,6 +850,23 @@ pub const CONTRACT: &[MethodSpec] = &[
                `explanation` is deliberately unread: `PlanData` carries entries only, and widening \
                the vocabulary for a field one of three providers sends is the vendor bulge the \
                projection exists to avoid.",
+    },
+    MethodSpec {
+        method: "thread/tokenUsage/updated",
+        role: Role::ServerNotification,
+        // `Inferred`: read off `codex app-server generate-json-schema` (0.162.1,
+        // `ThreadTokenUsageUpdatedNotification`), not yet captured from this machine's wire.
+        provenance: Provenance::Inferred,
+        claims: &[
+            Claim::reads(At::Params, "tokenUsage.last.totalTokens", Shape::Integer, "normalize.rs::token_usage"),
+            Claim::reads(At::Params, "tokenUsage.modelContextWindow", Shape::Integer, "normalize.rs::token_usage"),
+            Claim::reads(At::Params, "tokenUsage.total.totalTokens", Shape::Integer, "subagents.rs::observe"),
+        ],
+        note: "Context occupancy, as a `usage_update` the client's long-conversation hint reads \
+               (#1383). `last` is the newest model call and therefore what is in context now; \
+               `total` is the thread's cumulative spend, which the subagent roster shows and which \
+               would overstate occupancy many times over. `modelContextWindow` is nullable, and a \
+               reading without it is dropped rather than sent with a size of zero.",
     },
     MethodSpec {
         method: "item/plan/delta",
@@ -1086,7 +1231,7 @@ mod tests {
         // machine report `Drift::Unknown` and the probe would quietly answer nothing.
         assert_eq!(
             crate::version::Version::find_in(RECORDED_AGAINST),
-            Some(crate::version::Version::new(0, 162, 1))
+            Some(crate::version::Version::new(0, 164, 0))
         );
     }
 }

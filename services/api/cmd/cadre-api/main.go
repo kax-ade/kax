@@ -26,9 +26,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AlayaGear/gear-cadre/services/api/internal/accountexport"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/config"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
@@ -164,7 +166,7 @@ func describeOrgBus(cfg *config.Config) string {
 // unverifiedPublicWarning is the startup WARN for a public deployment that config.Load let start
 // with email verification off because no mail server is configured, and "" for every other shape.
 func unverifiedPublicWarning(cfg *config.Config) string {
-	if cfg.Deployment != config.DeploymentPublic || cfg.RequireEmailVerification {
+	if cfg.Deployment != config.DeploymentPublic || cfg.RequireEmailVerification || cfg.AuthMode == config.AuthClerk {
 		return ""
 	}
 	return "cadre-api: public mode without email verification: no SMTP configured. Anyone can " +
@@ -179,6 +181,24 @@ func describeKeyProof(cfg *config.Config) string {
 		return "required"
 	}
 	return "optional (a device key bound without proof is accepted)"
+}
+
+// describeEnrollProof is the machine-enrolment proof posture (#995 §2), so CADRE_API_REQUIRE_ENROLL_PROOF
+// is read from the boot line rather than from a refused enrolment.
+func describeEnrollProof(cfg *config.Config) string {
+	if cfg.RequireEnrollProof {
+		return "required"
+	}
+	return "optional (a machine enrolled without proof is accepted)"
+}
+
+// describeLegacyKeyProof says whether the #995 §2 compatibility window is open: whether a binding
+// proof signed over the bare nonce is still accepted. It follows MinClientVersion.
+func describeLegacyKeyProof() string {
+	if server.LegacyKeyProofRefused() {
+		return "refused"
+	}
+	return "accepted-and-logged"
 }
 
 // describeArchive says whether a workspace may turn archiving on at all, because the alternative to
@@ -348,6 +368,16 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	orgEvents := orgsink.New(orgCarrier)
 	defer func() { _ = orgCarrier.Close() }()
 
+	// One challenge store for every route that redeems a `POST /auth/challenge` challenge: sign-in,
+	// the device-binding routes, and machine enrolment (#995 §2).
+	challenges := challenge.New(challenge.Config{})
+	var clerkClient *clerk.Client
+	if cfg.Clerk != nil {
+		clerkClient, err = clerk.New(*cfg.Clerk)
+		if err != nil {
+			return err
+		}
+	}
 	apiHandler, err := server.New(server.Config{
 		Signer: signer,
 		// The probe is the pool's own cheapest round trip. It is bounded and cached inside
@@ -385,22 +415,29 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		// *is* process state: see internal/challenge for why that is the right place for it
 		// and what it costs when this service runs more than one replica.
 		Accounts: &server.AccountRoutes{
+			Clerk:      clerkClient,
+			ClerkOnly:  cfg.AuthMode == config.AuthClerk,
 			Verifier:   verifier,
 			Identity:   identity.NewRepository(database.Reader),
 			Issuer:     issuer,
 			Epoch:      epochFloor,
 			Lifecycle:  lifecycleStore,
-			Challenges: challenge.New(challenge.Config{}),
+			Challenges: challenges,
 			Writes:     accountWrites,
 			// `DELETE /auth/account` (#747): the deletion spans workspaces and machines, so it
 			// runs on the org writer, in one transaction.
-			Erase:                    orgWrites,
+			Erase: orgWrites,
+			// `GET /auth/account/export` (#992 §5): one read-only snapshot over the reader pool.
+			Export:                   accountexport.New(database.Reader, cfg.DatabaseSchema),
 			Events:                   orgEvents,
 			RefreshTokenTTL:          cfg.RefreshTokenTTL,
 			RequireEmailVerification: cfg.RequireEmailVerification,
 			RequireKeyProof:          cfg.RequireKeyProof,
-			Email:                    mailer,
-			WebBaseURL:               cfg.WebBaseURL,
+			// #995 §2: the bare-nonce binding proof is accepted until the floor passes the
+			// first build that sends the transcript; raising MinClientVersion ends the window.
+			RefuseLegacyKeyProof: server.LegacyKeyProofRefused(),
+			Email:                mailer,
+			WebBaseURL:           cfg.WebBaseURL,
 			// Already bound to cfg.Issuer by internal/config, and typed as bytes there so
 			// that there is no raw key here to pass by mistake. See altcha.DeriveKey.
 			AltchaHMACKey: cfg.AltchaHMACKey,
@@ -436,8 +473,12 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			Events:   orgEvents,
 			// The enrolment quota (#747). Zero takes server.DefaultMaxMachinesPerAccount.
 			MaxMachinesPerAccount: cfg.MaxMachinesPerAccount,
-			Presence:              presence,
-			ArchiveConfigured:     cfg.ArchiveConfigured,
+			// The enrolment proof (#995 §2) redeems a challenge from `POST /auth/challenge`,
+			// so it is the account routes' store, not a second one.
+			Challenges:         challenges,
+			RequireEnrollProof: cfg.RequireEnrollProof,
+			Presence:           presence,
+			ArchiveConfigured:  cfg.ArchiveConfigured,
 		},
 		// The per-client bound, in front of everything and before authentication. It is not
 		// optional and has no "off": see internal/ratelimit. `Trust` decides whether
@@ -501,7 +542,7 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q retiring-kids=%q ttl=%s refresh-ttl=%s schema=%q "+
 		"migration=%d deployment=%s register=%q bootstrap-admin=%s "+
 		"rate-limit=%d/%s auth-rate-limit=%d/%s rate-limit-store=%s trust-proxy=%s org-bus=%s archive=%s "+
-		"key-proof=%s)",
+		"key-proof=%s enroll-proof=%s legacy-key-proof=%s)",
 		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), signer.RetiringKids(), cfg.AccessTokenTTL,
 		cfg.RefreshTokenTTL, cfg.DatabaseSchema, migrationVersion,
 		// deployment= decides whether an unguarded register route is a deployment or a boot
@@ -513,7 +554,8 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		// running with no carrier is invisible from every other angle, and the whole point of
 		// this seam is that its absence is a privilege leak rather than a missing convenience.
 		// The prefix is public -- it is on every message -- and the DSN is not, so it is not here.
-		describeOrgBus(cfg), describeArchive(cfg), describeKeyProof(cfg))
+		describeOrgBus(cfg), describeArchive(cfg), describeKeyProof(cfg),
+		describeEnrollProof(cfg), describeLegacyKeyProof())
 
 	// A public deployment with no mail server runs with verification off (owner decision,
 	// 2026-09-26). Said on every boot, at WARN, so it cannot pass for the guarded shape.

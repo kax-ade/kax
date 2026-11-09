@@ -8,6 +8,7 @@ use std::time::Duration;
 use cadre_protocol::generated::{SessionOccupant, SessionOccupantKind, Vendor};
 
 use super::process::{stop_pid, DefaultProcessProbe, ProcessProbe};
+use super::StopRefusal;
 use super::{LiveSessionEntry, LivenessProbe, RegistrySnapshot};
 
 pub struct CodexLivenessOptions {
@@ -256,7 +257,8 @@ impl LivenessProbe for CodexLiveness {
         _vendor: Vendor,
         native_id: &str,
         occupant: &SessionOccupant,
-    ) -> Option<String> {
+        kill: bool,
+    ) -> Option<StopRefusal> {
         let pid =
             match (occupant.kind, occupant.pid) {
                 (SessionOccupantKind::Process, Some(pid)) => pid,
@@ -264,17 +266,16 @@ impl LivenessProbe for CodexLiveness {
                 // `codex.exe` command line measured carries no thread id — so the only way to "stop
                 // it" would be to kill a process picked by vendor name, which could be any of the
                 // user's other sessions.
-                _ => return Some(
+                _ => return Some(StopRefusal::fixed(
                     "CADRE can see that a codex process holds this conversation but cannot tell \
                      which one, so it will not stop it for you — close that codex session and try \
-                     again"
-                        .into(),
-                ),
+                     again",
+                )),
             };
         if pid <= 0 {
-            return Some(format!(
+            return Some(StopRefusal::fixed(format!(
                 "pid {pid} is not a process id; refusing to signal it"
-            ));
+            )));
         }
 
         // **Re-verified before anything is signalled, against the thread and not just the pid.**
@@ -295,11 +296,11 @@ impl LivenessProbe for CodexLiveness {
             // An unreadable directory is *no answer*, not an empty one. Reporting success here
             // would let the take-over proceed to a second writer on the strength of a read that
             // failed, so it is refused - the one place `Unknown` is not read as `dead`.
-            return Some(format!(
+            return Some(StopRefusal::fixed(format!(
                 "CADRE could not read codex's lock directory ({}) to confirm what pid {pid} is \
                  running, so it will not stop it — check the directory and try again",
                 self.dir.display()
-            ));
+            )));
         };
         if !held.iter().any(|thread| thread == native_id) {
             return None; // released; whatever the pid runs now, it is not this conversation
@@ -309,7 +310,7 @@ impl LivenessProbe for CodexLiveness {
         // against, and is the app). Stopping it would end all of them to free one, which is not
         // what the reader asked for and not something to do on their behalf.
         if held.len() > 1 {
-            return Some(holds_others(pid, held.len()));
+            return Some(StopRefusal::fixed(holds_others(pid, held.len())));
         }
 
         stop_pid(
@@ -317,6 +318,7 @@ impl LivenessProbe for CodexLiveness {
             pid,
             self.stop_timeout,
             self.stop_poll,
+            kill,
         )
         .await
     }
@@ -375,13 +377,14 @@ impl LivenessProbe for VendorLiveness {
         vendor: Vendor,
         native_id: &str,
         occupant: &SessionOccupant,
-    ) -> Option<String> {
+        kill: bool,
+    ) -> Option<StopRefusal> {
         match self.probes.get(&vendor) {
-            None => Some(format!(
+            None => Some(StopRefusal::fixed(format!(
                 "this daemon cannot stop a {} process",
                 vendor_name(vendor)
-            )),
-            Some(probe) => probe.stop(vendor, native_id, occupant).await,
+            ))),
+            Some(probe) => probe.stop(vendor, native_id, occupant, kill).await,
         }
     }
 }

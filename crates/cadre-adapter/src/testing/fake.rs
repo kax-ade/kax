@@ -625,6 +625,7 @@ impl Observer {
 #[derive(Debug)]
 pub struct FakeSession {
     sink: EventSink,
+    exit: tokio::sync::watch::Sender<bool>,
     respond_permission_error: Option<String>,
     session_scoped_approvals: bool,
     observer: Arc<Observer>,
@@ -685,9 +686,20 @@ impl AgentSession for FakeSession {
         Ok(InterruptOutcome::Confirmed)
     }
 
+    async fn wait_for_exit(&self) -> Result<(), AdapterError> {
+        let mut exit = self.exit.subscribe();
+        while !*exit.borrow_and_update() {
+            exit.changed()
+                .await
+                .map_err(|_| AdapterError::Other("fake reaper lost".into()))?;
+        }
+        Ok(())
+    }
+
     async fn stop(&self) -> Result<(), AdapterError> {
         self.observer.record(|seq| FakeObservation::Stop { seq });
         self.sink.close();
+        self.exit.send_replace(true);
         Ok(())
     }
 
@@ -915,6 +927,7 @@ impl AgentAdapter for FakeAdapter {
         });
         let session = FakeSession {
             sink,
+            exit: tokio::sync::watch::channel(!keep_open).0,
             respond_permission_error: self.config.respond_permission_error.clone(),
             session_scoped_approvals: self.config.session_scoped_approvals,
             observer: Arc::clone(&self.observer),

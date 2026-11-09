@@ -29,6 +29,8 @@ import {
  */
 export function TakeoverDialog({
   open,
+  title,
+  destructive = false,
   process,
   caveat,
   confirmLabel,
@@ -38,6 +40,10 @@ export function TakeoverDialog({
   onClose,
 }: {
   open: boolean;
+  /** Overrides the take-over title - the force-stop question asks something else. */
+  title?: string;
+  /** The confirm ends a process without letting it finish: styled as the destructive action. */
+  destructive?: boolean;
   /** Which process holds the conversation, as a sentence; may emphasise the process within it. */
   process: ReactNode;
   /** What confirming will and will not do. */
@@ -55,7 +61,7 @@ export function TakeoverDialog({
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-md">
         <DialogHeader className="text-left">
-          <DialogTitle>{t("session.sessionPanel.takeOverDialogTitle")}</DialogTitle>
+          <DialogTitle>{title ?? t("session.sessionPanel.takeOverDialogTitle")}</DialogTitle>
           {/* `asChild`: two sentences in two paragraphs, where Radix's default is a single `<p>`. */}
           <DialogDescription asChild>
             <div className="space-y-2 text-sm text-muted-foreground">
@@ -66,7 +72,9 @@ export function TakeoverDialog({
         </DialogHeader>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{t("session.sessionPanel.takeOverCancel")}</Button>
-          <Button disabled={sent} onClick={onConfirm}>{sent ? pendingLabel : confirmLabel}</Button>
+          <Button variant={destructive ? "destructive" : "default"} disabled={sent} onClick={onConfirm}>
+            {sent ? pendingLabel : confirmLabel}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

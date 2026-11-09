@@ -11,7 +11,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { notification } from "../src/frames.mjs";
-import { Session } from "../src/session.mjs";
+import { bypassRefusedAsRoot, Session } from "../src/session.mjs";
 
 /**
  * A stand-in for the SDK's `Query`: an object with the methods `Session` calls, plus a handle on
@@ -35,6 +35,7 @@ function fakeQuery({ messages = [], controlFailure = undefined } = {}) {
   };
   const query = (params) => {
     state.options = params.options;
+    state.prompt = params.prompt;
     return {
       async *[Symbol.asyncIterator]() {
         for (const message of messages) yield message;
@@ -45,7 +46,12 @@ function fakeQuery({ messages = [], controlFailure = undefined } = {}) {
       interrupt: vi.fn(async () => fail()),
       setPermissionMode: vi.fn(async () => fail()),
       applyFlagSettings: (state.applyFlagSettings = vi.fn(async () => fail())),
+      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: (state.usage = vi.fn(async () => ({ rate_limits_available: false }))),
       supportedModels: vi.fn(async () => [{ id: "claude-opus-5" }]),
+      cancelAsyncMessage: vi.fn(async (uuid) => {
+        (state.cancelled ??= []).push(uuid);
+        return state.cancel === true;
+      }),
       /*
         The handshake. `start` awaits it so a bad `claude` is refused there rather than becoming a
         session that silently dies later — the live test caught the host answering `{ok: true}` for
@@ -131,11 +137,11 @@ describe("the settings boundary", () => {
       executable: "/usr/bin/claude",
       extraArgs: { "strict-mcp-config": null },
     });
-    expect(present.state.options.extraArgs).toEqual({ "strict-mcp-config": null });
+    expect(present.state.options.extraArgs).toEqual({ "strict-mcp-config": null, "replay-user-messages": null });
 
     const absent = fakeQuery();
     await new Session(collector().emit, absent.query).start({ executable: "/usr/bin/claude", extraArgs: null });
-    expect("extraArgs" in absent.state.options).toBe(false);
+    expect(absent.state.options.extraArgs).toEqual({ "replay-user-messages": null });
   });
 
   it("does not pass cwd to the SDK, so a relative one is applied once", async () => {
@@ -160,6 +166,43 @@ describe("the settings boundary", () => {
     expect(state.options.resume).toBe("abc");
     expect(state.options.forkSession).toBe(true);
     expect(state.options.resumeSessionAt).toBe("def");
+  });
+
+  /*
+    #1476: the transcript has to be filed under CADRE's own id, or nothing links the chat to it --
+    discovery lists it a second time, and history and a provider switch report no transcript.
+  */
+  it("names a fresh session with the daemon's id, and a fork too", async () => {
+    const fresh = fakeQuery();
+    await new Session(collector().emit, fresh.query).start({
+      executable: "/usr/bin/claude",
+      sessionId: "0f8f2b6e-5d1c-4c62-9a43-3c7f3d1f2a10",
+      // What the Rust side sends when it has no resume: `null`, not an absent key.
+      resume: null,
+    });
+    expect(fresh.state.options.sessionId).toBe("0f8f2b6e-5d1c-4c62-9a43-3c7f3d1f2a10");
+
+    const fork = fakeQuery();
+    await new Session(collector().emit, fork.query).start({
+      executable: "/usr/bin/claude",
+      sessionId: "0f8f2b6e-5d1c-4c62-9a43-3c7f3d1f2a10",
+      resume: "abc",
+      forkSession: true,
+    });
+    expect(fork.state.options.sessionId).toBe("0f8f2b6e-5d1c-4c62-9a43-3c7f3d1f2a10");
+  });
+
+  it("does not name a plain resume, which keeps the id it resumes", async () => {
+    // The SDK refuses `sessionId` beside `resume` without `forkSession`.
+    const { query, state } = fakeQuery();
+    await new Session(collector().emit, query).start({
+      executable: "/usr/bin/claude",
+      sessionId: "0f8f2b6e-5d1c-4c62-9a43-3c7f3d1f2a10",
+      resume: "abc",
+      forkSession: false,
+    });
+    expect("sessionId" in state.options).toBe(false);
+    expect(state.options.resume).toBe("abc");
   });
 });
 
@@ -197,6 +240,32 @@ describe("the permission bridge", () => {
     void plain.ask("mcp__cadre__anything", {}, { toolUseID: "t4" });
     await Promise.resolve();
     expect(plain.frames).toHaveLength(1);
+  });
+
+  /**
+   * Computer use: the daemon names the tools of its injected server that only read. Those run
+   * unasked; the same server's other tools, and any other server's, still ask.
+   */
+  it("allows the named read-only tools without asking, and asks for the rest", async () => {
+    const { query, state } = fakeQuery();
+    const { frames, emit } = collector();
+    const session = new Session(emit, query);
+    await session.start({
+      executable: "/usr/bin/claude",
+      autoAllowedTools: { cua: { tools: ["get_window_state", "list_apps"], unlessArgs: ["screenshot_out_file"] } },
+    });
+    const ask = state.options.canUseTool;
+    await expect(ask("mcp__cua__get_window_state", { pid: 1, screenshot_out_file: null }, { toolUseID: "t1" }))
+      .resolves.toEqual({ behavior: "allow", updatedInput: { pid: 1, screenshot_out_file: null } });
+    expect(frames).toHaveLength(0);
+    void ask("mcp__cua__get_window_state", { pid: 1, screenshot_out_file: "/etc/x" }, { toolUseID: "t2" });
+    void ask("mcp__cua__click", { x: 1, y: 2 }, { toolUseID: "t3" });
+    void ask("mcp__other__list_apps", {}, { toolUseID: "t4" });
+    void ask("mcp__cua__list_apps", "not an object", { toolUseID: "t5" });
+    await Promise.resolve();
+    expect(frames.map((frame) => frame.params.tool)).toEqual([
+      "mcp__cua__get_window_state", "mcp__cua__click", "mcp__other__list_apps", "mcp__cua__list_apps",
+    ]);
   });
 
   it("allows nothing automatically when another server's tools share the daemon's prefix", async () => {
@@ -329,6 +398,34 @@ describe("the permission bridge", () => {
 });
 
 describe("input", () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1kAAAAASUVORK5CYII=";
+
+  it("submits exact PNG bytes as SDK image blocks under the turn UUID", async () => {
+    const { query, state } = fakeQuery();
+    const session = new Session(collector().emit, query);
+    await session.start({ executable: "/usr/bin/claude" });
+    expect(session.input("Compare these captures", "vision-turn", [png, png])).toEqual({ accepted: true });
+    const turn = (await state.prompt[Symbol.asyncIterator]().next()).value;
+    expect(turn).toMatchObject({ uuid: "vision-turn", message: { content: [
+      { type: "text", text: "Compare these captures" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: png } },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: png } },
+    ] } });
+    await session.close();
+  });
+
+  it.each([[], ["/tmp/capture.png"], ["YWJj"], Array(5).fill(png), [png + "\n"]].map((images) => [images]))(
+    "refuses malformed or unbounded image input without falling back to text (%j)", async (images) => {
+      const { query, state } = fakeQuery();
+      const session = new Session(collector().emit, query);
+      await session.start({ executable: "/usr/bin/claude" });
+      expect(session.input("Judge", "refused", images)).toMatchObject({ accepted: false });
+      session.input("next text turn");
+      expect((await state.prompt[Symbol.asyncIterator]().next()).value.message.content).toBe("next text turn");
+      await session.close();
+    },
+  );
+
   it("refuses a turn once the session has ended, rather than accepting it into a dead queue", async () => {
     const { query } = fakeQuery();
     const session = new Session(collector().emit, query);
@@ -336,6 +433,23 @@ describe("input", () => {
     expect(session.input("hello")).toEqual({ accepted: true });
     await session.close();
     expect(session.input("anyone there?")).toMatchObject({ accepted: false });
+  });
+
+  it("sends the turn under the uuid it was given, which the CLI echoes on that turn's result", async () => {
+    const { query, state } = fakeQuery();
+    const session = new Session(collector().emit, query);
+    await session.start({ executable: "/usr/bin/claude" });
+    session.input("first", "0a3c1629-a918-423e-844f-a0b16fe48203");
+    session.input("second");
+    const turns = state.prompt[Symbol.asyncIterator]();
+    expect((await turns.next()).value).toMatchObject({
+      type: "user",
+      message: { content: "first" },
+      uuid: "0a3c1629-a918-423e-844f-a0b16fe48203",
+    });
+    // No uuid given, none sent: the frame the CLI saw before.
+    expect((await turns.next()).value).not.toHaveProperty("uuid");
+    await session.close();
   });
 });
 
@@ -347,6 +461,24 @@ describe("controls", () => {
     await session.start({ executable: "/usr/bin/claude" });
     return { session, state };
   }
+
+  it("withdraws an unread steer by uuid, and says when it was already read (#1443)", async () => {
+    const { session, state } = await started();
+    state.cancel = true;
+    expect(await session.control("cancelAsyncMessage", "u-1")).toEqual({ ok: true, cancelled: true });
+    state.cancel = false;
+    expect(await session.control("cancelAsyncMessage", "u-1")).toEqual({ ok: true, cancelled: false });
+    expect(state.cancelled).toEqual(["u-1", "u-1"]);
+  });
+
+  it("reads provider quota without scanning transcript history or sending a prompt", async () => {
+    const { query, state } = fakeQuery();
+    const session = new Session(() => {}, query);
+    await session.start({ executable: "/usr/bin/claude" });
+    expect(await session.control("getUsage")).toEqual({ rate_limits_available: false });
+    expect(state.usage).toHaveBeenCalledWith({ skipBehaviors: true });
+    await session.close();
+  });
 
   it("forwards setModel, interrupt and setPermissionMode", async () => {
     const { session } = await started();
@@ -453,5 +585,46 @@ describe("the message stream", () => {
       method: "closed",
       params: { reason: expect.stringContaining("claude exited") },
     });
+  });
+});
+
+describe("no-approval mode (#1417)", () => {
+  it("hands the SDK bypassPermissions with the flag the SDK requires for it", async () => {
+    const { query, state } = fakeQuery();
+    const session = new Session(collector().emit, query, { getuid: () => 501 });
+    await session.start({ executable: "/usr/bin/claude", permissionMode: "bypassPermissions" });
+    expect(state.options.permissionMode).toBe("bypassPermissions");
+    expect(state.options.allowDangerouslySkipPermissions).toBe(true);
+    expect(session.permissionMode).toBe("bypassPermissions");
+    // The settings boundary is unchanged by it: bypass is CADRE's decision, never an ambient file's.
+    expect(state.options.settingSources).toEqual([]);
+  });
+
+  it("does not make bypass available to any other mode", async () => {
+    for (const permissionMode of [undefined, "default", "plan"]) {
+      const { query, state } = fakeQuery();
+      const session = new Session(collector().emit, query, { getuid: () => 501 });
+      await session.start({ executable: "/usr/bin/claude", permissionMode });
+      expect(state.options.allowDangerouslySkipPermissions, String(permissionMode)).toBeUndefined();
+      expect(state.options.permissionMode).toBe(permissionMode);
+    }
+  });
+
+  it("starts as default rather than not at all where claude refuses bypass as root", async () => {
+    const { query, state } = fakeQuery();
+    const session = new Session(collector().emit, query, { getuid: () => 0 });
+    await session.start({ executable: "/usr/bin/claude", permissionMode: "bypassPermissions", env: { IS_SANDBOX: "", CLAUDE_CODE_BUBBLEWRAP: "" } });
+    expect(state.options.permissionMode).toBe("default");
+    expect(state.options.allowDangerouslySkipPermissions).toBeUndefined();
+    expect(session.permissionMode).toBe("default");
+  });
+
+  it("reads the root refusal the way claude does", () => {
+    expect(bypassRefusedAsRoot({}, () => 0)).toBe(true);
+    expect(bypassRefusedAsRoot({ IS_SANDBOX: "1" }, () => 0)).toBe(false);
+    expect(bypassRefusedAsRoot({ CLAUDE_CODE_BUBBLEWRAP: "1" }, () => 0)).toBe(false);
+    expect(bypassRefusedAsRoot({}, () => 1000)).toBe(false);
+    // Windows: no getuid, and no refusal.
+    expect(bypassRefusedAsRoot({}, () => undefined)).toBe(false);
   });
 });

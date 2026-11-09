@@ -182,9 +182,14 @@ services:
       # public/private (see .env.example). No default here on purpose: an existing
       # deployment keeps the behaviour it had until its own .env says `public`.
       CADRE_API_DEPLOYMENT: ${CADRE_API_DEPLOYMENT:-}
+      CADRE_API_AUTH_MODE: ${CADRE_API_AUTH_MODE:-}
+      CADRE_CLERK_ISSUER: ${CADRE_CLERK_ISSUER:-}
+      CADRE_CLERK_CLIENT_ID: ${CADRE_CLERK_CLIENT_ID:-}
+      CADRE_CLERK_CLIENT_SECRET: ${CADRE_CLERK_CLIENT_SECRET:-}
       ALTCHA_HMAC_KEY: ${ALTCHA_HMAC_KEY:-}
       CADRE_API_REQUIRE_EMAIL_VERIFICATION: ${CADRE_API_REQUIRE_EMAIL_VERIFICATION}
       CADRE_API_REQUIRE_KEY_PROOF: ${CADRE_API_REQUIRE_KEY_PROOF:-}
+      CADRE_API_REQUIRE_ENROLL_PROOF: ${CADRE_API_REQUIRE_ENROLL_PROOF:-}
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT}
       SMTP_URL: ${SMTP_URL}
       EMAIL_FROM: ${EMAIL_FROM}
@@ -254,6 +259,9 @@ services:
     expose: ["8790"]
     environment:
       CADRE_RELAY_ADDR: ":8790"
+      # Relay-held keys (issue #980): unset is off. See .env.example before setting either.
+      CADRE_RELAY_GRANT_KEY: ${CADRE_RELAY_GRANT_KEY:-}
+      CADRE_RELAY_GRANT_KEY_FILE: ${CADRE_RELAY_GRANT_KEY_FILE:-}
       # Structured JSON logs and the internal metrics listener (#749). The metrics port is
       # deliberately in neither `expose:` nor `ports:` and caddy does not route it: only a
       # container on this network -- the monitoring overlay's Prometheus -- can scrape it.

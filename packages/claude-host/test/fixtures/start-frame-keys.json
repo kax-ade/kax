@@ -1,0 +1,17 @@
+[
+  "autoAllowedTools",
+  "cwd",
+  "daemonToolServer",
+  "env",
+  "executable",
+  "extraArgs",
+  "forkSession",
+  "mcpServers",
+  "model",
+  "permissionMode",
+  "persistSession",
+  "resume",
+  "resumeSessionAt",
+  "sessionId",
+  "skillsDir"
+]

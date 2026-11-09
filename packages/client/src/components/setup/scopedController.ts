@@ -6,14 +6,15 @@ type SyncMethod = { [K in keyof Controller]-?: NonNullable<Controller[K]> extend
 const noop = () => {};
 // Keep the return contracts of fire-and-forget commands while the background is suspended.
 const suspended: Record<SyncMethod, () => unknown> = {
-  spawn: noop, spawnTo: noop, openSession: noop, renameSession: noop,
+  spawn: noop, spawnTo: noop, openSession: noop, renameSession: noop, resumeSession: noop,
   setSessionDone: () => false, setLoopStatus: () => false, setGoal: () => false, setGoalStatus: () => false, setLoop: () => false,
-  attach: noop, detach: noop, sendInput: noop, removeQueued: noop, clearQueued: noop, flushQueued: noop,
+  attach: noop, detach: noop, sendInput: noop, removeQueued: noop, clearQueued: noop, flushQueued: noop, steerQueued: noop, deferQueued: noop,
   ptyAttach: () => noop, ptyResync: noop, sendPtyInput: noop, resizePty: noop, enterPtyMode: noop,
   interrupt: noop, refreshMcp: noop, stopSubagent: noop, backgroundSubagent: noop, restartAgent: noop,
   setModel: noop, setPermissionMode: noop, decide: noop, answerQuestion: noop, takeover: noop, grantRole: noop,
+  switchProvider: noop,
   acquireTurn: noop, releaseTurn: noop, addProject: noop, removeProject: noop, reconnectProject: noop,
-  listProjects: noop, listWorktrees: noop, mergeWorktree: noop, openReview: noop, dispose: noop,
+  listProjects: noop, listWorktrees: noop, mergeWorktree: noop, openReview: noop, dispose: noop, cacheTranscriptView: noop,
 };
 
 /** Each connection gets a controller view. Old callbacks cannot borrow a new connection. */

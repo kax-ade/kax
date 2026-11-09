@@ -31,6 +31,7 @@ publish.workspace = true
 description = "Plain shell terminals for cadred: authorization, per-principal limits, crash reconciliation and the terminal lifecycle."
 
 [dependencies]
+cadre-process = { path = "../cadre-process" }
 # `ShellOpen`/`ShellInfo`/`ShellClosedReason`/`Role` and the rest of the `shell.*` `$defs`. Restated
 # here they would be a second artifact to keep in step with the JSON Schema, which is the drift
 # `cadre-protocol` exists to prevent.

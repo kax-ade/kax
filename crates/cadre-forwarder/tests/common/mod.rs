@@ -458,6 +458,17 @@ pub struct StubRest {
     /// When set, `GET /machines/:id/owner` answers exactly this, in place of the default shapes --
     /// for a test about what the owner answer carries (a root, certificates).
     pub owner_answer: Arc<Mutex<Option<serde_json::Value>>>,
+    /// What `GET /machines/:id/relay-key` names (issue #980). `None` answers 404, which is every
+    /// test that predates relay-held keys.
+    pub relay_key: Arc<Mutex<Option<String>>>,
+    /// The status `GET /machines/:id/relay-key` answers when `relay_key` is `None`: 404 by default
+    /// (a relay too old for the route), 200 for the explicit `{"held":false}`, 503 for an outage.
+    pub relay_key_absent_status: Arc<std::sync::atomic::AtomicU16>,
+    /// When set, `GET /machines/:id/owner` answers 401, as the relay does for an owner with no
+    /// live device (design §7 of the relay-held keys note).
+    pub owner_concealed: Arc<std::sync::atomic::AtomicBool>,
+    /// The workspace a `held` `/relay-key` answer names.
+    pub relay_key_workspace: Arc<Mutex<String>>,
     pub shares: Arc<Mutex<Vec<MachineShareInfo>>>,
     /// Every request, so a test can assert the bearer really was attached.
     pub requests: Arc<Mutex<Vec<HttpRequest>>>,
@@ -517,6 +528,10 @@ impl StubRest {
             owner_user_id: "u-owner".to_owned(),
             owner_second_device: Arc::new(Mutex::new(None)),
             owner_answer: Arc::new(Mutex::new(None)),
+            relay_key: Arc::new(Mutex::new(None)),
+            relay_key_absent_status: Arc::new(std::sync::atomic::AtomicU16::new(404)),
+            owner_concealed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            relay_key_workspace: Arc::new(Mutex::new("w-1".to_owned())),
             shares: Arc::new(Mutex::new(Vec::new())),
             requests: Arc::new(Mutex::new(Vec::new())),
             serves_shares: Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -713,6 +728,15 @@ impl HttpTransport for StubRest {
             if !self.admits(&request, "the owner lookup") {
                 return unauthorized();
             }
+            if self
+                .owner_concealed
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Ok(HttpResponse {
+                    status: 401,
+                    body: br#"{"error":"unauthorized"}"#.to_vec(),
+                });
+            }
             if let Some(answer) = self
                 .owner_answer
                 .lock()
@@ -743,6 +767,32 @@ impl HttpTransport for StubRest {
                     {"deviceId": device_id, "publicKey": public_key},
                 ],
                 "displayName": "Owner",
+            }));
+        }
+        if request.url.ends_with("/relay-key") {
+            if !self.admits(&request, "the relay-key read") {
+                return unauthorized();
+            }
+            let Some(key) = self.relay_key.lock().expect("relay key mutex").clone() else {
+                let status = self
+                    .relay_key_absent_status
+                    .load(std::sync::atomic::Ordering::SeqCst);
+                if status == 200 {
+                    return json(serde_json::json!({ "held": false }));
+                }
+                return Ok(HttpResponse {
+                    status,
+                    body: br#"{"error":"not found"}"#.to_vec(),
+                });
+            };
+            let workspace = self
+                .relay_key_workspace
+                .lock()
+                .expect("relay key workspace mutex")
+                .clone();
+            return json(serde_json::json!({
+                "held": true, "publicKey": key, "deviceId": "relay:0123456789abcdef",
+                "workspaceId": workspace,
             }));
         }
         if request.url.ends_with("/keys") {
@@ -811,6 +861,8 @@ pub struct HostLog {
     pub signals: Vec<SignalMessage>,
     pub forks: Vec<cadre_protocol::generated::SessionForkEvent>,
     pub rotations: Vec<cadre_protocol::generated::SessionRotateKeyEvent>,
+    /// `refresh_archive_relay_wraps(rotate)` calls, in order (#980).
+    pub archive_relay_refreshes: Vec<bool>,
 }
 
 impl std::fmt::Debug for HostLog {
@@ -848,6 +900,8 @@ pub struct TestHost {
     /// how issue #177 survived a green suite.
     pub subscribers: Arc<Mutex<Vec<(u64, cadre_transport::host::EventHandler)>>>,
     pub next_subscriber: Mutex<u64>,
+    /// How many times the whole roster was built. The forwarder must not build it per event.
+    pub list_calls: std::sync::atomic::AtomicUsize,
 }
 
 impl std::fmt::Debug for TestHost {
@@ -869,6 +923,7 @@ impl TestHost {
             retained: Mutex::new(Vec::new()),
             subscribers: Arc::new(Mutex::new(Vec::new())),
             next_subscriber: Mutex::new(0),
+            list_calls: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -928,7 +983,18 @@ impl TestHost {
 
 impl ForwarderHost for TestHost {
     fn list_sessions(&self) -> Vec<SessionSummary> {
+        self.list_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.sessions.lock().expect("sessions mutex").clone()
+    }
+
+    /// Answered without building the roster, as `ManagerHost` does.
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.sessions
+            .lock()
+            .expect("sessions mutex")
+            .iter()
+            .any(|summary| summary.session_id == session_id)
     }
 
     fn subscribe_events(
@@ -1046,6 +1112,14 @@ impl ForwarderHost for TestHost {
         self.log.lock().expect("log mutex").rotations.push(event);
     }
 
+    fn refresh_archive_relay_wraps(&self, rotate: bool) {
+        self.log
+            .lock()
+            .expect("log mutex")
+            .archive_relay_refreshes
+            .push(rotate);
+    }
+
     fn handle_signal(&self, signal: SignalMessage) {
         self.log.lock().expect("log mutex").signals.push(signal);
     }
@@ -1074,6 +1148,9 @@ pub fn summary(session_id: &str) -> SessionSummary {
         machine_id: "m-local".to_owned(),
         mode: None,
         model: None,
+        profile_id: None,
+        pending_model: None,
+        model_switch_defers: None,
         modified_at: None,
         name: "work".to_owned(),
         occupant: None,
@@ -1087,6 +1164,7 @@ pub fn summary(session_id: &str) -> SessionSummary {
         worktree_id: None,
         automated: None,
         branched_from: None,
+        suspension: None,
         spawn_source: None,
         spawn_source_detail: None,
     }

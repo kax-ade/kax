@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { MachineId, RequestId, SessionId, Vendor } from "./primitives.js";
 
 /**
@@ -106,6 +106,10 @@ export const SessionBranch = z.object({
   followUp: z.string().optional(),
   /** Requires seed. Reserve its history for a subsequent session.input; send no automatic prompt. */
   deferInput: z.boolean().optional(),
+  /** Stop and suspend a managed same-machine source, then branch its latest history. */
+  providerSwitch: z.boolean().optional(),
+  /** A durable source rewind reservation; only its initiator may consume it. */
+  rewindRequestId: RequestId.optional(),
   /**
    * A frozen export from `session.branchExport`, including a same-machine provider-switch draft.
    * Present, the target never looks the source up (it cannot: the transcript is not here), and
@@ -138,6 +142,7 @@ export const SessionBranchExportResult = z.object({
   error: z.string().optional(),
   /** This machine supports deferred forks and input acceptance acknowledgements. */
   deferInputSupported: z.boolean().optional(),
+  providerSwitchSupported: z.boolean().optional(),
 });
 export type SessionBranchExportResultMsg = z.infer<typeof SessionBranchExportResult>;
 

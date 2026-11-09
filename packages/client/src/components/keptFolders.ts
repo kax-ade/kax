@@ -58,3 +58,26 @@ export function keptFolderAdditions(
   }
   return added.length === 0 ? undefined : added;
 }
+
+/**
+ * Whether an upgraded install's kept folders (`SessionState.localKeptFolders`) count: **not once the
+ * person has turned Auto register off themselves.** Off means the local workspace holds only what they
+ * created or imported, and a kept folder looks exactly like a project. An install whose switch was
+ * never touched keeps #944's upgrade behaviour. The list itself is left alone, so turning the switch
+ * back on is not a loss.
+ */
+export function keepsUpgradedFolders(s: { autoRegisterFolders: boolean; autoRegisterChosen: boolean }): boolean {
+  return s.autoRegisterFolders || !s.autoRegisterChosen;
+}
+
+const NO_KEPT: readonly string[] = [];
+
+/**
+ * The kept folders the local workspace lists: {@link keepsUpgradedFolders}'s rule applied. Every
+ * reader that turns them into entries (the chat list, the workbench's scope, the scenario harness)
+ * goes through this, so the sidebar and the workbench cannot disagree about which folders exist.
+ * One empty array, so a memo keyed on the result holds.
+ */
+export function shownKeptFolders(s: { autoRegisterFolders: boolean; autoRegisterChosen: boolean; localKeptFolders: readonly string[] }): readonly string[] {
+  return keepsUpgradedFolders(s) ? s.localKeptFolders : NO_KEPT;
+}

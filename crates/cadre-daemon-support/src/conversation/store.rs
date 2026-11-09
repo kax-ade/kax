@@ -27,6 +27,21 @@ pub struct ArtifactRecord {
     pub owned: bool,
 }
 
+/// A conversation a vendor was bound to, with its working directory and every span that vendor was
+/// bound — what the #1476 repair weighs an unclaimed transcript against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BoundConversation {
+    pub id: String,
+    pub cwd: String,
+    /// `(started_at, ended_at)` of every binding of the vendor asked about, oldest first. `None`
+    /// is a binding never closed — still live, or left open by a daemon that did not shut down.
+    pub bindings: Vec<(String, Option<String>)>,
+    /// Whether any transcript of that vendor is filed under it already. A filed conversation is
+    /// never given another by the repair, but it still counts as a possible owner: it may have
+    /// written a second transcript an older daemon never filed.
+    pub filed: bool,
+}
+
 /// One row of the lineage that lets a conversation span vendors (§2.2).
 ///
 /// The TypeScript writes `interface BindingRecord extends BindingSpec`; here the spec is a field,
@@ -127,6 +142,19 @@ pub trait ConversationStore: Send + Sync {
     ) -> Result<Vec<BindingRecord>, ConversationError>;
     async fn close(&self) -> Result<(), ConversationError>;
 
+    /// Every conversation a `vendor` binding ran in that has a `cwd`, with whether a transcript of
+    /// that vendor is filed under it (#1476).
+    ///
+    /// The candidates for re-linking a transcript an older daemon never filed. Defaulted to none so
+    /// a store with no history to repair — every test double — needs nothing to stay valid; the
+    /// repair then does nothing, which is what it did before it existed.
+    async fn conversations_bound_to(
+        &self,
+        _vendor: Vendor,
+    ) -> Result<Vec<BoundConversation>, ConversationError> {
+        Ok(Vec::new())
+    }
+
     /// PTY-backed processes this daemon owns (§2.2's `live_session`).
     ///
     /// **Optional**, unlike everything above it. The conversation/binding rows are what the split
@@ -187,6 +215,7 @@ CREATE TABLE IF NOT EXISTS binding (
   conversation_id TEXT NOT NULL,
   vendor TEXT NOT NULL,
   mode TEXT NOT NULL,
+  profile_id TEXT,
   model TEXT,
   endpoint TEXT,
   mcp TEXT,
@@ -234,7 +263,9 @@ CREATE TABLE IF NOT EXISTS session_meta (
   parent_session_id TEXT,
   kept INTEGER NOT NULL DEFAULT 0,
   branched_from TEXT,
-  pending_branch_seed TEXT
+  pending_branch_seed TEXT,
+  suspension TEXT,
+  rewind_ledger TEXT
 );
 -- What a transcript said it was about, so a restart inherits it instead of re-deriving from zero.
 -- See [`crate::mirror_title`] for why this is not a column on `session_meta`: that table means a
@@ -295,6 +326,19 @@ CREATE TABLE IF NOT EXISTS mirror_entry (
 -- `done.json`, the file `session_meta` replaced: the fold has to be idempotent across restarts even
 -- after the user has cleared every flag it carried over, so an empty table cannot be the question,
 -- and the file is deliberately left on disk rather than deleted.
+-- Who composed each turn this daemon delivered, so a conversation rebuilt from the vendor's
+-- transcript -- a restart's rediscovery, a history page past the replay ring -- can say so again
+-- (#1133). See `crate::turn_attribution`. Hashes of the text, never the text.
+CREATE TABLE IF NOT EXISTS turn_attribution (
+  vendor TEXT NOT NULL,
+  native_session_id TEXT NOT NULL,
+  text_hash TEXT NOT NULL,
+  sent_hash TEXT NOT NULL,
+  sent_at TEXT NOT NULL,
+  attribution TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS turn_attribution_by_session
+  ON turn_attribution (vendor, native_session_id);
 CREATE TABLE IF NOT EXISTS daemon_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
@@ -307,6 +351,7 @@ CREATE TABLE IF NOT EXISTS daemon_meta (
 /// so "try it and swallow the failure" *is* the idempotent form. Kept to additive changes only:
 /// anything that rewrites data needs a version counter, and nothing here does yet.
 const MIGRATIONS: &[&str] = &[
+    "ALTER TABLE binding ADD COLUMN profile_id TEXT",
     "ALTER TABLE binding ADD COLUMN term_cols INTEGER",
     "ALTER TABLE binding ADD COLUMN term_rows INTEGER",
     // `conversation.cwd` is declared in [`SCHEMA`] above as well, which reads like a duplicate and
@@ -333,6 +378,8 @@ const MIGRATIONS: &[&str] = &[
     // protocol's `SessionBranchOrigin` JSON. NULL on every row written before — none was a branch.
     "ALTER TABLE session_meta ADD COLUMN branched_from TEXT",
     "ALTER TABLE session_meta ADD COLUMN pending_branch_seed TEXT",
+    "ALTER TABLE session_meta ADD COLUMN suspension TEXT",
+    "ALTER TABLE session_meta ADD COLUMN rewind_ledger TEXT",
     // `mirror_entry`'s subagent link and its rules version (`crate::mirror_entry::LOCATE_RULES`).
     // Declared in `SCHEMA` for a database created now, added here for every one written before -
     // and `rules` being NULL on those rows is what makes every cached refusal re-locate once, which
@@ -679,11 +726,12 @@ fn open_binding_body(
         params![at, conversation_id],
     )?;
     db.execute(
-        "INSERT INTO binding (conversation_id, vendor, mode, model, endpoint, mcp,          term_cols, term_rows, started_at, ended_at)          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        "INSERT INTO binding (conversation_id, vendor, mode, profile_id, model, endpoint, mcp,          term_cols, term_rows, started_at, ended_at)          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
         params![
             conversation_id,
             vendor_str(binding.vendor),
             mode_str(binding.mode),
+            binding.profile_id,
             binding.model,
             binding.endpoint,
             binding
@@ -908,7 +956,7 @@ impl ConversationStore for SqliteConversationStore {
             // opened in the same millisecond would otherwise come back in an arbitrary order,
             // which is exactly the pair a rebind produces.
             let mut stmt = db.prepare(
-                "SELECT conversation_id, vendor, mode, model, endpoint, mcp, term_cols, \
+                "SELECT conversation_id, vendor, mode, profile_id, model, endpoint, mcp, term_cols, \
                  term_rows, started_at, ended_at FROM binding WHERE conversation_id = ? \
                  ORDER BY started_at, rowid",
             )?;
@@ -920,10 +968,11 @@ impl ConversationStore for SqliteConversationStore {
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
-                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<String>>(6)?,
                     row.get::<_, Option<i64>>(7)?,
-                    row.get::<_, String>(8)?,
-                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, String>(9)?,
+                    row.get::<_, Option<String>>(10)?,
                 ))
             })?;
             let mut out = Vec::new();
@@ -934,7 +983,8 @@ impl ConversationStore for SqliteConversationStore {
                     spec: BindingSpec {
                         vendor: parse_vendor(&row.1)?,
                         mode: parse_mode(&row.2)?,
-                        model: row.3,
+                        profile_id: row.3,
+                        model: row.4,
                         /*
                           **Deliberately not a column, and `None` is the point rather than a gap.**
 
@@ -951,9 +1001,9 @@ impl ConversationStore for SqliteConversationStore {
                           this, so it is stated here rather than left to be inferred from a schema.
                         */
                         permission_mode: None,
-                        endpoint: row.4,
+                        endpoint: row.5,
                         mcp: row
-                            .5
+                            .6
                             .as_deref()
                             .map(serde_json::from_str::<Vec<String>>)
                             .transpose()
@@ -961,12 +1011,53 @@ impl ConversationStore for SqliteConversationStore {
                                 field: "mcp",
                                 value: err.to_string(),
                             })?,
-                        cols: row.6,
-                        rows: row.7,
+                        cols: row.7,
+                        rows: row.8,
                     },
-                    started_at: row.8,
-                    ended_at: row.9,
+                    started_at: row.9,
+                    ended_at: row.10,
                 });
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    async fn conversations_bound_to(
+        &self,
+        vendor: Vendor,
+    ) -> Result<Vec<BoundConversation>, ConversationError> {
+        let vendor = vendor_str(vendor).to_string();
+        self.with_db(move |db| {
+            let mut stmt = db.prepare(
+                "SELECT c.id, c.cwd, b.started_at, b.ended_at, \
+                   EXISTS (SELECT 1 FROM artifact a \
+                           WHERE a.conversation_id = c.id AND a.vendor = ?1) \
+                 FROM conversation c JOIN binding b ON b.conversation_id = c.id \
+                 WHERE b.vendor = ?1 AND c.cwd IS NOT NULL AND c.cwd != '' \
+                 ORDER BY c.id, b.started_at, b.rowid",
+            )?;
+            let rows = stmt.query_map(params![vendor], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, bool>(4)?,
+                ))
+            })?;
+            let mut out: Vec<BoundConversation> = Vec::new();
+            for row in rows {
+                let (id, cwd, started, ended, filed) = row?;
+                match out.last_mut() {
+                    Some(last) if last.id == id => last.bindings.push((started, ended)),
+                    _ => out.push(BoundConversation {
+                        id,
+                        cwd,
+                        bindings: vec![(started, ended)],
+                        filed,
+                    }),
+                }
             }
             Ok(out)
         })
@@ -1016,7 +1107,7 @@ impl crate::session_meta::SessionMetaStore for SqliteConversationStore {
                 // evict it next. The column is kept because it is worth having in the table, not
                 // because anything sorts by it.
                 let mut stmt = db.prepare(
-                    "SELECT session_id, name, done, updated_at, kept, branched_from, pending_branch_seed FROM session_meta \
+                    "SELECT session_id, name, done, updated_at, kept, branched_from, pending_branch_seed, suspension, rewind_ledger FROM session_meta \
                      ORDER BY rowid",
                 )?;
                 let rows = stmt.query_map([], |row| {
@@ -1028,6 +1119,8 @@ impl crate::session_meta::SessionMetaStore for SqliteConversationStore {
                         kept: row.get::<_, i64>(4)? != 0,
                         branched_from: row.get(5)?,
                         pending_branch_seed: row.get(6)?,
+                        suspension: row.get(7)?,
+                        rewind_ledger: row.get(8)?,
                     })
                 })?;
                 Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1062,8 +1155,8 @@ fn replace_session_meta(
     db.execute("DELETE FROM session_meta", [])?;
     for record in records {
         db.execute(
-            "INSERT INTO session_meta (session_id, name, done, updated_at, kept, branched_from, pending_branch_seed)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO session_meta (session_id, name, done, updated_at, kept, branched_from, pending_branch_seed, suspension, rewind_ledger)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 record.session_id,
                 record.name,
@@ -1071,11 +1164,78 @@ fn replace_session_meta(
                 record.updated_at,
                 i64::from(record.kept),
                 record.branched_from,
-                record.pending_branch_seed
+                record.pending_branch_seed,
+                record.suspension,
+                record.rewind_ledger
             ],
         )?;
     }
     Ok(())
+}
+
+/// `turn_attribution`: who composed each delivered turn. See [`crate::turn_attribution`].
+#[async_trait::async_trait]
+impl crate::turn_attribution::TurnAttributionStore for SqliteConversationStore {
+    async fn load(
+        &self,
+    ) -> Result<
+        Vec<crate::turn_attribution::TurnAttributionRecord>,
+        crate::turn_attribution::TurnAttributionStoreError,
+    > {
+        self.with_db(move |db| {
+            let mut stmt = db.prepare(
+                "SELECT vendor, native_session_id, text_hash, sent_hash, sent_at, attribution
+                 FROM turn_attribution ORDER BY rowid",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(crate::turn_attribution::TurnAttributionRecord {
+                    vendor: row.get(0)?,
+                    native_session_id: row.get(1)?,
+                    text_hash: row.get(2)?,
+                    sent_hash: row.get(3)?,
+                    sent_at: row.get(4)?,
+                    attribution: row.get(5)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .map_err(|err| crate::turn_attribution::TurnAttributionStoreError::Store(err.to_string()))
+    }
+
+    async fn put(
+        &self,
+        record: &crate::turn_attribution::TurnAttributionRecord,
+        cap: usize,
+    ) -> Result<(), crate::turn_attribution::TurnAttributionStoreError> {
+        let record = record.clone();
+        self.with_db(move |db| {
+            db.execute(
+                "INSERT INTO turn_attribution
+                   (vendor, native_session_id, text_hash, sent_hash, sent_at, attribution)
+                 VALUES (?, ?, ?, ?, ?, ?)",
+                params![
+                    record.vendor,
+                    record.native_session_id,
+                    record.text_hash,
+                    record.sent_hash,
+                    record.sent_at,
+                    record.attribution
+                ],
+            )?;
+            // Append-only, so `rowid` is the insertion order and the oldest rows are the lowest.
+            // Under the cap the subquery finds no row and this deletes nothing.
+            db.execute(
+                "DELETE FROM turn_attribution WHERE rowid <= (
+                     SELECT rowid FROM turn_attribution ORDER BY rowid DESC LIMIT 1 OFFSET ?
+                 )",
+                params![i64::try_from(cap).unwrap_or(i64::MAX)],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(|err| crate::turn_attribution::TurnAttributionStoreError::Store(err.to_string()))
+    }
 }
 
 /// `mirror_title`: what a transcript said it was about. See [`crate::mirror_title`].

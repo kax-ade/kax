@@ -7,7 +7,7 @@
  * context. So this type is not decoration on a string — its presence changes where the message goes.
  */
 
-import { z } from "zod";
+import { z } from "./zod.js";
 import { DisplayName, UserId } from "./primitives.js";
 
 /**

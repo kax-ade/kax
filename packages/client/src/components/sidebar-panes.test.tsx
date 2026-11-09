@@ -763,6 +763,41 @@ describe("chat list rows", () => {
   });
 
   /**
+   * An upgraded install's kept folder (#944) looks exactly like a project, so turning **Auto register**
+   * off by hand hides it: off means the workspace holds only what was created or imported.
+   */
+  it("hides an upgraded install's kept folders once auto register is turned off", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
+    ]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [] });
+    // Upgraded after this conversation was written, so its folder is kept as the daemon reports it;
+    // and, as an upgrade does, with the switch off but never touched.
+    store.setState({ localKeptBefore: "9999-12-31T00:00:00.000Z", autoRegisterFolders: false, autoRegisterChosen: false });
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [session("s-kept", { cwd: "D:/scratch/loose", name: "Bump the bundle budget" })],
+    });
+    store.getState().setActiveMachineId("m-1");
+    store.getState().setConnection("connected");
+    renderSidebar(store);
+    // Untouched, the upgrade keeps it.
+    expect(store.getState().autoRegisterChosen).toBe(false);
+    expect(screen.queryByText("Bump the bundle budget")).not.toBeNull();
+
+    act(() => store.getState().setAutoRegisterFolders(false));
+    expect(screen.queryByText("Bump the bundle budget")).toBeNull();
+    // Nor is a folder reported afterwards kept behind the switch's back.
+    act(() => store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [session("s-later", { cwd: "D:/scratch/other", name: "Trim the lockfile" })],
+    }));
+    expect(store.getState().localKeptFolders).toEqual(["cwd:d:/scratch/loose"]);
+    expect(screen.queryByText("Trim the lockfile")).toBeNull();
+  });
+
+  /**
    * **An archived conversation is not in the list at all**, which is what filing one now means.
    *
    * This case used to assert the opposite and was right to: `done` was a *sink*, so the row stayed
@@ -1254,8 +1289,8 @@ describe("chat list rows", () => {
  * which one.
  */
 describe("chat list highlighting", () => {
-  const ACTIVE = "bg-foreground/[0.16]";
-  const HOVER = "hover:bg-foreground/[0.08]";
+  const ACTIVE = "bg-row-selected";
+  const HOVER = "hover:bg-row-hover";
 
   /** The row's wash lives on the `li`, not on the button that carries the label. */
   function washOf(label: RegExp | string): string {

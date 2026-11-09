@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FETCH_COMMAND, pluginsSubmoduleProblem } from "./check-plugins-submodule.mjs";
+import { FETCH_COMMAND, absentPluginsNotice, bundledPluginsMode, pluginsRequiredBy, pluginsSubmoduleProblem } from "./check-plugins-submodule.mjs";
 
 const GITMODULES = '[submodule "plugins"]\n\tpath = plugins\n\turl = https://github.com/AlayaGear/gear-cadre-plugins.git\n';
 
@@ -42,4 +42,48 @@ test("a tree that does not declare the submodule is left alone", () => {
   // The web image copies a few package.json files and no .gitmodules; it never needs plugins/.
   assert.equal(pluginsSubmoduleProblem(checkout({ gitmodules: null })), undefined);
   assert.equal(pluginsSubmoduleProblem(checkout({ gitmodules: '[submodule "x"]\n\tpath = vendor/x\n' })), undefined);
+});
+
+test("an absent plugins/ is optional unless the build requires it", () => {
+  const empty = checkout({ plugins: {} });
+  assert.equal(bundledPluginsMode(empty, {}), "absent");
+  assert.equal(bundledPluginsMode(empty, { CADRE_REQUIRE_PLUGINS: "0" }), "absent");
+  assert.equal(bundledPluginsMode(checkout({ plugins: { core: "manifest.json" } }), { CADRE_REQUIRE_PLUGINS: "1" }), "present");
+});
+
+test("CI and official builds refuse an absent plugins/ with the fetch command", () => {
+  const empty = checkout({ plugins: {} });
+  for (const env of [{ CADRE_REQUIRE_PLUGINS: "1" }, { CADRE_UPDATE_FEED_URL: "https://feed.example" }]) {
+    assert.throws(() => bundledPluginsMode(empty, env), (error) => error.message.includes(FETCH_COMMAND));
+  }
+});
+
+test("a requirement it cannot read is refused rather than read as optional", () => {
+  // `=true` quietly meaning "not required" would be the silent pass the variable exists to stop.
+  for (const value of ["true", "yes", "2"]) {
+    assert.throws(() => pluginsRequiredBy({ CADRE_REQUIRE_PLUGINS: value }), /not understood/);
+  }
+  assert.equal(pluginsRequiredBy({ CADRE_UPDATE_FEED_URL: "" }), undefined);
+});
+
+test("the phone app's build does not require plugins/, even where every other build does", () => {
+  const root = checkout({ plugins: [] });
+  const env = { CADRE_REQUIRE_PLUGINS: "1", CADRE_UPDATE_FEED_URL: "https://feed.example", CADRE_BUILD_TARGET: "capacitor" };
+  assert.equal(pluginsRequiredBy(env), undefined);
+  assert.equal(bundledPluginsMode(root, env), "absent");
+  // Only that target: the same environment without it still refuses.
+  assert.throws(() => bundledPluginsMode(root, { CADRE_REQUIRE_PLUGINS: "1" }), /requires it/);
+});
+
+test("the notice for a skipped step names the reason and the command", () => {
+  const notice = absentPluginsNotice("the plugin packages were not built");
+  assert.ok(notice.includes("the plugin packages were not built"));
+  assert.ok(notice.includes(FETCH_COMMAND));
+});
+
+test("a partial plugins/ with packages but no manifest is refused, required or not", () => {
+  const partial = checkout({ plugins: { "frame-runtime": "package.json" } });
+  for (const env of [{}, { CADRE_REQUIRE_PLUGINS: "1" }]) {
+    assert.throws(() => bundledPluginsMode(partial, env), /partly checked out/);
+  }
 });

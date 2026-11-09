@@ -67,7 +67,7 @@ export function PinnedPluginBand({ machineId }: { machineId?: string }) {
         {actions.map((action) => {
           const plugin = (machine?.plugins ?? []).find((held) => held.manifest.id === action.pluginId);
           return (
-            <li key={pluginContributionRef(action)} className="group relative rounded-md hover:bg-foreground/[0.08]">
+            <li key={pluginContributionRef(action)} className="group relative rounded-md hover:bg-row-hover">
               <button
                 type="button"
                 aria-label={t("workspace.pluginStore.openAria", { plugin: action.title })}

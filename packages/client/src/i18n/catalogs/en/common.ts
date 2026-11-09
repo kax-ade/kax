@@ -13,4 +13,14 @@ export const common = {
      */
     localUnverified: "{{name}} (local, unverified)",
   },
+  /**
+   * The window buttons the frameless window draws on Windows and Linux (frameless design,
+   * 2026-10-27): tooltips and accessible names. macOS draws its own and needs none.
+   */
+  window: {
+    minimize: "Minimize",
+    maximize: "Maximize",
+    restore: "Restore",
+    close: "Close",
+  },
 };

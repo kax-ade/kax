@@ -1,0 +1,6 @@
+1. **P2 — Bridge teardown leaves an in-flight receipt’s frame reservation held.**
+   Anchors: `gameBuildProofBridge.ts` → returned teardown function; `host.receipt.play` → `reservation` / `revoke`.
+
+   If teardown occurs while `run.receipt` is pending, it disposes the authority guards, but `guard.dispose()` does not invoke `onInvalid`. Consequently, `revoke()` never releases the reservation. The surviving preview frame rejects subsequent ordinary starts until the old native call settles, indefinitely if it hangs.
+
+   Track and invoke active adoption cancellation callbacks during teardown so reservations release immediately, while retaining the existing matching-run checks and late-response stop.

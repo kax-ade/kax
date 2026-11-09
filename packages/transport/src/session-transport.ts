@@ -49,6 +49,23 @@ export interface SessionTransport {
    * something that was never in flight.
    */
   onClose?(handler: (info: TransportCloseInfo) => void): () => void;
+  /**
+   * The connection dropped and came back **by itself**, without an {@link onClose} - the relay
+   * socket's own redial, which this transport deliberately keeps quiet because it loses no command
+   * the socket had buffered.
+   *
+   * It does lose *events*: whatever the daemon emitted while the socket was down went to a
+   * connection that no longer existed, and nothing replays it unprompted. A subscriber that holds a
+   * transcript must therefore re-attach from the last sequence it holds, which is the only reason
+   * this exists. Optional, like `onClose`; a transport that cannot reconnect on its own has none.
+   */
+  onReconnect?(handler: () => void): () => void;
+  /**
+   * The page has come back to the foreground after being suspended: check now that the connection
+   * is alive, instead of at the next heartbeat. Optional; a transport with no liveness of its own
+   * (a direct loopback socket) has none.
+   */
+  resume?(): void;
   transportInfo?(): TransportInfo;
   /**
    * Bulk payload path. Optional so a transport that has none is still a `SessionTransport`, and a

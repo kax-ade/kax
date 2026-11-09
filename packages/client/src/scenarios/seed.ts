@@ -604,6 +604,55 @@ export function agentThinkingTranscript(secondsIn = 12): SeedTranscriptEvent[] {
 }
 
 /**
+ * A turn stuck on one step (#1396): `sleep 900` started `minutesIn` minutes ago, and nothing since.
+ * Stamped relative to the moment it is seeded, because the stall notice compares the two.
+ */
+export function agentStalledTranscript(minutesIn = 12): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  const started = minutesIn * 60;
+  return [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Run the long soak test and tell me what it prints." }, ts: ago(started + 8) },
+    { kind: "state_update", data: { state: "running" }, ts: ago(started + 7) },
+    { kind: "assistant_text", data: { text: "Starting the soak test now." }, ts: ago(started + 2) },
+    { kind: "tool_call", data: { toolCallId: "tool-sleep", name: "Bash", input: { command: "sleep 900" } }, ts: ago(started) },
+  ];
+}
+
+/**
+ * A turn that left work going in the background (#1387): an image Asset Studio finished, one it is
+ * still drawing, one the provider refused, an Unreal build nothing has been heard of for twelve
+ * minutes, and a dev server in a background shell. The agent ended its turn; the background-tasks
+ * row is what answers "is the image done yet?".
+ */
+export function backgroundTasksTranscript(): SeedTranscriptEvent[] {
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();
+  const answer = (value: unknown) => JSON.stringify([{ type: "text", text: JSON.stringify(value, null, 2) }]);
+  const op = (id: string, status: string, prompt: string, extra: Record<string, unknown> = {}) =>
+    ({ id, kind: "create", status, projectId: "proj-knights", prompt, createdAt: ago(900), ...extra });
+  const tool = (id: string, name: string, output: unknown, seconds: number): SeedTranscriptEvent[] => [
+    { kind: "tool_call", data: { toolCallId: id, name, input: {} }, ts: ago(seconds) },
+    { kind: "tool_result", data: { toolCallId: id, output: answer(output), isError: false }, ts: ago(seconds) },
+  ];
+  const GEN = "mcp__cadre__asset_studio__generate_image";
+  const POLL = "mcp__cadre__asset_studio__operation_status";
+  return [
+    { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Draw the knight set, and build the editor while you are at it." }, ts: ago(905) },
+    { kind: "state_update", data: { state: "running" }, ts: ago(904) },
+    ...tool("gen-idle", GEN, op("op-idle", "queued", "Knight, idle pose, side view, 64px pixel art"), 890),
+    ...tool("gen-walk", GEN, op("op-walk", "queued", "Knight, walk cycle, 8 frames, 64px pixel art"), 885),
+    ...tool("gen-dragon", GEN, op("op-dragon", "queued", "Dragon boss, breathing fire"), 880),
+    ...tool("build", "mcp__cadre__unreal_build__build", { id: "run-lq3k2x9a-1f2e3d4c", kind: "build", label: "Build KnightsEditor Development", state: "running", createdAt: ago(760), startedAt: ago(755) }, 750),
+    { kind: "tool_call", data: { toolCallId: "dev", name: "Bash", input: { command: "pnpm dev", description: "Start the game's web preview", run_in_background: true } }, ts: ago(740) },
+    { kind: "tool_result", data: { toolCallId: "dev", output: "Command running in background with ID: b7x2k", backgroundTaskId: "b7x2k" }, ts: ago(740) },
+    ...tool("poll-idle", POLL, op("op-idle", "completed", "Knight, idle pose, side view, 64px pixel art", { startedAt: ago(889), finishedAt: ago(700), resultVersionId: "v-idle" }), 690),
+    ...tool("poll-dragon", POLL, op("op-dragon", "failed", "Dragon boss, breathing fire", { startedAt: ago(879), finishedAt: ago(695), error: { code: "PROVIDER", message: "The image provider refused the prompt." } }), 690),
+    ...tool("poll-walk", POLL, op("op-walk", "running", "Knight, walk cycle, 8 frames, 64px pixel art", { startedAt: ago(700) }), 60),
+    { kind: "assistant_text", data: { text: "The idle pose is done (version v-idle). The dragon was refused by the provider; the walk cycle is still drawing." }, ts: ago(58) },
+    { kind: "state_update", data: { state: "idle", stopReason: "end_turn" }, ts: ago(57) },
+  ];
+}
+
+/**
  * A short human turn, a long agent one, and a tool call between them.
  *
  * The lengths are the point: a chat layout is only legible if a one-line question and a paragraph
@@ -1058,6 +1107,72 @@ export function filePathTranscriptSample(): SeedTranscriptEvent[] {
           + "services/api/internal/server. The old checkout was at "
           + "/work/cadre/.claude/worktrees/gone, which no longer exists. Version v0.2.19 ships "
           + "console.log daemon.info .ts .",
+      },
+    },
+  ];
+}
+
+/**
+ * The three ways a Chinese reply on a Windows machine used to draw its links wrong (#1374, #1375,
+ * #1378), in the words the reporter's own sessions used.
+ *
+ * - a **bold address followed by Chinese**, which used to link `http://127.0.0.1:56885/**，方向键走，F3`;
+ * - an **image by Windows path** with a `\.tools` directory, which markdown read as `.tools` and so
+ *   looked for at a path that does not exist;
+ * - **file paths in Chinese prose**, with no space either side, which never became links at all;
+ * - and one image that really is **missing**, so the tile says where it looked.
+ *
+ * Every path is under {@link EDITOR_CWD}, which is the session's cwd in both scenarios that use this.
+ */
+// Spelled out rather than built from `EDITOR_CWD`, which is declared further down this module.
+export const CJK_LINK_IMAGE_PATH = "C:/work/cadre/.tools/archive/viewer-now3.png";
+export const CJK_LINK_GIF_PATH = "C:/work/cadre/games/rust-town/art/walk_loop.gif";
+export const CJK_LINK_DOC_PATH = "C:/work/cadre/games/rust-town/README.md";
+
+export function cjkLinkTranscriptSample(): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    {
+      kind: "user_message",
+      data: { userId: "gui-scenario", name: "You", text: "锈镇的试玩版好了吗？" },
+    },
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "试玩版已经启动，打开 **http://127.0.0.1:56885/**，方向键走，F3 打开调速滑条。\n\n"
+          + "![抽帧工具实测](C:\\work\\cadre\\.tools\\archive\\viewer-now3.png)\n\n"
+          + "走路循环在games\\rust-town\\art\\walk_loop.gif里，说明见games/rust-town/README.md。\n\n"
+          + "旧的截图已经删掉了：\n\n"
+          + "![旧截图](C:\\work\\cadre\\.tools\\archive\\old-shot.png)",
+      },
+    },
+  ];
+}
+
+/** A script the agent wrote, for the "run it?" confirmation of #1378's toolbar. */
+export const FILE_ACTIONS_SCRIPT_PATH = "C:/work/cadre/games/rust-town/run_demo.bat";
+
+/**
+ * A reply naming an artifact, its notes and the script that builds it — the three kinds of file the
+ * floating toolbar treats differently (#1378, #1379, #1386): an image (a tile with its own toolbar),
+ * a document (opens without asking) and a script (opening it runs it, so it asks).
+ */
+export function fileActionsTranscriptSample(): SeedTranscriptEvent[] {
+  return [
+    { kind: "status", data: { phase: "session started" } },
+    {
+      kind: "user_message",
+      data: { userId: "gui-scenario", name: "You", text: "Where did the walk cycle end up?" },
+    },
+    {
+      kind: "assistant_text",
+      data: {
+        text:
+          "The walk cycle is in games/rust-town/art/walk_loop.gif, and the notes are in "
+          + "games/rust-town/README.md.\n\n"
+          + "![walk cycle](C:\\work\\cadre\\.tools\\archive\\viewer-now3.png)\n\n"
+          + "To rebuild it, run games/rust-town/run_demo.bat.",
       },
     },
   ];

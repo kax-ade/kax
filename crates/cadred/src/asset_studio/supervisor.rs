@@ -15,7 +15,9 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use super::activity::Activity;
 use cadre_plugin_ipc::{read_frame, write_frame, Frame, ServiceRequest, ServiceResponse};
+use std::time::Instant;
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
 use super::{StudioError, StudioResult};
@@ -161,18 +163,26 @@ impl Launcher for NodeLauncher {
         // take effect on the next call, and the store's cache makes the ask cheap.
         let node = (self.node)()
             .map_err(|reason| std::io::Error::new(std::io::ErrorKind::NotFound, reason))?;
-        let mut command = tokio::process::Command::new(&node);
+        let mut command = cadre_process::tokio_command(&node);
         // CREATE_NO_WINDOW: tokio's `Command` has its own `creation_flags`, so no std trait is needed.
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
+        command
+            .env_clear()
+            .envs(filtered_service_env(std::env::vars()));
+        // Detached plugin runners use this exact native executable as their sleep-hold owner.
+        // These host-owned values are set after the filtered inherited environment, so stale
+        // caller overrides cannot nominate another helper or defeat the daemon's opt-out.
+        command.env("CADRE_PLUGIN_JOB_HELPER", std::env::current_exe()?);
+        if std::env::var("CADRE_KEEP_AWAKE").as_deref() == Ok("0") {
+            command.env("CADRE_KEEP_AWAKE", "0");
+        }
         command
             .arg(&entry.script)
             .current_dir(&entry.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
-            .env_clear()
-            .envs(filtered_service_env(std::env::vars()))
             .kill_on_drop(true)
             .spawn()
     }
@@ -188,9 +198,16 @@ pub struct ServiceReply {
 
 struct Run {
     stdin: ChildStdin,
-    stdout: ChildStdout,
+    replies: tokio::sync::mpsc::Receiver<std::io::Result<Frame>>,
+    reader: tokio::task::JoinHandle<()>,
     next_id: u64,
     epoch: u64,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.reader.abort();
+    }
 }
 
 struct State {
@@ -201,6 +218,7 @@ struct State {
     generation: AtomicU64,
     epoch: AtomicU64,
     last_used_ms: AtomicU64,
+    activity: std::sync::Mutex<Activity>,
 }
 
 pub struct Supervisor {
@@ -228,6 +246,7 @@ impl Supervisor {
                 generation: AtomicU64::new(0),
                 epoch: AtomicU64::new(0),
                 last_used_ms: AtomicU64::new(0),
+                activity: std::sync::Mutex::new(Activity::default()),
             }),
         }
     }
@@ -258,6 +277,27 @@ impl Supervisor {
         }
     }
 
+    /// This is sampled by the process-owned power monitor even after every UI disconnects.
+    pub fn has_active_work(&self) -> bool {
+        let mut child = self
+            .state
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let live = child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        let mut activity = self.state.activity.lock().unwrap();
+        if !live {
+            activity.end(self.epoch());
+        }
+        let (active, warning) = activity.sample(Instant::now());
+        if let Some(warning) = warning {
+            eprintln!("[cadre] plugin {warning}; sleep prevention released for background work; check the plugin (work is not retried or cancelled)");
+        }
+        active
+    }
+
     fn kill_child(&self) {
         let mut child = self
             .state
@@ -267,6 +307,7 @@ impl Supervisor {
         if let Some(mut child) = child.take() {
             let _ = child.start_kill();
         }
+        self.state.activity.lock().unwrap().end(self.epoch());
     }
 
     /// One request, serialised with every other. Starts the child if none is running.
@@ -282,6 +323,30 @@ impl Supervisor {
         body: serde_json::Value,
         secret: Option<String>,
         blob: Vec<u8>,
+    ) -> StudioResult<ServiceReply> {
+        self.call_cancellable(
+            generation, op, workspace, can_write, body, secret, blob, None,
+        )
+        .await
+    }
+
+    /// [`Self::call`], stoppable: when `cancel` is notified while the answer is awaited, a cancel
+    /// frame (`{ cancel: <id> }`) goes to the child on the stdin this call already holds, and the
+    /// call goes on reading **that request's one answer** -- `CANCELLED`, or the result if it won
+    /// the race. Reading on rather than abandoning the read is what keeps the pipe in step: a frame
+    /// left half-read would be the next call's answer. Only for a service whose manifest declares
+    /// `cancellable`; an older helper answers an unknown frame with a stray reply.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn call_cancellable(
+        &self,
+        generation: u64,
+        op: &str,
+        workspace: &str,
+        can_write: bool,
+        body: serde_json::Value,
+        secret: Option<String>,
+        blob: Vec<u8>,
+        cancel: Option<Arc<tokio::sync::Notify>>,
     ) -> StudioResult<ServiceReply> {
         if !self.admits(generation) {
             return Err(disabled());
@@ -303,15 +368,26 @@ impl Supervisor {
                 .stdout
                 .take()
                 .ok_or_else(|| unavailable("stdout was not piped"))?;
-            *self
-                .state
-                .child
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(child);
-            let epoch = self.state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+            let epoch = {
+                // Replacement and epoch publication share the child lock with every kill path.
+                // An old reader cannot nominate the replacement while its old epoch is current.
+                let mut owned = self
+                    .state
+                    .child
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let epoch = self.state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
+                *owned = Some(child);
+                self.state.activity.lock().unwrap().start(epoch);
+                epoch
+            };
+            let (sender, replies) = tokio::sync::mpsc::channel(1);
+            let weak = Arc::downgrade(&self.state);
+            let reader = tokio::spawn(read_service(stdout, sender, weak, epoch));
             *slot = Some(Run {
                 stdin,
-                stdout,
+                replies,
+                reader,
                 next_id: 1,
                 epoch,
             });
@@ -320,17 +396,33 @@ impl Supervisor {
         let id = run.next_id;
         run.next_id += 1;
         let epoch = run.epoch;
-        let request = ServiceRequest::new(id, op, workspace, can_write, body).with_secret(secret);
+        let mut request =
+            ServiceRequest::new(id, op, workspace, can_write, body).with_secret(secret);
+        request.activity_protocol = Some(1);
         let frame = Frame::encode(&request, blob)
             .map_err(|error| StudioError::new("REQUEST_TOO_LARGE", error.to_string()))?;
+        let mut activity_call = ActivityCall::new(Arc::clone(&self.state), epoch);
         let exchanged = tokio::time::timeout(
             std::time::Duration::from_millis(REQUEST_TIMEOUT_MS),
             async {
                 write_frame(&mut run.stdin, &frame).await?;
-                read_frame(&mut run.stdout).await
+                let Some(cancel) = cancel else {
+                    return receive_reply(&mut run.replies).await;
+                };
+                let reading = receive_reply(&mut run.replies);
+                tokio::pin!(reading);
+                tokio::select! {
+                    answer = &mut reading => answer,
+                    () = cancel.notified() => {
+                        let stop = Frame::encode(&serde_json::json!({ "cancel": id }), Vec::new())?;
+                        write_frame(&mut run.stdin, &stop).await?;
+                        reading.await
+                    }
+                }
             },
         )
         .await;
+        activity_call.completed = true;
         self.state.last_used_ms.store(now_ms(), Ordering::SeqCst);
         let reply = match exchanged {
             Ok(Ok(Some(frame))) => match frame.decode::<ServiceResponse>() {
@@ -383,10 +475,12 @@ impl Supervisor {
     }
 
     fn idle(&self) -> bool {
-        now_ms().saturating_sub(self.state.last_used_ms.load(Ordering::SeqCst)) >= IDLE_SHUTDOWN_MS
+        !self.state.activity.lock().unwrap().outstanding()
+            && now_ms().saturating_sub(self.state.last_used_ms.load(Ordering::SeqCst))
+                >= IDLE_SHUTDOWN_MS
     }
 
-    fn admits(&self, generation: u64) -> bool {
+    pub(super) fn admits(&self, generation: u64) -> bool {
         self.state.enabled.load(Ordering::SeqCst)
             && self.state.generation.load(Ordering::SeqCst) == generation
     }
@@ -395,6 +489,135 @@ impl Supervisor {
         *slot = None;
         self.kill_child();
         Err(unavailable(reason))
+    }
+}
+
+struct ActivityCall {
+    state: Arc<State>,
+    epoch: u64,
+    completed: bool,
+}
+impl ActivityCall {
+    fn new(state: Arc<State>, epoch: u64) -> Self {
+        state.activity.lock().unwrap().call(epoch, true);
+        Self {
+            state,
+            epoch,
+            completed: false,
+        }
+    }
+}
+impl Drop for ActivityCall {
+    fn drop(&mut self) {
+        if !self.completed {
+            // A dropped exchange cannot leave a paid call running with nobody draining its reply.
+            // This is the exact owned service child; never a provider/OS/shared renderer process.
+            let mut child = self
+                .state
+                .child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.state.epoch.load(Ordering::SeqCst) == self.epoch {
+                if let Some(child) = child.as_mut() {
+                    let _ = child.start_kill();
+                }
+            }
+            self.state.activity.lock().unwrap().end(self.epoch);
+        } else {
+            self.state.activity.lock().unwrap().call(self.epoch, false);
+        }
+    }
+}
+
+async fn receive_reply(
+    receiver: &mut tokio::sync::mpsc::Receiver<std::io::Result<Frame>>,
+) -> std::io::Result<Option<Frame>> {
+    receiver.recv().await.transpose()
+}
+
+/// Sole owner of stdout, so settlement/death is observed while nobody asks the plugin anything.
+/// Notifications never accumulate in a queue; at most one bounded reply may be waiting.
+async fn read_service(
+    mut stdout: ChildStdout,
+    replies: tokio::sync::mpsc::Sender<std::io::Result<Frame>>,
+    state: std::sync::Weak<State>,
+    epoch: u64,
+) {
+    let mut sequence = 0u64;
+    let mut window = Instant::now();
+    let mut count = 0u32;
+    let result: std::io::Result<()> = async {
+        loop {
+            let Some(frame) = read_frame(&mut stdout).await? else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "service output closed",
+                ));
+            };
+            let head: serde_json::Value = frame.decode()?;
+            if let Some(activity) = head.get("activity") {
+                let now = Instant::now();
+                if now.duration_since(window).as_secs() >= 1 {
+                    window = now;
+                    count = 0;
+                }
+                count += 1;
+                let revision = activity["sequence"]
+                    .as_u64()
+                    .filter(|revision| *revision > sequence);
+                let busy = activity["busy"].as_bool();
+                if frame.json.len() > 256
+                    || !frame.blob.is_empty()
+                    || head.as_object().is_none_or(|head| head.len() != 1)
+                    || activity
+                        .as_object()
+                        .is_none_or(|activity| activity.len() != 3)
+                    || activity["version"] != 1
+                    || revision.is_none()
+                    || busy.is_none()
+                    || count > 64
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "invalid or excessive activity notifications",
+                    ));
+                }
+                sequence = revision.unwrap();
+                if let Some(state) = state.upgrade() {
+                    state
+                        .activity
+                        .lock()
+                        .unwrap()
+                        .observe(epoch, busy.unwrap(), now);
+                } else {
+                    return Ok(());
+                }
+            } else if replies.try_send(Ok(frame)).is_err() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "unsolicited service replies",
+                ));
+            }
+        }
+    }
+    .await;
+    if let Some(state) = state.upgrade() {
+        state.activity.lock().unwrap().end(epoch);
+        // A broken/malicious activity stream must not leave its child or busy work running unseen.
+        if result.is_err() {
+            let mut child = state
+                .child
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.epoch.load(Ordering::SeqCst) == epoch {
+                if let Some(child) = child.as_mut() {
+                    let _ = child.start_kill();
+                }
+            }
+        }
+    }
+    if let Err(error) = result {
+        let _ = replies.try_send(Err(error));
     }
 }
 
@@ -420,6 +643,14 @@ pub(crate) mod tests {
     /// A stand-in service: echoes the request, or misbehaves on demand (`fail`, `garbage`, `hang`).
     const ECHO_SERVICE: &str = r#"
 let buf = Buffer.alloc(0);
+let activitySequence = 0;
+// What a pending request still owes, by id: sent when its cancel frame arrives.
+const pending = new Map();
+const frameOf = (head) => {
+  const json = Buffer.from(JSON.stringify(head));
+  const h = Buffer.alloc(8); h.writeUInt32BE(json.length, 0); h.writeUInt32BE(0, 4);
+  return Buffer.concat([h, json]);
+};
 process.stdin.on("data", (chunk) => {
   buf = Buffer.concat([buf, chunk]);
   for (;;) {
@@ -429,7 +660,32 @@ process.stdin.on("data", (chunk) => {
     const req = JSON.parse(buf.subarray(8, 8 + j).toString());
     const blob = buf.subarray(8 + j, 8 + j + b);
     buf = buf.subarray(8 + j + b);
-    if (req.op === "hang") continue;
+    // A cancel frame finishes the pending request it names, as `serve` does; a cancel for an id
+    // that is not pending is ignored, and nothing replies to the frame itself.
+    if (req.op === undefined && req.cancel !== undefined) {
+      const owed = pending.get(req.cancel);
+      if (owed !== undefined) { pending.delete(req.cancel); process.stdout.write(owed); }
+      continue;
+    }
+    if (req.op.startsWith("activity") && req.activityProtocol === 1) {
+      const activity = busy => process.stdout.write(frameOf({activity:{version:1,sequence:++activitySequence,busy}}));
+      activity(req.op !== "activity-settle");
+      if (req.op === "activity-exit") setTimeout(() => process.exit(0), 100);
+      if (req.op === "activity-close-output") { setTimeout(() => require("node:fs").closeSync(1), 100); setInterval(() => {}, 1000); }
+      if (req.op === "activity-flood") setTimeout(() => { for(let i=0;i<70;i++) activity(true); }, 100);
+      if (req.op === "activity-late-settle") setTimeout(() => activity(false), 100);
+    }
+    if (req.op === "hang") {
+      pending.set(req.id, frameOf({ id: req.id, err: { code: "CANCELLED", message: "The call was cancelled.", recoverable: true } }));
+      continue;
+    }
+    // An answer cut after its header and four bytes of JSON; the rest is written on the cancel.
+    if (req.op === "partial") {
+      const whole = frameOf({ id: req.id, ok: { value: { op: "partial" } } });
+      process.stdout.write(whole.subarray(0, 12));
+      pending.set(req.id, whole.subarray(12));
+      continue;
+    }
     if (req.op === "garbage") { process.stdout.write(Buffer.from([0, 0, 0, 2, 0, 0, 0, 0, 0x7b, 0x7b])); continue; }
     const head = req.op === "fail"
       ? { id: req.id, err: { code: "BOOM", message: "no", recoverable: true } }
@@ -460,7 +716,7 @@ process.stdin.on("data", (chunk) => {
 
     impl Launcher for EchoLauncher {
         fn spawn(&self) -> std::io::Result<Child> {
-            tokio::process::Command::new(test_node())
+            cadre_process::tokio_command(test_node())
                 .arg("-e")
                 .arg(ECHO_SERVICE)
                 .stdin(Stdio::piped())
@@ -473,6 +729,310 @@ process.stdin.on("data", (chunk) => {
 
     pub(crate) fn echo_supervisor() -> Arc<Supervisor> {
         Arc::new(Supervisor::new(Arc::new(EchoLauncher)))
+    }
+
+    async fn activity_call(supervisor: &Supervisor, op: &str) {
+        supervisor
+            .call(
+                supervisor.generation(),
+                op,
+                "/w",
+                false,
+                serde_json::json!({}),
+                None,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+    }
+    async fn wait_inactive(supervisor: &Supervisor) {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while supervisor.has_active_work() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("settlement or death releases without another request");
+    }
+    #[tokio::test]
+    async fn background_work_survives_its_reply_and_settles_without_a_poll_or_window() {
+        let supervisor = echo_supervisor();
+        activity_call(&supervisor, "activity-late-settle").await;
+        assert!(
+            supervisor.has_active_work(),
+            "the request returned while the actual job continues"
+        );
+        supervisor.state.last_used_ms.store(0, Ordering::SeqCst);
+        assert!(
+            !supervisor.stop_if_idle().await,
+            "the idle sweeper must spare active background work"
+        );
+        wait_inactive(&supervisor).await;
+        assert!(
+            supervisor.stop_if_idle().await,
+            "the settled child may be swept"
+        );
+    }
+    #[tokio::test]
+    async fn missing_heartbeat_releases_sleep_prevention_but_never_kills_the_existing_job() {
+        let supervisor = echo_supervisor();
+        activity_call(&supervisor, "activity").await;
+        supervisor.state.activity.lock().unwrap().observe(
+            supervisor.epoch(),
+            true,
+            Instant::now() - super::super::activity::HEARTBEAT_TTL,
+        );
+        supervisor.state.last_used_ms.store(0, Ordering::SeqCst);
+        assert!(
+            !supervisor.has_active_work(),
+            "the expired heartbeat releases the sleep request"
+        );
+        assert!(
+            !supervisor.stop_if_idle().await,
+            "only settlement or death may make the existing job idle"
+        );
+        activity_call(&supervisor, "activity-settle").await;
+        supervisor.state.last_used_ms.store(0, Ordering::SeqCst);
+        assert!(supervisor.stop_if_idle().await);
+    }
+    #[tokio::test]
+    async fn closing_stdout_cannot_leave_an_unobserved_child_running() {
+        let supervisor = echo_supervisor();
+        activity_call(&supervisor, "activity-close-output").await;
+        wait_inactive(&supervisor).await;
+        let until = Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let exited = supervisor
+                .state
+                .child
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .try_wait()
+                .unwrap()
+                .is_some();
+            if exited {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "the exact channel-less child must stop"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    #[tokio::test]
+    async fn process_death_disable_and_reenable_cannot_retain_old_activity() {
+        let supervisor = echo_supervisor();
+        activity_call(&supervisor, "activity-exit").await;
+        assert!(supervisor.has_active_work());
+        wait_inactive(&supervisor).await;
+        // A dead pipe is not replayed: the caller gets an error before a separate explicit retry.
+        assert!(supervisor
+            .call(
+                0,
+                "echo",
+                "/w",
+                false,
+                serde_json::json!({}),
+                None,
+                Vec::new()
+            )
+            .await
+            .is_err());
+        activity_call(&supervisor, "activity").await;
+        assert!(supervisor.has_active_work());
+        let epoch = supervisor.epoch();
+        supervisor.disable();
+        assert!(!supervisor.has_active_work());
+        supervisor.enable();
+        warm(&supervisor, supervisor.generation()).await;
+        assert!(supervisor.epoch() > epoch);
+        assert!(!supervisor.has_active_work());
+    }
+    #[tokio::test]
+    async fn excessive_notifications_end_the_owned_child_and_release_the_hold() {
+        let supervisor = echo_supervisor();
+        activity_call(&supervisor, "activity-flood").await;
+        assert!(supervisor.has_active_work());
+        wait_inactive(&supervisor).await;
+        let mut child = supervisor.state.child.lock().unwrap();
+        if let Some(child) = child.as_mut() {
+            // The reader issued start_kill; wait outside a runtime to observe actual termination.
+            let until = Instant::now() + std::time::Duration::from_secs(2);
+            while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+                std::thread::yield_now();
+            }
+            assert!(child.try_wait().unwrap().is_some());
+        }
+    }
+    #[tokio::test]
+    async fn an_inflight_service_call_releases_on_cancellation() {
+        let supervisor = echo_supervisor();
+        warm(&supervisor, 0).await;
+        let task = {
+            let supervisor = supervisor.clone();
+            tokio::spawn(async move {
+                supervisor
+                    .call_cancellable(
+                        0,
+                        "hang",
+                        "/w",
+                        false,
+                        serde_json::json!({}),
+                        None,
+                        Vec::new(),
+                        Some(cancel_after(250)),
+                    )
+                    .await
+            })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while !supervisor.has_active_work() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(task.await.unwrap().unwrap_err().code, "CANCELLED");
+        assert!(!supervisor.has_active_work());
+    }
+
+    #[tokio::test]
+    async fn abandoning_a_live_exchange_stops_only_its_owned_child() {
+        let supervisor = echo_supervisor();
+        warm(&supervisor, 0).await;
+        let task = {
+            let supervisor = supervisor.clone();
+            tokio::spawn(async move {
+                supervisor
+                    .call(
+                        0,
+                        "hang",
+                        "/w",
+                        false,
+                        serde_json::json!({}),
+                        None,
+                        Vec::new(),
+                    )
+                    .await
+            })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while !supervisor.has_active_work() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        task.abort();
+        let _ = task.await;
+        assert!(!supervisor.has_active_work());
+        wait_inactive(&supervisor).await;
+    }
+
+    /// Notifies the returned signal after `ms`, while the call is waiting on its answer.
+    fn cancel_after(ms: u64) -> Arc<tokio::sync::Notify> {
+        let cancel = Arc::new(tokio::sync::Notify::new());
+        let notifier = Arc::clone(&cancel);
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            notifier.notify_one();
+        });
+        cancel
+    }
+
+    /// One plain call, so the child is running and its epoch is the one a cancel must keep.
+    async fn warm(supervisor: &Supervisor, generation: u64) -> u64 {
+        supervisor
+            .call(
+                generation,
+                "echo",
+                "/w",
+                false,
+                serde_json::json!({}),
+                None,
+                Vec::new(),
+            )
+            .await
+            .expect("the warm-up call answers");
+        supervisor.epoch()
+    }
+
+    /// The call after a cancelled one, on the child `epoch` names: its own answer, nothing stray.
+    async fn next_call_answers_on(supervisor: &Supervisor, generation: u64, epoch: u64) {
+        assert_eq!(supervisor.epoch(), epoch, "cancelling kept the child");
+        let next = supervisor
+            .call(
+                generation,
+                "echo",
+                "/w",
+                false,
+                serde_json::json!({ "n": 2 }),
+                None,
+                Vec::new(),
+            )
+            .await
+            .expect("the next call answers");
+        assert_eq!(next.value["op"], "echo");
+        assert_eq!(next.value["body"]["n"], 2);
+        assert_eq!(supervisor.epoch(), epoch, "the same child served it");
+    }
+
+    /// A call the caller gave up on is stopped: the cancel frame reaches the service, the call
+    /// returns its `CANCELLED` answer at once, and the next call on the **same child** gets its own
+    /// answer -- the pipe stayed in step.
+    #[tokio::test]
+    async fn a_cancelled_call_returns_and_the_next_call_on_the_same_child_answers() {
+        let supervisor = echo_supervisor();
+        let generation = supervisor.generation();
+        let epoch = warm(&supervisor, generation).await;
+        let started = std::time::Instant::now();
+        let hung = supervisor
+            .call_cancellable(
+                generation,
+                "hang",
+                "/w",
+                false,
+                serde_json::json!({}),
+                None,
+                Vec::new(),
+                Some(cancel_after(300)),
+            )
+            .await;
+        let error = hung.expect_err("a cancelled call answers with an error");
+        assert_eq!(error.code, "CANCELLED");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "returned on the cancel, not the timeout"
+        );
+        next_call_answers_on(&supervisor, generation, epoch).await;
+    }
+
+    /// The cancel lands with the answer **half read**. The call reads on and returns the answer that
+    /// won the race; a read dropped and restarted after the cancel would take the rest of that
+    /// frame for a header, and the pipe would be out of step for good.
+    #[tokio::test]
+    async fn a_cancel_landing_mid_answer_reads_that_answer_to_its_end() {
+        let supervisor = echo_supervisor();
+        let generation = supervisor.generation();
+        let epoch = warm(&supervisor, generation).await;
+        let answer = supervisor
+            .call_cancellable(
+                generation,
+                "partial",
+                "/w",
+                false,
+                serde_json::json!({}),
+                None,
+                Vec::new(),
+                Some(cancel_after(300)),
+            )
+            .await
+            .expect("the answer that won the race");
+        assert_eq!(answer.value["op"], "partial");
+        next_call_answers_on(&supervisor, generation, epoch).await;
     }
 
     #[test]

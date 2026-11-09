@@ -106,13 +106,13 @@ export const machine = {
      * vendor is authenticated* plus *which models that gets you*, and the second half is a property
      * of the first. A page called Models could not say that.
      */
-    providers: "Agents",
+    providers: "Providers",
     /**
      * The heading over one agent's page, because "Claude" on its own would not say which of the
      * three settings scopes this dialog is. The rail says *which* machine; this says which agent on
      * it, and the group it belongs to.
      */
-    providerCrumb: "Agents · {{vendor}}",
+    providerCrumb: "Providers",
     permissions: "Permissions",
     /**
      * Which Node.js the machine's daemon runs plugin services with -- a page for every machine, this
@@ -122,6 +122,8 @@ export const machine = {
     node: "Node runtime",
     /** The rail entry for prompt enhancement's per-machine settings (#1001), beside Providers. */
     promptEnhancement: "Prompt enhancement",
+    /** The rail entry for computer use: agents seeing and operating this machine's screen. */
+    computerUse: "Computer use",
     /**
      * Said once at the top of a page whose controls are all disabled, because a greyed-out row with
      * no sentence beside it reads as a bug rather than as a permission.
@@ -388,6 +390,41 @@ export const machine = {
    * because a model list is now a *part* of a provider rather than a page of its own.
    */
   providers: {
+    listHeading: "Providers",
+    listLead: "Provider logins saved on {{machine}}. Select one to configure its authentication and models.",
+    listConfigure: "Set up this provider",
+    listDefaultEndpoint: "Vendor default endpoint",
+    listBack: "Back to providers",
+    pluginOff: "{{vendor}} plugin is turned off.",
+    enablePlugin: "Enable",
+    accounts: {
+      title: "Coding-provider accounts",
+      hint: "Separate logins for this coding provider, independent of relay accounts. Selection affects future new CLI-auth chats only. Existing chats, resumes and forks keep their account. CADRE never switches accounts or retries automatically. Managed accounts are unavailable while the engine process sandbox is enabled; use ambient CLI login for sandboxed chats.",
+      refresh: "Refresh accounts",
+      errorTimeout: "The account request timed out. Refresh accounts before retrying a change.",
+      errorDisconnected: "The account request was not sent because this machine is disconnected.",
+      ambient: "Use ambient CLI login for future chats",
+      ambientSelected: "Future chats use the ambient CLI login",
+      selected: "Selected for future chats",
+      retired: "Retired",
+      interrupted: "Login interrupted — retire and replace this account",
+      sealed: "First-use seal: login cannot be replaced",
+      login: "Run this command locally on {{machine}}. For a custom daemon state directory, pass the matching --state-dir.",
+      measured: "Measured {{time}}",
+      stale: "Stale",
+      unavailable: "The provider could not report quota.",
+      unknown: "Unknown",
+      used: "{{percent}}% used",
+      resets: "Reset reported for {{time}}",
+      unmeasured: "Quota not measured. Refresh requires a running CADRE chat using this account; it never starts a chat.",
+      select: "Use for future chats",
+      quota: "Refresh quota",
+      retire: "Retire",
+      name: "Account display name",
+      create: "Create account",
+      retireHint: "Retiring an account retains its credentials and chat history, and clears it as the future default.",
+      ownerOnly: "Only this machine’s owner can read or manage these accounts.",
+    },
     /**
      * The in-place update of a vendor's CLI (`claude update`, `codex update`). The confirmation
      * lists every process it will end, CADRE's own and the rest, because ending a terminal's
@@ -397,8 +434,9 @@ export const machine = {
       checking: "Checking what is running…",
       title: "Update {{vendor}}",
       lead: "CADRE will close every {{vendor}} process on {{machine}}, then run:",
-      sessions_one: "{{count}} CADRE chat using {{vendor}} will be stopped.",
-      sessions_other: "{{count}} CADRE chats using {{vendor}} will be stopped.",
+      sessions_one: "{{count}} CADRE chat using {{vendor}} will be stopped. A reply in progress is cancelled; your next message there resumes it on the new version:",
+      sessions_other: "{{count}} CADRE chats using {{vendor}} will be stopped. A reply in progress is cancelled; your next message in each resumes it on the new version:",
+      chats: "CADRE chats using {{vendor}} that will be stopped",
       processes: "These {{vendor}} processes will be closed, including ones CADRE did not start, such as a terminal or an editor:",
       none: "No {{vendor}} process is running.",
       processPid: "PID {{pid}}",
@@ -427,6 +465,12 @@ export const machine = {
     lead: "How {{machine}} signs in to each agent, and which models it can start them with.",
     /** Beside the Experimental chip on Gemini's page (#752): the alpha's agents are Claude and Codex. */
     experimentalVendor: "{{vendor}} support is experimental in this alpha. Claude and Codex are the supported agents; {{vendor}} may not sign in or start reliably.",
+    /**
+     * The machine refused this vendor (#1366): the headline over the daemon's own sentence, which
+     * says why and how to fix it. Shown at the top of the vendor's page.
+     */
+    unavailableTitle: "{{vendor}} unavailable on {{machine}}",
+    unavailableAria: "{{vendor}} unavailable",
 
     loading: "Reading this machine's providers…",
     /** A read that never answered, with the daemon's or the timeout's own sentence. */
@@ -623,15 +667,15 @@ export const machine = {
       modeSettingsFileHintAt_other: "Credentials CADRE reads out of {{vendor}}'s own settings files, {{paths}}. Only the endpoint and the key cross over; nothing else in those files reaches the session, and CADRE never writes them.",
       /** Gemini: there is no file to read, so the choice is offered and refused rather than hidden. */
       modeSettingsFileNone: "CADRE reads none of Gemini's own configuration, so there is no file to take credentials from.",
-      modeCli: "OAuth / CLI login",
-      modeCliHint: "Whatever {{vendor}}'s own command line is signed in to. CADRE supplies nothing.",
-      modeProfile: "CADRE config",
-      modeProfileHint: "An endpoint and a token kept by CADRE, not by {{vendor}}.",
-      modeProfileNeedsOne: "Add a profile below first.",
+      modeCli: "OAuth / setup token login",
+      modeCliHint: "Use the OAuth or setup-token login already held by {{vendor}}'s own command line.",
+      modeProfile: "Base URL + API key",
+      modeProfileHint: "Use a base URL and API key saved in CADRE configuration.",
+      modeProfileNeedsOne: "Add a profile with an endpoint or token first.",
       /** An open-enum value from a newer build. Named rather than silently shown as CLI login. */
       modeUnknown: "Set by a newer version of CADRE ({{mode}})",
 
-      profilesHeading: "CADRE profiles",
+      profilesHeading: "Provider connections",
       profilesEmpty: "No profiles for {{vendor}} yet.",
       /**
        * Says why a profile carries its own model list, which is the one thing about this page that
@@ -703,7 +747,7 @@ export const machine = {
       namePlaceholder: "Work proxy",
       baseUrlLabel: "Base URL",
       baseUrlPlaceholder: "https://…/v1",
-      tokenLabel: "Token",
+      tokenLabel: "API key / setup token",
       tokenPlaceholder: "Kept on this machine",
       /** Said beside the only field on this page that takes a secret. */
       tokenHint: "Stored in this machine's own configuration and never sent back to any client, including this one.",
@@ -789,6 +833,33 @@ export const machine = {
       listEmpty: "No models known for {{vendor}} yet.",
       filterEmpty: "No model comes from the sources selected above.",
       /**
+       * **Which vendor an id names** (#1373). An aggregating proxy serves every vendor's models to
+       * every engine, and one that translates runs them all, so nothing is hidden by vendor: the
+       * menus are sectioned by it instead, and a row here wears a badge when it names another
+       * vendor's model. Read off the id's spelling alone; `codex` is OpenAI's family.
+       */
+      familyClaude: "Claude models",
+      familyCodex: "OpenAI models",
+      familyGemini: "Gemini models",
+      familyOther: "Other models",
+      familyBadgeClaude: "Claude",
+      familyBadgeCodex: "OpenAI",
+      familyBadgeGemini: "Gemini",
+      familyBadgeOther: "Other",
+      familyBadgeTitle: "This id is not named as a {{vendor}} model. A proxy that translates between vendors can still run it for {{vendor}}.",
+      /**
+       * **Hiding one model** from this machine's {{vendor}} menus, on this device only. A view
+       * preference, like the Show chips: it changes nothing on the machine, so it needs no write
+       * role, and a refresh that lists the model again leaves it hidden.
+       */
+      hide: "Hide",
+      hideAria: "hide {{id}} from {{vendor}}'s model menus",
+      hideTitle: "Hide this model from {{vendor}}'s model menus for this machine, on this device. You can restore it below.",
+      hiddenHeading: "Hidden ({{count}})",
+      hiddenLead: "Not offered in {{vendor}}'s model menus for this machine on this device. They stay hidden when the list is refreshed.",
+      restore: "Restore",
+      restoreAria: "restore {{id}} to {{vendor}}'s model menus",
+      /**
        * `[1m]` is a **modifier, not a model**: the CLI offers `sonnet` and `sonnet[1m]` for one
        * model and, tellingly, offers no `haiku[1m]` at all. So the suffix is a property of the row
        * rather than a second row, and it is read off the vendor's answer rather than assumed.
@@ -856,6 +927,45 @@ export const machine = {
       duplicate: "{{id}} is already listed for {{vendor}}.",
       writeFailed: "The change was not saved: {{message}}",
     },
+  },
+  /**
+   * Machine settings › Computer use: whether this machine's agents may see its screen and use its
+   * mouse and keyboard, through trycua's open-source cua-driver (`crates/cadred/src/computer_use.rs`).
+   */
+  computerUse: {
+    /** Says what it does and what asks, because both decide whether a person leaves it on. */
+    hint: "Let the agents you run on this machine see its screen and use its mouse and keyboard, through the open-source cua-driver. Looking — screenshots, window and app lists — never asks; clicking, typing and launching apps ask unless the chat is in no-approval mode.",
+    checking: "Checking this machine…",
+    /** A daemon that predates the feature never answers the read. */
+    unsupportedDaemon: "This machine did not answer. Its CADRE may be too old for computer use, or the machine may be unreachable.",
+    readFailed: "Could not read this machine's computer use: {{message}}",
+    retry: "Retry",
+    denied: "Only the machine's owner can change computer use.",
+    status: "Status",
+    driver: "Driver",
+    location: "Location",
+    statusReady: "On — new chats can use the screen",
+    statusOff: "Off",
+    statusNotInstalled: "The driver is not installed",
+    statusInstalling: "Downloading the driver…",
+    /** macOS: installed and on, but access has never been requested. */
+    statusNeedsAccess: "Waiting for access — grant it below",
+    statusUnsupported: "Not available on this machine",
+    enabled: "Give agents computer use",
+    enabledAria: "give agents computer use",
+    download: "Download cua-driver {{version}}",
+    update: "Update to cua-driver {{version}}",
+    downloading: "Downloading…",
+    downloadHint: "Installs to {{path}}. Nothing is downloaded until you click.",
+    accessibility: "Accessibility",
+    screenRecording: "Screen Recording",
+    permissionGranted: "Granted",
+    permissionDenied: "Not granted",
+    /** The driver's own app is not running, so it cannot say. */
+    permissionUnknown: "Unknown until the driver runs",
+    grant: "Grant access",
+    recheck: "Check again",
+    grantHint: "Opens CuaDriver, which walks you through System Settings. The grants belong to CuaDriver, not to CADRE.",
   },
   /**
    * Settings › Prompt enhancement (#1001): whether the composer offers **Enhance prompt** for chats

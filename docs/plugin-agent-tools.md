@@ -62,14 +62,21 @@ blocked, its scope must reach the chat, and your router's own authorization runs
 chat as its anchor: `sessionId` for a session-scoped service, or the chat's folder as
 `workspacePath` for one that stops at the project. Machine- and app-scoped services offer no tools.
 
+A `node` service is told which chat called as `body.sessionId`, beside `config` and `params`, so it
+can keep state per chat rather than per folder (Perforce binds each chat to its own changelist this
+way). The key is absent for a project-level call. It is an identifier for storage, not an authority:
+the daemon has already decided the `workspace` the call may touch.
+
 Tools are offered only in chats started by the machine's owner, because a call runs with the
 owner's authority. A chat a collaborator started over the relay sees no `cadre` tools.
 
 ## Results
 
 Return JSON. The agent gets it as text, and as `structuredContent` when it is an object. A refused
-or failed call (an `ok: false` answer, or an error) reaches the agent as a tool error with your
-message, so write messages a model can act on. A call that takes more than five minutes is reported
+or failed call reaches the agent as a tool error with your message, so write messages a model can act
+on. In a `node` service that means **throwing** (an error with a `code` and a `message`): whatever a
+handler *returns* is the successful value, so a handler that returns `{ ok: false, error }` reaches
+the agent as a tool call that worked. A call that takes more than five minutes is reported
 as unanswered. For long work, start it, return an id, and give the agent a `read` tool to poll it,
 as Asset Studio's `generate_image` and `operation_status` do.
 
@@ -157,3 +164,17 @@ Reuse a project that fits, generate with a transparent background, and tell me w
 `skills` and `prompts` are top-level fields, so a CADRE older than them loads your plugin without
 them. The registry and the daemon refuse a package whose skill or prompt breaks a rule above, with
 the reason.
+
+## Individual packaged-skill preferences
+
+A current plugin roster advertises `agentSkills` for each package. The owner may name `skill` on
+`machine.plugins.setEnabled` to change only that skill's preference; ordinary plugin toggles omit
+it. Clients must not send a skill selector unless the roster advertised support, because older
+daemons do not interpret it. Disabled package/name keys persist in `agent-skills.json` and are
+filtered before the next vendor snapshot is materialized. Existing session copies remain frozen.
+Unreadable preference state offers no packaged skills and refuses edits until repaired.
+
+The package asset reader also admits declared, checked `skills/<name>/SKILL.md` and Markdown
+references. The same file/symlink/size checks used for native skill materialization apply; this is
+not a general package filesystem API. The optional Game Build browser uses this catalog/read and
+owner control path, while its user-authored skills are explicit per-run prompt content.

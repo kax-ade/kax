@@ -25,6 +25,7 @@ publish.workspace = true
 description = "Root-scoped, role-checked filesystem access for cadred: the port of packages/daemon/src/fs."
 
 [dependencies]
+cadre-process = { path = "../cadre-process" }
 cadre-protocol = { path = "../cadre-protocol" }
 serde_json = { workspace = true }
 # `fs` for the operations, `sync` for the pending-write table, `time` for the transfer TTL,

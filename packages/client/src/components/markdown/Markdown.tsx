@@ -18,27 +18,54 @@ import { FOCUS_RING_ALWAYS, FOCUS_RING } from "../ui/focus.js";
 import {
   FILE_PATH_ATTRIBUTE,
   FILE_PATH_TAG,
+  IMAGE_ROW_TAG,
+  remarkAutolinkBoundaries,
   remarkFilePaths,
   remarkHtmlAsText,
+  remarkImageRows,
   remarkSoftBreaks,
+  remarkWindowsBackslashes,
 } from "./plugins.js";
 import { filePathSpans, parseFileRef } from "../transcript/filePaths.js";
 import { FileLink, useFileLinkHost } from "../transcript/fileLinks.js";
 import { resolveFilePath } from "../transcript/pathScope.js";
 import { baseName } from "../transcript/turnImages.js";
-import { SingleImage } from "../chatImages/ChatImages.js";
+import { MediaRow, SingleImage, type MediaRowItem } from "../chatImages/ChatImages.js";
+import type { GalleryImage } from "../chatImages/source.js";
+import { useT } from "../../i18n/index.js";
+import { ChatVideo } from "../chatImages/ChatVideo.js";
 import { remarkSourceLines, sourceLineProps, type SourceLineProps } from "./lineMap.js";
 import { tokenizeFence } from "./tokenize.js";
+import { FenceCopy } from "./FenceCopy.js";
+import { ReplyCommandActions } from "../transcript/replyCommands.js";
 import {
   chatImagePath,
+  chatMediaMimeType,
   classifyImage,
   fetchRemoteImage,
-  imageMimeType,
   keepsImageSrc,
   toDataUrl,
+  videoMimeType,
   type MarkdownImageLoader,
 } from "./images.js";
 import type { MathPlugins } from "./math.js";
+import {
+  parseVideoMentionPlan,
+  remarkVideoMentions,
+  VIDEO_MENTIONS_BLOCK,
+  VIDEO_MENTIONS_PLAN,
+  VIDEO_MENTIONS_TAG,
+} from "./videoMentions.js";
+import { MentionedVideos } from "../chatImages/MentionedVideos.js";
+
+/**
+ * The video a file link names, as `videoMentions.ts` asks: the path without its `:42` suffix, when
+ * its extension is one a chat plays.
+ */
+function mentionedVideoPath(raw: string): string | undefined {
+  const ref = parseFileRef(raw);
+  return ref !== undefined && videoMimeType(ref.path) !== undefined ? ref.path : undefined;
+}
 
 /**
  * The markdown renderer. **One renderer, two surfaces**: chat turns and the `.md` editor tab.
@@ -497,7 +524,7 @@ function Image({
 }
 
 /**
- * An image in a chat turn.
+ * An image — or a video — in a chat turn.
  *
  * A machine path (`![](out/chart.png)`, `![](/tmp/a.png)`, `![](C:\\x.png)`) is drawn as a tile
  * read from the **session's machine** through the daemon, resolved against the session's cwd —
@@ -506,25 +533,82 @@ function Image({
  * with no session behind it (an archive read in the page), which has nowhere to be read from.
  */
 function ChatMarkdownImage({ alt, src, title }: { alt?: string; src?: unknown; title?: string }) {
+  const media = useChatMediaResolver()(alt, src);
+  if (media === undefined) return <Image alt={alt} src={src} title={title} allowLocal={false} />;
+  // A video plays in place (#1377); everything else on this path is an image, a GIF included.
+  // Keyed on the path, so a destination that changes under the same position is a new tile with
+  // its own loop and retry state rather than the previous file's.
+  return media.video ? <ChatVideo key={media.path} video={media.item} /> : <SingleImage image={media.item} />;
+}
+
+/** What a chat image `src` reads as: a file on the session's machine, or `undefined` for {@link Image}. */
+interface ChatMedia {
+  item: GalleryImage;
+  path: string;
+  video: boolean;
+}
+
+/** The resolver behind {@link ChatMarkdownImage} and {@link ChatImageRow}, so both read a path alike. */
+function useChatMediaResolver(): (alt: string | undefined, src: unknown) => ChatMedia | undefined {
   const host = useFileLinkHost();
-  const raw = typeof src === "string" ? src : "";
-  const written = chatImagePath(raw);
-  const path = written === undefined || host === undefined ? undefined : resolveFilePath({ path: written }, host.scope);
-  const mime = path === undefined ? undefined : imageMimeType(path);
-  if (host === undefined || path === undefined || mime === undefined) {
-    return <Image alt={alt} src={src} title={title} allowLocal={false} />;
-  }
-  return (
-    <SingleImage
-      image={{
+  return (alt, src) => {
+    const raw = typeof src === "string" ? src : "";
+    const written = chatImagePath(raw);
+    const path = written === undefined || host === undefined ? undefined : resolveFilePath({ path: written }, host.scope);
+    const mime = path === undefined ? undefined : chatMediaMimeType(path);
+    if (host === undefined || path === undefined || mime === undefined) return undefined;
+    return {
+      path,
+      video: videoMimeType(path) !== undefined,
+      item: {
         key: `md:${path}`,
         name: baseName(path),
         ...(alt ? { alt } : {}),
         machineName: host.machineName,
-        source: { kind: "file", machineId: host.machineId, path, mime },
-      }}
-    />
-  );
+        source: { kind: "file" as const, machineId: host.machineId, path, mime },
+      },
+    };
+  };
+}
+
+/** The slice of a hast element {@link ChatImageRow} reads: an `<img>` and its attributes. */
+interface HastChild {
+  type: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+}
+
+/**
+ * Consecutive images in an answer, side by side (#1381) — the element `remarkImageRows` makes.
+ *
+ * Reads its images from the hast node rather than rendering its children, because the row's one
+ * lightbox has to know every image in it, in order, before any tile draws. Each `src` is resolved
+ * exactly as {@link ChatMarkdownImage} resolves a lone one: a file on the session's machine is a
+ * tile the lightbox walks, a video keeps its own player, and anything else is {@link Image}'s.
+ */
+function ChatImageRow({ node, children }: { node?: { children?: HastChild[] }; children?: ReactNode }) {
+  const t = useT();
+  const resolve = useChatMediaResolver();
+  const images = (node?.children ?? []).filter((child) => child.type === "element" && child.tagName === "img");
+  if (images.length === 0) return <div className="mt-2 flex flex-wrap gap-2">{children}</div>;
+  const items = images.map((image, index): MediaRowItem => {
+    const props = image.properties ?? {};
+    const alt = typeof props.alt === "string" ? props.alt : undefined;
+    const title = typeof props.title === "string" ? props.title : undefined;
+    const media = resolve(alt, props.src);
+    if (media !== undefined && !media.video) return { kind: "image", image: media.item };
+    return {
+      kind: "other",
+      key: `${index}`,
+      node:
+        media !== undefined ? (
+          <ChatVideo key={media.path} video={media.item} size="row" />
+        ) : (
+          <Image alt={alt} src={props.src} title={title} allowLocal={false} />
+        ),
+    };
+  });
+  return <MediaRow items={items} label={t("session.images.rowLabel")} className="not-prose mt-2" />;
 }
 
 /**
@@ -614,18 +698,22 @@ function Fence({ children, className, scrolls = false }: { children?: ReactNode;
 
   const html = tokens && tokens.code === code && tokens.language === language ? tokens.html : null;
   return (
-    <pre
-      ref={overflowing.ref}
-      className={className}
-      // A block that scrolls sideways has to be reachable without a pointer: Tab to it, then the
-      // arrow keys scroll it. Only while it actually overflows, so a short fence adds no tab stop.
-      // WKWebView (the macOS shell) does not make scrollers focusable on its own.
-      tabIndex={overflowing.value ? 0 : undefined}
-      data-markdown-fence={html ? "tokenized" : "plain"}
-      data-markdown-fence-language={language || undefined}
-    >
-      {html === null ? children : <code {...stamp} dangerouslySetInnerHTML={{ __html: html }} />}
-    </pre>
+    <div className="mt-2 min-w-0 max-w-full rounded-md bg-muted [&>pre]:m-0">
+      {source ? <FenceCopy code={code} /> : null}
+      <pre
+        ref={overflowing.ref}
+        className={className}
+        // A block that scrolls sideways has to be reachable without a pointer: Tab to it, then the
+        // arrow keys scroll it. Only while it actually overflows, so a short fence adds no tab stop.
+        // WKWebView (the macOS shell) does not make scrollers focusable on its own.
+        tabIndex={overflowing.value ? 0 : undefined}
+        data-markdown-fence={html ? "tokenized" : "plain"}
+        data-markdown-fence-language={language || undefined}
+      >
+        {html === null ? children : <code {...stamp} dangerouslySetInnerHTML={{ __html: html }} />}
+      </pre>
+      {source ? <ReplyCommandActions code={code} language={language} line={source.replyLine} /> : null}
+    </div>
   );
 }
 
@@ -638,15 +726,16 @@ function Fence({ children, className, scrolls = false }: { children?: ReactNode;
  */
 function fenceSource(
   children: ReactNode,
-): { code: string; language: string; stamp: SourceLineProps } | null {
+): { code: string; language: string; stamp: SourceLineProps; replyLine?: number } | null {
   const child = Array.isArray(children) ? children.find((node) => isValidElement(node)) : children;
   if (!isValidElement(child)) return null;
-  const props = child.props as { className?: unknown; children?: ReactNode };
+  const props = child.props as { className?: unknown; children?: ReactNode; "data-reply-line"?: number };
   const className = typeof props.className === "string" ? props.className : "";
   return {
     code: flatten(props.children).replace(/\n$/, ""),
     language: /(?:^|\s)language-(\S+)/.exec(className)?.[1] ?? "",
     stamp: sourceLineProps(props),
+    ...(props["data-reply-line"] === undefined ? {} : { replyLine: props["data-reply-line"] }),
   };
 }
 
@@ -746,13 +835,13 @@ function componentsFor(variant: MarkdownVariant): Components {
     },
     /**
      * The anchor's *colour* is set here rather than in `Link`, because it depends on what is
-     * behind it. In a chat the reader's own bubble is filled with `primary`, where `text-primary`
+     * behind it. In a chat the reader's own bubble is filled with `primary`, where `text-primary-ink`
      * is invisible - so a compact link inherits the bubble's own colour and is marked by its
-     * underline alone. A document always sits on `background`, where `primary` is legible and
+     * underline alone. A document always sits on `background`, where `primary-ink` is legible and
      * reads as a link at a glance.
      */
     a: (props) => (
-      <Link {...props} className={cn("underline underline-offset-2", compact ? "text-inherit" : "text-primary")} />
+      <Link {...props} className={cn("underline underline-offset-2", compact ? "text-inherit" : "text-primary-ink")} />
     ),
     // Only a document may read from disk - see `images.ts`. The flag is baked in here rather than
     // read from context so that the asymmetry between the two surfaces is a property of the
@@ -761,6 +850,15 @@ function componentsFor(variant: MarkdownVariant): Components {
     // A chat's own images are the exception, and a narrow one: a machine path with an image
     // extension, read through the daemon under the viewer's role. See `ChatMarkdownImage`.
     img: (props) => (compact ? <ChatMarkdownImage {...props} /> : <Image {...props} allowLocal />),
+    // A run of images in an answer, put side by side by `remarkImageRows` (chat only).
+    [IMAGE_ROW_TAG]: (props: { node?: { children?: HastChild[] }; children?: ReactNode }) => <ChatImageRow {...props} />,
+    // The players for videos a block names without embedding, put after it by `remarkVideoMentions`
+    // (chat only). An element whose plan does not parse draws nothing rather than taking the turn down.
+    [VIDEO_MENTIONS_TAG]: (props: Record<string, unknown>) => {
+      const plan = parseVideoMentionPlan(props[VIDEO_MENTIONS_PLAN]);
+      const block = Number(props[VIDEO_MENTIONS_BLOCK]);
+      return plan === undefined || !Number.isInteger(block) ? null : <MentionedVideos plan={plan} block={block} />;
+    },
     strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
     em: ({ children }) => <em className="italic">{children}</em>,
     del: ({ children }) => <del className="line-through">{children}</del>,
@@ -791,7 +889,7 @@ function componentsFor(variant: MarkdownVariant): Components {
       <Fence
         scrolls={compact}
         className={cn(
-          "mt-2 rounded-md p-2 font-mono text-xs leading-relaxed text-foreground",
+          "m-0 rounded-md p-2 font-mono text-xs leading-relaxed text-foreground",
           CODE_SURFACE,
           compact ? cn("min-w-0 max-w-full overflow-x-auto whitespace-pre break-normal", FOCUS_RING) : "whitespace-pre-wrap break-words",
           "[&>code]:border-0 [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-inherit",
@@ -903,8 +1001,38 @@ const COMPONENTS: Record<MarkdownVariant, Components> = {
  * split at its newlines first, so a path can never be matched across a line break it does not
  * actually cross. **Chat only** — a `.md` document is not a conversation, and a reader editing one
  * has the editor's own go-to-file rather than a link the renderer invented.
+ *
+ * `remarkAutolinkBoundaries` and `remarkWindowsBackslashes` run **first**, straight after the
+ * parser: both read each node's own span of the source, which only holds until something splits or
+ * invents nodes. The autolink pass goes first of the two because it may re-parse, and the backslash
+ * pass must read the tree it leaves. The backslash pass is chat only, for the reason its own note
+ * gives.
  */
-const CHAT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSoftBreaks, remarkFilePaths(filePathSpans)];
+function remarkReplyFences() {
+  return (tree: { children?: unknown[] }) => {
+    const visit = (raw: unknown) => {
+      const node = raw as { type?: string; position?: { start: { line: number } }; data?: { hProperties?: Record<string, unknown> }; children?: unknown[] };
+      if (node.type === "code" && node.position) {
+        node.data ??= {};
+        node.data.hProperties = { ...node.data.hProperties, "data-reply-line": node.position.start.line - 1 };
+      }
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+  };
+}
+const CHAT_PLUGINS = [
+  remarkGfm,
+  remarkAutolinkBoundaries,
+  remarkWindowsBackslashes,
+  remarkHtmlAsText,
+  remarkSoftBreaks,
+  remarkFilePaths(filePathSpans),
+  remarkImageRows,
+  // Last: it reads the file paths and images the two before it settled. See `videoMentions.ts`.
+  remarkVideoMentions(mentionedVideoPath),
+  remarkReplyFences,
+];
 /**
  * `remarkSourceLines` runs **last**, so it stamps the tree the renderer will actually walk - in
  * particular the paragraph `remarkHtmlAsText` puts where a raw-HTML block was.
@@ -912,7 +1040,7 @@ const CHAT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSoftBreaks, remarkFileP
  * Document only. A transcript has no source editor to sync with, and the attributes would be a
  * per-turn cost paid by every message in a thread for nothing.
  */
-const DOCUMENT_PLUGINS = [remarkGfm, remarkHtmlAsText, remarkSourceLines];
+const DOCUMENT_PLUGINS = [remarkGfm, remarkAutolinkBoundaries, remarkHtmlAsText, remarkSourceLines];
 
 // ---------------------------------------------------------------------------
 // Math, loaded on demand

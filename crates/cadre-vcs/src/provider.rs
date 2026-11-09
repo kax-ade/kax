@@ -131,6 +131,20 @@ pub struct ProviderWorktree {
     pub missing: bool,
 }
 
+/// What removing a checkout would lose, as far as the VCS can tell (#1385).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiscardVerdict {
+    /// Nothing: no uncommitted or untracked file, in the checkout or in any initialised submodule
+    /// under it, and no commit that is not also on the base or on a remote.
+    ///
+    /// `needs_force` says the VCS will refuse a plain removal anyway — git refuses any worktree
+    /// holding initialised submodules ("working trees containing submodules cannot be moved or
+    /// removed") — so the caller that has just been told nothing is at risk has to pass `force`.
+    Safe { needs_force: bool },
+    /// Something would be lost, or the provider could not tell. The sentence says which.
+    Keep(String),
+}
+
 /// What a version-control backend has to be able to do.
 ///
 /// Object-safe on purpose: [`crate::VcsRegistry`] holds these as `Arc<dyn VcsProvider>` and
@@ -167,4 +181,22 @@ pub trait VcsProvider: Send + Sync {
     ) -> Result<Vec<FileStatusEntry>>;
     async fn merge(&self, params: &MergeParams) -> Result<MergeResult>;
     async fn current_ref(&self, worktree_path: &Path, config: Option<&Value>) -> Result<String>;
+
+    /// Would removing the checkout at `worktree_path` lose anything? See [`DiscardVerdict`].
+    ///
+    /// `base` is the ref a commit may also be on for it to count as kept (the project's default
+    /// ref). The default answer is [`DiscardVerdict::Keep`]: a provider that cannot tell must never
+    /// be read as "safe", because a cleanup removes on that answer (#1385).
+    async fn discard_verdict(
+        &self,
+        worktree_path: &Path,
+        base: Option<&str>,
+        config: Option<&Value>,
+    ) -> Result<DiscardVerdict> {
+        let _ = (worktree_path, base, config);
+        Ok(DiscardVerdict::Keep(format!(
+            "{} cannot tell whether removing this checkout would lose work",
+            self.kind()
+        )))
+    }
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
 	"net/http"
 	"time"
 
@@ -86,6 +87,14 @@ type OrgRoutes struct {
 	// MaxMachinesPerAccount is the soft quota on `POST /enroll/machine` (#747). Zero takes
 	// DefaultMaxMachinesPerAccount.
 	MaxMachinesPerAccount int
+	// Challenges verifies the optional enrolment `proof` (#995 §2): a challenge issued for the
+	// machine key, signed over the `enroll-machine` key-binding transcript. Nil refuses any proof
+	// that is sent (it cannot be checked) and, with RequireEnrollProof, every enrolment. cadre-api
+	// shares the account routes' store, so a challenge from `POST /auth/challenge` redeems here.
+	Challenges *challenge.Store
+	// RequireEnrollProof refuses an enrolment that sends no proof. A proof that is sent is checked
+	// either way. Off by default: clients before #995 send none.
+	RequireEnrollProof bool
 	// InviteTTL is `deps.inviteTtlMs`: how long a minted workspace invite lasts, and the fallback
 	// lifetime of an auth key whose request names none. **The fallback is clamped** to
 	// AuthKeyMaxTTL; see createAuthKey.

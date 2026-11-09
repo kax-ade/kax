@@ -18,6 +18,16 @@ after development and rebuilds so the user can test the current app. This rule a
 interactive development pair; isolated test processes and unrelated production daemons are
 separate.
 
+**Restart the dev pair onto your change, every time, without being asked.** When a change is
+ready for the user to see — a feature or fix built, a review round applied — restart the dev
+client and dev daemon from the worktree that holds it, so the running app *is* the change. Do not
+stop at screenshots or offer to do it; do it, then say which branch the pair now runs. Before
+stopping the daemon, check its live sessions against **that** daemon (`cadre daemon status
+--state-dir <its state dir> --json`, `activeSessions`): stopping it ends every running chat, so
+with any live — or if the check fails or the count cannot be read — ask first. The worktree needs its own
+`crates/target/debug/cadre` (`cargo build -p cadre-cli` in its `crates/`), because the dev client
+runs the engine from its own checkout.
+
 The e2e suite runs `fullyParallel`. A spec that shares mutable state across its cases — a stored
 layout, a persisted setting, a restored session — must declare `test.describe.serial`, or it will
 pass alone and fail beside its neighbours. Keep new spec files small for the same reason: CI
@@ -26,8 +36,15 @@ shards by file, so one 87-case file is one worker no matter how many runners are
 **`plugins/` is a git submodule** of the private
 [AlayaGear/gear-cadre-plugins](https://github.com/AlayaGear/gear-cadre-plugins), and neither a
 plain clone nor a new worktree fetches it — `EnterWorktree` and `git worktree add` included. Run
-`git submodule update --init plugins` first; until you do, `pnpm install`, the client build and
-any `cadred` build stop and print that command. Plugin changes are made in gear-cadre-plugins
+`git submodule update --init plugins` first. Without it, install, build and tests still succeed
+for an outside contributor, skipping each plugin-dependent step with a line naming that command
+([CONTRIBUTING.md](./CONTRIBUTING.md#without-plugins)) — a skip, not a pass. Every workflow that
+fetches the submodule sets **`CADRE_REQUIRE_PLUGINS=1`**, and an official build
+(`CADRE_UPDATE_FEED_URL` set) requires the plugins too; either turns a missing `plugins/` back into
+a hard failure. Desktop packaging always requires the complete core set: Core, Git and GitHub
+are resource packages; Claude, Codex and Gemini are embedded in the daemon. A checkout without
+the submodule can develop and test the frontend, but cannot package a desktop installer.
+Set it locally if you want that refusal as a maintainer. Plugin changes are made in gear-cadre-plugins
 (its own PRs and CI, which also publishes them to the registry) and arrive here as a bump of the
 pinned commit, which Dependabot proposes weekly. Editing files under `plugins/` in this repository
 edits the submodule's working tree, not this repository.

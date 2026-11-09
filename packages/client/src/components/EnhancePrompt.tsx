@@ -19,13 +19,16 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useAuiState } from "@cadre/assistant-ui-base";
 import { Loader2, Sparkles, Undo2 } from "lucide-react";
 import { providerLabel, type PromptEnhanceResultMsg } from "@cadre/protocol";
-import { useController } from "../react/context.js";
+import { useController, useSessionState } from "../react/context.js";
+import { matchesChord } from "../hooks/useKeybindings.js";
+import { DEFAULT_KEYBINDINGS } from "../store/store.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { COMPOSER_ICON_BUTTON } from "./composer-chrome.js";
 import { useMachineAccessState } from "./MachinePermissionIcon.js";
 import { usePromptEnhancement } from "./usePromptEnhancement.js";
 import { COMPOSER_FOCUS_ATTR } from "./transcript/Transcript.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /** The daemon's `DRAFT_MAX_CHARS`, for the truncation notice. */
 const DRAFT_MAX_CHARS = 20000;
@@ -36,14 +39,40 @@ function isMacPlatform(): boolean {
   return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 }
 
-/** The shortcut as this platform writes it. The binding itself accepts either modifier. */
-export function enhanceShortcutLabel(): string {
-  return isMacPlatform() ? "⌘⇧E" : "Ctrl+Shift+E";
+const MAC_MODIFIER_GLYPHS: Readonly<Record<string, string>> = { Ctrl: "⌃", Alt: "⌥", Shift: "⇧", Meta: "⌘" };
+
+/**
+ * A combo as `eventToCombo` records it (`Meta+Shift+E`), written the way this platform writes one:
+ * `⌘⇧E` on macOS, `Ctrl+Shift+E` elsewhere. A single-character key is shown in upper case either way.
+ */
+export function enhanceShortcutLabel(combo: string): string {
+  const parts = combo.split("+");
+  // `+` itself is a key: `Ctrl++` splits into ["Ctrl", "", ""].
+  const key = parts.length > 1 && parts.at(-1) === "" ? "+" : parts.at(-1) ?? "";
+  const modifiers = parts.slice(0, key === "+" ? -2 : -1);
+  const shown = key.length === 1 ? key.toUpperCase() : key;
+  return isMacPlatform()
+    ? `${modifiers.map((part) => MAC_MODIFIER_GLYPHS[part] ?? part).join("")}${shown}`
+    : [...modifiers, shown].join("+");
 }
 
-/** Whether a keydown is the Enhance shortcut: Cmd/Ctrl + Shift + E. */
-export function isEnhanceShortcut(event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey">): boolean {
-  return (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "e";
+/**
+ * Whether a keydown is the Enhance shortcut as configured.
+ *
+ * **The default keeps both modifiers.** Before the shortcut was rebindable it was Cmd *or* Ctrl +
+ * Shift + E on every platform, so while `combo` is still the default the other modifier is accepted
+ * too; a combo the reader chose is matched exactly (`matchesChord`, letter case aside).
+ */
+export function matchesEnhanceShortcut(event: KeyboardEvent, combo: string): boolean {
+  if (matchesChord(event, combo)) return true;
+  return combo === DEFAULT_KEYBINDINGS.enhancePrompt
+    && (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "e";
+}
+
+/** The `aria-keyshortcuts` value for a combo: the ARIA spelling uses `Control`, not `Ctrl`. */
+function ariaKeyShortcuts(combo: string): string {
+  if (combo === DEFAULT_KEYBINDINGS.enhancePrompt) return "Meta+Shift+E Control+Shift+E";
+  return combo.split("+").map((part) => (part === "Ctrl" ? "Control" : part)).join("+");
 }
 
 /**
@@ -208,24 +237,32 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
   const shown = offered || running || original !== undefined;
 
   // The shortcut, scoped to this composer's card so a split editor's other pane does not answer it.
+  const shortcut = useSessionState((s) => s.keybindings.enhancePrompt);
   useEffect(() => {
     if (!shown) return;
     const root = anchor.current?.closest("[data-cadre-composer-root]");
     if (!(root instanceof HTMLElement)) return;
     const onKey = (event: KeyboardEvent) => {
-      if (!isEnhanceShortcut(event)) return;
+      if (!matchesEnhanceShortcut(event, shortcut)) return;
       event.preventDefault();
+      /*
+        **Claimed, not only prevented.** The binding is the reader's now, and one the field also
+        answers -- Ctrl+Enter reaches its "Enter sends" -- would otherwise both enhance and send the
+        draft, since React answers the field from a listener above this card and neither composer's
+        send reads `defaultPrevented`. Stopping here keeps the keystroke from every handler above.
+      */
+      event.stopPropagation();
       if (running) cancel();
       else if (!disabled && offered) void run();
     };
     root.addEventListener("keydown", onKey);
     return () => root.removeEventListener("keydown", onKey);
-  }, [cancel, disabled, offered, run, running, shown]);
+  }, [cancel, disabled, offered, run, running, shortcut, shown]);
 
   if (!shown) return null;
 
   const empty = draft.trim() === "";
-  const label = running ? t("session.enhance.cancel") : t("session.enhance.action", { shortcut: enhanceShortcutLabel() });
+  const label = running ? t("session.enhance.cancel") : t("session.enhance.action", { shortcut: enhanceShortcutLabel(shortcut) });
   let noticeNode: ReactNode = null;
   if (notice !== undefined) {
     noticeNode = (
@@ -251,23 +288,21 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
         </span>
       ) : null}
       {original !== undefined && !running ? (
-        <button
+        <Tooltip label={t("session.enhance.undo")}><button
           type="button"
           className={COMPOSER_ICON_BUTTON}
           aria-label={t("session.enhance.undoAria")}
-          title={t("session.enhance.undo")}
           onClick={undo}
         >
           <Undo2 className="h-3.5 w-3.5" aria-hidden />
-        </button>
+        </button></Tooltip>
       ) : null}
-      <button
+      <Tooltip label={label}><button
         type="button"
         className={COMPOSER_ICON_BUTTON}
         aria-label={running ? t("session.enhance.cancelAria") : t("session.enhance.actionAria")}
         aria-busy={running}
-        aria-keyshortcuts="Meta+Shift+E Control+Shift+E"
-        title={label}
+        aria-keyshortcuts={ariaKeyShortcuts(shortcut)}
         disabled={!running && (disabled || empty || !offered)}
         onClick={() => (running ? cancel() : void run())}
       >
@@ -276,7 +311,7 @@ export function EnhancePromptButton({ machineId, draft, context, disabled = fals
         ) : (
           <Sparkles className="h-3.5 w-3.5" aria-hidden />
         )}
-      </button>
+      </button></Tooltip>
     </span>
   );
 }

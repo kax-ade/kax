@@ -37,7 +37,7 @@ async function edgesIn(page: Page) {
       alone: the margins are equal since #1063, and `getBoundingClientRect().right - paddingRight`
       would be the column's right edge only while the two happened to agree.
     */
-    const view = document.querySelector("[data-transcript-viewport]")!;
+    const view = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
     const style = getComputedStyle(view);
     const box = view.getBoundingClientRect();
     /* The column is the scroll box's *content* box (#1063): both paddings are derived from the same
@@ -47,7 +47,7 @@ async function edgesIn(page: Page) {
       rows: read("[data-machinery-row]"),
       runs: read("[data-tool-run]"),
       columnLeft: Math.round(box.left + Number.parseFloat(style.paddingLeft)),
-      column: Math.round(box.right - Number.parseFloat(style.paddingRight)),
+      column: Math.round(box.right - (view.offsetWidth - view.clientWidth) - Number.parseFloat(style.paddingRight)),
     };
   });
 }
@@ -210,14 +210,14 @@ test.describe("machinery rows", () => {
       plain.querySelector("[data-log-label]")!.textContent = token;
       expandable.querySelector("[data-log-label]")!.textContent = token;
 
-      const view = document.querySelector("[data-transcript-viewport]")!;
+      const view = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
       const padding = Number.parseFloat(getComputedStyle(view).paddingRight);
       const of = (el: Element) => ({
         right: Math.round(el.getBoundingClientRect().right),
         overflows: el.scrollWidth > el.clientWidth,
       });
       return {
-        column: Math.round(view.getBoundingClientRect().right - padding),
+        column: Math.round(view.getBoundingClientRect().right - (view.offsetWidth - view.clientWidth) - padding),
         plain: of(plain),
         expandable: of(expandable),
         // The whole pane, which is where the symptom would actually be felt.
@@ -248,11 +248,11 @@ test.describe("machinery rows", () => {
         would have measured the gutter rather than the text. What a rule between two days is centred
         on is the conversation it separates, which is the column.
       */
-      const view = document.querySelector("[data-transcript-viewport]")!;
+      const view = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
       const style = getComputedStyle(view);
       const box = view.getBoundingClientRect();
       const left = box.left + Number.parseFloat(style.paddingLeft);
-      const right = box.right - Number.parseFloat(style.paddingRight);
+      const right = box.right - (view.offsetWidth - view.clientWidth) - Number.parseFloat(style.paddingRight);
       return [...document.querySelectorAll("[data-cadre-time-divider]")].map((el) => {
         const el_ = el.getBoundingClientRect();
         return { left: Math.round(el_.left - left), right: Math.round(right - el_.right) };

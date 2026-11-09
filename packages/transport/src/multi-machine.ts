@@ -138,6 +138,7 @@ export class MultiMachineTransport implements SessionTransport {
   private readonly machineHandlers = new Set<(machineId: string, event: DaemonEventMsg) => void>();
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
   private readonly closeHandlers = new Set<(info: TransportCloseInfo) => void>();
+  private readonly reconnectHandlers = new Set<() => void>();
   /**
    * Whether this pool has ever held a machine.
    *
@@ -316,11 +317,13 @@ export class MultiMachineTransport implements SessionTransport {
       // general, which is why neither may fall to the session-scoped default below.
       case "session.branch":
       case "session.branchExport":
+      case "session.rewind":
         return route(this.clients.get(command.machineId), command);
       case "client.hello":
       case "session.list":
         return broadcast(this.clients.values(), command);
       case "project.add":
+      case "project.inspect":
       // Addressed, never broadcast, and the write is the reason: it replaces one machine's custom
       // model ids, so sending it to every client in the pool would configure every machine with the
       // list meant for one. The read is addressed for the symmetric reason — a result carries no
@@ -342,6 +345,13 @@ export class MultiMachineTransport implements SessionTransport {
       // be a fleet nobody can address.
       case "machine.name.read":
       case "machine.name.write":
+      // The import page's folder check (#1382): the paths are one machine's, and a broadcast would
+      // ask every machine in the pool about folders on another's disk.
+      case "project.vetFolders":
+      // The environment check and its fixes (#1380): one machine's files and network, never the pool's.
+      case "machine.environment.check":
+      case "machine.environment.fix":
+      case "machine.environment.undo":
       // And discovery, where broadcasting would be worse than either: it would make **every**
       // machine in the pool spend its own credential on an outbound request nobody asked it for.
       // Addressed, for that reason before the attribution one.
@@ -378,9 +388,21 @@ export class MultiMachineTransport implements SessionTransport {
       case "machine.node.read":
       case "machine.node.write":
       case "machine.node.install":
+      // Computer use, for the same reason: an install puts an app on one machine, and the switch
+      // decides whether one machine's sessions may drive its own screen.
+      case "machine.computerUse.read":
+      case "machine.computerUse.write":
+      case "machine.computerUse.install":
+      case "machine.computerUse.grant":
       case "machine.codexDaemon.restart":
       // A CLI update closes every process of that CLI on the machine and replaces its binary: a
       // broadcast would do that to every machine in the pool for one button on one machine's page.
+      // Native account metadata and defaults belong to one owner's machine; never broadcast.
+      case "machine.providerAccounts.read":
+      case "machine.providerAccounts.create":
+      case "machine.providerAccounts.select":
+      case "machine.providerAccounts.retire":
+      case "machine.providerAccounts.quota":
       case "machine.providerCli.plan":
       case "machine.providerCli.update":
       // Prompt enhancement (#1001). The settings are one machine's; and `prompt.enhance` **starts a
@@ -404,6 +426,8 @@ export class MultiMachineTransport implements SessionTransport {
       case "fs.mkdir":
       case "fs.delete":
       case "fs.rename":
+      // Hands a file to the machine's own desktop; the daemon refuses it unless the caller is local.
+      case "fs.openNative":
       // The one `session.*` command addressed by machine rather than by session, and it has to be
       // named here for exactly that reason: the `default:` arm below routes on `command.sessionId`,
       // which a search does not carry. Falling through to it looked up `sessionMachine.get(
@@ -412,6 +436,8 @@ export class MultiMachineTransport implements SessionTransport {
       // type as well as from the value. `sessionIds` is a filter applied *inside* one machine's
       // history, never the address of the request; the daemon answers for its own transcripts only.
       case "session.search":
+      // A root's VCS file status (owner, 2026-10-21) names a folder on one machine, like `fs.*`.
+      case "vcs.status":
         return route(this.clients.get(command.machineId), command);
       // A plugin call names its machine inside `context` -- the session it is *for* lives there,
       // and the daemon that answers is that machine's, which resolves the caller's role and runs
@@ -453,7 +479,13 @@ export class MultiMachineTransport implements SessionTransport {
       case "shell.snapshot":
       case "shell.claim":
       case "shell.close":
-        // Plain shell terminals are **local-only**, and this pool is a set of *remote* machines. A
+      case "reply.command.run":
+      case "reply.command.attach":
+      case "reply.command.detach":
+      case "reply.command.stop":
+      case "reply.command.input":
+      case "reply.command.resize":
+        // Shell and reply terminals are **local-only**, and this pool is a set of *remote* machines. A
         // shell command sent over it would be refused at the far end anyway — the daemon requires a
         // server-verified local transport — so forwarding it would spend a round trip to be told no,
         // and broadcasting one would ask every machine in the pool. Dropped here for the same reason
@@ -461,6 +493,7 @@ export class MultiMachineTransport implements SessionTransport {
         // that can carry them. Reported as not sent, because that is what happened.
         return false;
       case "daemon.info":
+      case "daemon.challenge":
       case "daemon.shutdown":
         // Control messages for one local daemon. A relay pool has no single daemon to answer for
         // them, and shutting down a remote machine's daemon is never something a fan-out should
@@ -646,6 +679,7 @@ export class MultiMachineTransport implements SessionTransport {
     });
     let offBinary: (() => void) | undefined;
     let offClose: (() => void) | undefined;
+    let offReconnect: (() => void) | undefined;
     // Idempotent: `removeMachine`, the lost-add race in `addMachine` and the close handler below can
     // all reach this, and an underlying transport is not obliged to tolerate a double release.
     const release = (): void => {
@@ -656,11 +690,23 @@ export class MultiMachineTransport implements SessionTransport {
       } finally {
         offBinary?.();
         offClose?.();
+        offReconnect?.();
       }
     };
     try {
       offBinary = client.onBinary?.((frame) => {
         if (!released && this.clients.get(machineId) === client) this.forwardBinary(machineId, frame);
+      });
+      // Forwarded without the machine, like a close: the pool has one connection state, and a
+      // subscriber re-attaching from the last seq it holds loses nothing by asking a machine that
+      // did not drop - the daemon answers from that seq, which is nothing new.
+      offReconnect = client.onReconnect?.(() => {
+        if (released || this.clients.get(machineId) !== client) return;
+        for (const handler of [...this.reconnectHandlers]) {
+          try {
+            handler();
+          } catch { /* a subscriber's problem, not this pool's */ }
+        }
       });
       /**
        * A member that dies takes its machine out of the pool, and the *last* one to die takes the
@@ -704,6 +750,17 @@ export class MultiMachineTransport implements SessionTransport {
   onClose(handler: (info: TransportCloseInfo) => void): () => void {
     this.closeHandlers.add(handler);
     return () => this.closeHandlers.delete(handler);
+  }
+
+  /** See {@link SessionTransport.onReconnect}: any member coming back is reported. */
+  onReconnect(handler: () => void): () => void {
+    this.reconnectHandlers.add(handler);
+    return () => this.reconnectHandlers.delete(handler);
+  }
+
+  /** See {@link SessionTransport.resume}: every member checks its own connection. */
+  resume(): void {
+    for (const client of this.clients.values()) client.resume?.();
   }
 
   /**

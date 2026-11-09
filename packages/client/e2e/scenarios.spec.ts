@@ -1,5 +1,6 @@
 import { expect, test } from "./_fixtures.js";
 import type { Locator, Page } from "@playwright/test";
+import { PROTOCOL_VERSION } from "@cadre/protocol";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,7 +48,8 @@ async function columnOf(viewport: Locator): Promise<{ left: number; right: numbe
   const outer = await viewport.boundingBox();
   const padding = await viewport.evaluate((el) => {
     const style = getComputedStyle(el);
-    return { left: Number.parseFloat(style.paddingLeft), right: Number.parseFloat(style.paddingRight) };
+    return { left: Number.parseFloat(style.paddingLeft),
+      right: Number.parseFloat(style.paddingRight) + (el as HTMLElement).offsetWidth - el.clientWidth };
   });
   const left = outer!.x + padding.left;
   const right = outer!.x + outer!.width - padding.right;
@@ -753,7 +755,7 @@ test("the workspace rail lists the active server's workspaces and no other serve
   const rail = page.getByRole("navigation", { name: "workspaces" });
   await expect(rail.getByRole("button", { name: "local workspace" })).toBeVisible();
   await expect(rail.getByRole("button", { name: "Acme" })).toHaveAttribute("aria-current", "true");
-  await expect(rail.getByRole("button", { name: "Side" })).toHaveCount(0);
+  await expect(rail.getByRole("button", { name: "Side", exact: true })).toHaveCount(0);
 });
 
 /**
@@ -772,7 +774,7 @@ test("switching servers swaps the rail to that server's workspaces", async ({ pa
 
   await page.getByRole("menuitemradio", { name: "switch to side-relay.test (as Side Scenario User)" }).click();
 
-  await expect(rail.getByRole("button", { name: "Side" })).toHaveAttribute("aria-current", "true");
+  await expect(rail.getByRole("button", { name: "Side", exact: true })).toHaveAttribute("aria-current", "true");
   await expect(rail.getByRole("button", { name: "Acme" })).toHaveCount(0);
   /*
     The window went with it: switching server lands on that membership's own pinned workspace, so the
@@ -1308,12 +1310,14 @@ test("the Daemon page keeps the local fields and drops the relay toggle", async 
   await expect(page.getByLabel("display name")).toHaveCount(0);
   await expect(page.getByLabel("relay-only (hide IP from peers)")).toHaveCount(0);
 
-  // One rail entry over: the machine page's own General section, for this box. `exact`, because the
-  // Save button beside the field is "save default machine name" and a substring match resolves to both.
-  await page.locator("[aria-label='settings sections']").getByRole("button", { name: "General" }).click();
-  await expect(page.locator("[aria-label='settings sections'] [aria-current=page]")).toHaveText("General");
-  await expect(page.getByText("This machine › General")).toBeVisible();
-  await expect(page.getByLabel("default machine name", { exact: true })).toBeVisible();
+  // Through the rail's door to this box's Machine settings, a dialog of its own (owner, 2026-10-20),
+  // landing on its General section. `exact`, because the Save button beside the field is "save
+  // default machine name" and a substring match resolves to both.
+  await page.locator("[aria-label='settings sections'] [data-settings-open-machine]").click();
+  const machine = page.locator("[data-cadre-machine-settings]");
+  await expect(machine).toBeVisible();
+  await expect(machine.getByRole("button", { name: "General", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(machine.getByLabel("default machine name", { exact: true })).toBeVisible();
 });
 
 /**
@@ -1381,7 +1385,7 @@ test("the workspace nav is inert while no engine is running", async ({ page }) =
   await expect(search).toHaveAttribute("aria-disabled", "true");
   await expect(search).toHaveAccessibleDescription("Not available until the engine is running");
   await search.click({ force: true });
-  await expect(page.locator("[data-cadre-workspace-page='search']")).toHaveCount(0);
+  await expect(page.locator("[data-cadre-workspace-dialog='search']")).toHaveCount(0);
 
   // The way to change the daemon URL stays open: that is the one thing a failed start needs.
   await expect(page.getByLabel("open settings")).toBeVisible();
@@ -1498,7 +1502,7 @@ test("a daemon this app started offers Stop and names no origin", async ({ page 
   // The daemon's own version under its own name, and no Node: `cadred` spawns `claude`/`codex`
   // directly, so `nodeVersion` is the sentinel and the segment is dropped. This used to read
   // `node none (rust cadred 0.0.0)` — cadred's version inside the Node field.
-  await expect(block.getByLabel("daemon versions")).toHaveText(`cadred ${APP_VERSION} · protocol 0.1.0 - claude, codex`);
+  await expect(block.getByLabel("daemon versions")).toHaveText(`cadred ${APP_VERSION} · protocol ${PROTOCOL_VERSION} - claude, codex`);
   await expect(page.getByLabel("stop daemon")).toBeVisible();
   await expect(page.getByLabel("daemon origin")).toHaveCount(0);
   // Restart travels with Stop. This daemon's protocol matches the app's, which used to be enough
@@ -1511,7 +1515,7 @@ test("protocol skew warns and offers Restart while keeping the connection", asyn
   await gotoScenario(page, "daemon-version-skew");
 
   await expect(page.getByLabel("daemon protocol skew"))
-    .toContainText("This daemon speaks protocol 0.0.9; the app expects 0.1.0.");
+    .toContainText(`This daemon speaks protocol 0.0.9; the app expects ${PROTOCOL_VERSION}.`);
   await expect(page.getByLabel("restart daemon")).toBeVisible();
   // Kept, not refused: the panel is for a broken connection and this connection is fine.
   await expect(page.getByLabel("daemon unavailable")).toHaveCount(0);

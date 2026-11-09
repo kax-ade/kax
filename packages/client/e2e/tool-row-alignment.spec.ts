@@ -334,13 +334,13 @@ test.describe("the tool row's left edge", () => {
     await page.setViewportSize({ width: 1600, height: 900 });
     await gotoScenario(page, "session-summary-card-wide");
     const geometry = await page.evaluate(() => {
-      const view = document.querySelector("[data-transcript-viewport]")!;
+      const view = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
       const style = getComputedStyle(view);
       const box = view.getBoundingClientRect();
       const box_ = (selector: string) => document.querySelector(selector)?.getBoundingClientRect() ?? null;
       return {
         columnLeft: box.left + Number.parseFloat(style.paddingLeft),
-        columnRight: box.right - Number.parseFloat(style.paddingRight),
+        columnRight: box.right - (view.offsetWidth - view.clientWidth) - Number.parseFloat(style.paddingRight),
         paneRight: box.right,
         card: box_("[data-testid='summary-card']"),
         bubble: box_('[data-turn="user"]'),
@@ -374,8 +374,8 @@ test.describe("the tool row's left edge", () => {
     await page.setViewportSize({ width: 260, height: 900 });
     await gotoScenario(page, "tool-rows-summary");
     const geometry = await page.evaluate(() => {
-      const view = document.querySelector("[data-transcript-viewport]")!;
-      const columnRight = view.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(view).paddingRight);
+      const view = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
+      const columnRight = view.getBoundingClientRect().right - (view.offsetWidth - view.clientWidth) - Number.parseFloat(getComputedStyle(view).paddingRight);
       const label = [...document.querySelectorAll("[data-tool-run-label]")].find((el) => el.classList.contains("italic"));
       const button = label?.closest("button");
       const svgs = button === null || button === undefined ? [] : [...button.querySelectorAll(":scope > svg")];

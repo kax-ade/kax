@@ -276,7 +276,12 @@ pub async fn run_machine_add(args: &crate::cli::MachineAddArgs) -> u8 {
     cadred::paths::migrate_user_config(&config_dir);
     // The positional relay doubles as the account selector, exactly as `--url` does for the
     // enrolment verbs: on a machine signed in to two relays, naming one names the identity too.
-    let user = match cadred::paths::resolve_account(&config_dir, args.relay_url.as_deref()) {
+    // `--account` names it outright, which is the only way to pick between two on one relay.
+    let user = match cadred::paths::resolve_named_account(
+        &config_dir,
+        args.account.as_deref(),
+        args.relay_url.as_deref(),
+    ) {
         Ok(account) => account,
         Err(refusal) => {
             eprintln!("{refusal}");
@@ -301,17 +306,18 @@ pub async fn run_machine_add(args: &crate::cli::MachineAddArgs) -> u8 {
 
     let http: Arc<dyn cadre_archive::HttpTransport> =
         Arc::new(cadred::http::DaemonHttpTransport::default());
-    let token = match cadre_forwarder::rest::RelayRest::new(
+    let token = match super::account_auth::authenticate_account(
+        &user,
         relay_url.strip_suffix('/').unwrap_or(&relay_url),
-        user.user_id.clone(),
-        user.public_key.clone(),
-        user.secret_key.clone(),
         http.clone(),
     )
-    .authenticate()
     .await
     {
         Ok(token) => token,
+        Err(err) if err.names_the_account() => {
+            eprintln!("{err}");
+            return 1;
+        }
         Err(err) => {
             eprintln!("error: {err}");
             return 1;
@@ -417,6 +423,17 @@ mod tests {
              * part of what each is about. It is not: `read_owner_root` treats any failure as
              * "nothing pinned", so a 404 leaves every assertion here exactly as written.
              */
+            // The enrolment proof's challenge (#995 §2) is answered without consuming a queued
+            // reply either, for the same reason as the owner read below.
+            if request.url.ends_with("/auth/challenge") {
+                return Ok(HttpResponse {
+                    status: 200,
+                    body: serde_json::to_vec(&serde_json::json!({
+                        "challengeId": "ch-enrol", "nonce": "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=",
+                    }))
+                    .expect("body"),
+                });
+            }
             if request.method == "GET" && request.url.ends_with("/owner") {
                 return Ok(HttpResponse {
                     status: 404,
@@ -524,7 +541,7 @@ mod tests {
         let seen = http.seen.lock().unwrap().clone();
         let flow: Vec<_> = seen
             .iter()
-            .filter(|(_, url, _)| !url.ends_with("/owner"))
+            .filter(|(_, url, _)| !url.ends_with("/owner") && !url.ends_with("/auth/challenge"))
             .collect();
         assert_eq!(flow.len(), 3, "list, mint, enrol: {seen:?}");
         assert!(

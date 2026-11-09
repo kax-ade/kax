@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { WorktreeInfo } from "@cadre/protocol";
-import { AlertTriangle, GitBranch, MessageSquarePlus, Play, Plus, RefreshCw, SquareArrowOutUpRight, Trash2, Unlink } from "lucide-react";
+import { AlertTriangle, Archive, GitBranch, MessageSquarePlus, Play, Plus, RefreshCw, SquareArrowOutUpRight, Trash2, Unlink } from "lucide-react";
 import { useController, useStoreApi, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
@@ -13,6 +13,9 @@ import { relativeTime } from "../session-list.js";
 import { WorktreeCreateDialog } from "./WorktreeCreateDialog.js";
 import { WorktreeRemoveDialog } from "./WorktreeRemoveDialog.js";
 import { classifyWorktreeFailure } from "./worktreeErrors.js";
+import { IdleWorktreesDialog } from "./IdleWorktreesDialog.js";
+import { stillIdle } from "./idleWorktrees.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /**
  * **A project's linked checkouts, and everything that acts on them** (#1138).
@@ -61,7 +64,9 @@ export function WorktreesSection({ entry }: { entry: ProjectEntry }) {
   const writable = useMachineWritable(project?.machineId ?? "");
   const worktrees = useSessionState((s) => (project ? s.worktrees.get(project.projectId) : undefined));
   const statuses = useSessionState((s) => s.worktreeStatuses);
+  const sessions = useSessionState((s) => s.sessions);
   const [creating, setCreating] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
   const [removing, setRemoving] = useState<WorktreeInfo>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string>();
@@ -103,6 +108,7 @@ export function WorktreesSection({ entry }: { entry: ProjectEntry }) {
     rows".)
   */
   const linked = rows.filter((worktree) => !worktree.isPrimary);
+  const idleCount = rows.filter((worktree) => stillIdle(worktree, statuses.get(worktree.worktreeId), sessions)).length;
 
   return (
     <div className="grid gap-3" data-worktrees-section="">
@@ -111,10 +117,9 @@ export function WorktreesSection({ entry }: { entry: ProjectEntry }) {
           {worktrees === undefined ? t("project.worktrees.loading") : null}
         </span>
         <div className="flex items-center gap-1">
-          <button
+          <Tooltip label={t("project.worktrees.reloadAria")}><button
             type="button"
             aria-label={t("project.worktrees.reloadAria")}
-            title={t("project.worktrees.reloadAria")}
             className={cn(
               "flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground",
               HIT_TARGET_24,
@@ -123,13 +128,20 @@ export function WorktreesSection({ entry }: { entry: ProjectEntry }) {
             onClick={() => projectId !== undefined && controller.listWorktrees(projectId)}
           >
             <RefreshCw className="h-3.5 w-3.5" aria-hidden />
-          </button>
+          </button></Tooltip>
           {/*
             **Absent, not disabled, for a role that cannot create.** A disabled button whose reason is
             on another part of the screen is the worse answer — and the relay's own answer is what says
             so (`machineAccess`), not a rule computed here. The sentence is rendered once, under the
             list, rather than as a tooltip on a control that cannot be reached.
           */}
+          {/* #1385: the batch cleanup, offered only when there is something idle to clean up. */}
+          {writable && idleCount > 0 && project !== undefined ? (
+            <Button variant="outline" size="xs" data-worktrees-clean-up="" onClick={() => setCleaning(true)}>
+              <Archive aria-hidden />
+              {t("project.worktrees.cleanUpCta", { count: idleCount })}
+            </Button>
+          ) : null}
           {writable ? (
             <Button
               variant="outline"
@@ -217,6 +229,9 @@ export function WorktreesSection({ entry }: { entry: ProjectEntry }) {
           }}
         />
       ) : null}
+      {cleaning && project !== undefined ? (
+        <IdleWorktreesDialog machineId={project.machineId} projectId={project.projectId} onClose={() => setCleaning(false)} />
+      ) : null}
       {removing !== undefined ? (
         <WorktreeRemoveDialog
           worktree={removing}
@@ -278,6 +293,7 @@ function WorktreeRow({
   );
   const [hint, setHint] = useState<string>();
   const missing = worktree.missing === true;
+  const idle = stillIdle(worktree, status, sessions);
 
   /**
    * Start a chat in *this* worktree — the folder and the isolation choice are one decision.
@@ -340,6 +356,17 @@ function WorktreeRow({
           <span className="flex shrink-0 items-center gap-1 rounded bg-destructive/10 px-1 text-2xs text-destructive">
             <Unlink className="h-2.5 w-2.5" aria-hidden />
             {t("project.worktrees.missing")}
+          </span>
+        ) : null}
+        {/* #1385: the daemon's verdict that removing it loses nothing and nobody is in it. */}
+        {idle ? (
+          <span
+            className="flex shrink-0 items-center gap-1 rounded bg-accent px-1 text-2xs text-muted-foreground"
+            title={t("project.worktrees.idleHint")}
+            data-worktree-idle=""
+          >
+            <Archive className="h-2.5 w-2.5" aria-hidden />
+            {t("project.worktrees.idleBadge")}
           </span>
         ) : null}
         <span className="flex-1" />

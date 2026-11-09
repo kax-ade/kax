@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { PROTOCOL_VERSION } from "@cadre/protocol";
 import { LocalDaemonContext } from "../daemon/context.js";
 import type { LocalDaemonControls } from "../daemon/useLocalDaemon.js";
 import type { DaemonStatus, MirrorSetting } from "../platform/localDaemon.js";
@@ -16,7 +17,8 @@ const MIRROR_ON: MirrorSetting = { enabled: true, explicit: false, file: "C:/Use
 function runningStatus(
   startedBy: "app" | "cli" | "foreground" = "app",
   canStop = true,
-  protocolVersion = "0.1.0",
+  // The app's own version, so a fixture that says nothing about skew has none (#995 moved it to 0.1.1).
+  protocolVersion = PROTOCOL_VERSION,
   // What `cadred` actually reports: a static Rust binary spawns `claude`/`codex` directly and
   // resolves no interpreter. The fixture used to claim `v22.14.0`, which is why the panel's copy
   // could be wrong about Node for as long as it was.
@@ -57,6 +59,8 @@ function controls(overrides: Partial<LocalDaemonControls> = {}): LocalDaemonCont
     loadLogs: vi.fn(),
     revealLog: vi.fn(),
     setMirror: vi.fn(),
+    autoRestart: null,
+    dismissAutoRestart: vi.fn(),
     addThisMachine: vi.fn(async () => null),
     ...overrides,
   };
@@ -270,7 +274,7 @@ describe("LocalDaemonSettings", () => {
     mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true) }));
 
     expect(screen.getByLabelText("daemon versions").textContent)
-      .toBe("cadred 0.1.0 · protocol 0.1.0 - claude, codex");
+      .toBe(`cadred 0.1.0 · protocol ${PROTOCOL_VERSION} - claude, codex`);
   });
 
   it("hides the Node segment for a daemon still running the pre-fix build", () => {
@@ -279,31 +283,31 @@ describe("LocalDaemonSettings", () => {
     // sentinel would put the smuggled version straight back on screen, beside the `cadred 0.1.0`
     // that now states it properly.
     mount(<LocalDaemonSettings />, controls({
-      status: runningStatus("app", true, "0.1.0", "none (rust cadred 0.0.0)"),
+      status: runningStatus("app", true, PROTOCOL_VERSION, "none (rust cadred 0.0.0)"),
     }));
 
     expect(screen.getByLabelText("daemon versions").textContent)
-      .toBe("cadred 0.1.0 · protocol 0.1.0 - claude, codex");
+      .toBe(`cadred 0.1.0 · protocol ${PROTOCOL_VERSION} - claude, codex`);
   });
 
   it("says nothing about Node when the engine reports no version at all", () => {
     // `status.info` is a cast over `cadre daemon status --json`, not a validated message, so an
     // engine that omits the field must not turn into `node undefined`.
     mount(<LocalDaemonSettings />, controls({
-      status: runningStatus("app", true, "0.1.0", undefined as unknown as string),
+      status: runningStatus("app", true, PROTOCOL_VERSION, undefined as unknown as string),
     }));
 
     expect(screen.getByLabelText("daemon versions").textContent)
-      .toBe("cadred 0.1.0 · protocol 0.1.0 - claude, codex");
+      .toBe(`cadred 0.1.0 · protocol ${PROTOCOL_VERSION} - claude, codex`);
   });
 
   it("names the Node a daemon that does spawn Node-based adapters uses", () => {
     // The field is not dead copy: it means "the Node this daemon spawns adapters with", and a
     // daemon with one still reports it.
-    mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true, "0.1.0", "v22.14.0") }));
+    mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true, PROTOCOL_VERSION, "v22.14.0") }));
 
     expect(screen.getByLabelText("daemon versions").textContent)
-      .toBe("cadred 0.1.0 · protocol 0.1.0 · node v22.14.0 - claude, codex");
+      .toBe(`cadred 0.1.0 · protocol ${PROTOCOL_VERSION} · node v22.14.0 - claude, codex`);
   });
 
   /**
@@ -317,7 +321,7 @@ describe("LocalDaemonSettings", () => {
     mount(<LocalDaemonSettings />, controls({ status }));
 
     expect(screen.getByLabelText("daemon versions").textContent)
-      .toBe("cadred 0.1.0 · protocol 0.1.0 · build 14a58b1 - claude, codex");
+      .toBe(`cadred 0.1.0 · protocol ${PROTOCOL_VERSION} · build 14a58b1 - claude, codex`);
   });
 
   it("says nothing about a revision the engine does not report", () => {
@@ -377,7 +381,7 @@ describe("LocalDaemonSettings", () => {
 
     const skew = screen.getByLabelText("daemon protocol skew");
     expect(skew.textContent).toContain("speaks protocol 0.0.9");
-    expect(skew.textContent).toContain("expects 0.1.0");
+    expect(skew.textContent).toContain(`expects ${PROTOCOL_VERSION}`);
     fireEvent.click(screen.getByLabelText("restart daemon"));
     expect(restart).toHaveBeenCalledTimes(1);
     unmount();

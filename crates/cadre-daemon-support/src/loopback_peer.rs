@@ -725,10 +725,10 @@ mod tests {
         use super::super::held_by_tree;
         use std::io::{Read, Write};
         use std::net::{TcpListener, TcpStream};
-        use std::process::{Child, Command, Stdio};
+        use std::process::{Child, Stdio};
 
         fn shell(script: &str) -> Child {
-            Command::new("bash")
+            cadre_process::command("bash")
                 .args(["-c", script])
                 .stdin(Stdio::piped())
                 .spawn()

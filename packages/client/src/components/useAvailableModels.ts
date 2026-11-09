@@ -179,6 +179,26 @@ export function shownModelOptions(
   return shown.length === options.length ? options : shown;
 }
 
+/**
+ * The options a model menu offers after the **single models hidden** on this machine's Models list
+ * (`hiddenModels`, #1373), matched by identity as that list files them.
+ *
+ * Never hidden, as with {@link shownModelOptions}: the `default` row, and `keep` — the model already
+ * chosen, because a trigger naming a model its menu does not list reads as broken.
+ */
+export function withoutHiddenModels(
+  options: readonly ModelOption[],
+  hidden: readonly string[] | undefined,
+  keep: string | undefined,
+  vendor: Vendor | undefined,
+): readonly ModelOption[] {
+  if (hidden === undefined || hidden.length === 0 || vendor === undefined) return options;
+  const off = new Set(hidden);
+  const shown = options.filter((option) =>
+    option.source === "default" || option.id === keep || !off.has(modelIdentityOf(vendor, option).identity));
+  return shown.length === options.length ? options : shown;
+}
+
 
 /**
  * The models a machine can run a vendor with: what the daemon advertised, plus the ids the user added

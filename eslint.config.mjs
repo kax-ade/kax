@@ -36,6 +36,10 @@ export default defineConfig(
       'packages/client/src-tauri/plugin-bundles/**',
       // Generated SDK host bundle copied by `pack-sidecar.mjs`; lint its upstream source instead.
       'packages/client/src-tauri/claude-host/**',
+      // The phone app's native projects. `cap sync` copies the built bundle into them (gitignored
+      // there too), and the rest is Swift, Kotlin and Gradle - nothing ESLint owns.
+      'packages/client/ios/**',
+      'packages/client/android/**',
       // Other sessions' checkouts; `eslint .` from the primary checkout would otherwise lint them.
       '.claude/**',
     ],
@@ -55,11 +59,11 @@ export default defineConfig(
       globals: { ...globals.browser, ...globals.node },
     },
     rules: {
-      // Off: whether a value may be `any` is a typing decision, made under `strict: true` and
-      // reviewed as one. Of the 134 uses this rule found when it was adopted, most are test doubles
-      // and adapters over vendor JSON, and the rule's only remedy there is `as unknown as T`, which
-      // is no safer and harder to read.
-      '@typescript-eslint/no-explicit-any': 'off',
+      // An `any` switches the compiler off for everything it touches, so non-test code takes a
+      // real type or `unknown` plus narrowing (#993, decided 2026-10-26). Where one is genuinely
+      // needed - an untyped external API, a generic escape hatch - the site takes an
+      // `eslint-disable-next-line` with its reason. Tests are exempt in the block below.
+      '@typescript-eslint/no-explicit-any': 'error',
       // `tsc` runs without `noUnusedLocals`, so this is the only check for dead bindings. A leading
       // underscore is the conventional "unused on purpose" (a positional callback argument, a
       // destructured slot); `ignoreRestSiblings` allows `const { a, ...rest } = x` to drop `a`.
@@ -85,6 +89,38 @@ export default defineConfig(
       // necessity; the option exempts exactly that shape and nothing else.
       'prefer-const': ['error', { ignoreReadBeforeAssign: true }],
     },
+  },
+  {
+    // Tests are exempt from `no-explicit-any`: test doubles and fixtures stand in for half of an
+    // interface on purpose, and an `as unknown as T` there is no safer, only noisier. These globs
+    // are every test location in the tree: colocated `*.test`/`*.spec` files, Playwright's `e2e/`,
+    // the shared `test-support/` helpers, and a package-level `test/` directory.
+    files: [
+      '**/*.{test,spec}.{ts,tsx,mts,cts}',
+      '**/e2e/**',
+      '**/test-support/**',
+      '**/test/**',
+    ],
+    rules: { '@typescript-eslint/no-explicit-any': 'off' },
+  },
+  {
+    // zod 4 probes `new Function` when it builds a schema unless it is configured `jitless` first,
+    // and the client's CSP reports the probe as a violation. Each package's `src/zod.ts` sets that
+    // and re-exports `z`; importing zod directly can build a schema before it has run. Types are
+    // fine, and tests run in Node, where there is no policy to trip.
+    files: ['packages/protocol/src/**/*.{ts,tsx}', 'packages/client/src/**/*.{ts,tsx}'],
+    ignores: ['packages/*/src/zod.ts', '**/*.{test,spec}.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': ['error', {
+        paths: [{ name: 'zod', message: 'Import `z` from the package\'s src/zod.ts, which configures zod for the CSP.', allowTypeImports: true }],
+      }],
+    },
+  },
+  {
+    // `plugins/` is the gear-cadre-plugins submodule, with its own repository, PRs and CI. Whether
+    // its code may use `any` is decided there, not by this repository's lint floor.
+    files: ['plugins/**'],
+    rules: { '@typescript-eslint/no-explicit-any': 'off' },
   },
   {
     // UI Studio's editor ships as the tarball in `plugins/ui-studio/vendor/`, and CI's

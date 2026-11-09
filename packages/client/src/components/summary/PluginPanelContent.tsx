@@ -7,6 +7,7 @@ import { cn } from "../../lib/utils.js";
 import { buttonVariants } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { Overflow, Row, Section, SectionGroup } from "./SectionKit.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 const ICONS = {
   "git-branch": GitBranch, "git-commit": GitCommitHorizontal, "file-diff": FileDiff, "external-link": ExternalLink, "circle-dot": CircleDot, hash: Hash,
@@ -48,7 +49,7 @@ export function PluginPanelContent({ document, namespace, onAction }: {
         className={cn(highlight && "bg-accent font-medium text-foreground", muted && "text-muted-foreground")}
         ariaCurrent={highlight ? "step" : undefined}
       >
-        {Icon === undefined ? null : <Icon aria-hidden className={cn("size-3.5 shrink-0", item.iconTone === "positive" ? "text-ok" : item.iconTone === "negative" ? "text-destructive" : highlight ? "text-primary" : "text-muted-foreground")} />}
+        {Icon === undefined ? null : <Icon aria-hidden className={cn("size-3.5 shrink-0", item.iconTone === "positive" ? "text-ok" : item.iconTone === "negative" ? "text-destructive" : highlight ? "text-primary-ink" : "text-muted-foreground")} />}
         <span className="min-w-0 flex-1">
           <span className={cn("block truncate", item.mono && "font-mono", struck && "line-through")}>{text(item.text)}</span>
           {item.status === undefined ? null : <span className="sr-only">{text(item.status)}</span>}
@@ -59,7 +60,7 @@ export function PluginPanelContent({ document, namespace, onAction }: {
     );
   };
   const refresh = (action: PluginPanelSection["refresh"]) => action === undefined ? undefined : (
-    <button type="button" aria-label={text(action.label)} title={text(action.label)} onClick={() => onAction(action.id)} className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "ml-auto h-5 w-5 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3", FOCUS_RING)}><RefreshCw aria-hidden /></button>
+    <Tooltip label={text(action.label)} anchorClassName="ml-auto shrink-0"><button type="button" aria-label={text(action.label)} onClick={() => onAction(action.id)} className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "h-5 w-5 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3", FOCUS_RING)}><RefreshCw aria-hidden /></button></Tooltip>
   );
   const body = (block: PluginPanelSection) => <>
       {block.lines?.map((line, index) => {

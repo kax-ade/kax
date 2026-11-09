@@ -34,6 +34,9 @@ pub fn set_mode(path: &Path, mode: &str) -> Result<()> {
         )
         .map_err(io)?;
     }
+    // Windows has no executable bit; the mode is validated above and carried in the manifest.
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -301,14 +304,17 @@ pub fn scan_scoped(
             if bytes.starts_with(b"version https://git-lfs.github.com/spec/v1\n") {
                 return Err(fail("LFS_UNSUPPORTED", "首版不支持 Git LFS。"));
             }
-            let mut mode = default_mode();
             #[cfg(unix)]
-            {
+            let mode = {
                 use std::os::unix::fs::PermissionsExt;
                 if entry.metadata().map_err(io)?.permissions().mode() & 0o111 != 0 {
-                    mode = "100755".into();
+                    "100755".into()
+                } else {
+                    default_mode()
                 }
-            }
+            };
+            #[cfg(not(unix))]
+            let mode = default_mode();
             out.push(File {
                 path: rel,
                 sha256: digest(&bytes),
@@ -341,7 +347,7 @@ pub fn copy_snapshot(root: &Path, destination: &Path, files: &[File]) -> Result<
 // (`overwrite_scoped`); `ignore_tests.rs` still exercises the merge path.
 #[cfg(test)]
 fn git(root: &Path, args: &[&str]) -> Result<std::process::Output> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = cadre_process::command("git");
     for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("GIT_")) {
         cmd.env_remove(k);
     }

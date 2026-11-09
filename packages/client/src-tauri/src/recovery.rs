@@ -194,9 +194,10 @@ pub fn pick_text_file(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        checked_contents, checked_file_name, write_private_replacing, MAX_KIT_LEN, MAX_NAME_LEN,
-    };
+    use super::{checked_contents, checked_file_name, MAX_KIT_LEN, MAX_NAME_LEN};
+    // Only the `cfg(unix)` test below calls it: the owner-only mode it checks is a Unix one.
+    #[cfg(unix)]
+    use super::write_private_replacing;
 
     /// #882: the kit is written owner-only, and a link at the chosen path is replaced rather than
     /// followed into whatever it names.

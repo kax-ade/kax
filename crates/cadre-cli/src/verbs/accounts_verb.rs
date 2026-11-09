@@ -261,6 +261,8 @@ fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
         use std::os::unix::fs::DirBuilderExt as _;
         builder.mode(0o700);
     }
+    #[cfg(not(unix))]
+    let builder = &mut builder;
     builder.create(dir)
 }
 

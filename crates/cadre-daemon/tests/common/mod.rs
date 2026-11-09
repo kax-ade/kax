@@ -201,6 +201,7 @@ pub struct Harness {
 
 /// The knobs the ~20 TypeScript harnesses vary between them.
 pub struct HarnessOptions {
+    pub input_observer: Option<Arc<dyn cadre_daemon::input_provenance::InputObserver>>,
     pub scripted: Vec<(EventKind, serde_json::Value)>,
     pub keep_open: bool,
     pub session_ids: Vec<&'static str>,
@@ -215,6 +216,7 @@ pub struct HarnessOptions {
     pub session_scoped_request_prefix: Option<String>,
     pub respond_permission_error: Option<String>,
     pub send_error: Option<String>,
+    pub stop_error: Option<String>,
     pub stall: Option<Arc<cadre_daemon::testing::StallGate>>,
     pub max_live_mirrors: usize,
     /// Whether the sessions this adapter starts can change model in place — the T0/T1 difference.
@@ -222,9 +224,13 @@ pub struct HarnessOptions {
     /// Whether the sessions this adapter starts can be asked for their MCP roster again — codex
     /// can, claude cannot, and the difference is what `session.mcp.refresh` reports.
     pub can_refresh_mcp: bool,
+    /// Whether the fake agent can steer a running turn (#1443).
+    pub can_steer: bool,
     /// Every `set_permission_mode` fails with this message — a `claude` too old to know the control
     /// request, which the daemon has to report rather than leave a picker lying.
     pub permission_mode_error: Option<String>,
+    /// Every `set_approvals_bypassed(false)` fails with this — a vendor that cannot leave its bypass.
+    pub approvals_bypassed_error: Option<String>,
     /// Where `session.rename` and `session.setDone` are persisted. `None` keeps both in memory only,
     /// which is the default because most suites here never touch them.
     pub session_meta_store: Option<Arc<dyn cadre_daemon_support::session_meta::SessionMetaStore>>,
@@ -242,11 +248,18 @@ pub struct HarnessOptions {
     pub vendor_home: Option<std::path::PathBuf>,
     /// Plugin prompts for every session. `None`, as in a daemon with no plugins wired.
     pub plugin_prompts: Option<Arc<dyn cadre_daemon::PluginPrompts>>,
+    /// Where delivered turns' attributions are remembered (#1133). `None` keeps them in memory.
+    pub turn_attribution_store:
+        Option<Arc<dyn cadre_daemon_support::turn_attribution::TurnAttributionStore>>,
+    /// The vendor's own id every started session reports — a Codex thread id that differs from
+    /// CADRE's session id. `None`, as for a Claude session whose id is the CADRE one.
+    pub vendor_session_id: Option<String>,
 }
 
 impl Default for HarnessOptions {
     fn default() -> Self {
         Self {
+            input_observer: None,
             scripted: Vec::new(),
             keep_open: true,
             session_ids: vec!["s-1"],
@@ -258,17 +271,22 @@ impl Default for HarnessOptions {
             session_scoped_request_prefix: None,
             respond_permission_error: None,
             send_error: None,
+            stop_error: None,
             stall: None,
             max_live_mirrors: 8,
             can_set_model: false,
             can_refresh_mcp: false,
+            can_steer: false,
             permission_mode_error: None,
+            approvals_bypassed_error: None,
             session_meta_store: None,
             mirror_title_store: None,
             session_meta_cap: None,
             mirror_title_cap: None,
             vendor_home: None,
             plugin_prompts: None,
+            turn_attribution_store: None,
+            vendor_session_id: None,
         }
     }
 }
@@ -289,16 +307,21 @@ impl Harness {
             session_scoped_request_prefix: options.session_scoped_request_prefix.clone(),
             respond_permission_error: options.respond_permission_error.clone(),
             send_error: options.send_error.clone(),
+            stop_error: options.stop_error.clone(),
             stall: options.stall.clone(),
             can_set_model: options.can_set_model,
             can_refresh_mcp: options.can_refresh_mcp,
+            can_steer: options.can_steer,
             permission_mode_error: options.permission_mode_error.clone(),
+            approvals_bypassed_error: options.approvals_bypassed_error.clone(),
+            vendor_session_id: options.vendor_session_id.clone(),
             ..FakeAdapterOptions::default()
         });
         let mut registry = AdapterRegistry::new();
         registry.register(adapter.clone());
         let timers = ManualTimers::new();
         let mut deps = Deps::new(Arc::new(registry));
+        deps.input_observer = options.input_observer.clone();
         deps.new_id = seq_ids(&options.session_ids);
         deps.now = options.now.clone();
         deps.timers = timers.clone();
@@ -309,6 +332,7 @@ impl Harness {
         deps.plugin_prompts = options.plugin_prompts.clone();
         deps.session_meta_store = options.session_meta_store.clone();
         deps.mirror_title_store = options.mirror_title_store.clone();
+        deps.turn_attribution_store = options.turn_attribution_store.clone();
         if let Some(cap) = options.session_meta_cap {
             deps.session_meta_cap = cap;
         }
@@ -415,6 +439,7 @@ pub fn spawn_args() -> cadre_protocol::generated::SpawnArgs {
         // The harness spawns with the gate on, which is the shipped default and the state every
         // suite but `permission_mode` means by "a session".
         permission_mode: None,
+        profile_id: None,
         rows: None,
         extra: std::collections::BTreeMap::new(),
     }

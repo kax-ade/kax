@@ -62,7 +62,32 @@ impl SessionManager {
     /// a genuine reader was about to answer, and that reader would then take the lease.
     ///
     /// [`PtyBridge::admit_cursor_reports`]: crate::pty::PtyBridge::admit_cursor_reports
-    pub(crate) fn pty_input(&self, command: &PtyInput, ctx: &ReplyContext) {
+    pub(crate) async fn pty_input(&self, command: &PtyInput, ctx: &ReplyContext) {
+        let delivery = self.inner.with_state(|state| {
+            state
+                .sessions
+                .get(&command.session_id)
+                .map(|s| std::sync::Arc::clone(&s.effort))
+        });
+        let _delivery = match delivery {
+            Some(lock) => Some(lock.lock_owned().await),
+            None => None,
+        };
+        if self.inner.with_state(|state| {
+            if state.provider_suspended(&command.session_id) {
+                state.reply_error(
+                    ctx,
+                    &command.session_id,
+                    "this session is suspended; resume it explicitly",
+                    None,
+                );
+                true
+            } else {
+                false
+            }
+        }) {
+            return;
+        }
         let Some(bridge) = self.inner.pty_bridge(&command.session_id) else {
             self.no_terminal(&command.session_id, ctx);
             return;
@@ -111,6 +136,10 @@ impl SessionManager {
             }
         });
         if !refused {
+            if !answered {
+                self.inner
+                    .with_state(|state| state.invalidate_input(&command.session_id));
+            }
             bridge.write(&bytes);
         }
     }

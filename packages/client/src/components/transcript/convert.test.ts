@@ -809,6 +809,38 @@ describe("eventsToMessages - event kinds", () => {
     expect(logOf(byId[0]!).lines[0].values).toMatchObject({ who: "u-9" });
   });
 
+  /*
+    #1417: in no-approval mode every tool call put "<tool> requested approval" and "<who> approved"
+    in the chat. The gate's own answers say `automatic: true`; the pair drops below the default
+    level, together, while a reader who asks for `debug` still sees both - with the name.
+  */
+  it("keeps a request the gate allowed by itself, and its answer, out of the default view", () => {
+    const events = [
+      evt(0, "permission_request", { requestId: "toolu_1", tool: "Read", input: { file_path: "README.md" } }),
+      evt(1, "approval_resolved", {
+        requestId: "toolu_1", userId: "u-1", name: "joker", decision: "allow", scope: "once", automatic: true,
+      }),
+      // A request somebody answered stays exactly where it was.
+      evt(2, "permission_request", { requestId: "toolu_2", tool: "Bash", input: { command: "dir" } }),
+      evt(3, "approval_resolved", { requestId: "toolu_2", userId: "u-1", name: "joker", decision: "allow", scope: "once" }),
+    ];
+    const byDefault = eventsToMessages(events, SESSION).map((m) => logOf(m));
+    expect(byDefault.map((row) => [row.kind, row.level])).toEqual([
+      ["permission_request", "info"],
+      ["approval_resolved", "info"],
+    ]);
+    expect(JSON.stringify(byDefault)).not.toContain("toolu_1");
+
+    const debug = eventsToMessages(events, SESSION, "debug").map((m) => logOf(m));
+    expect(debug.map((row) => [row.kind, row.level])).toEqual([
+      ["permission_request", "debug"],
+      ["approval_resolved", "debug"],
+      ["permission_request", "info"],
+      ["approval_resolved", "info"],
+    ]);
+    expect(debug[1]!.lines[0]!.values).toMatchObject({ who: "joker" });
+  });
+
   it("maps permission_request to an inert part with no interactive approval affordance", () => {
     const [message] = eventsToMessages(
       [evt(0, "permission_request", { requestId: "r-1", tool: "Bash", input: { command: "ls" } })],
@@ -1361,6 +1393,22 @@ describe("eventsToMessages - time separators", () => {
     const events = [evt(0, "user_message", { text: "a" }, NOON), evt(1, "user_message", { text: "b" }, after(120))];
     const withDivider = eventsToMessages(events, SESSION);
     expect(withDivider.map(idOf)).toEqual(["s-1:0:0", "cadre-time:s-1:1", "s-1:1:0"]);
+  });
+
+  /**
+   * Two `seq` spaces can meet in one array - a cached copy drawn ahead of a live ring the daemon has
+   * since renumbered from 0 - and both can put a divider above the same `seq`. The second would be a
+   * duplicate message key, so it is the one skipped.
+   */
+  it("never mints the same divider id twice", () => {
+    const events = [
+      evt(0, "user_message", { text: "a" }, NOON),
+      evt(1, "user_message", { text: "b" }, after(120)),
+      evt(1, "user_message", { text: "c" }, after(240)),
+    ];
+    const ids = eventsToMessages(events, SESSION).map(idOf);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.filter((id) => id?.startsWith("cadre-time:"))).toEqual(["cadre-time:s-1:1"]);
   });
 });
 
@@ -2271,5 +2319,65 @@ describe("a subagent's events (#1033)", () => {
     ];
     const mixed = [...own, ...child].sort((a, b) => a.seq - b.seq);
     expect(eventsToMessages(mixed, SESSION)).toEqual(eventsToMessages(own, SESSION));
+  });
+});
+
+describe("media an archive carried", () => {
+  const id = "b".repeat(64);
+  const image = { id, mediaType: "image/png", size: 4, base64: "iVBO" };
+  const missing = { mediaType: "application/pdf", name: "spec.pdf", missing: "over-budget" };
+
+  it("puts a turn's attachments on its metadata, dropping a malformed entry", () => {
+    const [message] = eventsToMessages(
+      [evt(0, "user_message", { text: "look", attachments: [image, missing, { mediaType: "" }, { mediaType: "x/y" }, "junk"] })],
+      SESSION,
+    );
+    expect((message as AnyMessage).metadata.custom.attachments).toEqual([image, missing]);
+  });
+
+  it("leaves a turn with none exactly as it was", () => {
+    const [message] = eventsToMessages([evt(0, "user_message", { text: "look" })], SESSION);
+    expect("attachments" in (message as AnyMessage).metadata.custom).toBe(false);
+  });
+
+  it("stamps a result's attachments on its call, where the image strip reads them", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "tool_call", { toolCallId: "t1", name: "browser", input: {} }),
+        evt(1, "tool_result", { toolCallId: "t1", output: "[input_image]", attachments: [image] }),
+      ],
+      SESSION,
+    );
+    const call = parts(messages[0] as ConverterMessage)[0] as AnyPart;
+    expect(call.providerMetadata.cadre.attachments).toEqual([image]);
+  });
+});
+
+describe("a steer (#1443)", () => {
+  const steerTurn = [
+    evt(0, "user_message", { userId: "u-1", name: "Ada", text: "list each folder" }, "2026-08-08T10:00:00Z"),
+    evt(1, "tool_call", { toolCallId: "t1", name: "Bash", input: { command: "ls Content" } }, "2026-08-08T10:01:00Z"),
+    evt(2, "tool_result", { toolCallId: "t1", output: "x", isError: false }, "2026-08-08T10:02:00Z"),
+    evt(3, "user_message", { userId: "u-1", name: "Ada", text: "改成只看 Source 目录", steer: true }, "2026-08-08T10:03:00Z"),
+    evt(4, "tool_call", { toolCallId: "t2", name: "Bash", input: { command: "ls Source" } }, "2026-08-08T10:04:00Z"),
+  ];
+
+  it("is drawn where it landed as a labelled row, not as a new user turn", () => {
+    const messages = eventsToMessages(steerTurn, SESSION) as AnyMessage[];
+    expect(messages.filter((m) => m.role === "user")).toHaveLength(1);
+    const row = messages
+      .flatMap((m) => parts(m as ConverterMessage))
+      .find((p) => p.type === DATA_PART.log && p.data?.lines?.[0]?.key === "session.transcript.log.steer");
+    expect(row, "a steer row").toBeDefined();
+    expect(row!.data.note).toBe("改成只看 Source 目录");
+    expect(row!.data.lines[0].values).toEqual({ name: "Ada" });
+  });
+
+  it("keeps the steered round open to its end rather than closing it", () => {
+    const messages = eventsToMessages(steerTurn, SESSION) as AnyMessage[];
+    const prompt = messages.find((m) => m.role === "user")!;
+    // Runs through the steer to the last call; a steer that opened a round would end it at 10:02.
+    expect(prompt.metadata.custom.round.endedAt).toBe("2026-08-08T10:04:00Z");
+    expect(prompt.metadata.custom.round.promptIndex).toBe(0);
   });
 });

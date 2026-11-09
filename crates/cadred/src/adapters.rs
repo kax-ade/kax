@@ -103,6 +103,9 @@ pub struct BridgedAdapter {
     /// The daemon's plugin-tool service (`crate::agent_tools`), which gives a session the owner
     /// started its `cadre` MCP server. `None` in every registry built without it.
     agent_tools: Option<Arc<crate::agent_tools::AgentTools>>,
+    /// The machine's computer-use driver (`crate::computer_use`), which gives a session the owner
+    /// started its `cua` MCP server. `None` in every registry built without it.
+    computer_use: Option<Arc<crate::computer_use::ComputerUseStore>>,
 }
 
 impl std::fmt::Debug for BridgedAdapter {
@@ -126,7 +129,15 @@ impl BridgedAdapter {
             provider_worker: false,
             gate: None,
             agent_tools: None,
+            computer_use: None,
         }
+    }
+
+    /// Offer computer use to the sessions this adapter starts. See [`crate::computer_use`].
+    #[must_use]
+    pub fn with_computer_use(mut self, store: Arc<crate::computer_use::ComputerUseStore>) -> Self {
+        self.computer_use = Some(store);
+        self
     }
 
     /// Offer plugin tools to the sessions this adapter starts. See [`crate::agent_tools`].
@@ -202,7 +213,9 @@ fn to_adapter_options(opts: dm::SpawnOptions) -> ad::SpawnOptions {
         args: opts.args.into_iter().collect(),
         model: opts.model,
         permission_mode: opts.permission_mode,
+        bypass_approvals: opts.bypass_approvals,
         env: opts.env,
+        isolated_provider_account: false,
         mcp_servers: opts.mcp_servers,
         cols: clamp_terminal_size(opts.cols),
         rows: clamp_terminal_size(opts.rows),
@@ -210,6 +223,9 @@ fn to_adapter_options(opts: dm::SpawnOptions) -> ad::SpawnOptions {
         daemon_tool_server: None,
         // Set by `BridgedAdapter::start` alone, beside the tools and under the same rule.
         skills_dir: None,
+        // Set by `BridgedAdapter::start` alone, for the computer-use server it injects.
+        auto_allowed_tools: std::collections::BTreeMap::new(),
+        replaces_vendor_computer_use: false,
     }
 }
 
@@ -315,6 +331,9 @@ impl dm::AgentAdapter for BridgedAdapter {
     /// here would make the answer depend on which profile happened to be active, which is a
     /// different question (`machine.providers.discover` asks that one, over HTTP).
     async fn refresh_models(&self) -> cadre_protocol::generated::ModelHarvestOutcome {
+        if self.turned_off().is_some() {
+            return cadre_protocol::generated::ModelHarvestOutcome::Unsupported;
+        }
         self.inner.refresh_models().await
     }
 
@@ -348,8 +367,33 @@ impl dm::AgentAdapter for BridgedAdapter {
             return Err(dm::AgentError::new(reason));
         }
         let tool_session = opts.session_id.clone();
+        let account_source_session = opts.provider_account_source.clone();
         let owner_local = opts.owner_local;
+        let native_account_authorized = opts.native_account_authorized;
+        let tool_free_planning = opts.tool_free_planning;
         let mut opts = to_adapter_options(opts);
+        // A paid internal image judge quotes the active provider route before owner consent.
+        // Consume this host-only fence here; it is not a vendor CLI argument.
+        let expected_provider = opts.args.remove("expectedProviderVersion");
+        if let Some(expected) = &expected_provider {
+            let Some(providers) = &self.providers else {
+                return Err(dm::AgentError::new(
+                    "The quoted provider route is unavailable.",
+                ));
+            };
+            if expected.as_str() != Some(providers.version(self.inner.vendor()).as_str()) {
+                return Err(dm::AgentError::new(
+                    "The provider changed after the judge quote. Review a fresh quote.",
+                ));
+            }
+        }
+        // `profileId` is a CADRE binding key. It must never reach an adapter, including the
+        // provider-less fake and worker paths below.
+        let profile_id = opts
+            .args
+            .remove("profileId")
+            .and_then(|value| value.as_str().map(str::to_owned));
+        let mut account_launch = None;
         if let Some(providers) = &self.providers {
             /*
               **The machine default, and only when the spawn named no model at all.**
@@ -383,7 +427,142 @@ impl dm::AgentAdapter for BridgedAdapter {
             }
             // Read per spawn rather than cached: a profile edited in the settings page has to
             // apply to the next session without a daemon restart, and this is one small JSON file.
-            let mut env = providers.session_env(self.inner.vendor());
+            let route = providers.session_configuration(self.inner.vendor()).0;
+            let mut env = providers
+                .session_env_for(self.inner.vendor(), profile_id.as_deref())
+                .map_err(dm::AgentError::new)?;
+            if expected_provider.as_ref().is_some_and(|expected| {
+                expected.as_str() != Some(providers.version(self.inner.vendor()).as_str())
+            }) {
+                return Err(dm::AgentError::new(
+                    "The provider changed while preparing the judge. No turn was submitted.",
+                ));
+            }
+            if profile_id.is_none()
+                && tool_session.is_none()
+                && route == cadre_protocol::generated::ProviderAuthMode::Cli
+                && providers
+                    .state_dir()
+                    .join("provider-accounts")
+                    .try_exists()
+                    .map_err(|err| dm::AgentError::new(err.to_string()))?
+                && crate::provider_accounts::ProviderAccounts::new(providers.state_dir())
+                    .list()
+                    .map_err(|err| dm::AgentError::new(err.to_string()))?
+                    .selected
+                    .contains_key(cadre_protocol::binding::vendor_wire_name(
+                        self.inner.vendor(),
+                    ))
+            {
+                return Err(dm::AgentError::new(
+                    "managed native accounts require a CADRE session identity",
+                ));
+            }
+            if profile_id.is_none()
+                && matches!(
+                    self.inner.vendor(),
+                    cadre_protocol::generated::Vendor::Claude
+                        | cadre_protocol::generated::Vendor::Codex
+                )
+            {
+                let store = crate::provider_accounts::ProviderAccounts::new(providers.state_dir());
+                let vendor = self.inner.vendor();
+                let home_key = if vendor == cadre_protocol::generated::Vendor::Claude {
+                    "CLAUDE_CONFIG_DIR"
+                } else {
+                    "CODEX_HOME"
+                };
+                let ambient = opts
+                    .env
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case(home_key))
+                    .map(|(_, value)| value.clone())
+                    .or_else(|| std::env::var(home_key).ok())
+                    .map_or_else(
+                        || {
+                            cadre_daemon_support::home::home_dir().join(
+                                if vendor == cadre_protocol::generated::Vendor::Claude {
+                                    ".claude"
+                                } else {
+                                    ".codex"
+                                },
+                            )
+                        },
+                        PathBuf::from,
+                    );
+                if opts
+                    .env
+                    .keys()
+                    .filter(|key| key.eq_ignore_ascii_case(home_key))
+                    .count()
+                    > 1
+                {
+                    return Err(dm::AgentError::new("duplicate provider home overrides"));
+                }
+                store
+                    .validate_ambient_home(&ambient)
+                    .map_err(|error| dm::AgentError::new(error.to_string()))?;
+                if let Some(session_id) = tool_session.as_deref() {
+                    let native_source = ["resume", "resumeThreadId", "forkThreadId"]
+                        .into_iter()
+                        .find_map(|key| opts.arg_str(key).filter(|id| !id.is_empty()))
+                        .map(str::to_owned);
+                    // Refused overrides must not seal a fresh login or publish an immutable pin.
+                    let fixed_planning_fence = tool_free_planning
+                        && vendor == cadre_protocol::generated::Vendor::Claude
+                        && opts.args.get("noTools") == Some(&serde_json::json!(true))
+                        && opts.args.get("persistSession") == Some(&serde_json::json!(false))
+                        && opts.args.get("cliArgs")
+                            == Some(&serde_json::json!([
+                                "--tools",
+                                "",
+                                "--strict-mcp-config",
+                                "--safe-mode"
+                            ]));
+                    let allow_managed = native_account_authorized
+                        && !opts
+                            .env
+                            .keys()
+                            .any(|key| ad::provider_auth::is_auth_variable(vendor, key))
+                        && (fixed_planning_fence
+                            || !opts.args.get("cliArgs").is_some_and(|args| {
+                                args.as_array().is_none_or(|args| !args.is_empty())
+                            }));
+                    let session_id = session_id.to_owned();
+                    let launch = tokio::task::spawn_blocking(move || {
+                        store.prepare_with_source(
+                            vendor,
+                            &session_id,
+                            native_source
+                                .as_deref()
+                                .map(crate::provider_accounts::AccountSource::Native)
+                                .or_else(|| {
+                                    account_source_session
+                                        .as_deref()
+                                        .map(crate::provider_accounts::AccountSource::Cadre)
+                                }),
+                            &ambient,
+                            route == cadre_protocol::generated::ProviderAuthMode::Cli,
+                            allow_managed,
+                        )
+                    })
+                    .await
+                    .map_err(|_| dm::AgentError::new("provider account preparation failed"))?
+                    .map_err(|err| dm::AgentError::new(err.to_string()))?;
+                    if launch.managed {
+                        // A pinned managed account outranks a changed machine auth mode on resume.
+                        env.clear();
+                        opts.isolated_provider_account = true;
+                    }
+                    let home = launch.home.to_str().ok_or_else(|| {
+                        dm::AgentError::new("provider account home is not valid Unicode")
+                    })?;
+                    opts.env
+                        .retain(|key, _| !key.eq_ignore_ascii_case(home_key));
+                    opts.env.insert(home_key.into(), home.to_owned());
+                    account_launch = Some(launch);
+                }
+            }
             if displaces_profile(&env, &opts.env) {
                 env.clear();
             }
@@ -427,6 +606,36 @@ impl dm::AgentAdapter for BridgedAdapter {
             );
             opts.daemon_tool_server = Some(crate::agent_tools::SERVER_NAME.to_owned());
         }
+        // Computer use (`crate::computer_use`), under the plugin tools' rule: the owner's local
+        // sessions only, since it drives the owner's screen, and never over a server the caller
+        // named the same. Its read-only tools are listed so each driver can let them run unasked;
+        // every other tool goes through the session's permission mode.
+        if owner_local
+            && !opts
+                .mcp_servers
+                .contains_key(crate::computer_use::SERVER_NAME)
+        {
+            // On the blocking pool: on a cold cache this runs the driver to probe it.
+            let server = match &self.computer_use {
+                Some(store) => {
+                    let store = Arc::clone(store);
+                    tokio::task::spawn_blocking(move || store.mcp_server())
+                        .await
+                        .ok()
+                        .flatten()
+                }
+                None => None,
+            };
+            if let Some(server) = server {
+                opts.mcp_servers
+                    .insert(crate::computer_use::SERVER_NAME.to_owned(), server);
+                opts.auto_allowed_tools.insert(
+                    crate::computer_use::SERVER_NAME.to_owned(),
+                    crate::computer_use::auto_allow(),
+                );
+                opts.replaces_vendor_computer_use = true;
+            }
+        }
         // Plugin skills (spec 2026-10-16 "Plugin skills and prompts"): under the tools' rule, the
         // owner's local sessions only -- a skill's instructions are written against those tools.
         if owner_local {
@@ -436,25 +645,98 @@ impl dm::AgentAdapter for BridgedAdapter {
                 .and_then(|tools| tools.skills_dir());
         }
         let (session, events) = self.inner.start(opts).await.map_err(|e| agent_error(&e))?;
+        let session: Arc<dyn ad::AgentSession> = Arc::from(session);
+        // Includes starts already in flight and internal probes that the session manager does not
+        // own. The stream owns this watch, so an ended session cannot leave a waiting task behind.
+        let watch = self.gate.as_ref().map(|gate| {
+            let mut changes = gate.subscribe();
+            let gate = Arc::clone(gate);
+            let vendor = self.inner.vendor();
+            let weak = Arc::downgrade(&session);
+            ProviderWatch(tokio::spawn(async move {
+                loop {
+                    if gate.turned_off(vendor).is_some() {
+                        if let Some(session) = weak.upgrade() {
+                            // Stopping closes the stream that owns this watch. Let teardown finish
+                            // even if that stream is dropped before stop() has reaped the child.
+                            tokio::spawn(async move {
+                                let _ = session.stop().await;
+                            });
+                        }
+                        break;
+                    }
+                    if changes.changed().await.is_err() {
+                        break;
+                    }
+                }
+            }))
+        });
+        let account_custody =
+            account_launch
+                .zip(self.providers.as_ref())
+                .map(|(launch, providers)| {
+                    Arc::new(AccountCustody {
+                        store: crate::provider_accounts::ProviderAccounts::new(
+                            providers.state_dir(),
+                        ),
+                        launch,
+                        native_id: Mutex::new(None),
+                    })
+                });
+        if let (Some(custody), Some(native_id)) = (&account_custody, session.vendor_session_id()) {
+            let custody = Arc::clone(custody);
+            let bound =
+                tokio::task::spawn_blocking(move || custody.observe_native(&native_id)).await;
+            if let Err(error) = bound
+                .map_err(|_| "provider account registration failed".to_owned())
+                .and_then(|result| result.map_err(|error| error.to_string()))
+            {
+                let _ = session.stop().await;
+                return Err(dm::AgentError::new(error));
+            }
+        }
         let provider_worker = self.provider_worker;
         let session_tools = registration.as_ref().map(|r| Arc::clone(&r.tools));
         let injected = registration.as_mut().and_then(|r| r.injected.take());
-        let vendor = events.into_stream().map(move |event| {
-            if provider_worker {
-                if let Some(message) = cadre_provider_host::worker_failure_message(&event) {
-                    // The whole failure record, not just its sentence: `workerFailure` (the turn in
-                    // flight, acknowledged or not, the resume handle, `replayed`) is what a client
-                    // needs to offer recovery.
-                    return Err(dm::AgentError::with_data(message, event.data));
+        let stream_session = Arc::clone(&session);
+        let stream_custody = account_custody.clone();
+        let vendor = events.into_stream().then(move |event| {
+            let _watch = &watch;
+            let session = Arc::clone(&stream_session);
+            let custody = stream_custody.clone();
+            async move {
+                if let (Some(custody), Some(native_id)) = (custody, session.vendor_session_id()) {
+                    // Claude can correct its named id in a later system/init. Claim that alias before
+                    // exposing the event, so a native fork can never fall back to the ambient account.
+                    if custody.claimed_native_id().as_deref() != Some(native_id.as_str()) {
+                        let bound =
+                            tokio::task::spawn_blocking(move || custody.observe_native(&native_id))
+                                .await;
+                        if let Err(error) = bound
+                            .map_err(|_| "provider account registration failed".to_owned())
+                            .and_then(|result| result.map_err(|error| error.to_string()))
+                        {
+                            let _ = session.stop().await;
+                            return Err(dm::AgentError::new(error));
+                        }
+                    }
                 }
+                if provider_worker {
+                    if let Some(message) = cadre_provider_host::worker_failure_message(&event) {
+                        // The whole failure record, not just its sentence: `workerFailure` (the turn in
+                        // flight, acknowledged or not, the resume handle, `replayed`) is what a client
+                        // needs to offer recovery.
+                        return Err(dm::AgentError::with_data(message, event.data));
+                    }
+                }
+                Ok(dm::NormalizedEvent {
+                    kind: event.kind,
+                    data: event.data,
+                    // Carried across the seam rather than re-derived: only the normalizer that read the
+                    // vendor's line knows whether it had a stamp (#455).
+                    occurred_at: event.occurred_at,
+                })
             }
-            Ok(dm::NormalizedEvent {
-                kind: event.kind,
-                data: event.data,
-                // Carried across the seam rather than re-derived: only the normalizer that read the
-                // vendor's line knows whether it had a stamp (#455).
-                occurred_at: event.occurred_at,
-            })
         });
         let events: dm::EventStream = match injected {
             None => Box::pin(vendor),
@@ -481,9 +763,14 @@ impl dm::AgentAdapter for BridgedAdapter {
         };
         Ok(dm::StartedAgent {
             session: Arc::new(BridgedSession {
-                inner: Arc::from(session),
+                inner: session,
                 can_set_model: self.can_set_model,
                 tools: session_tools,
+                provider: self
+                    .gate
+                    .as_ref()
+                    .map(|gate| (Arc::clone(gate), self.inner.vendor())),
+                account_custody,
             }),
             // The manager's stream is `Result`-typed because it models an agent that can fail
             // mid-run; `cadre-adapter`'s queue carries only events and reports failure as an
@@ -497,17 +784,78 @@ impl dm::AgentAdapter for BridgedAdapter {
     }
 }
 
+struct ProviderWatch(tokio::task::JoinHandle<()>);
+
+impl Drop for ProviderWatch {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 struct BridgedSession {
     inner: Arc<dyn ad::AgentSession>,
     can_set_model: bool,
     /// This session's plugin tools, whose approvals are answered here rather than by the vendor.
     tools: Option<Arc<crate::agent_tools::SessionTools>>,
+    provider: Option<(
+        Arc<crate::provider_gate::ProviderGate>,
+        cadre_protocol::generated::Vendor,
+    )>,
+    account_custody: Option<Arc<AccountCustody>>,
+}
+
+impl BridgedSession {
+    fn ensure_enabled(&self) -> Result<(), dm::AgentError> {
+        match self
+            .provider
+            .as_ref()
+            .and_then(|(gate, vendor)| gate.turned_off(*vendor))
+        {
+            Some(reason) => Err(dm::AgentError::new(reason)),
+            None => Ok(()),
+        }
+    }
+}
+
+struct AccountCustody {
+    store: crate::provider_accounts::ProviderAccounts,
+    launch: crate::provider_accounts::AccountLaunch,
+    native_id: Mutex<Option<String>>,
+}
+
+impl AccountCustody {
+    fn claimed_native_id(&self) -> Option<String> {
+        self.native_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn observe_native(&self, id: &str) -> std::io::Result<()> {
+        if self.claimed_native_id().as_deref() != Some(id) {
+            self.store.bind_native(&self.launch, id)?;
+            *self
+                .native_id
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id.to_owned());
+        }
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
 impl dm::AgentSession for BridgedSession {
     async fn send(&self, text: &str) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         self.inner.send(text).await.map_err(|e| agent_error(&e))
+    }
+
+    async fn send_pngs(&self, text: &str, images: &[&[u8]]) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
+        self.inner
+            .send_pngs(text, images)
+            .await
+            .map_err(|e| agent_error(&e))
     }
 
     async fn respond_permission(
@@ -517,6 +865,7 @@ impl dm::AgentSession for BridgedSession {
         scope: dm::ApprovalScope,
         by: Option<cadre_daemon::adapter::ApprovalDecider>,
     ) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         let allow = matches!(decision, dm::Decision::Allow);
         // A plugin tool's approval was raised by the daemon, not the vendor: answer it here. The
         // vendor never saw the request and would not know the id.
@@ -560,6 +909,7 @@ impl dm::AgentSession for BridgedSession {
         request_id: &str,
         answer: &dm::QuestionAnswer<'_>,
     ) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         let option_ids: Vec<Vec<&str>> = answer
             .answers
             .iter()
@@ -586,6 +936,48 @@ impl dm::AgentSession for BridgedSession {
             .map_err(|e| agent_error(&e))
     }
 
+    fn requires_native_account_owner(&self) -> bool {
+        self.account_custody
+            .as_ref()
+            .is_some_and(|custody| custody.launch.managed)
+    }
+
+    fn can_compact(&self) -> bool {
+        self.inner.can_compact()
+    }
+    fn can_read_quota(&self) -> bool {
+        self.inner.can_read_quota()
+    }
+    async fn compact(&self) -> Result<(), dm::AgentError> {
+        self.inner.compact().await.map_err(|e| agent_error(&e))
+    }
+    async fn compact_authorized(
+        &self,
+        authorized: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), dm::AgentError> {
+        self.inner
+            .compact_authorized(authorized)
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, dm::AgentError> {
+        let quota = self.inner.read_quota().await.map_err(|e| agent_error(&e))?;
+        if let Some(custody) = &self.account_custody {
+            let launch = custody.launch.clone();
+            let measured = quota.clone();
+            custody
+                .store
+                .blocking(move |store| store.record_quota(&launch, &measured))
+                .await
+                .map_err(|_| {
+                    dm::AgentError::new(
+                        "native quota was measured but its account cache could not be saved",
+                    )
+                })?;
+        }
+        Ok(quota)
+    }
+
     /// Forwarded, so the driver's own refusal text is what the client reads.
     ///
     /// **Not defaulted away here.** Both traits default this method to a refusal, so omitting the
@@ -593,6 +985,7 @@ impl dm::AgentSession for BridgedSession {
     /// the sentence that says it cannot. That is the flattening the `supports` bridge below warns
     /// about, in the one place where the two defaults happen to agree.
     async fn refresh_mcp(&self) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         self.inner.refresh_mcp().await.map_err(|e| agent_error(&e))
     }
 
@@ -600,7 +993,18 @@ impl dm::AgentSession for BridgedSession {
         self.inner.stop().await.map_err(|e| agent_error(&e))
     }
 
+    async fn wait_for_exit(&self) -> Result<(), dm::AgentError> {
+        self.inner
+            .wait_for_exit()
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
     fn vendor_session_id(&self) -> Option<String> {
+        if let Some(custody) = &self.account_custody {
+            // Event delivery claims corrected aliases on the blocking pool before exposing them.
+            return custody.claimed_native_id();
+        }
         self.inner.vendor_session_id()
     }
 
@@ -638,6 +1042,7 @@ impl dm::AgentSession for BridgedSession {
     }
 
     async fn set_model(&self, model: &str) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         self.inner
             .set_model(model)
             .await
@@ -645,13 +1050,23 @@ impl dm::AgentSession for BridgedSession {
     }
 
     async fn set_permission_mode(&self, mode: &str) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         self.inner
             .set_permission_mode(mode)
             .await
             .map_err(|e| agent_error(&e))
     }
 
+    async fn set_approvals_bypassed(&self, bypassed: bool) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
+        self.inner
+            .set_approvals_bypassed(bypassed)
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
     async fn set_effort(&self, effort: &str) -> Result<(), dm::AgentError> {
+        self.ensure_enabled()?;
         self.inner
             .set_effort(effort)
             .await
@@ -660,6 +1075,31 @@ impl dm::AgentSession for BridgedSession {
 
     async fn interrupt(&self) -> Result<InterruptOutcome, dm::AgentError> {
         self.inner.interrupt().await.map_err(|e| agent_error(&e))
+    }
+
+    /// Forwarded: both traits default to "cannot steer", so omitting these would compile and
+    /// silently keep every vendor on the queue.
+    fn can_steer(&self) -> bool {
+        self.inner.can_steer()
+    }
+
+    async fn steer(
+        &self,
+        steer_id: &str,
+        text: &str,
+    ) -> Result<cadre_protocol::lifecycle::SteerOutcome, dm::AgentError> {
+        self.ensure_enabled()?;
+        self.inner
+            .steer(steer_id, text)
+            .await
+            .map_err(|e| agent_error(&e))
+    }
+
+    async fn unsteer(&self, steer_id: &str) -> Result<bool, dm::AgentError> {
+        self.inner
+            .unsteer(steer_id)
+            .await
+            .map_err(|e| agent_error(&e))
     }
 
     async fn stop_all_subagents(&self) -> Result<usize, dm::AgentError> {
@@ -787,7 +1227,7 @@ impl dm::PtyChannel for BridgedPty {
 /// `Map.set` semantics, so it takes the real driver's slot rather than queueing behind it.
 #[must_use]
 pub fn create_adapter_registry() -> dm::AdapterRegistry {
-    create_adapter_registry_with(None, None, None, None)
+    create_adapter_registry_with(None, None, None, None, None)
 }
 
 /// The registry the **daemon** runs with: every adapter, each holding the machine's provider store.
@@ -806,6 +1246,7 @@ pub fn create_adapter_registry_with(
     node_runtime: Option<Arc<crate::node_runtime::NodeRuntimeStore>>,
     gate: Option<Arc<crate::provider_gate::ProviderGate>>,
     agent_tools: Option<Arc<crate::agent_tools::AgentTools>>,
+    computer_use: Option<Arc<crate::computer_use::ComputerUseStore>>,
 ) -> dm::AdapterRegistry {
     let mut registry = dm::AdapterRegistry::new();
     /*
@@ -839,6 +1280,11 @@ pub fn create_adapter_registry_with(
         // third-party code, and the tools run with the owner's authority.
         let adapter = match &agent_tools {
             Some(tools) => adapter.with_agent_tools(Arc::clone(tools)),
+            None => adapter,
+        };
+        // Computer use likewise: it drives the owner's own screen.
+        let adapter = match &computer_use {
+            Some(store) => adapter.with_computer_use(Arc::clone(store)),
             None => adapter,
         };
         registry.register(Arc::new(adapter));
@@ -1154,18 +1600,14 @@ impl ad::AgentAdapter for MissingClaudeHostAdapter {
 
     fn probe(&self) -> Option<ad::AdapterAvailability> {
         Some(ad::AdapterAvailability::Unavailable {
-            reason: format!(
-                "the Claude host script was not found; set {} to it, or reinstall so it ships \
-                 beside the daemon",
-                ad::claude_host::HOST_ENV
-            ),
+            reason: missing_claude_host_reason(),
         })
     }
 
     fn executable(&self) -> Option<Result<String, String>> {
         Some(ad::claude::executable::resolve_claude_executable(
             &ad::path_search::PathSearchDeps::host(),
-            ad::path_search::SpawnVia::StdProcess,
+            ad::claude_host::CLAUDE_SPAWN,
         ))
     }
 
@@ -1173,11 +1615,21 @@ impl ad::AgentAdapter for MissingClaudeHostAdapter {
         &self,
         _opts: ad::SpawnOptions,
     ) -> Result<(Box<dyn ad::AgentSession>, ad::Events), ad::AdapterError> {
-        Err(ad::AdapterError::Unavailable(format!(
-            "the Claude host script was not found; set {} to it",
-            ad::claude_host::HOST_ENV
-        )))
+        Err(ad::AdapterError::Unavailable(missing_claude_host_reason()))
     }
+}
+
+/// The sentence a client shows under "Claude unavailable" (#1366), so it names **what** is missing
+/// and **both** fixes in terms a person who installed the app can act on. Every official installer
+/// ships the host now, so the first fix is the ordinary one; the variable is for a hand-built or
+/// relocated install.
+fn missing_claude_host_reason() -> String {
+    format!(
+        "the Claude host script was not found (claude-host/host.mjs), so Claude cannot start. \
+         Reinstall Gear Cadre from an official installer, which ships it, or set {} to the \
+         script's path and restart the engine",
+        ad::claude_host::HOST_ENV
+    )
 }
 
 /// The two read-only transcript mirrors, for [`crate::mirror`].
@@ -1308,7 +1760,7 @@ mod tests {
             adapter.executable(),
             Some(ad::claude::executable::resolve_claude_executable(
                 &ad::path_search::PathSearchDeps::host(),
-                ad::path_search::SpawnVia::StdProcess,
+                ad::claude_host::CLAUDE_SPAWN,
             ))
         );
         assert!(
@@ -1317,10 +1769,36 @@ mod tests {
         );
     }
 
+    /// #1366: the client shows this sentence under "Claude unavailable", so it has to say what is
+    /// missing and both ways to fix it, in words a person who installed the app can act on. The
+    /// phrase `Claude host script was not found` is also what `scripts/smoke-packaged.mjs` matches
+    /// to fail a release that lost the host, so it must stay contiguous.
+    #[test]
+    fn missing_claude_host_reason_names_the_file_and_both_fixes() {
+        use ad::AgentAdapter;
+        let reason = missing_claude_host_reason();
+        assert!(
+            reason.contains("Claude host script was not found"),
+            "{reason}"
+        );
+        assert!(reason.contains("claude-host/host.mjs"), "{reason}");
+        assert!(reason.contains("Reinstall"), "{reason}");
+        assert!(reason.contains(ad::claude_host::HOST_ENV), "{reason}");
+        let refused =
+            futures::executor::block_on(MissingClaudeHostAdapter.start(Default::default()));
+        assert!(
+            matches!(&refused, Err(ad::AdapterError::Unavailable(sent)) if *sent == reason),
+            "a spawn is refused with the same sentence the roster shows"
+        );
+    }
+
     /// An adapter that starts nothing and remembers what it was asked to start with.
     #[derive(Debug, Default)]
     struct RecordingAdapter {
         starts: Mutex<Vec<ad::SpawnOptions>>,
+        keep_events: bool,
+        native_ids: Mutex<Vec<Arc<Mutex<Option<String>>>>>,
+        sinks: Mutex<Vec<ad::queue::EventSink>>,
     }
 
     #[async_trait::async_trait]
@@ -1344,9 +1822,24 @@ mod tests {
             &self,
             opts: ad::SpawnOptions,
         ) -> Result<(Box<dyn ad::AgentSession>, ad::Events), ad::AdapterError> {
+            let native_id = opts
+                .arg_str("sessionId")
+                .or_else(|| opts.arg_str("resume"))
+                .map(str::to_owned);
+            let native_id = Arc::new(Mutex::new(native_id));
+            self.native_ids.lock().unwrap().push(Arc::clone(&native_id));
             self.starts.lock().unwrap().push(opts);
-            let (_sink, events) = ad::queue::channel();
-            Ok((Box::new(RecordingSession::default()), events))
+            let (sink, events) = ad::queue::channel();
+            if self.keep_events {
+                self.sinks.lock().unwrap().push(sink);
+            }
+            Ok((
+                Box::new(RecordingSession {
+                    native_id,
+                    ..Default::default()
+                }),
+                events,
+            ))
         }
     }
 
@@ -1409,6 +1902,87 @@ mod tests {
         // The caller's own `cadre`: kept as they gave it, and not marked as gated.
         assert_eq!(starts[2].mcp_servers["cadre"], theirs);
         assert_eq!(starts[2].daemon_tool_server, None);
+    }
+
+    /// Computer use follows the tools' rule: the owner's local session gets the `cua`
+    /// server, its read-only tools and the vendor's own computer use switched off; a collaborator's
+    /// session, a session whose caller named its own `cua`, and a machine whose owner
+    /// switched it off get none of it.
+    #[tokio::test]
+    async fn only_the_owners_sessions_are_given_computer_use() {
+        let dir = std::env::temp_dir().join(format!(
+            "cadre-adapters-computer-use-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let store = crate::computer_use::test_store_with_driver(&dir);
+        let recording = Arc::new(RecordingAdapter::default());
+        let adapter =
+            BridgedAdapter::new(Arc::clone(&recording) as Arc<dyn ad::AgentAdapter>, false)
+                .with_computer_use(Arc::clone(&store));
+        let spawn = |owner_local: bool, own: bool| dm::SpawnOptions {
+            cwd: "/work".into(),
+            session_id: Some("s-1".into()),
+            owner_local,
+            mcp_servers: own
+                .then(|| {
+                    (
+                        "cua".to_owned(),
+                        cadre_protocol::generated::McpServerConfig::Stdio(
+                            cadre_protocol::generated::McpServerConfigStdio {
+                                r#type: None,
+                                command: "theirs".into(),
+                                args: None,
+                                env: None,
+                            },
+                        ),
+                    )
+                })
+                .into_iter()
+                .collect(),
+            ..dm::SpawnOptions::default()
+        };
+        for (owner_local, own) in [(true, false), (false, false), (true, true)] {
+            let _session = dm::AgentAdapter::start(&adapter, spawn(owner_local, own))
+                .await
+                .expect("start");
+        }
+        store.write_enabled(false).unwrap();
+        let _off = dm::AgentAdapter::start(&adapter, spawn(true, false))
+            .await
+            .expect("start");
+
+        let starts = recording.starts.lock().unwrap();
+        let cadre_protocol::generated::McpServerConfig::Stdio(server) =
+            &starts[0].mcp_servers["cua"]
+        else {
+            panic!("a stdio server: {:?}", starts[0].mcp_servers);
+        };
+        assert_eq!(server.args, Some(vec!["mcp".to_string()]));
+        let allow = &starts[0].auto_allowed_tools["cua"];
+        assert!(allow.allows("get_window_state", &serde_json::json!({ "pid": 1 })));
+        assert!(!allow.allows(
+            "get_window_state",
+            &serde_json::json!({ "screenshot_out_file": "/etc/x" })
+        ));
+        assert!(!allow.allows("click", &serde_json::json!({})));
+        assert!(starts[0].replaces_vendor_computer_use);
+        for (i, why) in [
+            (1, "a collaborator"),
+            (2, "their own server"),
+            (3, "switched off"),
+        ] {
+            assert!(starts[i].auto_allowed_tools.is_empty(), "{why}");
+            assert!(!starts[i].replaces_vendor_computer_use, "{why}");
+        }
+        assert!(starts[1].mcp_servers.is_empty());
+        let cadre_protocol::generated::McpServerConfig::Stdio(theirs) =
+            &starts[2].mcp_servers["cua"]
+        else {
+            panic!("theirs is kept");
+        };
+        assert_eq!(theirs.command, "theirs");
+        assert!(starts[3].mcp_servers.is_empty());
     }
 
     /// Plugin skills follow the tools' rule: the owner's local session is handed the directory,
@@ -1555,6 +2129,23 @@ mod tests {
         assert_eq!(seen[0].model.as_deref(), Some("claude-sonnet-5"));
     }
 
+    #[tokio::test]
+    async fn a_profile_id_never_reaches_an_adapter_without_a_provider_store() {
+        let inner = Arc::new(RecordingAdapter::default());
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false);
+        let mut opts = dm::SpawnOptions::default();
+        opts.args
+            .insert("profileId".into(), serde_json::json!("claude-work"));
+
+        dm::AgentAdapter::start(&bridged, opts)
+            .await
+            .expect("started");
+
+        assert!(!inner.starts.lock().unwrap()[0]
+            .args
+            .contains_key("profileId"));
+    }
+
     /// #1034: the owner's progress-summaries switch reaches every Claude spawn, and a request
     /// cannot turn it on by itself — the machine pays for each summary.
     #[tokio::test]
@@ -1664,6 +2255,479 @@ mod tests {
             seen[0].env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
             Some("sk-live")
         );
+    }
+
+    #[tokio::test]
+    async fn managed_accounts_are_pinned_through_the_real_bridge_and_reject_auth_overrides() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let state = dir.path().join("state");
+        let accounts = crate::provider_accounts::ProviderAccounts::new(&state);
+        let a = accounts.create(Vendor::Claude, "Work").expect("A");
+        let b = accounts.create(Vendor::Claude, "Personal").expect("B");
+        accounts
+            .select(Vendor::Claude, Some(&a.id))
+            .expect("select A");
+        let inner = Arc::new(RecordingAdapter::default());
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(crate::providers::ProvidersStore::new(&state)));
+        let request = |id: &str, source: Option<&str>| {
+            let mut opts = dm::SpawnOptions {
+                session_id: Some(id.into()),
+                owner_local: true,
+                native_account_authorized: true,
+                ..Default::default()
+            };
+            opts.args.insert(
+                "sessionId".into(),
+                serde_json::json!(format!("native-{id}")),
+            );
+            if let Some(source) = source {
+                opts.args.insert("resume".into(), serde_json::json!(source));
+            }
+            opts
+        };
+        dm::AgentAdapter::start(&bridged, request("first", None))
+            .await
+            .expect("A launch");
+        accounts
+            .select(Vendor::Claude, Some(&b.id))
+            .expect("select B");
+        dm::AgentAdapter::start(&bridged, request("second", None))
+            .await
+            .expect("B launch");
+        dm::AgentAdapter::start(&bridged, request("fork", Some("native-first")))
+            .await
+            .expect("A fork");
+        dm::AgentAdapter::start(&bridged, request("first", Some("native-first")))
+            .await
+            .expect("A resume");
+        let mut seeded = request("first-prompt-rewind", None);
+        seeded.provider_account_source = Some("first".into());
+        dm::AgentAdapter::start(&bridged, seeded)
+            .await
+            .expect("A zero-context continuation");
+        let seen = inner.starts.lock().unwrap().clone();
+        assert!(seen.iter().all(|opts| opts.isolated_provider_account));
+        assert!(std::path::Path::new(&seen[0].env["CLAUDE_CONFIG_DIR"]).ends_with(&a.id));
+        assert!(std::path::Path::new(&seen[1].env["CLAUDE_CONFIG_DIR"]).ends_with(&b.id));
+        assert_eq!(
+            seen[2].env["CLAUDE_CONFIG_DIR"],
+            seen[0].env["CLAUDE_CONFIG_DIR"]
+        );
+        assert_eq!(
+            seen[3].env["CLAUDE_CONFIG_DIR"],
+            seen[0].env["CLAUDE_CONFIG_DIR"]
+        );
+        assert_eq!(
+            seen[4].env["CLAUDE_CONFIG_DIR"],
+            seen[0].env["CLAUDE_CONFIG_DIR"]
+        );
+        assert!(!seen[4].args.contains_key("resume"));
+        for key in [
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "Claude_Config_Dir",
+        ] {
+            let mut opts = request(&format!("bad-{key}"), None);
+            opts.env.insert(key.into(), "synthetic-override".into());
+            assert!(dm::AgentAdapter::start(&bridged, opts).await.is_err());
+        }
+        let mut cli_override = request("bad-cli", None);
+        cli_override
+            .args
+            .insert("cliArgs".into(), serde_json::json!(["--settings", "{}"]));
+        assert!(dm::AgentAdapter::start(&bridged, cli_override)
+            .await
+            .is_err());
+        let mut untrusted = request("untrusted", Some("native-first"));
+        untrusted.owner_local = false;
+        untrusted.native_account_authorized = false;
+        assert!(dm::AgentAdapter::start(&bridged, untrusted).await.is_err());
+        assert_eq!(
+            inner.starts.lock().unwrap().len(),
+            5,
+            "refused requests reached the vendor"
+        );
+        accounts.select(Vendor::Claude, None).unwrap();
+        dm::AgentAdapter::start(&bridged, request("ambient-new", None))
+            .await
+            .unwrap();
+        accounts.select(Vendor::Claude, Some(&b.id)).unwrap();
+        accounts.retire(Vendor::Claude, &b.id).unwrap();
+        dm::AgentAdapter::start(&bridged, request("after-retire", None))
+            .await
+            .unwrap();
+        dm::AgentAdapter::start(&bridged, request("second", Some("native-second")))
+            .await
+            .unwrap();
+        let seen = inner.starts.lock().unwrap();
+        assert!(!seen[5].isolated_provider_account && !seen[6].isolated_provider_account);
+        assert_ne!(
+            seen[5].env["CLAUDE_CONFIG_DIR"],
+            seen[0].env["CLAUDE_CONFIG_DIR"]
+        );
+        assert_ne!(
+            seen[5].env["CLAUDE_CONFIG_DIR"],
+            seen[1].env["CLAUDE_CONFIG_DIR"]
+        );
+        assert_eq!(
+            seen[5].env["CLAUDE_CONFIG_DIR"],
+            seen[6].env["CLAUDE_CONFIG_DIR"]
+        );
+        assert_eq!(
+            seen[7].env["CLAUDE_CONFIG_DIR"],
+            seen[1].env["CLAUDE_CONFIG_DIR"]
+        );
+    }
+
+    #[tokio::test]
+    async fn quota_bridge_preserves_the_pinned_accounts_cache_after_a_native_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = crate::provider_accounts::ProviderAccounts::new(dir.path().join("state"));
+        let a = accounts.create(Vendor::Codex, "A").unwrap();
+        let b = accounts.create(Vendor::Codex, "B").unwrap();
+        accounts.select(Vendor::Codex, Some(&a.id)).unwrap();
+        let launch = accounts
+            .prepare(Vendor::Codex, "quota-a", None, dir.path(), true, true)
+            .unwrap();
+        accounts.select(Vendor::Codex, Some(&b.id)).unwrap();
+        let quota = serde_json::from_value(serde_json::json!({ "measuredAt": "2026-11-06T00:00:00Z", "available": true, "windows": [{ "id": "weekly", "usedPercent": 95 }] })).unwrap();
+        let inner = Arc::new(RecordingSession::default());
+        *inner.quota.lock().unwrap() = Some(Ok(quota));
+        let session = BridgedSession {
+            inner: inner.clone(),
+            can_set_model: false,
+            tools: None,
+            provider: None,
+            account_custody: Some(Arc::new(AccountCustody {
+                store: accounts.clone(),
+                launch,
+                native_id: Mutex::new(None),
+            })),
+        };
+        let measured = dm::AgentSession::read_quota(&session).await.unwrap();
+        assert_eq!(
+            accounts.quota(Vendor::Codex, &a.id).unwrap().as_ref(),
+            Some(&measured)
+        );
+        assert!(accounts.quota(Vendor::Codex, &b.id).unwrap().is_none());
+        *inner.quota.lock().unwrap() = Some(Err("native RPC failed".into()));
+        assert!(dm::AgentSession::read_quota(&session).await.is_err());
+        assert_eq!(
+            accounts.quota(Vendor::Codex, &a.id).unwrap().as_ref(),
+            Some(&measured)
+        );
+        assert!(accounts.quota(Vendor::Codex, &b.id).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn account_controls_trusted_planning_preserves_managed_custody_and_fixed_cli_fence() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let accounts = crate::provider_accounts::ProviderAccounts::new(&state);
+        let account = accounts.create(Vendor::Claude, "Planner").unwrap();
+        accounts.select(Vendor::Claude, Some(&account.id)).unwrap();
+        let inner = Arc::new(RecordingAdapter::default());
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(crate::providers::ProvidersStore::new(&state)));
+        let plan = |id: &str| dm::SpawnOptions {
+            session_id: Some(id.into()),
+            native_account_authorized: true,
+            tool_free_planning: true,
+            permission_mode: Some("plan".into()),
+            args: std::collections::BTreeMap::from([
+                ("noTools".into(), serde_json::json!(true)),
+                ("persistSession".into(), serde_json::json!(false)),
+                (
+                    "cliArgs".into(),
+                    serde_json::json!(["--tools", "", "--strict-mcp-config", "--safe-mode"]),
+                ),
+            ]),
+            ..Default::default()
+        };
+        dm::AgentAdapter::start(&bridged, plan("internal-plan"))
+            .await
+            .expect("trusted plan must keep the selected account and no-tools fence");
+        {
+            let seen = inner.starts.lock().unwrap();
+            assert!(seen[0].isolated_provider_account);
+            assert!(seen[0].env["CLAUDE_CONFIG_DIR"].ends_with(&account.id));
+            assert_eq!(seen[0].args["cliArgs"], plan("unused").args["cliArgs"]);
+        }
+        let mut forged = plan("wire-like-plan");
+        forged.tool_free_planning = false;
+        assert!(dm::AgentAdapter::start(&bridged, forged).await.is_err());
+        let mut changed = plan("changed-plan");
+        changed
+            .args
+            .insert("cliArgs".into(), serde_json::json!(["--settings", "{}"]));
+        assert!(dm::AgentAdapter::start(&bridged, changed).await.is_err());
+        assert_eq!(inner.starts.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn account_controls_quota_cache_failure_is_a_failed_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let accounts = crate::provider_accounts::ProviderAccounts::new(&state);
+        let account = accounts.create(Vendor::Codex, "Work").unwrap();
+        accounts.select(Vendor::Codex, Some(&account.id)).unwrap();
+        let launch = accounts
+            .prepare(Vendor::Codex, "quota", None, dir.path(), true, true)
+            .unwrap();
+        std::fs::write(state.join("provider-accounts/quota"), "blocked").unwrap();
+        let inner = Arc::new(RecordingSession::default());
+        *inner.quota.lock().unwrap() = Some(Ok(serde_json::from_value(serde_json::json!({
+            "measuredAt": "2026-11-06T00:00:00Z", "available": true, "windows": []
+        }))
+        .unwrap()));
+        let session = BridgedSession {
+            inner,
+            can_set_model: false,
+            tools: None,
+            provider: None,
+            account_custody: Some(Arc::new(AccountCustody {
+                store: accounts,
+                launch,
+                native_id: Mutex::new(None),
+            })),
+        };
+        assert!(
+            dm::AgentSession::read_quota(&session).await.is_err(),
+            "unsaved account quota must not report success"
+        );
+    }
+
+    #[tokio::test]
+    async fn corrected_native_identity_is_bound_before_an_event_or_session_id_is_exposed() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let accounts = crate::provider_accounts::ProviderAccounts::new(&state);
+        let a = accounts.create(Vendor::Claude, "A").unwrap();
+        let b = accounts.create(Vendor::Claude, "B").unwrap();
+        accounts.select(Vendor::Claude, Some(&a.id)).unwrap();
+        let inner = Arc::new(RecordingAdapter {
+            keep_events: true,
+            ..Default::default()
+        });
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(crate::providers::ProvidersStore::new(&state)));
+        let mut started = dm::AgentAdapter::start(
+            &bridged,
+            dm::SpawnOptions {
+                session_id: Some("late-native-session".into()),
+                owner_local: true,
+                native_account_authorized: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        accounts.select(Vendor::Claude, Some(&b.id)).unwrap();
+        *inner.native_ids.lock().unwrap()[0].lock().unwrap() = Some("corrected-native-id".into());
+        inner.sinks.lock().unwrap()[0].emit(
+            cadre_protocol::generated::EventKind::Status,
+            serde_json::json!({"status":"ready"}),
+        );
+        use futures::StreamExt as _;
+        started.events.next().await.unwrap().unwrap();
+        let pinned = accounts
+            .transcript_home(Vendor::Claude, None, Some("corrected-native-id"))
+            .unwrap()
+            .unwrap();
+        assert!(pinned.ends_with(&a.id));
+        *inner.native_ids.lock().unwrap()[0].lock().unwrap() = Some("another-native-id".into());
+        assert_eq!(
+            started.session.vendor_session_id().as_deref(),
+            Some("corrected-native-id"),
+            "a synchronous accessor must return only an already-claimed alias"
+        );
+        inner.sinks.lock().unwrap()[0].emit(
+            cadre_protocol::generated::EventKind::Status,
+            serde_json::json!({"status":"ready"}),
+        );
+        started.events.next().await.unwrap().unwrap();
+        assert_eq!(
+            started.session.vendor_session_id().as_deref(),
+            Some("another-native-id")
+        );
+        assert_eq!(
+            accounts
+                .transcript_home(Vendor::Claude, None, Some("another-native-id"))
+                .unwrap(),
+            Some(pinned)
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn late_native_alias_custody_does_not_block_the_async_executor() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let accounts = crate::provider_accounts::ProviderAccounts::new(&state);
+        let account = accounts.create(Vendor::Claude, "Synthetic").unwrap();
+        accounts.select(Vendor::Claude, Some(&account.id)).unwrap();
+        let inner = Arc::new(RecordingAdapter {
+            keep_events: true,
+            ..Default::default()
+        });
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(crate::providers::ProvidersStore::new(&state)));
+        let mut started = dm::AgentAdapter::start(
+            &bridged,
+            dm::SpawnOptions {
+                session_id: Some("chat".into()),
+                owner_local: true,
+                native_account_authorized: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(state.join("provider-accounts/.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let (release, wait) = std::sync::mpsc::channel();
+        // The watchdog releases a broken synchronous implementation so the regression cannot hang.
+        let holder = std::thread::spawn(move || {
+            let watchdog = wait
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .is_err();
+            lock.unlock().unwrap();
+            watchdog
+        });
+        *inner.native_ids.lock().unwrap()[0].lock().unwrap() = Some("late-alias".into());
+        inner.sinks.lock().unwrap()[0].emit(
+            cadre_protocol::generated::EventKind::Status,
+            serde_json::json!({"status":"ready"}),
+        );
+        use futures::StreamExt as _;
+        let event = started.events.next();
+        let heartbeat = async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            let _ = release.send(());
+        };
+        let (event, ()) = tokio::join!(event, heartbeat);
+        event.unwrap().unwrap();
+        assert!(
+            !holder.join().unwrap(),
+            "alias registration blocked the executor until the OS watchdog released the lock"
+        );
+        assert_eq!(
+            started.session.vendor_session_id().as_deref(),
+            Some("late-alias")
+        );
+    }
+
+    #[tokio::test]
+    async fn rejected_binding_overrides_do_not_seal_or_pin_an_unused_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let accounts = crate::provider_accounts::ProviderAccounts::new(&state);
+        let account = accounts.create(Vendor::Claude, "Unused").unwrap();
+        accounts.select(Vendor::Claude, Some(&account.id)).unwrap();
+        let inner = Arc::new(RecordingAdapter::default());
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(crate::providers::ProvidersStore::new(&state)));
+        for key in [
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "Claude_Config_Dir",
+            "cliArgs",
+        ] {
+            let mut opts = dm::SpawnOptions {
+                session_id: Some(key.into()),
+                owner_local: true,
+                ..Default::default()
+            };
+            if key == "cliArgs" {
+                opts.args
+                    .insert(key.into(), serde_json::json!(["--settings", "{}"]));
+            } else {
+                opts.env.insert(
+                    key.into(),
+                    dir.path()
+                        .join("synthetic-override")
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+            assert!(dm::AgentAdapter::start(&bridged, opts).await.is_err());
+            assert!(
+                !accounts.list().unwrap().accounts[0].sealed,
+                "refused {key} sealed an unused account"
+            );
+            assert!(
+                accounts
+                    .transcript_home(Vendor::Claude, Some(key), None)
+                    .unwrap()
+                    .is_none(),
+                "refused {key} published a session pin"
+            );
+        }
+        assert!(inner.starts.lock().unwrap().is_empty());
+        accounts
+            .login(Vendor::Claude, &account.id, |_| Ok(()))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unmanaged_or_identityless_launch_cannot_point_at_a_protected_account_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let accounts = crate::provider_accounts::ProviderAccounts::new(&state);
+        let account = accounts.create(Vendor::Claude, "A").unwrap();
+        let protected_home = state.join("provider-accounts/claude").join(&account.id);
+        let inner = Arc::new(RecordingAdapter::default());
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(crate::providers::ProvidersStore::new(&state)));
+        for id in [None, Some("unauthorized".into())] {
+            for home_key in ["CLAUDE_CONFIG_DIR", "Claude_Config_Dir"] {
+                assert!(dm::AgentAdapter::start(
+                    &bridged,
+                    dm::SpawnOptions {
+                        session_id: id.clone(),
+                        env: [(home_key.into(), protected_home.to_str().unwrap().into())].into(),
+                        owner_local: false,
+                        ..Default::default()
+                    }
+                )
+                .await
+                .is_err());
+            }
+        }
+        assert!(inner.starts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn trusted_internal_native_account_probe_receives_no_owner_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let accounts = crate::provider_accounts::ProviderAccounts::new(&state);
+        let a = accounts.create(Vendor::Claude, "A").unwrap();
+        accounts.select(Vendor::Claude, Some(&a.id)).unwrap();
+        let inner = Arc::new(RecordingAdapter::default());
+        let bridged = BridgedAdapter::new(Arc::clone(&inner) as Arc<dyn ad::AgentAdapter>, false)
+            .with_providers(Arc::new(crate::providers::ProvidersStore::new(&state)))
+            .with_agent_tools(Arc::new(crate::agent_tools::AgentTools::new("m-1")));
+        dm::AgentAdapter::start(
+            &bridged,
+            dm::SpawnOptions {
+                session_id: Some("provider-probe-test".into()),
+                native_account_authorized: true,
+                owner_local: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let seen = inner.starts.lock().unwrap();
+        assert!(seen[0].isolated_provider_account);
+        assert!(std::path::Path::new(&seen[0].env["CLAUDE_CONFIG_DIR"]).ends_with(&a.id));
+        assert!(seen[0].mcp_servers.is_empty());
+        assert!(seen[0].daemon_tool_server.is_none());
     }
 
     /// **A binding that names its own endpoint does not get to keep the machine's token.**
@@ -1898,11 +2962,29 @@ mod tests {
     /// `cadre-daemon`'s does not, which is one more place the two shapes differ.
     #[derive(Debug, Default)]
     struct RecordingSession {
+        quota: Mutex<Option<Result<cadre_protocol::generated::ProviderQuota, String>>>,
         seen: std::sync::Mutex<Vec<String>>,
+        native_id: Arc<Mutex<Option<String>>>,
     }
 
     #[async_trait::async_trait]
     impl ad::AgentSession for RecordingSession {
+        fn can_read_quota(&self) -> bool {
+            self.quota.lock().unwrap().is_some()
+        }
+        async fn read_quota(
+            &self,
+        ) -> Result<cadre_protocol::generated::ProviderQuota, ad::AdapterError> {
+            self.quota
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| Err("quota unavailable".into()))
+                .map_err(ad::AdapterError::Other)
+        }
+        fn vendor_session_id(&self) -> Option<String> {
+            self.native_id.lock().unwrap().clone()
+        }
         async fn send(&self, text: &str) -> Result<(), ad::AdapterError> {
             self.seen.lock().unwrap().push(format!("send:{text}"));
             Ok(())
@@ -1942,6 +3024,8 @@ mod tests {
             inner: Arc::clone(&inner) as Arc<dyn ad::AgentSession>,
             can_set_model: false,
             tools: None,
+            provider: None,
+            account_custody: None,
         };
         dm::AgentSession::respond_permission(
             &session,
@@ -1974,6 +3058,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_live_bridge_revokes_sends_models_and_approvals_when_its_provider_is_disabled() {
+        use dm::AgentSession as _;
+        let inner = Arc::new(RecordingSession::default());
+        let gate = Arc::new(crate::provider_gate::ProviderGate::new());
+        let session = BridgedSession {
+            inner: inner.clone(),
+            can_set_model: true,
+            tools: None,
+            provider: Some((gate.clone(), cadre_protocol::generated::Vendor::Claude)),
+            account_custody: None,
+        };
+        session.send("on").await.unwrap();
+        gate.set(vec![(
+            cadre_protocol::generated::Vendor::Claude,
+            "plugin off".into(),
+        )]);
+        assert!(session.send("off").await.is_err());
+        assert!(session.set_model("off").await.is_err());
+        assert!(session
+            .respond_permission("r1", dm::Decision::Allow, dm::ApprovalScope::Once, None)
+            .await
+            .is_err());
+        assert_eq!(*inner.seen.lock().unwrap(), vec!["send:on"]);
+        // Teardown must remain possible even while all provider operations are revoked.
+        session.stop().await.unwrap();
+        gate.set(vec![]);
+        session.send("back").await.unwrap();
+        assert_eq!(*inner.seen.lock().unwrap(), vec!["send:on", "send:back"]);
+    }
+
+    #[tokio::test]
     async fn a_session_that_cannot_change_model_says_so_while_still_delegating() {
         // Registration says "no", so the manager prices a model change as a T1 restart — but the
         // call itself is not intercepted here. If it were, a registration mistake would be
@@ -1983,6 +3098,8 @@ mod tests {
             inner: Arc::clone(&inner) as Arc<dyn ad::AgentSession>,
             can_set_model: false,
             tools: None,
+            provider: None,
+            account_custody: None,
         };
         assert!(!dm::AgentSession::can_set_model(&session));
         dm::AgentSession::set_model(&session, "opus")

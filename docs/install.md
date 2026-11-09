@@ -23,7 +23,7 @@ signs in for you and never stores your vendor credentials. Install at least one:
 
 | Agent | Install | CADRE looks for |
 | --- | --- | --- |
-| **Claude Code** | <https://docs.claude.com/en/docs/claude-code/setup> | `claude` on your `PATH`, the native `~/.local/bin` install, or an absolute path in `CADRE_CLAUDE_PATH` |
+| **Claude Code** | <https://docs.claude.com/en/docs/claude-code/setup> | `claude` on your `PATH`, the native `~/.local/bin` install, or an absolute path in `CADRE_CLAUDE_PATH`. On Windows an `npm i -g @anthropic-ai/claude-code` install works as-is: the app starts the `claude.exe` that npm's `claude.cmd` runs, because it cannot start the `.cmd` itself |
 | **Codex CLI** | <https://developers.openai.com/codex/cli/> | `codex` on your `PATH` (or an absolute path in `CADRE_CODEX_PATH`) |
 
 Each has a minimum supported build, and newer builds are fine. The minimums, and what CADRE does
@@ -33,9 +33,28 @@ Sign in to it the way you normally would, and check that it works in a terminal 
 subscription or API key it uses is what CADRE's sessions use. Gemini also appears in the app but
 is **experimental** in this alpha: see [known limitations](./known-limitations.md#vendors).
 
+**Game Library** is bundled and enabled through the Plugin Store. Folder review needs an updated daemon with read-only project inspection and machine-owner access. Godot starters require Godot 4 to run; dependency-free Web starters open in a browser. Creating/adopting a game starts no agent. See [Game Library](./user-guide.md#game-library-starters-and-existing-folders).
+
+**Game Design** is an optional bundled plugin. Enable it in the Plugin Store, then open it from a project or chat. It uses the existing Node service runtime and needs a game created or adopted by Game Library (or Game Ideas). No model, account or engine launch is needed to edit files. See [Game Design](./user-guide.md#game-design-in-project-files). The same package includes [Game Assets](./user-guide.md#game-assets-requirements-and-file-evidence); update both the client and daemon for its catalogue and [Toolbox](./user-guide.md#toolbox-drafts-and-local-result-versions) methods. Toolbox uses the same Node runtime and needs no additional provider account to save drafts or local snapshots.
+**Game Build** is bundled and optional in the Plugin Store. Flow/skill authoring and the Builds board need no model call; update Cadre and the plugin for native journal observations, text morning exports and report imports. Native observations require a connected local-owner registered project. Individual packaged-skill controls require an updated daemon; prepared work uses a normal chat provider when you press Send. See [Game Build](./user-guide.md#game-build-flows-skills-and-recipes). The project-scoped **Run Game Build** editor needs an updated macOS/Linux daemon, Git, a clean named branch and your installed Claude/Codex provider. Programs run as your local account with ordinary provider approvals; choose explicit check executables and arguments before accepting an unattended run. Native capture evidence, exact playable handoff and vision appraisals additionally require macOS and matching current Game Preview, Phone Check and Game Build plugins. Vision appraisals require an installed configured Claude provider and an explicit model; every paid turn requires its own host confirmation. See [coordinated execution](./user-guide.md#coordinated-build-execution).
+
+**Game Ideas** is bundled and can be enabled in the Plugin Store. Its text assistance requires an updated daemon advertising idea support and an enabled Claude model in that machine’s **Prompt enhancement** settings. Browsing/editing a brief needs no separate account. A Godot handover creates starter files without launching Godot; install Godot to run the game. See [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project).
+
+To use conversation rewind, update both the desktop app and the engine on the chat's machine.
+An older engine cannot provide recovery; update it if the preview never answers. Rewind
+captures bounded file checkpoints for new managed turns on macOS/Linux; older turns and Windows
+keep project files unchanged. See [the rewind guide](./user-guide.md#rewinding-a-conversation).
+
+Running a command from an assistant reply on Windows needs an updated desktop and engine,
+and an explicitly unsandboxed daemon. It uses installed Git Bash (machine before user install)
+or system Windows PowerShell; no separate shell download is required for the fallback.
+The current Windows sandbox cannot preserve PTY handles, so its default protected launch refuses
+these commands. See [reply commands](./user-guide.md#reading-what-the-agent-did).
+
 You **do** need Node.js 22 or newer for Claude sessions: CADRE drives Claude through Anthropic's
-Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. CADRE does not
-bundle Node. It uses the one on your `PATH`, or the setup tutorial's **Node runtime** page fetches
+Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. The installer
+ships the SDK itself (as `claude-host/host.mjs`, beside the app), so there is nothing else to
+install for Claude beyond Claude Code and Node. CADRE does not bundle Node. It uses the one on your `PATH`, or the setup tutorial's **Node runtime** page fetches
 one into CADRE's own state directory for CADRE alone, leaving your system untouched. You can change
 which Node it uses at any time under **Settings → This machine → Node runtime**.
 Its executable selector follows the same format as the agent providers: choose automatic
@@ -44,10 +63,16 @@ discovery, CADRE's downloaded runtime, or a custom executable path.
 For a Codex CLI with managed-daemon support, **Settings → This machine → Agents → Codex**
 offers **Restart Codex app-server daemon**. It uses the Codex executable selected for that machine.
 
+The notification inbox in the workspace rail works without OS notification permission. Desktop
+alerts require OS permission, and app badges depend on platform support; see
+[notifications](./user-guide.md#being-told-when-a-session-needs-you).
+
 On a fresh desktop launch, a full-app tutorial walks through Appearance, Daemon, Node runtime, Agents,
-and Import sessions. Choose language, mode and theme first; other appearance preferences remain in Settings. Daemon and runtime status include version information. Choose an
-agent on the left and configure its connection on the right. Import only the local
-session folders you select, or finish without importing. Existing resources are recognized.
+and Import sessions. Choose English, Simplified Chinese or Japanese (日本語), or follow your device
+with System. Choose mode and theme on that first page too; other appearance preferences remain in Settings. Daemon and runtime status include version information. Choose an
+agent on the left and configure its connection on the right. Import sessions has an **Auto
+register** switch, on for a new install and off for one upgraded from an earlier version: on, every detected local session folder becomes a project when
+setup closes, and so does any detected later; off, import only the folders you select, or none. Existing resources are recognized.
 Close it to set up later; the setup button in **Settings → This machine → General**
 reopens the full tutorial. Local Home offers a setup entry between chats. Upgrading an
 existing installation does not automatically open the tutorial over your work.
@@ -128,6 +153,12 @@ alpha. If the digests differ, delete the file and download it again. If they sti
 
 ### Windows
 
+On Windows, use SDK or ACP mode; sandboxed PTY mode is unsupported. The agent sandbox needs a
+separate, one-time UAC approval: press **Enable sandbox** in Quick Setup's **Daemon** step.
+The same page offers **Uninstall sandbox**, or use
+`cadre sandbox uninstall` before removing the app. Sandbox removal is separate from app removal
+because its Windows account and network filters are shared with Gear Zero and other runtime users.
+
 1. Run `Gear.Cadre_<version>_x64-setup.exe`. It installs for your user only, into
    `%LOCALAPPDATA%\Gear Cadre`, and needs no administrator rights.
 2. **SmartScreen will say "Windows protected your PC".** This is because the installer is not
@@ -185,6 +216,8 @@ this machine**: Engine, then Node.js, then Agent, then Folder. The [README's qui
 start](../README.md#quick-start-about-five-minutes) and the [user guide](./user-guide.md) take
 it from there.
 
+The desktop window opens at 1440 × 900 pixels and can be resized down to 1080 × 680.
+
 The engine **keeps running after you close the window**, so that sessions keep working. It
 stores its state in `~/.cadre` (`%USERPROFILE%\.cadre` on Windows). That directory holds your
 signing keys and account keys in plain files, protected by file permissions only:
@@ -194,7 +227,9 @@ signing keys and account keys in plain files, protected by file permissions only
 
 The app checks for a new version by itself. When one exists, a banner offers **Install and
 restart**, **Later**, and (the first time) **Always install at launch**, which applies later
-updates while the app starts, without asking.
+updates while the app starts, without asking. While the update downloads, the banner shows its
+progress and can cancel it; **Download manually** opens the version's Releases page instead. See
+[Installing an app update](./user-guide.md#installing-an-app-update).
 
 **Updating the app never stops your running sessions.** The engine is a separate process, so it
 survives the app being replaced. A second banner then asks you to restart the engine onto the
@@ -303,13 +338,24 @@ to stderr. The surface:
 | `cadre bindings` | List this machine's relay enrolments. |
 | `cadre machine add` | Enrol this machine into a workspace you already belong to. |
 | `cadre accounts list\|upsert` | The accounts signed in on this machine. |
+| `cadre provider-accounts [--state-dir p] create\|list\|login\|select\|retire` | Isolated Claude/Codex logins; login runs locally. Owner controls and quota are also in Providers. Separate from relay accounts. See [provider accounts](./user-guide.md#separate-provider-login-accounts). |
 | `cadre workspaces [create <name>]` | List or create workspaces. |
 | `cadre invite [list\|revoke <keyId>]` | Mint, list or revoke workspace auth keys (see [§13](#13-adding-people-and-machines)). |
-| `cadre ps [--url <relay-url>]` | Every machine you can reach and the sessions on it. |
-| `cadre attach <sessionId> [--relay-only]` | Join a session that is already running, here or on another machine. |
-| `cadre spawn --vendor claude\|codex [--machine <id>] [--relay-only] …` | Start a session, locally or on another machine through the relay. |
+| `cadre ps [--url <relay-url>] [--account <id>]` | Every machine you can reach and the sessions on it. |
+| `cadre attach <sessionId> [--account <id>] [--relay-only]` | Join a session that is already running, here or on another machine. |
+| `cadre spawn --vendor claude\|codex [--machine <id> [--account <id>]] [--relay-only] …` | Start a session, locally or on another machine through the relay. |
 | `cadre run claude [-- <claude args>]` | Launch the real Claude CLI under an engine-owned terminal, with yours attached. Needs a TTY. Claude only. **Outside the alpha's scope**: terminal (PTY) sessions are [not supported](./known-limitations.md#not-in-the-alpha) in this release. |
 | `cadre uninstall [--purge] [--yes]` | Stop this machine's engine and remove its login entry. `--purge` also deletes the state directory, after naming the keys it holds and asking you to type `delete`. See [uninstall.md](./uninstall.md). |
+
+**Several accounts on one machine.** Every verb that talks to a relay (`ps`, `attach`,
+`spawn --machine`, `invite`, `workspaces`, `machine add`, `login --key`) acts as the active account
+unless `--account <id>` names another (or `--url` names a relay holding exactly one of your
+accounts, which selects that one); `cadre accounts list` prints the ids. With two accounts on
+one relay, `--account` is the only way to choose between them. The account is chosen once, when the
+command starts, so switching accounts in the desktop app does not move a command already running.
+Every account failure exits 1 and names the account: none signed in, an active account that was
+signed out or cannot be chosen, an id this machine does not hold, and a device the relay revoked
+("account <id> was revoked on this device by <relay>" — sign in again with `cadre login`).
 
 **Sharing a machine and managing people are desktop-app features.** There is no `cadre share`
 or `cadre users`: see [known limitations](./known-limitations.md#sharing-is-desktop-app-first).
@@ -354,13 +400,31 @@ $ cadre daemon logs --lines 50      # add --follow to stream new lines
 $ cadre daemon stop
 ```
 
+`daemon start` and `daemon restart` wait up to `--wait` milliseconds (15000 by default) for the
+engine to answer. An engine that has not answered by then is still starting, not failed: the
+command exits 0 and prints `starting` (`"state": "starting"` with `--json`). Run `cadre daemon
+status` to see when it is up, and `cadre daemon logs` if it stays that way: a step of the start
+that runs long writes a `still starting: …` line there. An engine that failed to start makes the
+command exit nonzero instead.
+
 `vendors` lists what this machine can actually launch: a vendor CADRE supports *and* an
 executable it found for it. A supported vendor whose CLI it cannot find is reported on a separate
 line, with the reason.
 
+If Claude is reported unavailable because "the Claude host script was not found", the install is missing the part of CADRE that drives Claude. Installers 0.2.20 to 0.2.22
+shipped without it; reinstall from a newer installer. The desktop app shows the same reason under
+**Claude unavailable** in the new-chat provider menu and at the top of **Settings → This machine →
+Agents → Claude**.
+
 **Nothing supervises an engine started this way.** If it dies, it stays dead. `cadre daemon
 enable` registers it to start at login. Read the `restarts` line it prints, because what it
 promises differs by platform, and `cadre daemon status` prints it again.
+
+The engine requests idle-sleep prevention while managed agent turns and integrated plugin jobs
+are running. Detached Unreal runners own their request until completion or a six-hour limit. Linux needs
+`libsystemd.so.0` and logind permission; failure is recorded in `cadre daemon logs` and does not
+stop a chat. Set `CADRE_KEEP_AWAKE=0` in the engine's environment before starting it to opt out.
+See [sleep prevention](./user-guide.md#keeping-the-working-machine-awake) for scope and OS limits.
 
 ## 11. The desktop app from source
 
@@ -379,8 +443,11 @@ To build an installer:
 pnpm --filter @cadre/client tauri build
 ```
 
-That builds the web bundle, builds and packs the `cadre` sidecar, and writes the installers under
-`packages/client/src-tauri/target/release/bundle/`. A local build has **no updater**: that needs
+That builds the web bundle, builds and packs the `cadre` sidecar and the Claude host
+(`claude-host/host.mjs`, with Anthropic's Agent SDK inlined), and writes the installers under
+`packages/client/src-tauri/target/release/bundle/`. The release build fails if the Claude host is
+missing from the bundle, because an app without it runs with Claude disabled. To build without it
+locally, set `CADRE_BUNDLE_CLAUDE_HOST=0`; a build carrying the release feed URL refuses that. A local build has **no updater**: that needs
 the feed URL and public key that only the release workflow supplies, and without them the app
 contacts nothing. The first Windows build downloads the WiX and NSIS toolchains from
 `github.com`. On a network that cannot reach it, the build fails with a bare `failed to bundle
@@ -460,9 +527,18 @@ can set `private` instead; `deploy/README.md`, "A public deployment", has all th
 
 People then choose **Use a custom relay** in the app's sign-in dialog and enter your domain.
 
+**Clerk is optional for a self-hosted relay.** With no Clerk settings, local email/password
+sign-in stays enabled. Set `CADRE_CLERK_ISSUER`, `CADRE_CLERK_CLIENT_ID` and
+`CADRE_CLERK_CLIENT_SECRET` to enable both methods (`CADRE_API_AUTH_MODE=mixed`), or set
+`CADRE_API_AUTH_MODE=clerk` to allow only Clerk. Register a separate confidential web OAuth
+application for CADRE with the exact redirect URI `<WEB_BASE_URL>/auth/clerk/callback`.
+The official relay uses the Clerk-only deployment policy. See
+[Clerk login](../deploy/README.md#clerk-login) for configuration and existing-account migration.
+
 ## 13. Adding people and machines
 
-People register themselves, at `/register` or in the app, and follow the verification link they
+On the official relay, people sign in with an AlayaLab account through Clerk. On a self-hosted
+relay with local login enabled, people register themselves at `/register` or in the app, and follow the verification link they
 are mailed (on a deployment with verification on; with it off, the account is usable at once and
 nothing below about links applies). The link is valid for 24 hours; a sign-up that is not confirmed
 by then is removed, and its address can be registered again. If someone else registered your
@@ -471,8 +547,8 @@ address and never confirmed it, you do not have to wait: choose **Reclaim it** o
 to the address within an hour. It replaces the unconfirmed account with one under your own password;
 a confirmed account is never replaced. Addresses are not case-sensitive:
 `Ana@example.com` and `ana@example.com` are one account. To bring them into a workspace, the
-desktop app's workspace **Settings → Invite** creates an invite link at a role (admin, member or
-viewer).
+desktop app's **Invite people…**, in the machine switcher's menu, creates an invite link at a role
+(admin, member or viewer).
 
 For a **headless machine**, or from scripts, mint a workspace auth key with the CLI. Sign in as a
 human first (§12), then create a workspace once and mint one key per machine:
@@ -505,8 +581,45 @@ finder a workspace membership, not just a machine, and `cadre login --key` leave
 recipient's shell history. A short `--ttl` limits all three. `deploy/README.md` covers this in
 more depth, including why a relay you hand keys out for needs TLS.
 
+## 14. Gear Zero generation
+
+Gear Zero generation additionally requires a Gear Zero server/account that exposes generated assets, asset generation and coin billing. It uses the existing local macOS account connection; each native chat and build starts with a zero local allowance and requires a reviewed finite grant in Asset Library. For a build, open Asset Library from its original project and select the native build under **Generation budget**. For per-message funding, enable **Review message coins on Send** in the SDK composer’s **Message coins** control. A zero-coin Send records accepted exact words for later spoken review; a nonzero proposal requires its own host confirmation. Message receipts and their spending history live in the same daemon state profile. No separate OAuth setup is added by this feature. To opt into unlimited automatic generation spending, use **Settings → Account → Gear Zero automatic spending** on the local macOS desktop after connecting the account. This is off by default and requires a separate host review naming the account, environment and machine. It applies to the current login across restarts; a changed login needs another review. Disable it in Settings to stop new automatic spending. Finite grants remain the default.
+
 ---
 
 When something breaks, start at [troubleshooting.md](./troubleshooting.md). When you are done with
 it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login auto-start entry,
 `~/.cadre` and what stays on the relay.
+
+Sprite Actions uses the browser's local image/video decoder; no FFmpeg install or new provider key is required. See [supported sources and limits](./user-guide.md#sprite-actions-in-2d-asset-studio). Generated grids use Asset Studio's existing configured image provider and cost confirmation.
+For Asset Studio's native subscription image option on macOS/Linux, install a current Codex CLI
+and sign in to it with ChatGPT. **Check native Codex** verifies sign-in and image capability;
+an API-key Codex account is refused by this route. Gear Zero sign-in is separate. See the
+[image workflow](./user-guide.md#draw-with-the-native-codex-chatgpt-sign-in) for usage and limits.
+### Optional Game Preview
+
+Game Preview is disabled initially. Enable it in the Plugin Store on the local
+Mac desktop, then open it from a project or chat. Play needs an existing static
+HTML export. **Build and preview** additionally requires an installed npm, pnpm,
+yarn or bun and the project’s existing dependencies and `package.json` build
+script. Cadre adds no dependency-install or development-server action; the
+reviewed project script or package manager can itself download or install code.
+The build runs with your owner access, outside a sandbox. Export assets must use
+relative URLs (for Vite, configure `base: "./"`).
+Browser, relay, Windows and Linux connections show an unavailable state. See
+[the player guide](user-guide.md#game-preview) for controls and limits.
+
+Cooperative Live controls require the game to integrate the plugin's bundled
+`live-controls` runtime/skill or the matching versioned contract. This installs
+no engine or build tool and never starts a build or wipes saves automatically.
+Updated build coordinators require a matching daemon and bundled Claude host for [native writer custody](./known-limitations.md#native-writer-custody). An older host cannot confirm managed Claude shutdown, so custody remains fenced.
+
+Source persistence is optional: a cooperative game must declare the supported
+values-file path and the exact source hash used by its build. The Live panel
+provides separate explicit preview/save actions. See
+[Game Preview](user-guide.md#game-preview) for the source-save workflow.
+The optional Project Coordinator plugin uses the installed Cadre daemon and Git. Native worker access uses the same Claude/Codex installation and approvals as ordinary chats; no separate OAuth registration is needed.
+
+### Optional hidden playtests
+
+Phone Check requires the local Mac desktop, configured Node runtime, installed Google Chrome and its enabled plugin browser dependency package. Rebuild bundled packages after updating plugins. The daemon runs its compiled-in checker; the package supplies Playwright, not a project report writer. See [Phone Check](user-guide.md#phone-check-desktop-simulation) for phased checks, native retention and the optional exact-source build path. Exact-source builds do not install or reuse workspace dependencies.

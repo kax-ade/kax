@@ -9,7 +9,7 @@
  * back, the `{ ok, value } | { ok, error }` envelope every result rides in, and the byte ceilings.
  */
 
-import { z } from "zod";
+import { z } from "../zod.js";
 
 export const ASSET_STUDIO_PLUGIN_ID = "cadre.asset-studio";
 export const ASSET_STUDIO_EDITOR_CONTRIBUTION = "cadre.asset-studio.editor";
@@ -23,8 +23,10 @@ export const ASSET_MAX_DOWNLOAD_BYTES = ASSET_MAX_IMAGE_BYTES * 8;
 
 /** The wire verbs the daemon routes, verbatim from `router.rs`'s `METHODS`. */
 export const ASSET_STUDIO_METHODS = [
+  "sprite.targets", "sprite.import",
+  "nativeImages.readiness", "nativeImages.start", "nativeImages.list", "nativeImages.get", "nativeImages.cancel", "nativeImages.discard", "nativeImages.read", "nativeImages.place",
   "transfer.assemble", "resource.list", "resource.inspect", "resource.state", "resource.download", "resource.save", "document.history", "document.download", "document.save",
-  "readiness", "listProjects", "createProject", "getProject", "renameProject", "archiveProject",
+  "readiness", "providerModels", "estimate", "listProjects", "createProject", "getProject", "renameProject", "archiveProject",
   "saveCanvas", "importPath", "accept", "createAsset", "editAsset", "startOperation", "getOperation",
   "cancelOperation", "export", "exportPack", "downloadToken", "download",
 ] as const;
@@ -32,7 +34,9 @@ export type AssetStudioMethod = (typeof ASSET_STUDIO_METHODS)[number];
 
 /** `router.rs`'s write arm, plus the client-only `upload` that stages onto `importPath`. */
 export const WRITE_METHODS: ReadonlySet<AssetStudioMethod | "upload"> = new Set([
-  "transfer.assemble", "resource.save", "document.save",
+  "sprite.import",
+  "nativeImages.readiness", "nativeImages.start", "nativeImages.cancel", "nativeImages.discard", "nativeImages.place",
+  "transfer.assemble", "providerModels", "resource.save", "document.save",
   "createProject", "renameProject", "archiveProject", "saveCanvas", "upload", "importPath", "accept",
   "createAsset", "editAsset", "startOperation", "cancelOperation", "export", "exportPack",
 ]);
@@ -47,7 +51,7 @@ export type StudioErrorMsg = z.infer<typeof StudioError>;
 
 /** Every `plugin.result.result` the daemon sends for this plugin. */
 export const StudioResult = z.union([
-  z.object({ ok: z.literal(true), value: z.unknown() }),
+  z.object({ ok: z.literal(true), value: z.unknown().optional() }),
   z.object({ ok: z.literal(false), error: StudioError }),
 ]);
 export type StudioResultMsg = z.infer<typeof StudioResult>;

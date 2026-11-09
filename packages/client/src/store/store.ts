@@ -1,6 +1,6 @@
 import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
 import { parseQuickSetup, type QuickSetupProgress } from "./quickSetup.js";
-import { loadForkDrafts, type ForkDraft, type ForkDraftMap } from "./forkDrafts.js";
+import { durableForkDrafts, loadForkDrafts, type ForkDraft, type ForkDraftMap } from "./forkDrafts.js";
 import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
 import { carryPromotedName, forgetLocalProjectName, loadLocalProjectNames, renameLocalProject, type LocalProjectNames } from "./localProjects.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -12,6 +12,7 @@ import type {
   MachineModel,
   MachinePermission,
   MachinePluginStateMsg,
+  MentionRef,
   NodeRuntimeResolutionMsg,
   OrgEvent,
   OrgTree,
@@ -43,12 +44,14 @@ import {
   type MachinePluginCapability,
   type MachineRow,
   type PromptEnhancementSnapshot,
+  type ComputerUseSnapshot,
   type JoinedServer,
   type PinnedWorkspace,
   type RelayContext,
   type RelayReachability,
   type SessionHistorySlice,
 } from "./context.js";
+import { evictedHistorySlice, historyEventBytes, historyEvictions, historySliceBytes, HISTORY_SESSION_MAX_BYTES, HISTORY_TOTAL_MAX_BYTES } from "./historyBudget.js";
 import type { RelaySnapshot } from "./relaySnapshot.js";
 import {
   DEFAULT_MACHINE_SESSION_VIEW,
@@ -58,6 +61,7 @@ import {
   type MachineSessionView,
 } from "./machineSessionView.js";
 import { loadRoundMemory, rememberRound, type RoundMemory } from "./roundMemory.js";
+import { clampSessionSidebarWidth, SESSION_SIDEBAR_DEFAULT_WIDTH } from "./sessionSidebar.js";
 import {
   emptySelectionMemory,
   forgetContext,
@@ -74,6 +78,7 @@ import {
 } from "./selectionMemory.js";
 import { readPluginWidgetPrefs, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import { migratedPluginId, migratedPluginThemeId } from "../plugins/builtinPluginIds.js";
+import { CORE_PLUGIN_IDS } from "../plugins/corePlugins.js";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
 import {
   clearDraft,
@@ -90,11 +95,13 @@ import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { DEFAULT_THEME } from "../theme/builtins/index.js";
 import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
+import { DEFAULT_REPLY_LANGUAGE, isReplyLanguageSetting, type ReplyLanguageSetting } from "./replyLanguage.js";
 import { DEFAULT_LOG_LEVEL, isLogLevel, type LogLevel } from "../components/transcript/levels.js";
 import { DEFAULT_NOTIFICATION_MODE, isNotificationMode, type NotificationMode } from "../notifications/mode.js";
-import { loadHiddenModelSources, type HiddenModelSources, type ModelSourceTag } from "../components/modelSources.js";
+import { DEFAULT_STALL_MINUTES, isStallMinutes } from "../components/transcript/stall.js";
+import { loadHiddenModelSources, loadHiddenModels, withHiddenModels, type HiddenModelSources, type HiddenModels, type ModelSourceTag } from "../components/modelSources.js";
 import { DEFAULT_EFFORT, loadEffortByVendor, type EffortByVendor } from "../components/effort.js";
-import { keptFolderAdditions } from "../components/keptFolders.js";
+import { keepsUpgradedFolders, keptFolderAdditions } from "../components/keptFolders.js";
 import {
   DEFAULT_SUMMARY_CARD_PREFS,
   loadSummaryCardPrefs,
@@ -114,6 +121,7 @@ import {
 import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
 import type { CredentialStore, ResolvedCredentials } from "./credentials.js";
 import { SETTINGS_DOC, type ConfigStore } from "./configStore.js";
+import { isVersion } from "../../scripts/changelog.mjs";
 
 export type { ConnectionState } from "./context.js";
 
@@ -125,7 +133,7 @@ export type { ConnectionState } from "./context.js";
  * member would arrive as `undefined`, typed as a `string`, and `useKeybindings` would then compare
  * every keypress against it.
  */
-export interface KeyBindings { navBack: string; navForward: string; openSearch: string; closeSession: string }
+export interface KeyBindings { navBack: string; navForward: string; openSearch: string; closeSession: string; toggleSidebar: string; toggleRailAutoHide: string; enhancePrompt: string }
 
 /**
  * A command of this session's that did not take effect.
@@ -146,12 +154,43 @@ export interface KeyBindings { navBack: string; navForward: string; openSearch: 
  * erase another's only surviving draft, and one session's failure overwrite another's - so the
  * mechanism that exists to stop text disappearing would be the thing that lost it.
  */
+/**
+ * A take-over that has to stop a process outside CADRE, per session.
+ *
+ * Held in the store rather than in the pane because "one stop per session at a time" is a property
+ * of the session, not of a view: the overlay over the composer and the terminal note both send
+ * `session.takeover`, a session can be open in two panes, and a guard local to one of them would
+ * guard none of the others. The daemon refuses an overlapping stop too (`stopInProgress`); this is
+ * what keeps the client from asking.
+ */
+export interface TakeoverStop {
+  /** Sent and not yet answered: the daemon is asking the process to stop and waiting for it. */
+  pending?: { clientMsgId: string; kill: boolean };
+  /**
+   * The daemon's sentence for the last graceful stop that failed in a way a forced stop can end
+   * (`takeover: "stopFailed"`). Present is what offers "Force stop".
+   */
+  forceable?: string;
+  /**
+   * The occupant's pid when the stop failed. The offer is about *that* process: if the session is
+   * still occupied but by another one, the failure says nothing about it and is dropped.
+   */
+  pid?: number;
+}
+
 export interface SendFailure {
   sessionId: string;
+  /** Correlates a single failed input; aggregate or command notices omit it. */
+  clientMsgId?: string;
   /** What did not take effect, in the user's terms ("Your message", "Your keystrokes"). */
   what: string;
   /** The exact text that was typed, when there was one. */
   draft?: string;
+  /**
+   * The people the draft @-mentioned, so sending it again by hand mentions them again. Absent where
+   * the failed send carried none, and on every notice whose draft is not a chat message.
+   */
+  draftMentions?: readonly MentionRef[];
   /**
    * Why, when the daemon said. Present exactly for a command that *was* delivered and refused;
    * absent means it never left, which is the only case the connection can be blamed for.
@@ -210,6 +249,25 @@ export const DEFAULT_KEYBINDINGS: KeyBindings = {
     ever closes the *view* of a chat: the session keeps running and stays in the sidebar.
   */
   closeSession: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Meta+w" : "Ctrl+w",
+  /*
+    Hide or show the session column: Cmd+B on macOS, Ctrl+B elsewhere - the chord Codex and VS Code
+    both give their sidebar, and the one VS Code's own workbench answers inside this window, which is
+    why `useKeybindings` claims it in the capture phase.
+  */
+  toggleSidebar: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Meta+b" : "Ctrl+b",
+  /*
+    Auto-hide or pin the workspace rail (frameless design, 2026-10-27, §6): the chat-list chord plus
+    Alt, so the two collapsible columns sit on neighbouring keys.
+  */
+  toggleRailAutoHide: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Meta+Alt+b" : "Ctrl+Alt+b",
+  /*
+    The composer's Enhance prompt (#1001): Cmd+Shift+E on macOS, Ctrl+Shift+E elsewhere. `E` in upper
+    case because Shift is held, which is what `eventToCombo` records. Answered by the composer the
+    reader is in rather than by `useKeybindings`, so a split editor's other pane does not hear it --
+    and while it is the default, either modifier still works, as the shortcut always has
+    (`matchesEnhanceShortcut`).
+  */
+  enhancePrompt: typeof navigator !== "undefined" && /Mac/i.test(navigator.platform) ? "Meta+Shift+E" : "Ctrl+Shift+E",
 };
 
 /** How many past queries the recent list keeps. Long enough to be useful, short enough to scan. */
@@ -373,6 +431,10 @@ export interface SessionState {
    */
   installedPlugins?: string[];
   zeroPluginsSplitVersion?: number;
+  /** `1` once the Git plugin has been added to an existing installed set (see the loader). */
+  gitPanelDefaultVersion?: number;
+  /** `2` once the full core set, including providers, has been added to an existing installed set. */
+  corePluginDefaultVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   /**
@@ -563,6 +625,17 @@ export interface SessionState {
   history: Map<string, SessionHistorySlice>;
   /** Loaded edits and round prompts for Review, scoped to context and session; not persisted. */
   roundHistoryViews: Map<string, readonly SessionEventMsg[]>;
+  /**
+   * The sessions whose history the background reader is paging in right now — what the Summary
+   * toggle's "reading history" mark and `plugin.data.sessions.plan`'s `reading` answer read. A new
+   * set per change, so a selector on it publishes.
+   */
+  historyReading: ReadonlySet<string>;
+  /**
+   * The sessions a panel has open (the controller's attach count above zero). The history budget
+   * never evicts one of these: see `historyBudget.ts`.
+   */
+  historyOpen: ReadonlySet<string>;
   /** See {@link RelayContext.liveEventAt} - which of the held events are witnesses to activity. */
   liveEventAt: Map<string, string>;
   presence: Map<string, PresenceViewer[]>;
@@ -598,6 +671,8 @@ export interface SessionState {
   activeDraftMachineId?: string;
   /** Per session, the last command that could not be handed to a transport. See {@link SendFailure}. */
   sendFailures: Map<string, SendFailure>;
+  /** Per session, the take-over stopping its occupying process. See {@link TakeoverStop}. */
+  takeoverStops: Map<string, TakeoverStop>;
   /** The last spawn that produced no session, until dismissed. See {@link SpawnFailure}. */
   spawnFailure?: SpawnFailure;
   /**
@@ -614,6 +689,12 @@ export interface SessionState {
    * would keep the second and lose the first.
    */
   subagentsToOpen: readonly string[];
+  /**
+   * Per session, text waiting to be put into that session's composer the next time its pane is on
+   * screen (#999: a subagent tab's "Ask the parent to message it"). The pane that consumes it puts it
+   * in its composer the way typing would and clears the entry; nothing here ever sends.
+   */
+  composerSeeds: ReadonlyMap<string, string>;
   /**
    * Per session, the last `pty.activity` edge: `false` = the terminal is working now, `true` = quiet.
    *
@@ -665,6 +746,14 @@ export interface SessionState {
    * the session through a daemon that never advertised the capability.
    */
   commands: Map<string, readonly SlashCommand[]>;
+  /**
+   * Sessions whose running agent can take a message mid-turn as a **steer** (#1443).
+   *
+   * From `session.commands.canSteer`, on {@link SessionState.commands}' terms: what this connection
+   * last heard, dropped on disconnect. Absent — a daemon or agent that cannot — means a message sent
+   * mid-turn waits for the turn boundary, and the queue offers no steer controls.
+   */
+  steerable: ReadonlySet<string>;
   /**
    * Per session, the terminal size the last `pty.snapshot` reported - the *binding's* size (§7.3).
    *
@@ -790,6 +879,52 @@ export interface SessionState {
    */
   autoInstallUpdates: boolean;
   /**
+   * The version whose "What's new" was last shown, so the next launch on a newer build shows what
+   * changed since (`WhatsNewOnLaunch`). `undefined` when this launch found no settings document -
+   * a fresh install, which is recorded without showing anything; `null` when a document exists that
+   * predates the field - an existing user upgrading, who is shown the current version's notes.
+   */
+  lastSeenVersion: string | null | undefined;
+  /**
+   * The language agents are asked to reply in, restated with every message (#1383). `off` sends
+   * nothing. See `replyLanguage.ts` for why it is restated and why it is the app's setting.
+   */
+  replyLanguage: ReplyLanguageSetting;
+  /**
+   * Whether the local workspace **registers detected folders by itself**: every folder a local
+   * session ran in that no project holds becomes a project as soon as it is seen, with no import
+   * click, and so does every folder that appears later.
+   *
+   * Chosen on the quick setup's *Import sessions* step. **On for a fresh install, off for an
+   * upgraded one**: an install that already had settings chose what to import by hand, and on a
+   * machine shared with a workspace a registered folder may publish its conversations, so turning
+   * this on for it silently would publish what it had deliberately left out. Off, the workspace lists
+   * only what the person created or imported, which is #944's empty start. Nothing runs while the
+   * setup is still to be shown or open (`useAutoRegisterFolders`), so a fresh install can turn it off
+   * before a single folder is registered.
+   */
+  autoRegisterFolders: boolean;
+  /**
+   * The detected folders {@link autoRegisterFolders} has already acted on, as
+   * `JSON.stringify([machineId, path])`, so each one is registered **at most once**.
+   *
+   * Without it a project removed by hand would come straight back: its sessions are still on disk,
+   * so the folder is detected again the moment it stops being a project. Recorded whether the
+   * register worked or not, for the same reason — a folder the daemon refuses is not retried in a
+   * loop. Turning the switch off and on again does not clear it: what it remembers is that a folder
+   * was offered, not the switch's position.
+   */
+  autoRegisteredFolders: readonly string[];
+  /**
+   * Whether the person has set {@link autoRegisterFolders} themselves, here or on the home page.
+   *
+   * Auto register waits while the setup is still to be shown, so a fresh install can turn it off
+   * first. A person who flipped the switch has seen it, so the wait no longer applies: without this,
+   * turning it on from the home page while the setup was still pending would show "on" and register
+   * nothing.
+   */
+  autoRegisterChosen: boolean;
+  /**
    * Whether the **turn-lock** row above the composer is drawn, and the hand-over it confirms.
    *
    * A labelled experiment, chosen in Settings › Experiments, and `false` out of the box: the alpha
@@ -829,6 +964,23 @@ export interface SessionState {
    */
   showAutomatedSessions: boolean;
   /**
+   * The session column's width in CSS pixels, set by dragging its right edge and held inside
+   * `sessionSidebar.ts`'s bounds. Per device: it is a fact about the window it was dragged in.
+   */
+  sessionSidebarWidth: number;
+  /**
+   * The session column is hidden, so the chat takes the window's width. Switched by the chat-list
+   * toggle (beside the machine selector, or before the title when hidden) and the `toggleSidebar` chord. Persisted like `turnLockExperiment`: hidden only
+   * for a literal `true`, so a document that cannot be read never opens with the list gone.
+   */
+  sessionSidebarHidden: boolean;
+  /**
+   * The workspace rail auto-hides: it takes no width and slides in over the chat list when the pointer
+   * reaches the window's left edge (frameless design, 2026-10-27, §6). Persisted with the same
+   * strictness as `sessionSidebarHidden`: only a literal `true` hides it.
+   */
+  workspaceRailAutoHide: boolean;
+  /**
    * When a session that needs the person — a finished task, a permission to approve, a question, an
    * @-mention — becomes a desktop notification. See `notifications/mode.ts` for the three values;
    * `background` out of the box. Persisted per device like `showAutomatedSessions`: whether this
@@ -836,11 +988,29 @@ export interface SessionState {
    */
   notificationMode: NotificationMode;
   /**
+   * After how many minutes without any progress a running turn is called stuck: the activity line
+   * offers "Interrupt and continue", and a desktop notification is posted (#1396). `0` is off. One
+   * of `STALL_MINUTES_OPTIONS`; per device, like {@link notificationMode}.
+   */
+  stallMinutes: number;
+  /**
+   * Whether a background task of a chat - a plugin job such as an image generation - finishing,
+   * failing or getting stuck posts a desktop notification (#1387). On by default; per device, like
+   * {@link notificationMode}, which still decides whether anything is posted at all.
+   */
+  notifyBackgroundTasks: boolean;
+  /**
    * The model sources switched off in a machine's Models list ("Show"), per vendor. Persisted, so
    * a source a person hid stays hidden across restarts, and honoured by the menus a chat's model is
    * picked from as well as by the list itself. Per device, like the rest of this document.
    */
   hiddenModelSources: HiddenModelSources;
+  /**
+   * Single models hidden from a machine's model menus, per machine and engine, by identity (#1373).
+   * Persisted per device like {@link hiddenModelSources}; see `HiddenModels` for why it lives here
+   * rather than on the machine.
+   */
+  hiddenModels: HiddenModels;
   /**
    * The reasoning effort each vendor's new chats start at: the level last picked for that vendor,
    * in a chat or on the new-chat card. Persisted per device, like the model preferences beside it.
@@ -1006,12 +1176,18 @@ export interface SessionState {
   setSendFailure(sessionId: string, failure?: SendFailure): void;
   /** Drop every recorded failure - what a deliberate disconnect and a fresh connection do. */
   clearSendFailures(): void;
+  /** Record (or, with no `stop`, forget) this session's take-over stop. */
+  setTakeoverStop(sessionId: string, stop?: TakeoverStop): void;
   /** Record (or, with no `failure`, dismiss) the spawn that produced no session. */
   setSpawnFailure(failure?: SpawnFailure): void;
   /** Hand a just-created subagent to the shell to open. */
   queueSubagentToOpen(sessionId: string): void;
   /** Say these have been opened. Only the named ids go, so a push that races the drain is kept. */
   takeSubagentsToOpen(sessionIds: readonly string[]): void;
+  /** Leave `text` for `sessionId`'s composer. A second seed before the first is taken replaces it. */
+  seedComposer(sessionId: string, text: string): void;
+  /** Say the seed for `sessionId` was put in a composer, if it is still `text`. */
+  takeComposerSeed(sessionId: string, text: string): void;
   /** Record a `pty.activity` edge for one session. See {@link SessionState.ptyIdle}. */
   setPtyIdle(sessionId: string, idle: boolean): void;
   /**
@@ -1032,6 +1208,8 @@ export interface SessionState {
   setCommands(sessionId: string, commands: readonly SlashCommand[]): void;
   /** Drop every advertisement — what a disconnect does. See {@link SessionState.commands}. */
   clearCommands(): void;
+  /** Record whether a session's agent can steer. See {@link SessionState.steerable}. */
+  setSteerable(sessionId: string, canSteer: boolean): void;
   /** Record the terminal size a snapshot reported. See {@link SessionState.ptySize}. */
   setPtySize(sessionId: string, size: { cols: number; rows: number }): void;
   /**
@@ -1175,6 +1353,8 @@ export interface SessionState {
   setMachineNodeRuntime(machineId: string, nodeRuntime: NodeRuntimeResolutionMsg): void;
   /** Record one machine's prompt-enhancement snapshot (#1001), from a read, a write or a broadcast. */
   setMachinePromptEnhancement(machineId: string, promptEnhancement: PromptEnhancementSnapshot): void;
+  /** Record one machine's computer use, from a read, a write, an install or a broadcast. */
+  setMachineComputerUse(machineId: string, computerUse: ComputerUseSnapshot): void;
   applyRegistryEvent(event: RegistryEvent, contextId?: ContextId): void;
   removeMachineSessions(machineId: string, contextId?: ContextId): void;
   removeMachineProjects(machineId: string, contextId?: ContextId): void;
@@ -1185,16 +1365,36 @@ export interface SessionState {
   setLongContext(on: boolean): void;
   /** See {@link SessionState.autoInstallUpdates}. Set from the update banner's third option. */
   setAutoInstallUpdates(on: boolean): void;
+  /** See {@link SessionState.lastSeenVersion}. Set when "What's new" closes, or silently on a fresh install. */
+  setLastSeenVersion(version: string): void;
+  /** See {@link SessionState.replyLanguage}. Set from Settings › Appearance. */
+  setReplyLanguage(setting: ReplyLanguageSetting): void;
+  /** See {@link SessionState.autoRegisterFolders}. Set from the quick setup's import step or the home page; marks it {@link SessionState.autoRegisterChosen}. */
+  setAutoRegisterFolders(on: boolean): void;
+  /** Record folders as handled. See {@link SessionState.autoRegisteredFolders}. */
+  markAutoRegistered(keys: readonly string[]): void;
   /** See {@link SessionState.turnLockExperiment}. Set from Settings › Experiments. */
   setTurnLockExperiment(on: boolean): void;
   /** See {@link SessionState.remoteFeaturesExperiment}. Set from Settings › Experiments. */
   setRemoteFeaturesExperiment(on: boolean): void;
   /** See {@link SessionState.showAutomatedSessions}. Set from Settings › General and the list. */
   setShowAutomatedSessions(on: boolean): void;
+  /** See {@link SessionState.sessionSidebarWidth}. Set when a drag of the column's edge ends. */
+  setSessionSidebarWidth(width: number): void;
+  /** See {@link SessionState.sessionSidebarHidden}. Set from the rail and the `toggleSidebar` chord. */
+  setSessionSidebarHidden(hidden: boolean): void;
+  /** See {@link SessionState.workspaceRailAutoHide}. Set from the rail's pin and the `toggleRailAutoHide` chord. */
+  setWorkspaceRailAutoHide(autoHide: boolean): void;
   /** See {@link SessionState.notificationMode}. Set from Settings › Notifications. */
   setNotificationMode(mode: NotificationMode): void;
+  /** See {@link SessionState.stallMinutes}. Set from Settings › Notifications. */
+  setStallMinutes(minutes: number): void;
+  /** See {@link SessionState.notifyBackgroundTasks}. Set from Settings › Notifications. */
+  setNotifyBackgroundTasks(on: boolean): void;
   /** See {@link SessionState.hiddenModelSources}. Set from a machine's Models list. */
   setHiddenModelSources(vendor: Vendor, hidden: readonly ModelSourceTag[]): void;
+  /** See {@link SessionState.hiddenModels}. Set from a machine's Models list. */
+  setHiddenModels(machineId: string, vendor: Vendor, ids: readonly string[]): void;
   /**
    * Pick a reasoning effort for `vendor`: for the chat `sessionId` when there is one, and as what the
    * vendor's next new chat starts at either way. See {@link SessionState.effortByVendor}.
@@ -1259,9 +1459,25 @@ export interface SessionState {
    */
   applyHistoryPage(
     sessionId: string,
-    page: { events: readonly SessionEventMsg[]; cursor?: string; hasMore: boolean },
+    /**
+     * `before` is the cursor the page was asked for with, when it was asked for with one: a page
+     * that no longer continues the slice is dropped. See the implementation.
+     */
+    page: { events: readonly SessionEventMsg[]; cursor?: string; hasMore: boolean; before?: string },
     contextId?: ContextId,
   ): void;
+  /**
+   * A panel opened this session: mark it recently viewed for the history budget's eviction order,
+   * and clear an eviction tombstone so its history is read again. A no-op for a session with no
+   * slice yet — its first page stamps `viewedAt` itself.
+   */
+  touchHistory(sessionId: string, contextId?: ContextId): void;
+  /** Record whether the background reader is reading this session's history now. */
+  setHistoryReading(sessionId: string, reading: boolean): void;
+  /** Record whether a panel has this session open, for the history budget's eviction. */
+  setHistoryOpen(sessionId: string, open: boolean): void;
+  /** Release a closed pane's payloads; the roster, drafts and send state remain available. */
+  releaseTranscript(sessionId: string, contextId: ContextId): void;
 
   setKeybindings(bindings: KeyBindings): void;
   /** Push a query onto the recent list, newest first, de-duplicated. Empty text is ignored. */
@@ -1409,11 +1625,26 @@ interface PersistedSettings {
   locale: LocaleSetting;
   longContext: boolean;
   autoInstallUpdates: boolean;
+  /** See {@link SessionState.lastSeenVersion}. Absent in a fresh install's defaults. */
+  lastSeenVersion?: string | null;
+  /** Absent in every document written before #1383, which reads as `off`. */
+  replyLanguage?: ReplyLanguageSetting;
+  autoRegisterFolders: boolean;
+  /** See {@link SessionState.autoRegisteredFolders}. */
+  autoRegisteredFolders?: string[];
+  /** See {@link SessionState.autoRegisterChosen}. */
+  autoRegisterChosen?: boolean;
   turnLockExperiment: boolean;
   remoteFeaturesExperiment: boolean;
   showAutomatedSessions: boolean;
+  sessionSidebarWidth: number;
+  sessionSidebarHidden: boolean;
+  workspaceRailAutoHide: boolean;
   notificationMode: NotificationMode;
+  stallMinutes: number;
+  notifyBackgroundTasks: boolean;
   hiddenModelSources: HiddenModelSources;
+  hiddenModels: HiddenModels;
   effortByVendor: EffortByVendor;
   summaryCard: SummaryCardPrefs;
   /** See {@link SessionState.summaryCardSections}. */
@@ -1430,6 +1661,10 @@ interface PersistedSettings {
   collapsedProjects: Record<string, true>;
   installedPlugins?: string[];
   zeroPluginsSplitVersion?: number;
+  /** `1` once the Git plugin has been added to an existing installed set (see the loader). */
+  gitPanelDefaultVersion?: number;
+  /** `2` once the full core set, including providers, has been added to an existing installed set. */
+  corePluginDefaultVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   pluginWidgets: Record<string, PluginWidgetPrefs>;
@@ -1551,6 +1786,12 @@ function defaultSettings(): PersistedSettings {
     // Off out of the box, unlike `longContext`: this one installs software without being asked, so
     // it waits for an explicit yes. See {@link SessionState.autoInstallUpdates}.
     autoInstallUpdates: false,
+    // Off out of the box: nothing is added to anybody's prompts until they ask. See
+    // {@link SessionState.replyLanguage}.
+    replyLanguage: DEFAULT_REPLY_LANGUAGE,
+    // On for a fresh install; `parseSettings` turns it off for an existing document. See
+    // {@link SessionState.autoRegisterFolders}.
+    autoRegisterFolders: true,
     // Off out of the box: the alpha ships shared-queue. See {@link SessionState.turnLockExperiment}.
     turnLockExperiment: false,
     // Off out of the box: the first public release is local-only. See
@@ -1558,10 +1799,19 @@ function defaultSettings(): PersistedSettings {
     remoteFeaturesExperiment: false,
     // Hidden out of the box. See {@link SessionState.showAutomatedSessions}.
     showAutomatedSessions: false,
+    // The width the column had while it was fixed, and shown. See {@link SessionState.sessionSidebarWidth}.
+    sessionSidebarWidth: SESSION_SIDEBAR_DEFAULT_WIDTH,
+    sessionSidebarHidden: false,
+    workspaceRailAutoHide: false,
     // Only while the app is not in front. See {@link SessionState.notificationMode}.
     notificationMode: DEFAULT_NOTIFICATION_MODE,
+    // See {@link SessionState.stallMinutes}.
+    stallMinutes: DEFAULT_STALL_MINUTES,
+    // See {@link SessionState.notifyBackgroundTasks}.
+    notifyBackgroundTasks: true,
     // Every source shown. See {@link SessionState.hiddenModelSources}.
     hiddenModelSources: {},
+    hiddenModels: {},
     // The vendor's own level. See {@link SessionState.effortByVendor}.
     effortByVendor: {},
     // Pinned when there is room, behind the toggle when there is not. See {@link SessionState.summaryCard}.
@@ -1634,7 +1884,15 @@ function loadKeybindings(value: unknown, fallback: KeyBindings): KeyBindings {
   const stored = value as Record<string, unknown>;
   const pick = (key: keyof KeyBindings): string =>
     typeof stored[key] === "string" && stored[key].length > 0 ? (stored[key] as string) : fallback[key];
-  return { navBack: pick("navBack"), navForward: pick("navForward"), openSearch: pick("openSearch"), closeSession: pick("closeSession") };
+  return {
+    navBack: pick("navBack"),
+    navForward: pick("navForward"),
+    openSearch: pick("openSearch"),
+    closeSession: pick("closeSession"),
+    toggleSidebar: pick("toggleSidebar"),
+    toggleRailAutoHide: pick("toggleRailAutoHide"),
+    enhancePrompt: pick("enhancePrompt"),
+  };
 }
 
 /** A stored RFC 3339 timestamp, or nothing when it is not one. */
@@ -1772,6 +2030,8 @@ function parseSettings(raw: string | null | undefined): {
    * kept as though it predated the upgrade.
    */
   keptBeforeSet: boolean;
+  /** Missing core plugins were added and must be saved by either config target. */
+  corePluginsAdded?: boolean;
 } {
   const fallback = defaultSettings();
   if (raw === null || raw === undefined) return { settings: fallback, upgraded: false, keptBeforeSet: false };
@@ -1781,7 +2041,7 @@ function parseSettings(raw: string | null | undefined): {
     It has nothing in it to recover, so the moment is written like any upgrade's.
   */
   if (raw.trim() === "") {
-    return { settings: { ...fallback, quickSetup: parseQuickSetup(undefined), localKeptBefore: new Date().toISOString() }, upgraded: false, keptBeforeSet: true };
+    return { settings: { ...fallback, quickSetup: parseQuickSetup(undefined), localKeptBefore: new Date().toISOString(), autoRegisterFolders: false, lastSeenVersion: null }, upgraded: false, keptBeforeSet: true };
   }
   try {
     const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "servers" | "pinnedWorkspaces">> & {
@@ -1928,6 +2188,27 @@ function parseSettings(raw: string | null | undefined): {
       }
       if (installedPlugins?.includes("cadre.gear-zero-sync")) upgraded = true;
     }
+    /*
+      The Summary card's git section is the `cadre.git-panel` plugin's and nothing else's since the
+      built-in copy was removed (#1226), so an install whose set was seeded before Git joined
+      `DEFAULT_INSTALLED_PLUGINS` would show no git at all (#1157). Added once, the way the daemon
+      turns it on once (`migrate_git_default`): an uninstall afterwards holds.
+    */
+    if ((parsed.gitPanelDefaultVersion ?? 0) < 1 && installedPlugins !== undefined && !installedPlugins.includes(GIT_PANEL_PLUGIN_ID)) {
+      installedPlugins = [...installedPlugins, GIT_PANEL_PLUGIN_ID];
+      upgraded = true;
+    }
+    // Daemon defaults cannot install plugins in an app that already recorded its installed set.
+    let corePluginsAdded = false;
+    if ((parsed.corePluginDefaultVersion ?? 0) < 2 && installedPlugins !== undefined) {
+      const installed = new Set(installedPlugins);
+      const missing = CORE_PLUGIN_IDS.filter((id) => !installed.has(id));
+      if (missing.length > 0) {
+        installedPlugins = [...installedPlugins, ...missing];
+        upgraded = true;
+        corePluginsAdded = true;
+      }
+    }
     let selectionMemory = loadSelectionMemory(parsed.selectionMemory);
     const storedNothing = Object.keys(selectionMemory.projects).length === 0
       && Object.keys(selectionMemory.sessions).length === 0;
@@ -2015,6 +2296,12 @@ function parseSettings(raw: string | null | undefined): {
       longContext: typeof persistedFields.longContext === "boolean"
         ? persistedFields.longContext
         : fallback.longContext,
+      // A document written before the switch existed is an install that already chose what to
+      // import, so it keeps that manual behaviour: **off**, not the fresh-install default. See
+      // {@link SessionState.autoRegisterFolders}.
+      autoRegisterFolders: persistedFields.autoRegisterFolders === true,
+      autoRegisteredFolders: loadKeptFolders(persistedFields.autoRegisteredFolders),
+      autoRegisterChosen: persistedFields.autoRegisterChosen === true,
       // Validated rather than trusted, and this one *has* to be: `settings` is a document on disk
       // a person can edit, and an unrecognised string reaching `rank()` returns -1 - which compares
       // as more severe than `error` and would hide every machinery row in every transcript, with
@@ -2023,6 +2310,12 @@ function parseSettings(raw: string | null | undefined): {
       // Same strictness, and it matters more here: anything that is not literally `true` must read
       // as *off*, because the failure direction is installing software nobody agreed to.
       autoInstallUpdates: persistedFields.autoInstallUpdates === true,
+      // An existing document without the field is a user upgrading to the first build that has it:
+      // `null`, which shows the current notes once. Never `undefined` here - that means fresh install.
+      lastSeenVersion: typeof persistedFields.lastSeenVersion === "string" && isVersion(persistedFields.lastSeenVersion) ? persistedFields.lastSeenVersion : null,
+      // Validated like the locale: a hand-edited value this build does not offer is `off`, never a
+      // string handed to the daemon as a language.
+      replyLanguage: isReplyLanguageSetting(persistedFields.replyLanguage) ? persistedFields.replyLanguage : DEFAULT_REPLY_LANGUAGE,
       /*
         Validated rather than spread, for `logLevel`'s reason and one of its own: `parsed` is a cast,
         so a hand-edited `"ftp://x"` would arrive typed as a string and be handed to
@@ -2048,12 +2341,24 @@ function parseSettings(raw: string | null | undefined): {
       pluginConfirmationsOff: persistedFields.pluginConfirmationsOff === true,
       // Same strictness: anything but a literal `true` keeps them hidden, the default.
       showAutomatedSessions: persistedFields.showAutomatedSessions === true,
+      // Held inside the bounds this build draws, whatever wrote the document.
+      sessionSidebarWidth: clampSessionSidebarWidth(persistedFields.sessionSidebarWidth),
+      // Same strictness: anything but a literal `true` opens with the list on screen.
+      sessionSidebarHidden: persistedFields.sessionSidebarHidden === true,
+      // Same strictness: anything but a literal `true` keeps the rail pinned.
+      workspaceRailAutoHide: persistedFields.workspaceRailAutoHide === true,
       // An unrecognised value takes the default alone, as `logLevel` does.
       notificationMode: isNotificationMode(persistedFields.notificationMode)
         ? persistedFields.notificationMode
         : fallback.notificationMode,
+      // Anything that is not one of the offered choices takes the default, as above.
+      stallMinutes: isStallMinutes(persistedFields.stallMinutes) ? persistedFields.stallMinutes : fallback.stallMinutes,
+      // Only a literal `false` turns it off: a document that predates the switch keeps it on.
+      notifyBackgroundTasks: persistedFields.notifyBackgroundTasks !== false,
       // Entry by entry: an unknown vendor or tag costs that entry alone.
       hiddenModelSources: loadHiddenModelSources(persistedFields.hiddenModelSources),
+      // Machine by machine and vendor by vendor, like the map above.
+      hiddenModels: loadHiddenModels(persistedFields.hiddenModels),
       // Entry by entry, like the map above.
       effortByVendor: loadEffortByVendor(persistedFields.effortByVendor),
       // Validated per mode: a hand-edited non-boolean takes that mode's default alone.
@@ -2071,7 +2376,7 @@ function parseSettings(raw: string | null | undefined): {
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
       // Validated the same way: it is the same shape, a record of `true`.
       collapsedProjects: loadCollapsedMachines(parsed.collapsedProjects),
-      installedPlugins, disabledAppPlugins, zeroPluginsSplitVersion: 1,
+      installedPlugins, disabledAppPlugins, zeroPluginsSplitVersion: 1, gitPanelDefaultVersion: 1, corePluginDefaultVersion: 2,
       pluginWidgets: readPluginWidgetPrefs(parsed.pluginWidgets),
       roundMemory: loadRoundMemory(parsed.roundMemory),
       machineNames: loadMachineNames(parsed.machineNames),
@@ -2108,6 +2413,7 @@ function parseSettings(raw: string | null | undefined): {
       settings,
       upgraded: upgraded || Object.prototype.hasOwnProperty.call(parsed, "relayUser"),
       keptBeforeSet: settings.localKeptBefore !== undefined && parsed.localKeptBefore !== settings.localKeptBefore,
+      corePluginsAdded,
     };
   } catch (error) {
     // Said rather than swallowed. Falling back to the defaults is right - a client that cannot boot
@@ -2119,7 +2425,7 @@ function parseSettings(raw: string | null | undefined): {
     // An upgrade as far as #944 is concerned: the document exists and may predate it, so its
     // folders are kept rather than hidden. Not written, for the reason above.
     return {
-      settings: { ...fallback, quickSetup: parseQuickSetup(undefined), localKeptBefore: new Date().toISOString(), settingsUnreadable: true },
+      settings: { ...fallback, quickSetup: parseQuickSetup(undefined), localKeptBefore: new Date().toISOString(), autoRegisterFolders: false, settingsUnreadable: true },
       upgraded: false,
       keptBeforeSet: false,
     };
@@ -2313,11 +2619,14 @@ function saveSettings(s: PersistedSettings): void {
     queueConfigWrite(externalConfig, body);
     return;
   }
-  if (typeof localStorage === "undefined") return;
+  if (typeof localStorage === "undefined") { lastConfigWriteFailed = true; return; }
   try {
     localStorage.setItem(STORAGE_KEY, body);
+    lastConfigWriteFailed = false;
   } catch {
-    /* ignore quota / disabled storage */
+    // Preferences stay usable in memory, but recovery must not stop its source until its reference
+    // is saved. Expose quota/disabled storage through the existing persistence gate.
+    lastConfigWriteFailed = true;
   }
 }
 
@@ -2340,7 +2649,7 @@ export interface ResolvedSettings {
    */
   migrated: boolean;
   /**
-   * The machine's document was read and this launch upgraded it past #944 (`localKeptBefore`), so
+   * The machine's document was read and this launch added core plugins or upgraded it past #944 (`localKeptBefore`), so
    * boot writes it back once. Not `migrated`, which also forgets the `localStorage` copy.
    */
   persist?: boolean;
@@ -2373,8 +2682,8 @@ export async function resolveSettings(config: ConfigStore): Promise<ResolvedSett
   try {
     const raw = await config.read(SETTINGS_DOC);
     if (raw !== undefined) {
-      const { settings, keptBeforeSet } = parseSettings(raw);
-      return { settings, external: true, migrated: false, ...(keptBeforeSet ? { persist: true } : {}) };
+      const { settings, keptBeforeSet, corePluginsAdded } = parseSettings(raw);
+      return { settings, external: true, migrated: false, ...(keptBeforeSet || corePluginsAdded ? { persist: true } : {}) };
     }
     return { settings: loadSettings(), external: true, migrated: true };
   } catch (error) {
@@ -2437,10 +2746,12 @@ export function resetConfigLocationForTests(): void {
 /**
  * Wait for the queued config writes, and answer whether the last one landed.
  *
- * The migration's gate. `saveSettings` is synchronous and only *queues* the write, so clearing the
- * `localStorage` copy on the next line meant a rejected `invoke`, or a process that exited first,
+ * The migration and recovery gate. `saveSettings` is synchronous and only *queues* the write, so
+ * clearing the `localStorage` copy on the next line meant a rejected `invoke`, or a process that exited first,
  * left **no** copy anywhere - the one failure a migration must not have. Raised by an independent
  * review.
+ * Recovery deliberately waits for the whole document queue: later snapshots also contain its
+ * reference, and any final write failure conservatively refuses a new apply.
  */
 export async function configWritesSettled(): Promise<boolean> {
   await pendingConfigWrite;
@@ -2541,11 +2852,22 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     longContext: s.longContext,
     logLevel: s.logLevel,
     autoInstallUpdates: s.autoInstallUpdates,
+    lastSeenVersion: s.lastSeenVersion,
+    replyLanguage: s.replyLanguage,
+    autoRegisterFolders: s.autoRegisterFolders,
+    autoRegisteredFolders: [...s.autoRegisteredFolders],
+    autoRegisterChosen: s.autoRegisterChosen,
     turnLockExperiment: s.turnLockExperiment,
     remoteFeaturesExperiment: s.remoteFeaturesExperiment,
     showAutomatedSessions: s.showAutomatedSessions,
+    sessionSidebarWidth: s.sessionSidebarWidth,
+    sessionSidebarHidden: s.sessionSidebarHidden,
+    workspaceRailAutoHide: s.workspaceRailAutoHide,
     notificationMode: s.notificationMode,
+    stallMinutes: s.stallMinutes,
+    notifyBackgroundTasks: s.notifyBackgroundTasks,
     hiddenModelSources: s.hiddenModelSources,
+    hiddenModels: s.hiddenModels,
     effortByVendor: s.effortByVendor,
     summaryCard: s.summaryCard,
     summaryCardSections: s.summaryCardSections,
@@ -2560,6 +2882,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     collapsedProjects: s.collapsedProjects,
     installedPlugins: s.installedPlugins,
     zeroPluginsSplitVersion: 1,
+    gitPanelDefaultVersion: 1,
+    corePluginDefaultVersion: 2,
     disabledAppPlugins: s.disabledAppPlugins,
     pluginWidgets: s.pluginWidgets,
     pluginConfirmationsOff: s.pluginConfirmationsOff,
@@ -2580,7 +2904,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
       the loss would look like a crash rather than a rule.
     */
     drafts: persistableDrafts(s.drafts),
-    forkDrafts: s.forkDrafts,
+    forkDrafts: durableForkDrafts(s.forkDrafts),
   };
 }
 
@@ -2820,22 +3144,29 @@ function reproject(
  * signed-out shell on every launch, and `bootConnect` reads `servers` to decide which context to
  * restore, so it would race the hydration and land on the wrong one.
  */
+/** The Git plugin: since #1226 it draws the Summary card's only git section. */
+export const GIT_PANEL_PLUGIN_ID = "cadre.git-panel";
+
 /**
  * The bundled plugins a **fresh install** starts with (#752): the theme and the pet, which are
- * app-level, self-contained and run no service. `frame-runtime` is not in the list because it is not
+ * app-level, self-contained and run no service -- and Git (#1157), because the Summary card's git
+ * section is that plugin's alone since the built-in copy was removed (#1226); leaving it out took
+ * git away from every default user. Core provides the Summary's session overview. The daemon turns
+ * both on to match (`migrate_git_default`, `migrate_core_default`). `frame-runtime` is not in the list because it is not
  * a plugin - it is the bridge library `desktop-pet` imports, and it ships inside that bundle.
  *
  * Everything else that is bundled - the studio plugins (`gear-zero-*`, `godot-play`, `ui-studio`,
- * `asset-studio`, `3d-previewer`) - stays bundled and starts **off**: the daemon's `plugins.json`
- * holds an enabled set that is empty on a machine that never wrote it, and the store page is where
- * somebody who wants one turns it on.
+ * `asset-studio`, `3d-previewer`) - stays bundled and starts **off**. The store page is where
+ * somebody who wants one turns it on. Built-in providers and GitHub are also installed app-wide
+ * by the core set, even when the first roster comes from an older daemon without them.
  *
  * **Only a fresh install.** This is read in exactly one place, {@link SessionState.seedInstalledPlugins},
  * which does nothing once `installedPlugins` has *any* recorded answer - including an empty one. So
  * an existing install keeps precisely the set it has: nothing it enabled is disabled, and nothing it
- * uninstalled comes back.
+ * uninstalled comes back. Git and the core set are added once to an existing set by the settings loader
+ * (`gitPanelDefaultVersion`, `corePluginDefaultVersion`) for the reasons above.
  */
-export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["cadre.zero-theme", "cadre.desktop-pet"];
+export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["cadre.zero-theme", "cadre.desktop-pet", ...CORE_PLUGIN_IDS];
 
 export function createSessionStore(options: {
   servers?: JoinedServer[];
@@ -2928,8 +3259,63 @@ export function createSessionStore(options: {
   const active: ActiveScope = { contextId: "local" };
   const activeProjection = projectActive(contexts, active);
 
-  return createStore<SessionState>((set, get) => ({
+  return createStore<SessionState>((set, get) => {
+  /**
+   * Hold paged-in history under {@link HISTORY_TOTAL_MAX_BYTES} **across every context**, after a
+   * page for `sessionId` in `target` landed. A context the reader switched away from keeps its
+   * slices in `contexts`, so a per-context total would let each workspace hold its own 96 MiB.
+   *
+   * Closed sessions go first, least recently viewed, as tombstones. The open set is the active
+   * context's (the controller attaches only there). When only open sessions are left to drop, the
+   * session being read is capped instead. See `historyBudget.ts`.
+   */
+  function enforceHistoryBudget(target: ContextId, sessionId: string): void {
+    const state = get();
+    /*
+      Keyed by an opaque index into `pairs` rather than by an encoded "context + session" string: a
+      session id is any non-empty string, so no delimiter is safe to split on.
+    */
+    const pairs: (readonly [ContextId, string])[] = [];
+    const all = new Map<string, SessionHistorySlice>();
+    let keep = "";
+    const open = new Set<string>();
+    for (const [contextId, ctx] of state.contexts) {
+      for (const [id, slice] of ctx.history) {
+        const key = String(pairs.length);
+        pairs.push([contextId, id]);
+        all.set(key, slice);
+        if (contextId === target && id === sessionId) keep = key;
+        if (contextId === state.active.contextId && state.historyOpen.has(id)) open.add(key);
+      }
+    }
+    const { evict, overBudget } = historyEvictions(all, keep, HISTORY_TOTAL_MAX_BYTES, open);
+    const byContext = new Map<ContextId, string[]>();
+    for (const key of evict) {
+      const [contextId, id] = pairs[Number(key)]!;
+      byContext.set(contextId, [...(byContext.get(contextId) ?? []), id]);
+    }
+    for (const [contextId, ids] of byContext) {
+      state.patchContext(contextId, (ctx) => {
+        for (const id of ids) {
+          const slice = ctx.history.get(id);
+          if (slice !== undefined) ctx.history.set(id, evictedHistorySlice(slice));
+        }
+      });
+    }
+    if (overBudget) {
+      state.patchContext(target, (ctx) => {
+        const slice = ctx.history.get(sessionId);
+        if (slice === undefined || !slice.hasMore || slice.capped === true) return UNCHANGED;
+        ctx.history.set(sessionId, { ...slice, capped: true });
+        return undefined;
+      });
+    }
+  }
+
+  return ({
     roundHistoryViews: new Map(),
+    historyReading: new Set<string>(),
+    historyOpen: new Set<string>(),
     quickSetup: initial.quickSetup ?? parseQuickSetup(undefined),
     quickSetupActive: false,
     setQuickSetupActive: (active) => set({ quickSetupActive: active }),
@@ -2954,11 +3340,22 @@ export function createSessionStore(options: {
     longContext: initial.longContext,
     logLevel: initial.logLevel,
     autoInstallUpdates: initial.autoInstallUpdates,
+    lastSeenVersion: initial.lastSeenVersion,
+    replyLanguage: initial.replyLanguage ?? DEFAULT_REPLY_LANGUAGE,
+    autoRegisterFolders: initial.autoRegisterFolders,
+    autoRegisteredFolders: initial.autoRegisteredFolders ?? [],
+    autoRegisterChosen: initial.autoRegisterChosen ?? false,
     turnLockExperiment: initial.turnLockExperiment,
     remoteFeaturesExperiment: initial.remoteFeaturesExperiment,
     showAutomatedSessions: initial.showAutomatedSessions,
+    sessionSidebarWidth: initial.sessionSidebarWidth,
+    sessionSidebarHidden: initial.sessionSidebarHidden,
+    workspaceRailAutoHide: initial.workspaceRailAutoHide,
     notificationMode: initial.notificationMode,
+    stallMinutes: initial.stallMinutes,
+    notifyBackgroundTasks: initial.notifyBackgroundTasks,
     hiddenModelSources: initial.hiddenModelSources,
+    hiddenModels: initial.hiddenModels,
     effortByVendor: initial.effortByVendor,
     sessionEfforts: {},
     summaryCard: initial.summaryCard,
@@ -3002,13 +3399,16 @@ export function createSessionStore(options: {
     activeSessionId: undefined,
     sessionEditorActive: undefined,
     sendFailures: new Map<string, SendFailure>(),
+    takeoverStops: new Map<string, TakeoverStop>(),
     subagentsToOpen: [],
+    composerSeeds: new Map<string, string>(),
     machineDialFailures: new Map<string, MachineDialFailure>(),
     awaitingSessionList: new Set<string>(),
     machineKeyRefusals: new Map<string, string>(),
     ptyIdle: new Map<string, boolean>(),
     queues: new Map<string, readonly QueueEntry[]>(),
     commands: new Map<string, readonly SlashCommand[]>(),
+    steerable: new Set<string>(),
     ptySize: new Map<string, { cols: number; rows: number }>(),
 
     setConnection: (state, error, contextId) => {
@@ -3305,6 +3705,16 @@ export function createSessionStore(options: {
       return { sendFailures };
     }),
     clearSendFailures: () => set((s) => (s.sendFailures.size === 0 ? s : { sendFailures: new Map() })),
+    setTakeoverStop: (sessionId, stop) => set((s) => {
+      if (stop === undefined && !s.takeoverStops.has(sessionId)) return s;
+      const takeoverStops = new Map(s.takeoverStops);
+      if (stop === undefined || (stop.pending === undefined && stop.forceable === undefined)) {
+        takeoverStops.delete(sessionId);
+      } else {
+        takeoverStops.set(sessionId, stop);
+      }
+      return { takeoverStops };
+    }),
     // A no-op when nothing changes, like every other setter here: the banner subscribes to this
     // field, and publishing an identical value would re-render it on every dismiss of nothing.
     setSpawnFailure: (failure) => set((s) => (s.spawnFailure === failure ? s : { spawnFailure: failure })),
@@ -3314,6 +3724,19 @@ export function createSessionStore(options: {
     takeSubagentsToOpen: (sessionIds) => set((s) => {
       const next = s.subagentsToOpen.filter((id) => !sessionIds.includes(id));
       return next.length === s.subagentsToOpen.length ? s : { subagentsToOpen: next };
+    }),
+    seedComposer: (sessionId, text) => set((s) => {
+      if (s.composerSeeds.get(sessionId) === text) return s;
+      const composerSeeds = new Map(s.composerSeeds);
+      composerSeeds.set(sessionId, text);
+      return { composerSeeds };
+    }),
+    // Compared, so a newer seed that landed while the older one was being written is not lost.
+    takeComposerSeed: (sessionId, text) => set((s) => {
+      if (s.composerSeeds.get(sessionId) !== text) return s;
+      const composerSeeds = new Map(s.composerSeeds);
+      composerSeeds.delete(sessionId);
+      return { composerSeeds };
     }),
     setPtyIdle: (sessionId, idle) => set((s) => {
       // Idempotent: the daemon debounces, but a re-attach or a second daemon reporting the same edge
@@ -3381,7 +3804,14 @@ export function createSessionStore(options: {
       else commands.set(sessionId, list);
       return { commands };
     }),
-    clearCommands: () => set((s) => (s.commands.size === 0 ? s : { commands: new Map() })),
+    clearCommands: () => set((s) => (s.commands.size === 0 && s.steerable.size === 0 ? s : { commands: new Map(), steerable: new Set() })),
+    setSteerable: (sessionId, canSteer) => set((s) => {
+      if (s.steerable.has(sessionId) === canSteer) return s;
+      const steerable = new Set(s.steerable);
+      if (canSteer) steerable.add(sessionId);
+      else steerable.delete(sessionId);
+      return { steerable };
+    }),
     setPtySize: (sessionId, size) => set((s) => {
       const held = s.ptySize.get(sessionId);
       // Value equality, not identity: every snapshot carries a size, and the ordinary case is the same
@@ -3958,6 +4388,17 @@ export function createSessionStore(options: {
         return;
       }
     },
+    setMachineComputerUse: (machineId, computerUse) => {
+      for (const [contextId, context] of get().contexts) {
+        if (context.machines.get(machineId) === undefined) continue;
+        get().patchContext(contextId, (ctx) => {
+          const row = ctx.machines.get(machineId);
+          if (row === undefined) return UNCHANGED;
+          ctx.machines = new Map(ctx.machines).set(machineId, { ...row, computerUse });
+        });
+        return;
+      }
+    },
     setMachineNodeRuntime: (machineId, nodeRuntime) => {
       for (const [contextId, context] of get().contexts) {
         if (context.machines.get(machineId) === undefined) continue;
@@ -4074,15 +4515,43 @@ export function createSessionStore(options: {
     setLongContext: (on) => { set({ longContext: on }); saveSettings(currentSettings(get)); },
     setLogLevel: (level) => { set({ logLevel: level }); saveSettings(currentSettings(get)); },
     setAutoInstallUpdates: (on) => { set({ autoInstallUpdates: on }); saveSettings(currentSettings(get)); },
+    setLastSeenVersion: (version) => { set({ lastSeenVersion: version }); saveSettings(currentSettings(get)); },
+    setReplyLanguage: (setting) => { set({ replyLanguage: setting }); saveSettings(currentSettings(get)); },
+    setAutoRegisterFolders: (on) => { set({ autoRegisterFolders: on, autoRegisterChosen: true }); saveSettings(currentSettings(get)); },
+    markAutoRegistered: (keys) => {
+      const next = [...new Set([...get().autoRegisteredFolders, ...keys])];
+      if (next.length === get().autoRegisteredFolders.length) return;
+      set({ autoRegisteredFolders: next });
+      saveSettings(currentSettings(get));
+    },
     setTurnLockExperiment: (on) => { set({ turnLockExperiment: on }); saveSettings(currentSettings(get)); },
     setRemoteFeaturesExperiment: (on) => { set({ remoteFeaturesExperiment: on }); saveSettings(currentSettings(get)); },
     setShowAutomatedSessions: (on) => { set({ showAutomatedSessions: on }); saveSettings(currentSettings(get)); },
+    setSessionSidebarWidth: (width) => {
+      const next = clampSessionSidebarWidth(width);
+      // A click on the edge that moved nothing is not worth a write of the whole document.
+      if (next === get().sessionSidebarWidth) return;
+      set({ sessionSidebarWidth: next });
+      saveSettings(currentSettings(get));
+    },
+    setSessionSidebarHidden: (hidden) => { set({ sessionSidebarHidden: hidden }); saveSettings(currentSettings(get)); },
+    setWorkspaceRailAutoHide: (autoHide) => { set({ workspaceRailAutoHide: autoHide }); saveSettings(currentSettings(get)); },
     setNotificationMode: (mode) => { set({ notificationMode: mode }); saveSettings(currentSettings(get)); },
+    setStallMinutes: (minutes) => {
+      if (!isStallMinutes(minutes)) return;
+      set({ stallMinutes: minutes });
+      saveSettings(currentSettings(get));
+    },
+    setNotifyBackgroundTasks: (on) => { set({ notifyBackgroundTasks: on }); saveSettings(currentSettings(get)); },
     setHiddenModelSources: (vendor, hidden) => {
       const next: HiddenModelSources = { ...get().hiddenModelSources };
       if (hidden.length === 0) delete next[vendor];
       else next[vendor] = [...hidden];
       set({ hiddenModelSources: next });
+      saveSettings(currentSettings(get));
+    },
+    setHiddenModels: (machineId, vendor, ids) => {
+      set({ hiddenModels: withHiddenModels(get().hiddenModels, machineId, vendor, ids) });
       saveSettings(currentSettings(get));
     },
     setEffort: (vendor, sessionId, effort) => {
@@ -4623,14 +5092,33 @@ export function createSessionStore(options: {
         should not pay for one.
       */
       if (get().contexts.get(target)?.sessions.has(sessionId) !== true) return;
+      /*
+        **A page asked for from a cursor must still continue the slice it was asked for.** A page
+        is "the stretch below `before`", so it only belongs in front of a slice whose oldest point
+        is still `before`. While it was in flight the slice may have been evicted (a tombstone has
+        no cursor) or started over from the newest window; prepending it then would leave a gap
+        between the newest events and this old page that nothing ever fills, and a `hasMore: false`
+        would report a history read to its start that was not.
+      */
+      const current = get().contexts.get(target)?.history.get(sessionId);
+      if (page.before !== undefined && (current === undefined || current.evicted === true || current.cursor !== page.before)) return;
       get().patchContext(target, (ctx) => {
-        const held = ctx.history.get(sessionId);
+        // A tombstone holds nothing, so a page landing on one starts the slice over (it is the
+        // newest window again: the reader that asked for it had no cursor to send).
+        const previous = ctx.history.get(sessionId);
+        const held = previous?.evicted === true ? undefined : previous;
         const known = new Set((held?.events ?? []).map((event) => event.seq));
         const fresh = page.events.filter((event) => !known.has(event.seq));
+        let bytes = historySliceBytes(held);
+        for (const event of fresh) bytes += historyEventBytes(event);
         const next: SessionHistorySlice = {
           events: fresh.length === 0 ? (held?.events ?? []) : [...fresh, ...(held?.events ?? [])],
           cursor: page.cursor,
           hasMore: page.hasMore,
+          bytes,
+          // The per-session budget: once reached, nothing reads further back. See `historyBudget.ts`.
+          ...(page.hasMore && bytes >= HISTORY_SESSION_MAX_BYTES ? { capped: true } : {}),
+          viewedAt: previous?.viewedAt ?? Date.now(),
         };
         // An empty page whose flags say nothing new is a publish with nothing to publish, and a
         // publish notifies every mounted selector synchronously. That is the shape of the last page
@@ -4640,12 +5128,54 @@ export function createSessionStore(options: {
           && fresh.length === 0
           && held.cursor === next.cursor
           && held.hasMore === next.hasMore
+          && held.capped === next.capped
         ) {
           return UNCHANGED;
         }
         ctx.history.set(sessionId, next);
         return undefined;
       });
+      enforceHistoryBudget(target, sessionId);
+    },
+    touchHistory: (sessionId, contextId) => {
+      const target = contextId ?? get().active.contextId;
+      if (get().contexts.get(target)?.history.has(sessionId) !== true) return;
+      get().patchContext(target, (ctx) => {
+        const held = ctx.history.get(sessionId)!;
+        // Opening an evicted session is asking for its history back: drop the tombstone so the
+        // reader starts again from the newest window.
+        if (held.evicted === true) ctx.history.delete(sessionId);
+        else ctx.history.set(sessionId, { ...held, viewedAt: Date.now() });
+      });
+    },
+    setHistoryReading: (sessionId, reading) => {
+      const current = get().historyReading;
+      if (current.has(sessionId) === reading) return;
+      const next = new Set(current);
+      if (reading) next.add(sessionId);
+      else next.delete(sessionId);
+      set({ historyReading: next });
+    },
+    releaseTranscript: (sessionId, contextId) => {
+      get().patchContext(contextId, (ctx) => {
+        const transcript = ctx.transcripts.delete(sessionId);
+        const history = ctx.history.delete(sessionId);
+        return transcript || history ? undefined : UNCHANGED;
+      });
+      const key = JSON.stringify([contextId, sessionId]);
+      if (get().roundHistoryViews.has(key)) {
+        const views = new Map(get().roundHistoryViews);
+        views.delete(key);
+        set({ roundHistoryViews: views });
+      }
+    },
+    setHistoryOpen: (sessionId, open) => {
+      const current = get().historyOpen;
+      if (current.has(sessionId) === open) return;
+      const next = new Set(current);
+      if (open) next.add(sessionId);
+      else next.delete(sessionId);
+      set({ historyOpen: next });
     },
     applyEvent: (event, contextId) => {
       /**
@@ -4656,6 +5186,8 @@ export function createSessionStore(options: {
       const keepUpgradedFolders = (target: string, sessions: readonly SessionSummary[]): void => {
         const { localKeptBefore, localKeptFolders, contexts } = get();
         if (localKeptBefore === undefined || contexts.get(target)?.kind !== "local") return;
+        // Switched off by hand: the workspace keeps nothing it was not given. See `keepsUpgradedFolders`.
+        if (!keepsUpgradedFolders(get())) return;
         const added = keptFolderAdditions(sessions, localKeptBefore, localKeptFolders);
         if (added !== undefined) get().keepLocalFolders(added);
       };
@@ -4739,7 +5271,13 @@ export function createSessionStore(options: {
         }
         case "worktree.list.result": {
           get().patchContext(contextId ?? get().active.contextId, (ctx) => {
-            ctx.worktrees.set(event.projectId, [...event.worktrees]);
+            // A plain listing does not measure (#1385), so a size an earlier `sizes` listing found is
+            // kept on a row that is still idle rather than blanked by the next routine refresh.
+            const before = new Map((ctx.worktrees.get(event.projectId) ?? []).map((w) => [w.worktreeId, w.diskBytes]));
+            ctx.worktrees.set(event.projectId, event.worktrees.map((w) => {
+              const known = before.get(w.worktreeId);
+              return w.idle === true && w.diskBytes === undefined && known !== undefined ? { ...w, diskBytes: known } : w;
+            }));
           });
           break;
         }
@@ -4761,6 +5299,21 @@ export function createSessionStore(options: {
         case "worktree.status": {
           get().patchContext(contextId ?? get().active.contextId, (ctx) => {
             ctx.worktreeStatuses.set(event.worktreeId, event.status);
+            /*
+              A checkout that changed is no longer known to be idle (#1385), and stays so until the
+              daemon judges it again in a listing: an edit followed by a commit reads clean, but the new
+              commit was never checked against the base or the remotes.
+            */
+            if (event.status.state !== "clean" || event.status.changedFiles !== 0) {
+              for (const [projectId, rows] of ctx.worktrees) {
+                if (!rows.some((w) => w.worktreeId === event.worktreeId && w.idle === true)) continue;
+                ctx.worktrees.set(projectId, rows.map((w) => {
+                  if (w.worktreeId !== event.worktreeId) return w;
+                  const { idle: _idle, diskBytes: _bytes, ...rest } = w;
+                  return rest;
+                }));
+              }
+            }
             if (event.files) {
               ctx.worktreeFiles.set(event.worktreeId, event.files);
             }
@@ -4863,5 +5416,6 @@ export function createSessionStore(options: {
           break;
       }
     },
-  }));
+  });
+  });
 }

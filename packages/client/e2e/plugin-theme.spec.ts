@@ -74,7 +74,8 @@ test.describe("plugin theme", () => {
     await page.evaluate(() => window.__cadreWorkbench!.setPluginInstalled("cadre.zero-theme", false));
     await expect.poll(() => rootVar(page, "--background")).not.toBe(ZERO_LIGHT_BG);
     expect(await rootVar(page, "--shadow-pop")).toBe("0 0 #0000");
-    expect(await rootVar(page, "--surface-border-width")).toBe("0px");
+    // The default built-in's own hairline (Alaya Lab outlines its panels), not Zero's 2px.
+    expect(await rootVar(page, "--surface-border-width")).toBe("1px");
     expect(await rootSurface(page)).toBe("flat");
     const shadow = await (await settingsPopButton(page)).evaluate((el) => getComputedStyle(el).boxShadow);
     expect(shadow).not.toMatch(/4px 4px 0/);

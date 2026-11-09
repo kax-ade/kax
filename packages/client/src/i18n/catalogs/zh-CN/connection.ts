@@ -54,13 +54,6 @@ export const connection = {
   },
 
 
-  keyTrust: {
-    ariaLabel: "已拒绝向设备提供密钥",
-    title: "本机拒绝与某台设备共享密钥",
-    body: "中继列出的某台设备未经其账户恢复密钥认证，或该账户的密钥与本机记录的不一致。它不会获得任何会话密钥。如果是你自己的设备，请在其上重新登录；如果你不认识它，请将该中继视为不可信。",
-    more: "另有 {{count}} 条",
-    dismiss: "关闭",
-  },
 
   staleEngine: {
     ariaLabel: "引擎版本早于本应用",
@@ -82,6 +75,16 @@ export const connection = {
     starting: "正在启动…",
     openSettings: "打开设置",
     dismiss: "忽略",
+    titleUnresponsive: "本机引擎无响应",
+    bodyUnresponsive: "引擎进程仍在，但已不再响应，这里的操作都无法送达。重启会结束该进程并启动一个新的引擎。",
+    restart: "重启引擎",
+    restarting: "正在重启…",
+    confirmRestart: "重启会中断引擎上正在进行的所有对话；对话记录会保留，重启后可以续接。现在重启吗？",
+    confirm: "重启",
+    cancel: "取消",
+    autoRestartedAria: "引擎已自动重启",
+    autoRestarted: "引擎意外退出，已自动重启。正在进行的对话已被中断；打开对话并发送消息即可续接。",
+    autoRestartGaveUp: "引擎反复退出，已停止自动重启。可以查看引擎日志了解原因。",
   },
 
   daemonUpdate: {
@@ -108,7 +111,22 @@ export const connection = {
     install: "安装并重启",
     always: "以后启动时自动安装",
     installing: "正在安装...",
-    failed: "该更新未能安装。下次启动应用时会再次提示。",
+    downloadingAria: "更新下载进度",
+    downloading: "正在下载更新...",
+    progressOf: "{{downloaded}} / {{total}}",
+    progressOfUnknown: "{{downloaded}} / 大小未知",
+    speed: "{{speed}}/s",
+    speedUnknown: "速度未知",
+    etaSeconds: "剩余 {{seconds}} 秒",
+    etaMinutes: "剩余约 {{minutes}} 分钟",
+    etaHours: "剩余约 {{hours}} 小时 {{minutes}} 分钟",
+    etaUnknown: "剩余时间未知",
+    cancel: "取消",
+    cancelled: "已取消下载。",
+    failed: "更新未完成：{{reason}}",
+    retry: "重试",
+    manual: "手动下载安装包",
+    manualFailed: "无法打开浏览器。安装包在 {{url}}",
     dismiss: "稍后",
     checkFailedAria: "检查更新失败",
     checkFailed: "无法检查更新：{{reason}}。如果你处于离线状态，这是正常的；CADRE 会在一小时后重试。",
@@ -197,6 +215,7 @@ export const connection = {
     unexpected: "出了点问题：{{detail}}",
     operation: {
       deleteAccount: "删除账户",
+      exportAccount: "下载你的数据",
       getRootWrap: "读取根密钥封装",
       storeRootWrap: "保存根密钥封装",
       removeRootWrap: "移除根密钥封装",
@@ -219,12 +238,5 @@ export const connection = {
     cachedMarkTitle: "来自中继最后一次响应时（{{when}}）",
     localStillWorks: "本机仍可直接访问。",
     localUnreachable: "本机的守护进程也无法访问。",
-  },
-  machineKeyChanged: {
-    what: "{{machine}} 使用了与之前不同的密钥",
-    detail:
-      "{{machine}} 的一个密钥由 {{offered}} 签发，但本应用最初信任的是 {{pinned}}。" +
-      "机器的密钥不会改变，因此中继可能在替换为它自己的密钥。由新密钥签发的内容均未被接受。" +
-      "如果 {{machine}} 是重新设置的，它会作为一台新机器出现。",
   },
 };

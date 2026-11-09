@@ -7,6 +7,8 @@ import { useController, useSessionState } from "../../react/context.js";
 import type { JoinedServer } from "../../store/context.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
+import { ExternalLink } from "lucide-react";
+import { usePlatform } from "../../platform/context.js";
 
 /**
  * Delete this membership's account on its relay (#747).
@@ -16,7 +18,7 @@ import { Input } from "../ui/input.js";
  * It is the one action in settings that cannot be undone, and the relay already demands the account
  * password for it (a bearer token alone must not be able to destroy an account). So the confirm is
  * the password field itself, preceded by what will be deleted -- the same inline staged pattern
- * `SecurityTier` uses for its password step, rather than a modal that would ask for a click and then
+ * the retired tier switch used for its password step, rather than a modal that would ask for a click and then
  * a password anyway.
  *
  * # After it succeeds
@@ -47,6 +49,7 @@ type Stage = { kind: "idle" } | { kind: "confirm" } | { kind: "blocked"; workspa
 
 export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAccount, onDeleted }: DeleteAccountProps) {
   const t = useT();
+  const platform = usePlatform();
   const controller = useController();
   const removeServer = useSessionState((s) => s.removeServer);
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
@@ -154,13 +157,20 @@ export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAcc
               onChange={(event) => setPassword(event.target.value)}
             />
           </label>
+          <Button type="button" size="sm" variant="link" onClick={() => {
+            void platform.openExternal(new URL("/account", server.relayUrl).href)
+              .catch((err: unknown) => setProblem(describeRelayError(err)));
+          }}>
+            <ExternalLink size={14} aria-hidden />
+            {t("settings.deleteAccount.openBrowser")}
+          </Button>
           <div className="flex gap-2">
             <Button
               type="submit"
               size="sm"
               variant="destructive"
               disabled={busy || password === ""}
-              // A stable accessible name while the request is in flight -- SecurityTier's reason.
+              // A stable accessible name while the request is in flight, so a screen reader does not re-announce it.
               aria-label={t("settings.deleteAccount.confirmAria")}
             >
               {busy ? t("settings.deleteAccount.deleting") : t("settings.deleteAccount.confirm")}

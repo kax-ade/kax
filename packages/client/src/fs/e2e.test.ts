@@ -112,9 +112,20 @@ async function gatedProxy(target: string): Promise<Gate> {
     });
     downstream.on("message", (data: RawData, isBinary: boolean) => {
       if (!isBinary) {
-        const type = (JSON.parse(data.toString()) as { type?: string }).type;
-        if (type !== undefined) arrived.push(type);
+        const command = JSON.parse(data.toString()) as { type?: string; token?: string };
+        if (command.type !== undefined) arrived.push(command.type);
         notify();
+        /*
+          The gate presents the daemon's loopback token itself, as \`interceptingProxy\` in
+          rust-daemon.ts does. A client never sends the token through it: the daemon proves its
+          identity over the port the client dialled (#995 §1), so a listener on another port --
+          which is what this gate is -- cannot pass that proof on, and the client would rightly
+          refuse to hand it the token.
+        */
+        if (command.type === "client.hello" && command.token === undefined) {
+          const token = helloFor(target, "", "").token;
+          if (token !== undefined) data = Buffer.from(JSON.stringify({ ...command, token }));
+        }
       }
       if (live) upstream.send(data as Buffer, { binary: isBinary });
       else queued.push({ data, isBinary });
@@ -265,9 +276,13 @@ async function addProject(url: string, path: string): Promise<void> {
  */
 async function connect(options: { through?: string; timeoutMs?: number } = {}) {
   engine = createEngine();
-  // The hello carries the daemon's loopback token, which it requires by default (#746). A gate
-  // forwards frames verbatim, so the token it needs is the daemon's, not the gate's.
-  await engine.connect(options.through ?? daemon!.url, { handshake: () => helloFor(daemon!.url, "fs-e2e", "fs e2e") });
+  // A direct dial carries the daemon's loopback token (#746), and the transport sends it only once the
+  // daemon has proved itself (#995 §1). A gated dial sends no token -- the gate adds it upstream --
+  // because a listener on the gate's port cannot prove it is the daemon, by design.
+  const hello = () => (options.through === undefined
+    ? helloFor(daemon!.url, "fs-e2e", "fs e2e")
+    : { type: "client.hello" as const, userId: "fs-e2e", name: "fs e2e" });
+  await engine.connect(options.through ?? daemon!.url, { handshake: hello });
   const client = createDaemonFsClient(engine, { timeoutMs: options.timeoutMs ?? 15_000 });
   return { client, fs: createDaemonFileSystem(client, "local") };
 }
@@ -311,6 +326,26 @@ describe("the daemon-backed seam, end to end", () => {
     expect(gate.binaryFramesOut, "the payload arrived as one frame; reassembly was never exercised")
       .toBeGreaterThan(1);
     await expect(fs.readFile(path)).resolves.toBe(content);
+  }, DAEMON_TEST_TIMEOUT_MS);
+
+  /**
+   * #1376: a 13.8 MB GIF in a chat drew "could not load this image". The chat tile reads its bytes
+   * through exactly this call, so this is the reporter's file size through the shipping chunk size,
+   * read as bytes rather than text - a GIF is not UTF-8, which `readFile` would refuse.
+   */
+  it("reads a 13.8 MB binary file through readFileBytes, byte for byte", async () => {
+    const root = join(dir, "large-gif");
+    await mkdir(root, { recursive: true });
+    const bytes = new Uint8Array(13_800_000);
+    bytes.set([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]); // "GIF89a"
+    for (let i = 6; i < bytes.length; i += 1) bytes[i] = (i * 2654435761) >>> 24;
+    const path = join(root, "walk-full-sequence.gif");
+    await writeFile(path, bytes);
+    const { fs } = await connect();
+
+    const read = await fs.readFileBytes!(path);
+    expect(read.byteLength).toBe(bytes.byteLength);
+    expect(Buffer.from(read).equals(Buffer.from(bytes))).toBe(true);
   }, DAEMON_TEST_TIMEOUT_MS);
 
   it("writes a file back through binary frames, including an empty one", async () => {

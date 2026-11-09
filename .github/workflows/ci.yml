@@ -45,6 +45,12 @@ permissions:
 # `@v4` silently re-points at whatever the action author pushes next. The
 # trailing comment is the tag that SHA carried when it was pinned - update both
 # together.
+# Every job here fetches plugins/ with `checkout-plugins`, so a checkout without it is a broken
+# fetch, not an outside contributor's clone: fail loudly rather than build and test without the
+# bundled plugins (#740, scripts/check-plugins-submodule.mjs).
+env:
+  CADRE_REQUIRE_PLUGINS: '1'
+
 jobs:
   # The `cadre` binary the GUI's daemon-backed suites drive, built **once** for every job that needs
   # one.
@@ -87,26 +93,47 @@ jobs:
         with:
           token: ${{ secrets.PLUGINS_READ_TOKEN }}
 
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: '1.96.0'
 
       # Its own cache entry — rust-cache keys on the job name, so this does not collide with the
       # `rust`/`crates` jobs' and each stays useful. `workspaces` is relative to the workspace root.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          # `cache-bin: false` - not an optimisation, a fix. rust-cache records every regular file
+          # already in `~/.cargo/bin` when the job starts and, in its post step, *deletes* them so
+          # they are not cached. On a hosted runner that machine is thrown away; on this fleet
+          # `~/.cargo/bin` is the machine's own, so it deleted the real `rustup` (the proxies are
+          # symlinks and survive), and the next Rust job re-downloaded the installer over the
+          # network - every `rust` job on hnd-runner-01, and `cargo deny` on liu-linux-01, where
+          # that fetch then failed with a TLS EOF. `check-workflow-machine-scope.mjs` rule 4
+          # requires it on every self-hosted job.
+          cache-bin: false
           workspaces: crates
 
       - name: Build
         run: cargo build -p cadre-cli --locked
         working-directory: crates
 
+      # **Stripped before upload.** The debug binary's symbols are about two thirds of its 25 MiB, the
+      # two jobs below only execute it, and artifact storage is a quota on this plan: one upload per
+      # run filled it on 2026-10-21 ("Artifact storage quota has been hit"), which failed this job
+      # and skipped node and e2e for every commit until old artifacts were deleted. A panic still
+      # prints a backtrace from a stripped binary; it just names fewer frames.
+      - name: Strip a copy for upload
+        run: |
+          mkdir -p "$RUNNER_TEMP/cadre-upload"
+          cp crates/target/debug/cadre "$RUNNER_TEMP/cadre-upload/cadre"
+          strip "$RUNNER_TEMP/cadre-upload/cadre"
+          ls -l crates/target/debug/cadre "$RUNNER_TEMP/cadre-upload/cadre"
+
       # `retention-days: 1`: this is scaffolding for the two jobs below in this same run and has no
       # value afterwards — the installer workflow builds its own release binary.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cadre-binary-linux
-          path: crates/target/debug/cadre
+          path: ${{ runner.temp }}/cadre-upload/cadre
           if-no-files-found: error
           retention-days: 1
 
@@ -134,7 +161,7 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -185,6 +212,55 @@ jobs:
             exit 1
           fi
 
+  atif-harbor:
+    name: ATIF (Harbor's validator accepts what we write)
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 10
+    steps:
+      # Undo a sparse checkout left in this runner's working copy: see the first job in this file.
+      - name: Undo a sparse checkout an earlier job left in this workspace
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # This job runs a `node` script, so it needs Node — and **the pin is the whole point, not
+      # convenience**: the first version of this job invoked `node` and declared nothing, and the
+      # self-hosted runner that picked it up answered `node: command not found` (exit 127), while
+      # the same job on another agent in the fleet passed. `pnpm/action-setup` is deliberately
+      # absent: the script imports only `node:` builtins, so there is no store to install.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      # Harbor's models are the reference implementation of the format the portable transcript is
+      # written in, so they are the only check that can catch the producer and this repository's own
+      # reader sharing a misreading. Pinned: it is pre-1.0 and its models change with the RFC.
+      #
+      # **Into a venv under `$RUNNER_TEMP`, never a bare `pip install`.** The reasoning is
+      # `agent-context`'s, and applies here for the same reason: this fleet's interpreters are a
+      # tool cache shared with every later job on the machine and with every other repository it
+      # serves. See that job for the measured failure that made `--clear`/`ensurepip`/`python -m pip`
+      # the shape. Nothing here needs to be on `PATH` afterwards, so the venv is invoked directly.
+      - name: Install Harbor
+        run: |
+          python -m venv --clear "$RUNNER_TEMP/harbor-venv"
+          "$RUNNER_TEMP/harbor-venv/bin/python" -m ensurepip --upgrade --default-pip || echo "::warning::ensurepip unavailable; relying on the venv's own pip"
+          "$RUNNER_TEMP/harbor-venv/bin/python" -m pip install --disable-pip-version-check harbor==0.24.0
+
+      # Every golden the Rust producer writes, validated whole. Image paths are deliberately not
+      # checked: the goldens carry their blobs in `extra.cadre.assets`, as the sealed archive does,
+      # and the `images/` a consumer reads exist only in an export. `atif-bundle.test.ts` asserts
+      # that every path a part names is a file the export writes, which is the same property.
+      - name: Validate the golden trajectories
+        env:
+          CADRE_ATIF_PYTHON: ${{ runner.temp }}/harbor-venv/bin/python
+        run: node scripts/check-atif-harbor.mjs
+
   node:
     name: node (build, typecheck, test)
     runs-on: [self-hosted, Linux, X64, build]
@@ -228,7 +304,7 @@ jobs:
       # `engines.node` and CONTRIBUTING.md both declare Node >= 22, so CI
       # gates on that floor rather than on whatever is newest. See the note on
       # the test step for what happens on Node 26.
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: pnpm
@@ -297,7 +373,7 @@ jobs:
       # it never invokes `cargo`, which is what keeps a build off the critical
       # path of a JavaScript job — and, more importantly, out of a test body,
       # where a blocking `spawnSync` defeats vitest's own timeouts.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cadre-binary-linux
           path: ${{ runner.temp }}/cadre-bin
@@ -347,6 +423,15 @@ jobs:
       # vendored tarballs under `plugins/*/vendor/` ship inside the desktop installer, so a licence
       # inventory that no longer matches what is bundled is the one form of this file that is worse
       # than having none. Regenerate with `node scripts/third-party-notices.mjs`.
+      #
+      # Its Rust inventory reads `cargo metadata --locked` for both Cargo workspaces, so this job
+      # needs `cargo` — pinned like every other Rust job here rather than left to whatever the
+      # agent happens to have on PATH. `cargo metadata` resolves and downloads crate sources but
+      # compiles nothing, so no target directory or rust-cache is involved.
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: '1.96.0'
+
       - name: THIRD_PARTY_NOTICES is current
         run: pnpm check:third-party-notices
 
@@ -469,6 +554,11 @@ jobs:
       # runner that overlapped it with the file-level cases would race *itself*.
       - name: Plugin package build (node --test)
         run: node --test --test-concurrency=1 packages/client/scripts/*.test.mjs
+
+      # The release workflow refuses to publish a version with no entry; this is the same check on
+      # every commit, against the version the tree carries (the last released one between releases).
+      - name: Changelog parses and covers the current version
+        run: pnpm check:changelog
 
       # `pnpm test` runs the Go suites without `-race`, because the race detector needs cgo
       # and the developer machine this was built on has no C toolchain — so for the whole of
@@ -827,7 +917,7 @@ jobs:
       # have about a flake here is the log of the run that produced it. Losing it to a log
       # retention window is how a flake becomes an argument for weakening the gate.
       - if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-db-log
           path: ${{ runner.temp }}/go-db.log
@@ -886,7 +976,7 @@ jobs:
           # Self-hosted runners sharing a home must not replace each other's pnpm executable.
           dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: pnpm
@@ -1005,14 +1095,16 @@ jobs:
         with:
           token: ${{ secrets.PLUGINS_READ_TOKEN }}
 
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: '1.96.0'
           # For the lint floor (#737) below. Both ship with the toolchain, so pinning it pins them.
           components: clippy, rustfmt
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          # See ci.yml's first rust-cache step: on a self-hosted machine the bin cleanup deletes rustup.
+          cache-bin: false
           workspaces: crates
           # Keyed apart from the Windows job's cache, which is the same workspace built by a
           # different host triple and with different profile settings.
@@ -1021,7 +1113,7 @@ jobs:
       # The Asset Studio supervisor tests exercise the real child-process and framed-IPC seam.
       # Pin the same Node floor as the application instead of depending on a self-hosted runner's
       # ambient PATH (or weakening those tests into a skip when the runtime is absent).
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -1216,7 +1308,7 @@ jobs:
           # Self-hosted runners sharing a home must not replace each other's pnpm executable.
           dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: pnpm
@@ -1235,7 +1327,7 @@ jobs:
       # `shell-terminal`, `terminal-entry` and `spawn-mode` start the real `cadre`
       # binary, and it arrives already compiled — see `daemon-binary` and the
       # same pair of steps in `node`.
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cadre-binary-linux
           path: ${{ runner.temp }}/cadre-bin
@@ -1524,7 +1616,7 @@ jobs:
         run: pnpm --filter @cadre/web test:e2e
 
       - if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report
           path: |
@@ -1532,7 +1624,9 @@ jobs:
             packages/client/test-results
             packages/web/playwright-report
             packages/web/test-results
-          retention-days: 7
+          # Three days, not seven: a report is ~13 MiB and is read within hours of the failure, and
+          # artifact storage is a quota on this plan (see `cadre-binary-linux` above).
+          retention-days: 3
 
       # Playwright reaps its own web server on a normal exit; this is for the exits that are not
       # normal, which are the ones that leak. `if: always()` because the run that most needs it is

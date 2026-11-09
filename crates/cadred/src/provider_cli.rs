@@ -141,12 +141,20 @@ impl ProviderCliUpdater {
                 "an update of {label} is already running on this machine"
             ));
         };
+        // **No chat of this vendor resumes until the update is over (#1371).** The chats stopped
+        // below stay resting rather than retired, so a message typed into one would otherwise
+        // start the old binary mid-update. Held until this function returns, whichever way.
+        let _resting = VendorUpdateMark::begin(&self.manager, cmd.vendor);
         // The confirmed chats only: one started after the plan was never shown, so it keeps running
         // (its process then appears below as unconfirmed rather than being closed).
-        let sessions = self
+        let sessions = match self
             .manager
             .stop_sessions(cmd.vendor, &cmd.session_ids)
-            .await;
+            .await
+        {
+            Ok(sessions) => sessions,
+            Err(why) => return refuse(format!("could not stop Cadre's {label} sessions: {why}")),
+        };
         // Read again *after* CADRE's own sessions have stopped: what is still running now is what
         // has to be closed. Each confirmed process is matched on pid, executable and start time.
         let now_running = self.cli_processes(cmd.vendor, &target.executable);
@@ -189,6 +197,9 @@ impl ProviderCliUpdater {
                 "only the machine's owner can update {} on it",
                 descriptor.label
             ));
+        }
+        if let Some(reason) = self.manager.provider_refusal(vendor) {
+            return Err(reason);
         }
         if descriptor.cli_update.is_empty() {
             return Err(format!(
@@ -269,6 +280,29 @@ impl Drop for UpdateGuard {
         if let Some(set) = updating.as_mut() {
             set.remove(&self.0);
         }
+    }
+}
+
+/// Holds [`SessionManager::begin_vendor_update`] for one update, releasing it on drop -- early
+/// returns and panics included, so a failed update never leaves a vendor's chats unresumable.
+struct VendorUpdateMark {
+    manager: SessionManager,
+    vendor: Vendor,
+}
+
+impl VendorUpdateMark {
+    fn begin(manager: &SessionManager, vendor: Vendor) -> Self {
+        manager.begin_vendor_update(vendor);
+        Self {
+            manager: manager.clone(),
+            vendor,
+        }
+    }
+}
+
+impl Drop for VendorUpdateMark {
+    fn drop(&mut self) {
+        self.manager.end_vendor_update(self.vendor);
     }
 }
 
@@ -481,7 +515,7 @@ async fn run_update(
     deadline: Duration,
     on_output: &(dyn Fn(String) + Send + Sync),
 ) -> Result<String, String> {
-    let mut command = tokio::process::Command::new(executable);
+    let mut command = cadre_process::tokio_command(executable);
     command
         .args(args)
         .stdin(Stdio::null())
@@ -569,6 +603,7 @@ fn bounded(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use cadre_protocol::generated::ProviderExecutable;
 
     /// Claude, with its helper rule read from `ships_helpers` as `cli_processes` reads it.
@@ -700,6 +735,7 @@ mod tests {
     /// Taken by every test that plans or updates: the one-update-per-vendor guard is process-wide
     /// (it has to be -- see `UPDATING`), and a plan is refused while it is held, so two of these
     /// tests in parallel would refuse each other.
+    #[cfg(unix)]
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Not a test: the body each fake CLI process runs. Ignored, and inert without its variable.
@@ -790,7 +826,7 @@ mod tests {
         /// Start one fake CLI process, wait until the OS lists it, and reap it the moment it exits
         /// (as a real parent does) -- an unreaped child stays a zombie that `kill -0` still finds.
         async fn spawn(&self) -> (i64, std::thread::JoinHandle<std::process::ExitStatus>) {
-            let mut child = std::process::Command::new(&self.cli)
+            let mut child = cadre_process::command(&self.cli)
                 .current_dir(self.dir.path())
                 .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
                 .env(SLEEPER, "1")
@@ -1091,7 +1127,7 @@ mod tests {
                     .filter(|(_, path)| path.starts_with(&root))
                     .collect()
             }));
-        let mut child = std::process::Command::new(&renamed)
+        let mut child = cadre_process::command(&renamed)
             .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
             .env(SLEEPER, "1")
             .stdout(Stdio::null())

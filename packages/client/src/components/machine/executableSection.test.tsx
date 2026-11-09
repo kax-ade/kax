@@ -148,18 +148,18 @@ describe("ProvidersSection - Executable / CLI", () => {
     const chooser = await screen.findByRole("radiogroup", { name: "how CADRE finds the Claude executable" });
     const details = screen.getByTestId("provider-executable-status");
     expect(details.compareDocumentPosition(chooser) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText(/older than the recommended 2.1.292/)).toBeDefined();
+    expect(screen.getByText(/older than the recommended 2.1.310/)).toBeDefined();
     expect(screen.getByRole("button", { name: "Update Claude" })).toBeDefined();
     const authChooser = screen.getByRole("radiogroup", { name: "how Claude sessions authenticate" });
     const authInfo = screen.getByRole("group", { name: "what Claude sessions will use" });
     expect(authInfo.compareDocumentPosition(authChooser) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
-  it("is called Executable / CLI and offers the three methods as a radio list", async () => {
+  it("is called Executable / CLI and offers the supported methods as a radio list", async () => {
     mount(stubController(FOUND));
     expect(await screen.findByText("Executable / CLI")).toBeTruthy();
     const group = screen.getByRole("radiogroup", { name: "how CADRE finds the Claude executable" });
     const radios = group.querySelectorAll('input[type="radio"]');
-    expect([...radios].map((radio) => (radio as HTMLInputElement).value)).toEqual(["auto", "path", "env"]);
+    expect([...radios].map((radio) => (radio as HTMLInputElement).value)).toEqual(["auto", "path"]);
     expect((screen.getByRole("radio", { name: /Auto-detect/ }) as HTMLInputElement).checked).toBe(true);
   });
 
@@ -226,21 +226,20 @@ describe("ProvidersSection - Executable / CLI", () => {
     expect(screen.getByText("Authentication")).toBeTruthy();
   });
 
-  it("sends a method change with the token the choice on screen came with", async () => {
-    const controller = stubController({ ...FOUND, envValue: "/opt/claude/claude" });
+  it("keeps a legacy variable configuration visible and lets users leave it", async () => {
+    const controller = stubController({ ...FOUND, method: "env", envValue: "/opt/claude/claude" });
     mount(controller);
-    await userEvent.click(await screen.findByRole("radio", { name: /Environment variable/ }));
+    expect((await screen.findByRole("radio", { name: /Environment variable/ }) as HTMLInputElement).checked).toBe(true);
+    await userEvent.click(screen.getByRole("radio", { name: /Auto-detect/ }));
     await waitFor(() =>
-      expect(controller.writeMachineProviderExecutable).toHaveBeenCalledWith("m-1", "claude", { method: "env" }, "exec-1"),
+      expect(controller.writeMachineProviderExecutable).toHaveBeenCalledWith("m-1", "claude", { method: "auto" }, "exec-1"),
     );
   });
 
-  it("refuses the variable method while the variable is unset, and says why", async () => {
+  it("does not offer the legacy variable method as a new choice", async () => {
     const controller = stubController(FOUND);
     mount(controller);
-    const env = (await screen.findByRole("radio", { name: /Environment variable/ })) as HTMLInputElement;
-    expect(env.disabled).toBe(true);
-    expect(screen.getByText(/CADRE_CLAUDE_PATH is not set for the daemon/)).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: /Environment variable/ })).toBeNull();
   });
 
   it("opens the path row without committing a method that has no path yet", async () => {
@@ -336,7 +335,7 @@ describe("ProvidersSection - Executable / CLI", () => {
   });
 
   it("does not let a poll that was in flight undo a newer write", async () => {
-    const checking = { ...FOUND, version: undefined, raw: undefined, state: "checking" as const, envValue: "/v/claude" };
+    const checking = { ...FOUND, method: "env" as const, version: undefined, raw: undefined, state: "checking" as const, envValue: "/v/claude" };
     let releasePoll: (value: MachineProvidersSnapshot) => void = () => {};
     const read = vi
       .fn<[], Promise<MachineProvidersSnapshot>>()

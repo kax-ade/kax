@@ -22,6 +22,7 @@ use crate::testing::TempDir;
 /// a sequence the way the TypeScript asserts on `events.map(e => `${e.change}:${e.sessionId}`)`.
 #[derive(Default)]
 struct RecordingManager {
+    disabled: Mutex<HashSet<Vendor>>,
     calls: Mutex<Vec<String>>,
     registered: Mutex<Vec<DeferredMirror<TestTail>>>,
     claimed: Mutex<HashSet<String>>,
@@ -34,6 +35,12 @@ struct RecordingManager {
     /// default — is "this mirror has no tailer", which is what a deferred one really answers and
     /// what leaves the stall watchdog disarmed for every test that is not about it.
     offsets: Mutex<HashMap<String, u64>>,
+    /// Sessions a live process outside the daemon holds, as the liveness probe would report them.
+    /// Empty by default, which is "no signal" and leaves growth as the only witness.
+    occupied: Mutex<HashSet<String>>,
+    /// The #1476 repair calls, kept off `calls` because a dozen older cases assert that log as an
+    /// exact sequence and a repair is not a roster action. `claimed:<id>` / `orphan:<id>:<dated>`.
+    attached: Mutex<Vec<String>>,
 }
 
 /// The adapter's session handle, opaque to discovery. A unit struct is enough: discovery never
@@ -62,12 +69,19 @@ impl RecordingManager {
 
 #[async_trait::async_trait]
 impl MirrorManager<TestTail> for RecordingManager {
+    fn vendor_enabled(&self, vendor: Vendor) -> bool {
+        !self.disabled.lock().unwrap().contains(&vendor)
+    }
     fn is_claimed(&self, id: &str) -> bool {
         self.claimed.lock().unwrap().contains(id)
     }
 
     fn mark_modified(&self, session_id: &str, modified_at: &str) {
         self.push(format!("modified:{session_id}:{modified_at}"));
+    }
+
+    fn is_occupied(&self, session_id: &str) -> bool {
+        self.occupied.lock().unwrap().contains(session_id)
     }
 
     fn mark_status(&self, session_id: &str, status: MirrorStatus) {
@@ -98,6 +112,31 @@ impl MirrorManager<TestTail> for RecordingManager {
     fn register_deferred_mirror(&self, mirror: DeferredMirror<TestTail>) {
         self.push(format!("created:{}", mirror.session_id));
         self.registered.lock().unwrap().push(mirror);
+    }
+
+    async fn attach_claimed(&self, _path: &Path, location: &MirrorLocation, machine_id: &str) {
+        self.attached
+            .lock()
+            .unwrap()
+            .push(format!("claimed:{}:{machine_id}", location.session_id));
+    }
+
+    async fn attach_orphan(
+        &self,
+        _path: &Path,
+        location: &MirrorLocation,
+        created_ms: Option<i64>,
+        machine_id: &str,
+    ) {
+        self.attached.lock().unwrap().push(format!(
+            "orphan:{}:{machine_id}:{}",
+            location.session_id,
+            if created_ms.is_some() {
+                "dated"
+            } else {
+                "undated"
+            }
+        ));
     }
 
     async fn drop_mirror(&self, session_id: &str) {
@@ -241,6 +280,10 @@ impl MirrorLocator for TestLocator {
             // mine", which is the true answer for every file.
             Vendor::Gemini => return None,
         };
+        // CADRE's own host stamps `sdk-rs`, as the real locator reads it (`spawn_source.rs`).
+        let spawn_source = (value.get("entrypoint").and_then(serde_json::Value::as_str)
+            == Some("sdk-rs"))
+        .then_some(cadre_protocol::generated::SessionSpawnSource::Cadre);
         Some(MirrorLocation {
             vendor: self.vendor,
             resume_id: session_id.clone(),
@@ -248,7 +291,7 @@ impl MirrorLocator for TestLocator {
             cwd,
             parent_session_id: None,
             parent_tool_call_id: None,
-            spawn_source: None,
+            spawn_source,
             spawn_source_detail: None,
         })
     }
@@ -287,6 +330,50 @@ impl MirrorAdapter<TestTail> for CountingAdapter {
 }
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn a_disabled_provider_is_not_discovered_or_indexed_and_can_be_enabled_again() {
+    for vendor in [Vendor::Claude, Vendor::Codex] {
+        let root = TempDir::new("plugin-off-mirror");
+        let path = match vendor {
+            Vendor::Claude => write_transcript(&root, "s1", "/repo"),
+            _ => write_rollout(&root, "s1", "/repo"),
+        };
+        let f = build(
+            |adapter| {
+                vec![match vendor {
+                    Vendor::Claude => claude_source(&[root.path()], adapter),
+                    _ => codex_source(&[root.path()], adapter),
+                }]
+            },
+            None,
+            MirrorTuning::default(),
+            None,
+        );
+        f.manager.disabled.lock().unwrap().insert(vendor);
+        f.discovery.scan_once().await;
+        f.discovery.scan_paths([path.clone()]).await;
+        assert!(
+            f.manager.registered_ids().is_empty(),
+            "a disabled provider was discovered"
+        );
+        f.manager.disabled.lock().unwrap().clear();
+        f.discovery.scan_once().await;
+        assert_eq!(f.manager.registered_ids(), vec!["s1"]);
+        assert_eq!(f.discovery.tracked_transcripts().len(), 1);
+        f.manager.disabled.lock().unwrap().insert(vendor);
+        f.discovery.scan_once().await;
+        assert!(f.discovery.tracked_transcripts().is_empty());
+        f.manager.disabled.lock().unwrap().clear();
+        f.discovery.scan_once().await;
+        assert_eq!(f.discovery.tracked_transcripts().len(), 1);
+        assert_eq!(
+            f.manager.registered_ids(),
+            vec!["s1"],
+            "enabling duplicated the mirror"
+        );
+    }
+}
 
 #[tokio::test]
 async fn provider_probes_are_excluded_from_cold_and_cached_discovery() {
@@ -499,6 +586,116 @@ fn set_mtime(path: &Path, ms: i64) {
         .unwrap();
 }
 
+/// **new** — #998 §4, owner decision 2026-10-26. A mirror a live process holds is `running` for as
+/// long as it is held, however quiet its transcript, and ends only once nothing holds it. Asserted
+/// for both vendors, because the rule is about occupancy and must not depend on whose file it is.
+#[tokio::test]
+async fn an_occupied_mirror_stays_running_past_the_idle_window_for_both_vendors() {
+    const ROLLOUT: &str = "019ea295-811a-7ec2-9e24-84a4b0ea0998";
+    for vendor in [Vendor::Claude, Vendor::Codex] {
+        let root = TempDir::new("cadre-disc");
+        let id = match vendor {
+            Vendor::Codex => {
+                write_rollout(&root, ROLLOUT, "/x");
+                ROLLOUT.to_string()
+            }
+            _ => {
+                write_transcript(&root, "held-1", "/x");
+                "held-1".to_string()
+            }
+        };
+        let clock = Arc::new(Mutex::new(now_ms()));
+        let read = Arc::clone(&clock);
+        let f = build(
+            |adapter| match vendor {
+                Vendor::Codex => vec![codex_source(&[root.path()], adapter)],
+                _ => vec![claude_source(&[root.path()], adapter)],
+            },
+            None,
+            MirrorTuning {
+                idle: Duration::from_millis(500),
+                ..MirrorTuning::default()
+            },
+            Some(Arc::new(move || *read.lock().unwrap())),
+        );
+        f.discovery.scan_once().await;
+        f.manager.occupied.lock().unwrap().insert(id.clone());
+
+        // An hour of silence with a process holding it: still running.
+        *clock.lock().unwrap() += 60 * 60 * 1000;
+        f.discovery.check_idle();
+        assert!(
+            !f.manager.calls().contains(&format!("ended:{id}")),
+            "{vendor:?}: a held mirror was ended by the idle window: {:?}",
+            f.manager.calls()
+        );
+
+        // The process exits: the next pass ends it.
+        f.manager.occupied.lock().unwrap().clear();
+        f.discovery.check_idle();
+        assert!(
+            f.manager.calls().contains(&format!("ended:{id}")),
+            "{vendor:?}: a mirror nothing holds stayed running: {:?}",
+            f.manager.calls()
+        );
+    }
+}
+
+/// **new** — #998 §4. The other direction: a mirror that was already ended — adopted quiet, or ended
+/// by the idle window before its process was seen — flips back to `running` when a live process is
+/// found holding it, without waiting for the transcript to grow.
+#[tokio::test]
+async fn an_ended_mirror_a_process_holds_flips_back_to_running() {
+    const ROLLOUT: &str = "019ea295-811a-7ec2-9e24-84a4b0ea1998";
+    for vendor in [Vendor::Claude, Vendor::Codex] {
+        let base = (now_ms() / 1000) * 1000;
+        let root = TempDir::new("cadre-disc");
+        let (path, id) = match vendor {
+            Vendor::Codex => (write_rollout(&root, ROLLOUT, "/x"), ROLLOUT.to_string()),
+            _ => (
+                write_transcript(&root, "quiet-1", "/x"),
+                "quiet-1".to_string(),
+            ),
+        };
+        set_mtime(&path, base - 2 * 60 * 60 * 1000);
+        let f = build(
+            |adapter| match vendor {
+                Vendor::Codex => vec![codex_source(&[root.path()], adapter)],
+                _ => vec![claude_source(&[root.path()], adapter)],
+            },
+            None,
+            MirrorTuning::default(),
+            Some(fixed_clock(base)),
+        );
+        f.discovery.scan_once().await;
+        assert_eq!(
+            f.manager.registered.lock().unwrap()[0].status,
+            MirrorStatus::Ended,
+            "{vendor:?}: precondition, a quiet transcript is adopted ended"
+        );
+
+        f.manager.occupied.lock().unwrap().insert(id.clone());
+        f.discovery.check_idle();
+        assert!(
+            f.manager.calls().contains(&format!("running:{id}")),
+            "{vendor:?}: a held mirror stayed ended: {:?}",
+            f.manager.calls()
+        );
+        // Held, it stays running on every later pass and is not flipped again.
+        f.discovery.check_idle();
+        let flips = f
+            .manager
+            .calls()
+            .iter()
+            .filter(|call| {
+                call.ends_with(&format!(":{id}"))
+                    && (call.starts_with("running:") || call.starts_with("ended:"))
+            })
+            .count();
+        assert_eq!(flips, 1, "{vendor:?}: {:?}", f.manager.calls());
+    }
+}
+
 fn fixed_clock(ms: i64) -> Clock {
     Arc::new(move || ms)
 }
@@ -534,6 +731,7 @@ fn build_scoped(
         machine_id: "local".into(),
         binding_id: binding_id.map(str::to_string),
         publish_scope,
+        route: None,
         tuning,
         now_ms,
     }));
@@ -568,6 +766,7 @@ fn build_with_manager_tuned(
         machine_id: "local".into(),
         binding_id: None,
         publish_scope: None,
+        route: None,
         tuning,
         now_ms: None,
     }))
@@ -875,6 +1074,46 @@ async fn adopts_a_fresh_transcript_with_no_binding() {
     assert_eq!(registered[0].cwd, "/home/me/proj");
     // And no binding, because nothing of CADRE's is executing it.
     assert_eq!(registered[0].binding_id, None);
+}
+
+/// **#1476, discovery's half.** A transcript one of the daemon's own chats wrote is offered to
+/// the manager to file under that chat, and not listed; one CADRE's host started that nothing
+/// claims is offered for re-linking to the chat an older daemon lost, and still listed — after a
+/// restart it is that chat's only row. A transcript a person started is offered to neither.
+#[tokio::test]
+async fn offers_cadres_own_transcripts_to_the_repair_and_nobody_elses() {
+    let root = TempDir::new("cadre-disc");
+    write_transcript(&root, "human-1", "/home/me/proj");
+    for id in ["ours-1", "minted-1"] {
+        root.write(
+            Path::new("encoded-cwd").join(format!("{id}.jsonl")),
+            format!(
+                r#"{{"type":"user","cwd":"/home/me/wt","sessionId":"{id}","entrypoint":"sdk-rs"}}"#
+            ) + "\n",
+        );
+    }
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.manager.claimed.lock().unwrap().insert("ours-1".into());
+    f.discovery.scan_once().await;
+
+    let mut attached = f.manager.attached.lock().unwrap().clone();
+    attached.sort();
+    // Whether the file's creation time is on record depends on the filesystem, so the orphan's
+    // entry is matched on its prefix.
+    assert_eq!(attached.len(), 2, "{attached:?}");
+    assert_eq!(attached[0], "claimed:ours-1:local");
+    assert!(
+        attached[1].starts_with("orphan:minted-1:local:"),
+        "{attached:?}"
+    );
+    let mut listed = f.manager.registered_ids();
+    listed.sort();
+    assert_eq!(listed, vec!["human-1".to_string(), "minted-1".to_string()]);
 }
 
 #[tokio::test]

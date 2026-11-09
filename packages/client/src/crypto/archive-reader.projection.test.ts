@@ -163,7 +163,7 @@ describe("an archive with a portable transcript", () => {
       data: { text: "second try" },
       occurredAt: "2026-10-01T00:00:01.000Z",
     });
-    expect(result.projection).toEqual({ provider: "claude", revision: 2, complete: true, omittedEvents: 0 });
+    expect(result.projection).toEqual({ provider: "claude", revision: 2, complete: true, omittedEvents: 0, missingMedia: 0 });
     // The whole history is one object: no seam, nothing more to load, and no raw chunk fetched.
     expect(result.windowStart).toBe(0);
     expect(result.loadMore).toBeUndefined();

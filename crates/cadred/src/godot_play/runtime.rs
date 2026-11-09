@@ -74,7 +74,7 @@ impl OwnedChild {
         self.child.wait().await
     }
 
-    fn kill_group(&mut self) {
+    pub(crate) fn kill_group(&mut self) {
         #[cfg(target_os = "macos")]
         if let Some(group) = self.group.take() {
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
@@ -341,7 +341,7 @@ impl Run {
             return Ok(None);
         }
         self.log("stdout", "Importing project resources…\n");
-        let mut import = Command::new(&engine);
+        let mut import = cadre_process::tokio_command(&engine);
         import
             .args(["--headless", "--editor", "--import", "--path"])
             .arg(&project)
@@ -366,7 +366,7 @@ impl Run {
             .await
             .map_err(|e| e.to_string())?;
         let address = listener.local_addr().map_err(|e| e.to_string())?;
-        let mut command = Command::new(&engine);
+        let mut command = cadre_process::tokio_command(&engine);
         command
             .arg("--path")
             .arg(&project)
@@ -557,10 +557,28 @@ where
         }
     }
 }
-/// The accepted stream is still the connected one from `peer`: no pending error (a reset) and the
-/// kernel still reports the same remote address.
+/// The accepted stream is still the connected one from `peer`: no pending error (a reset), the
+/// kernel still reports the same remote address, and a read would not fail.
+///
+/// The last test is Windows': there a reset is neither a pending socket error nor a failing
+/// `getpeername`, so a connection reset during the lookup passed the first two and was handed to
+/// the debugger bridge dead (nightly Windows job, #1414). A non-blocking `peek` asks the socket
+/// itself; "would block" is a live connection that has not spoken yet, and end-of-stream with
+/// nothing to read is a peer that closed without ever speaking, on every platform.
 fn still_connected(stream: &TcpStream, peer: SocketAddr) -> bool {
-    matches!(stream.take_error(), Ok(None)) && stream.peer_addr().is_ok_and(|now| now == peer)
+    matches!(stream.take_error(), Ok(None))
+        && stream.peer_addr().is_ok_and(|now| now == peer)
+        && !read_would_fail(stream)
+}
+fn read_would_fail(stream: &TcpStream) -> bool {
+    let mut byte = [std::mem::MaybeUninit::<u8>::uninit()];
+    match socket2::SockRef::from(stream).peek(&mut byte) {
+        Ok(read) => read == 0,
+        Err(error) => !matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+        ),
+    }
 }
 fn drain(mut pipe: impl AsyncRead + Unpin + Send + 'static, run: Arc<Run>, stream: &'static str) {
     tokio::spawn(async move {
@@ -603,7 +621,7 @@ async fn kill(child: &mut OwnedChild) {
     #[cfg(all(unix, not(target_os = "macos")))]
     if let Some(pid) = child.child.id() {
         // This PID is an owned child created in its own process group, never a client input.
-        let _ = Command::new("/bin/kill")
+        let _ = cadre_process::tokio_command("/bin/kill")
             .args(["-KILL", &format!("-{pid}")])
             .status()
             .await;
@@ -752,7 +770,7 @@ mod tests {
         let mut stranger = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         stranger.write_all(b"stranger").await.unwrap();
         // Stands in for Godot: a child process that connects after the stranger did.
-        let mut godot = tokio::process::Command::new("bash")
+        let mut godot = cadre_process::tokio_command("bash")
             .args([
                 "-c",
                 &format!("exec 3<>/dev/tcp/127.0.0.1/{port}; printf godot >&3; read -r _"),
@@ -844,6 +862,57 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        assert_eq!(&greeting, b"godot");
+        let refusals = refusals.into_inner().unwrap();
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert!(refusals[0].contains("closed before"), "{refusals:?}");
+    }
+    /// The orderly twin of the reset above: a connection that closes without ever sending a byte
+    /// while its owner is looked up is refused too, rather than handed to the bridge at
+    /// end-of-stream, and the next live connection is accepted.
+    #[tokio::test]
+    async fn a_connection_closed_silently_during_the_lookup_is_refused_even_if_vouched_for() {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let stranger = TcpStream::connect(address).await.unwrap();
+        let stranger = Arc::new(Mutex::new(Some(stranger.into_std().unwrap())));
+        let closing = Arc::clone(&stranger);
+        let lookup = move |_peer: SocketAddr, _listener: SocketAddr| {
+            if let Some(socket) = closing.lock().unwrap().take() {
+                drop(socket); // A FIN: no linger set, nothing written.
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Ok(true)
+        };
+        let refusals = Mutex::new(Vec::new());
+        let accepting = accept_owned(
+            &listener,
+            |line| refusals.lock().unwrap().push(line.to_owned()),
+            lookup,
+        );
+        let connecting = async {
+            while stranger.lock().unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let mut godot = TcpStream::connect(address).await.unwrap();
+            godot.write_all(b"godot").await.unwrap();
+            godot
+        };
+        let (accepted, _godot) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(accepting, connecting)
+        })
+        .await
+        .expect("a live connection is accepted");
+        let mut greeting = [0u8; 5];
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            accepted.unwrap().read_exact(&mut greeting),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert_eq!(&greeting, b"godot");
         let refusals = refusals.into_inner().unwrap();
         assert_eq!(refusals.len(), 1, "{refusals:?}");

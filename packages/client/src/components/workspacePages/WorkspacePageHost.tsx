@@ -37,15 +37,16 @@
  *   which is a list that would go out of date the first time a fourth route was added.
  *
  * What close *reveals* is whatever is underneath, which is not always a conversation - see
- * {@link closeOf}, which names it in the label. It is no longer a step back *up* to a page the reader
- * came through: the machine page opened from the Machines section used to carry a `returnTo` and send
- * its `<` there, and with one gesture for every page that field is gone.
+ * {@link closeOf}, which names it in the label. It is never a step back *up* to a page the reader
+ * came through. Machine settings, the one page that used to be, is a dialog now (owner, 2026-10-20).
  */
 
 import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
+import { DragSpacer } from "../chrome/DragSpacer.js";
+import { TAB_HEIGHT } from "../../workbench/chrome.js";
 import {
   closeWorkspacePage,
   takeProjectPanelOpener,
@@ -55,10 +56,7 @@ import {
 } from "./route.js";
 import { LocalHomePage } from "./LocalHomePage.js";
 import { WorkspaceHomePage } from "./WorkspaceHomePage.js";
-import { MachineSettingsPage } from "./MachineSettingsPage.js";
-import { ArchivedPage } from "./ArchivedPage.js";
-import { PluginStorePage } from "./PluginStorePage.js";
-import { SearchPage } from "./SearchPage.js";
+import { ImportProjectsPage } from "./ImportProjectsPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
 import { NewProjectPage } from "../project/NewProjectPage.js";
 import { ProjectSettingsPage } from "../project/ProjectSettingsPage.js";
@@ -67,15 +65,11 @@ import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
 const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
   home: "workspace.page.homeTitle",
-  search: "workspace.page.searchTitle",
-  plugins: "workspace.page.pluginsTitle",
   settings: "workspace.page.settingsTitle",
-  archived: "workspace.page.archivedTitle",
 };
 
 export function WorkspacePageHost({
   fetchImpl,
-  onOpenSettings,
   underneath: underneathProp,
 }: {
   fetchImpl?: typeof fetch;
@@ -85,20 +79,11 @@ export function WorkspacePageHost({
    * it the host infers from the store alone, which cannot see editors.
    */
   underneath?: "conversation" | "editor" | "home";
-  /**
-   * Home's app-settings link opens General. The machine page and the plugin
-   * store used to take it too, to send *this box's* Node.js and name to the dialog; every machine's
-   * settings are on the machine's own page now (design 2026-09-07), so neither needs a way there.
-   *
-   * A prop rather than the module slot `route.ts` uses, because the reason that slot exists does not
-   * apply: this host is rendered by `AppShell` in ordinary JSX, so the handler can simply be handed
-   * down. The slot is for callers that have no parent to take it from.
-   */
-  onOpenSettings?: (section: "machine") => void;
 }) {
   const t = useT();
   const route = useWorkspaceRoute();
   const setupActive = useSessionState((s) => s.quickSetupActive);
+  const listHidden = useSessionState((s) => s.sessionSidebarHidden);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   const activeDraftMachineId = useSessionState((s) => s.activeDraftMachineId);
   /** Home is the local machine's page in the local workspace and the start page elsewhere (#944). */
@@ -136,10 +121,6 @@ export function WorkspacePageHost({
    * Move the caret into the page when one opens, so the keyboard follows the eye. Without it the
    * focus stays on the sidebar row that was pressed: the first Tab starts back in the sidebar, and
    * Escape works only by the accident of the listener being on the window.
-   *
-   * Search is excluded, and the exclusion is load-bearing: `SearchPage`'s box asks for the caret in
-   * its own effect, and a child's effects run before its parent's, so focusing the region here would
-   * take the caret straight back off the box that was just given it.
    */
   const region = useRef<HTMLDivElement>(null);
   const page = route?.page;
@@ -149,7 +130,7 @@ export function WorkspacePageHost({
   /** An opener that was on a page the panel replaced, to be found again once that page is back. */
   const returnInPage = useRef<{ page: string; label: string } | undefined>(undefined);
   useEffect(() => {
-    if (page === undefined || page === "search") return;
+    if (page === undefined) return;
     const wanted = returnInPage.current;
     returnInPage.current = undefined;
     const find = (label: string) =>
@@ -194,7 +175,7 @@ export function WorkspacePageHost({
     /*
       A page whose own control already took the caret on mount (an `autoFocus` field) keeps it: a
       child's commit runs before this effect, so focusing the region here would take the caret back
-      off the field that was just given it -- the reason Search is excluded above.
+      off the field that was just given it.
     */
     if (region.current?.contains(document.activeElement) && document.activeElement !== region.current) return;
     region.current?.focus?.();
@@ -208,8 +189,10 @@ export function WorkspacePageHost({
   useEffect(() => {
     const previous = lastPage.current;
     lastPage.current = page;
-    if (previous === page || (previous !== "newProject" && previous !== "project")) return;
-    if (page === "newProject" || page === "project") return;
+    // Import projects too: it is opened from home's own button, and closing it should land back there.
+    const panels: readonly (string | undefined)[] = ["newProject", "project", "importProjects"];
+    if (previous === page || !panels.includes(previous)) return;
+    if (panels.includes(page)) return;
     const { element: held, inPage } = takeProjectPanelOpener();
     const active = document.activeElement;
     const nowhere = active === null || active === document.body;
@@ -266,8 +249,24 @@ export function WorkspacePageHost({
     >
       {/* `border-divider`, not `border-border`: the rule under the header is a seam, and the
           opaque border token is calibrated to be the visible edge of an input. See `styles.css`. */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-divider px-3 py-2">
-        <h1 className="min-w-0 flex-1 truncate text-sm font-medium">{title}</h1>
+      {/*
+        The column's top row while a page covers it, so it does what the strips under the page do
+        (frameless design, 2026-10-27, §3-§4): as tall as a tab strip, room kept at each end for the
+        layers `EditorChromeLayers` draws over it (the chat-list toggle on the left while the list
+        is hidden, the window controls on the right), and somewhere to drag the window by. The
+        variables are unset in a browser, so the padding there is the 12px it always was.
+      */}
+      <div
+        data-page-header
+        className="flex shrink-0 items-center gap-2 border-b border-divider"
+        style={{
+          height: TAB_HEIGHT,
+          paddingLeft: listHidden ? "calc(var(--cadre-chrome-left, 0px) + 12px)" : 12,
+          paddingRight: "calc(var(--cadre-chrome-right, 0px) + 12px)",
+        }}
+      >
+        <h1 className="min-w-0 flex-[0_1_auto] truncate text-sm font-medium">{title}</h1>
+        <DragSpacer />
         {/*
           Last in the row, where a tab's own close sits (#975) and where the session panel beside
           this one draws its `x` - the format the instruction asked these pages to match.
@@ -279,6 +278,9 @@ export function WorkspacePageHost({
           no session open has home *as* its empty editor, so dismissing it would land on a blank pane
           and the effect that opens it would put it straight back. An `x` that visibly does nothing is
           worse than no `x`. See {@link closeOf}.
+
+          No tooltip, like every close button (owner, 2026-10-28): an `x` needs no explaining, and
+          the label is still there for a screen reader.
         */}
         {close === null ? null : (
           <button
@@ -295,30 +297,18 @@ export function WorkspacePageHost({
       {/* `min-h-0` so the body, not the column, is what scrolls - without it a long roster grows
           the flex item and pushes the header off the top of the panel. */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        {route.page === "home" && local && !setupActive ? <LocalHomePage onOpenSettings={onOpenSettings} /> : null}
+        {route.page === "home" && local && !setupActive ? <LocalHomePage /> : null}
         {route.page === "home" && !local ? <WorkspaceHomePage /> : null}
-        {route.page === "search" ? <SearchPage /> : null}
-        {route.page === "plugins" ? <PluginStorePage preferredMachineId={route.machineId} /> : null}
         {route.page === "settings" ? (
           <WorkspaceSettingsPage section={route.section} nonce={route.nonce} fetchImpl={fetchImpl} />
         ) : null}
-        {route.page === "archived" ? <ArchivedPage /> : null}
-        {/*
-          Keyed on the machine and *only* the machine. Opening a second machine's settings must not
-          inherit the first's rail position, so the id remounts. The section and the vendor must not,
-          because `ProvidersSection` fires `machine.providers.read` on mount and the rail moves
-          between three agent pages inside one group -- keying on either would ask the machine again
-          on every rail click, which is the regression its "asks the machine once" test fences.
-        */}
+        {route.page === "importProjects" ? <ImportProjectsPage /> : null}
         {/* Keyed on the opening: a second press of `+` is a fresh form, and a create still in flight
             from an abandoned one has nothing left to close. */}
         {route.page === "newProject" ? <NewProjectPage key={route.nonce} route={route} /> : null}
         {/* Keyed on the project, not the nonce: the rail re-opens the route to change section, and a
             remount there would throw away a half-typed name. */}
         {route.page === "project" ? <ProjectSettingsPage key={route.entryKey} route={route} /> : null}
-        {route.page === "machine" ? (
-          <MachineSettingsPage key={route.machineId} route={route} fetchImpl={fetchImpl} />
-        ) : null}
       </div>
     </div>
   );
@@ -327,24 +317,20 @@ export function WorkspacePageHost({
 /**
  * What the header calls the open page.
  *
- * A function rather than one more entry in {@link TITLES}, because the machine page is the first
- * title that has to interpolate: three fixed strings and one sentence naming a machine do not fit in
- * a `Record` of message keys, and giving the machine page a fixed title would take the machine's
- * name off the only chrome that is always visible while its sections scroll.
+ * A function rather than one more entry in {@link TITLES}, because some titles interpolate: a fixed
+ * `Record` of message keys cannot name the project a panel is editing.
  */
 function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
-  if (route.page === "machine") return t("machine.settings.pageTitle", { machine: route.machineName });
   if (route.page === "project") return t("project.panel.editTitle", { name: route.projectName });
   if (route.page === "newProject") return t("project.panel.newTitle");
+  if (route.page === "importProjects") return t("workspace.page.importProjectsTitle");
   return t(TITLES[route.page]);
 }
 
 /**
  * The close control: what it is called, and what pressing it does.
  *
- * There is one destination, so there is one pair. A machine page opened from the Machines section of
- * the workspace settings page used to answer "up to workspace settings" and go there; it carries no
- * `returnTo` any more and its `x` puts the conversation back like every other page's, which is what
+ * There is one destination, so there is one pair. Every page's `x` puts the conversation back, which is what
  * the reader asked for by choosing one shared panel format.
  *
  * A pair rather than two functions, so the label and the action cannot disagree: an `x` that says

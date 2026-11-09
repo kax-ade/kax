@@ -2249,8 +2249,9 @@ fn policy_doc(policy: UnknownPolicy) -> String {
 
 /// Arms that can match something, paired with their index in the original `anyOf`.
 ///
-/// `{"not": {}}` is `zod-to-json-schema`'s rendering of an arm that accepts nothing — it is
-/// what a top-level `.optional()` leaves behind, as on `MachineCapabilitiesField`. Keeping it
+/// `{"not": {}}` is the artifact's rendering of an arm that accepts nothing — it is what a
+/// top-level `.optional()` leaves behind, as on `MachineCapabilitiesField` (`zod-to-json-schema`'s
+/// form, which `emit.ts` keeps on zod 4). Keeping it
 /// would produce a `()` variant nothing can ever deserialise into.
 fn live_arms(arms: &[Value]) -> Vec<(usize, &Value)> {
     arms.iter()

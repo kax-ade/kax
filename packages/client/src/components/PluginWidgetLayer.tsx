@@ -28,7 +28,7 @@ import { selectEnabledAppPlugins } from "../store/enabledAppPlugins.js";
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useSessionState, useStoreApi } from "../react/context.js";
-import { registerDesktopPetBridge } from "../plugins/desktopPetBridge.js";
+import { registerBundledWidgetBridges } from "#bundled-plugins/host";
 import { PluginFrameController, type PluginFrameTarget } from "../workbench/pluginPane.js";
 import { machinePlugin, machineReportingPlugin, onMachinePluginsChanged } from "../workbench/pluginRegistry.js";
 import {
@@ -53,7 +53,7 @@ export function PluginWidgetLayer() {
   const machineId = useSessionState((s) => (s.activeSessionId ? s.sessions.get(s.activeSessionId)?.machineId : undefined));
   // Registered once per layer, for as long as it lives: the frame's identity names this plugin and
   // contribution, so no other frame can reach these handlers.
-  useEffect(() => registerDesktopPetBridge(store), [store]);
+  useEffect(() => registerBundledWidgetBridges(store), [store]);
   return (
     <>
       {pluginWidgetActions(installed).map((action) => (

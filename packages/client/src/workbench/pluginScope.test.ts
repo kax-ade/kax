@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MachinePluginStateMsg } from "@cadre/protocol";
 import { contributionOffered, contributionScope, isPluginInstalled } from "./pluginScope.js";
+import { BUNDLED_PLUGINS_PRESENT } from "../test-support/bundledPlugins.js";
 
 const studio: MachinePluginStateMsg = {
   enabled: true,
@@ -25,11 +26,11 @@ describe("contributionScope", () => {
     expect(contributionScope(studio.manifest, "cadre.asset-studio.editor")).toEqual({ min: "project", max: "session" });
   });
 
-  it("completes an unscoped roster entry from the bundled manifest of the same plugin", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("completes an unscoped roster entry from the bundled manifest of the same plugin", () => {
     expect(contributionScope(legacy.manifest, "cadre.asset-studio.editor")).toEqual({ min: "project", max: "session" });
   });
 
-  it("offers Sync for a project even when its daemon predates contribution scopes", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("offers Sync for a project even when its daemon predates contribution scopes", () => {
     const sync: MachinePluginStateMsg = {
       enabled: true,
       manifest: { id: "cadre.gear-zero-sync", name: "Gear Zero Sync", version: "0.1.0", engines: { cadre: "*" }, permissions: [], contributions: [
@@ -59,6 +60,9 @@ const pet: MachinePluginStateMsg = {
 const ALL = ["cadre.asset-studio", "cadre.desktop-pet"];
 
 describe("contributionOffered", () => {
+  it("withdraws contributions whose enabled plugin is blocked by a disabled dependency", () => {
+    expect(contributionOffered({ ...studio, blocked: ["Git is disabled"] }, "cadre.asset-studio.editor", "session", ALL)).toBe(false);
+  });
   it("offers a contribution to any level at or above its min", () => {
     expect(contributionOffered(studio, "cadre.asset-studio.editor", "session", ALL)).toBe(true);
     expect(contributionOffered(studio, "cadre.asset-studio.editor", "project", ALL)).toBe(true);

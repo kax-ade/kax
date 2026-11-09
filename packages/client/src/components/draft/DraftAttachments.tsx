@@ -6,6 +6,9 @@ import { FOCUS_RING } from "../ui/focus.js";
 import type { MessageKey } from "../../i18n/index.js";
 import type { AttachBlocker, DraftAttachment } from "./draftAttach.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
+import { Tooltip } from "../ui/tooltip.js";
+import { isVideoReference } from "../transcript/videoReference.js";
+import { VideoReferencePreview } from "../transcript/VideoReferencePreview.js";
 
 /**
  * The paperclip, and the chips for what it has taken.
@@ -58,7 +61,7 @@ export function AttachButton({
           if (chosen.length > 0) onFiles(chosen);
         }}
       />
-      <button
+      <Tooltip label={t("spawn.draft.attachAria")}><button
         type="button"
         aria-label={t("spawn.draft.attachAria")}
         /*
@@ -87,7 +90,7 @@ export function AttachButton({
         )}
       >
         <Paperclip className="h-3.5 w-3.5" aria-hidden />
-      </button>
+      </button></Tooltip>
       {reason === undefined ? null : (
         <span id={reasonId} className="sr-only">
           {reason}
@@ -114,15 +117,15 @@ export function AttachmentChips({
       {attachments.map((attachment) => (
         <li
           key={attachment.id}
-          className="flex max-w-[14rem] items-center gap-1 rounded-md bg-accent py-0.5 pl-1.5 pr-0.5 text-xs"
+          className={cn("flex flex-wrap items-center gap-1 rounded-md bg-accent py-0.5 pl-1.5 pr-0.5 text-xs", attachment.file && isVideoReference(attachment.file) ? "max-w-[18rem]" : "max-w-[14rem]")}
         >
           {attachment.type === "image" ? (
             <ImageIcon className="h-3 w-3 shrink-0 opacity-70" aria-hidden />
           ) : (
             <FileText className="h-3 w-3 shrink-0 opacity-70" aria-hidden />
           )}
-          <span className="truncate">{attachment.name}</span>
-          <button
+          <span className="min-w-0 flex-1 truncate">{attachment.name}</span>
+          <Tooltip label={t("spawn.draft.attachmentRemoveAria", { name: attachment.name })}><button
             type="button"
             aria-label={t("spawn.draft.attachmentRemoveAria", { name: attachment.name })}
             disabled={disabled}
@@ -134,7 +137,8 @@ export function AttachmentChips({
             )}
           >
             <X className="h-3 w-3" aria-hidden />
-          </button>
+          </button></Tooltip>
+          {attachment.file && isVideoReference(attachment.file) ? <VideoReferencePreview file={attachment.file} /> : null}
         </li>
       ))}
     </ul>

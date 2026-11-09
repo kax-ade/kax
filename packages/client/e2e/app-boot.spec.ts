@@ -346,22 +346,29 @@ test("a new chat highlights its own row, and closing it unfilled throws it away"
 
   // A session first, so the draft has a highlight to take away from something.
   await session.click();
-  await expect(session.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-foreground/);
+  await expect(session.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-row-selected/);
 
   await newChatOnAnyMachine(page);
   const draftRow = chats.getByRole("button", { name: /^open the new chat on / });
   await expect(draftRow).toBeVisible({ timeout: 15_000 });
 
   // The editor area shows the draft, so the draft's row is the lit one and the session's is not.
-  await expect(draftRow.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-foreground\/\[0\.16\]/);
-  await expect(session.locator("xpath=ancestor::li[1]")).not.toHaveClass(/bg-foreground\/\[0\.16\]/);
+  await expect(draftRow.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-row-selected/);
+  await expect(session.locator("xpath=ancestor::li[1]")).not.toHaveClass(/bg-row-selected/);
 
   /*
-    Nothing was chosen, so the tab is the whole of the draft: closing it is how you throw one away.
-    The row going with it is the visible half of that rule - `store.test.ts` pins the other half,
-    which is that nothing was written to the settings document either.
+    The new chat takes the page, as a conversation does in buddy mode: no tab beside the chat it
+    replaced, and its name and close button in the strip the tab used to fill (`DraftTitleBar`).
   */
-  await page.getByRole("tab", { name: /New chat/ }).getByRole("button", { name: /^Close/ }).click();
+  await expect(page.locator("[data-draft-title-bar]")).toBeVisible();
+  await expect(page.getByRole("tab", { name: /New chat/ })).toBeHidden();
+
+  /*
+    Nothing was chosen, so closing the draft is how you throw it away. The row going with it is the
+    visible half of that rule - `store.test.ts` pins the other half, which is that nothing was
+    written to the settings document either.
+  */
+  await page.getByRole("button", { name: "Close and discard this new chat" }).click();
   await expect(draftRow).toHaveCount(0, { timeout: 15_000 });
 
   /*
@@ -373,7 +380,7 @@ test("a new chat highlights its own row, and closing it unfilled throws it away"
   await expect(page.locator("[data-cadre-session-pane][data-session-id='boot-session']")).toBeVisible({
     timeout: 15_000,
   });
-  await expect(session.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-foreground\/\[0\.16\]/);
+  await expect(session.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-row-selected/);
 
   expect(pageErrors, `the entry threw: ${pageErrors[0] ?? ""}`).toEqual([]);
 });
@@ -429,7 +436,7 @@ test("clicking the chat you came from puts it back, and throws the unsent draft 
     pane for one session is what that being untrue would look like.
   */
   await expect(pane).toHaveCount(1);
-  await expect(session.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-foreground\/\[0\.16\]/);
+  await expect(session.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-row-selected/);
   await expect(draftRow).toHaveCount(0, { timeout: 15_000 });
 
   expect(pageErrors, `the entry threw: ${pageErrors[0] ?? ""}`).toEqual([]);

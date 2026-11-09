@@ -244,7 +244,7 @@ describe("WorkspaceRail", () => {
 
     const rail = screen.getByRole("navigation", { name: "workspaces" });
     const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
-    expect(labels).toEqual(["local workspace", "add workspace", "servers", "open settings"]);
+    expect(labels).toEqual(["local workspace", "add workspace", "Notifications (0 need attention)", "servers", "auto-hide workspace rail", "open settings"]);
   });
 
   /**
@@ -299,7 +299,7 @@ describe("WorkspaceRail", () => {
 
     const rail = screen.getByRole("navigation", { name: "workspaces" });
     const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
-    expect(labels).toEqual(["local workspace", "Alpha Team", "add workspace", "servers", "open settings"]);
+    expect(labels).toEqual(["local workspace", "Alpha Team", "add workspace", "Notifications (0 need attention)", "servers", "auto-hide workspace rail", "open settings"]);
   });
 
   // Every icon is a workspace: the Chats pane toggle that used to sit above Local is gone, and
@@ -353,7 +353,7 @@ describe("WorkspaceRail", () => {
    * and Settings. A joined, connected server with a workspace is still not shown - the switch hides
    * the way there, whatever is already on file.
    */
-  it("shows only Local and Settings while remote workspaces are off", () => {
+  it("shows Local, notifications and Settings while remote workspaces are off", () => {
     const store = createSessionStore();
     seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
     const { controller } = controllerWithSpy();
@@ -362,6 +362,54 @@ describe("WorkspaceRail", () => {
 
     const rail = screen.getByRole("navigation", { name: "workspaces" });
     const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
-    expect(labels).toEqual(["local workspace", "open settings"]);
+    expect(labels).toEqual(["local workspace", "Notifications (0 need attention)", "auto-hide workspace rail", "open settings"]);
+  });
+
+  /*
+    The rail's pin (frameless design, 2026-10-27, §6.1). The chat-list toggle that used to sit here
+    moved beside the machine selector (`ChatListToggle`), and the rail no longer carries it.
+  */
+  it("moves focus out of the rail before its pin replaces it", () => {
+    const store = createSessionStore();
+    const { controller } = controllerWithSpy();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <div data-rail-host="pinned"><WorkspaceRail onOpenSettings={vi.fn()} /></div>
+        <div className="part editor"><textarea aria-label="composer" /></div>
+      </AppProvider>,
+    );
+    const pin = screen.getByRole("button", { name: "auto-hide workspace rail" });
+    pin.focus();
+    fireEvent.click(pin);
+    expect(store.getState().workspaceRailAutoHide).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "composer" }));
+  });
+
+  it("with no chat open, hands focus to the editor column rather than the body", () => {
+    const store = createSessionStore();
+    const { controller } = controllerWithSpy();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <div data-rail-host="pinned"><WorkspaceRail onOpenSettings={vi.fn()} /></div>
+        <div data-editor-column aria-label="editor column" />
+      </AppProvider>,
+    );
+    const pin = screen.getByRole("button", { name: "auto-hide workspace rail" });
+    pin.focus();
+    fireEvent.click(pin);
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("editor column");
+  });
+
+  it("auto-hides and pins itself, and no longer hides the chat list", () => {
+    const store = createSessionStore();
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+
+    expect(screen.queryByRole("button", { name: "hide sidebar" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "auto-hide workspace rail" }));
+    expect(store.getState().workspaceRailAutoHide).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "keep workspace rail open" }));
+    expect(store.getState().workspaceRailAutoHide).toBe(false);
   });
 });

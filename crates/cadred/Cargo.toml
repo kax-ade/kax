@@ -48,8 +48,19 @@ description = "CADRE's daemon: the composition root that wires the adapters, the
 fake-adapter = []
 
 [dependencies]
+cadre-process = { path = "../cadre-process" }
 base64 = { workspace = true }
 tempfile = "3"
+# Native directory identity prevents case aliases on case-insensitive APFS/NTFS bypassing custody.
+# Already in the workspace lockfile through the filesystem watcher.
+same-file = "1"
+# One non-blocking `peek` on an accepted debugger socket (`godot_play/runtime.rs`): Windows reports
+# a reset only to a read, and tokio's own reads wait on readiness rather than asking the socket.
+socket2 = "0.6"
+# Bounded HTTP parsing and UTF-8 URL decoding for the static-preview substrate.
+# Both are already resolved by the transport stack in Cargo.lock.
+httparse = "1.10.1"
+percent-encoding = "2.3.2"
 # The frame this daemon writes to the supervised Asset Studio child (`plugins/asset-studio/service.mjs`).
 cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
 cadre-adapter = { path = "../cadre-adapter" }
@@ -98,6 +109,9 @@ tokio = { workspace = true }
 # only one of them attributes an endpoint to a provider that does not own it. The pin is
 # `display`-less on purpose; see `[workspace.dependencies]`.
 toml = { workspace = true }
+# Format-preserving edits to `~/.codex/config.toml` for the environment check's fixes (#1380): one key
+# changes and every comment, blank line and key order around it stays. `toml` above cannot write that.
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 uuid = { workspace = true }
 
 # TLS for `src/http.rs`, and **only** the two crates that drive a connector over a `TcpStream` this
@@ -128,16 +142,17 @@ png = "0.18.1"
 tar = "0.4"
 # On every platform, not only Windows, since `src/plugins/packages.rs`'s successor unpacks plugin
 # packages (spec 2026-09-08 §2.2) and those ship as zips everywhere. Same `deflate`-only reasoning.
-zip = { version = "8", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # `plugins::packages::engine_admits` -- a manifest's `engines.cadre` is a semver range and this
 # daemon's version is a semver, and the comparison is the one thing standing between a package
 # built for a later protocol and a roster that offers it as if it worked. Already in the lockfile.
 semver = "1"
 
-[target.'cfg(target_os = "macos")'.dependencies]
-# Keep the exited Godot leader unreaped until its process group is killed. This
-# safe waitid(WNOWAIT) wrapper already exists in the lockfile and supports Darwin.
-rustix = { version = "1.1.4", features = ["process", "fs"] }
+[target.'cfg(unix)'.dependencies]
+# Atomic O_NOFOLLOW opens for the private build journal/lock; already in the workspace lockfile.
+libc = "0.2"
+# Safe uid checks and unreaped process-group settlement on supported Unix hosts.
+rustix = { version = "1.1.4", features = ["process", "fs", "time"] }
 
 # The footprint sampler (`src/bin/idle_footprint.rs`) measures the daemon **from outside**, so it
 # needs `OpenProcess` + `GetProcessMemoryInfo`. Same pin and same features as
@@ -145,11 +160,17 @@ rustix = { version = "1.1.4", features = ["process", "fs"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }
 
 [dev-dependencies]
+# A port nothing listens on, below the ephemeral range, for tests that cannot use port 0 (#1546).
+cadre-test-ports = { path = "../cadre-test-ports" }
+# `src/relay_forwarding.rs` reuses `cadre-daemon`'s archive test doubles, whose fake relay names a
+# genuine ed25519 owner root (a placeholder would make every wrap assertion pass vacuously).
+cadre-crypto = { path = "../cadre-crypto" }
 tokio = { workspace = true, features = ["test-util"] }
 # `src/fs.rs`'s relay tests build a `BinaryFrameMessage` by hand, whose payload is the `Bytes` the
 # transport slices out of its receive buffer. A dev-dependency only: this crate never constructs one

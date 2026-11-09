@@ -71,6 +71,9 @@ cadre-archive = { path = "../cadre-archive" }
 # this crate moves JSON.
 base64 = { workspace = true }
 serde_json = { workspace = true }
+# Rewind preview versions bind the exact canonical cut, recovered inputs, queue and permission
+# settings without returning that potentially multi-megabyte state as the comparison token.
+sha2 = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
@@ -84,6 +87,7 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+cadre-process = { path = "../cadre-process" }
 # `test-util` is not in tokio's `full`; the escalation and turn-lease tests need a hand-driven
 # clock rather than a real 30-second wait. (The `Timers` injection covers most of it; this covers
 # the rest.)
@@ -98,6 +102,8 @@ cadre-crypto = { path = "../cadre-crypto", default-features = false }
 # makes (that a PTY reader *thread* can drive the bridge at all, and that the snapshot is a prefix of
 # what a real TUI wrote) are unreachable with the `FakePty` every other test uses. The library keeps
 # depending on no adapter, which is what makes `AgentAdapter` a seam rather than a wrapper.
+# `reply_language.rs`'s unit tests also use it, to hold the reminder's tag equal to what the mirror
+# strips.
 cadre-adapter = { path = "../cadre-adapter" }
 tempfile = "3"
 tokio-stream = { workspace = true }

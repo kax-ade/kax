@@ -51,4 +51,12 @@ describe("ThemeSchema", () => {
     expect(safeDecodeTheme({ ...VALID, surface: { popShadow: "4px 4px 0 0 red" } }).success).toBe(false);
     expect(safeDecodeTheme({ ...VALID, surface: { borderWidth: "0.125rem", popShadow: "4px" } }).success).toBe(true);
   });
+
+  it("accepts the optional palette roles and font weights, holding weights to CSS's 100-900", () => {
+    const palette = { ...VALID.light, input: "#888", accentInk: "#06c", wash: "#0af" };
+    expect(decodeTheme({ ...VALID, light: palette, weights: { normal: 250, bold: 450 } }).light.accentInk).toBe("#06c");
+    for (const normal of [50, 1000, 250.5]) {
+      expect(safeDecodeTheme({ ...VALID, weights: { normal } }).success, String(normal)).toBe(false);
+    }
+  });
 });

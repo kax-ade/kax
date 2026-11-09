@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { openEnum, type OpenEnum } from "./open-enum.js";
 import type { Vendor } from "./primitives.js";
 
@@ -107,6 +107,11 @@ export const ProviderCapabilities = z.object({
   requeriesMcp: z.boolean().optional(),
   /** The vendor has its own plan mode, so `PermissionMode` `plan` is offerable. */
   planMode: z.boolean().optional(),
+  /**
+   * The vendor can route approvals to a reviewer of its own (Codex's `auto_review`, Claude's `auto`
+   * mode), so `PermissionMode` `auto` ("Approve for me") is offerable.
+   */
+  autoApproval: z.boolean().optional(),
   /** A conversation can be branched (forked or seeded) from a point in its transcript. */
   branching: z.boolean().optional(),
   /**
@@ -136,7 +141,7 @@ export type ProviderCapabilities = z.infer<typeof ProviderCapabilities>;
  */
 export const ProviderModelCatalog = z.object({
   /** Short alias → the complete id it is believed to resolve to. A proposal, never a name. */
-  aliases: z.record(z.string()).optional(),
+  aliases: z.record(z.string(), z.string()).optional(),
   /** Floor ids CADRE claims a `[1m]` sibling for when the harvest has not said. */
   longContext: z.array(z.string().min(1)).optional(),
 });
@@ -235,6 +240,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
       setsModel: true,
       requeriesMcp: false,
       planMode: true,
+      autoApproval: true,
       branching: true,
       forkNeedsSameFolder: true,
       rewindCaveat: true,
@@ -268,6 +274,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
       setsModel: false,
       requeriesMcp: true,
       planMode: false,
+      autoApproval: true,
       branching: true,
       forkNeedsSameFolder: false,
       rewindCaveat: false,
@@ -276,7 +283,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
       promptEnhancement: true,
     },
     models: { aliases: {}, longContext: [] },
-    cliVersion: { minimum: "0.162.1" },
+    cliVersion: { minimum: "0.164.0" },
     cliUpdate: ["update"],
   },
   gemini: {
@@ -295,6 +302,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
       setsModel: false,
       requeriesMcp: false,
       planMode: false,
+      autoApproval: false,
       branching: false,
       forkNeedsSameFolder: false,
       rewindCaveat: false,

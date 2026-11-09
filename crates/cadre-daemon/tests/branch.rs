@@ -49,11 +49,15 @@ const SEED: &str = "<cadre-branched-conversation>\nsaid so far\n</cadre-branched
 struct FakeSource {
     read: Mutex<BranchRead>,
     asked: Mutex<Vec<BranchReadRequest>>,
+    must_be_stopped: Mutex<Option<Arc<cadre_daemon::testing::FakeSession>>>,
 }
 
 #[async_trait::async_trait]
 impl BranchSource for FakeSource {
     async fn read(&self, request: BranchReadRequest) -> Result<BranchRead, String> {
+        if let Some(source) = self.must_be_stopped.lock().unwrap().as_ref() {
+            assert!(source.stops() > 0, "history read before source stopped");
+        }
         self.asked.lock().unwrap().push(request);
         Ok(self.read.lock().unwrap().clone())
     }
@@ -61,6 +65,7 @@ impl BranchSource for FakeSource {
 
 fn read_of(vendor: Vendor) -> BranchRead {
     BranchRead {
+        recovered_inputs: None,
         vendor,
         native_id: Some(
             if vendor == Vendor::Claude {
@@ -136,6 +141,7 @@ fn build_with_meta(
     let source = Arc::new(FakeSource {
         read: Mutex::new(read_of(source_vendor)),
         asked: Mutex::new(Vec::new()),
+        must_be_stopped: Mutex::new(None),
     });
     manager.set_branch_source(Arc::clone(&source) as Arc<dyn BranchSource>);
     let out = Sink::new();
@@ -159,10 +165,14 @@ fn relay(user: (&str, &str), sink: &Sink) -> ReplyContext {
 }
 
 async fn spawn_source(b: &Built, vendor: Vendor) {
-    spawn_at(b, vendor, "s-src").await;
+    spawn_at(b, vendor, "s-src", None).await;
 }
 
-async fn spawn_at(b: &Built, vendor: Vendor, expected_id: &str) {
+async fn spawn_source_with_profile(b: &Built, vendor: Vendor, profile_id: &str) {
+    spawn_at(b, vendor, "s-src", Some(profile_id)).await;
+}
+
+async fn spawn_at(b: &Built, vendor: Vendor, expected_id: &str, profile_id: Option<&str>) {
     let replies = Sink::new();
     b.manager
         .handle(
@@ -172,6 +182,7 @@ async fn spawn_at(b: &Built, vendor: Vendor, expected_id: &str) {
                 vendor,
                 cwd: Some("/repo".into()),
                 args: SpawnArgs {
+                    profile_id: profile_id.map(str::to_owned),
                     adapter_id: None,
                     cols: None,
                     endpoint: None,
@@ -208,6 +219,8 @@ fn branch(vendor: Vendor) -> SessionBranch {
         }),
         cwd: None,
         defer_input: None,
+        provider_switch: None,
+        rewind_request_id: None,
         follow_up: None,
         machine_id: "m".into(),
         model: None,
@@ -288,6 +301,23 @@ async fn same_vendor_claude_forks_at_the_chain_entry() {
 }
 
 #[tokio::test]
+async fn same_vendor_branch_preserves_the_source_profile() {
+    let b = build(Vendor::Claude);
+    spawn_source_with_profile(&b, Vendor::Claude, "claude-work").await;
+    let replies = Sink::new();
+    b.manager
+        .handle(
+            ClientCommand::SessionBranch(branch(Vendor::Claude)),
+            &local(&replies),
+        )
+        .await;
+    let starts = starts_of(&b.claude);
+    assert_eq!(starts.len(), 2, "{}", replies.error_text());
+    assert_eq!(starts[0].get("profileId"), Some(&json!("claude-work")));
+    assert_eq!(starts[1].get("profileId"), Some(&json!("claude-work")));
+}
+
+#[tokio::test]
 async fn same_vendor_codex_forks_through_the_turn() {
     let b = build(Vendor::Codex);
     spawn_source(&b, Vendor::Codex).await;
@@ -321,12 +351,14 @@ async fn a_codex_branch_at_a_turn_still_running_is_seeded() {
                 client_msg_id: "c1".into(),
                 mentions: Vec::new(),
                 queue_when_busy: false,
+                steer: false,
                 plugin_origin: None,
                 session_id: "s-src".into(),
                 text: "work".into(),
                 r#type: SessionInput::TYPE.into(),
                 user_id: OWNER.0.into(),
                 effort: None,
+                reply_language: None,
             }),
             &local(&Sink::new()),
         )
@@ -365,12 +397,14 @@ async fn a_deferred_provider_fork_waits_for_input_and_prepends_the_frozen_seed_o
         client_msg_id: id.into(),
         mentions: Vec::new(),
         queue_when_busy: false,
+        steer: false,
         session_id: target.session_id.clone(),
         text: text.into(),
         user_id: OWNER.0.into(),
         plugin_origin: None,
         r#type: SessionInput::TYPE.into(),
         effort: None,
+        reply_language: None,
     };
     b.manager
         .handle(
@@ -430,12 +464,14 @@ async fn a_deferred_seed_survives_a_manager_restart_until_accepted() {
                 client_msg_id: "after-restart".into(),
                 mentions: Vec::new(),
                 queue_when_busy: false,
+                steer: false,
                 session_id: target.session_id,
                 text: "Continue".into(),
                 user_id: OWNER.0.into(),
                 plugin_origin: None,
                 r#type: SessionInput::TYPE.into(),
                 effort: None,
+                reply_language: None,
             }),
             &local(&Sink::new()),
         )
@@ -495,8 +531,10 @@ async fn a_rejected_first_input_restarts_without_resuming_an_empty_native_thread
             user_id: OWNER.0.into(),
             mentions: Vec::new(),
             queue_when_busy: false,
+            steer: false,
             plugin_origin: None,
             effort: None,
+            reply_language: None,
         })
     };
     b.manager
@@ -559,8 +597,10 @@ async fn an_accepted_input_with_a_failed_recovery_save_preserves_the_native_thre
             user_id: OWNER.0.into(),
             mentions: Vec::new(),
             queue_when_busy: false,
+            steer: false,
             plugin_origin: None,
             effort: None,
+            reply_language: None,
         })
     };
     let replies = Sink::new();
@@ -707,12 +747,14 @@ async fn a_live_point_is_named_to_the_reader_by_its_prompt() {
                 client_msg_id: "c1".into(),
                 mentions: Vec::new(),
                 queue_when_busy: false,
+                steer: false,
                 plugin_origin: None,
                 session_id: "s-src".into(),
                 text: "the  first ask".into(),
                 r#type: SessionInput::TYPE.into(),
                 user_id: OWNER.0.into(),
                 effort: None,
+                reply_language: None,
             }),
             &local(&Sink::new()),
         )
@@ -928,6 +970,7 @@ async fn a_rebind_resumes_the_branch_rather_than_forking_its_source_again() {
                     vendor: None,
                     mode: None,
                     model: Some("another".into()),
+                    profile_id: None,
                     endpoint: None,
                     mcp_servers: None,
                     cols: None,
@@ -968,6 +1011,7 @@ async fn a_spawn_naming_a_fork_key_is_refused() {
                 vendor: Vendor::Codex,
                 cwd: Some("/repo".into()),
                 args: SpawnArgs {
+                    profile_id: None,
                     adapter_id: None,
                     cols: None,
                     endpoint: None,
@@ -1010,12 +1054,14 @@ async fn a_refused_first_send_leaves_the_seed_for_the_next_message() {
                 client_msg_id: "c-next".into(),
                 mentions: Vec::new(),
                 queue_when_busy: false,
+                steer: false,
                 plugin_origin: None,
                 session_id: "s-branch".into(),
                 text: "second".into(),
                 r#type: SessionInput::TYPE.into(),
                 user_id: OWNER.0.into(),
                 effort: None,
+                reply_language: None,
             }),
             &local(&Sink::new()),
         )
@@ -1036,4 +1082,394 @@ async fn a_refused_first_send_leaves_the_seed_for_the_next_message() {
         "{logged:?}"
     );
     assert_eq!(logged[1]["text"], json!("second"));
+}
+
+fn provider_switch() -> SessionBranch {
+    let mut cmd = branch(Vendor::Codex);
+    cmd.at = None;
+    cmd.provider_switch = Some(true);
+    cmd.defer_input = Some(true);
+    cmd.model = Some("target-model".into());
+    cmd
+}
+
+#[tokio::test]
+async fn a_provider_switch_stops_then_reads_latest_history_and_locks_the_source() {
+    let b = build(Vendor::Claude);
+    spawn_source(&b, Vendor::Claude).await;
+    *b.source.must_be_stopped.lock().unwrap() = Some(b.claude.sessions()[0].clone());
+    let replies = Sink::new();
+    b.manager
+        .handle(
+            ClientCommand::SessionBranch(provider_switch()),
+            &local(&replies),
+        )
+        .await;
+    assert!(replies.error_text().is_empty(), "{}", replies.error_text());
+    let source = b
+        .manager
+        .list_session_summaries()
+        .into_iter()
+        .find(|s| s.session_id == "s-src")
+        .unwrap();
+    assert_eq!(source.state, cadre_protocol::generated::SessionState::Dead);
+    let suspension = source.suspension.unwrap();
+    assert_eq!(
+        suspension.reason,
+        cadre_protocol::generated::SessionSummarySuspensionReason::ProviderSwitched
+    );
+    assert_eq!(suspension.target_session_id.as_deref(), Some("s-branch"));
+    assert!(b.codex.sessions()[0].sent().is_empty());
+    let asked = b.source.asked.lock().unwrap();
+    assert!(matches!(asked.last().unwrap().anchor, Anchor::Latest));
+    assert_eq!(
+        asked.last().unwrap().target_model.as_deref(),
+        Some("target-model")
+    );
+}
+
+#[tokio::test]
+async fn a_suspended_source_refuses_input_and_rebind_until_explicitly_resumed() {
+    use cadre_protocol::generated::{SessionResume, SessionSetModel};
+    let b = build(Vendor::Claude);
+    spawn_source(&b, Vendor::Claude).await;
+    let replies = Sink::new();
+    let ctx = local(&replies);
+    b.manager
+        .handle(ClientCommand::SessionBranch(provider_switch()), &ctx)
+        .await;
+    let input = SessionInput {
+        client_msg_id: "try-send".into(),
+        mentions: vec![],
+        queue_when_busy: false,
+        steer: false,
+        session_id: "s-src".into(),
+        text: "continue original".into(),
+        user_id: OWNER.0.into(),
+        plugin_origin: None,
+        effort: None,
+        reply_language: None,
+        r#type: SessionInput::TYPE.into(),
+    };
+    b.manager
+        .handle(ClientCommand::SessionInput(input.clone()), &ctx)
+        .await;
+    b.manager
+        .handle(
+            ClientCommand::SessionSetModel(SessionSetModel {
+                session_id: "s-src".into(),
+                model: "other".into(),
+                r#type: SessionSetModel::TYPE.into(),
+            }),
+            &ctx,
+        )
+        .await;
+    assert!(replies.error_text().contains("suspended"));
+    assert_eq!(b.claude.starts().len(), 1);
+    b.manager
+        .handle(
+            ClientCommand::SessionResume(SessionResume {
+                session_id: "s-src".into(),
+                client_msg_id: "resume".into(),
+                r#type: SessionResume::TYPE.into(),
+            }),
+            &ctx,
+        )
+        .await;
+    assert!(b
+        .manager
+        .list_session_summaries()
+        .iter()
+        .find(|s| s.session_id == "s-src")
+        .unwrap()
+        .suspension
+        .is_none());
+    assert_eq!(
+        b.claude.starts().len(),
+        1,
+        "unlocking does not start a process"
+    );
+    b.manager
+        .handle(ClientCommand::SessionInput(input), &ctx)
+        .await;
+    assert_eq!(
+        b.claude.starts().len(),
+        2,
+        "next prompt resumes the original"
+    );
+    assert_eq!(
+        b.codex.starts().len(),
+        1,
+        "the switched chat remains separate"
+    );
+}
+
+#[tokio::test]
+async fn a_provider_switch_is_idempotent_and_refuses_incompatible_source_options() {
+    let b = build(Vendor::Claude);
+    spawn_source(&b, Vendor::Claude).await;
+    let ctx = local(&Sink::new());
+    b.manager
+        .handle(ClientCommand::SessionBranch(provider_switch()), &ctx)
+        .await;
+    b.manager
+        .handle(ClientCommand::SessionBranch(provider_switch()), &ctx)
+        .await;
+    assert_eq!(b.codex.starts().len(), 1);
+    let b = build(Vendor::Claude);
+    spawn_source(&b, Vendor::Claude).await;
+    for kind in 0..4 {
+        let mut cmd = provider_switch();
+        match kind {
+            0 => cmd.at = branch(Vendor::Codex).at,
+            1 => cmd.vendor = Vendor::Claude,
+            2 => cmd.seed = deferred_branch(Vendor::Codex).seed,
+            _ => cmd.source_machine_id = Some("elsewhere".into()),
+        }
+        b.manager
+            .handle(ClientCommand::SessionBranch(cmd), &ctx)
+            .await;
+    }
+    assert!(b.codex.starts().is_empty());
+    assert_eq!(b.claude.sessions()[0].stops(), 0);
+}
+
+#[tokio::test]
+async fn source_suspension_and_target_relationship_survive_sqlite_reload() {
+    use cadre_daemon_support::conversation::store::SqliteConversationStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteConversationStore::new(dir.path().join("cadre.db")));
+    let b = build_with_meta(Vendor::Claude, None, Some(store.clone()), false);
+    spawn_source(&b, Vendor::Claude).await;
+    b.manager
+        .handle(
+            ClientCommand::SessionBranch(provider_switch()),
+            &local(&Sink::new()),
+        )
+        .await;
+    let rows = store.load().await.unwrap();
+    let suspension: Value = serde_json::from_str(
+        rows.iter()
+            .find(|r| r.session_id == "s-src")
+            .unwrap()
+            .suspension
+            .as_deref()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(suspension["targetSessionId"], "s-branch");
+    let next = build_with_meta(Vendor::Claude, None, Some(store), false);
+    next.manager.hydrate_session_meta().await;
+    assert!(next
+        .manager
+        .list_session_summaries()
+        .iter()
+        .find(|s| s.session_id == "s-src")
+        .unwrap()
+        .suspension
+        .is_some());
+    // A restart must also enforce the barrier on re-registered rows.
+    assert!(rows
+        .iter()
+        .find(|r| r.session_id == "s-branch")
+        .unwrap()
+        .branched_from
+        .as_ref()
+        .unwrap()
+        .contains("s-src"));
+}
+#[tokio::test]
+async fn provider_switch_and_resume_keep_the_source_safe_when_metadata_saving_fails() {
+    use cadre_daemon_support::session_meta::{SessionMetaRecord, SessionMetaStoreError};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    struct Store {
+        fail: AtomicBool,
+        rows: Mutex<Vec<SessionMetaRecord>>,
+    }
+    #[async_trait::async_trait]
+    impl SessionMetaStore for Store {
+        async fn load(&self) -> Result<Vec<SessionMetaRecord>, SessionMetaStoreError> {
+            Ok(self.rows.lock().unwrap().clone())
+        }
+        async fn save(&self, rows: &[SessionMetaRecord]) -> Result<(), SessionMetaStoreError> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err(SessionMetaStoreError::Store("disk full".into()));
+            }
+            *self.rows.lock().unwrap() = rows.to_vec();
+            Ok(())
+        }
+    }
+    let store = Arc::new(Store {
+        fail: AtomicBool::new(false),
+        rows: Mutex::new(Vec::new()),
+    });
+    let b = build_with_meta(Vendor::Claude, None, Some(store.clone()), false);
+    spawn_source(&b, Vendor::Claude).await;
+    store.fail.store(true, Ordering::SeqCst);
+    let replies = Sink::new();
+    b.manager
+        .handle(
+            ClientCommand::SessionBranch(provider_switch()),
+            &local(&replies),
+        )
+        .await;
+    assert!(replies
+        .error_text()
+        .contains("could not save source suspension"));
+    assert_eq!(b.claude.sessions()[0].stops(), 0);
+    assert!(b.codex.starts().is_empty());
+    assert!(b
+        .manager
+        .list_session_summaries()
+        .iter()
+        .find(|s| s.session_id == "s-src")
+        .unwrap()
+        .suspension
+        .is_none());
+    store.fail.store(false, Ordering::SeqCst);
+    b.manager
+        .handle(
+            ClientCommand::SessionBranch(provider_switch()),
+            &local(&replies),
+        )
+        .await;
+    assert_eq!(b.codex.starts().len(), 1);
+    store.fail.store(true, Ordering::SeqCst);
+    b.manager
+        .handle(
+            ClientCommand::SessionResume(cadre_protocol::generated::SessionResume {
+                session_id: "s-src".into(),
+                client_msg_id: "resume".into(),
+                r#type: "session.resume".into(),
+            }),
+            &local(&replies),
+        )
+        .await;
+    assert!(replies.error_text().contains("could not save the resume"));
+    assert!(b
+        .manager
+        .list_session_summaries()
+        .iter()
+        .find(|s| s.session_id == "s-src")
+        .unwrap()
+        .suspension
+        .is_some());
+    assert_eq!(b.claude.starts().len(), 1);
+}
+
+#[tokio::test]
+async fn provider_switch_requires_write_access_to_the_source_even_with_machine_write_access() {
+    let b = build(Vendor::Claude);
+    spawn_source(&b, Vendor::Claude).await;
+    b.manager.set_default_role(STRANGER.0, Role::Collaborator);
+    b.manager
+        .handle(
+            ClientCommand::RoleGrant(cadre_protocol::generated::RoleGrant {
+                session_id: "s-src".into(),
+                user_id: STRANGER.0.into(),
+                role: Role::Observer,
+                r#type: "role.grant".into(),
+            }),
+            &local(&Sink::new()),
+        )
+        .await;
+    let replies = Sink::new();
+    b.manager
+        .handle(
+            ClientCommand::SessionBranch(provider_switch()),
+            &relay(STRANGER, &replies),
+        )
+        .await;
+    assert!(replies.error_text().contains("observer role is read-only"));
+    assert_eq!(b.claude.sessions()[0].stops(), 0);
+    assert!(b.codex.starts().is_empty());
+}
+#[tokio::test]
+async fn a_suspended_codex_source_restores_its_cadre_identity_and_claims_its_native_thread() {
+    use cadre_daemon_support::conversation::store::SqliteConversationStore;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteConversationStore::new(dir.path().join("cadre.db")));
+    let b = build_with_meta(Vendor::Codex, None, Some(store.clone()), false);
+    spawn_source(&b, Vendor::Codex).await;
+    let mut command = provider_switch();
+    command.vendor = Vendor::Claude;
+    b.manager
+        .handle(ClientCommand::SessionBranch(command), &local(&Sink::new()))
+        .await;
+    let next = build_with_meta(Vendor::Codex, None, Some(store), false);
+    next.manager.hydrate_session_meta().await;
+    assert!(
+        next.manager.is_claimed("t-native"),
+        "discovery must not register an unlocked duplicate"
+    );
+    let summary = next
+        .manager
+        .list_session_summaries()
+        .into_iter()
+        .find(|s| s.session_id == "s-src")
+        .unwrap();
+    assert_eq!(summary.vendor, Vendor::Codex);
+    assert_eq!(summary.state, cadre_protocol::generated::SessionState::Dead);
+    assert_eq!(
+        summary.suspension.unwrap().target_session_id.as_deref(),
+        Some("s-branch")
+    );
+}
+
+#[tokio::test]
+async fn concurrent_duplicate_provider_switches_each_receive_the_same_created_session() {
+    let b = build(Vendor::Claude);
+    spawn_source(&b, Vendor::Claude).await;
+    let left = Sink::new();
+    let right = Sink::new();
+    let left_ctx = local(&left);
+    let right_ctx = local(&right);
+    tokio::join!(
+        b.manager
+            .handle(ClientCommand::SessionBranch(provider_switch()), &left_ctx),
+        b.manager
+            .handle(ClientCommand::SessionBranch(provider_switch()), &right_ctx)
+    );
+    assert_eq!(b.codex.starts().len(), 1);
+    assert!(left.error_text().is_empty(), "{}", left.error_text());
+    assert!(right.error_text().is_empty(), "{}", right.error_text());
+}
+
+#[tokio::test]
+async fn unreadable_suspension_metadata_prevents_implicit_resume() {
+    use cadre_daemon_support::session_meta::{SessionMetaRecord, SessionMetaStoreError};
+    struct Unreadable;
+    #[async_trait::async_trait]
+    impl SessionMetaStore for Unreadable {
+        async fn load(&self) -> Result<Vec<SessionMetaRecord>, SessionMetaStoreError> {
+            Err(SessionMetaStoreError::Store("unreadable metadata".into()))
+        }
+        async fn save(&self, _: &[SessionMetaRecord]) -> Result<(), SessionMetaStoreError> {
+            Ok(())
+        }
+    }
+    let b = build_with_meta(Vendor::Claude, None, Some(Arc::new(Unreadable)), false);
+    b.manager.hydrate_session_meta().await;
+    spawn_source(&b, Vendor::Claude).await;
+    let replies = Sink::new();
+    b.manager
+        .handle(
+            ClientCommand::SessionInput(SessionInput {
+                session_id: "s-src".into(),
+                client_msg_id: "send".into(),
+                user_id: OWNER.0.into(),
+                text: "continue".into(),
+                mentions: vec![],
+                queue_when_busy: false,
+                steer: false,
+                plugin_origin: None,
+                effort: None,
+                reply_language: None,
+                r#type: "session.input".into(),
+            }),
+            &local(&replies),
+        )
+        .await;
+    assert!(replies.error_text().contains("suspended"));
+    assert!(b.claude.sessions()[0].sent().is_empty());
 }

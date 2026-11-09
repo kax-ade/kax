@@ -151,6 +151,7 @@ func (s *Session) EmailRegistered(ctx context.Context, email string) (bool, erro
 //     the savepoint cannot catch those either.
 func unverifiedExpired(ttl, now int) string {
 	return fmt.Sprintf(`u."emailVerifiedAt" IS NULL AND u."recoveryPublicKey" IS NULL
+	   AND NOT EXISTS (SELECT 1 FROM public."ClerkIdentity" c WHERE c."userId" = u."id")
 	   AND u."createdAt" <= LOCALTIMESTAMP - make_interval(secs => $%d)
 	   AND NOT EXISTS (SELECT 1 FROM public."EmailVerification" v
 	                    WHERE v."userId" = u."id" AND v."consumedAt" IS NULL AND v."expiresAt" > $%d)
@@ -259,6 +260,15 @@ func (s *Session) deleteUnverifiedUser(ctx context.Context, userID string) (bool
 // deleteUser is deleteUnverifiedUser with `also` -- statements over the account id at $1 -- run
 // first, inside the same savepoint.
 func (s *Session) deleteUser(ctx context.Context, userID string, also []string) (bool, error) {
+	// Re-read after taking the User lock: an operator may have linked Clerk while
+	// the expiry/reclaim predicate was waiting for that lock.
+	var linked bool
+	if err := s.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM public."ClerkIdentity" WHERE "userId" = $1)`, userID).Scan(&linked); err != nil {
+		return false, err
+	}
+	if linked {
+		return false, nil
+	}
 	if _, err := s.tx.ExecContext(ctx, `SAVEPOINT release_unverified`); err != nil {
 		return false, fmt.Errorf("accounts: releasing an unverified account: %w", err)
 	}

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { generateSigningKeyPair, verifyDetached } from "@cadre/crypto";
-import { approveDevice, defaultDeps, enrolDevice, ROOT_ALREADY_HELD, type EnrolmentDeps } from "./enrolment.js";
+import { approveDevice, defaultDeps, deviceKindFor, enrolDevice, ROOT_ALREADY_HELD, type EnrolmentDeps } from "./enrolment.js";
 import type { JoinedServer } from "../store/context.js";
 
 /**
@@ -73,7 +73,7 @@ describe("enrolDevice", () => {
     const result = await enrolDevice(BASE, d);
 
     expect(d.registerDevice).toHaveBeenCalledWith(
-      "https://relay.example.com", "tok", expect.objectContaining({ publicKey: "dev-pub" }), expect.anything(),
+      "https://relay.example.com", "tok", expect.objectContaining({ publicKey: "dev-pub" }), expect.anything(), undefined,
     );
     // "before anything else", asserted rather than implied: called-at-all passes just as well
     // when the recovery calls run first, and the order is the point -- recovery status for a
@@ -86,16 +86,38 @@ describe("enrolDevice", () => {
     expect(result.server.secretKey).toBe("dev-sec");
   });
 
-  it("provisions recovery on a first sign-in and hands back the one-time code", async () => {
-    // The code is shown once and never recoverable. Dropping this step is the failure that
-    // stays invisible until someone loses every device.
+  // #980: the root is still provisioned -- certificates and archive wraps need it -- but no code is
+  // shown. The sign-in completes, and the root is sealed to the password so the next machine unlocks.
+  it("provisions recovery on a first sign-in, seals it to the password, and shows no code", async () => {
     const d = deps();
-    const result = await enrolDevice(BASE, d);
+    const result = await enrolDevice({ ...BASE, password: "pw" }, d);
 
     expect(d.buildProvisioning).toHaveBeenCalled();
     expect(d.provisionRecovery).toHaveBeenCalled();
-    expect(result).toMatchObject({ kind: "show-recovery-code", recoveryCode: "ABCD-EFGH-JKLM-NPQR" });
+    expect(result.kind).toBe("complete");
+    expect(result).not.toHaveProperty("recoveryCode");
     expect(result.server).toMatchObject({ usk: "USK", recoverySecretKey: "RSK", recoveryPublicKey: "RPK" });
+    expect(d.adoptPasswordWrap).toHaveBeenCalledWith(expect.objectContaining({ usk: "USK" }), "pw", expect.anything());
+  });
+
+  // The root must not end up on this device alone: if the password cannot unlock it, the code is
+  // the only other copy and has to be shown.
+  it("falls back to showing the code when sealing the password wrap fails", async () => {
+    const d = deps({
+      adoptPasswordWrap: vi.fn(async () => {
+        throw new Error("this relay has no root-wrap route");
+      }),
+    });
+    const result = await enrolDevice({ ...BASE, password: "pw" }, d);
+    expect(result).toMatchObject({ kind: "show-recovery-code", recoveryCode: "ABCD-EFGH-JKLM-NPQR" });
+    expect(d.certifySelf).toHaveBeenCalled();
+  });
+
+  it("falls back to showing the code when there is no password to seal to", async () => {
+    const d = deps();
+    const result = await enrolDevice(BASE, d);
+    expect(result).toMatchObject({ kind: "show-recovery-code", recoveryCode: "ABCD-EFGH-JKLM-NPQR" });
+    expect(d.adoptPasswordWrap).not.toHaveBeenCalled();
   });
 
   it("does not re-provision a server that already has recovery", async () => {
@@ -460,9 +482,9 @@ describe("enrolDevice", () => {
       }),
     });
 
-    const result = await enrolDevice(BASE, d);
+    const result = await enrolDevice({ ...BASE, password: "pw" }, d);
 
-    expect(result.kind).toBe("show-recovery-code");
+    expect(result.kind).toBe("complete");
   });
 
   // Adopting the tier is a convenience, never a reason to fail a sign-in that already worked.
@@ -595,7 +617,7 @@ describe("approveDevice", () => {
 describe("defaultDeps().registerDevice", () => {
   it("sends a proof of possession for the key it registers", async () => {
     const keys = generateSigningKeyPair();
-    const nonce = Buffer.from("a-fresh-server-nonce").toString("base64");
+    const nonce = "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=";
     const calls: { url: string; body: Record<string, unknown> }[] = [];
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -614,6 +636,47 @@ describe("defaultDeps().registerDevice", () => {
     expect(registration.body.publicKey).toBe(keys.publicKey);
     const proof = registration.body.proof as { challengeId: string; signature: string };
     expect(proof.challengeId).toBe("ch-1");
-    expect(verifyDetached(nonce, proof.signature, keys.publicKey)).toBe(true);
+    // #995 §2: over the device-register key-binding transcript, never the bare nonce.
+    const transcript = `cadre-key-binding:v1:device-register:${keys.publicKey}:${nonce}`;
+    expect(verifyDetached(Buffer.from(transcript, "utf8").toString("base64"), proof.signature, keys.publicKey)).toBe(true);
+    expect(verifyDetached(nonce, proof.signature, keys.publicKey)).toBe(false);
+  });
+
+  it("registers as the kind it is given, named after it, and as a desktop when given none", async () => {
+    const keys = generateSigningKeyPair();
+    const sent: Record<string, unknown>[] = [];
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/auth/challenge")) {
+        return new Response(JSON.stringify({ challengeId: "ch-1", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" }), { status: 200 });
+      }
+      sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify({ deviceId: "d1", publicKey: keys.publicKey }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const register = defaultDeps(fetchImpl).registerDevice;
+
+    await register("https://relay.example.com", "tok", keys, fetchImpl, "web");
+    await register("https://relay.example.com", "tok", keys, fetchImpl, "mobile");
+    await register("https://relay.example.com", "tok", keys, fetchImpl);
+
+    expect(sent.map((body) => [body.kind, body.name])).toEqual([["web", "web"], ["mobile", "mobile"], ["desktop", "desktop"]]);
+  });
+});
+
+describe("deviceKindFor", () => {
+  it("maps each GUI platform to the device kind the relay records", () => {
+    // The browser build and the phone shell's PWA are both `web`; only the native phone app is `mobile`.
+    expect(deviceKindFor("tauri")).toBe("desktop");
+    expect(deviceKindFor("web")).toBe("web");
+    expect(deviceKindFor("capacitor")).toBe("mobile");
+  });
+});
+
+describe("enrolDevice's device kind", () => {
+  it("hands the input's kind to registerDevice", async () => {
+    const d = deps();
+    await enrolDevice({ ...BASE, deviceKind: "web" }, d);
+    expect(d.registerDevice).toHaveBeenCalledWith(
+      "https://relay.example.com", "tok", expect.anything(), expect.anything(), "web",
+    );
   });
 });

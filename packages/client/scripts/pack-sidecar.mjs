@@ -33,13 +33,15 @@ import { existsSync } from "node:fs";
 import { copyFile, cp, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { listPackages, verifyServiceFiles } from "./build-plugin-packages.mjs";
+import { listPackages, requireCorePluginPackages, verifyBuiltPackage } from "./build-plugin-packages.mjs";
+import { bundledPluginsMode } from "../../../scripts/check-plugins-submodule.mjs";
 import {
   CLAUDE_HOST_RESOURCE_DIR,
   CLAUDE_HOST_SWITCH,
   bundleClaudeHost,
-  claudeHostOptedIn,
+  claudeHostBundled,
 } from "./bundle-claude-host.mjs";
+import { bundleSandboxRuntime } from "./bundle-sandbox-runtime.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TAURI_DIR = join(PACKAGE_DIR, "src-tauri");
@@ -150,6 +152,9 @@ function builtBinary(triple, cross) {
   return join(cross ? join(root, triple, profile) : join(root, profile), `cadre${suffix}`);
 }
 
+// Packaging always requires the core set, even for a local, non-official installer. Development
+// and tests can still run without the private submodule, but cannot produce an incomplete app.
+const pluginPackages = requireCorePluginPackages(bundledPluginsMode(REPO_ROOT) === "present" ? listPackages() : []);
 const host = hostTriple();
 const triple = targetTriple(host);
 // Whether the binary has to be built *for* a triple rather than *on* it. Derived from the triples
@@ -211,18 +216,12 @@ const PLUGIN_BUNDLES_DIR = join(TAURI_DIR, "plugin-bundles");
 /** Every built package into `plugin-bundles/<id>/`, which `tauri.conf.json` bundles whole. */
 async function packPlugins(tripleName) {
   await rm(PLUGIN_BUNDLES_DIR, { recursive: true, force: true });
-  for (const { id, dir, manifest } of listPackages()) {
-    const dist = join(dir, "dist");
-    if (!existsSync(join(dist, "manifest.json"))) {
-      throw new Error(`${id} is not built; run scripts/build-plugin-packages.mjs --target ${tripleName}`);
-    }
-    // Checked in the source, before anything is copied: a refused package leaves no half-copy.
-    for (const contribution of manifest.contributions) {
-      if ((contribution.kind === "editor" || contribution.kind === "widget") && !existsSync(join(dist, contribution.entry))) {
-        throw new Error(`${id}: ${contribution.entry} was not built; run scripts/build-plugin-packages.mjs --target ${tripleName}`);
-      }
-    }
-    verifyServiceFiles(manifest, tripleName, join(dist, "service"));
+  // `bundle.resources` names `plugin-bundles/`, and a release build refuses a resource directory
+  // that does not exist -- so it is created even when nothing goes into it.
+  await mkdir(PLUGIN_BUNDLES_DIR, { recursive: true });
+  for (const pkg of pluginPackages) {
+    const { id } = pkg;
+    const dist = verifyBuiltPackage(pkg, tripleName);
     const bundleDir = join(PLUGIN_BUNDLES_DIR, id);
     await cp(dist, bundleDir, { recursive: true });
     process.stdout.write(`plugin packaged: ${id}\n  to   ${bundleDir}\n`);
@@ -231,19 +230,23 @@ async function packPlugins(tripleName) {
 
 await packPlugins(triple);
 
+await bundleSandboxRuntime();
+process.stdout.write(`sandbox runtime packaged\n  to   ${join(TAURI_DIR, "sandbox-runtime")}\n`);
+
 // ---------------------------------------------------------------------------------------------
 // The Claude host: `packages/claude-host` bundled into `claude-host/host.mjs`, its own resource
-// directory rather than a `plugin-bundles/` entry. **Opt-in** (`CADRE_BUNDLE_CLAUDE_HOST=1`) until
-// the owner decides whether the installer may redistribute the Agent SDK it inlines; see
-// `scripts/bundle-claude-host.mjs`. Without the switch the directory is removed, so a host bundled
-// by an earlier opted-in run is not left looking like this build's output.
+// directory rather than a `plugin-bundles/` entry. **Built by default** — the owner approved shipping
+// the Agent SDK it inlines (#1366) — and skipped only for `CADRE_BUNDLE_CLAUDE_HOST=0`; see
+// `scripts/bundle-claude-host.mjs`. A failed bundle fails this script and so the build. On an
+// opt-out the directory is removed, so a host bundled by an earlier run is not left looking like
+// this build's output.
 // ---------------------------------------------------------------------------------------------
 
 const CLAUDE_HOST_DIR = join(TAURI_DIR, CLAUDE_HOST_RESOURCE_DIR);
-if (claudeHostOptedIn()) {
+if (claudeHostBundled()) {
   const size = await bundleClaudeHost(join(CLAUDE_HOST_DIR, "host.mjs"));
   process.stdout.write(`claude host packaged: ${(size / 1024 / 1024).toFixed(2)} MiB\n  to   ${CLAUDE_HOST_DIR}\n`);
 } else {
   await rm(CLAUDE_HOST_DIR, { recursive: true, force: true });
-  process.stdout.write(`claude host not packaged: set ${CLAUDE_HOST_SWITCH}=1 to bundle it\n`);
+  process.stdout.write(`claude host not packaged: ${CLAUDE_HOST_SWITCH}=0 opted this build out\n`);
 }

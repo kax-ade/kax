@@ -165,8 +165,9 @@ pub struct RunWrappedOptions {
     pub terminal: WrapperTerminal,
     pub user_id: String,
     pub name: String,
-    /// The loopback capability token for `client.hello` (#746), read from `daemon.lock`.
-    pub token: Option<String>,
+    /// The loopback capability token for `client.hello` (#746), read from `daemon.lock`, with what
+    /// is needed to check the listener before it is sent (#995 §1).
+    pub loopback: Option<crate::probe::LoopbackDial>,
     /// Flags for the wrapped CLI, forwarded verbatim after the ones the daemon owns.
     pub cli_args: Vec<String>,
     /// The binding's, not adapter passthrough (§2) — same surface as `cadre spawn`.
@@ -420,7 +421,7 @@ pub async fn run_wrapped(options: RunWrappedOptions) -> WrapperOutcome {
         terminal,
         user_id,
         name,
-        token,
+        loopback,
         cli_args,
         model,
         endpoint,
@@ -468,14 +469,33 @@ pub async fn run_wrapped(options: RunWrappedOptions) -> WrapperOutcome {
         Err(err) => WrapperOutcome::Failed {
             message: err.to_string(),
         },
-        Ok(()) => {
-            wrapper.send(&ClientCommand::ClientHello(ClientHello {
+        Ok(()) => 'connected: {
+            let hello = ClientHello {
                 name: name.clone(),
                 protocol_version: None,
-                token: token.clone(),
+                token: None,
                 r#type: ClientHello::TYPE.to_string(),
                 user_id: user_id.clone(),
-            }));
+            };
+            match &loopback {
+                // The token only after the listener proved it is the daemon (#995 §1).
+                Some(dial) => {
+                    if let Err(err) = cadre_transport::present_loopback_token(
+                        client.as_ref(),
+                        &dial.url,
+                        &dial.credentials,
+                        hello,
+                        cadre_transport::IDENTITY_TIMEOUT_MS,
+                    )
+                    .await
+                    {
+                        break 'connected WrapperOutcome::Failed {
+                            message: err.to_string(),
+                        };
+                    }
+                }
+                None => wrapper.send(&ClientCommand::ClientHello(hello)),
+            }
             wrapper.send(&ClientCommand::SessionSpawn(SessionSpawn {
                 args: spawn_args(cols, rows, &cli_args, model.as_deref(), endpoint.as_deref()),
                 conversation_id: None,
@@ -620,6 +640,7 @@ fn spawn_args(
         model: model.map(str::to_string),
         // See `session_client`: no flag from the CLI, so the gate is on.
         permission_mode: None,
+        profile_id: None,
         rows: Some(rows),
         extra,
     }
@@ -750,6 +771,44 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    /// The dial every loopback test uses: this fake answers the challenge for it (#995 §1).
+    fn test_dial() -> crate::probe::LoopbackDial {
+        crate::probe::LoopbackDial {
+            url: "ws://127.0.0.1:7878".to_string(),
+            credentials: cadre_transport::LoopbackCredentials {
+                token: "t-0746".to_string(),
+                boot_nonce: Some("n".to_string()),
+            },
+        }
+    }
+
+    /// What a current daemon answers to the two pre-auth frames, or `None` for any other command.
+    fn handshake_reply(command: &ClientCommand, key: &str) -> Option<DaemonEvent> {
+        match command {
+            ClientCommand::DaemonChallengeCmd(challenge) => {
+                Some(DaemonEvent::DaemonChallengeResult(
+                    cadre_protocol::generated::DaemonChallengeResult {
+                        r#type: "daemon.challenge.result".to_string(),
+                        nonce: challenge.nonce.clone(),
+                        proof: cadre_transport::identity_proof(key, 7878, &challenge.nonce),
+                    },
+                ))
+            }
+            ClientCommand::DaemonInfoCmd(_) => Some(
+                serde_json::from_value(json!({
+                    "type": "daemon.info.result", "pid": 1, "port": 7878,
+                    "url": "ws://127.0.0.1:7878", "stateDir": cadre_protocol::DAEMON_INFO_REDACTED,
+                    "logFile": cadre_protocol::DAEMON_INFO_REDACTED,
+                    "nonce": cadre_protocol::DAEMON_INFO_REDACTED, "cadreVersion": "0.0.0",
+                    "protocolVersion": "0.1.1", "nodeVersion": "none", "startedBy": "foreground",
+                    "startedAt": "2026-08-16T00:00:00.000Z", "capabilities": [], "bindings": []
+                }))
+                .expect("a daemon.info.result"),
+            ),
+            _ => None,
+        }
+    }
+
     fn b64(text: &str) -> String {
         base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
     }
@@ -769,6 +828,11 @@ mod tests {
         with_binary: bool,
         connect_error: Option<String>,
         closed: Mutex<bool>,
+        /// The daemon-identity handshake frames (#995 §1), kept apart from `sent` so every ordering
+        /// assertion below still starts at the hello.
+        handshake: Mutex<Vec<Value>>,
+        /// Answer the identity challenge under this key instead of the dial's token: an impostor.
+        impostor_key: Option<String>,
     }
 
     impl FakeTransport {
@@ -855,6 +919,16 @@ mod tests {
         }
 
         fn send(&self, command: &ClientCommand) {
+            let key = self.impostor_key.as_deref().unwrap_or("t-0746");
+            if let Some(reply) = handshake_reply(command, key) {
+                self.handshake
+                    .lock()
+                    .expect("handshake")
+                    .push(serde_json::to_value(command).expect("a command serializes"));
+                // Answered at once, as the daemon's in-order replies would be.
+                self.emit(&reply);
+                return;
+            }
             self.sent
                 .lock()
                 .expect("sent")
@@ -1023,7 +1097,7 @@ mod tests {
             },
             user_id: "u".to_string(),
             name: "U".to_string(),
-            token: Some("t-0746".to_string()),
+            loopback: Some(test_dial()),
             cli_args: cli_args.iter().map(|arg| (*arg).to_string()).collect(),
             model: model.map(str::to_string),
             endpoint: endpoint.map(str::to_string),
@@ -1070,6 +1144,9 @@ mod tests {
                 machine_id: "cli".to_string(),
                 mode: None,
                 model: None,
+                profile_id: None,
+                pending_model: None,
+                model_switch_defers: None,
                 modified_at: Some("T".to_string()),
                 name: "n".to_string(),
                 occupant: None,
@@ -1087,6 +1164,7 @@ mod tests {
                 worktree_id: None,
                 automated: None,
                 branched_from: None,
+                suspension: None,
                 spawn_source: None,
                 spawn_source_detail: None,
             },
@@ -1567,7 +1645,7 @@ mod tests {
             },
             user_id: "u".to_string(),
             name: "U".to_string(),
-            token: Some("t-0746".to_string()),
+            loopback: Some(test_dial()),
             cli_args: Vec::new(),
             model: None,
             endpoint: None,
@@ -1617,7 +1695,7 @@ mod tests {
             },
             user_id: "u".to_string(),
             name: "U".to_string(),
-            token: Some("t-0746".to_string()),
+            loopback: Some(test_dial()),
             cli_args: Vec::new(),
             model: None,
             endpoint: None,

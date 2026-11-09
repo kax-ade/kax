@@ -7,6 +7,7 @@ import {
   type TranscriptNormalizeOptions,
 } from "../mirror/transcript.js";
 import type { NormalizedEvent } from "../types.js";
+import type { VendorRecord } from "../vendor-record.js";
 import { toolItem } from "./items.js";
 
 /**
@@ -35,7 +36,7 @@ export function normalizeCodexRollout(
   line: string,
   opts: TranscriptNormalizeOptions = {},
 ): NormalizedEvent[] {
-  let parsed: any;
+  let parsed: unknown;
   try {
     parsed = JSON.parse(line);
   } catch {
@@ -46,10 +47,10 @@ export function normalizeCodexRollout(
   // **Issue #455.** `timestamp` is the first field of every rollout line — named in this file's
   // header since the mirror shipped, and until now read by nobody — and it is when the event
   // happened. Read once for the whole line, so no arm can be forgotten.
-  return stamped(classifyLine(parsed, line, opts), vendorTimestamp(parsed));
+  return stamped(classifyLine(parsed as VendorRecord, line, opts), vendorTimestamp(parsed));
 }
 
-function classifyLine(parsed: any, line: string, opts: TranscriptNormalizeOptions): NormalizedEvent[] {
+function classifyLine(parsed: VendorRecord, line: string, opts: TranscriptNormalizeOptions): NormalizedEvent[] {
   switch (parsed.type) {
     case "session_meta":
     case "world_state":
@@ -94,7 +95,7 @@ function detailed(phase: string, detail: unknown): { phase: string; detail?: unk
 }
 
 function eventMsg(
-  payload: any,
+  payload: VendorRecord | null | undefined,
   line: string,
   opts: TranscriptNormalizeOptions,
   parsed: unknown,
@@ -178,7 +179,7 @@ function eventMsg(
 }
 
 function responseItem(
-  payload: any,
+  payload: VendorRecord | null | undefined,
   line: string,
   opts: TranscriptNormalizeOptions,
   parsed: unknown,
@@ -296,9 +297,9 @@ function outputText(output: unknown): string {
 
 function partText(part: unknown): string {
   if (!part || typeof part !== "object") return String(part);
-  const text = (part as any).text;
+  const text = (part as { text?: unknown }).text;
   if (typeof text === "string") return text;
-  return `[${String((part as any).type ?? "part")}]`;
+  return `[${String((part as { type?: unknown }).type ?? "part")}]`;
 }
 
 /** Joins the text from a Codex message `content` array. Real assistant
@@ -308,8 +309,8 @@ function textOfContent(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content
-    .filter((p) => p && typeof p === "object" && typeof (p as any).text === "string")
-    .map((p) => (p as any).text as string)
+    .filter((p) => p && typeof p === "object" && typeof (p as { text?: unknown }).text === "string")
+    .map((p) => (p as { text: string }).text)
     .join("\n");
 }
 
@@ -331,7 +332,9 @@ function parseArgs(args: unknown): unknown {
   }
 }
 
-function messageOf(x: any): string {
-  if (x && typeof x === "object" && typeof x.message === "string") return x.message;
+function messageOf(x: unknown): string {
+  if (x && typeof x === "object" && typeof (x as { message?: unknown }).message === "string") {
+    return (x as { message: string }).message;
+  }
   return String(x ?? "error");
 }

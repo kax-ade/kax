@@ -8,6 +8,7 @@ import type {
   PluginScopeLevelMsg,
   NodeRuntimeResolutionMsg,
   MachinePromptEnhancementResultMsg,
+  MachineComputerUseResultMsg,
   OrgTree,
   PresenceViewer,
   ProjectInfo,
@@ -52,6 +53,27 @@ export interface SessionHistorySlice {
    * why one field answers both questions and what would split them again.
    */
   hasMore: boolean;
+  /**
+   * What the held events cost, approximately, in bytes: the sum of each event's JSON length when it
+   * was folded in. What the budgets in `store/historyBudget.ts` are measured against. Absent reads
+   * as `0`.
+   */
+  bytes?: number;
+  /**
+   * The per-session budget stopped the reading before the start of the conversation: `hasMore` is
+   * still true, and nothing will fetch further back. Distinct from `hasMore` because "there is more
+   * and it will be read" and "there is more and this client will not hold it" are different answers
+   * to "may an older plan exist".
+   */
+  capped?: boolean;
+  /**
+   * The global budget dropped this session's events to make room for a session viewed more
+   * recently. The slice is a tombstone (`events: []`, `hasMore: true`) so the background reader does
+   * not fetch it straight back; opening the session again clears it.
+   */
+  evicted?: boolean;
+  /** When this session was last opened, for the global budget's least-recently-viewed eviction. */
+  viewedAt?: number;
 }
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
@@ -167,12 +189,21 @@ export type MachineRow = MachineInfo & {
    * composer's Enhance action on a guess.
    */
   promptEnhancement?: PromptEnhancementSnapshot;
+  /**
+   * The machine's computer use, from the last `machine.computerUse.result` heard for it --
+   * including another window's switch or install, which the daemon broadcasts. Absent until one
+   * arrives.
+   */
+  computerUse?: ComputerUseSnapshot;
 };
+
+/** One reading of a machine's computer use: the result frame minus its envelope. */
+export type ComputerUseSnapshot = Pick<MachineComputerUseResultMsg, "resolution" | "enabled" | "installing" | "active">;
 
 /** One reading of a machine's prompt-enhancement settings: the result frame minus its envelope. */
 export type PromptEnhancementSnapshot = Pick<
   MachinePromptEnhancementResultMsg,
-  "settings" | "version" | "ready" | "blocked"
+  "settings" | "version" | "ready" | "blocked" | "planReview" | "ideaChat"
 >;
 
 /**

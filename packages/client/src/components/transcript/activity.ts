@@ -57,6 +57,24 @@ export type SessionActivity =
        * whitespace-collapsed and capped: render as text, never as prose.
        */
       thought?: string;
+      /**
+       * The `ts` of the newest event of this turn, of any kind: the last moment anything moved.
+       *
+       * What the stall notice measures (#1396), and deliberately looser than "the step changed": a
+       * streamed thought, a thinking heartbeat, a subagent's own work and a tool's partial output
+       * are all progress, even though none of them changes the verb. Only silence counts as stuck.
+       * The turn's edge when nothing has followed it yet.
+       */
+      progressAt: string;
+      /**
+       * The vendor's name for the call that settled last, when nothing has happened since it did.
+       *
+       * The `working` reading had nothing to say about *which* step a stuck turn was on, and the
+       * case reported in #1396 is exactly that one: a Bash call that finished, a result that came
+       * back, and then forty minutes of `Working…` while the CLI never took the next step. Raw
+       * vendor data (`Bash`, `exec_command`), shown as data, never as prose.
+       */
+      after?: string;
     };
 
 /** Longer than a filename and shorter than a line. Model output, so it needs a ceiling. */
@@ -267,11 +285,17 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
   let thinking = false;
   /** The open reasoning run's text, accumulated as `convert.ts` accumulates the same run. */
   let run = "";
+  /** See `progressAt` on the result. Read before the subagent skip: their work is progress too. */
+  let progressAt = since;
+  /** See `after` on the result: the call the newest event settled, if it was a result. */
+  let after: string | undefined;
 
   for (let i = start; i < events.length; i += 1) {
     const event = events[i]!;
+    progressAt = event.ts;
     // What a subagent is doing is not what this session is doing (#1033).
     if (isSubagentEvent(event)) continue;
+    after = undefined;
     const kind = event.event.kind;
     const data = dataOf(event);
 
@@ -313,20 +337,28 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
       // another, so it retires the oldest outstanding rather than being dropped — the alternative
       // leaves a finished call spinning forever.
       const at = id === undefined ? (unsettled.length > 0 ? 0 : -1) : unsettled.findIndex((c) => c.id === id);
-      if (at !== -1) unsettled.splice(at, 1);
+      if (at !== -1) {
+        const name = unsettled[at]!.data.name;
+        if (typeof name === "string" && name !== "") after = trim(name);
+        unsettled.splice(at, 1);
+      }
       continue;
     }
   }
 
   const call = unsettled[unsettled.length - 1];
-  if (call) return { kind: "running", since, ...describe(call.data) };
-  if (!thinking) return { kind: "running", since, verb: "working" };
+  if (call) return { kind: "running", since, progressAt, ...describe(call.data) };
+  if (!thinking) {
+    return after === undefined
+      ? { kind: "running", since, progressAt, verb: "working" }
+      : { kind: "running", since, progressAt, verb: "working", after };
+  }
   const thought = lastLine(run);
   // Omitted rather than set to `undefined` when there is nothing to quote: an emitter that opens a
   // stream with an empty chunk is thinking, and `Thinking…` is the true thing to say about it.
   return thought === undefined
-    ? { kind: "running", since, verb: "thinking" }
-    : { kind: "running", since, verb: "thinking", thought };
+    ? { kind: "running", since, progressAt, verb: "thinking" }
+    : { kind: "running", since, progressAt, verb: "thinking", thought };
 }
 
 /**

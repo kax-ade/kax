@@ -42,6 +42,10 @@ describe("RelayTransportClient", () => {
   let grants: KeyGrant[];
   let keysFetches: number;
   let keysStatus: number;
+  /** What `GET /machines/{id}/relay-key` names (issue #980); undefined answers 404. */
+  let relayKeyValue: string | undefined;
+  /** The status `/relay-key` answers; 404 by default (a relay too old for the route). */
+  let relayKeyStatus: number;
   let client: RelayTransportClient;
 
   const grantFor = (scope: "machine" | "session", key: string, sessionId?: string): KeyGrant => {
@@ -60,6 +64,11 @@ describe("RelayTransportClient", () => {
       // `keysStatus` is what the relay answers with; the default 200 leaves every other test alone.
       if (keysStatus !== 200) return { ok: false, status: keysStatus, json: async () => ({}) };
       return { ok: true, status: 200, json: async () => grants };
+    }
+    if (url.endsWith(`/machines/${MACHINE_ID}/relay-key`)) {
+      if (relayKeyStatus !== 200) return { ok: false, status: relayKeyStatus, json: async () => ({}) };
+      if (relayKeyValue === undefined) return { ok: true, status: 200, json: async () => ({ held: false }) };
+      return { ok: true, status: 200, json: async () => ({ held: true, publicKey: relayKeyValue, deviceId: "relay:x", workspaceId: "w-1" }) };
     }
     if (url.endsWith("/ice-servers")) return { ok: true, json: async () => ({ iceServers: [{ urls: ["stun:s:3478"] }], ttlSeconds: 3600 }) };
     throw new Error(`unexpected fetch ${url}`);
@@ -96,6 +105,8 @@ describe("RelayTransportClient", () => {
     grants = [grantFor("machine", machineKey), grantFor("session", sessionKey, "s-1")];
     keysFetches = 0;
     keysStatus = 200;
+    relayKeyValue = undefined;
+    relayKeyStatus = 404;
     uplink = { frames: [], joins: [], signals: [] };
     httpServer = createServer();
     // A relay stub speaking `docs/relay-ws-protocol.md`, not socket.io: a client migrated to
@@ -319,6 +330,75 @@ describe("RelayTransportClient", () => {
     await vi.waitFor(() => expect(peers.length).toBeGreaterThanOrEqual(2), { timeout: 10_000 });
   }, 20_000);
 
+  it("reports a connection that came back by itself, after re-joining, and not the first connect", async () => {
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      log: () => undefined,
+    });
+    // What each connection received, in wire order: one WebSocket preserves it, so a frame the
+    // reconnect handler sends lands after the re-join only if the re-join was emitted first.
+    // `relay.on` replaces the suite's handler, so this one answers the joins itself.
+    const wire: string[][] = [];
+    relay.on("connection", (socket) => {
+      const log: string[] = [];
+      wire.push(log);
+      socket.on("room", (raw, ack) => {
+        log.push(`room:${(raw as { type: string }).type}`);
+        ack({ ok: true });
+      });
+      socket.on("frame", () => log.push("frame"));
+    });
+    let reconnects = 0;
+    client.onReconnect(() => {
+      reconnects += 1;
+      client.send({ type: "session.list" }); // what the controller's re-attach stands for
+    });
+    await client.connect();
+    expect(reconnects).toBe(0); // the first connect is not a *re*connect
+
+    serverSockets.at(-1)!.drop();
+
+    await vi.waitFor(() => expect(reconnects).toBe(1), { timeout: 10_000 });
+    await vi.waitFor(() => expect(wire.at(-1)).toContain("frame"));
+    const after = wire.at(-1)!;
+    expect(after.indexOf("room:machine.join")).toBeGreaterThanOrEqual(0);
+    expect(after.indexOf("room:machine.join")).toBeLessThan(after.indexOf("frame"));
+  }, 20_000);
+
+  it("resume() drops a data channel that still says open, so commands take the relay floor", async () => {
+    const peers: ReturnType<typeof makeControllablePeer>[] = [];
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      peerFactory: () => { const p = makeControllablePeer(); peers.push(p); return p as never; },
+      dataPathRetry: { baseMs: 60_000, maxMs: 60_000 },
+      log: () => undefined,
+    });
+    await client.connect();
+    peers[0]!.fireOffer();
+    await vi.waitFor(() => expect(uplink.signals).toHaveLength(1));
+    peers[0]!.fireOpen();
+    await vi.waitFor(() => expect(client.dataPathOpen).toBe(true));
+
+    let reconnects = 0;
+    client.onReconnect(() => { reconnects += 1; });
+
+    client.resume();
+
+    // Off the channel at once - it may be dead without knowing it - and onto the floor.
+    expect(client.dataPathOpen).toBe(false);
+    // And reported like a reconnect: whatever the dead channel swallowed needs replaying too.
+    expect(reconnects).toBe(1);
+    const framesBefore = uplink.frames.length;
+    client.send({ type: "session.list" });
+    await vi.waitFor(() => expect(uplink.frames.length).toBeGreaterThan(framesBefore));
+    // And re-established straight away rather than after the (minute-long) retry backoff.
+    await vi.waitFor(() => expect(peers.length).toBe(2), { timeout: 3_000 });
+  });
+
   it("session.attach joins the room before the frame goes out", async () => {
     await client.connect();
     client.send({ type: "session.attach", sessionId: "s-1", fromSeq: 0 });
@@ -390,7 +470,7 @@ describe("RelayTransportClient", () => {
   /** And nothing else falls back: a command that is not an attach is still held for its own key. */
   it("does not fall back to the machine key for any other session command", async () => {
     await client.connect();
-    client.send({ type: "session.input", sessionId: "s-9", text: "hi", userId: "u-1", clientMsgId: "u-1-0", mentions: [], queueWhenBusy: false });
+    client.send({ type: "session.input", sessionId: "s-9", text: "hi", userId: "u-1", clientMsgId: "u-1-0", mentions: [], queueWhenBusy: false, steer: false });
 
     // Nothing went out, and the client asked for grants instead - the pre-existing behaviour.
     await vi.waitFor(() => expect(keysFetches).toBeGreaterThan(1));
@@ -405,7 +485,7 @@ describe("RelayTransportClient", () => {
    */
   describe("a session command sent before its key arrives", () => {
     const input = (sessionId: string, text: string): ClientCommandMsg => ({
-      type: "session.input", sessionId, text, userId: "u-1", clientMsgId: `u-1-${text}`, mentions: [], queueWhenBusy: false,
+      type: "session.input", sessionId, text, userId: "u-1", clientMsgId: `u-1-${text}`, mentions: [], queueWhenBusy: false, steer: false,
     });
     const textsUnder = (key: string): string[] => uplink.frames.flatMap((raw) => {
       const frame = raw as { nonce: string; ciphertext: string };
@@ -548,7 +628,7 @@ describe("RelayTransportClient", () => {
       expect(events).toHaveLength(0);
       // And nothing the client sends is sealed to the planted key either — it has no key at all.
       uplink.frames.length = 0;
-      client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "secret", clientMsgId: "m-1", mentions: [], queueWhenBusy: false });
+      client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "secret", clientMsgId: "m-1", mentions: [], queueWhenBusy: false, steer: false });
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(uplink.frames).toHaveLength(0);
       expect(logged.join(" ")).toContain("not pinned");
@@ -592,7 +672,7 @@ describe("RelayTransportClient", () => {
     await vi.waitFor(() => expect(events.length).toBe(before + 1));
 
     uplink.frames.length = 0;
-    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-1", mentions: [], queueWhenBusy: false });
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-1", mentions: [], queueWhenBusy: false, steer: false });
     await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
     const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
     expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
@@ -658,7 +738,7 @@ describe("RelayTransportClient", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
 
     uplink.frames.length = 0;
-    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-2", mentions: [], queueWhenBusy: false });
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-2", mentions: [], queueWhenBusy: false, steer: false });
     await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
     const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
     expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
@@ -686,7 +766,7 @@ describe("RelayTransportClient", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     uplink.frames.length = 0;
-    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-3", mentions: [], queueWhenBusy: false });
+    client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-3", mentions: [], queueWhenBusy: false, steer: false });
     await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
     const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
     expect(secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, rotated)).not.toBeNull();
@@ -720,6 +800,149 @@ describe("RelayTransportClient", () => {
    * Issue #876: trust on first use. With no out-of-band key the client used to believe whatever
    * `senderPublicKey` the relay served; now the first grant that opens pins its sender.
    */
+  /**
+   * Issue #980: in a trusted workspace the relay re-seals keys it holds to an admitted reader. Such
+   * a grant is sealed by the relay's key, named by `GET /machines/{id}/relay-key`, and must be
+   * accepted beside the pinned machine key -- never pinned as the machine key, never reported as
+   * one that changed. Any other unpinned sender is still refused.
+   */
+  describe("relay-sealed grants", () => {
+    const relayKp = generateSigningKeyPair();
+    const impostorKp = generateSigningKeyPair();
+    const sealedBy = (sender: { publicKey: string; secretKey: string }, scope: "machine" | "session", key: string, sessionId?: string): KeyGrant => {
+      const sealed = boxSeal(key, convertPublicKey(userKp.publicKey)!, convertSecretKey(sender.secretKey));
+      return {
+        scope, machineId: MACHINE_ID, sessionId, granteeUserId: "u-1",
+        boxedKey: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: sender.publicKey,
+      };
+    };
+    const pinnedClient = (pins: Map<string, string>, changes: unknown[], explicit?: string) =>
+      new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        machineKeyPins: {
+          get: (id: string) => pins.get(id),
+          trust: (id: string, key: string) => {
+            if (!pins.has(id)) pins.set(id, key);
+            return pins.get(id)!;
+          },
+        },
+        onMachineKeyChanged: (change) => changes.push(change),
+        log: () => undefined,
+        ...(explicit === undefined ? {} : { pinnedMachinePublicKey: explicit }),
+      });
+    const sendsUnder = async (key: string) => {
+      uplink.frames.length = 0;
+      client.send({ type: "session.list" });
+      await vi.waitFor(() => expect(uplink.frames.length).toBeGreaterThan(0));
+      const sent = uplink.frames[0] as { nonce: string; ciphertext: string };
+      return secretboxOpen({ nonce: sent.nonce, ciphertext: sent.ciphertext }, key) !== null;
+    };
+
+    it("accepts a relay-sealed machine key beside an explicit machine pin, and reports no change", async () => {
+      relayKeyStatus = 200;
+      relayKeyValue = relayKp.publicKey;
+      grants = [sealedBy(relayKp, "machine", machineKey)];
+      const changes: unknown[] = [];
+      client = pinnedClient(new Map(), changes, machineKp.publicKey);
+      await client.connect();
+      expect(await sendsUnder(machineKey)).toBe(true);
+      expect(changes).toHaveLength(0);
+    });
+
+    it("never pins the relay key as the machine key on first use", async () => {
+      relayKeyStatus = 200;
+      relayKeyValue = relayKp.publicKey;
+      grants = [sealedBy(relayKp, "machine", machineKey)];
+      const pins = new Map<string, string>();
+      client = pinnedClient(pins, []);
+      await client.connect();
+      expect(await sendsUnder(machineKey)).toBe(true);
+      expect(pins.has(MACHINE_ID)).toBe(false);
+      // The daemon's own grant, when it arrives, is what gets pinned.
+      serverSockets[0]!.emit("key.grant", { type: "key.grant", grant: sealedBy(machineKp, "machine", machineKey) });
+      await vi.waitFor(() => expect(pins.get(MACHINE_ID)).toBe(machineKp.publicKey));
+    });
+
+    it("still refuses an unpinned sender the relay did not name", async () => {
+      relayKeyStatus = 200;
+      relayKeyValue = relayKp.publicKey;
+      const planted = generateSymmetricKey();
+      grants = [sealedBy(machineKp, "machine", machineKey), sealedBy(impostorKp, "machine", planted)];
+      const changes: unknown[] = [];
+      client = pinnedClient(new Map(), changes, machineKp.publicKey);
+      await client.connect();
+      expect(await sendsUnder(machineKey)).toBe(true);
+      expect(changes).toHaveLength(1);
+    });
+
+    it("refuses a relay-sealed grant when the relay names no key for this machine", async () => {
+      relayKeyStatus = 200;
+      relayKeyValue = undefined;
+      grants = [sealedBy(relayKp, "machine", machineKey)];
+      const changes: unknown[] = [];
+      client = pinnedClient(new Map(), changes, machineKp.publicKey);
+      await client.connect();
+      uplink.frames.length = 0;
+      client.send({ type: "session.list" });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(uplink.frames).toHaveLength(0);
+      expect(changes).toHaveLength(1);
+    });
+  });
+
+  describe("relay-sealed grants when the relay-key lookup fails", () => {
+    const relayKp = generateSigningKeyPair();
+    // Codex review of #980 PR 2, finding 1: with nothing pinned and `/relay-key` failing, a
+    // relay-sealed grant must not be pinned as the machine key -- that pin would outlive every
+    // later withdrawal of the relay key.
+    it("pins nothing while the relay-key lookup is indeterminate", async () => {
+      relayKeyStatus = 503;
+      const sealed = boxSeal(machineKey, convertPublicKey(userKp.publicKey)!, convertSecretKey(relayKp.secretKey));
+      grants = [{
+        scope: "machine", machineId: MACHINE_ID, granteeUserId: "u-1",
+        boxedKey: sealed.ciphertext, nonce: sealed.nonce, senderPublicKey: relayKp.publicKey,
+      }];
+      const pins = new Map<string, string>();
+      client = new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        machineKeyPins: {
+          get: (id: string) => pins.get(id),
+          trust: (id: string, key: string) => {
+            if (!pins.has(id)) pins.set(id, key);
+            return pins.get(id)!;
+          },
+        },
+        log: () => undefined,
+      });
+      await client.connect();
+      expect(pins.has(MACHINE_ID)).toBe(false);
+    });
+
+    it("still pins the machine key on first use against a relay too old for the route", async () => {
+      relayKeyStatus = 404;
+      const pins = new Map<string, string>();
+      client = new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        machineKeyPins: {
+          get: (id: string) => pins.get(id),
+          trust: (id: string, key: string) => {
+            if (!pins.has(id)) pins.set(id, key);
+            return pins.get(id)!;
+          },
+        },
+        log: () => undefined,
+      });
+      await client.connect();
+      expect(pins.get(MACHINE_ID)).toBe(machineKp.publicKey);
+    });
+  });
+
   describe("trust-on-first-use machine key pinning", () => {
     const impostorKp = generateSigningKeyPair();
     const impostorGrant = (scope: "machine" | "session", key: string, sessionId?: string): KeyGrant => {
@@ -819,7 +1042,7 @@ describe("RelayTransportClient", () => {
       // neither the machine key (the grant that asked the store) nor the session key.
       uplink.frames.length = 0;
       client.send({ type: "session.list" });
-      client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-9", mentions: [], queueWhenBusy: false });
+      client.send({ type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "m-9", mentions: [], queueWhenBusy: false, steer: false });
       await new Promise((resolve) => setTimeout(resolve, 30));
       expect(uplink.frames).toHaveLength(0);
     });
@@ -1252,7 +1475,7 @@ describe("RelayTransportClient", () => {
   describe("oversized text frames", () => {
     const bigInput = (bytes: number): ClientCommandMsg => ({
       type: "session.input", sessionId: "s-1", userId: "u-1", clientMsgId: "c-1",
-      text: "p".repeat(bytes), mentions: [], queueWhenBusy: false,
+      text: "p".repeat(bytes), mentions: [], queueWhenBusy: false, steer: false,
     });
 
     /**
@@ -1736,7 +1959,7 @@ describe("relayAuthenticate refusals", () => {
     return (async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith("/auth/challenge")) {
-        return new Response(JSON.stringify({ challengeId: "c-1", nonce: "bm9uY2U=" }), { status: 200 });
+        return new Response(JSON.stringify({ challengeId: "c-1", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" }), { status: 200 });
       }
       return new Response(verify.raw ? String(verify.body) : JSON.stringify(verify.body), { status: verify.status });
     }) as typeof fetch;

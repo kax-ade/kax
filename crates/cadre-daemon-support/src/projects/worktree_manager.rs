@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use cadre_protocol::generated::{ProjectInfo, WorktreeInfo, WorktreeState, WorktreeStatus};
 use cadre_vcs::{
-    CreateWorktreeParams, MergeParams, MergeResult, ProviderWorktree, RemoveWorktreeParams,
-    VcsProvider,
+    CreateWorktreeParams, DiscardVerdict, MergeParams, MergeResult, ProviderWorktree,
+    RemoveWorktreeParams, VcsProvider,
 };
 
 use super::{IdFactory, ProjectError, SessionActivity, SessionActivitySource, ShellCwdSource};
@@ -69,6 +69,83 @@ impl WorktreeManager {
         statuses.into_iter().collect()
     }
 
+    /// [`Self::list`], with each row judged **idle** and, when `sizes`, each idle row measured
+    /// (#1385). What a client's `worktree.list` is answered with.
+    ///
+    /// A separate entry rather than a change to [`Self::list`], because `list` also serves spawn
+    /// targets, removals and the watcher reconcile, none of which read the verdict — and the
+    /// verdict costs subprocesses (a `rev-list` and a submodule walk per candidate).
+    ///
+    /// Idle is [`WorktreeInfo::idle`]'s definition: a linked, present, clean checkout that no live
+    /// session or terminal is in, and of which the provider says removing it loses nothing
+    /// ([`VcsProvider::discard_verdict`]). A verdict that *fails* is "not idle", never a failed
+    /// listing: the listing is what every other row on the page depends on.
+    ///
+    /// # Errors
+    /// As [`Self::list`].
+    pub async fn list_judged(
+        &self,
+        project: &ProjectInfo,
+        sizes: bool,
+    ) -> Result<Vec<WorktreeInfo>, ProjectError> {
+        let mut rows = self.list(project).await?;
+        let sessions = self.sessions.query();
+        let shells = self.shell_cwds.query();
+        let verdicts = futures::future::join_all(
+            rows.iter()
+                .map(|row| self.judge_idle(project, row, &sessions, &shells)),
+        )
+        .await;
+        for (row, idle) in rows.iter_mut().zip(verdicts) {
+            row.idle = idle.then_some(true);
+        }
+        if sizes {
+            let measured = futures::future::join_all(rows.iter().map(|row| {
+                let path = (row.idle == Some(true)).then(|| PathBuf::from(&row.path));
+                async move {
+                    let path = path?;
+                    tokio::task::spawn_blocking(move || disk_usage(&path))
+                        .await
+                        .ok()
+                }
+            }))
+            .await;
+            for (row, bytes) in rows.iter_mut().zip(measured) {
+                row.disk_bytes = bytes.map(|bytes| i64::try_from(bytes).unwrap_or(i64::MAX));
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Is this row idle? See [`Self::list_judged`].
+    async fn judge_idle(
+        &self,
+        project: &ProjectInfo,
+        row: &WorktreeInfo,
+        sessions: &[SessionActivity],
+        shells: &[String],
+    ) -> bool {
+        if row.is_primary
+            || normalise(&row.path) == normalise(&project.path)
+            || row.missing == Some(true)
+            || row.status.state != WorktreeState::Clean
+            || row.status.changed_files != 0
+            || live_in(&row.path, sessions, shells) > 0
+        {
+            return false;
+        }
+        matches!(
+            self.provider
+                .discard_verdict(
+                    Path::new(&row.path),
+                    project.default_ref.as_deref(),
+                    project.vcs.config.as_ref(),
+                )
+                .await,
+            Ok(DiscardVerdict::Safe { .. })
+        )
+    }
+
     /// # Errors
     /// When the provider cannot create the checkout, or cannot report its status afterwards.
     pub async fn create(
@@ -102,15 +179,26 @@ impl WorktreeManager {
         .await
     }
 
+    /// # `only_if_idle` (#1385)
+    ///
+    /// The cleanup's removal: the checkout goes only if the provider says, **now**, that removing it
+    /// loses nothing ([`VcsProvider::discard_verdict`]) — a listing's `idle` is minutes old by the
+    /// time a person confirms. A [`DiscardVerdict::Keep`] is a refusal carrying its sentence. `force`
+    /// is then ignored and replaced by the verdict's own `needs_force`: git refuses any worktree with
+    /// initialised submodules, and the walk has just found nothing in them to lose. A detached
+    /// checkout's `delete_ref` is dropped, because its "ref" is the word `HEAD`.
+    ///
     /// # Errors
-    /// When the worktree is unknown, is the primary one, has a live session in it, or the provider
-    /// refuses to remove it (a dirty checkout without `force`, among others).
+    /// When the worktree is unknown, is the primary one, has a live session in it, is not idle when
+    /// `only_if_idle` asks it to be, or the provider refuses to remove it (a dirty checkout without
+    /// `force`, among others).
     pub async fn remove(
         &self,
         project: &ProjectInfo,
         worktree_id: &str,
         delete_ref: bool,
         force: bool,
+        only_if_idle: bool,
     ) -> Result<WorktreeInfo, ProjectError> {
         let listing = self.list(project).await?;
         let worktree = listing
@@ -146,29 +234,52 @@ impl WorktreeManager {
           So a live session pins every checkout that **contains** it: the same component-wise
           `Path::starts_with` matching `innermost_owner` does, refused if any live session is under it.
         */
-        let here = spellings(&worktree.path);
-        let live = self
-            .sessions
-            .query()
-            .into_iter()
-            .filter(|session| session.live)
-            .filter(|session| contains(&here, &session.cwd))
-            .count()
-            // **And the terminal panels**, which are a second table rather than a kind of session
-            // (#1138). A checkout can be a running build's cwd with no agent in sight, and deleting the
-            // directory under it does the same harm: on Unix the process keeps writing into files that
-            // are no longer there. Raised by an independent review.
-            + self
-                .shell_cwds
-                .query()
-                .into_iter()
-                .filter(|cwd| contains(&here, cwd))
-                .count();
+        let live = live_in(
+            &worktree.path,
+            &self.sessions.query(),
+            &self.shell_cwds.query(),
+        );
         if live > 0 {
             return Err(ProjectError::Refused(format!(
                 "a session is running in this worktree ({live} running); stop it before removing the worktree"
             )));
         }
+        let (delete_ref, force) = if only_if_idle {
+            match self
+                .provider
+                .discard_verdict(
+                    Path::new(&worktree.path),
+                    project.default_ref.as_deref(),
+                    project.vcs.config.as_ref(),
+                )
+                .await?
+            {
+                DiscardVerdict::Keep(reason) => {
+                    return Err(ProjectError::Refused(format!(
+                        "not removed, because it is no longer idle: {reason}"
+                    )));
+                }
+                DiscardVerdict::Safe { needs_force } => {
+                    // The verdict walked the tree, which takes time: a conversation or terminal that
+                    // started meanwhile is refused here rather than removed under. What remains is
+                    // the gap between git's last read and its removal, which no check can close.
+                    let started = live_in(
+                        &worktree.path,
+                        &self.sessions.query(),
+                        &self.shell_cwds.query(),
+                    );
+                    if started > 0 {
+                        return Err(ProjectError::Refused(format!(
+                            "not removed, because it is no longer idle: a session started in it \
+                             ({started} running)"
+                        )));
+                    }
+                    (delete_ref && worktree.r#ref != "HEAD", needs_force)
+                }
+            }
+        } else {
+            (delete_ref, force)
+        };
         self.provider
             .remove_worktree(&RemoveWorktreeParams {
                 project_path: PathBuf::from(&project.path),
@@ -274,6 +385,8 @@ impl WorktreeManager {
             status,
             last_activity_at,
             missing: gone.then_some(true),
+            idle: None,
+            disk_bytes: None,
         })
     }
 
@@ -282,6 +395,47 @@ impl WorktreeManager {
         let mut ids = self.ids_by_path.lock().expect("worktree ids");
         ids.entry(key).or_insert_with(|| (self.new_id)()).clone()
     }
+}
+
+/// How many live sessions and terminal panels are running inside the checkout at `path`.
+///
+/// **Containment, not attribution**, for the reasons [`WorktreeManager::remove`] gives: a live
+/// session pins every checkout that contains it, nested ones included, whatever worktree id it
+/// claims. **And the terminal panels**, which are a second table rather than a kind of session
+/// (#1138): a checkout can be a running build's cwd with no agent in sight, and deleting the
+/// directory under it does the same harm.
+fn live_in(path: &str, sessions: &[SessionActivity], shells: &[String]) -> usize {
+    let here = spellings(path);
+    sessions
+        .iter()
+        .filter(|session| session.live)
+        .filter(|session| contains(&here, &session.cwd))
+        .count()
+        + shells.iter().filter(|cwd| contains(&here, cwd)).count()
+}
+
+/// Bytes under `root`, for a cleanup's "about 1.2 GB" (#1385). Best effort: an entry that cannot be
+/// read is skipped rather than failing the sum, and symbolic links are counted as themselves rather
+/// than followed — pnpm's `node_modules` is mostly links into a store this checkout does not own.
+fn disk_usage(root: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.path().symlink_metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
 }
 
 /// When a session last did anything in this checkout — `None` when none ever has.

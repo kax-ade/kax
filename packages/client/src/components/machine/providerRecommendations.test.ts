@@ -21,11 +21,11 @@ it("keeps the Codex recommendation aligned with the recorded app-server contract
 
 it("recommends updates only for a known version below the floor", () => {
   expect(recommendsCliUpdate("claude", "2.1.287")).toBe(true);
-  expect(recommendsCliUpdate("claude", "2.1.292")).toBe(false);
-  expect(recommendsCliUpdate("claude", "2.1.300")).toBe(false);
+  expect(recommendsCliUpdate("claude", "2.1.304")).toBe(true);
+  expect(recommendsCliUpdate("claude", "2.1.310")).toBe(false);
   expect(recommendsCliUpdate("codex", "v0.147.0")).toBe(true);
-  expect(recommendsCliUpdate("codex", "0.162.1-beta.1")).toBe(true);
-  expect(recommendsCliUpdate("codex", "0.162.1+build")).toBe(false);
+  expect(recommendsCliUpdate("codex", "0.164.0-beta.1")).toBe(true);
+  expect(recommendsCliUpdate("codex", "0.164.0+build")).toBe(false);
   expect(recommendsCliUpdate("gemini", "0.55.0")).toBe(true);
   expect(recommendsCliUpdate("gemini", undefined)).toBe(false);
   expect(recommendsCliUpdate("claude", "unknown")).toBe(false);

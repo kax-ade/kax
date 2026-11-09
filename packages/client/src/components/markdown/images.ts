@@ -78,9 +78,52 @@ export const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
 
 /** The MIME an image path implies, or undefined when the extension is not one we draw. */
 export function imageMimeType(path: string): string | undefined {
-  const extension = /\.([A-Za-z0-9]+)$/.exec(path.split(/[?#]/)[0] ?? "")?.[1];
-  return extension ? MIME_BY_EXTENSION[extension.toLowerCase()] : undefined;
+  const extension = extensionOf(path);
+  return extension ? MIME_BY_EXTENSION[extension] : undefined;
 }
+
+function extensionOf(path: string): string | undefined {
+  return /\.([A-Za-z0-9]+)$/.exec(path.split(/[?#]/)[0] ?? "")?.[1]?.toLowerCase();
+}
+
+/**
+ * Video extensions a chat plays in place (#1377), and the MIME each becomes.
+ *
+ * The same allowlist rule as {@link MIME_BY_EXTENSION}: the bytes land in a `blob:` typed by
+ * extension, and a `<video>` runs no script. Whether a given codec actually plays is the webview's
+ * to say - WebView2 plays H.264 and VP8/VP9, WKWebView H.264 and HEVC - and a file it cannot decode
+ * draws as an "unplayable" tile rather than a black box.
+ */
+const VIDEO_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  mp4: "video/mp4",
+  ogv: "video/ogg",
+  webm: "video/webm",
+};
+
+/** The MIME a video path implies, or undefined when the extension is not one a chat plays. */
+export function videoMimeType(path: string): string | undefined {
+  const extension = extensionOf(path);
+  return extension ? VIDEO_MIME_BY_EXTENSION[extension] : undefined;
+}
+
+/** The MIME of anything a chat draws from a machine path: an image, or a video. */
+export function chatMediaMimeType(path: string): string | undefined {
+  return imageMimeType(path) ?? videoMimeType(path);
+}
+
+/**
+ * 64 MiB: the ceiling on one image or video a chat reads from a machine.
+ *
+ * Higher than {@link MAX_IMAGE_BYTES} because a file read becomes a `blob:` URL, not a base64
+ * `data:` string a third larger than the file - and a screen recording or a long GIF is routinely
+ * past 16 MiB. An image still keeps its bytes beside the blob, for the lightbox's download, so a
+ * large GIF costs about twice its size while shown; a video keeps only the blob (`source.ts`). It is the daemon's own `max_read_bytes`
+ * (`crates/cadre-fs/src/manager.rs`) and the client's `DEFAULT_MAX_READ_BYTES` (`fs/daemonClient.ts`):
+ * a larger file would be refused by the read anyway, so it is refused up front by its stat instead.
+ */
+export const MAX_CHAT_MEDIA_BYTES = 64 * 1024 * 1024;
 
 /** What kind of image a markdown `src` is, once the document's own URI is known. */
 export type ImageTarget =
@@ -253,8 +296,9 @@ async function readCapped(response: Response): Promise<Uint8Array> {
  * The machine path a chat image `src` names, or `undefined` when it names none.
  *
  * A POSIX path (absolute or relative), a Windows drive path, or a `file:` URL — each only with an
- * image extension. `~`, `//authority` and every other scheme are not paths here: `~` would resolve
- * under the cwd rather than home, and the rest address somewhere that is not the session's machine.
+ * image or video extension ({@link chatMediaMimeType}). `~`, `//authority` and every other scheme
+ * are not paths here: `~` would resolve under the cwd rather than home, and the rest address
+ * somewhere that is not the session's machine.
  * See the header for why a chat may read these at all.
  */
 export function chatImagePath(src: string): string | undefined {
@@ -288,7 +332,8 @@ export function chatImagePath(src: string): string | undefined {
     if (value.startsWith("//") || value.startsWith("~")) return undefined;
     if (!/^[A-Za-z]:[\\/]/.test(value) && /^[a-z][a-z0-9+.-]*:/i.test(value)) return undefined;
   }
-  return imageMimeType(value) === undefined ? undefined : value;
+  // A video is a path too (#1377): `![demo](out/run.mp4)` plays in place. See `videoMimeType`.
+  return chatMediaMimeType(value) === undefined ? undefined : value;
 }
 
 /**

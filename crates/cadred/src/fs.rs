@@ -104,9 +104,11 @@
 //! `RelayFsHost(RelayProjectHost(SharedMachineHost(ManagerHost)))`. See [`crate::projects`] for the
 //! layer underneath, which exists against the same defect one subsystem along.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use cadre_daemon::SessionManager;
+use cadre_daemon_support::projects::root_guard::RootGuard;
 use cadre_daemon_support::projects::ProjectManager;
 use cadre_forwarder::host::{BoxFuture, ForwarderHost};
 use cadre_forwarder::Caller;
@@ -168,20 +170,18 @@ pub fn create_fs_authorizer(
                     .collect()
             })
             .sessions(move || {
-                // The home the check measures against, read per call like the list itself.
-                let home = cadre_daemon_support::home::home_dir();
-                for_sessions
-                    .list_session_summaries()
-                    .into_iter()
+                // The home the check measures against, read per call like the list itself - and
+                // resolved once per call, with the system directories, rather than once per session.
+                let guard = RootGuard::new(&cadre_daemon_support::home::home_dir());
+                session_write_roots(
+                    for_sessions
+                        .list_session_summaries()
+                        .into_iter()
+                        .map(|s| (s.session_id, s.cwd, s.name)),
                     // An over-broad cwd (`/`, home, a folder above it, a system directory) is not a
                     // write root: the session runs, and the daemon has told it why (#893).
-                    .filter(|s| cadre_daemon::fs_write_root_refusal(&s.cwd, &home).is_none())
-                    .map(|s| RootSource {
-                        id: s.session_id,
-                        path: s.cwd,
-                        name: Some(s.name),
-                    })
-                    .collect()
+                    |cwd| cadre_daemon::fs_write_root_refusal_with(cwd, &guard).is_none(),
+                )
             })
             .build()
     };
@@ -239,6 +239,38 @@ pub fn create_fs_authorizer(
             )
             .with_unscoped_owner_reads(true),
     )
+}
+
+/// The sessions `(id, cwd, name)` whose cwd `writable` accepts, as write roots - asking `writable`
+/// **once per distinct cwd**.
+///
+/// This runs on every `fs.*` request, on the async workers every other reply waits for, and each
+/// verdict costs a `canonicalize`. Asking per session made one `fs.stat` cost half a second on a
+/// machine with 1,551 sessions, and a conversation whose file links each send one waited ten
+/// seconds behind them. Those sessions have 442 distinct cwds, so judging each once is the same
+/// answer for a fraction of the calls. The key is the cwd as spelled: two spellings of one folder
+/// are judged twice, which costs a call and changes no verdict.
+fn session_write_roots(
+    sessions: impl IntoIterator<Item = (String, String, String)>,
+    mut writable: impl FnMut(&str) -> bool,
+) -> Vec<RootSource> {
+    let mut verdicts: HashMap<String, bool> = HashMap::new();
+    sessions
+        .into_iter()
+        .filter(|(_, cwd, _)| match verdicts.get(cwd) {
+            Some(verdict) => *verdict,
+            None => {
+                let verdict = writable(cwd);
+                verdicts.insert(cwd.clone(), verdict);
+                verdict
+            }
+        })
+        .map(|(id, path, name)| RootSource {
+            id,
+            path,
+            name: Some(name),
+        })
+        .collect()
 }
 
 /// A transport connection, as `cadre-fs` needs to see it.
@@ -405,6 +437,10 @@ impl ForwarderHost for RelayFsHost {
         self.inner.list_sessions()
     }
 
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.inner.owns_session(session_id)
+    }
+
     /// Passed through. `fs.*` has no broadcast of its own — every filesystem answer goes back down
     /// the requesting caller's channel — so the daemon's stream is the wrapped host's, whole.
     ///
@@ -431,6 +467,21 @@ impl ForwarderHost for RelayFsHost {
                 // and `SessionManager` does not answer `request.cancel` at all — so passing it
                 // through would drop it.
                 self.fs.cancel(cancel, RelayFsContext::of(caller).as_ref());
+                return;
+            }
+            // `fs.openNative` opens a window on *this* machine's screen, which a relay caller is
+            // not sitting at — whatever role it holds. Answered here, refused, rather than passed
+            // inward to a session manager that would drop it and leave the caller waiting out its
+            // deadline. `local: false` is what makes `native_open` refuse it.
+            if let cadre_protocol::generated::ClientCommand::FsOpenNativeCmd(cmd) = &command {
+                crate::native_open::answer(
+                    cmd,
+                    RelayFsContext::of(caller).as_ref(),
+                    false,
+                    self.fs.authorizer().map(AsRef::as_ref),
+                    &crate::native_open::SystemLauncher,
+                )
+                .await;
                 return;
             }
             match cadre_fs::FsCommand::from_client(command) {
@@ -536,6 +587,18 @@ impl ForwarderHost for RelayFsHost {
         self.inner.handle_session_rotate_key(event);
     }
 
+    fn refresh_archive_relay_wraps(&self, rotate: bool) {
+        self.inner.refresh_archive_relay_wraps(rotate);
+    }
+
+    fn seed_mentions(&self, session_id: &str, pending: std::collections::BTreeMap<String, i64>) {
+        self.inner.seed_mentions(session_id, pending);
+    }
+
+    fn default_machine_name(&self) -> Option<String> {
+        self.inner.default_machine_name()
+    }
+
     fn handle_signal(&self, signal: cadre_protocol::generated::SignalMessage) {
         self.inner.handle_signal(signal);
     }
@@ -546,6 +609,43 @@ mod tests {
     use super::*;
     use cadre_protocol::generated::Role;
     use std::sync::Mutex;
+
+    /// The judgement is a `canonicalize` run on every `fs.*` request, so sessions sharing a cwd
+    /// must share one verdict - and a refused cwd must still drop every session in it.
+    #[test]
+    fn session_write_roots_judges_each_cwd_once() {
+        let session = |id: &str, cwd: &str| (id.to_owned(), cwd.to_owned(), format!("name {id}"));
+        let mut asked: Vec<String> = Vec::new();
+        let roots = session_write_roots(
+            [
+                session("s1", "/work/app"),
+                session("s2", "/"),
+                session("s3", "/work/app"),
+                session("s4", "/work/lib"),
+                session("s5", "/"),
+                session("s6", "/work/app"),
+            ],
+            |cwd| {
+                asked.push(cwd.to_owned());
+                cwd != "/"
+            },
+        );
+        assert_eq!(asked, ["/work/app", "/", "/work/lib"]);
+        let kept: Vec<(&str, &str)> = roots
+            .iter()
+            .map(|r| (r.id.as_str(), r.path.as_str()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("s1", "/work/app"),
+                ("s3", "/work/app"),
+                ("s4", "/work/lib"),
+                ("s6", "/work/app"),
+            ]
+        );
+        assert_eq!(roots[0].name.as_deref(), Some("name s1"));
+    }
 
     fn manager() -> SessionManager {
         SessionManager::new(cadre_daemon::Deps::new(Arc::new(
@@ -1161,6 +1261,47 @@ mod tests {
                 path: path.to_string_lossy().into_owned(),
             },
         )
+    }
+
+    /// `fs.openNative` over a binding is **answered, refused**: a relay caller is not at this
+    /// machine's screen, whatever its role. Not passed inward, where the session manager would drop
+    /// it and leave the caller waiting out its deadline.
+    #[tokio::test]
+    async fn a_relay_caller_is_refused_fs_open_native_on_a_granted_file() {
+        let dir = tempdir("relay-open-native");
+        std::fs::write(dir.join("art.png"), b"x").expect("write");
+        let host = RelayFsHost::new(
+            Arc::new(InnerHost::default()) as Arc<dyn ForwarderHost>,
+            relay_fs(&dir, "u-collab"),
+        );
+        let wire = Arc::new(RelayWire::default());
+        let caller = wire.caller("u-collab");
+        host.handle(
+            cadre_protocol::generated::ClientCommand::FsOpenNativeCmd(
+                cadre_protocol::generated::FsOpenNativeCmd {
+                    action: cadre_protocol::generated::FsNativeAction::Open,
+                    allow_executable: None,
+                    machine_id: "m1".into(),
+                    path: dir.join("art.png").to_string_lossy().into_owned(),
+                    request_id: "r1".into(),
+                    session_id: None,
+                    r#type: cadre_protocol::generated::FsOpenNativeCmd::TYPE.into(),
+                },
+            ),
+            &caller,
+        )
+        .await;
+        let events = wire.events.lock().unwrap();
+        let denied = events.iter().find_map(|e| match e {
+            DaemonEvent::FsOpenNativeResult(r) => Some(
+                r.error_detail
+                    .as_ref()
+                    .and_then(|e| e.denied.as_ref())
+                    .map(ToString::to_string),
+            ),
+            _ => None,
+        });
+        assert_eq!(denied, Some(Some("not-local".to_string())));
     }
 
     /// **The `fs.readFile`-over-a-binding fix.** A relay caller's content comes back as binary

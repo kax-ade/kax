@@ -23,8 +23,8 @@
  *
  * Only the answers. The client half runs exactly as it does in production: a fresh signing keypair
  * per enrolment, real Argon2 over the recovery code, a real detached signature over the challenge
- * nonce below. The recovery code the dialog shows at the end is a genuine one sealing a genuine
- * user key - it just seals it against a server that will never be asked for it again.
+ * nonce below. The recovery material it mints is genuine and seals a genuine user key - it is just
+ * sealed against a server that will never be asked for it again.
  *
  * # Where it stops
  *
@@ -41,13 +41,14 @@
  *   POST /auth/devices              this device, registered
  *   GET  /auth/recovery/status      never provisioned, so a first join mints recovery material
  *   POST /auth/recovery/provision   accepted and forgotten
+ *   PUT  /auth/recovery/root-wrap/* the root sealed to the password; accepted and forgotten
  *
  * Anything else answers 404 with a sentence saying so, rather than hanging or resolving to
  * something a caller would misread as success.
  */
 
-/** Valid base64, because `signDetached` decodes the nonce before signing it. */
-const NONCE = "Y2FkcmUtdmlydHVhbC1yZWxheS1ub25jZQ==";
+/** 32 bytes of canonical base64, the only nonce a client signs (`relayChallengeNonce`, #995). */
+const NONCE = "Y2FkcmUtdmlydHVhbC1yZWxheS1ub25jZS0zMmJ5dGU=";
 const TOKEN = "virtual-relay-token";
 const REFRESH_TOKEN = "virtual-relay-refresh-token";
 
@@ -163,8 +164,8 @@ function answer(
       return json([]);
 
     // Never provisioned, so enrolment takes the first-join branch: it mints recovery material and
-    // ends on the code screen. The other branch would ask the previewer for a recovery code that
-    // was never issued to them.
+    // seals it to the password (the root-wrap route below), so it shows no code. The other branch
+    // would ask the previewer for a recovery code that was never issued to them.
     case "GET /auth/recovery/status":
       return json({ provisioned: false, recoveryPublicKey: null, devicesMissingWrap: [] });
     case "POST /auth/recovery/provision":
@@ -173,7 +174,14 @@ function answer(
     // default branch. Accepted and discarded: the wrap is opaque even to a real relay, and this one
     // stores nothing, so there is nothing here to be wrong about.
     case "PUT /auth/recovery/code-wrap":
-      return json({}, 204);
+      return noContent();
+    // The root sealed to the account password, which a first join stores before it skips the
+    // recovery-code screen (#980). Refusing it (the 404 below) is what a relay that lost the wrap
+    // looks like, so enrolment falls back to showing the code - a preview would never reach the rail
+    // the way a real sign-up does. Accepted and discarded, as the code wrap above is.
+    case "PUT /auth/recovery/root-wrap/password":
+    case "PUT /auth/recovery/root-wrap/code":
+      return noContent();
 
     default:
       return json({ error: `the virtual relay does not answer ${route}` }, 404);
@@ -199,6 +207,14 @@ function readBody(body: BodyInit | null | undefined): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+/**
+ * A 204, with no body: `new Response(body, { status: 204 })` throws ("Invalid response status
+ * code"), and a throw inside this fetch reads to the caller as a relay that refused the request.
+ */
+function noContent(): Response {
+  return new Response(null, { status: 204 });
 }
 
 function json(body: unknown, status = 200): Response {

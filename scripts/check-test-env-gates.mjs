@@ -94,6 +94,15 @@ const REGISTRY = {
       "The TypeScript relay client against a real `cadre-relay`. `=1` runs it; unset skips all of " +
       "it. Satisfied by ci.yml's `relay wire conformance` job, which is the entire subject of #245.",
   },
+  CADRE_REQUIRE_PLUGINS: {
+    kind: "gate",
+    enablingValue: "1",
+    why:
+      "`=1` requires the private `plugins/` submodule (#740). Unset, a checkout without it builds " +
+      "and tests with the plugin-dependent client tests left out and counted (`vite.config.ts`); " +
+      "set, a missing `plugins/` fails the config and `pluginsMode.test.ts` asserts none were " +
+      "skipped. Assigned by every workflow that runs `checkout-plugins`, so CI cannot skip them.",
+  },
   CADRE_ARCHIVE_S3_TEST: {
     kind: "allowlisted-skip",
     allowlistedTest: "TestPresignedURLsRoundTripThroughRealObjectStorage",
@@ -127,6 +136,12 @@ const REGISTRY = {
   HOME: {
     kind: "input",
     why: "The POSIX spelling of the above, and what `pty-live-sync.spec.ts` falls back to.",
+  },
+  CODEX_HOME: {
+    kind: "input",
+    why:
+      "Where `live_codex_bypass.rs` copies the user's Codex provider and login from, falling back " +
+      "to `~/.codex`. Not a gate: those tests are `#[ignore]`d and only run by hand.",
   },
   CADRE_OFFICIAL_RELAY_URL: {
     kind: "input",

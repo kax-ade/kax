@@ -21,7 +21,5 @@ import "@fontsource/space-grotesk/600.css";
 import "@fontsource/space-grotesk/700.css";
 import "@fontsource/space-mono/400.css";
 import "@fontsource/space-mono/700.css";
-import "@fontsource/geologica/400.css";
-import "@fontsource/geologica/500.css";
-import "@fontsource/geologica/600.css";
-import "@fontsource/geologica/700.css";
+// One variable face rather than @fontsource/geologica's fixed cuts; see the file for why.
+import "./fonts/geologica.css";

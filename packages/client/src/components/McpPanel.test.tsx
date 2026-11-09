@@ -6,6 +6,7 @@ import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { McpPanel } from "./McpPanel.js";
 import { McpStrip } from "./transcript/McpStrip.js";
+import { tooltipLabel } from "../test-support/tooltipLabel.js";
 
 /**
  * The strip and the column, over a store, because both read the roster off the transcript and the
@@ -181,7 +182,7 @@ describe("McpPanel", () => {
     mount(<McpPanel />, (store) => withSession(store, [roster(0, MIXED)], "codex"), controller);
 
     const button = screen.getByRole("button", { name: "Refresh perforce" });
-    expect(button.title).toContain("Re-checks the whole list");
+    expect(tooltipLabel(button)).toContain("Re-checks the whole list");
     fireEvent.click(button);
 
     expect(refreshMcp).toHaveBeenCalledWith(SESSION);

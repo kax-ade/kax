@@ -128,6 +128,23 @@ function isOverlayTarget(target: EventTarget | null): boolean {
  * empty history is a no-op rather than a null dereference - and it covers editors VS Code opened
  * itself, which the dock's own cursor never saw.
  */
+/** One column chord, claimed in the capture phase. See the sidebar chord's comment in {@link useKeybindings}. */
+function useColumnChord(chord: string, handler: (() => void) | undefined): void {
+  useEffect(() => {
+    if (!handler) return;
+    function onChord(e: KeyboardEvent) {
+      if (!matchesChord(e, chord)) return;
+      if (e.target instanceof Element && e.target.closest(".xterm, .quick-setup-shell, [data-keybinding-capture]")) return;
+      if (isOverlayTarget(e.target)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      handler?.();
+    }
+    window.addEventListener("keydown", onChord, true);
+    return () => window.removeEventListener("keydown", onChord, true);
+  }, [chord, handler]);
+}
+
 export function useKeybindings(
   bindings: KeyBindings,
   /**
@@ -135,6 +152,10 @@ export function useKeybindings(
    * means no chat can be closed from here (a jsdom test of the other chords).
    */
   chatEditorActive?: () => boolean,
+  /** Hide or show the session column. Absent means the chord is left to whatever else hears it. */
+  onToggleSidebar?: () => void,
+  /** Auto-hide or pin the workspace rail. Absent, like the one above, leaves the chord alone. */
+  onToggleRailAutoHide?: () => void,
 ): void {
   useEffect(() => {
     closeChord = bindings.closeSession;
@@ -166,6 +187,20 @@ export function useKeybindings(
     window.addEventListener("keydown", onCloseChord, true);
     return () => window.removeEventListener("keydown", onCloseChord, true);
   }, [bindings.closeSession, chatEditorActive]);
+  /*
+    The sidebar chord, captured for the close chord's reason: VS Code's keybinding service answers
+    Cmd/Ctrl+B with its own "toggle sidebar", which hides the part *inside* the session column and
+    leaves an empty card behind. Claimed on the way down, so only the column moves.
+
+    It fires from the composer, as Codex's does - the chord types nothing - but not from a terminal,
+    where Ctrl+B belongs to the shell (back a character, tmux's prefix), nor from a menu or dialog,
+    which owns its own keys, nor from a Settings › Keybindings row that is listening for a new chord -
+    which would otherwise watch the column vanish and never record the key.
+  */
+  useColumnChord(bindings.toggleSidebar, onToggleSidebar);
+  // The rail's chord, on the same terms: it moves a column, so it is claimed the same way.
+  // Never both at once: a rail chord rebound onto the chat-list chord is the chat list's.
+  useColumnChord(bindings.toggleRailAutoHide, bindings.toggleRailAutoHide === bindings.toggleSidebar ? undefined : onToggleRailAutoHide);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.target instanceof Element && e.target.closest(".quick-setup-shell")) return;

@@ -27,7 +27,7 @@
 use std::sync::Arc;
 
 use cadre_daemon::registry::AdapterAdvertisement;
-use cadre_daemon::SessionManager;
+use cadre_daemon::{ForkContext, SessionManager};
 use cadre_protocol::generated::{
     ClientCommand, Presence, Role, SessionForkEvent, SessionRotateKeyEvent, SessionSummary,
     ShareRole, SignalMessage,
@@ -49,6 +49,19 @@ pub trait ForwarderHost: Send + Sync {
     /// the registry snapshot for a lifecycle change), so an implementation must not block on
     /// anything the emitting path holds. See the module docs.
     fn list_sessions(&self) -> Vec<SessionSummary>;
+
+    /// Whether [`Self::list_sessions`] would include `session_id`.
+    ///
+    /// The forwarder asks this for **every event** it is handed, inside the daemon's delivery loop,
+    /// so a host that can answer without building the whole list should: building it per event is
+    /// what made a mirror's first open on a busy machine take seconds. The default is the honest
+    /// slow answer, for a host that has nothing better; a wrapper must forward it, or it quietly
+    /// falls back to that.
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.list_sessions()
+            .iter()
+            .any(|summary| summary.session_id == session_id)
+    }
 
     /// Dispatch one decrypted, attributed command.
     ///
@@ -216,6 +229,18 @@ pub trait ForwarderHost: Send + Sync {
         let _ = event;
     }
 
+    /// Issue #980: this binding's relay grantee changed, so archive keys must follow (design note
+    /// 2026-10-26, addendum E). `rotate == false` — a grantee was newly offered: wrap each active
+    /// archive's current key for it. `rotate == true` — the relay's key was withdrawn or replaced:
+    /// move each active archive to a fresh epoch, so the retired key opens nothing sealed from now on.
+    ///
+    /// The live scope keys are the forwarder's own business and are rotated there; archive keys
+    /// belong to the archiver, which only the manager can reach. A host that wraps another must
+    /// forward this, as for every method here.
+    fn refresh_archive_relay_wraps(&self, rotate: bool) {
+        let _ = rotate;
+    }
+
     /// 4b: an inbound WebRTC signal, already filtered to this machine and to a **relay-stamped**
     /// sender.
     ///
@@ -239,6 +264,10 @@ pub struct ManagerHost {
     manager: SessionManager,
     binding_id: String,
     advertisement: Arc<dyn Fn() -> AdapterAdvertisement + Send + Sync>,
+    /// The machine identity a relay `session.fork` is restored with (issue #1530): the fork's key
+    /// grants are sealed to this machine's key, which the manager never holds. `None` until
+    /// [`Self::with_machine_identity`]; a fork arriving then is refused, loudly.
+    machine: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for ManagerHost {
@@ -266,7 +295,21 @@ impl ManagerHost {
                 models: Vec::new(),
                 harvest: Vec::new(),
             }),
+            machine: None,
         }
+    }
+
+    /// Supply the machine id and base64 ed25519 secret key this binding authenticated with — the
+    /// same pair its [`crate::MachineIdentity`] holds — so a relay `session.fork` can open the key
+    /// grants sealed to this machine. Without it a fork has nothing to decrypt with.
+    #[must_use]
+    pub fn with_machine_identity(
+        mut self,
+        machine_id: impl Into<String>,
+        secret_key: impl Into<String>,
+    ) -> Self {
+        self.machine = Some((machine_id.into(), secret_key.into()));
+        self
     }
 
     /// Supply the capability advertisement. Evaluated on every connect, as the hello is a snapshot
@@ -290,6 +333,11 @@ impl ManagerHost {
 impl ForwarderHost for ManagerHost {
     fn list_sessions(&self) -> Vec<SessionSummary> {
         self.manager.list_session_summaries_for(&self.binding_id)
+    }
+
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.manager
+            .session_is_listed_for(&self.binding_id, session_id)
     }
 
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
@@ -348,5 +396,64 @@ impl ForwarderHost for ManagerHost {
 
     fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
         self.manager.release_relay_viewer(connection_id, session_id);
+    }
+
+    /// Spawned, because the host is called synchronously from the uplink loop and the archivers'
+    /// relay calls must not hold it up. Outside a runtime there is no archiver to reach either.
+    fn refresh_archive_relay_wraps(&self, rotate: bool) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let manager = self.manager.clone();
+        let binding_id = self.binding_id.clone();
+        runtime.spawn(async move {
+            manager
+                .refresh_archive_relay_wraps(&binding_id, rotate)
+                .await;
+        });
+    }
+
+    /// Issue #1530: the relay's `session.rotate-key`, handed to the archiver of the named session —
+    /// **only if that session is filed under this binding**. Another relay's session is not this
+    /// relay's to move to a new epoch. Spawned for the reason `refresh_archive_relay_wraps` is.
+    fn handle_session_rotate_key(&self, event: SessionRotateKeyEvent) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let manager = self.manager.clone();
+        let binding_id = self.binding_id.clone();
+        runtime.spawn(async move {
+            manager
+                .handle_session_rotate_key_for(&binding_id, &event)
+                .await;
+        });
+    }
+
+    /// Issue #1530: the relay's `session.fork`, restored with this binding's machine identity and
+    /// started on this binding. Who may fork is the manager's question (the requester needs `owner`
+    /// or `collaborator` on this machine), asked there before and after the restore.
+    ///
+    /// Spawned, because a restore downloads an archive and the uplink loop must not wait on it.
+    fn handle_session_fork(&self, event: SessionForkEvent) {
+        let Some((machine_id, machine_secret_key)) = self.machine.clone() else {
+            eprintln!(
+                "[cadre] session.fork for {} on binding {} dropped: this host was built without a \
+                 machine identity, so the fork's key grants cannot be opened",
+                event.new_session_id, self.binding_id
+            );
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let manager = self.manager.clone();
+        let ctx = ForkContext {
+            machine_id,
+            machine_secret_key,
+            binding_id: Some(self.binding_id.clone()),
+        };
+        runtime.spawn(async move {
+            manager.handle_session_fork(&event, &ctx).await;
+        });
     }
 }

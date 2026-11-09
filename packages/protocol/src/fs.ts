@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { MachineId, RequestId } from "./primitives.js";
 import { type OpenEnum, openEnum } from "./open-enum.js";
 
@@ -55,6 +55,17 @@ export const FS_DENIAL_REASONS = [
   "too-many-requests",
   /** A bulk transfer was abandoned before its content arrived. */
   "incomplete",
+  /**
+   * `fs.openNative` only: the request did not come from a client on the daemon's own machine. Handing
+   * a file to the OS opens a window on *that* machine's screen, which is nobody's business but the
+   * person sitting at it.
+   */
+  "not-local",
+  /**
+   * `fs.openNative` only: opening this file with its default program would run it (an executable, a
+   * script, an installer, a shortcut). Asked again with `allowExecutable` after the person confirmed.
+   */
+  "executable",
 ] as const;
 export const FsDenialReason = openEnum(FS_DENIAL_REASONS);
 export type FsDenialReason = OpenEnum<(typeof FS_DENIAL_REASONS)[number]>;
@@ -321,6 +332,53 @@ export const FsRenameResult = z.object({
   errorDetail: FsError.optional(),
 });
 export type FsRenameResultMsg = z.infer<typeof FsRenameResult>;
+
+/* ------------------------------------------------------------------ *
+ * Native open (#1378, #1379, #1386)
+ * ------------------------------------------------------------------ */
+
+/**
+ * What `fs.openNative` asks the OS to do with a file.
+ *
+ * - `reveal` — show it in the file manager (Explorer, Finder), selected.
+ * - `open` — open it with the program the OS associates with it.
+ */
+export const FS_NATIVE_ACTIONS = ["reveal", "open"] as const;
+export const FsNativeAction = openEnum(FS_NATIVE_ACTIONS);
+export type FsNativeAction = OpenEnum<(typeof FS_NATIVE_ACTIONS)[number]>;
+
+/**
+ * Hand a file named in a conversation to the **daemon machine's** desktop.
+ *
+ * A daemon command rather than a desktop-shell one because only the daemon knows what is granted:
+ * the path has to resolve, through every link, inside a project, a worktree, or the cwd of the
+ * session named by `sessionId` — the `fs.*` grant check without its owner-only out-of-root read
+ * exception. A webview that told the shell which roots were safe would be a webview deciding its own
+ * permissions. Refused with `not-local` for anything but a client on the daemon's own machine, and
+ * with `executable` for a file that opening would run, until the person confirms (`allowExecutable`).
+ */
+export const FsOpenNativeCmd = z.object({
+  type: z.literal("fs.openNative"),
+  machineId: MachineId,
+  path: z.string().min(1),
+  requestId: RequestId,
+  action: FsNativeAction,
+  /** The conversation the path was named in. Its cwd counts as a root for this request only. */
+  sessionId: z.string().min(1).optional(),
+  /** The person confirmed that opening this file runs it. Ignored by `reveal`. */
+  allowExecutable: z.boolean().optional(),
+});
+export type FsOpenNativeCmdMsg = z.infer<typeof FsOpenNativeCmd>;
+
+export const FsOpenNativeResult = z.object({
+  type: z.literal("fs.openNative.result"),
+  requestId: RequestId,
+  machineId: MachineId,
+  path: z.string(),
+  error: z.string().optional(),
+  errorDetail: FsError.optional(),
+});
+export type FsOpenNativeResultMsg = z.infer<typeof FsOpenNativeResult>;
 
 /**
  * `BinaryFrameHeader.type` for file content in each direction. Namespaced strings rather than an

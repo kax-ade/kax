@@ -184,6 +184,7 @@ pub mod forwarder;
 pub mod grants;
 pub mod host;
 pub mod multi_machine;
+pub mod peer;
 pub mod relay_transport;
 pub mod rest;
 pub mod root_pins;
@@ -197,15 +198,21 @@ pub use forwarder::{
     RelayForwarderOptions, MACHINE_SCOPE_CONNECTION_PREFIX, OWNER_PIN_KEY,
     UNSTAMPED_SENDER_WARNING,
 };
-pub use grants::{seal_key_to, share_devices, GrantScope, GranteeDevice, Grantees};
+pub use grants::{
+    seal_key_to, share_devices, GrantScope, GranteeDevice, Grantees, RelayChange,
+    RELAY_GRANTEE_USER_ID,
+};
 pub use host::{ForwarderHost, ManagerHost};
 pub use multi_machine::{
     ClientFactory, MachineDialChange, MachineDialFailure, MultiMachineTransport,
     MultiMachineTransportOptions, DIAL_BASE_MS, DIAL_MAX_MS,
 };
+pub use peer::{
+    PeerBridge, PeerError, PeerIdentity, PeerRequest, DEFAULT_TIMEOUT as PEER_DEFAULT_TIMEOUT,
+};
 pub use relay_transport::{
     FileMachineKeyPins, MachineKeyPinStore, RelayEventHandler, RelayIdentity, RelayTransportClient,
     RelayTransportClientOptions,
 };
-pub use rest::{RelayRest, RelayRestError};
+pub use rest::{RelayKeyAnswer, RelayRest, RelayRestError};
 pub use root_pins::{FileRootPins, MemoryRootPins, RootPinStore};

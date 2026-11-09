@@ -34,14 +34,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cadre_protocol::binding::{
-    endpoint_env, mcp_names, mode_refusal, rebind_tier, reserved_cli_flag,
-    reserved_cli_flag_refusal, reserved_spawn_arg, reserved_spawn_arg_refusal, tier_exceeds,
-    vendor_permission_mode_change, vendor_spawn_permission_mode, ModeRefusal,
+    endpoint_env, mcp_names, mode_refusal, permission_mode_grants_all, rebind_tier,
+    reserved_cli_flag, reserved_cli_flag_refusal, reserved_spawn_arg, reserved_spawn_arg_refusal,
+    tier_exceeds, vendor_permission_mode_change, vendor_spawn_permission_mode, ModeRefusal,
 };
 use cadre_protocol::generated::{
     BindingChangedData, BindingSpec, EventKind, McpServerConfig, PermissionMode,
-    PermissionWithdrawalCause, RebindActor, RebindTarget, RebindTier, Role, SessionLifecycleChange,
-    SessionMode, SessionState, SessionSummary, Vendor, Viewer,
+    PermissionWithdrawalCause, RebindActor, RebindTarget, RebindTier, Role, SessionActivityState,
+    SessionLifecycleChange, SessionMode, SessionState, SessionSummary, Vendor, Viewer,
 };
 use serde_json::Value;
 
@@ -121,6 +121,7 @@ fn model_only(to: &RebindTarget) -> bool {
         && to.vendor.is_none()
         && to.mode.is_none()
         && to.endpoint.is_none()
+        && to.profile_id.is_none()
         && to.mcp_servers.is_none()
         && to.cols.is_none()
         && to.rows.is_none()
@@ -182,7 +183,8 @@ impl SessionManager {
         ctx: &ReplyContext,
     ) {
         /*
-          **`endpoint` and `mcpServers` are the machine owner's alone over the relay** (issue #867),
+          **`endpoint`, `mcpServers` and `profileId` are the machine owner's alone over the relay**
+          (issue #867),
           for the reason `ops::spawn_role_refusal` gives: an MCP server's `command` runs a program
           before any tool call is asked about, and an endpoint decides where the host's credentials
           go. Without this a collaborator could not set them on a spawn but could on the very next
@@ -190,7 +192,7 @@ impl SessionManager {
           chosen binding. Checked before the ticket, so a refusal queues behind nothing.
         */
         let relay_role = self.relay_machine_role(ctx);
-        if (to.endpoint.is_some() || to.mcp_servers.is_some())
+        if (to.endpoint.is_some() || to.mcp_servers.is_some() || to.profile_id.is_some())
             && relay_role.is_some()
             && relay_role != Some(Some(Role::Owner))
         {
@@ -198,12 +200,26 @@ impl SessionManager {
                 state.reply_error(
                     ctx,
                     session_id,
-                    "only this machine's owner may change a session's endpoint or MCP servers",
+                    "only this machine's owner may change a session's endpoint, MCP servers, or provider profile",
                     None,
                 );
             });
             return;
         }
+        self.gated_rebind(session_id, to, accept_tier, interrupt, false, ctx)
+            .await;
+    }
+
+    /// Run one rebind through the per-session gate (invariant I1).
+    async fn gated_rebind(
+        &self,
+        session_id: &str,
+        to: RebindTarget,
+        accept_tier: RebindTier,
+        interrupt: bool,
+        at_turn_end: bool,
+        ctx: &ReplyContext,
+    ) {
         let mut ticket = RebindTicket::take(&self.inner, session_id);
         // `lock_owned` rather than `lock`: an `OwnedMutexGuard` borrows nothing, so the guard can be
         // dropped before the ticket without the borrow checker forcing the two lifetimes together.
@@ -211,10 +227,63 @@ impl SessionManager {
         // Marked *after* the gate is held and cleared when the ticket drops, so the window in which
         // `stop` skips the settle is exactly the window in which settling would deadlock.
         ticket.mark_active();
-        self.do_rebind(session_id, to, accept_tier, interrupt, ctx)
+        self.do_rebind(session_id, to, accept_tier, interrupt, at_turn_end, ctx)
             .await;
         drop(guard);
         drop(ticket);
+    }
+
+    /// Apply the models that were picked mid-turn and whose turn has now settled (#1418).
+    ///
+    /// Called by `run_due_flushes` **before** it delivers any queue, so a follow-up typed during
+    /// the same turn is the first turn under the new model. The pick goes through the ordinary
+    /// `session.setModel` path with the picker's own context — so `binding_changed` names them and
+    /// a refusal reaches them — except that the advisory turn lease is not a reason to refuse it:
+    /// the switch was asked for while the turn ran, and holding the keyboard is not a turn.
+    pub(crate) async fn apply_due_models(&self) {
+        let due = self.inner.with_state(crate::state::State::take_model_due);
+        for session_id in &due {
+            let Some(pending) = self
+                .inner
+                .with_state(|state| state.pending_models.get(session_id).cloned())
+            else {
+                continue;
+            };
+            let to = RebindTarget {
+                model: Some(pending.model.clone()),
+                vendor: None,
+                mode: None,
+                profile_id: None,
+                permission_mode: None,
+                endpoint: None,
+                mcp_servers: None,
+                cols: None,
+                rows: None,
+                restart: None,
+            };
+            self.gated_rebind(session_id, to, RebindTier::T0, false, true, &pending.ctx)
+                .await;
+            self.inner.with_state(|state| {
+                /*
+                  **The pick is spent whatever the rebind did** - applied, or refused with a reply
+                  to the picker (a T1 the T0 ceiling refused, a role check). An entry left behind
+                  would hold the hint up and hold the queue, which `flush_queue` keeps back while a
+                  pick waits.
+
+                  **Only this pick, by its stamp.** It stayed in the map through the rebind as the
+                  queue's barrier, so `set_model` completes before any drain can deliver. If it was
+                  re-parked because a new turn had begun, or a newer pick replaced it, the stamp
+                  differs and that entry is left for its own turn end.
+                */
+                if state.spend_pending_model(session_id, pending.generation) {
+                    state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
+                }
+                // The queue was held back for this switch; release it now that the switch is done.
+                if !state.flush_due.iter().any(|id| id == session_id) {
+                    state.flush_due.push(session_id.clone());
+                }
+            });
+        }
     }
 
     /// Wait for any *queued* rebind of this session to settle. Never fails.
@@ -274,16 +343,43 @@ impl SessionManager {
         to: RebindTarget,
         accept_tier: RebindTier,
         interrupt: bool,
+        at_turn_end: bool,
         ctx: &ReplyContext,
     ) {
         let registry = Arc::clone(&self.inner.deps.registry);
         // Read before the state lock below, which `relay_machine_role` would otherwise re-enter.
         let relay_role = self.relay_machine_role(ctx);
+        let native_account_authorized = self.native_account_permit(ctx);
         let plan = self.inner.with_state(|state| {
             // A rebind queued behind another one can arrive after shutdown began; starting an agent
             // then would outlive the daemon's own teardown.
-            if state.stopping_all {
+            if state.provider_suspended(session_id) {
+                state.reply_error(ctx, session_id, "this session is suspended; resume it before changing its binding", None);
                 return Plan::Done;
+            }
+            if to.model.is_some() && !state.is_tracked(session_id) {
+                state.reply_error(ctx, session_id, "mirrored sessions cannot change model", None);
+                return Plan::Done;
+            }
+            if state.stopping_all || state.stopping.contains(session_id) {
+                return Plan::Done;
+            }
+            // **Not while its CLI is being replaced (#1371).** A resting conversation CADRE
+            // started keeps its exited agent in the map, so a rebind carrying a mode reaches T1 and
+            // starts a process without passing through `awaken`'s identical check.
+            if let Some(vendor) = state.summaries.get(session_id).map(|s| s.vendor) {
+                if state.vendors_updating.contains(&vendor) {
+                    let label = cadre_protocol::providers::descriptor(vendor).label;
+                    state.reply_error(
+                        ctx,
+                        session_id,
+                        &format!(
+                            "{label} is being updated on this machine; try again once the update has finished"
+                        ),
+                        None,
+                    );
+                    return Plan::Done;
+                }
             }
             // State first, and before the conversation lookup: a conversation nothing of ours
             // executes has a summary but no binding, so checking the binding first would answer
@@ -324,6 +420,7 @@ impl SessionManager {
                     if state.refuse_observer(ctx, session_id, &who.user_id, None) {
                         return Plan::Done;
                     }
+                    state.clear_pending_model(session_id);
                     if let Some(summary) = state.summaries.get_mut(session_id) {
                         summary.model = to.model.clone();
                     }
@@ -415,6 +512,13 @@ impl SessionManager {
             else {
                 // Nothing changed. A no-op is not an error — a UI that re-sends its own state must
                 // not be answered with a refusal, and must not restart anything either.
+                //
+                // **Except that it withdraws a pick waiting for the turn to end** (#1418): choosing
+                // the running model again mid-turn is "never mind", and the waiting switch must not
+                // land on the next turn after the person took it back.
+                if model_only(&to) && state.clear_pending_model(session_id) {
+                    state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
+                }
                 return Plan::Done;
             };
             if tier == RebindTier::T2 || tier == RebindTier::T3 {
@@ -450,6 +554,10 @@ impl SessionManager {
             // be a rule about command lines applied where there is no command line. Refused before
             // the running agent is stopped, so the refusal costs the conversation nothing.
             if tier == RebindTier::T1 {
+                if agent.requires_native_account_owner() && !native_account_authorized {
+                    state.reply_error(ctx, session_id, "only this machine's owner may restart a protected coding-provider account", None);
+                    return Plan::Done;
+                }
                 /*
                   **A T1 starts a replacement process, so it takes the spawn rule's machine-role
                   half** (issue #867), as an awakening does: a per-session grant can raise a machine
@@ -496,10 +604,34 @@ impl SessionManager {
                 );
                 return Plan::Done;
             }
+            /*
+              **A model picked mid-turn waits for the turn (#1418)** rather than being refused or
+              applied. Only a model-only T0 that did not ask to interrupt: a T1 would restart the
+              process under the turn, and `interrupt` is the person saying they do want it stopped.
+
+              The witness is the activity lifecycle, not the lease below — the lease is advisory and
+              an ordinary GUI send never claims one, so a turn usually runs with no lease at all and
+              this path used to call `set_model` straight into it. Applied where the lifecycle next
+              reaches `idle`: `State::arm_pending_model`, then `apply_due_models`.
+            */
+            let turn_running = state
+                .sessions
+                .get(session_id)
+                .is_some_and(|s| *s.lifecycle.state() != SessionActivityState::Idle);
+            if turn_running && tier == RebindTier::T0 && !interrupt && model_only(&to) {
+                let model = to.model.clone().expect("model_only");
+                state.park_pending_model(session_id, model, ctx);
+                return Plan::Done;
+            }
             // §4.2: rebind requires idle. The daemon's only witness to "a turn is under way" is the
             // turn lease, which `session.input` arms — so a held lease is treated as busy.
-            // `interrupt` is the explicit confirmation the rule calls for.
-            let holder = state.turns.get(session_id).map(|t| t.holder.name.clone());
+            // `interrupt` is the explicit confirmation the rule calls for. A switch held for the
+            // end of a turn is past that rule already: the turn it waited for has settled.
+            let holder = if at_turn_end {
+                None
+            } else {
+                state.turns.get(session_id).map(|t| t.holder.name.clone())
+            };
             // Kept so a refused interrupt can put it back: see `T0Plan::interrupted_lease`.
             let mut interrupted_lease: Option<(Viewer, String)> = None;
             if let Some(holder) = &holder {
@@ -518,7 +650,23 @@ impl SessionManager {
                 }
                 state.emit_turn(session_id, None);
             }
+            /*
+              **A rebind that names a model or a vendor supersedes a pick still waiting for the turn**,
+              and only once it has passed every refusal above: a refused request must not take the
+              accepted one back with it. A permission-mode or endpoint change leaves the pick alone -
+              it is about something else, and the pick still says which model runs next.
+            */
+            //
+            // Not the turn-end apply's own pick, which stays as the queue's barrier until the switch
+            // has completed: `apply_due_models` spends it then.
+            if !at_turn_end
+                && (to.model.is_some() || to.vendor.is_some())
+                && state.clear_pending_model(session_id)
+            {
+                state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
+            }
 
+            state.invalidate_input(session_id);
             let next = next_binding(&from, &to);
             let live = state
                 .conversation_of
@@ -585,6 +733,14 @@ impl SessionManager {
                 env.extend(endpoint_env(next.vendor, endpoint));
             }
             let mut args = live.args.clone();
+            match &next.profile_id {
+                Some(profile_id) => {
+                    args.insert("profileId".to_string(), Value::String(profile_id.clone()));
+                }
+                None => {
+                    args.remove("profileId");
+                }
+            }
             let resume_key = if next.vendor == Vendor::Claude {
                 "resume"
             } else {
@@ -678,13 +834,35 @@ impl SessionManager {
             }
         }
         if plan.next.permission_mode != plan.from.permission_mode {
-            // `ask` and `bypass` are CADRE's gate and tell the vendor nothing; `plan` is the
-            // vendor's, in both directions. See `vendor_permission_mode_change`.
+            // `plan` is the vendor's, in both directions (`vendor_permission_mode_change`).
+            // No-approval mode is CADRE's gate, which a driver may hand to its vendor's own bypass
+            // (#1417): told before the mode change when leaving it, after when entering it, so a
+            // move between `bypass` and `plan` never leaves the vendor bypassing a plan.
             let to = plan
                 .next
                 .permission_mode
                 .clone()
                 .unwrap_or(PermissionMode::Ask);
+            let was_bypass = permission_mode_grants_all(plan.from.permission_mode.as_ref());
+            let is_bypass = permission_mode_grants_all(Some(&to));
+            if was_bypass && !is_bypass {
+                /*
+                  **Refused when the vendor cannot leave its bypass**, and nothing is applied: a
+                  session the CLI goes on approving by itself, under a picker that says a person is
+                  asked, is the one outcome a person turning approvals back on must not get.
+                */
+                if let Err(err) = plan.agent.set_approvals_bypassed(false).await {
+                    self.inner.with_state(|state| {
+                        state.reply_error(
+                            ctx,
+                            session_id,
+                            &format!("could not put this session in {to} mode: {err}"),
+                            None,
+                        );
+                    });
+                    return;
+                }
+            }
             if let Some(vendor_mode) =
                 vendor_permission_mode_change(plan.from.permission_mode.as_ref(), &to)
             {
@@ -713,6 +891,16 @@ impl SessionManager {
                         );
                     });
                     return;
+                }
+            }
+            if is_bypass && !was_bypass {
+                // Not fatal: a vendor that stays asking is answered by CADRE's gate, which is what
+                // no-approval mode meant before #1417. Said on stderr rather than to the session.
+                if let Err(err) = plan.agent.set_approvals_bypassed(true).await {
+                    eprintln!(
+                        "[cadre] {session_id}: the agent stays asking in no-approval mode, so \
+                         CADRE answers each request: {err}"
+                    );
                 }
             }
         }
@@ -774,9 +962,35 @@ impl SessionManager {
     ///    outgoing session, would consume the sequence number the replacement is about to start
     ///    from.
     async fn rebind_t1(&self, session_id: &str, mut plan: T1Plan, ctx: &ReplyContext) {
+        let _file_launch = self.inner.file_launch_gate.read().await;
         // Step 1. `rebinding` was set under the same lock that produced this plan, so the pump
         // cannot observe the stop as an ending even if it runs before this line.
-        let _ = plan.agent.stop().await;
+        // Reserve the replacement before stopping the old process: Git custody cannot enter
+        // between the old reaper's receipt and the replacement's admission.
+        let writer = match self.admit_native_writer(&plan.cwd, session_id) {
+            Ok(writer) => writer,
+            Err(error) => {
+                self.inner.with_state(|state| {
+                    state.reply_error(ctx, session_id, &error, None);
+                    state.rebinding.remove(session_id);
+                });
+                return;
+            }
+        };
+        let stopped = match plan.agent.stop().await {
+            Ok(()) => self.confirm_native_exit(&plan.agent).await,
+            Err(error) => Err(format!("native stop failed: {error}")),
+        };
+        if let Err(error) = stopped {
+            // The replacement start has not been invoked, so this reservation can be cancelled.
+            self.inner.with_state(|state| {
+                state.uncertain_stops.insert(session_id.into());
+                state.reply_error(ctx, session_id, &error, None);
+                state.rebinding.remove(session_id);
+            });
+            self.cancel_native_admission(writer);
+            return;
+        }
         self.inner.await_pump(session_id, plan.epoch).await;
         // Exactly one capture loop per binding (§2.2), stopped **after** the agent rather than
         // before it — a divergence from the TypeScript, which calls `stopCapture` first.
@@ -803,6 +1017,7 @@ impl SessionManager {
                 &PermissionWithdrawalCause::Rebound,
                 "the conversation was rebound, so the process holding this call was replaced",
             );
+            state.invalidate_input(session_id);
             let outgoing = state.sessions.remove(session_id)?;
             // Into the floor as well as `carried`: a rebind that fails or is aborted after this
             // leaves nothing else holding where the stream got to. See [`State::seq_floor`].
@@ -831,7 +1046,10 @@ impl SessionManager {
             .adapter
             .start(crate::adapter::SpawnOptions {
                 session_id: Some(session_id.to_owned()),
+                provider_account_source: None,
+                tool_free_planning: false,
                 owner_local,
+                native_account_authorized: self.native_account_permit(ctx),
                 cwd: plan.cwd.clone(),
                 args,
                 model: plan.next.model.clone(),
@@ -844,6 +1062,7 @@ impl SessionManager {
                     .as_ref()
                     .and_then(vendor_spawn_permission_mode)
                     .map(str::to_owned),
+                bypass_approvals: permission_mode_grants_all(plan.next.permission_mode.as_ref()),
                 env: plan.env.clone(),
                 mcp_servers: plan.mcp_servers.clone().unwrap_or_default(),
                 cols: plan.next.cols,
@@ -853,6 +1072,7 @@ impl SessionManager {
         let started = match started {
             Ok(started) => started,
             Err(err) => {
+                self.native_launch_failed(writer, &err.to_string());
                 // The conversation has no binding now. Retire it rather than leaving a summary that
                 // claims to be running a process that does not exist — and retire it through the
                 // normal path, so the binding row, roles and turn lease go with it. `rebinding`
@@ -869,6 +1089,7 @@ impl SessionManager {
             }
         };
 
+        self.observe_native_writer(writer, Arc::clone(&started.session));
         // As at spawn: record the size the PTY allocated, not the one that was requested. Done
         // before the plan's binding is written into state, so a `{ cols }` rebind that follows
         // prices against the running geometry rather than the requested one.
@@ -896,7 +1117,7 @@ impl SessionManager {
                 .conversation_of
                 .get(session_id)
                 .is_some_and(|live| live.generation == plan.generation);
-            if state.stopping_all || !same {
+            if state.stopping_all || state.stopping.contains(session_id) || !same {
                 state.rebinding.remove(session_id);
                 return Some(started);
             }
@@ -1083,9 +1304,17 @@ impl Drop for RebindTicket {
 /// The binding a target produces from the live one — every field carried unless the target names it.
 fn next_binding(from: &BindingSpec, to: &RebindTarget) -> BindingSpec {
     let mode = to.mode.unwrap_or(from.mode);
+    let profile_id = if to.vendor.is_some() && to.vendor != Some(from.vendor) {
+        // Provider profiles belong to one base vendor. A cross-vendor rebind clears the old
+        // profile, but accepts an explicit profile for the destination vendor.
+        to.profile_id.clone()
+    } else {
+        to.profile_id.clone().or_else(|| from.profile_id.clone())
+    };
     BindingSpec {
         vendor: to.vendor.unwrap_or(from.vendor),
         mode,
+        profile_id,
         model: to.model.clone().or_else(|| from.model.clone()),
         permission_mode: to
             .permission_mode

@@ -86,7 +86,7 @@ describe("binary frames over the direct WebSocket", () => {
   it("leaves text frames exactly as they were", async () => {
     const { client, host } = await connected();
     // See `frame.test.ts`: compared against the decoded value, so it states the defaulted field.
-    const input: ClientCommandMsg = { type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [], queueWhenBusy: false };
+    const input: ClientCommandMsg = { type: "session.input", sessionId: "s-1", userId: "u-1", text: "hi", clientMsgId: "c-1", mentions: [], queueWhenBusy: false, steer: false };
     client.send(input);
     // The opening client.hello is the handshake, consumed by the transport itself, so only the input
     // reaches the host. (A *repeat* hello is a rename and does get handed on — see server.test.ts.)
@@ -126,13 +126,23 @@ describe("binary frames over the direct WebSocket", () => {
     const host = new BinaryEchoHost();
     server = new TransportServer(host, { requireToken: "secret" });
     await server.start();
-    const client = new TransportClient(`ws://127.0.0.1:${server.port}`);
+    let raw: { send(data: string): void } | undefined;
+    const client = new TransportClient(`ws://127.0.0.1:${server.port}`, {
+      socketFactory: (u) => {
+        const socket = new WebSocket(u);
+        raw = socket;
+        return socket as never;
+      },
+    });
     await client.connect();
     client.sendBinary(HEADER, Uint8Array.from([1, 2, 3]));
     await new Promise((r) => setTimeout(r, 100));
     expect(host.frames).toHaveLength(0);
 
-    client.send({ type: "client.hello", userId: "u-1", name: "u", token: "secret" });
+    // Written past the client: this test host cannot answer the identity challenge, and the client
+    // rightly sends no token to a listener that has not proved itself (#995 §1). What is under test
+    // is the server's gate, so the hello goes straight onto the socket.
+    raw!.send(JSON.stringify({ type: "client.hello", userId: "u-1", name: "u", token: "secret" }));
     await new Promise((r) => setTimeout(r, 50));
     client.sendBinary(HEADER, Uint8Array.from([1, 2, 3]));
     await vi.waitFor(() => expect(host.frames).toHaveLength(1), { timeout: 3000 });

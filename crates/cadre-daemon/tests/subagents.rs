@@ -88,6 +88,7 @@ fn takeover(session_id: &str) -> ClientCommand {
         user_id: ALICE.0.to_string(),
         client_msg_id: "c-1".to_string(),
         force: false,
+        kill: false,
     })
 }
 
@@ -100,8 +101,10 @@ fn input(session_id: &str) -> ClientCommand {
         client_msg_id: "m-1".to_string(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     })
 }
 

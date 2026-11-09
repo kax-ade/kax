@@ -50,7 +50,7 @@ test.afterEach(async () => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
 });
 
-async function boot(page: Page, projectOnly: boolean, ended = false): Promise<void> {
+async function boot(page: Page, projectOnly: boolean, ended = false, installedPlugins?: readonly string[]): Promise<void> {
   test.setTimeout(300_000);
   const cwd = mkdtempSync(join(tmpdir(), "cadre-asset-ui-workspace-"));
   const stateDir = mkdtempSync(join(tmpdir(), "cadre-asset-ui-state-"));
@@ -97,6 +97,7 @@ async function boot(page: Page, projectOnly: boolean, ended = false): Promise<vo
     themeMode: "dark",
     servers: [],
     pinnedWorkspaces: [],
+    ...(installedPlugins === undefined ? {} : { installedPlugins, gitPanelDefaultVersion: 1, corePluginDefaultVersion: 1 }),
   };
   await page.addInitScript(
     ([key, value]) => window.localStorage.setItem(key as string, value as string),
@@ -144,11 +145,34 @@ async function expectSavedThroughWriteConfirmation(page: Page, footer: Locator, 
   expect(answered, "the save never raised the host's write confirmation").toBeGreaterThan(0);
 }
 
+for (const install of ["fresh", "upgraded"] as const) test(`${install} install enables the full core set and preserves Disable when reopened`, async ({ page }) => {
+  await boot(page, false, false, install === "fresh" ? undefined : ["cadre.asset-studio", "cadre.git-panel", "cadre.core", "cadre.claude"]);
+  await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+  const store = page.getByRole("dialog", { name: "Plugin Store" });
+  await expect(store.getByRole("button", { name: "Disable Core", exact: true })).toBeVisible();
+  await expect(store.getByRole("button", { name: "Uninstall Core", exact: true })).toHaveCount(0);
+  for (const name of ["Git", "GitHub", "Claude", "Codex", "Gemini"]) {
+    await expect(store.getByRole("button", { name: `Disable ${name}`, exact: true })).toBeVisible();
+    await expect(store.getByRole("button", { name: `Uninstall ${name}`, exact: true })).toHaveCount(0);
+  }
+  await store.getByRole("button", { name: "Disable Core", exact: true }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `screenshots/plugin-store-core-default-${install}.png` });
+  await store.getByRole("button", { name: "Disable Codex", exact: true }).click();
+  await expect(store.getByRole("button", { name: "Enable Codex", exact: true })).toBeVisible();
+  await store.getByRole("button", { name: "Disable Core", exact: true }).click();
+  await expect(store.getByRole("button", { name: "Enable Core", exact: true })).toBeVisible();
+  const reopened = await page.context().newPage();
+  await reopened.goto(`${dist.origin}/index.html`);
+  await reopened.getByRole("button", { name: "Plugin Store", exact: true }).click();
+  await expect(reopened.getByRole("dialog", { name: "Plugin Store" }).getByRole("button", { name: "Enable Core", exact: true })).toBeVisible();
+  await expect(reopened.getByRole("dialog", { name: "Plugin Store" }).getByRole("button", { name: "Enable Codex", exact: true })).toBeVisible();
+});
+
 for (const mode of ["session", "project without chats", "ended chat"]) test(`${mode}: edits and generates 2D resources through the real supervised service`, async ({ page }) => {
   await boot(page, mode === "project without chats", mode === "ended chat");
   await page.getByRole("button", { name: "Plugin Store" }).click();
-  const store = page.getByRole("region", { name: "Plugin Store" });
-  await store.getByRole("button", { name: "Install 2D Asset Studio" }).click();
+  const store = page.getByRole("dialog", { name: "Plugin Store" });
+  await store.getByRole("button", { name: "Enable 2D Asset Studio" }).click();
   await expect(store.getByRole("button", { name: "Install Pixel Studio" })).toHaveCount(0);
   await store.getByRole("button", { name: "Open 2D Asset Studio" }).click();
   const frame = page.locator("[data-cadre-plugin-pane] iframe");
@@ -183,8 +207,8 @@ for (const mode of ["session", "project without chats", "ended chat"]) test(`${m
   expect(existsSync(join(scratch[0]!, ".cadre", "asset-studio", "projects", ".migrated-from-dsh"))).toBe(true);
   expect(existsSync(join(scratch[0]!, ".dsh"))).toBe(false);
   await page.getByRole("button", { name: "Plugin Store" }).click();
-  await store.getByRole("button", { name: "Uninstall 2D Asset Studio" }).click();
-  await expect(store.getByRole("button", { name: "Install 2D Asset Studio" })).toBeVisible();
+  await store.getByRole("button", { name: "Disable 2D Asset Studio" }).click();
+  await expect(store.getByRole("button", { name: "Enable 2D Asset Studio" })).toBeVisible();
   await expect(frame).toHaveCount(0);
   expect(existsSync(join(scratch[0]!, ".cadre", "asset-studio", "documents"))).toBe(true);
 });
@@ -200,11 +224,11 @@ test('SVG editing copies and multi-frame GIF edits round-trip through the real d
   const raw = Buffer.alloc(8 * 8 * 4 * 2); for (let i = 0; i < 128; i++) { raw[i * 4 + (i < 64 ? 0 : 1)] = 255; raw[i * 4 + 3] = 255; }
   writeFileSync(join(scratch[0]!, 'walk.gif'), await sharp(raw, { raw: { width: 8, height: 16, channels: 4, pageHeight: 8 } }).gif({ delay: [10, 240], loop: 2 }).toBuffer());
   await page.getByRole('button', {name:'Plugin Store',exact:true}).click();
-  const store = page.getByRole('region', {name:'Plugin Store'});
-  await store.getByRole('button', {name:'Install 2D Asset Studio',exact:true}).click();
+  const store = page.getByRole('dialog', {name:'Plugin Store'});
+  await store.getByRole('button', {name:'Enable 2D Asset Studio',exact:true}).click();
   await store.getByRole('button', {name:'Open 2D Asset Studio',exact:true}).click();
   const view = page.locator('[data-cadre-plugin-pane] iframe').contentFrame();
-  await expect(view.getByLabel('Pixel canvas', {exact:true})).toBeVisible({timeout:30000});
+  await expect(view.getByTestId('asset-studio')).toBeVisible({timeout:30000});
   await expect(view.locator('.studio2d-footer')).toContainText('Source loaded');
   await view.getByLabel('Resource format').selectOption('svg');
   await expect(view.getByRole('option', {name:/icon.svg/})).toBeVisible({timeout:30000});

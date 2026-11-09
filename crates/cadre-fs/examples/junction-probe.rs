@@ -17,14 +17,13 @@ fn main() {
     use std::fs;
     use std::os::windows::process::CommandExt;
     use std::path::Path;
-    use std::process::Command;
 
     /// One command string via `raw_arg`: Rust's normal argument escaping would wrap the whole
     /// command in quotes, nesting them inside the ones the paths need, and `cmd` would parse a
     /// mangled path.
     fn mklink(link: &Path, target: &Path) -> String {
         let line = format!(r#"mklink /J "{}" "{}""#, link.display(), target.display());
-        let out = Command::new("cmd")
+        let out = cadre_process::command("cmd")
             .arg("/c")
             .raw_arg(&line)
             .output()

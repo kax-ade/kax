@@ -7,6 +7,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use super::StopRefusal;
+
 /// The OS questions [`super::ClaudeLiveness`] and [`super::CodexLiveness`] ask about a pid.
 #[async_trait::async_trait]
 pub trait ProcessProbe: Send + Sync {
@@ -42,6 +44,12 @@ pub trait ProcessProbe: Send + Sync {
     }
     /// Prepare optional display metadata off the synchronous event-emission path.
     async fn prepare_name(&self, _pid: i64) {}
+    /// End `pid` now, with no chance to flush. Only ever asked after a graceful stop failed and a
+    /// person confirmed the kill. Returns false when it could not be delivered. Default false, so
+    /// a probe that cannot kill reads as "could not", never as "did".
+    fn force_stop(&self, _pid: i64) -> bool {
+        false
+    }
 }
 
 /// The real probe.
@@ -136,6 +144,10 @@ impl ProcessProbe for DefaultProcessProbe {
         }
         platform::executable_of(pid)
     }
+
+    fn force_stop(&self, pid: i64) -> bool {
+        terminate(pid, true)
+    }
 }
 
 /// The last path component of an executable path, or `None` for an empty one.
@@ -154,12 +166,17 @@ fn file_name_of(path: &str) -> Option<String> {
 /// `None` means the process is gone; `Some` is the refusal. The caller has already done whatever
 /// registry-specific re-verification its vendor supports (Claude compares `procStart` against
 /// itself; Codex checks the lock is still held by this pid); this is the OS half that follows.
+///
+/// With `kill`, a graceful request that could not be delivered or was ignored past `stop_timeout`
+/// is followed by a forced stop, which is then waited for the same way. Without it, both are
+/// [`StopRefusal::forceable`] refusals, which is what lets a client offer the kill.
 pub(super) async fn stop_pid(
     processes: &dyn ProcessProbe,
     pid: i64,
     stop_timeout: Duration,
     stop_poll: Duration,
-) -> Option<String> {
+    kill: bool,
+) -> Option<StopRefusal> {
     // **Not in the TypeScript, and the reason it is here is a defect in it.** `parseEntry`
     // accepts any `number` as a pid, so a corrupt or hostile `~/.claude/sessions/*.json` can
     // publish `pid: 0` or `pid: -1`. On POSIX those are *group* selectors — `kill(0, SIGTERM)`
@@ -167,9 +184,9 @@ pub(super) async fn stop_pid(
     // user can signal. Refusing is the only outcome that is not catastrophic, and no test
     // asserts the other one.
     if pid <= 0 {
-        return Some(format!(
+        return Some(StopRefusal::fixed(format!(
             "pid {pid} is not a process id; refusing to signal it"
-        ));
+        )));
     }
 
     // Captured before the signal so the post-stop comparison has something to compare against.
@@ -177,39 +194,90 @@ pub(super) async fn stop_pid(
     if !processes.is_alive(pid) {
         return None;
     }
-    if !processes.request_stop(pid) {
-        return Some(if cfg!(windows) {
-            format!(
-                "CADRE cannot ask pid {pid} to stop gracefully on Windows — the only stop \
-                 available there kills it mid-write, which is how transcripts get truncated. \
-                 Close that session yourself, then try again"
-            )
-        } else {
-            format!("could not signal pid {pid}; it may belong to another user")
-        });
+    let refusal = if processes.request_stop(pid) {
+        // Waited for, not assumed: a CLI mid-write has to finish its line or the transcript is
+        // truncated, which is the corruption this whole design exists to avoid.
+        if exited(processes, pid, before.as_deref(), stop_timeout, stop_poll).await {
+            return None;
+        }
+        format!(
+            "pid {pid} did not stop within {}ms; refusing to force-kill it without being asked",
+            stop_timeout.as_millis()
+        )
+    } else if cfg!(windows) {
+        format!(
+            "CADRE cannot ask pid {pid} to stop gracefully on Windows - the only stop \
+             available there kills it mid-write, which can truncate the transcript. \
+             Close that session yourself, or force stop it"
+        )
+    } else {
+        format!("could not signal pid {pid}; it may belong to another user")
+    };
+    if !kill {
+        return Some(StopRefusal::forceable(refusal));
     }
 
-    let deadline = Instant::now() + stop_timeout;
-    // Waited for, not assumed: a CLI mid-write has to finish its line or the transcript is
-    // truncated, which is the corruption this whole design exists to avoid.
+    // The person was told the process ends mid-write and confirmed it. Re-checked first: the
+    // graceful wait may have outlived the process, and a pid that is now somebody else's must not
+    // be killed on the strength of a token read before the wait.
+    //
+    // **Fails closed**, unlike the graceful path. There an unreadable token only costs a refusal to
+    // call a reused pid stopped; here it would be a kill of a process nobody has identified. So a
+    // token that cannot be read on either side refuses, and a token that changed means the
+    // original is gone and nothing is killed.
+    if !processes.is_alive(pid) {
+        return None;
+    }
+    let now = processes.start_token_of(pid).await;
+    match (before.as_deref(), now.as_deref()) {
+        (Some(before), Some(now)) if before == now => {}
+        (Some(_), Some(_)) => return None,
+        _ => {
+            return Some(StopRefusal::fixed(format!(
+                "CADRE could not read pid {pid}'s start time to confirm it is still the same \
+                 process, so it will not force stop it - close that session yourself"
+            )));
+        }
+    }
+    if !processes.force_stop(pid) {
+        return Some(StopRefusal::fixed(format!(
+            "could not force stop pid {pid}; it may belong to another user or need elevation"
+        )));
+    }
+    if exited(processes, pid, before.as_deref(), stop_timeout, stop_poll).await {
+        return None;
+    }
+    Some(StopRefusal::fixed(format!(
+        "pid {pid} was force stopped but was still running {}ms later",
+        stop_timeout.as_millis()
+    )))
+}
+
+/// Poll until `pid` has exited - or been reused by a different process, which counts - or
+/// `timeout` passes. True when it is gone.
+async fn exited(
+    processes: &dyn ProcessProbe,
+    pid: i64,
+    before: Option<&str>,
+    timeout: Duration,
+    poll: Duration,
+) -> bool {
+    let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        tokio::time::sleep(stop_poll).await;
+        tokio::time::sleep(poll).await;
         if !processes.is_alive(pid) {
-            return None;
+            return true;
         }
         let now = processes.start_token_of(pid).await;
         // The pid is alive but is a *different* process: the original exited and the number was
         // reused. That counts as stopped, and without this check it would count as unstoppable.
-        if let (Some(before), Some(now)) = (before.as_deref(), now.as_deref()) {
+        if let (Some(before), Some(now)) = (before, now.as_deref()) {
             if before != now {
-                return None;
+                return true;
             }
         }
     }
-    Some(format!(
-        "pid {pid} did not stop within {}ms; refusing to force-kill it",
-        stop_timeout.as_millis()
-    ))
+    false
 }
 
 /// The OS's own start-time for a pid, as a string to compare against a later read of the same thing.
@@ -244,7 +312,7 @@ async fn read_start_token(pid: i64) -> Option<String> {
         )
     };
 
-    let mut command = tokio::process::Command::new(program);
+    let mut command = cadre_process::tokio_command(program);
     command.args(args);
     // CREATE_NO_WINDOW. Without it every stop attempt flashes a console window at the user,
     // which Node's `execFile` avoids by defaulting `windowsHide: true`.
@@ -351,23 +419,36 @@ mod platform {
     use windows_sys::Win32::System::SystemInformation::GetTickCount64;
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
-    /// `process.kill(pid, 0)`, which libuv implements on Windows as an `OpenProcess` probe.
+    /// `process.kill(pid, 0)`, which libuv implements on Windows as an `OpenProcess` probe
+    /// followed by `GetExitCodeProcess`.
     ///
     /// Access denied means the process exists and belongs to somebody else — which is still
     /// "alive", and is the `EPERM` branch the TypeScript spells out.
+    ///
+    /// The exit code is not optional. A process that has exited still opens for as long as any
+    /// handle to it is open — its parent's `Child`, typically — so an `OpenProcess` probe alone
+    /// read such a pid as alive. That made a dead daemon's stale lock look held (nightly Windows
+    /// job, #1414: `stop_with_only_a_state_dir_whose_daemon_is_gone_stops_nothing`). If the code
+    /// cannot be read, the process is assumed alive, which is what this answered before. So is a
+    /// process that exited with code 259 itself, `GetExitCodeProcess`'s documented ambiguity and
+    /// libuv's too: no worse than before, and not a code anything CADRE watches exits with.
     pub(super) fn is_alive(pid: i64) -> bool {
+        use windows_sys::Win32::System::Threading::GetExitCodeProcess;
+        const STILL_ACTIVE: u32 = 259;
         let Ok(pid) = u32::try_from(pid) else {
             return false;
         };
         // SAFETY: `OpenProcess` takes scalars and returns a handle or null; the handle is closed
-        // on the success path and never escapes.
+        // on the success path and never escapes. `GetExitCodeProcess` writes one `u32`.
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if !handle.is_null() {
-                CloseHandle(handle);
-                return true;
+            if handle.is_null() {
+                return GetLastError() == ERROR_ACCESS_DENIED;
             }
-            GetLastError() == ERROR_ACCESS_DENIED
+            let mut code = 0u32;
+            let queried = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            !queried || code == STILL_ACTIVE
         }
     }
 
@@ -861,7 +942,7 @@ mod platform {
     pub(super) fn holders_of(path: &std::path::Path) -> Option<Vec<i64>> {
         // `-w` silences the warnings `lsof` otherwise writes about filesystems it cannot stat, so
         // that anything on stderr below is an error about *this* question.
-        let output = std::process::Command::new("lsof")
+        let output = cadre_process::command("lsof")
             .arg("-t")
             .arg("-w")
             .arg("--")
@@ -923,13 +1004,32 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    /// A child that has exited and been waited for is not alive, even while the parent still holds
+    /// its `Child` -- on Windows, an open handle that keeps the process object, and so the pid, from
+    /// going away. An `OpenProcess`-only probe answered "alive" here (#1414).
+    #[test]
+    fn an_exited_child_whose_handle_is_still_held_is_not_alive() {
+        let mut child = cadre_process::command(std::env::current_exe().expect("test binary"))
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn");
+        child.wait().expect("wait");
+        let pid = i64::from(child.id());
+        assert!(
+            !super::DefaultProcessProbe::new().is_alive(pid),
+            "pid {pid} exited, but reads as alive while its handle is open"
+        );
+        drop(child);
+    }
+
     /// An exited child its parent has not reaped is a zombie, and a zombie is not running: the
     /// update flow ends processes the daemon itself may have started, and waiting on one that has
     /// already exited would cost the whole grace period and report it as a survivor.
     #[cfg(unix)]
     #[test]
     fn an_unreaped_exited_child_is_not_running() {
-        let mut child = std::process::Command::new("/bin/sleep")
+        let mut child = cadre_process::command("/bin/sleep")
             .arg("30")
             .spawn()
             .expect("spawn");
@@ -966,7 +1066,7 @@ mod tests {
         // Past the coarsest tick any platform reports (Linux counts 10ms clock ticks), so the child
         // cannot share this process's start time by starting in the same tick.
         std::thread::sleep(Duration::from_millis(30));
-        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "sleep" })
+        let mut child = cadre_process::command(if cfg!(windows) { "cmd" } else { "sleep" })
             .args(if cfg!(windows) {
                 vec!["/C", "ping -n 5 127.0.0.1 >NUL"]
             } else {
@@ -988,7 +1088,7 @@ mod tests {
     fn a_child_reports_the_directory_it_was_started_in() {
         let dir = std::env::temp_dir().join(format!("cadre-cwd-probe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
-        let mut child = std::process::Command::new("sleep")
+        let mut child = cadre_process::command("sleep")
             .arg("5")
             .current_dir(&dir)
             .spawn()

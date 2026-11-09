@@ -192,4 +192,16 @@ describe("AboutSettings diagnostics when the log cannot be read (#750)", () => {
     expect(text).toContain("could not be read (cadre daemon logs exited with 1)");
     expect(text).not.toContain("loading...");
   });
+
+  it("opens the full changelog from the What's new button", async () => {
+    const store = createSessionStore();
+    render(
+      <AppProvider value={{ store, controller: noop() }}>
+        <AboutSettings loadChangelog={async () => [{ version: "0.2.22", date: "2026-10-15", markdown: "Shown from About" }]} />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "What's new" }));
+    expect(await screen.findByText("Shown from About")).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Changelog" })).toBeDefined();
+  });
 });

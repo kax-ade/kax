@@ -70,7 +70,7 @@ pub struct RealP4Runner;
 impl P4Runner for RealP4Runner {
     async fn run(&self, args: &[&str], options: &P4RunOptions) -> Result<P4RunResult> {
         let cwd = cwd_or_current(options.cwd.as_deref());
-        let mut command = tokio::process::Command::new("p4");
+        let mut command = cadre_process::tokio_command("p4");
         command.args(args).current_dir(&cwd);
         apply_env(&mut command);
         #[cfg(windows)]
