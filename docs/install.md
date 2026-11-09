@@ -41,6 +41,12 @@ Action thumbnail cards and individual motion previews require Game Design 0.5.0 
 Studio 0.3.0 together. They use the bundled motion data and need no network or graphics-model
 generation. Older service inventories can still be searched as text.
 
+[FBX intake](./user-guide.md#convert-fbx-for-offline-actions) requires Game Design 0.6.0,
+3D Asset Studio 0.4.0 and the updated client. It uses public Three.js in an isolated browser worker;
+worker ImageBitmap, OffscreenCanvas and FileReader APIs are required. No Blender installation,
+provider account or native converter is needed. Unsupported browser APIs or FBX features cause an
+explicit refusal.
+
 **Game Ideas** is bundled and can be enabled in the Plugin Store. Its text assistance requires an updated daemon advertising idea support and an enabled Claude model in that machine’s **Prompt enhancement** settings. Browsing/editing a brief needs no separate account. A Godot handover creates starter files without launching Godot; install Godot to run the game. See [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project).
 
 You **do** need Node.js 22 or newer for Claude sessions: CADRE drives Claude through Anthropic's
@@ -549,3 +555,18 @@ more depth, including why a relay you hand keys out for needs TLS.
 When something breaks, start at [troubleshooting.md](./troubleshooting.md). When you are done with
 it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login auto-start entry,
 `~/.cadre` and what stays on the relay.
+
+Sprite Actions uses the browser's local image/video decoder; no FFmpeg install or new provider key is required. See [supported sources and limits](./user-guide.md#sprite-actions-in-2d-asset-studio). Generated grids use Asset Studio's existing configured image provider and cost confirmation.
+
+The bundled Game Design plugin includes **Game Assets → 2D rigs** for existing
+assembled-character data files. It needs no provider account or external runtime
+for data-move playback. See the
+[assembled-character guide](user-guide.md#assembled-2d-character-moves).
+
+**Move films** needs Game Design 0.9.0, the updated client and daemon, a configured
+Node.js runtime, and Chrome installed on a Mac daemon. Other daemon hosts
+explicitly refuse native capture until their process-tree teardown is supported. The machine owner
+must explicitly approve running each capture. Provide an existing local Web
+build containing `index.html` and the game's studio demo runtime; build/export it
+yourself after code changes. No provider account or OAuth setup is needed. See
+[named move films](user-guide.md#film-named-moves-from-a-web-build).

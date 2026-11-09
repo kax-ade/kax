@@ -1,3 +1,4 @@
+import { installFbxIntakeFixture } from "./fbxIntakeFixture.js";
 import {modelPreviewBytes} from "../plugins/gameModelBridge.js";
 import motionFixture from "./offlineMotionFixture.generated.json";
 import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
@@ -260,7 +261,7 @@ let installed: (() => void) | undefined;
  * The filesystem is the one `installMemoryFileSystem` installed, read through `workbenchFileSystem`
  * on every call -- exactly the seam the production host reads through.
  */
-export function installThreeDPreviewerFixture(store: { getState(): PluginWriteState }, modelActions = false): () => void {
+export function installThreeDPreviewerFixture(store: { getState(): PluginWriteState }, modelActions = false, fbxIntake = false): () => void {
   if (installed !== undefined) return installed;
   const rendered: ViewerRendered[] = [];
   const modelCalls: {method: string; params: unknown}[] = [];
@@ -339,6 +340,7 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
   sceneMethod("scene.capabilities",()=>({canWrite:true}));
   sceneMethod("scene.group.save",(raw)=>{const p=raw as {name:string; nodes:string[]; fingerprint:string; category?:string};sceneGroups.push({name:p.name,nodes:p.nodes,fingerprint:p.fingerprint,category:p.category});return {ok:true,value:{groups:sceneGroups}};});
   sceneMethod("scene.improve",()=>({sent:true}));
+  if (fbxIntake) sceneDisposers.push(installFbxIntakeFixture(modelCalls));
   window.__cadreThreeDPreviewerFixture = Object.freeze({
     get modelCalls() { return [...modelCalls]; },
     get rendered(): readonly ViewerRendered[] {
