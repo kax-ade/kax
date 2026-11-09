@@ -621,6 +621,77 @@ Existing code references and requirement bindings remain in project files and ma
 imports and trash remain on disk; discard staged imports explicitly and inspect interrupted unknown
 parts outside the editor. No project files are deleted automatically.
 
+### Matching-rig model actions
+
+Enable **Game Design** and **3D Asset Studio**, then open the game root itself as the studio's
+workspace. Select a self-contained `.glb` under `assets/` or `public/assets/`. **Model actions**
+inspects its skin joints and clips while keeping the existing PBR and animation playback controls.
+Enter a workspace-relative action GLB path under `assets/` or `public/assets/` and choose **Inspect action file**. Expand **Inspect bones and clips**
+to compare source and target node indices, choose clips and review the source-to-target joint map.
+The map uses source node indices as keys and target node indices as values. Name matches are only
+suggestions. Every animated joint and its joint ancestors must be mapped with matching local rest
+transforms and hierarchy.
+
+Choose the exact non-Final game thing already bound to this model and **Apply actions to game
+thing**, then accept the host confirmation. This creates a new hash-named GLB under
+`assets/imported/models/`, retaining the original target and action files. It updates only that
+thing's file binding in `data/things.json`; scripts and code references stay as they were. A changed
+model, game identity or things document refuses stale proposals. Preview the retained model and
+its clips with the existing playback controls; playback does not establish game runtime integration.
+
+**Retained model versions** shows recent receipts. **Roll back game thing** confirms an exact
+binding restoration and keeps both model files. If a rollback restored the binding but its receipt
+update failed, refresh the original model and choose **Reconcile rollback receipt**. Prepared
+receipts require manual inspection; they are never automatically applied. An error can leave an
+immutable output or prepared receipt even when no binding changed. Inspect `.cadre/model-action-versions.json`
+and the thing's actual binding after interruption. These writes are individually checked, not a
+multi-file transaction.
+
+Actions support GLB 2 files up to 4 MiB, up to 24 selected clips, 64 resulting clips and 64 retained
+receipts. Only finite float linear/step translation, rotation and scale tracks are accepted; sparse
+tracks, decoder extensions, external resources and matrix nodes are refused. Model inspection
+replies are limited to 48 KiB. There is no automatic rigging, arbitrary rest-pose retargeting,
+bundled licensed motion pack or pose tuning. Use a compatible local action file that you have
+permission to use. Transfer performs no provider call or paid generation.
+
+### Fixed local Blender mesh tools
+
+On a local Mac connection as the workspace owner, enable **3D Asset Studio** and **Game Design**,
+open the game root, and select a self-contained static GLB in `assets/` or `public/assets/`.
+Expand **Local Blender mesh tools**. Install Blender 4.2–5.x from blender.org yourself; Cadre
+checks `/Applications/Blender.app/Contents/MacOS/Blender` by default. Enter another absolute
+Blender executable path if needed. **Check Blender** asks for host confirmation before running
+its version probe. Cadre does not download or install Blender.
+
+**Inspect model with Blender** asks for confirmation and returns bounded triangle, vertex and height
+measurements without retaining an output or changing the game. Choose **Fewer triangles**, **Repair mesh**,
+or **Height and facing** for a retained result. The triangle target is
+12–50,000; height is 0.05–50 metres and facing turns in 90-degree steps. Only fields used by the
+chosen operation affect its job. **Run fixed Blender tool** asks for confirmation, copies the
+inspected source into private temporary storage and runs the fixed operation. A changed source
+fingerprint refuses execution. Blender runs with your OS access; protected workspace isolation
+is deferred. Factory startup and disabled auto-execution avoid loading project scripts and user
+add-ons. These tools do not accept scripts or `.blend` files. They currently refuse animations,
+skins, morph targets, extensions, external resources and models larger than 4 MiB.
+
+Review the before/after triangle, vertex and height report. Simplification can change UV seams,
+materials and topology; repair is heuristic. Fit checks height and puts the measured minimum on
+the ground. **Cancel Blender job** requests direct-child termination. Jobs stop at 60 seconds and
+64 KiB per output stream; there is no OS memory or network sandbox. Disable, disconnect or a
+changed tab invalidates pending work. A failed job leaves the original model untouched.
+
+A successful result is private until you choose **Import Blender result as new asset** and accept
+the separate host confirmation. The host verifies its SHA-256, then uses Game Design's existing
+checked import path. It creates a new hash-prefixed file under `assets/imported/` and opens it in
+the existing PBR viewer. Inspect it visually before using it. No game thing binding or code
+reference changes automatically; this is separate from matching-rig action swaps and rollback.
+Successful import releases the private result copy; the imported asset remains on disk.
+**Discard private Blender result** removes only the private result. Results expire after 15 minutes,
+plugin disable or daemon restart; at most eight results are retained. Import errors may retain a
+checked Game Assets import receipt for explicit recovery/discard. Imported files stay on disk.
+General Blender scripting, make-from-text, rigged processing, `.blend` round trips, automatic
+installation and agent Blender tools remain unavailable.
+
 ### Game Ideas before creating a project
 
 Enable **Game Ideas** in the Plugin Store on an online machine you can write to, then open it at the machine level. **New idea** creates no game files. Chat about the design, choose **Godot 4** or **Web**, and fill the eight-field brief. **Save brief** stores edits; switching ideas saves them too. Ideas and original reference images are saved in this client, scoped to the connection, machine and viewer. They do not sync to another device. Delete a saved idea only after its inline confirmation; created game folders are kept. If another tab changed an idea, **Reload saved idea** loads its saved version and preserves this tab’s brief edits under **Restore my unsaved edits** for review before saving.
