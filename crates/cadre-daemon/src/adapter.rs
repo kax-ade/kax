@@ -195,6 +195,8 @@ pub struct SpawnOptions {
     /// Trusted internal owner action may use a native login without receiving session tools.
     /// Never populated from vendor arguments or unverified client input.
     pub native_account_authorized: bool,
+    /// Daemon-created plan/idea turn with the fixed no-tools CLI fence; never supplied by wire args.
+    pub tool_free_planning: bool,
 }
 
 /// The event stream half of a started agent. Drained by exactly one pump task.
@@ -234,6 +236,12 @@ pub trait AgentSession: Send + Sync {
         Err(AgentError::new(
             "this agent has no way to be asked a question, so an answer has nowhere to go",
         ))
+    }
+
+    /// A restart would reuse a protected coding-provider account. It requires the machine owner
+    /// even when a collaborator owns or controls this particular session.
+    fn requires_native_account_owner(&self) -> bool {
+        false
     }
 
     /// Explicit context operations default to a refusal on unsupported adapters.

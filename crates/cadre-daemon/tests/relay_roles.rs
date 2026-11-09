@@ -553,3 +553,127 @@ async fn a_relay_observer_cannot_choose_the_model_of_a_resting_conversation() {
         replies.error_text()
     );
 }
+
+#[tokio::test]
+async fn native_account_authority_uses_trusted_context_despite_unrecognized_payload_fields() {
+    for (user, expected) in [(OWNER, true), (COLLAB, false)] {
+        let h = shared();
+        let replies = Sink::new();
+        let mut wire = serde_json::to_value(spawn_command()).unwrap();
+        wire["userId"] = serde_json::json!(OWNER.0);
+        let command: ClientCommand = serde_json::from_value(wire).unwrap();
+        h.manager.handle(command, &relay(user, &replies)).await;
+        let starts = h.adapter.starts();
+        assert_eq!(starts.len(), 1, "{}", replies.error_text());
+        assert_eq!(starts[0].native_account_authorized, expected);
+        assert!(
+            !starts[0].owner_local,
+            "relay ownership must never grant local tools"
+        );
+        h.manager.stop_all().await;
+    }
+    let h = shared();
+    h.manager
+        .handle(spawn_command(), &cadre_daemon::ReplyContext::direct())
+        .await;
+    assert!(!h.adapter.starts()[0].native_account_authorized);
+    h.manager.stop_all().await;
+
+    let h = shared();
+    let mut local_socket = quiet_ctx("local-socket", Some(OWNER));
+    // Only the trusted host constructs this flag; it is never decoded from a command.
+    local_socket.local = true;
+    h.manager.handle(spawn_command(), &local_socket).await;
+    assert!(h.adapter.starts()[0].native_account_authorized);
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn a_managed_account_restart_is_refused_before_stopping_the_live_agent() {
+    use cadre_daemon::{AdapterRegistry, AgentAdapter, AgentSession, Deps, SessionManager};
+    use std::sync::Arc;
+    struct ProtectedSession(Arc<dyn AgentSession>);
+    #[async_trait::async_trait]
+    impl AgentSession for ProtectedSession {
+        async fn send(&self, text: &str) -> Result<(), cadre_daemon::AgentError> {
+            self.0.send(text).await
+        }
+        async fn respond_permission(
+            &self,
+            id: &str,
+            decision: cadre_daemon::Decision,
+            scope: cadre_daemon::ApprovalScope,
+            by: Option<cadre_daemon::adapter::ApprovalDecider>,
+        ) -> Result<(), cadre_daemon::AgentError> {
+            self.0.respond_permission(id, decision, scope, by).await
+        }
+        async fn stop(&self) -> Result<(), cadre_daemon::AgentError> {
+            self.0.stop().await
+        }
+        fn requires_native_account_owner(&self) -> bool {
+            true
+        }
+    }
+    struct ProtectedAdapter(Arc<cadre_daemon::testing::FakeAdapter>);
+    #[async_trait::async_trait]
+    impl AgentAdapter for ProtectedAdapter {
+        fn id(&self) -> &str {
+            self.0.id()
+        }
+        fn vendor(&self) -> cadre_protocol::generated::Vendor {
+            self.0.vendor()
+        }
+        fn capabilities(&self) -> cadre_daemon::AdapterCapabilities {
+            self.0.capabilities()
+        }
+        async fn start(
+            &self,
+            opts: cadre_daemon::SpawnOptions,
+        ) -> Result<cadre_daemon::StartedAgent, cadre_daemon::AgentError> {
+            let mut started = self.0.start(opts).await?;
+            started.session = Arc::new(ProtectedSession(started.session));
+            Ok(started)
+        }
+    }
+    let adapter =
+        cadre_daemon::testing::FakeAdapter::new(cadre_daemon::testing::FakeAdapterOptions {
+            id: "fake".into(),
+            keep_open: true,
+            ..Default::default()
+        });
+    let mut registry = AdapterRegistry::new();
+    registry.register(Arc::new(ProtectedAdapter(Arc::clone(&adapter))));
+    let mut deps = Deps::new(Arc::new(registry));
+    deps.new_id = cadre_daemon::testing::seq_ids(&["s-1"]);
+    let home = tempfile::tempdir().unwrap();
+    deps.vendor_home = home.path().to_path_buf();
+    let manager = SessionManager::new(deps);
+    manager.set_machine_owner(OWNER.0);
+    manager.set_default_role(COLLAB.0, Role::Collaborator);
+    let replies = Sink::new();
+    let mut local = ctx("local", Some(OWNER), &replies);
+    local.local = true;
+    manager.handle(spawn_command(), &local).await;
+    let original = adapter.last_session().unwrap();
+    let rebind: ClientCommand = serde_json::from_value(json!({ "type": "session.rebind", "sessionId": "s-1", "to": { "restart": true }, "acceptTier": "T1", "interrupt": true })).unwrap();
+    manager
+        .handle(rebind.clone(), &relay(COLLAB, &replies))
+        .await;
+    assert!(
+        replies
+            .error_text()
+            .contains("owner may restart a protected"),
+        "{}",
+        replies.error_text()
+    );
+    assert_eq!(
+        original.stops(),
+        0,
+        "a refusal must preserve the running session"
+    );
+    assert_eq!(adapter.starts().len(), 1);
+    manager.handle(rebind, &relay(OWNER, &replies)).await;
+    assert_eq!(adapter.starts().len(), 2);
+    assert!(adapter.starts()[1].native_account_authorized);
+    manager.stop_all().await;
+}
