@@ -659,8 +659,46 @@ already succeeded. An in-progress import protects its evidence until the host se
 host disappears before acknowledging completion, restart the daemon to mark the attempt
 uncertain. Active evidence is not removed by expiry cleanup. No automatic replay or import retry
 occurs.
-General Blender scripting, make-from-text, rigged processing, `.blend` round trips, automatic
-installation and agent Blender tools remain unavailable.
+### Retained editing in Blender
+
+In **Local Blender mesh tools**, choose a non-Final **Game thing for Blender editing** and
+**Open retained model in Blender**. Accept the host confirmation. Cadre creates a private
+uncompressed `.blend` once and reopens that same editing file thereafter, preserving your edits.
+Keep **Compress** disabled when saving it; compressed saves remain on disk for direct recovery
+but Cadre cannot observe or export them until you save uncompressed again.
+The Blender window runs with your OS access; its automatic Python execution and normal save backups are disabled for this window. Save
+there, then review the saved card in 3D Asset Studio. The open panel checks for cards; **Refresh
+Blender saved cards** refreshes explicitly. A changed-file digest must settle across two watcher
+checks before a new revision appears. Observation resumes after daemon restart for editors
+opened or observed saved within twelve hours. Reopening renews this period; refresh alone does
+not. Disabling 3D Asset Studio pauses observation.
+
+Choose **Export saved Blender edits for review** and confirm. This exports a private snapshot
+of that exact saved revision; a later save does not replace the reviewed result. The same
+static-model limits apply to evaluated geometry, including saved mesh modifiers. Export uses
+the active scene. Convert curves/text to meshes, apply geometry nodes, and make instances real
+before saving. Pack external image resources in Blender and make linked objects local before
+saving; export refuses unpacked resources. Inspect the report, then **Put saved Blender edits back into game**
+and confirm the original thing/model/save/result and things-catalogue version. Cadre imports an
+immutable asset, then checks the exact non-Final thing and complete catalogue before binding.
+Previous versions remain available through **Retained model versions** and checked rollback.
+A catalogue conflict keeps the imported asset and reports that binding needs inspection. No
+save automatically changes a game, and code references are kept.
+
+Editor files live in the daemon's private state outside the game, so uploads, exports and game
+checkpoints never include them. Sixteen editor slots are available, with a 64 MiB create/read limit per document. Larger saves remain on disk for direct owner recovery; Cadre refuses to read them. Editors are not evicted automatically. Close Blender before **Forget private Blender editor**. **Review
+retained editor storage** lists minimal custody IDs, including damaged/interrupted or old-workspace
+editors; **Forget private stored editor** separately confirms deletion of only recognized private
+files. Unexpected backup files require owner inspection. Source models and imported assets stay.
+
+If an import or binding reply is lost, inspect retained Blender history's imported path, put-back
+intent/report, and the game model's prepared/applied version history before retrying anything.
+Binding may already have committed. Prepared receipts require inspection; reconciliation never
+automatically repeats an import or binding. A changed original model/thing keeps the `.blend`
+but refuses export/put-back until its game conflict is resolved. The sidebar’s **Retained Blender editors** > **Find retained Blender editors** discovers workspace-bound files even without a readable model. Confirm **Reopen retained Blender editor** to resume editing without changing game assets.
+
+General Blender scripting, make-from-text, rigged processing, automatic installation and agent
+Blender tools remain unavailable.
 
 ### Game Ideas before creating a project
 

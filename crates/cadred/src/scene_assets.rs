@@ -40,6 +40,7 @@ struct Inner {
     pending: Mutex<HashMap<String, (String, String, Arc<AtomicBool>)>>,
     serial: tokio::sync::Semaphore,
     blender: crate::blender_tools::Results,
+    editors: crate::blender_tools::editors::Editors,
 }
 struct Cleanup(PathBuf);
 impl Drop for Cleanup {
@@ -136,6 +137,7 @@ impl Router {
         Self(Arc::new(Inner {
             authorizer,
             blender: crate::blender_tools::Results::new(state.clone()),
+            editors: crate::blender_tools::editors::Editors::new(state.clone()),
             state,
             enabled: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -152,6 +154,44 @@ impl Router {
         } else {
             Ok(())
         }
+    }
+    async fn editor_authorized(
+        &self,
+        call: &PluginCall,
+        ctx: &dyn ReplyContext,
+        root: &Path,
+        root_key: &str,
+        generation: u64,
+        cancelled: &AtomicBool,
+    ) -> StudioResult<()> {
+        self.admitted(generation, cancelled)?;
+        let current = self
+            .0
+            .authorizer
+            .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
+            .await?;
+        if current.role != Role::Owner
+            || PathBuf::from(current.root).canonicalize().map_err(io)? != root
+        {
+            return Err(error("Workspace permission changed."));
+        }
+        #[cfg(unix)]
+        let physical = {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(root).map_err(io)?;
+            (meta.dev(), meta.ino())
+        };
+        #[cfg(not(unix))]
+        let physical = (0u64, 0u64);
+        if serde_json::to_string(&(physical, hash(root.as_os_str().as_encoded_bytes())))
+            .map_err(io)?
+            != root_key
+        {
+            return Err(error(
+                "The workspace directory changed during Blender editing.",
+            ));
+        }
+        self.admitted(generation, cancelled)
     }
     async fn answer(
         &self,
@@ -265,6 +305,25 @@ impl Router {
             ))
             .map_err(io)?;
             let scope = serde_json::to_string(&(ctx.connection_id(), instance)).map_err(io)?;
+            if call.method == "blender.editor.storage" {
+                return self.0.editors.storage();
+            }
+            if call.method == "blender.editor.forgetStored" {
+                return self.0.editors.forget_stored(&p);
+            }
+            if call.method == "blender.editor.history" {
+                return self.0.editors.history(
+                    &root_key,
+                    if p.get("expectedGameId").is_some() {
+                        text(&p, "expectedGameId")?
+                    } else {
+                        ""
+                    },
+                );
+            }
+            if call.method == "blender.editor.forget" {
+                return self.0.editors.forget(&root_key, &p);
+            }
             if matches!(
                 call.method.as_str(),
                 "blender.page"
@@ -274,6 +333,7 @@ impl Router {
                     | "blender.forget"
                     | "blender.imported"
                     | "blender.importing"
+                    | "blender.bindIntent"
                     | "blender.importEnded"
                     | "blender.storage"
                     | "blender.forgetStored"
@@ -295,6 +355,99 @@ impl Router {
                 return Ok(
                     json!({"version":version,"executable":engine,"operations":["simplify","repair","fit"],"notice":"Runs with your OS access. Fixed static-mesh tools only; no isolation or automatic installation."}),
                 );
+            }
+            if call.method == "blender.editor.reopen" {
+                self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
+                    .await?;
+                let editor = self.0.editors.reopen(&root_key, &p)?;
+                let document = self.0.editors.path(text(&editor, "id")?)?;
+                blender::editors::open(&engine, &document).await?;
+                return Ok(editor);
+            }
+            if call.method == "blender.editor.open" || call.method == "blender.editor.export" {
+                let input = blender::snapshot(&root, text(&p, "path")?)?;
+                let source_hash = blender::hash(&input);
+                if p["expectedVersion"].as_str() != Some(source_hash.as_str()) {
+                    return Err(error(
+                        "The game model changed. Inspect it before editing/exporting.",
+                    ));
+                }
+                if call.method == "blender.editor.open" {
+                    // Reopening keeps the original .blend even if the game now wears another version.
+                    let editor = if let Some(existing) = self.0.editors.existing(&root_key, &p)? {
+                        existing
+                    } else {
+                        let (bytes, _) = blender::editors::convert(
+                            &engine,
+                            scratch.path(),
+                            &input,
+                            false,
+                            &check,
+                        )
+                        .await?;
+                        self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
+                            .await?;
+                        if blender::hash(&blender::snapshot(&root, text(&p, "path")?)?)
+                            != source_hash
+                        {
+                            return Err(error("The game model changed while creating its editor."));
+                        }
+                        self.0.editors.create(&root_key, &p, &bytes)?
+                    };
+                    self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
+                        .await?;
+                    let document = self.0.editors.path(editor["id"].as_str().unwrap())?;
+                    blender::editors::open(&engine, &document).await?;
+                    return Ok(editor);
+                }
+                let (blend, editor) = self.0.editors.export_snapshot(&root_key, &p)?;
+                self.0.blender.admit()?;
+                let id = self.0.blender.begin(
+                    root_key.clone(),
+                    &p,
+                    source_hash,
+                    json!({"operation":"editor-export"}),
+                    version,
+                )?;
+                let execution = async {
+                    let (bytes, mut report) =
+                        blender::editors::convert(&engine, scratch.path(), &blend, true, &check)
+                            .await?;
+                    check()?;
+                    let current = self
+                        .0
+                        .authorizer
+                        .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
+                        .await?;
+                    if current.role != Role::Owner
+                        || PathBuf::from(current.root).canonicalize().map_err(io)? != root
+                    {
+                        return Err(error("Workspace permission changed."));
+                    }
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        let meta = std::fs::metadata(&root).map_err(io)?;
+                        if (meta.dev(), meta.ino()) != physical {
+                            return Err(error(
+                                "The workspace directory changed during Blender export.",
+                            ));
+                        }
+                    }
+                    if blender::hash(&blender::snapshot(&root, text(&p, "path")?)?)
+                        != p["expectedVersion"].as_str().unwrap_or("")
+                    {
+                        return Err(error("The original game model changed during export."));
+                    }
+                    report["editor"] = editor;
+                    check()?;
+                    self.0.blender.finish(&id, scope, generation, bytes, report)
+                }
+                .await;
+                if execution.is_err() {
+                    let _ = self.0.blender.fail(&id);
+                }
+                return execution;
             }
             let options = blender::options(&p)?;
             let input = blender::snapshot(&root, text(&p, "path")?)?;
@@ -576,6 +729,7 @@ impl crate::plugins::ServicePlugin for Router {
         self.0.generation.load(Ordering::SeqCst)
     }
     fn set_enabled(&self, enabled: bool) {
+        self.0.editors.set_enabled(enabled);
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
             self.0.blender.clear();
@@ -948,6 +1102,146 @@ mod tests {
         println!(
             "REAL_FIXED_BLENDER_DURABILITY {}",
             json!({"version":result["version"],"sourceSha256":expected,"outputSha256":hash(&bytes),"outputBytes":bytes.len(),"report":restored["report"],"restartHistoryRetained":true,"oldLeaseDenied":true,"explicitRestoreVerified":true})
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires CADRE_TEST_BLENDER and CADRE_TEST_BLENDER_GLB; see Blender review"]
+    async fn real_blender_retained_save_exports_through_router_after_restart() {
+        use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind};
+        struct Sessions;
+        impl crate::asset_studio::SessionWorkspaces for Sessions {
+            fn cwd_of(&self, _: &str) -> Option<String> {
+                None
+            }
+        }
+        struct Wire;
+        impl ReplyContext for Wire {
+            fn connection_id(&self) -> &str {
+                "local-real-blender"
+            }
+            fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+        }
+        let executable = std::env::var("CADRE_TEST_BLENDER").expect("set CADRE_TEST_BLENDER");
+        let fixture = std::env::var("CADRE_TEST_BLENDER_GLB").expect("set CADRE_TEST_BLENDER_GLB");
+        let original = std::fs::read(fixture).unwrap();
+        let expected = hash(&original);
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("assets")).unwrap();
+        std::fs::write(root.join("assets/source.glb"), &original).unwrap();
+        let grant = root.to_string_lossy().into_owned();
+        let authorizer = Arc::new(FsAuthorizer::new(
+            Arc::new(move || vec![FsRootGrant::new("game", FsRootKind::Project, &grant)]),
+            Arc::new(|_| Some(Role::Owner)),
+        ));
+        let router = Router::new(
+            StudioAuthorizer::new(Arc::new(Sessions), authorizer.clone()),
+            root.join("state"),
+        );
+        crate::plugins::ServicePlugin::set_enabled(&router, true);
+
+        use crate::blender_tools as blender;
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&root).unwrap();
+        let root_key = serde_json::to_string(&(
+            (meta.dev(), meta.ino()),
+            hash(root.as_os_str().as_encoded_bytes()),
+        ))
+        .unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let engine = PathBuf::from(&executable);
+        let (document, _) =
+            blender::editors::convert(&engine, scratch.path(), &original, false, &|| Ok(()))
+                .await
+                .unwrap();
+        let params = json!({"path":"assets/source.glb","expectedGameId":"real-blender-game","expectedVersion":expected,"thing":"crate"});
+        let editor = router
+            .0
+            .editors
+            .create(&root_key, &params, &document)
+            .unwrap();
+        let id = editor["id"].as_str().unwrap();
+        let path = router.0.editors.path(id).unwrap();
+        let script = scratch.path().join("save.py");
+        std::fs::write(&script,format!("import bpy\nbpy.ops.wm.open_mainfile(filepath={},load_ui=False,use_scripts=False)\nbpy.context.preferences.filepaths.save_version=0\nfor obj in bpy.context.scene.objects:\n if obj.type=='MESH':obj.scale=(2,2,2)\nbpy.ops.wm.save_as_mainfile(filepath={},compress=False)\n",serde_json::to_string(&path).unwrap(),serde_json::to_string(&path).unwrap())).unwrap();
+        blender::process(
+            &engine,
+            scratch.path(),
+            &[
+                "-b",
+                "--factory-startup",
+                "--disable-autoexec",
+                "--python-exit-code",
+                "1",
+                "--python",
+                script.to_str().unwrap(),
+            ],
+            60,
+            &|| Ok(()),
+        )
+        .await
+        .unwrap();
+        router.0.editors.poll().unwrap();
+        router.0.editors.poll().unwrap();
+        let mut call:PluginCall=serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root},"method":"blender.editor.history","params":{"expectedGameId":"real-blender-game"}})).unwrap();
+        let saved = router
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap()["editors"][0]
+            .clone();
+        assert_eq!(saved["revision"], 1);
+        assert_ne!(saved["savedVersion"], editor["savedVersion"]);
+        assert!(!path.with_extension("blend1").exists());
+        crate::plugins::ServicePlugin::set_enabled(&router, false);
+        let restarted = Router::new(
+            StudioAuthorizer::new(Arc::new(Sessions), authorizer),
+            root.join("state"),
+        );
+        crate::plugins::ServicePlugin::set_enabled(&restarted, true);
+        let history = restarted
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        assert_eq!(history["editors"][0]["savedVersion"], saved["savedVersion"]);
+        call.method = "blender.editor.export".into();
+        let mut export = params;
+        export["id"] = json!(id);
+        export["expectedSavedVersion"] = saved["savedVersion"].clone();
+        export["executable"] = json!(executable);
+        call.params = Some(export.clone());
+        let result = restarted
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        assert_eq!(
+            result["report"]["editor"]["savedVersion"],
+            saved["savedVersion"]
+        );
+        assert_eq!(result["sourceVersion"], expected);
+        assert_eq!(
+            hash(&std::fs::read(root.join("assets/source.glb")).unwrap()),
+            expected
+        );
+        // A public source conflict refuses a new export without losing private custody.
+        std::fs::remove_file(root.join("assets/source.glb")).unwrap();
+        assert!(restarted
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .is_err());
+        let retained = restarted
+            .0
+            .editors
+            .reopen(
+                &root_key,
+                &json!({"id":id,"expectedGameId":"real-blender-game"}),
+            )
+            .unwrap();
+        assert_eq!(retained["savedVersion"], saved["savedVersion"]);
+        println!(
+            "REAL_RETAINED_BLENDER {}",
+            json!({"savedRevision":saved["revision"],"savedVersion":saved["savedVersion"],"exportSha256":result["sha256"],"exportBytes":result["size"],"restartPreserved":true,"missingSourceExportRefused":true,"missingSourceCustodyReopen":true,"backgroundBackupsAbsent":true})
         );
     }
 

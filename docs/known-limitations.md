@@ -67,7 +67,17 @@ fresh root/source/result checks. Interrupted jobs never replay. Lost import ackn
 remain uncertain and require explicit reconciliation with a duplicate-asset warning. Receipts
 are local evidence, not signed attestations or an exactly-once import transaction. Unknown or
 damaged private storage fails closed. No automatic installation, general
-scripts, agent tool, make-from-text, `.blend` round trip or rigged-model processing is included.
+scripts, agent tool, make-from-text or rigged-model processing is included.
+[Retained `.blend` editing](./user-guide.md#retained-editing-in-blender) is local-owner macOS
+only, with sixteen private 64 MiB uncompressed editors and twelve-hour save observation. Compressed
+saves require direct recovery and an uncompressed save before further observation/export. Saves record evidence
+only. Export and put-back are separate confirmations; binding uses exact source and catalogue
+checks. Import and binding are separate durable steps: a lost response requires inspecting both
+Blender receipts and prepared/applied game-model history before retrying. Owner-private files
+are not isolated against arbitrary concurrent edits by the OS owner.
+Editing exports the active scene's static meshes and applies saved mesh modifiers. Convert
+curves/text to meshes, apply geometry nodes and make instances real first. Evaluated geometry
+is checked before export; arbitrary Blender evaluation has no promised peak-memory bound.
 This is partial Gear Zero Blender parity. Imported files remain managed by Game Assets.
 
 ## Game Ideas

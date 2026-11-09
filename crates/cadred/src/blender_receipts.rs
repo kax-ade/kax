@@ -53,7 +53,7 @@ fn identity(id: &str) -> StudioResult<()> {
         Err(error("Invalid Blender receipt identity."))
     }
 }
-fn read(path: &Path, limit: usize) -> StudioResult<Vec<u8>> {
+pub(super) fn read(path: &Path, limit: usize) -> StudioResult<Vec<u8>> {
     #[cfg(unix)]
     let file = File::from(
         rustix::fs::open(
@@ -88,7 +88,7 @@ fn read(path: &Path, limit: usize) -> StudioResult<Vec<u8>> {
     }
     Ok(bytes)
 }
-fn write(directory: &Path, path: &Path, bytes: &[u8]) -> StudioResult<()> {
+pub(super) fn write(directory: &Path, path: &Path, bytes: &[u8]) -> StudioResult<()> {
     let mut temporary = tempfile::Builder::new()
         .prefix(&format!(".pending-{}", uuid::Uuid::new_v4()))
         .suffix(".tmp")
@@ -99,6 +99,38 @@ fn write(directory: &Path, path: &Path, bytes: &[u8]) -> StudioResult<()> {
     temporary.as_file().sync_all().map_err(io)?;
     temporary.persist(path).map_err(io)?;
     File::open(directory).map_err(io)?.sync_all().map_err(io)
+}
+pub(super) fn private_directory(directory: &Path) -> StudioResult<PathBuf> {
+    // The state directory is the daemon's trusted owner-only base. Refuse a substituted
+    // receipt child; never derive storage from a workspace or frame-supplied path.
+    std::fs::create_dir_all(directory.parent().unwrap()).map_err(io)?;
+    if !directory.try_exists().map_err(io)? {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(directory).map_err(io)?;
+        File::open(directory.parent().unwrap())
+            .map_err(io)?
+            .sync_all()
+            .map_err(io)?;
+    }
+    let meta = std::fs::symlink_metadata(directory).map_err(io)?;
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return Err(error("Blender receipt storage is not a private directory."));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.permissions().mode() & 0o077 != 0
+        {
+            return Err(error("Blender receipt storage must be owner-only."));
+        }
+    }
+    directory.canonicalize().map_err(io)
 }
 impl Results {
     pub fn new(state: PathBuf) -> Self {
@@ -113,36 +145,7 @@ impl Results {
         self.leases.lock().unwrap().clear();
     }
     fn directory(&self) -> StudioResult<PathBuf> {
-        // The state directory is the daemon's trusted owner-only base. Refuse a substituted
-        // receipt child; never derive storage from a workspace or frame-supplied path.
-        std::fs::create_dir_all(self.directory.parent().unwrap()).map_err(io)?;
-        if !self.directory.try_exists().map_err(io)? {
-            let mut builder = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            builder.create(&self.directory).map_err(io)?;
-            File::open(self.directory.parent().unwrap())
-                .map_err(io)?
-                .sync_all()
-                .map_err(io)?;
-        }
-        let meta = std::fs::symlink_metadata(&self.directory).map_err(io)?;
-        if !meta.is_dir() || meta.file_type().is_symlink() {
-            return Err(error("Blender receipt storage is not a private directory."));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{MetadataExt, PermissionsExt};
-            if meta.uid() != rustix::process::geteuid().as_raw()
-                || meta.permissions().mode() & 0o077 != 0
-            {
-                return Err(error("Blender receipt storage must be owner-only."));
-            }
-        }
-        self.directory.canonicalize().map_err(io)
+        private_directory(&self.directory)
     }
     fn path(directory: &Path, id: &str, extension: &str) -> StudioResult<PathBuf> {
         identity(id)?;
@@ -666,6 +669,29 @@ impl Results {
             return Err(error("Blender result is stale, missing, modified, expired or import-uncertain; refresh retained history."));
         }
         let bytes = Self::bytes(&directory, &r)?;
+        if method == "blender.bindIntent" {
+            if r.options["operation"] != "editor-export"
+                || params["expectedGameId"].as_str() != Some(r.game_id.as_str())
+            {
+                return Err(error("Choose a saved-editor export for this game."));
+            }
+            let editor = &r.report["editor"];
+            let review = json!({"thing":editor["thing"],"sourcePath":editor["sourcePath"],"sourceVersion":editor["sourceVersion"],"savedVersion":editor["savedVersion"],"resultSha256":r.sha256});
+            if params["review"] != review
+                || !(params["expectedThingsVersion"].is_null()
+                    || params["expectedThingsVersion"]
+                        .as_str()
+                        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())))
+            {
+                return Err(error(
+                    "The confirmed Blender source, save, export or catalogue changed.",
+                ));
+            }
+            let intent = uuid::Uuid::new_v4().to_string();
+            r.report["putBack"] = json!({"id":intent,"review":review,"expectedThingsVersion":params["expectedThingsVersion"],"createdAt":now(),"recovery":"Inspect importedPath and the game model prepared/applied history before any retry; binding may have committed."});
+            Self::save(&directory, &r)?;
+            return Ok(json!({"id":intent}));
+        }
         if method == "blender.importing" {
             if params["expectedGameId"].as_str() != Some(r.game_id.as_str()) {
                 return Err(error("The reviewed result belongs to a different game."));

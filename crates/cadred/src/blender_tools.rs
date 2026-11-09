@@ -13,6 +13,13 @@ const LIMIT: usize = 4 * 1024 * 1024;
 #[cfg(unix)]
 const HELPER: &str = include_str!(concat!(env!("OUT_DIR"), "/blender-tools.py"));
 pub const METHODS: &[&str] = &[
+    "blender.editor.open",
+    "blender.editor.reopen",
+    "blender.editor.history",
+    "blender.editor.storage",
+    "blender.editor.forgetStored",
+    "blender.editor.export",
+    "blender.editor.forget",
     "blender.probe",
     "blender.run",
     "blender.page",
@@ -23,6 +30,7 @@ pub const METHODS: &[&str] = &[
     "blender.forget",
     "blender.imported",
     "blender.importing",
+    "blender.bindIntent",
     "blender.importEnded",
     "blender.storage",
     "blender.forgetStored",
@@ -40,6 +48,8 @@ pub fn hash(bytes: &[u8]) -> String {
 #[path = "blender_receipts.rs"]
 mod receipts;
 pub use receipts::Results;
+#[path = "blender_editors.rs"]
+pub mod editors;
 
 pub fn executable(params: &Value) -> StudioResult<PathBuf> {
     let selected = params["executable"]
@@ -78,6 +88,7 @@ fn version(bytes: &[u8]) -> StudioResult<String> {
 }
 pub fn options(params: &Value) -> StudioResult<Value> {
     match params["operation"].as_str() {
+        Some("editor-export") => Ok(json!({"operation":"editor-export"})),
         Some("repair") => Ok(json!({"operation":"repair"})),
         Some("simplify") => {
             let triangles = params["triangles"]
@@ -313,7 +324,7 @@ async fn capture(pipe: impl tokio::io::AsyncRead + Unpin) -> StudioResult<Vec<u8
         Ok(bytes)
     }
 }
-async fn process(
+pub(super) async fn process(
     engine: &Path,
     job: &Path,
     args: &[&str],
