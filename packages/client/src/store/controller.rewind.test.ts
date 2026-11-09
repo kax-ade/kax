@@ -25,6 +25,17 @@ const result = (overrides: Partial<SessionRewindResultMsg> = {}): SessionRewindR
 
 afterEach(() => { localStorage.clear(); vi.useRealTimers(); });
 describe("durable rewind correlation", () => {
+  it("identifies the exact recovered input in a transport delivery failure", () => {
+    const { store, engine, controller } = harness();
+    store.getState().setForkDraft("fork:rewind", { contextId: store.getState().active.contextId, source, vendor: "claude", seed: recovery.seed,
+      sessionId: "target", text: "prompt", submittedText: "prompt", events: [], rewind: { requestId: "operation", at, inputIndex: 0, recovery } });
+    engine.send.mockReturnValue(false);
+    controller.sendInput("target", "prompt");
+    const id = store.getState().forkDrafts["fork:rewind"]?.clientMsgId;
+    expect(id).toBeTypeOf("string");
+    expect(store.getState().sendFailures.get("target")).toMatchObject({ clientMsgId: id });
+    controller.dispose?.();
+  });
   it("settles the old input while an explicit possible resend is being prepared", () => {
     const { store, engine, controller } = harness();
     store.getState().setForkDraft("fork:rewind", { contextId: store.getState().active.contextId, source, vendor: "claude", seed: recovery.seed,

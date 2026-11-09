@@ -241,6 +241,19 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("a")!.sent.some((c) => c.type === "fs.roots")).toBe(false);
   });
 
+  it("routes project.inspect only to its named machine and refuses unknown machines", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("a"); await transport.addMachine("b");
+    clients.get("a")!.sent.length = 0; clients.get("b")!.sent.length = 0;
+    const command = { type: "project.inspect" as const, machineId: "b", path: "/private/game", requestId: "inspect-one" };
+    expect(transport.send(command)).toBe(true);
+    expect(clients.get("a")!.sent).toEqual([]);
+    expect(clients.get("b")!.sent).toEqual([command]);
+    expect(transport.send({ ...command, machineId: "missing" })).toBe(false);
+    expect(clients.get("a")!.sent).toEqual([]);
+    expect(clients.get("b")!.sent).toEqual([command]);
+  });
+
   /**
    * `session.search` is addressed by **machine**, not by session, and it is the one `session.*`
    * command that is.
@@ -759,6 +772,24 @@ describe("MultiMachineTransport", () => {
 
     expect(first).toEqual([]);
     expect(second).toHaveLength(1);
+  });
+
+  it("refuses local reply terminals even for a known remote session", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+    clients.get("m-a")!.emit({ type: "session.list.result", sessions: [summary("s-a", "m-a")] });
+    for (const client of clients.values()) client.sent.length = 0;
+    const commands: ClientCommandMsg[] = [
+      { type: "reply.command.run", runId: "run", sessionId: "s-a", sourceId: "message:1", command: "pwd" },
+      { type: "reply.command.attach", runId: "run" },
+      { type: "reply.command.detach", runId: "run" },
+      { type: "reply.command.stop", runId: "run" },
+      { type: "reply.command.input", runId: "run", dataB64: "eA==" },
+      { type: "reply.command.resize", runId: "run", cols: 80, rows: 24 },
+    ];
+    for (const command of commands) expect(transport.send(command)).toBe(false);
+    for (const client of clients.values()) expect(client.sent).toEqual([]);
   });
 
   // Local-daemon control has no meaning across a pool, and broadcasting daemon.shutdown would ask

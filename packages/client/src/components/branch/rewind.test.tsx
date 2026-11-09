@@ -35,6 +35,25 @@ function harness() {
 beforeEach(async () => { await flushConfigWritesForTests(); localStorage.clear(); vi.clearAllMocks(); resetConfigLocationForTests(); });
 afterEach(async () => { await flushConfigWritesForTests(); resetConfigLocationForTests(); vi.restoreAllMocks(); });
 describe("rewind recovery UI", () => {
+  it.each([undefined, "other-input"])("keeps a pending recovered input locked for another same-text failure (%s)", async (clientMsgId) => {
+    const { store, controller } = harness();
+    store.getState().setForkDraft("fork:rewind", { contextId: store.getState().active.contextId, source, vendor: "claude", seed: recovery.seed,
+      sessionId: "target", text: "prompt", submittedText: "prompt", clientMsgId: "my-input", events: [],
+      rewind: { requestId: "operation", at, inputIndex: 0, recovery } });
+    render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:rewind" /></AppProvider>);
+    act(() => store.getState().setSendFailure("target", { sessionId: "target", what: "Your message", draft: "prompt", clientMsgId }));
+    expect(store.getState().forkDrafts["fork:rewind"]?.submittedText).toBe("prompt");
+    expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", true);
+  });
+  it("unlocks a recovered input when its own message is refused", async () => {
+    const { store, controller } = harness();
+    store.getState().setForkDraft("fork:rewind", { contextId: store.getState().active.contextId, source, vendor: "claude", seed: recovery.seed,
+      sessionId: "target", text: "prompt", submittedText: "prompt", clientMsgId: "my-input", events: [],
+      rewind: { requestId: "operation", at, inputIndex: 0, recovery } });
+    render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:rewind" /></AppProvider>);
+    act(() => store.getState().setSendFailure("target", { sessionId: "target", what: "Your message", draft: "prompt", clientMsgId: "my-input" }));
+    expect(screen.getByRole("button", { name: "Send" })).toHaveProperty("disabled", false);
+  });
   it("persists the resolved target and delivery marker before sending recovered input", async () => {
     const { store, controller } = harness();
     store.getState().setForkDraft("fork:rewind", { contextId: store.getState().active.contextId, source, vendor: "claude", seed: recovery.seed,
