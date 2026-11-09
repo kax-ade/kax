@@ -2372,6 +2372,7 @@ mod tests {
                 // it — the assertion is what caught the pin, which is the job it is here for.
                 "cadre.core",
                 "cadre.desktop-pet",
+                "cadre.game-design",
                 "cadre.game-ideas",
                 "cadre.game-library",
                 "cadre.gear-zero-assets",
