@@ -57,7 +57,11 @@ inspection reply at 48 KiB. This is partial Gear Zero model-action parity.
 [Fixed Blender tools](./user-guide.md#fixed-local-blender-mesh-tools) support local-owner macOS
 connections and user-installed Blender 4.2–5.x only. Static, self-contained GLBs up to 4 MiB are
 accepted; skins, morph targets, animations and extensions are refused. Simplify/repair/fit produce a separate
-reviewable file. They do not bind a thing, update code or establish game-runtime correctness.
+reviewable file. They do not bind a thing automatically. An explicit bind is available only for
+the selected editable non-Final thing currently wearing the exact inspected model; model, thing
+list and imported-asset versions are checked, and a refused bind keeps the imported asset. They do
+not update code or establish game-runtime correctness; arbitrary scripts and rigged or animated
+processing remain unsupported.
 Blender runs with the owner's OS access, with fixed scripts, factory startup and auto-execution
 disabled; no OS memory/network sandbox is provided. Direct-child cancellation and time/output
 limits are not descendant-process isolation. Private results last seven days and local receipts

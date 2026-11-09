@@ -299,7 +299,7 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
           if (input.path !== THREE_D_PREVIEWER_FIXTURE_GLB || input.operation !== "repair") throw new Error("This explicit Blender scenario double only repairs the static crate fixture.");
           return {ok:true,value:{id:"11111111-1111-4111-8111-111111111111",size:buildCubeGlb().byteLength,sourceVersion:"fixture-model",report:{before:{triangles:12,height:1},after:{triangles:12,height:1},clipsBefore:[],clipsAfter:[]}}};
         }
-        if (method === "blender.import") return {ok:true,value:{path:"assets/imported/models/blender-fixture.glb"}};
+        if (method === "blender.import") return {ok:true,value:{path:"assets/imported/models/blender-fixture.glb",version:"fixture-blender-result"}};
         return {ok:true,value:{discarded:true}};
       },
     }));
@@ -310,6 +310,7 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
       handler(raw) {
         const input = raw as {path:string;source?:string};
         if (method === "model.apply") { history=[{id:"model-fixture-receipt",status:"applied",thing:"hero",before:input.path,after:resultPath}]; return {ok:true,value:{path:resultPath}}; }
+        if (method === "model.replace") { const replace = raw as {source?:string;expectedSourceVersion?:string;thing?:string}; history=[{id:"model-replace-fixture",status:"applied",thing:replace.thing ?? "hero",before:input.path,after:replace.source ?? resultPath}]; return {ok:true,value:{id:"model-replace-fixture",path:replace.source ?? resultPath,version:replace.expectedSourceVersion ?? "fixture-blender-result",status:"applied"}}; }
         if (method === "model.rollback") { const path=history[0]!.before; history=[{...history[0]!,status:"rolled-back"}]; return {ok:true,value:{path}}; }
         return {ok:true,value:{gameId:"fixture-game",path:input.path,version:"fixture-model",bones:[THREE_D_PREVIEWER_FIXTURE_GLB,"assets/imported/models/blender-fixture.glb"].includes(input.path) ? [] : [{index:0,name:"Hips"},{index:1,name:"Hand"}],clips:[],thingsVersion:"fixture-things",things:[{id:"hero",name:"Hero",file:input.path,final:false}],history,
           ...(input.source?{source:{path:input.source,version:"fixture-source",bones:[{index:0,name:"Hips"},{index:1,name:"Hand"}],clips:[{index:0,name:"Wave Hello",channels:1}]},suggestedMapping:{0:0,1:1}}:{})}};
