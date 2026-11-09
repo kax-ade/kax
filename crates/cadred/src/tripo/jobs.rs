@@ -14,6 +14,166 @@ pub(super) struct Jobs {
     pub running: tokio::sync::Mutex<()>,
 }
 impl Jobs {
+    async fn operation(
+        &self,
+        auth: &super::auth::Auth,
+        account: &Account,
+        job: &Job,
+        check: &impl Fn() -> Result<()>,
+    ) -> Result<(&'static str, Value)> {
+        let spec = &job.spec;
+        let visibility = if spec.public { "public" } else { "private" };
+        match spec.tool.as_str() {
+            "text-model" => Ok((
+                "/operation/text_to_model",
+                json!({"model_version":MODEL,"texture":true,"visibility":visibility,"face_limit":spec.faces,"prompt":spec.prompt}),
+            )),
+            "image-model" | "multiview-model" => {
+                let mut images = Vec::with_capacity(spec.pictures.len());
+                for picture in &spec.pictures {
+                    let root = std::path::Path::new(&job.scope.root);
+                    let path = root.join(&picture.path);
+                    let canonical = std::fs::canonicalize(&path).map_err(|_| {
+                        fail(
+                            "TRIPO_IMAGE",
+                            "A reviewed Tripo picture is no longer readable.",
+                        )
+                    })?;
+                    if !canonical.starts_with(root) || !canonical.is_file() {
+                        return Err(fail(
+                            "TRIPO_IMAGE",
+                            "A reviewed Tripo picture left the workspace.",
+                        ));
+                    }
+                    let bytes = std::fs::read(&canonical).map_err(|_| {
+                        fail(
+                            "TRIPO_IMAGE",
+                            "A reviewed Tripo picture is no longer readable.",
+                        )
+                    })?;
+                    if bytes.len() as u64 != picture.bytes
+                        || super::digest(&bytes) != picture.sha256
+                    {
+                        return Err(fail(
+                            "TRIPO_SOURCE_CHANGED",
+                            "A reviewed Tripo picture changed. Review the operation again.",
+                        ));
+                    }
+                    check()?;
+                    images.push(
+                        auth.client
+                            .picture(&account.jwt, bytes, &picture.format)
+                            .await?,
+                    );
+                    check()?;
+                }
+                let path = if spec.tool == "image-model" {
+                    "/operation/image_to_model"
+                } else {
+                    "/operation/multiview_to_model"
+                };
+                let mut body = json!({"model_version":MODEL,"texture":true,"visibility":visibility,"face_limit":spec.faces,"image":if spec.tool == "image-model" { images.first().cloned().unwrap_or(Value::Null) } else { Value::Array(images) }});
+                if spec.tool == "image-model" && !spec.prompt.is_empty() {
+                    body["prompt"] = json!(spec.prompt);
+                }
+                Ok((path, body))
+            }
+            "rig" => {
+                let project = spec.source_project.as_deref().ok_or_else(invalid)?;
+                if !self
+                    .journal
+                    .list(&job.scope, &account.id)?
+                    .iter()
+                    .any(|item| item.project.as_deref() == Some(project))
+                {
+                    return Err(fail("TRIPO_SOURCE", "The selected project was not produced by this Tripo plugin on this workspace."));
+                }
+                if !auth
+                    .client
+                    .newest(&account.jwt)
+                    .await?
+                    .iter()
+                    .any(|item| item["project"].as_str() == Some(project))
+                {
+                    return Err(fail(
+                        "TRIPO_SOURCE",
+                        "The selected project is not retained on the connected Tripo account.",
+                    ));
+                }
+                let checked = auth
+                    .client
+                    .api(
+                        &account.jwt,
+                        "POST",
+                        "/operation/pre_rig_check",
+                        Some(json!({"project_id":project,"model_version":"v2.5-20260210"})),
+                    )
+                    .await?;
+                check()?;
+                if checked["riggable"] != true {
+                    return Err(fail(
+                        "TRIPO_NOT_RIGGABLE",
+                        "Tripo's free rig check refused this model; no paid rig was sent.",
+                    ));
+                }
+                let rig = spec
+                    .rig
+                    .as_deref()
+                    .or_else(|| checked["rig_type"].as_str())
+                    .unwrap_or("biped");
+                if !super::valid_rig(rig) {
+                    return Err(fail(
+                        "TRIPO_RESPONSE",
+                        "Tripo returned an unsupported rig type; no paid rig was sent.",
+                    ));
+                }
+                Ok((
+                    "/operation/rigging_model",
+                    json!({"project_id":project,"model_version":if rig == "biped" {"v3.0-20260909"} else {"v2.5-20260210"},"rig_type":rig}),
+                ))
+            }
+            "animate" => {
+                let project = spec.source_project.as_deref().ok_or_else(invalid)?;
+                let rig = spec.rig.as_deref().ok_or_else(invalid)?;
+                if spec.animations.is_empty()
+                    || !spec
+                        .animations
+                        .iter()
+                        .all(|animation| super::valid_animation(animation, rig))
+                {
+                    return Err(fail(
+                        "INVALID_PARAMS",
+                        "The retained Tripo animation selection is invalid.",
+                    ));
+                }
+                if !self
+                    .journal
+                    .list(&job.scope, &account.id)?
+                    .iter()
+                    .any(|item| item.project.as_deref() == Some(project))
+                {
+                    return Err(fail("TRIPO_SOURCE", "The selected project was not produced by this Tripo plugin on this workspace."));
+                }
+                if !auth
+                    .client
+                    .newest(&account.jwt)
+                    .await?
+                    .iter()
+                    .any(|item| item["project"].as_str() == Some(project))
+                {
+                    return Err(fail(
+                        "TRIPO_SOURCE",
+                        "The selected project is not retained on the connected Tripo account.",
+                    ));
+                }
+                Ok((
+                    "/operation/retarget_model",
+                    json!({"project_id":project,"model_version":"v2.5-20260210","rig_type":rig,"animations":spec.animations}),
+                ))
+            }
+            _ => Err(fail("INVALID_PARAMS", "Unknown Tripo operation.")),
+        }
+    }
     pub async fn submit(
         &self,
         auth: &super::auth::Auth,
@@ -46,6 +206,17 @@ impl Jobs {
             .iter()
             .filter_map(|v| v["operator"].as_str().map(str::to_owned))
             .collect();
+        // Prepare and upload source assets before the durable paid-send intent. Provider uploads
+        // and the free rig check are retryable/non-billing; only the operation POST below enters
+        // the ambiguous-charge state.
+        let (operation_path, operation_body) = self.operation(auth, account, &job, &check).await?;
+        let current = auth.account().await?;
+        if current.id != account.id || current.revision != account.revision {
+            return Err(fail(
+                "TRIPO_ACCOUNT_CHANGED",
+                "The reviewed account changed before sending.",
+            ));
+        }
         job.status = "sending".into();
         job.sent_at = super::now();
         job.uncertain_charge = true;
@@ -53,19 +224,29 @@ impl Jobs {
         self.journal.update(&job)?;
         auth.current(account.epoch)?;
         check()?;
-        let result=auth.client.api(&account.jwt,"POST","/operation/text_to_model",Some(json!({"model_version":MODEL,"texture":true,"visibility":if job.spec.public {"public"}else{"private"},"face_limit":job.spec.faces,"prompt":job.spec.prompt}))).await;
+        let result = auth
+            .client
+            .api(&current.jwt, "POST", operation_path, Some(operation_body))
+            .await;
         // Record provider identities even if the owner disconnects after send; replies/cache access
         // remain fenced by the router, and a paid result must never disappear with its UI.
         match result {
             Ok(value) => {
-                if let (Some(operator), Some(project)) = (
-                    identifier(&value["operator_id"]),
-                    identifier(&value["project_id"]),
-                ) {
+                if let Some(operator) = identifier(&value["operator_id"]) {
                     job.operator = Some(operator.into());
-                    job.project = Some(project.into());
-                    job.status = "working".into();
-                    job.uncertain_charge = false;
+                    job.project = identifier(&value["project_id"])
+                        .map(str::to_owned)
+                        .or_else(|| job.spec.source_project.clone());
+                    if job.project.is_some() {
+                        job.status = "working".into();
+                        job.uncertain_charge = false;
+                    } else {
+                        job.status = "uncertain".into();
+                        job.error = Some(
+                            "Tripo returned no usable project identity. Do not generate again."
+                                .into(),
+                        );
+                    }
                 } else {
                     job.status = "uncertain".into();
                     job.error = Some(
@@ -82,6 +263,9 @@ impl Jobs {
                 }
                 job.error = Some(error.message);
             }
+        }
+        if job.status == "working" && job.project.is_none() {
+            job.project = job.spec.source_project.clone();
         }
         self.journal.update(&job)?;
         auth.current(account.epoch)?;
