@@ -23,7 +23,7 @@ for (const width of [320, 720, 1280]) {
     // A wide app can contain a narrow store beside the sidebar or another editor group.
     if (width === 1280) await catalog.evaluate((el) => { el.parentElement!.parentElement!.style.maxWidth = "640px"; });
     for (const name of names) {
-      const title = catalog.getByText(name, { exact: true });
+      const title = catalog.getByRole("button", { name: `View details for ${name}`, exact: true }).getByText(name, { exact: true });
       await expect(title).toBeVisible();
       expect(await title.evaluate((el) => {
         const range = document.createRange(); range.selectNodeContents(el);
@@ -39,7 +39,7 @@ for (const width of [320, 720, 1280]) {
       expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     }
     await page.getByRole("button", { name: `Installed · ${names.length}` }).click();
-    for (const name of names) await expect(catalog.getByText(name, { exact: true })).toBeVisible();
+    for (const name of names) await expect(catalog.getByRole("button", { name: `View details for ${name}`, exact: true }).getByText(name, { exact: true })).toBeVisible();
     // Every roster entry here is a bundled package, and each card says so.
     await expect(catalog.getByText("Bundled", { exact: true })).toHaveCount(names.length);
     const glyphs = await catalog.locator('button:first-of-type > span[aria-hidden] > svg').evaluateAll((els) => els.map((el) => el.innerHTML));

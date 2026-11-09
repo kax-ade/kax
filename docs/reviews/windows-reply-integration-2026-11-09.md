@@ -83,3 +83,23 @@ interactive development daemon retains its sandbox-on configuration.
 All four final report review findings were confirmed as clarity/evidence gaps
 and addressed above; none was silently discarded. Implementation and correction
 reviews remain separate from this report-only pass.
+
+## Current-main integration
+
+The reviewed initial integration was signed as fcbeb4fe. Main 0f5c1533 then
+merged cleanly, adding the catalogue pin e3f25eb6 and Git readiness coverage.
+No native source changed in this second merge. A fresh inline integration
+review confirmed a stale catalogue navigation instruction: the host already
+carries the selected nested game as the destination workspace, so repeating
+the subfolder was incorrect. The guide now matches the verified host behavior.
+No other concrete integration defect was found in the supplied patch.
+
+Final integrated validation passed 38 browser cases across replies, Assets,
+Design, Git and Store, 35 focused client cases including the real-daemon
+catalogue test, and all 12 actual Windows reply runtime cases. Fresh frozen
+install, prerequisite/plugin packages, workspace typecheck, production frontend,
+own CLI and Windows desktop development binary builds passed. The desktop build
+is not an installer-packaging claim. Initial integration setup used a nonexistent
+prerequisite script and wrong desktop target; both were corrected to the actual
+package build commands and cadre-desktop target before successful verification.
+The merged native tree is identical to the fully tested initial integration.

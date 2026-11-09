@@ -31,7 +31,7 @@ import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 import { setPluginAssetSource } from "../workbench/pluginAssets.js";
 // Through the seam (`bundled/api.ts`): nothing to register in a checkout without `plugins/` (#740).
 import { registerBundledBridges } from "#bundled-plugins/host";
-import type { GameBuildSupport, GameIdeasSupport, GameLibrarySupport } from "./bundled/api.js";
+import type { GameBuildSupport, GameIdeasSupport, GameLibrarySupport, GameCatalogueSupport } from "./bundled/api.js";
 
 /**
  * The slice of the store {@link pluginSessionWritable} reads, and the whole of it.
@@ -226,6 +226,7 @@ export interface PluginHostDeps {
   ideas?: GameIdeasSupport;
   library?: GameLibrarySupport;
   build?: GameBuildSupport;
+  catalogue?: GameCatalogueSupport;
   chooseGodotDirectory?: PluginHostRuntime["chooseGodotDirectory"];
   chooseSyncFolder?: PluginHostRuntime["chooseSyncFolder"];
   helpProjectRoots?: PluginHostRuntime["helpProjectRoots"];
@@ -340,7 +341,7 @@ const EMPTY_OPENERS: PluginOpenDeps = {
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, open, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby, ideas, library, build }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, open, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby, ideas, library, build, catalogue }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -668,7 +669,7 @@ function hostConfirmNonce(): string {
   // -- and where each widget sits, which lives in the GUI document rather than a localStorage key.
   const uninstallWidgets = installWidgetPrefs(store);
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
-  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace, ideas, library, build });
+  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace, ideas, library, build, catalogue });
   let disposed = false;
 
   return {
