@@ -128,3 +128,20 @@ as well as text before unlocking. Aggregate notices omit that identity. Three
 regressions failed before the fix; restored focused coverage passed 82 cases.
 The independent correction review found no further concrete defect in the pasted
 hunks and source. Neither review ran commands or tests.
+
+Final Windows validation passed 5,237 native cases with the real relay (59 ignored),
+all three lint floors including Tauri Clippy, workspace typecheck, production and
+desktop development builds, and notices. The final focused suite passed 82 cases;
+three client files affected by failure-shape expectations/revision timing passed
+117 cases on rerun. All six final rewind browser cases passed and their refreshed
+mobile/desktop screenshots were inspected. The full browser run had 1,198 passes,
+one readiness timeout, one skip and one unrun timing case. Explicit affected-file
+rerun passed 27 with one intentional skip, including both timeout and unrun cases.
+
+The broad aggregates remain red: the package run had 22 successful commands and
+five Windows/plugin failures; Go/Postgres retained the Windows loadgen zero-median
+assertion; client had 8,339 passes, three failures and 32 skips plus a macOS helper
+parse error. The three client failures were revision timing during the prior
+integration commit and two exact failure-shape expectations, covered by the 117-
+case rerun. Documentation retains 146 CRLF anchor-parser false failures. These
+results are not described as green aggregate runs or as macOS runtime validation.
