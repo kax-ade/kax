@@ -135,7 +135,7 @@ pub enum Phase {
     Closed,
 }
 
-/// This prerequisite cannot record Delivered: it has no verified-health/landing implementation.
+/// Execution callers may assert configured checks and guarded landing, separately from game health.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Outcome {
@@ -143,6 +143,7 @@ pub enum Outcome {
     Failed,
     Incomplete,
     Abandoned,
+    CheckedAndLanded,
 }
 
 /// Native caller attribution. These receipts do not prove a process is alive or settled.
@@ -151,6 +152,7 @@ pub enum Outcome {
 pub enum SessionRole {
     // A struct variant is intentional: Serde's internally tagged unit variants ignore extra keys.
     Lead {},
+    LeadTurn { turn_id: Uuid },
     Worker { worker_id: Uuid },
 }
 
@@ -192,6 +194,7 @@ pub enum EventKind {
     Closed,
     PausedAdopted,
     CoordinatorReconciled,
+    BuildAbandoned,
 }
 
 /// Provider facts are explicit; an unknown reset or unresolved prerequisite cannot ordinary-resume.
@@ -199,6 +202,8 @@ pub enum EventKind {
 #[serde(rename_all = "kebab-case", tag = "kind", deny_unknown_fields)]
 pub enum WaitReason {
     Approval,
+    OwnerDecision,
+    BuildRepair,
     ProviderReset { reset_unix_ms: Option<u64> },
     ExternalPrerequisite { code: String },
 }
@@ -384,7 +389,7 @@ impl Run {
             }
             validate_event(event, self)?;
             if let Some(prior) = index.checked_sub(1).map(|i| &self.journal[i]) {
-                validate_progress(prior, event)?;
+                validate_progress(prior, event, self.admission.purpose)?;
             }
         }
         if self.journal.last().map(|event| &event.state) != Some(&self.state()) {
@@ -395,6 +400,7 @@ impl Run {
         }
         let mut lead = false;
         let mut workers = std::collections::BTreeSet::new();
+        let mut lead_turns = std::collections::BTreeSet::new();
         for (session, role) in &self.sessions {
             bounded(session, 256)?;
             if session == &self.admission.conversation_session_id {
@@ -405,6 +411,11 @@ impl Run {
             match role {
                 SessionRole::Lead {} if lead => return Err(invalid("duplicate lead session")),
                 SessionRole::Lead {} => lead = true,
+                SessionRole::LeadTurn { turn_id } => {
+                    if turn_id.is_nil() || !lead_turns.insert(turn_id) {
+                        return Err(invalid("duplicate or invalid lead-turn identity"));
+                    }
+                }
                 SessionRole::Worker { worker_id } => {
                     if worker_id.is_nil() || !workers.insert(worker_id) {
                         return Err(invalid("duplicate or invalid worker identity"));
@@ -413,6 +424,9 @@ impl Run {
             }
         }
         if !lead
+            && !(self.phase == Phase::Paused
+                && self.admission.purpose == Purpose::Build
+                && self.sessions.is_empty())
             && matches!(
                 self.phase,
                 Phase::Active | Phase::Waiting | Phase::Paused | Phase::WrappingUp
@@ -445,6 +459,15 @@ pub struct Fence {
 /// Pure state transitions; production registration must reconcile native processes first.
 #[derive(Clone, Debug)]
 pub enum Change {
+    /// Native caller observed an uncertain execution/settlement result; custody stays held.
+    Hold {
+        active_ms: u64,
+    },
+    /// Trusted owner reconciliation after every old writer was manually stopped.
+    /// Charges the entire original ceiling; never restores uncertain spendable time.
+    AbandonInterrupted {
+        settled_sessions: Vec<String>,
+    },
     Activate,
     Checkpoint {
         active_ms: u64,
@@ -478,6 +501,48 @@ fn apply(run: &mut Run, change: Change) -> Result<()> {
     let mut session_receipt = None;
     let mut settlement = None;
     let kind = match change {
+        Change::Hold { active_ms }
+            if !matches!(
+                run.phase,
+                Phase::Closed | Phase::RecoveryRequired | Phase::Paused
+            ) =>
+        {
+            if active {
+                run.clock.charge(active_ms)?;
+                run.clock.uncertain = true;
+            } else if active_ms != run.clock.active_sample_ms {
+                return Err(invalid("inactive uncertain interval cannot be charged"));
+            }
+            run.generation = run
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| invalid("generation exhausted"))?;
+            run.phase = Phase::RecoveryRequired;
+            run.wait_reason = None;
+            EventKind::RecoveryRequired
+        }
+
+        Change::AbandonInterrupted { settled_sessions }
+            if run.phase == Phase::RecoveryRequired && run.admission.purpose == Purpose::Build =>
+        {
+            let asserted: std::collections::BTreeSet<_> = settled_sessions.iter().collect();
+            if asserted.len() != settled_sessions.len() || asserted != run.sessions.keys().collect()
+            {
+                return Err(invalid("abandon requires every exact attributed session"));
+            }
+            run.generation = run
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| invalid("generation exhausted"))?;
+            run.clock.worked_ms = run.clock.worked_ms.max(run.admission.limits.working_ms);
+            run.clock.uncertain = true;
+            run.phase = Phase::Closed;
+            run.wait_reason = None;
+            run.outcome = Some(Outcome::Abandoned);
+            settlement = Some(settled_sessions);
+            EventKind::BuildAbandoned
+        }
+
         Change::Activate
             if run.phase == Phase::Reserved
                 && run
@@ -499,8 +564,14 @@ fn apply(run: &mut Run, change: Change) -> Result<()> {
             run.phase = Phase::Waiting;
             EventKind::Waiting
         }
-        Change::Pause { active_ms } if active || run.phase == Phase::Waiting => {
-            if active {
+        Change::Pause { active_ms }
+            if active
+                || run.phase == Phase::Waiting
+                || run.phase == Phase::Reserved
+                    && run.admission.purpose == Purpose::Build
+                    && run.sessions.is_empty() =>
+        {
+            if active || run.phase == Phase::Reserved {
                 run.clock.charge(active_ms)?;
             } else if active_ms != run.clock.active_sample_ms {
                 return Err(invalid("waiting time cannot be charged"));
@@ -525,8 +596,9 @@ fn apply(run: &mut Run, change: Change) -> Result<()> {
                 .ok_or_else(|| invalid("generation overflow"))?;
             run.clock.active_sample_ms = 0;
             run.wait_reason = None;
-            run.phase = if run.wrap_requested || run.spendable_ms() <= run.admission.limits.wrap_ms
-            {
+            run.phase = if run.admission.purpose == Purpose::Build && run.sessions.is_empty() {
+                Phase::Reserved
+            } else if run.wrap_requested || run.spendable_ms() <= run.admission.limits.wrap_ms {
                 Phase::WrappingUp
             } else {
                 Phase::Active
@@ -552,7 +624,9 @@ fn apply(run: &mut Run, change: Change) -> Result<()> {
             EventKind::WrapRequested
         }
         Change::RecordSession { session_id, role }
-            if matches!(run.phase, Phase::Reserved | Phase::Active) =>
+            if matches!(run.phase, Phase::Reserved | Phase::Active)
+                || run.phase == Phase::WrappingUp
+                    && matches!(role, SessionRole::LeadTurn { .. }) =>
         {
             bounded(&session_id, 256)?;
             if run.sessions.contains_key(&session_id) || run.sessions.len() >= MAX_SESSIONS {
@@ -569,7 +643,11 @@ fn apply(run: &mut Run, change: Change) -> Result<()> {
             outcome,
             settled_sessions,
         } if !matches!(run.phase, Phase::Closed | Phase::RecoveryRequired) => {
-            if active {
+            if active
+                || run.phase == Phase::Reserved
+                    && run.admission.purpose == Purpose::Build
+                    && run.sessions.is_empty()
+            {
                 run.clock.charge(active_ms)?;
             } else if active_ms != run.clock.active_sample_ms {
                 return Err(invalid("inactive time cannot be charged"));
@@ -617,15 +695,28 @@ fn validate_event(event: &JournalEvent, run: &Run) -> Result<()> {
                 && state.clock == ClockState::default()
                 && !state.wrap_requested
         }
-        EventKind::Activated | EventKind::Checkpoint | EventKind::Resumed => {
+        EventKind::Activated | EventKind::Checkpoint => {
             matches!(state.phase, Phase::Active | Phase::WrappingUp)
+        }
+        EventKind::Resumed => {
+            matches!(state.phase, Phase::Active | Phase::WrappingUp)
+                || state.phase == Phase::Reserved && run.admission.purpose == Purpose::Build
         }
         EventKind::Waiting => state.phase == Phase::Waiting,
         EventKind::Paused | EventKind::PausedAdopted => state.phase == Phase::Paused,
         EventKind::WrapRequested => state.phase == Phase::WrappingUp && state.wrap_requested,
-        EventKind::SessionReceipt => matches!(state.phase, Phase::Reserved | Phase::Active),
+        EventKind::SessionReceipt => {
+            matches!(state.phase, Phase::Reserved | Phase::Active)
+                || state.phase == Phase::WrappingUp
+                    && matches!(
+                        &event.session_receipt,
+                        Some((_, SessionRole::LeadTurn { .. }))
+                    )
+        }
         EventKind::RecoveryRequired => state.phase == Phase::RecoveryRequired,
-        EventKind::Closed | EventKind::CoordinatorReconciled => state.phase == Phase::Closed,
+        EventKind::Closed | EventKind::CoordinatorReconciled | EventKind::BuildAbandoned => {
+            state.phase == Phase::Closed
+        }
     };
     if !phase_ok
         || state.canonical_root != run.canonical_root
@@ -650,8 +741,13 @@ fn validate_event(event: &JournalEvent, run: &Run) -> Result<()> {
         || (event.kind == EventKind::SessionReceipt) != event.session_receipt.is_some()
         || matches!(
             event.kind,
-            EventKind::Closed | EventKind::CoordinatorReconciled
+            EventKind::Closed | EventKind::CoordinatorReconciled | EventKind::BuildAbandoned
         ) != event.settled_sessions.is_some()
+        || (event.kind == EventKind::BuildAbandoned
+            && (run.admission.purpose != Purpose::Build
+                || state.outcome != Some(Outcome::Abandoned)
+                || state.clock.worked_ms < run.admission.limits.working_ms
+                || !state.clock.uncertain))
         || (event.kind == EventKind::CoordinatorReconciled
             && (run.admission.purpose != Purpose::Coordinator
                 || state.outcome != Some(Outcome::Abandoned)
@@ -676,7 +772,7 @@ fn validate_event(event: &JournalEvent, run: &Run) -> Result<()> {
     Ok(())
 }
 
-fn validate_progress(prior: &JournalEvent, next: &JournalEvent) -> Result<()> {
+fn validate_progress(prior: &JournalEvent, next: &JournalEvent, purpose: Purpose) -> Result<()> {
     let before = &prior.state;
     let after = &next.state;
     let generation_change = matches!(
@@ -685,18 +781,32 @@ fn validate_progress(prior: &JournalEvent, next: &JournalEvent) -> Result<()> {
             | EventKind::RecoveryRequired
             | EventKind::PausedAdopted
             | EventKind::CoordinatorReconciled
+            | EventKind::BuildAbandoned
     );
     let from_ok = match next.kind {
         EventKind::Reserved => false,
         EventKind::Activated => before.phase == Phase::Reserved,
         EventKind::Checkpoint => matches!(before.phase, Phase::Active | Phase::WrappingUp),
         EventKind::Waiting => before.phase == Phase::Active,
-        EventKind::Paused | EventKind::WrapRequested => matches!(
+        EventKind::Paused => {
+            matches!(
+                before.phase,
+                Phase::Active | Phase::WrappingUp | Phase::Waiting
+            ) || before.phase == Phase::Reserved && purpose == Purpose::Build
+        }
+        EventKind::WrapRequested => matches!(
             before.phase,
             Phase::Active | Phase::WrappingUp | Phase::Waiting
         ),
         EventKind::Resumed => matches!(before.phase, Phase::Paused | Phase::Waiting),
-        EventKind::SessionReceipt => matches!(before.phase, Phase::Reserved | Phase::Active),
+        EventKind::SessionReceipt => {
+            matches!(before.phase, Phase::Reserved | Phase::Active)
+                || before.phase == Phase::WrappingUp
+                    && matches!(
+                        &next.session_receipt,
+                        Some((_, SessionRole::LeadTurn { .. }))
+                    )
+        }
         EventKind::RecoveryRequired => matches!(
             before.phase,
             Phase::Reserved | Phase::Active | Phase::Waiting | Phase::WrappingUp
@@ -704,17 +814,25 @@ fn validate_progress(prior: &JournalEvent, next: &JournalEvent) -> Result<()> {
         EventKind::PausedAdopted => before.phase == Phase::Paused,
         EventKind::Closed => !matches!(before.phase, Phase::Closed | Phase::RecoveryRequired),
         EventKind::CoordinatorReconciled => before.phase != Phase::Closed,
+        EventKind::BuildAbandoned => before.phase == Phase::RecoveryRequired,
     };
-    let charged = matches!(before.phase, Phase::Active | Phase::WrappingUp)
+    let charged = (matches!(before.phase, Phase::Active | Phase::WrappingUp)
+        || before.phase == Phase::Reserved
+            && purpose == Purpose::Build
+            && matches!(next.kind, EventKind::Paused | EventKind::Closed))
         && matches!(
             next.kind,
             EventKind::Checkpoint
+                | EventKind::RecoveryRequired
                 | EventKind::Waiting
                 | EventKind::Paused
                 | EventKind::WrapRequested
                 | EventKind::Closed
         );
-    let clock_ok = if charged {
+    let clock_ok = if next.kind == EventKind::BuildAbandoned {
+        after.clock.worked_ms >= before.clock.worked_ms
+            && after.clock.active_sample_ms == before.clock.active_sample_ms
+    } else if charged {
         after
             .clock
             .active_sample_ms
@@ -729,7 +847,10 @@ fn validate_progress(prior: &JournalEvent, next: &JournalEvent) -> Result<()> {
                     before.clock.active_sample_ms
                 }
     };
-    let owner_ok = if next.kind == EventKind::CoordinatorReconciled {
+    let owner_ok = if matches!(
+        next.kind,
+        EventKind::CoordinatorReconciled | EventKind::BuildAbandoned
+    ) {
         true // An explicit owner assertion may settle this runtime or a prior runtime.
     } else if next.kind == EventKind::PausedAdopted {
         before.runtime_owner != after.runtime_owner
@@ -746,6 +867,7 @@ fn validate_progress(prior: &JournalEvent, next: &JournalEvent) -> Result<()> {
     };
     let uncertainty_ok = after.clock.uncertain
         == (before.clock.uncertain
+            || next.kind == EventKind::BuildAbandoned
             || (next.kind == EventKind::RecoveryRequired
                 && matches!(before.phase, Phase::Active | Phase::WrappingUp)));
     if !from_ok

@@ -1,9 +1,17 @@
 use super::*;
 
-pub(super) fn sha(value: &str) -> bool {
+pub(crate) fn sha(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
-pub(super) async fn run(root: &Path, args: &[&str]) -> Result<String> {
+pub(crate) async fn run(root: &Path, args: &[&str]) -> Result<String> {
+    run_with_index(root, args, None).await
+}
+pub(crate) async fn run_index(root: &Path, index: &Path, args: &[&str]) -> Result<String> {
+    run_with_index(root, args, Some(index)).await
+}
+async fn run_with_index(root: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
+    #[cfg(test)]
+    test_barriers::wait(root, args).await;
     use tokio::io::AsyncReadExt as _;
     let mut command = git_command();
     command
@@ -40,6 +48,9 @@ pub(super) async fn run(root: &Path, args: &[&str]) -> Result<String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
     let mut child = command.spawn().map_err(message)?;
     let stdout = child.stdout.take().ok_or("Missing Git output.")?;
     let stderr = child.stderr.take().ok_or("Missing Git diagnostics.")?;
@@ -81,7 +92,8 @@ pub(super) async fn run(root: &Path, args: &[&str]) -> Result<String> {
     }
     String::from_utf8(out).map_err(|_| "Git returned a path that is not UTF-8.".into())
 }
-pub(super) async fn head(root: &Path) -> Result<String> {
+
+pub(crate) async fn head(root: &Path) -> Result<String> {
     let value = run(root, &["rev-parse", "--verify", "HEAD^{commit}"])
         .await?
         .trim()
@@ -91,13 +103,13 @@ pub(super) async fn head(root: &Path) -> Result<String> {
     }
     Ok(value)
 }
-pub(super) async fn branch(root: &Path) -> Result<String> {
+pub(crate) async fn branch(root: &Path) -> Result<String> {
     run(root, &["symbolic-ref", "--quiet", "HEAD"])
         .await
         .map(|s| s.trim().to_owned())
         .map_err(|_| "Choose a named branch before coordinating or landing work.".into())
 }
-pub(super) async fn operations(root: &Path, allowed_merge: Option<&str>) -> Result<()> {
+pub(crate) async fn operations(root: &Path, allowed_merge: Option<&str>) -> Result<()> {
     for marker in [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
@@ -141,7 +153,7 @@ pub(super) async fn operations(root: &Path, allowed_merge: Option<&str>) -> Resu
     Ok(())
 }
 
-pub(super) async fn clean(root: &Path) -> Result<()> {
+pub(crate) async fn clean(root: &Path) -> Result<()> {
     operations(root, None).await?;
     if !run(
         root,
@@ -163,7 +175,7 @@ pub(super) async fn clean(root: &Path) -> Result<()> {
     }
     Ok(())
 }
-pub(super) async fn repository(root: &Path) -> Result<DirectoryIdentity> {
+pub(crate) async fn repository(root: &Path) -> Result<DirectoryIdentity> {
     let top = run(root, &["rev-parse", "--show-toplevel"]).await?;
     if DirectoryIdentity::read(Path::new(top.trim()))? != DirectoryIdentity::read(root)? {
         return Err("Open the repository's own root for Project Coordinator. A nested project must be registered separately.".into());
@@ -175,7 +187,7 @@ pub(super) async fn repository(root: &Path) -> Result<DirectoryIdentity> {
     .await?;
     DirectoryIdentity::read(Path::new(common.trim()))
 }
-pub(super) async fn preserve(root: &Path, thread: Uuid, label: &str, commit: &str) -> Result<()> {
+pub(crate) async fn preserve(root: &Path, thread: Uuid, label: &str, commit: &str) -> Result<()> {
     if !sha(commit)
         || !label
             .bytes()
@@ -194,7 +206,7 @@ pub(super) async fn preserve(root: &Path, thread: Uuid, label: &str, commit: &st
     .await?;
     Ok(())
 }
-pub(super) async fn changed(root: &Path, before: &str, after: &str) -> Result<Vec<String>> {
+pub(crate) async fn changed(root: &Path, before: &str, after: &str) -> Result<Vec<String>> {
     let mut names = run(root, &["diff", "--name-only", "-z", before, after, "--"])
         .await?
         .split('\0')
@@ -220,7 +232,7 @@ pub(super) async fn changed(root: &Path, before: &str, after: &str) -> Result<Ve
     }
     Ok(names)
 }
-pub(super) async fn no_nested(root: &Path) -> Result<()> {
+pub(crate) async fn no_nested(root: &Path) -> Result<()> {
     if run(root, &["ls-files", "--stage", "-z"])
         .await?
         .split('\0')
@@ -240,6 +252,11 @@ pub(super) async fn no_nested(root: &Path) -> Result<()> {
             if seen > 100_000 {
                 return Err("Nested-repository inspection reached its file bound.".into());
             }
+            if item.file_name() == ".git.cadre-backup" {
+                // Retained original administration is deliberately excluded from the parent
+                // tree. It is not an active/invisible nested checkout.
+                continue;
+            }
             if item.file_name() == ".git" {
                 if path != root {
                     return Err("A nested repository was found. It was retained; open that repository separately before coordinating work.".into());
@@ -257,11 +274,32 @@ pub(super) async fn no_nested(root: &Path) -> Result<()> {
 /// Lock HEAD and its branch before touching the index. Git's prepared ref transaction fences
 /// symbolic HEAD changes as well as ref updates; cancellation aborts the transaction and retains
 /// the durable uncertainty marker. A failed index update never publishes a new commit.
-pub(super) async fn fast_forward(
+#[cfg(test)]
+pub(crate) async fn fast_forward(
     root: &Path,
     before: &str,
     after: &str,
     expected_branch: &str,
+) -> Result<()> {
+    fast_forward_admitted(root, before, after, expected_branch, None).await
+}
+#[cfg(test)]
+pub(crate) async fn fast_forward_admitted(
+    root: &Path,
+    before: &str,
+    after: &str,
+    expected_branch: &str,
+    admission: Option<&(dyn Fn() -> Result<()> + Send + Sync)>,
+) -> Result<()> {
+    fast_forward_converted_admitted(root, before, after, expected_branch, admission, None).await
+}
+pub(crate) async fn fast_forward_converted_admitted(
+    root: &Path,
+    before: &str,
+    after: &str,
+    expected_branch: &str,
+    admission: Option<&(dyn Fn() -> Result<()> + Send + Sync)>,
+    mut conversion: Option<&mut super::nested::Landing>,
 ) -> Result<()> {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -329,8 +367,18 @@ pub(super) async fn fast_forward(
                 .into(),
         );
     }
-    clean(root).await?;
-    run(root, &["read-tree", "-m", "-u", before, after]).await?;
+    if let Some(nested) = &conversion { nested.validate(root).await?; }
+    else { clean(root).await?; }
+    if let Some(admit) = admission { admit()?; }
+    let index_before = if let Some(nested) = &mut conversion {
+        nested.install_conversion(root, admission).await?;
+        nested.conversion().to_owned()
+    } else { before.to_owned() };
+    run(root, &["read-tree", "-m", "-u", &index_before, after]).await?;
+    if let Some(nested) = &mut conversion {
+        super::nested::fault(root, "files-written")?;
+        nested.files_installed()?;
+    }
     // Git writers require index.lock. Acquire it after read-tree, then validate both index and
     // worktree while retaining the lock through ref publication.
     let index = run(root, &["rev-parse", "--path-format=absolute", "--git-path", "index"]).await?;
@@ -374,7 +422,7 @@ pub(super) async fn fast_forward(
     Ok(())
 }
 
-pub(super) async fn administration(root: &Path) -> Result<DirectoryIdentity> {
+pub(crate) async fn administration(root: &Path) -> Result<DirectoryIdentity> {
     let path = run(root, &["rev-parse", "--absolute-git-dir"]).await?;
     DirectoryIdentity::read(Path::new(path.trim()))
 }
@@ -399,4 +447,80 @@ fn git_command() -> tokio::process::Command {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null");
     command
+}
+
+/// A per-root scheduling barrier for race regressions. It does not change Git's production
+/// flags (notably disabled hooks/fsmonitor), command result, filesystem or process environment.
+#[cfg(test)]
+pub(crate) mod test_barriers {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, OnceLock,
+    };
+    use tokio::sync::Notify;
+    struct State {
+        command: String,
+        nth: usize,
+        calls: AtomicUsize,
+        reached: Notify,
+        released: Notify,
+    }
+    fn registry() -> &'static Mutex<HashMap<PathBuf, Arc<State>>> {
+        static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Arc<State>>>> = OnceLock::new();
+        REGISTRY.get_or_init(Mutex::default)
+    }
+    pub struct Barrier {
+        root: PathBuf,
+        state: Arc<State>,
+    }
+    impl Barrier {
+        pub fn install(root: &Path, nth_status: usize) -> Self {
+            Self::install_command(root, "status", nth_status)
+        }
+        pub fn install_command(root: &Path, command: &str, nth: usize) -> Self {
+            let root = root.canonicalize().unwrap();
+            let state = Arc::new(State {
+                command: command.into(),
+                nth,
+                calls: AtomicUsize::new(0),
+                reached: Notify::new(),
+                released: Notify::new(),
+            });
+            assert!(registry()
+                .lock()
+                .unwrap()
+                .insert(root.clone(), state.clone())
+                .is_none());
+            Self { root, state }
+        }
+        pub async fn reached(&self) {
+            self.state.reached.notified().await;
+        }
+        pub fn release(&self) {
+            self.state.released.notify_one();
+        }
+    }
+    impl Drop for Barrier {
+        fn drop(&mut self) {
+            registry().lock().unwrap().remove(&self.root);
+            self.release();
+        }
+    }
+    pub(super) async fn wait(root: &Path, args: &[&str]) {
+        let Ok(root) = root.canonicalize() else {
+            return;
+        };
+        let state = registry().lock().unwrap().get(&root).cloned();
+        if let Some(state) = state {
+            if !args.contains(&state.command.as_str()) {
+                return;
+            }
+            if state.calls.fetch_add(1, Ordering::SeqCst) + 1 == state.nth {
+                state.reached.notify_one();
+                state.released.notified().await;
+            }
+        }
+    }
 }
