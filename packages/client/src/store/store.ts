@@ -180,6 +180,8 @@ export interface TakeoverStop {
 
 export interface SendFailure {
   sessionId: string;
+  /** Correlates a single failed input; aggregate or command notices omit it. */
+  clientMsgId?: string;
   /** What did not take effect, in the user's terms ("Your message", "Your keystrokes"). */
   what: string;
   /** The exact text that was typed, when there was one. */

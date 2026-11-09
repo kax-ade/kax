@@ -432,6 +432,18 @@ impl ForwarderHost for RelayProjectHost {
         caller: &'a Caller,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            if let ClientCommand::ProjectInspectCmd(cmd) = &command {
+                if (self.role_for)(caller) != Some(Role::Owner) {
+                    caller.reply(vcs_error(
+                        "Only the machine owner can inspect unregistered folders.",
+                        Some(cmd.request_id.clone()),
+                        &self.now,
+                    ));
+                    return;
+                }
+                caller.reply(crate::game_inspect::answer(&self.projects, cmd).await);
+                return;
+            }
             let Some(project_command) = project_command(&command) else {
                 // Awaited, not spawned, for the reason `RelayFsHost` gives: `ForwarderHost::handle`
                 // is async precisely so one connection's commands stay in arrival order.
@@ -724,6 +736,45 @@ mod tests {
             path: path.display().to_string(),
             request_id: Some(request_id.to_string()),
         })
+    }
+
+    #[tokio::test]
+    async fn folder_inspection_is_owner_only_read_only_and_correlated() {
+        let state = tempdir("inspect-state");
+        let folder = tempdir("inspect-folder");
+        std::fs::write(folder.join("project.godot"), "original").unwrap();
+        let manager = manager();
+        manager.set_machine_owner("u-owner");
+        let projects = project_manager(&state);
+        let host = host(&manager, &projects);
+        let command = || {
+            ClientCommand::ProjectInspectCmd(cadre_protocol::generated::ProjectInspectCmd {
+                r#type: "project.inspect".to_string(),
+                machine_id: "m1".to_string(),
+                path: folder.display().to_string(),
+                request_id: "inspect-request".to_string(),
+            })
+        };
+        let denied = Arc::new(Wire::default());
+        host.handle(command(), &denied.caller("untrusted")).await;
+        assert_eq!(denied.errors().len(), 1);
+        assert!(
+            matches!(&denied.events.lock().unwrap()[0], DaemonEvent::SessionEvent(event) if event.request_id.as_deref() == Some("inspect-request"))
+        );
+        let owner = Arc::new(Wire::default());
+        host.handle(command(), &owner.caller("u-owner")).await;
+        assert!(
+            matches!(&owner.events.lock().unwrap()[0], DaemonEvent::ProjectInspectResult(result)
+            if result.request_id == "inspect-request" && result.inspection.as_ref().is_some_and(|inspection| serde_json::to_value(&inspection.candidates[0]).unwrap()["engine"] == "godot"))
+        );
+        assert!(projects.list_projects().is_empty());
+        assert!(!state.join("state.json").exists());
+        assert_eq!(
+            std::fs::read_to_string(folder.join("project.godot")).unwrap(),
+            "original"
+        );
+        let _ = std::fs::remove_dir_all(state);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// **The defect this module exists to remove.** `project.add` over a binding was dropped without

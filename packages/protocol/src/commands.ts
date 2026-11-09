@@ -733,6 +733,11 @@ export const RoleGrant = z.object({
 export type RoleGrantMsg = z.infer<typeof RoleGrant>;
 
 export const ProjectListCmd = z.object({ type: z.literal("project.list") });
+/** Read-only owner-only preview of registration and game roots. Runs no project hooks. */
+export const ProjectInspectCmd = z.object({
+  type: z.literal("project.inspect"), machineId: MachineId,
+  path: z.string().min(1).max(32768), requestId: RequestId,
+});
 export const ProjectAddCmd = z.object({
   type: z.literal("project.add"),
   machineId: MachineId,
@@ -1401,6 +1406,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   ShellClaim,
   ShellClose,
   ProjectListCmd,
+  ProjectInspectCmd,
   ProjectAddCmd,
   // Additive (#1382): a daemon that predates it answers nothing, and the import page's deadline
   // reads that as "no verdicts" — the list it drew before this command existed.

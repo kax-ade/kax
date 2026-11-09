@@ -1,6 +1,8 @@
 {
   "cadre.game-ideas.editor": {
-    "plugin": "cadre.game-ideas", "entry": "game-ideas.html", "package": "@cadre/game-ideas-plugin"
+    "plugin": "cadre.game-ideas",
+    "entry": "game-ideas.html",
+    "package": "@cadre/game-ideas-plugin"
   },
   "plugin-frame-loader": {
     "entry": "plugin-frame-loader.html",
@@ -84,5 +86,10 @@
     "plugin": "cadre.unreal-datatable",
     "entry": "unreal-datatable.html",
     "package": "@cadre/unreal-datatable-plugin"
+  },
+  "cadre.game-library.editor": {
+    "plugin": "cadre.game-library",
+    "entry": "game-library.html",
+    "package": "@cadre/game-library-plugin"
   }
 }

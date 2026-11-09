@@ -8,6 +8,7 @@ import type {
   CheckoutCreateRequest,
   ClientCommandMsg,
   FolderVerdictMsg,
+  ProjectInspectResultMsg,
   ConfigEditRequestMsg,
   EnvironmentIssueMsg,
   EnvironmentUndoMsg,
@@ -882,6 +883,7 @@ export interface Controller {
    * Rejects on a daemon that predates the command, for the reason {@link readMachineModels} gives;
    * the import page reads that as "no verdicts".
    */
+  inspectProject(machineId: string, path: string): Promise<ProjectInspectResultMsg>;
   vetFolders(machineId: string, paths: readonly string[]): Promise<FolderVerdictMsg[]>;
   /**
    * Ask one machine what is wrong with its agents' setup that only it can see (#1380): MCP servers
@@ -2367,7 +2369,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         ...(effort === undefined ? {} : { effort }),
         ...(replyLanguage === undefined ? {} : { replyLanguage }),
       },
-      { sessionId, failure: () => undelivered(sessionId, text, pluginOrigin, undefined, mentions) },
+      { sessionId, failure: () => ({ ...undelivered(sessionId, text, pluginOrigin, undefined, mentions), clientMsgId }) },
     );
     // A person's turn only: a plugin's is not theirs to resend (see `undelivered`), and a fork
     // draft keeps its own copy until its `inputAccepted` arrives.
@@ -4098,6 +4100,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /** The `project.vetFolders` questions in flight, by `requestId` (#1382). Its own map, as {@link pendingName}. */
+  const pendingProjectInspect = new Map<string, Pending<ProjectInspectResultMsg>>();
+
   const pendingVet = new Map<string, Pending<FolderVerdictMsg[]>>();
 
   function settleVet(requestId: string, folders: FolderVerdictMsg[]): void {
@@ -5036,6 +5040,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingModels,
         pendingName,
         pendingVet,
+        pendingProjectInspect,
         pendingEnvironment,
         pendingNode,
         pendingComputerUse,
@@ -5430,6 +5435,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "vcs.status.result") {
       settleVcs(pendingVcsStatus, event);
     }
+    if (event.type === "project.inspect.result") {
+      const entry = pendingProjectInspect.get(event.requestId);
+      if (entry?.machineId === event.machineId) {
+        pendingProjectInspect.delete(event.requestId); clearTimeout(entry.timer); entry.resolve(event);
+      }
+    }
     if (event.type === "project.vetFolders.result") {
       settleVet(event.requestId, event.folders);
     }
@@ -5624,6 +5635,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           || failName(event.requestId, reason)
           // The import page's folder check (#1382), refused through `models::refusal` on the
           // same sentinel when a relay caller is not the owner.
+          || (() => {
+            const entry = pendingProjectInspect.get(event.requestId);
+            if (!entry) return false;
+            pendingProjectInspect.delete(event.requestId); clearTimeout(entry.timer); entry.reject(new Error(reason)); return true;
+          })()
           || failVet(event.requestId, reason)
           // The environment check and its fixes (#1380), refused through `models::refusal` too.
           || failEnvironment(event.requestId, reason)
@@ -5679,7 +5695,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           */
           store.getState().setSendFailure(
             refused.sessionId,
-            undelivered(refused.sessionId, refused.text, refused.pluginOrigin, refusalReason(message)),
+            { ...undelivered(refused.sessionId, refused.text, refused.pluginOrigin, refusalReason(message)), clientMsgId: event.requestId },
           );
         }
       } else if (!modelsRefused && event.sessionId === VCS_SESSION_ID) {
@@ -7515,6 +7531,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     readMachineModels(machineId) {
       return askModels(machineId, `machine.models.read ${machineId}`, (requestId) => ({ type: "machine.models.read", machineId, requestId }));
+    },
+    inspectProject(machineId, path) {
+      return new Promise<ProjectInspectResultMsg>((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => { pendingProjectInspect.delete(requestId); reject(new Error("Folder inspection timed out. Reopen with an up-to-date daemon.")); }, Math.max(fsTimeoutMs, 30_000));
+        pendingProjectInspect.set(requestId, { resolve, reject, timer, machineId });
+        if (!engine.send({ type: "project.inspect", machineId, path, requestId })) {
+          pendingProjectInspect.delete(requestId); clearTimeout(timer); reject(new Error("No connection to inspect this machine."));
+        }
+      });
     },
     vetFolders(machineId, paths) {
       return new Promise<FolderVerdictMsg[]>((resolve, reject) => {

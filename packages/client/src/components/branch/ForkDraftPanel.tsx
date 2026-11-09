@@ -85,9 +85,9 @@ export function ForkDraftPanel({ id }: { id: string }) {
   const failure = useSessionState((s) => targetSessionId === undefined ? undefined : s.sendFailures.get(targetSessionId));
   useEffect(() => {
     const current = store.getState().forkDrafts[id];
-    // SendFailure contains only this client's sends. Command failures have no draft; a message
-    // failure must also restore the text submitted by this fork, not another pane's message.
-    if (failure !== undefined && current?.submittedText !== undefined && failure.draft === current.submittedText) {
+    // Recovered inputs must retain their pending marker for another pane's same-text failure.
+    if (failure !== undefined && current?.submittedText !== undefined && failure.draft === current.submittedText
+      && (current.rewind === undefined || (current.clientMsgId !== undefined && failure.clientMsgId === current.clientMsgId))) {
       store.getState().setForkDraft(id, { ...current, submittedText: undefined, error: failure.reason });
     }
   }, [failure, id, store]);

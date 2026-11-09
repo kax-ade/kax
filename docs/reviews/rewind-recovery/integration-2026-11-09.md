@@ -109,3 +109,22 @@ All later updates preserve that operation. A different operation gets a differen
 key; no caller replaces its requestId under an existing key. This hypothesis
 requires an artificial store mutation absent from the actual workflow. The
 reviewer was not given that dialog caller in the correction-only material.
+
+Current-main integration adds the reviewed Library feature and pins reachable
+plugin main 0ccea812. Regeneration measured 649 definitions and 706 Rust types.
+The full workspace typecheck exposed an older transport omission: reply terminal
+commands without sessionId reached the session-scoped default. All six reply
+terminal commands are now refused by the pool, matching the documented local-only
+contract. A known-remote-session regression failed before the fix; all 60 transport
+cases then passed. An initial review handoff rendered the diff as a PowerShell
+array placeholder; that review is not implementation evidence. The corrected
+handoff included the actual diff and current sources.
+
+That integration review confirmed one further delivery defect: a session-wide
+send failure from another pane with identical text could clear a recovered input's
+pending marker. Single-input failures now retain clientMsgId at transport refusal
+and correlated daemon refusal. Recovered drafts require exact message identity
+as well as text before unlocking. Aggregate notices omit that identity. Three
+regressions failed before the fix; restored focused coverage passed 82 cases.
+The independent correction review found no further concrete defect in the pasted
+hunks and source. Neither review ran commands or tests.
