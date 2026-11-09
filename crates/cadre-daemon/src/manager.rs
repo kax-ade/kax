@@ -272,6 +272,8 @@ pub struct PtyTuning {
 
 /// Everything injected. Held behind an `Arc` so a timer callback can read it without the state lock.
 pub struct Deps {
+    /// Native-only adapter acceptance observer; never fed from public DaemonEvent.
+    pub input_observer: Option<Arc<dyn crate::input_provenance::InputObserver>>,
     pub registry: Arc<AdapterRegistry>,
     pub now: Clock,
     pub new_id: IdGen,
@@ -455,6 +457,7 @@ impl Deps {
     pub fn new(registry: Arc<AdapterRegistry>) -> Self {
         Self {
             registry,
+            input_observer: None,
             now: Arc::new(|| {
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
             }),

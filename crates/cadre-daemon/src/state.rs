@@ -1874,6 +1874,7 @@ impl State {
                 ..SessionOptions::default()
             },
         );
+        self.invalidate_input(session_id);
         self.sessions.insert(session_id.to_string(), session);
         if resumed.is_none() {
             // The success half of the spawn correlation. Consumed here for the same reason a refusal
@@ -2774,6 +2775,7 @@ impl State {
         else {
             return;
         };
+        self.finish_input(message.input_delivery.as_ref(), true);
         let mut data = crate::automation::user_message_author(
             &message.user_id,
             &message.name,
@@ -3055,6 +3057,7 @@ impl State {
         if known != Some(epoch) {
             return None;
         }
+        self.invalidate_input(session_id);
         // The CLI exited on its own — a human typing `/exit`, or a crash. Nothing else would retire
         // its terminal: `stop` is what disposes bridges, and a client that never calls it would be
         // left with a bridge holding subscribers for a process that is gone, and a spinner animating
