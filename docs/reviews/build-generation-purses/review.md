@@ -97,3 +97,93 @@ The final command explicitly uses `--poolOptions.forks.maxForks=2` and
 `--poolOptions.forks.minForks=1`; actual process inspection confirmed two worker
 children. These aborted attempts are not reported as completed suites.
 The separate native-preview Node suite passed 11/11.
+
+## Completed full client and browser runs
+
+The complete repeat at `5cbfba845bcc90cccad27602e7a8fe2745d4b8b0` passed all
+579 test files: 8,432 tests passed and 33 skipped (417.03 seconds). It used the
+immutable CLI `/tmp/cadre-g28-exact-8d6d259c`, built from product source
+`8d6d259ce34868c8d80e4683e95cf1f03ffb3cd2`; the later commit changed only the
+confirmation assertion and review evidence. Rust source recency was checked before
+these runs. Binary SHA-256: `b9ca184d9311b60c52e00c9b59a66b44ad3ab9241703ee548c9e139e78ce8782`.
+
+A later source-blob audit compared that exact commit with the final worktree:
+`build_execution/funding.rs`, `gear_zero_allowance.rs` and
+`gear_zero_generation.rs` are byte-identical. The CLI therefore already included
+both native checkout-identity and post-lease stop-admission guards. Every later
+tracked change is a test or review-evidence correction; product source and the
+plugin gitlink are unchanged. This comparison supplements the recency check made
+before the client/browser runs.
+
+The complete Chromium project at that same source passed 1,189 tests, with five
+skipped and zero failed (13.7 minutes). The separate timing project passed its one
+case (22.6 seconds); title frames measured 10.9ms against the existing 30ms ceiling.
+Client/browser runs were idle during timing; another worktree's native workspace
+run was still active. The measured timing case passed without a repeat.
+
+All four final renders were visually inspected after the complete browser run:
+[wide confirmation](./allowance-confirm-light.png),
+[narrow confirmation](./allowance-confirm-dark.png),
+[wide allowance panel](./allowance-panel-light.png), and
+[narrow allowance panel](./allowance-panel-dark.png). The host confirmation names
+the generation budget/account and identifies the exact native build/project/owner/
+machine. The narrow panel wraps long identities and controls without horizontal
+page overflow. All service requests in these fixtures use fake accounts and HTTP.
+
+## Native guard falsification
+
+A further native regression replaces a worker checkout directory while retaining
+its original inode elsewhere. Read-only funding rejects the replacement and admits
+the restored original. All three funding cases passed before mutation.
+
+Each mutation was compiled and produced its intended test failure before the
+source was restored: omitting the worker-directory inode check admitted a replaced
+checkout; omitting the post-lease admission check crossed the stop fence; omitting
+the finite remaining-balance check allowed two workers to spend the last ten coins.
+These were assertion failures in running tests, not compiler failures. After all
+mutations were removed, funding passed 3/3 and generation passed 15/15. The exact
+canonical build-session and host machine-target guards were separately falsified
+as recorded above. A fresh inline Codex review of the added checkout regression,
+fixture and evidence returned no concrete defect.
+
+The first complete workspace run executed 172 suites: 5,525 passed, one failed and
+53 ignored. Its sole failure was the bundled-plugin test's expected sorted roster:
+`cadre.game-build` was placed after `cadre.game-library`, although the loader sorts
+it before `cadre.game-design`. The expected order was corrected without changing
+the loader or plugin set. The corrected focused case passed 1/1. A fresh inline
+Codex review of the exact correction, surrounding loader test and evidence returned
+None; no finding was rejected or left untriaged.
+
+The second complete native run again had 5,525 passed, one failed and 53 ignored.
+The corrected plugin roster passed; this run instead timed out at the inherited
+manual-landing test's three-second barrier wait. The same exact compiled test
+passed in isolation in 60.73 seconds. The full cadred target took 145.97 seconds
+in the loaded repeat versus 95.61 seconds in the initial run. That fixture left
+only one second before starting landing, but its third-status barrier is reached
+after the first elapsed guard, so a correct early refusal could prevent the
+barrier being reached under load.
+
+The fixture now leaves ten seconds before admission, waits at most fifteen seconds
+for its actual status barrier, then holds the barrier for 10.1 seconds to exhaust
+that budget. Its assertions now distinguish rejection after preview from rejection
+at the final Git mutation boundary. Product clock, guards and budgets are unchanged.
+The corrected five-case fixture passed in 84.01 seconds. A fresh inline Codex
+review of the exact fixture, production guard context and evidence returned None.
+Each elapsed guard was then removed independently, with the fixture narrowed to
+its corresponding ceiling/status case. Both variants compiled, reached their
+actual barriers and failed the intended assertion. Omitting the post-preview
+comparison moved rejection to the final mutation boundary and failed the precise
+location assertion. Omitting the final mutation comparison allowed a synthetic
+landing and failed `unwrap_err` on the unexpected success. Neither timeout nor
+compilation failure was accepted as falsification. Product and fixture bytes were
+restored after each variant. The full restored five-case test passed in 58.24
+seconds.
+
+The final complete native workspace passed all 172 suites: 5,526 tests passed,
+zero failed and 53 were ignored (248.08 seconds, four test threads). It used the
+fresh locally built Go relay; `CADRE_LIVE_RELAY` was unset, so the live-relay suites
+were exercised. Relay binary SHA-256:
+`162b5d803ea5684b6fe3aaacf26c51e3a699f7aee4148274229f5851b7fa7329`.
+Workspace and Tauri formatting and all-target/all-feature Clippy passed through
+`pnpm lint:rust` (52.70 seconds). Final documentation links and whitespace checks
+also passed. No production source changed in this validation follow-up.
