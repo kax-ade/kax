@@ -184,6 +184,8 @@ pub fn list_scenes(root: &Path, project_id: &str) -> StudioResult<Value> {
 const VALUES_MAX_BYTES: u64 = 256 * 1024;
 const VALUES_MAX_GROUPS: usize = 128;
 const VALUES_MAX_PER_GROUP: usize = 512;
+const VALUES_MAX_ID_CHARS: usize = 64;
+const VALUES_MAX_VALUE_CHARS: usize = 4 * 1024;
 
 fn bounded_label(value: Option<&Value>, max: usize) -> Option<String> {
     let text = value?
@@ -196,6 +198,17 @@ fn bounded_label(value: Option<&Value>, max: usize) -> Option<String> {
 
 fn value_data(value: &Value) -> bool {
     value.is_string() || value.is_boolean() || value.as_f64().is_some_and(f64::is_finite)
+}
+
+fn bounded_id(value: &str) -> String {
+    value.chars().take(VALUES_MAX_ID_CHARS).collect()
+}
+
+fn bounded_value(value: &Value) -> Value {
+    match value {
+        Value::String(value) => Value::String(value.chars().take(VALUES_MAX_VALUE_CHARS).collect()),
+        _ => value.clone(),
+    }
 }
 
 /// Read a game's optional tuning values without executing its code. The file is intentionally
@@ -216,6 +229,12 @@ pub fn values(root: &Path, project_id: &str) -> StudioResult<Value> {
             return Ok(json!({"file":relative,"groups":[],"problem":"too-large"}));
         }
         let bytes = std::fs::read(&path).map_err(io_error)?;
+        // The metadata check above prevents ordinary oversized reads. Recheck the
+        // bytes because the owner can replace or grow the file between metadata
+        // and read; never parse or return an over-cap snapshot.
+        if bytes.len() as u64 > VALUES_MAX_BYTES {
+            return Ok(json!({"file":relative,"groups":[],"problem":"too-large"}));
+        }
         let version = Sha256::digest(&bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
@@ -254,8 +273,9 @@ pub fn values(root: &Path, project_id: &str) -> StudioResult<Value> {
                 let Some(value) = value.filter(|value| value_data(value)) else {
                     continue;
                 };
+                let value = bounded_value(value);
                 let mut row = json!({
-                    "path": format!("{group_id}.{key}"), "key": key, "value": value,
+                    "path": format!("{}.{}", bounded_id(group_id), bounded_id(key)), "key": bounded_id(key), "value": value,
                     "name": bounded_label(meta.and_then(|m| m.get("name")), 60),
                     "unit": bounded_label(meta.and_then(|m| m.get("unit")), 12),
                     "note": bounded_label(meta.and_then(|m| m.get("note")), 300),
@@ -290,12 +310,19 @@ pub fn values(root: &Path, project_id: &str) -> StudioResult<Value> {
                 values.push(row);
             }
             if !values.is_empty() {
-                groups.push(json!({"id":group_id,"name":bounded_label(group.get("name"), 60),"values":values}));
+                groups.push(json!({"id":bounded_id(group_id),"name":bounded_label(group.get("name"), 60),"values":values}));
             }
         }
-        return Ok(
-            json!({"file":relative,"version":version,"groups":groups,"problem":Value::Null}),
-        );
+        let result =
+            json!({"file":relative,"version":version,"groups":groups,"problem":Value::Null});
+        if serde_json::to_vec(&result)
+            .map_or(true, |encoded| encoded.len() > VALUES_MAX_BYTES as usize)
+        {
+            return Ok(
+                json!({"file":relative,"version":version,"groups":[],"problem":"too-large"}),
+            );
+        }
+        return Ok(result);
     }
     Ok(json!({"file":Value::Null,"version":Value::Null,"groups":[],"problem":Value::Null}))
 }
@@ -467,6 +494,44 @@ mod tests {
         )
         .unwrap();
         assert_eq!(values(root.path(), "game").unwrap()["problem"], "too-large");
+    }
+    #[test]
+    fn bounds_untrusted_ids_and_primitive_strings() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("game");
+        std::fs::create_dir_all(project.join("data")).unwrap();
+        std::fs::write(project.join("project.godot"), "config/name=\"Test\"\n").unwrap();
+
+        let group_id = "g".repeat(VALUES_MAX_ID_CHARS + 20);
+        let key = "k".repeat(VALUES_MAX_ID_CHARS + 20);
+        let value = "v".repeat(VALUES_MAX_VALUE_CHARS + 100);
+        let payload = json!({group_id: {"values": {key: {"value": value}}}});
+        std::fs::write(
+            project.join("data/values.json"),
+            serde_json::to_vec(&payload).unwrap(),
+        )
+        .unwrap();
+
+        let result = values(root.path(), "game").unwrap();
+        let group = &result["groups"][0];
+        let row = &group["values"][0];
+        assert_eq!(
+            group["id"].as_str().unwrap().chars().count(),
+            VALUES_MAX_ID_CHARS
+        );
+        assert_eq!(
+            row["key"].as_str().unwrap().chars().count(),
+            VALUES_MAX_ID_CHARS
+        );
+        assert_eq!(
+            row["path"].as_str().unwrap().chars().count(),
+            VALUES_MAX_ID_CHARS * 2 + 1
+        );
+        assert_eq!(
+            row["value"].as_str().unwrap().chars().count(),
+            VALUES_MAX_VALUE_CHARS
+        );
+        assert!(serde_json::to_vec(&result).unwrap().len() <= VALUES_MAX_BYTES as usize);
     }
     #[test]
     fn rejects_traversal_absolute_paths_and_symlink_escapes() {
