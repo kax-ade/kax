@@ -68,7 +68,7 @@ export interface GameBuildSupport extends Pick<GameIdeasSupport, "scope" | "curr
 }
 
 /** The host callbacks only bundled plugins call, built from the boot path's store and controller. */
-export type BundledPluginRuntime = Pick<PluginHostDeps, "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "build">;
+export type BundledPluginRuntime = Pick<PluginHostDeps, "openBuildProofPlayer" | "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "build">;
 
 /** `#bundled-plugins/host`. */
 export interface BundledPluginHost {

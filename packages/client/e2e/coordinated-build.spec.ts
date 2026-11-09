@@ -9,7 +9,7 @@ test("execution frame separates exact check evidence from landing and asks host 
   await view.getByRole("button", { name: "Improve player movement · ready-to-land", exact: true }).click();
   await expect(view.getByRole("heading", { name: "Configured check evidence", exact: true })).toBeVisible();
   await expect(view.locator("pre").filter({ hasText: "smoke: Passed" })).toBeVisible();
-  await expect(view.getByText("Worker completion, integration, command checks and landing are separate facts. Gameplay and visual judge scores remain unmeasured.", { exact: true })).toBeVisible();
+  await expect(view.getByText("Worker completion, integration, command checks and landing are separate facts. Command checks do not measure gameplay or visual quality; native vision appraisals are listed separately below.", { exact: true })).toBeVisible();
   await expect(view.locator("pre").filter({ hasText: "Landed: None" })).toBeVisible();
   await view.locator("pre").filter({ hasText: "Landed: None" }).scrollIntoViewIfNeeded();
   await page.screenshot({ path: "screenshots/coordinated-build-dark.png" });

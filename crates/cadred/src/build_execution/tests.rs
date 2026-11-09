@@ -71,6 +71,7 @@ pub(super) fn record(root: &std::path::Path) -> Record {
         landed: None,
         reviewed_commit: None,
         review: None,
+        judgments: vec![],
         worked_ms: 0,
         message: "Prepared".into(),
         events: vec![],
