@@ -35,6 +35,8 @@ is **experimental** in this alpha: see [known limitations](./known-limitations.m
 
 **Game Library** is bundled and enabled through the Plugin Store. Folder review needs an updated daemon with read-only project inspection and machine-owner access. Godot starters require Godot 4 to run; dependency-free Web starters open in a browser. Creating/adopting a game starts no agent. See [Game Library](./user-guide.md#game-library-starters-and-existing-folders).
 
+**Game Design** is an optional bundled plugin. Enable it in the Plugin Store, then open it from a project or chat. It uses the existing Node service runtime and needs a game created or adopted by Game Library (or Game Ideas). No model, account or engine launch is needed to edit files. See [Game Design](./user-guide.md#game-design-in-project-files).
+
 **Game Ideas** is bundled and can be enabled in the Plugin Store. Its text assistance requires an updated daemon advertising idea support and an enabled Claude model in that machine’s **Prompt enhancement** settings. Browsing/editing a brief needs no separate account. A Godot handover creates starter files without launching Godot; install Godot to run the game. See [Game Ideas](./user-guide.md#game-ideas-before-creating-a-project).
 
 To use conversation rewind, update both the desktop app and the engine on the chat's machine.
