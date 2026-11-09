@@ -1,13 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustix::fs::{openat, statat, AtFlags, Dir, FileType, Mode, OFlags, Stat, CWD};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization as _;
+
+mod source;
+pub use source::SourceWatch;
 
 const MAX_FILES: usize = 4096;
 const MAX_ENTRIES: usize = 16_384;
@@ -43,13 +46,15 @@ pub struct Capture {
     pub(super) assets: BTreeMap<String, Asset>,
     pub(super) root: OwnedFd,
     pub(super) info: CaptureInfo,
+    source: SourceWatch,
     _directory: tempfile::TempDir,
 }
 
 impl Capture {
     /// Capture an explicitly chosen built directory in an already authorized
     /// workspace directory handle. The caller must pin and authorize this exact
-    /// handle, not authorize a pathname and reopen it afterward. Blocking I/O:
+    /// handle, not authorize a pathname and reopen it afterward. The policy
+    /// callback must authorize every pinned descendant before it is read. Blocking I/O:
     /// use a bounded blocking job, with cancellation.
     /// Hidden entries are excluded. Symlinks, hard links, devices, oversized
     /// trees and malformed paths fail the entire capture.
@@ -58,6 +63,7 @@ impl Capture {
         directory: &str,
         entry: &str,
         cancelled: &AtomicBool,
+        authorize: &dyn Fn(BorrowedFd<'_>) -> io::Result<()>,
     ) -> io::Result<Self> {
         check_cancelled(cancelled)?;
         let components = relative(directory, true)?;
@@ -73,8 +79,10 @@ impl Capture {
             ));
         }
         let mut source = openat(workspace, ".", DIRECTORY, Mode::empty())?;
+        authorize(source.as_fd())?;
         for component in components {
             source = openat(&source, component, DIRECTORY, Mode::empty())?;
+            authorize(source.as_fd())?;
         }
         let temporary = tempfile::Builder::new()
             .prefix("cadre-web-preview-")
@@ -85,7 +93,9 @@ impl Capture {
             assets: BTreeMap::new(),
             bytes: 0,
             entries: 0,
+            sources: BTreeMap::new(),
             cancelled,
+            authorize,
         };
         builder.visit(&source, "", 0)?;
         if !builder.assets.contains_key(&entry) {
@@ -116,17 +126,25 @@ impl Capture {
             files: builder.assets.len(),
             bytes: builder.bytes,
         };
+        let source = SourceWatch::new(workspace, directory, builder.sources)?;
         let assets = builder.assets;
         Ok(Self {
             assets,
             root,
             info,
+            source,
             _directory: temporary,
         })
     }
 
     pub fn info(&self) -> &CaptureInfo {
         &self.info
+    }
+
+    /// Bounded metadata checks for changes to the captured source. This never
+    /// changes served bytes and does not claim an atomic filesystem snapshot.
+    pub fn source_watch(&self) -> SourceWatch {
+        self.source.clone()
     }
 
     pub(super) fn open(&self, asset: &Asset) -> io::Result<File> {
@@ -147,7 +165,9 @@ struct Builder<'a> {
     assets: BTreeMap<String, Asset>,
     bytes: u64,
     entries: usize,
+    sources: BTreeMap<String, source::Stamp>,
     cancelled: &'a AtomicBool,
+    authorize: &'a dyn Fn(BorrowedFd<'_>) -> io::Result<()>,
 }
 
 impl Builder<'_> {
@@ -155,6 +175,8 @@ impl Builder<'_> {
         if depth > MAX_DEPTH {
             return Err(invalid("The built directory is too deeply nested"));
         }
+        self.sources
+            .insert(prefix.into(), source::stamp(&rustix::fs::fstat(directory)?));
         let mut entries = Dir::read_from(directory)?;
         let mut names = BTreeSet::new();
         while let Some(entry) = entries.read() {
@@ -198,9 +220,11 @@ impl Builder<'_> {
             )?;
             let stat = rustix::fs::fstat(&fd)?;
             validate_opened_asset(&observed, &stat)?;
+            (self.authorize)(fd.as_fd())?;
             match FileType::from_raw_mode(stat.st_mode) {
                 FileType::Directory => self.visit(&fd, &format!("{path}/"), depth + 1)?,
                 FileType::RegularFile => {
+                    self.sources.insert(path.clone(), source::stamp(&stat));
                     if stat.st_size < 0 || stat.st_size as u64 > MAX_FILE {
                         return Err(invalid("A preview asset exceeds 128 MiB"));
                     }

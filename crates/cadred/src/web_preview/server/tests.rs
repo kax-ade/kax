@@ -17,6 +17,7 @@ async fn preview(root: &std::path::Path) -> StaticPreview {
             ".",
             "index.html",
             &AtomicBool::new(false),
+            &|_| Ok(()),
         )
         .unwrap(),
     )
@@ -453,6 +454,7 @@ async fn encoded_hash_entry_names_and_assets_at_depth_limit_are_served() {
         ".",
         "index#1.html",
         &AtomicBool::new(false),
+        &|_| Ok(()),
     )
     .unwrap();
     let mut preview = StaticPreview::start(capture).await.unwrap();
