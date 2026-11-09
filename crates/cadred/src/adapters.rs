@@ -2382,11 +2382,12 @@ mod tests {
         dm::AgentAdapter::start(&bridged, plan("internal-plan"))
             .await
             .expect("trusted plan must keep the selected account and no-tools fence");
-        let seen = inner.starts.lock().unwrap();
-        assert!(seen[0].isolated_provider_account);
-        assert!(seen[0].env["CLAUDE_CONFIG_DIR"].ends_with(&account.id));
-        assert_eq!(seen[0].args["cliArgs"], plan("unused").args["cliArgs"]);
-        drop(seen);
+        {
+            let seen = inner.starts.lock().unwrap();
+            assert!(seen[0].isolated_provider_account);
+            assert!(seen[0].env["CLAUDE_CONFIG_DIR"].ends_with(&account.id));
+            assert_eq!(seen[0].args["cliArgs"], plan("unused").args["cliArgs"]);
+        }
         let mut forged = plan("wire-like-plan");
         forged.tool_free_planning = false;
         assert!(dm::AgentAdapter::start(&bridged, forged).await.is_err());
