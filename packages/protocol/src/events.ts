@@ -1947,6 +1947,21 @@ export function takeoverKind(
   }
 }
 
+/** Folder adoption preview; all paths belong to the addressed machine. */
+export const ProjectInspection = z.object({
+  path: z.string(), registrationRoot: z.string(), vcs: z.string(),
+  candidates: z.array(z.object({ path: z.string(), engine: z.enum(["godot", "web", "unknown"]), markers: z.array(z.string()) })).max(101),
+  nestedRepositories: z.array(z.string()).max(1000),
+  configurationPaths: z.array(z.string()).max(1000),
+  incomplete: z.boolean(), warnings: z.array(z.string()).max(100),
+});
+export type ProjectInspectionMsg = z.infer<typeof ProjectInspection>;
+export const ProjectInspectResult = z.object({
+  type: z.literal("project.inspect.result"), requestId: RequestId, machineId: MachineId,
+  inspection: ProjectInspection.optional(), error: z.string().optional(),
+});
+export type ProjectInspectResultMsg = z.infer<typeof ProjectInspectResult>;
+
 export const ProjectListResult = z.object({ type: z.literal("project.list.result"), projects: z.array(ProjectInfo) });
 export type ProjectListResultMsg = z.infer<typeof ProjectListResult>;
 
@@ -2555,6 +2570,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   ShellClosed,
   ShellError,
   ProjectListResult,
+  ProjectInspectResult,
   ProjectLifecycle,
   WorktreeListResult,
   WorktreeLifecycle,

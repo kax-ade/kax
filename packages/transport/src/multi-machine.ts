@@ -322,6 +322,7 @@ export class MultiMachineTransport implements SessionTransport {
       case "session.list":
         return broadcast(this.clients.values(), command);
       case "project.add":
+      case "project.inspect":
       // Addressed, never broadcast, and the write is the reason: it replaces one machine's custom
       // model ids, so sending it to every client in the pool would configure every machine with the
       // list meant for one. The read is addressed for the symmetric reason — a result carries no
