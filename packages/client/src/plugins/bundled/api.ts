@@ -33,7 +33,7 @@ export type RegisterBundledNativeFrame = (iframe: HTMLIFrameElement, pane: HTMLE
 
 /** What the bundled plugins' bridges are registered with. */
 export interface BundledBridgeDeps {
-  store: { getState(): PluginWriteState };
+  store: { getState(): PluginWriteState; subscribe?(listener: () => void): () => void };
   fileSystemFor: PluginHostDeps["fileSystemFor"];
   pluginWorkspace: PluginWorkspaceOf;
   ideas?: GameIdeasSupport;

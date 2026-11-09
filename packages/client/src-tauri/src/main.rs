@@ -12,6 +12,7 @@ mod godot_play_bridge;
 mod loopback_token;
 // Installed on macOS only, but compiled into every test build: CI runs this crate's tests on
 // Windows, and `menu.rs`'s tests check data, not AppKit.
+mod blender_program_picker;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod menu;
@@ -347,6 +348,11 @@ fn save_recovery_kit(
 /// `async` on a synchronous function is load-bearing, exactly as it is for `save_recovery_kit`:
 /// `blocking_pick_file` deadlocks if it runs on the main thread.
 #[tauri::command(async)]
+fn pick_blender_program(app: tauri::AppHandle) -> Option<String> {
+    blender_program_picker::pick(&app)
+}
+
+#[tauri::command(async)]
 fn pick_plugin_archive(app: tauri::AppHandle) -> Option<String> {
     plugin_archive::pick_plugin_archive(&app)
 }
@@ -450,6 +456,7 @@ fn main() {
             open_external_url,
             save_recovery_kit,
             pick_plugin_archive,
+            pick_blender_program,
             cadre_export_recovery_key,
             studio_export::studio_export_begin,
             studio_export::studio_export_chunk,

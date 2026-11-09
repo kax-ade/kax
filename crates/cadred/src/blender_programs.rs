@@ -134,7 +134,17 @@ impl Programs {
                 ));
             }
         }
-        self.discover_at(&locations)
+        let warning = match super::installer::candidate(self.directory.parent().unwrap()) {
+            Ok(Some(candidate)) => {
+                locations.push((candidate, "private official"));
+                None
+            }
+            Ok(None) => None,
+            Err(_) => Some("Private official Blender metadata needs inspection. Other Blender paths can still be checked and remembered."),
+        };
+        let mut discovery = self.discover_at(&locations)?;
+        discovery["privateInstallWarning"] = json!(warning);
+        Ok(discovery)
     }
     fn discover_at(&self, locations: &[(PathBuf, &str)]) -> StudioResult<Value> {
         let saved = self.read()?;
@@ -206,6 +216,32 @@ mod tests {
         assert_eq!(value["candidates"].as_array().unwrap().len(), 1);
         assert!(value["selected"].is_null());
         assert!(!dir.path().join("state").exists());
+    }
+    #[test]
+    fn damaged_installer_metadata_preserves_manual_choice_discovery_select_and_reset() {
+        let (dir, store, engine) = fixture();
+        let private =
+            receipts::private_directory(&dir.path().join("state/blender-toolchains")).unwrap();
+        let damaged = private.join("current.json");
+        std::fs::write(&damaged, b"invalid installer metadata").unwrap();
+        let first = store.discover().unwrap();
+        assert!(first["revision"].is_null());
+        assert!(first["privateInstallWarning"]
+            .as_str()
+            .unwrap()
+            .contains("inspection"));
+        let selected = store
+            .select(&json!({"expectedChoice":null}), &engine, "Blender 5.2.1")
+            .unwrap();
+        assert_eq!(selected["selected"]["executable"], json!(engine));
+        let reset = store
+            .reset(&json!({"expectedChoice":selected["revision"]}))
+            .unwrap();
+        assert!(reset["selected"].is_null());
+        assert_eq!(
+            std::fs::read(damaged).unwrap(),
+            b"invalid installer metadata"
+        );
     }
     #[test]
     fn restart_restores_exact_choice_and_cas_refuses_stale_reset_or_replacement() {
