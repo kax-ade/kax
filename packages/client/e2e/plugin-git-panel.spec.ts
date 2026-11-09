@@ -130,9 +130,7 @@ test.describe.serial("Git rows open the existing Review tab", () => {
   for (const vendor of ["claude", "codex"] as const) for (const kind of ["commit", "change"] as const) test(`${vendor} ${kind} rows open their own diff`, async ({ page }) => {
     await page.setViewportSize({ width: 1500, height: 1000 });
     await gotoScenario(page, vendor === "codex" ? "plugin-git-panel-workbench-codex" : "plugin-git-panel-workbench");
-    const summary = page.getByRole("button", { name: "Show the chat summary", exact: true });
-    await expect(summary).toBeVisible();
-    await summary.click();
+    await openSummaryCard(page);
     const panel = page.locator("[data-cadre-native-panel]");
     await panel.locator(kind === "commit" ? "[data-panel-row^='session:']" : "[data-panel-row^='change:']").first().click();
     const review = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");

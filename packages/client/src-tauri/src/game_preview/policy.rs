@@ -154,7 +154,7 @@ pub enum InputAction {
     },
     Reset {},
 }
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PointerPhase {
     Down,
@@ -196,6 +196,103 @@ pub fn input_script(actions: &[InputAction]) -> Result<String, String> {
     }
     let json = serde_json::to_string(actions).map_err(|_| "Invalid game input")?;
     Ok(include_str!("input.js").replace("__CADRE_ACTIONS__", &json))
+}
+
+/// A bounded user-input tape captured by the native preview.  Timestamps are
+/// informational: replay preserves event order, but never claims deterministic
+/// timing or trusted game state.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum RecordedInput {
+    Key {
+        at_ms: u32,
+        key: String,
+        pressed: bool,
+    },
+    Pointer {
+        at_ms: u32,
+        phase: PointerPhase,
+        x: f64,
+        y: f64,
+        button: u8,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InputRecording {
+    pub schema_version: u8,
+    pub duration_ms: u32,
+    pub complete: bool,
+    pub events: Vec<RecordedInput>,
+}
+
+impl InputRecording {
+    pub fn checked_json(&self) -> Result<serde_json::Value, String> {
+        if self.schema_version != 1
+            || self.duration_ms > 10_000
+            || self.events.is_empty()
+            || self.events.len() > 256
+        {
+            return Err("Invalid input recording bounds".into());
+        }
+        let mut previous = 0;
+        for event in &self.events {
+            let at = match event {
+                RecordedInput::Key { at_ms, key, .. } => {
+                    if !matches!(
+                        key.as_str(),
+                        "ArrowUp"
+                            | "ArrowDown"
+                            | "ArrowLeft"
+                            | "ArrowRight"
+                            | "Enter"
+                            | "Escape"
+                            | "Space"
+                    ) && !(key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
+                    {
+                        return Err("Unsupported recorded game key".into());
+                    }
+                    *at_ms
+                }
+                RecordedInput::Pointer {
+                    at_ms,
+                    x,
+                    y,
+                    button,
+                    ..
+                } => {
+                    if !x.is_finite()
+                        || !y.is_finite()
+                        || !(0. ..=1.).contains(x)
+                        || !(0. ..=1.).contains(y)
+                        || *button > 2
+                    {
+                        return Err("Invalid recorded game pointer".into());
+                    }
+                    *at_ms
+                }
+            };
+            if at > self.duration_ms || at < previous {
+                return Err("Recorded input timestamps are out of order".into());
+            }
+            previous = at;
+        }
+        let value = serde_json::to_value(self).map_err(|_| "Invalid input recording")?;
+        if serde_json::to_vec(&value)
+            .map_err(|_| "Invalid input recording")?
+            .len()
+            > 64 * 1024
+        {
+            return Err("Input recording is too large".into());
+        }
+        Ok(value)
+    }
+}
+
+pub fn recording_replay_script(recording: &InputRecording) -> Result<String, String> {
+    let json = recording.checked_json()?.to_string();
+    Ok(include_str!("recording-replay.js").replace("__CADRE_RECORDING__", &json))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -367,6 +464,72 @@ mod tests {
             serde_json::json!({"kind":"reset","script":"forged()"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn input_recordings_are_ordered_bounded_and_code_free() {
+        let recording = InputRecording {
+            schema_version: 1,
+            duration_ms: 100,
+            complete: true,
+            events: vec![
+                RecordedInput::Key {
+                    at_ms: 10,
+                    key: "ArrowLeft".into(),
+                    pressed: true,
+                },
+                RecordedInput::Pointer {
+                    at_ms: 50,
+                    phase: PointerPhase::Up,
+                    x: 0.25,
+                    y: 0.75,
+                    button: 0,
+                },
+            ],
+        };
+        let script = recording_replay_script(&recording).unwrap();
+        assert!(!script.contains("__CADRE_RECORDING__"));
+        assert!(script.contains("ArrowLeft"));
+        for value in [
+            InputRecording {
+                duration_ms: 10_001,
+                ..recording.clone()
+            },
+            InputRecording {
+                events: vec![],
+                ..recording.clone()
+            },
+            InputRecording {
+                events: vec![RecordedInput::Key {
+                    at_ms: 101,
+                    key: "a".into(),
+                    pressed: true,
+                }],
+                ..recording.clone()
+            },
+            InputRecording {
+                events: vec![RecordedInput::Key {
+                    at_ms: 2,
+                    key: "x');attack()".into(),
+                    pressed: true,
+                }],
+                ..recording.clone()
+            },
+        ] {
+            assert!(value.checked_json().is_err());
+        }
+        let too_many = InputRecording {
+            events: (0..257)
+                .map(|at_ms| RecordedInput::Key {
+                    at_ms,
+                    key: "a".into(),
+                    pressed: true,
+                })
+                .collect(),
+            duration_ms: 10_000,
+            ..recording
+        };
+        assert!(too_many.checked_json().is_err());
     }
 
     #[test]

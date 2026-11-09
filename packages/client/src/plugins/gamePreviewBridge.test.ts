@@ -10,7 +10,7 @@ const request=(method:string,params:unknown={},scope:PluginBridgeIdentity=identi
 const deferred=<T,>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done});return {resolve,promise}};
 const reply=(state="running",id="run-1")=>({ok:true,value:{run:{id,state,capture:{revision:"a".repeat(64),directory:"dist",entry:"index.html",files:1,bytes:120},stale:false}}});
 function shown(element:HTMLElement){const rect={x:100,y:50,width:600,height:500,top:50,left:100,right:700,bottom:550,toJSON:()=>({})} as DOMRect;vi.spyOn(element,"getBoundingClientRect").mockReturnValue(rect);vi.spyOn(element,"getClientRects").mockReturnValue([rect] as unknown as DOMRectList)}
-function setup(options:{scope?:PluginBridgeIdentity;local?:boolean;write?:()=>boolean;native?:Partial<GodotNativeApi>;observe?:(id:string)=>Promise<unknown>;controls?:(id:string)=>Promise<unknown>;sourcePrepare?:(id:string)=>Promise<unknown>;sourceSave?:(id:string,token:string)=>Promise<unknown>}={}){
+function setup(options:{confirmPacing?:(directory:string,revision:string)=>Promise<boolean>;scope?:PluginBridgeIdentity;local?:boolean;write?:()=>boolean;native?:Partial<GodotNativeApi>;observe?:(id:string)=>Promise<unknown>;controls?:(id:string)=>Promise<unknown>;sourcePrepare?:(id:string)=>Promise<unknown>;sourceSave?:(id:string,token:string)=>Promise<unknown>;recordStart?:(id:string)=>Promise<unknown>;recordStop?:(id:string)=>Promise<unknown>;recordReplay?:(id:string,recording:unknown)=>Promise<unknown>}={}){
   const scope=options.scope??identity;
   const call=vi.fn(async(_scope:unknown,method:string,_params:unknown)=>reply(method==="run.stop"?"stopped":"running"));
   const runtime:PluginHostRuntime={call,canWrite:options.write??(()=>true),upload:async()=>null,download:async()=>({filename:"",mime:"",bytes:new Uint8Array()}),sendInput:()=>false};
@@ -23,7 +23,7 @@ function setup(options:{scope?:PluginBridgeIdentity;local?:boolean;write?:()=>bo
   const control=vi.fn(async()=>({status:"applied"}));
   const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);shown(pane);shown(iframe);
   const frame=registerGamePreviewFrame(iframe,pane,scope)!;
-  const dispose=registerGamePreviewBridge({isLocal:()=>options.local!==false,native,observe,capture,input,controls,control,sourcePrepare:options.sourcePrepare,sourceSave:options.sourceSave});
+  const dispose=registerGamePreviewBridge({isLocal:()=>options.local!==false,native,observe,capture,input,controls,control,sourcePrepare:options.sourcePrepare,sourceSave:options.sourceSave,recordStart:options.recordStart,recordStop:options.recordStop,recordReplay:options.recordReplay,confirmPacing:options.confirmPacing});
   const session=new PluginBridgeSession(scope,options.write??(()=>true));
   const handle=(method:string,params:unknown={})=>session.handle(request(method,params,scope));
   frame.setHint({x:0,y:100,width:600,height:350,visible:true});
@@ -148,6 +148,16 @@ it("late controls cannot publish after the native tab is hidden",async()=>{
   expect(await answer).toMatchObject({type:"cadre-plugin-bridge.error"});
 });
 
+it("records and replays only a bounded tape for the attached run",async()=>{
+  const recording={schemaVersion:1,durationMs:20,complete:true,events:[{kind:"key",atMs:1,key:"ArrowLeft",pressed:true}]};
+  const recordStart=vi.fn(async()=>({started:true})),recordStop=vi.fn(async()=>({status:"recorded",recording})),recordReplay=vi.fn(async()=>({status:"replayed",delivered:1,trusted:false}));
+  const {handle,frame}=setup({recordStart,recordStop,recordReplay});await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
+  await handle("game.record.start",{runId:"run-1"});await handle("game.record.stop",{runId:"run-1"});await handle("game.record.replay",{runId:"run-1",recording});
+  expect(recordStart).toHaveBeenCalledWith("run-1");expect(recordStop).toHaveBeenCalledWith("run-1");expect(recordReplay).toHaveBeenCalledWith("run-1",recording);
+  expect(await handle("game.record.replay",{runId:"run-1",recording:{...recording,durationMs:20_001}})).toMatchObject({type:"cadre-plugin-bridge.error"});
+  expect(recordReplay).toHaveBeenCalledTimes(1);
+});
+
 it("source bridge accepts only the attached run and opaque preview token",async()=>{
   const sourcePrepare=vi.fn(async()=>({status:"prepared"})),sourceSave=vi.fn(async()=>({status:"saved"}));
   const {handle,frame}=setup({sourcePrepare,sourceSave});
@@ -164,4 +174,59 @@ it("source replies cannot publish after native visibility is lost",async()=>{
   await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
   const answer=handle("game.source.prepare",{runId:"run-1"});frame.setVisible(false);pending.resolve({private:"old source"});
   expect(await answer).toMatchObject({type:"cadre-plugin-bridge.error"});
+});
+
+describe("Godot pacing owner confirmation",()=>{
+  const inspected={directory:"game",revision:"a".repeat(64)};
+  const measurement={ok:true,value:{measurement:{id:"pace-1",state:"measuring"}}};
+  it("reads targets without running code and requires confirmation for every start",async()=>{
+    const confirm=vi.fn(async()=>false);const {handle,call}=setup({confirmPacing:confirm});
+    await handle("pace.inspect",{directory:"game"});expect(confirm).not.toHaveBeenCalled();expect(call).toHaveBeenCalledWith(identity,"pace.inspect",{directory:"game"});call.mockClear();
+    expect(await handle("pace.start",inspected)).toMatchObject({type:"cadre-plugin-bridge.error"});expect(confirm).toHaveBeenCalledWith("game",inspected.revision);expect(call).not.toHaveBeenCalled();
+    confirm.mockResolvedValue(true);call.mockResolvedValueOnce(measurement as never);expect(await handle("pace.start",inspected)).toMatchObject({result:measurement});
+    expect(await handle("pace.poll",{measurementId:"another"})).toMatchObject({type:"cadre-plugin-bridge.error"});
+    call.mockResolvedValueOnce(measurement as never);await handle("pace.poll",{measurementId:"pace-1"});expect(call).toHaveBeenLastCalledWith(identity,"pace.poll",{measurementId:"pace-1"});
+  });
+  it("refuses stale dialog authority and concurrent confirmations",async()=>{
+    let allowed=true;const pending=deferred<boolean>();const {handle,call}=setup({write:()=>allowed,confirmPacing:()=>pending.promise});
+    const first=handle("pace.start",inspected);expect(await handle("pace.start",inspected)).toMatchObject({type:"cadre-plugin-bridge.error"});allowed=false;pending.resolve(true);await first;expect(call).not.toHaveBeenCalled();
+  });
+  it("cancels a start answered after session disposal and rejects execution parameter smuggling",async()=>{
+    const pending=deferred<never>();const {handle,session,call}=setup({confirmPacing:async()=>true});
+    expect(await handle("pace.start",{...inspected,command:"evil"})).toMatchObject({type:"cadre-plugin-bridge.error"});expect(call).not.toHaveBeenCalled();
+    call.mockImplementationOnce(()=>pending.promise);const started=handle("pace.start",inspected);await vi.waitFor(()=>expect(call).toHaveBeenCalledTimes(1));session.dispose();pending.resolve(measurement as never);await started;expect(call).toHaveBeenLastCalledWith(identity,"pace.cancel",{measurementId:"pace-1"});
+  });
+});
+
+it("late pacing polls cannot resurrect cancellation or overwrite a replacement",async()=>{
+  const {handle,call}=setup({confirmPacing:async()=>true});
+  const first={ok:true,value:{measurement:{id:"pace-old",state:"measuring"}}},next={ok:true,value:{measurement:{id:"pace-new",state:"measuring"}}};
+  call.mockResolvedValueOnce(first as never);await handle("pace.start",{directory:".",revision:"a".repeat(64)});
+  const pending=deferred<never>();call.mockImplementationOnce(()=>pending.promise);const poll=handle("pace.poll",{measurementId:"pace-old"});
+  call.mockResolvedValueOnce(first as never);await handle("pace.cancel",{measurementId:"pace-old"});
+  call.mockResolvedValueOnce(next as never);expect(await handle("pace.start",{directory:".",revision:"a".repeat(64)})).toMatchObject({result:next});
+  pending.resolve(first as never);expect(await poll).toMatchObject({type:"cadre-plugin-bridge.error"});
+  call.mockResolvedValueOnce(next as never);expect(await handle("pace.poll",{measurementId:"pace-new"})).toMatchObject({result:next});
+});
+it.each(["throw","refuse"])("pacing poll %s releases and cancels its exact job so another run can start",async failure=>{
+  const {handle,call}=setup({confirmPacing:async()=>true});const measurement={ok:true,value:{measurement:{id:"pace-1",state:"measuring"}}};
+  call.mockResolvedValueOnce(measurement as never);await handle("pace.start",{directory:".",revision:"a".repeat(64)});
+  if(failure==="throw")call.mockRejectedValueOnce(new Error("lost poll"));else call.mockResolvedValueOnce({ok:false,error:{code:"PREVIEW_BUSY",message:"Busy"}} as never);
+  await handle("pace.poll",{measurementId:"pace-1"});expect(call).toHaveBeenLastCalledWith(identity,"pace.cancel",{measurementId:"pace-1"});
+  call.mockResolvedValueOnce(measurement as never);expect(await handle("pace.start",{directory:".",revision:"a".repeat(64)})).toMatchObject({result:measurement});
+});
+it("a terminal pacing poll fences older in-flight measuring responses",async()=>{
+  const {handle,call}=setup({confirmPacing:async()=>true});
+  const first={ok:true,value:{measurement:{id:"pace-old",state:"measuring"}}};
+  call.mockResolvedValueOnce(first as never);await handle("pace.start",{directory:".",revision:"a".repeat(64)});
+  const pending=deferred<never>();call.mockImplementationOnce(()=>pending.promise);const older=handle("pace.poll",{measurementId:"pace-old"});
+  call.mockResolvedValueOnce({ok:true,value:{measurement:{id:"pace-old",state:"completed"}}} as never);await handle("pace.poll",{measurementId:"pace-old"});
+  pending.resolve(first as never);expect(await older).toMatchObject({type:"cadre-plugin-bridge.error"});
+  const next={ok:true,value:{measurement:{id:"pace-new",state:"measuring"}}};call.mockResolvedValueOnce(next as never);
+  expect(await handle("pace.start",{directory:".",revision:"a".repeat(64)})).toMatchObject({result:next});
+});
+it("does not execute a confirmation answered after its deadline",async()=>{
+  const pending=deferred<boolean>();const clock=vi.spyOn(Date,"now").mockReturnValue(1000);
+  try{const {handle,call}=setup({confirmPacing:()=>pending.promise});const started=handle("pace.start",{directory:".",revision:"a".repeat(64)});clock.mockReturnValue(91001);pending.resolve(true);await started;expect(call).not.toHaveBeenCalled();}
+  finally{clock.mockRestore();}
 });

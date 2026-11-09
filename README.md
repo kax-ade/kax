@@ -228,9 +228,15 @@ cooperative games also expose temporary Live
 controls for simulation pause, speed, seeded starts and typed tuning. See
 [Game Preview](docs/user-guide.md#game-preview). Games with a matching authored
 values binding can explicitly preview and save tuning to source, then rebuild
-and reload. **Build and preview** can run an explicitly reviewed existing project
-build before capturing its output; project scripts run with your owner access.
+and reload.
 Native build coordinators can reserve Git custody of a worktree; agent launches into that folder or its parents/children refuse while custody is held. Unknown shutdowns retain the writer fence ([limitations](./docs/known-limitations.md#native-writer-custody)).
 
-Project Coordinator adds explicit working threads with independent Git worktrees, ordinary Cadre workers, retained progress/decisions and reviewed fast-forward landing. See [the user guide](docs/user-guide.md#project-coordinator).
-Phone Check adds an optional plugin for a bounded desktop Chrome performance simulation of a public game export. Its native phased checks dispatch real keyboard/touch input, retain bounded exact-source receipts and images, and support an explicit post-build opt-in. It reports callback cadence, errors, JS heap and workload proxies with explicit limits; it is not real-phone or temperature evidence. See [the user guide](docs/user-guide.md#phone-check-desktop-simulation).
+The player also supports an explicit bounded input tape: trusted keyboard and
+pointer events can be recorded for one run and replayed as synthetic events.
+Tapes are capped, local to the run and labelled untrusted; they make no timing,
+determinism or score claim.
+
+Game Preview also offers explicit **Godot pacing** measurements: read authored
+moment targets, then confirm running the project's own bot for busy, normal and
+casual profiles. Results carry a captured revision and are labelled game/bot
+reports. This local Mac workflow requires an official Godot 4.7 editor.

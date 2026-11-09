@@ -64,16 +64,9 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     },
   });
   const unregister = () => {
-    unregisterCatalogue();
-    unregisterIdeas();
-    unregisterLibrary();
-    unregisterImageEvidence();
     unregisterGamePreview();
-    unregisterCoordinator();
-    unregisterExecution();
-    unregisterProof();
     unregisterBuild();
-    unregisterPhoneCheck();
+    unregisterIdeas();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();

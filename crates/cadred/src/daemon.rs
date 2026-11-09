@@ -744,38 +744,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
                 crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
             ))
-            .with_writer_manager(manager.clone())
-            .with_hidden_playtests(hidden_playtests.clone()),
+            .with_writer_manager(manager.clone()),
         ),
-    );
-    #[cfg(unix)]
-    let build_execution = {
-        let builds = crate::build_execution::router::Router::new(
-            crate::asset_studio::StudioAuthorizer::new(
-                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-            ),
-            manager.clone(),
-            config_dir.clone(),
-        );
-        #[cfg(target_os = "macos")]
-        let builds = builds.with_proofs(hidden_store.clone(), registry.clone(), providers.clone());
-        plugins_shared.set_service(
-            crate::build_execution::router::PLUGIN_ID,
-            Arc::new(builds.clone()),
-        );
-        builds
-    };
-    plugins_shared.set_service(
-        crate::coordinator::router::PLUGIN_ID,
-        Arc::new(crate::coordinator::router::Router::new(
-            crate::asset_studio::StudioAuthorizer::new(
-                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
-            ),
-            manager.clone(),
-            config_dir.clone(),
-        )),
     );
     // Gear Zero Help and the Gear Zero asset library share Gear Zero Sync's credentials and
     // directory locks, so they are views of its router rather than routers of their own.

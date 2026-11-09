@@ -1,6 +1,6 @@
 use super::policy::{
     controls_script, frozen_entry, input_script, may_navigate, next_control_sequence,
-    ControlCommand, InputAction, Viewport,
+    recording_replay_script, ControlCommand, InputAction, InputRecording, Viewport,
 };
 use super::requests::{await_attachment, serialized};
 use crate::native_daemon::{Identity, Local, NativeService};
@@ -286,16 +286,13 @@ pub async fn game_preview_attach(
     }
     let (tx, rx) = oneshot::channel();
     tauri::async_runtime::spawn(drive(app.clone(), surface.clone(), tx, source_requests));
-    await_attachment(
-        async {
-            match tokio::time::timeout(Duration::from_secs(15), rx).await {
-                Ok(Ok(Ok(()))) if current(&surface) => Ok(()),
-                _ => Err("Native preview attachment failed".into()),
-            }
-        },
-        move || end(&app, &surface),
-    )
-    .await
+    match tokio::time::timeout(Duration::from_secs(15), rx).await {
+        Ok(Ok(Ok(()))) if current(&surface) => Ok(()),
+        _ => {
+            end(&app, &surface);
+            Err("Native preview attachment failed".into())
+        }
+    }
 }
 
 #[tauri::command]
@@ -425,6 +422,49 @@ pub async fn game_preview_input(
 }
 
 #[tauri::command]
+pub async fn game_preview_record_start(
+    app: tauri::AppHandle,
+    run_id: String,
+) -> Result<Value, String> {
+    evaluate(
+        &app,
+        get(&run_id)?,
+        include_str!("recording-start.js").into(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn game_preview_record_stop(
+    app: tauri::AppHandle,
+    run_id: String,
+) -> Result<Value, String> {
+    let value = evaluate(
+        &app,
+        get(&run_id)?,
+        include_str!("recording-stop.js").into(),
+    )
+    .await?;
+    if value["status"] == "recorded" {
+        let recording: InputRecording = serde_json::from_value(value["recording"].clone())
+            .map_err(|_| "Native game returned an invalid input recording".to_string())?;
+        let checked = recording.checked_json()?;
+        return Ok(json!({"status":"recorded","recording":checked}));
+    }
+    Ok(value)
+}
+
+#[tauri::command]
+pub async fn game_preview_record_replay(
+    app: tauri::AppHandle,
+    run_id: String,
+    recording: InputRecording,
+) -> Result<Value, String> {
+    let script = recording_replay_script(&recording)?;
+    evaluate(&app, get(&run_id)?, script).await
+}
+
+#[tauri::command]
 pub async fn game_preview_controls(app: tauri::AppHandle, run_id: String) -> Result<Value, String> {
     evaluate(
         &app,
@@ -469,6 +509,143 @@ pub async fn game_preview_control(
         .await
     })
     .await
+}
+
+fn source_snapshot(answer: &Value) -> Result<Value, String> {
+    let d = &answer["descriptor"];
+    if answer["status"] != "available"
+        || d["simulation"]["faulted"] != false
+        || d["capabilities"]["values"] != true
+        || !d["sourceValues"].is_object()
+        || d["values"].as_array().is_none_or(|v| v.is_empty())
+    {
+        return Err("This cooperative game has no supported source values binding. Temporary controls remain available.".into());
+    }
+    Ok(
+        json!({"schemaRevision":d["schemaRevision"],"lastSequence":d["lastSequence"],"sourceValues":d["sourceValues"],"values":d["values"]}),
+    )
+}
+async fn source_call(
+    surface: &Arc<Surface>,
+    method: &'static str,
+    params: Value,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<(Value, tokio::sync::OwnedSemaphorePermit), String> {
+    let (reply, mut receive) = oneshot::channel();
+    surface
+        .source
+        .try_send(SourceRequest {
+            method,
+            params,
+            reply,
+            _permit: permit,
+        })
+        .map_err(|_| "A source operation is already pending")?;
+    let response = match tokio::time::timeout(Duration::from_secs(7), &mut receive).await {
+        Ok(Ok(response)) => response,
+        _ => {
+            // Invalidate host controls without signalling stop: the driver must
+            // retain the queued/in-flight RPC permit until its outcome settles.
+            // Its next current() check then closes this quarantined surface.
+            surface.source_uncertain.store(true, Ordering::SeqCst);
+            surface.prepared_source.lock().unwrap().take();
+            // Keep a buffered reply/permit alive until quarantine is visible.
+            drop(receive);
+            return Err("Source completion is unknown. Read the file before retrying.".into());
+        }
+    };
+    if !current(surface) {
+        return Err(
+            "Source completion is unknown. The preview changed; read the file before retrying."
+                .into(),
+        );
+    }
+    Ok((response.result?, response.permit))
+}
+
+#[tauri::command]
+pub async fn game_preview_source_prepare(
+    app: tauri::AppHandle,
+    run_id: String,
+) -> Result<Value, String> {
+    let surface = get(&run_id)?;
+    let permit = surface
+        .requests
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| "A game request is already pending")?;
+    surface.prepared_source.lock().unwrap().take();
+    let snapshot = source_snapshot(
+        &evaluate_held(
+            &app,
+            surface.clone(),
+            controls_script(&json!({"kind":"sourceDescribe"})),
+        )
+        .await?,
+    )?;
+    let (result, _permit) = source_call(
+        &surface,
+        "values.prepare",
+        json!({"snapshot":snapshot}),
+        permit,
+    )
+    .await?;
+    if result["status"] == "prepared" {
+        let token = result["token"]
+            .as_str()
+            .filter(|s| s.len() == 36)
+            .ok_or("Invalid source preparation")?
+            .to_owned();
+        *surface.prepared_source.lock().unwrap() = Some((token, snapshot));
+    } else if result["status"] != "unchanged" {
+        return Err("Invalid source preparation".into());
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn game_preview_source_save(
+    app: tauri::AppHandle,
+    run_id: String,
+    token: String,
+) -> Result<Value, String> {
+    let surface = get(&run_id)?;
+    let permit = surface
+        .requests
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| "A game request is already pending")?;
+    // Consume before either native evaluation or RPC: ambiguous completion is never retried.
+    let (expected, snapshot) = surface
+        .prepared_source
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or("Read source changes before saving")?;
+    if token != expected {
+        return Err("The source preview changed. Read source changes again.".into());
+    }
+    let fresh = source_snapshot(
+        &evaluate_held(
+            &app,
+            surface.clone(),
+            controls_script(&json!({"kind":"sourceDescribe"})),
+        )
+        .await?,
+    )?;
+    if serde_json::to_vec(&fresh).map_err(|_| "Invalid source snapshot")?
+        != serde_json::to_vec(&snapshot).map_err(|_| "Invalid source snapshot")?
+    {
+        return Err("The game values changed after preview. Read source changes again.".into());
+    }
+    source_call(
+        &surface,
+        "values.save",
+        json!({"token":token,"snapshot":snapshot}),
+        permit,
+    )
+    .await
+    .map(|(result, _permit)| result)
 }
 
 fn source_snapshot(answer: &Value) -> Result<Value, String> {

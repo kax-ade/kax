@@ -2116,44 +2116,12 @@ axis and 4 MiB PNG limit. It never captures the desktop or surrounding Cadre UI.
 The optional contract also accepts validated key, normalized pointer and reset
 actions through its fixed input method; it receives no arbitrary script API.
 
-**Comment on a spot** asks before capturing and stopping the game. Once both
-stop and native detach are confirmed, click a point or drag a rectangle on the
-retained still and add your own comment. A failed capture leaves the game alive;
-an unconfirmed stop offers Retry stop, Save still or Discard still. **Save a game
-frame** retains an unmarked still without stopping the game.
-
-**Keep recent frames** is opt-in: it retains actual thumbnails at most twice per
-second, for 12 seconds and 24 frames. It cannot recover earlier frames from before
-recording. **Saved evidence** holds stills, comments and explicit Before/After
-comparisons. Choose each retained side yourself; different views and revisions
-stay labelled. Saving completes only when the local transaction commits.
-
-The file-image viewer also supports comments on retained PNG/JPEG/WebP pixels.
-The model viewer's **Spot comments and saved evidence** panel captures its rendered
-view, with host-read resource hashes; the association between those resources,
-view settings and pixels is explicitly unverified.
-
-**Prepare comment** asks you to choose an existing writable chat in the exact
-same local workspace. Host dialogs show the complete text and pixels before
-staging files under `.cadre/attachments`, then show the final paths before placing
-an unsent draft in an empty composer. Ordinary **Send** is the only step that
-starts an agent turn. Preparation never starts a chat or sends automatically.
-
-**Pending drafts** retains operations and the latest composer text and ordinary
-attachments. Inspection never reinserts or sends; you can copy retained text and
-download retained original attachments. If an upload fails or you manually clear
-an evidence draft, clear its destination composer and explicitly discard the
-retained operation before preparing or sending a different draft. Review staged
-paths again before manually sending copied historical text. A profile or identity
-change fences the old draft; close and reopen its chat before starting a new one.
-
-Evidence custody is labelled **Local profile custody · not relay verified**. It
-is scoped to the local browser profile, authenticated local viewer, machine and
-exact workspace; losing or changing the profile identity makes its old records
-unavailable. Saved evidence has a 64 MiB logical budget, and pending operations
-have a separate 32 MiB / 16-operation limit. Delete or discard older entries when
-full. Browser storage can still refuse writes, in which case Saved/Send stays
-unavailable rather than reporting success.
+**Record input** starts an explicit tape of trusted keyboard and pointer events
+for the attached run. **Stop recording** returns at most 256 events over 10
+seconds; **Replay input** dispatches that tape in order as synthetic events.
+The tape is bounded and discarded on Stop, Reload, hiding the tab or closing
+the preview. Its timestamps are retained for context, while replay makes no
+timing, determinism, score or game-state claim.
 
 After the native game attaches, **Read controls** inspects the optional
 `window.cadreGame.controls` v1 descriptor. Supported games expose simulation
@@ -2622,102 +2590,50 @@ crash reports of its own. From the command line, `cadre --version` and
 `cadre daemon logs --lines 50` cover most of the same ground.
 Issues go to <https://github.com/AlayaGear/gear-cadre/issues>.
 
-### Draw with the native Codex ChatGPT sign-in
-
-In **2D Asset Studio → AI & History → Run with**, choose **Native Codex · ChatGPT limits**.
-Use **Check native Codex** to verify the local CLI's ChatGPT sign-in and advertised image
-capability. It spends no generation usage. Choose **Generate new asset** or **Modify current
-image / selection**, describe one static image, and confirm the included-limit notice before
-starting. No API key is used by this route, and failures never switch it to the API provider.
-
-Review the candidate before accepting edits. **Retained native requests** keeps completed
-results after closing and reopening Studio, and shows cancellation, quota and interrupted
-outcomes. A restart does not replay unfinished work. Use **Review retained image** to download
-it again, **Use as next reference** to guide a later image, **Place as reference** for the
-reference folder, or **Import into Game Assets** for an explicit asset copy. Requirement
-bindings and runtime integration remain separate catalogue actions. **Discard retained
-request** removes Cadre's retained result while preserving copies already placed in the project.
-Native Codex originals remain in its own storage; manage those separately.
-
-This option currently requires macOS or Linux. Built-in image generation counts toward general
-Codex usage limits; images use included limits 3–5 times faster on average than comparable
-turns without images. Cancelling may still consume usage. See
-[known limitations](./known-limitations.md) for output and retention bounds.
-## Gear Zero account and asset access
-
-The Gear Zero plugins offer Production (`https://gearzero.ai`), Legacy production
-(`https://zero.alayalab.ai`), Staging and local development. Credentials stay separate for each
-origin; switching to Production does not reuse a legacy token.
-
-From a local macOS connection, open **Asset Library** on the machine to browse, or on a project
-to import. Gear Zero decides whether the account may browse/search the shared library. An account
-with generation access can also enter a known **Asset ID** and open its own generated assets;
-the server checks access to each ID. This does not enable generation in this panel.
-
-Details show the current download cost and ownership. Previewing does not purchase an asset.
-Import is enabled only when Gear Zero explicitly reports a zero cost and allows reuse. Positive,
-missing or invalid prices disable import. Original bytes are checked for size and SHA-256, and
-existing project files are never overwritten.
-
-If the account supports coin billing, the wallet shows Gear Zero's balance and latest 20 valid
-movements. Expand it to inspect the last read, then select **Refresh wallet** for a new read;
-returning focus to the panel also refreshes. A failed read is labeled and never becomes a zero balance.
-For a paid asset, choose **Review purchase**. The host shows a freshly read exact price, account,
-environment and balance, and always asks before spending. Buying adds account ownership only;
-choose **Import into project** afterwards. A failed download or local import does not refund a
-purchase or remove ownership.
-
-A lost purchase reply or restart will not cause an automatic repeat. Use **Refresh ownership**;
-when Gear Zero reports a zero price, import may proceed. If it still reports a paid price, check
-Gear Zero: this version refuses another submission for that account/origin/asset. It retains up
-to 256 local purchase intents permanently, including successful purchases, across accounts and
-environments. There is no cleanup UI; new purchases are refused if storage is full or unreadable.
-General plugin approval settings never skip purchase confirmation. Coin-balance purchases are unavailable. Finite chat and native build generation allowances are described below.
-
-## Gear Zero chat generation allowance
-
-Open Asset Library from the target chat or native build’s original project on the local macOS desktop and connect your existing Gear Zero account. The server must advertise asset generation and coin billing. Choose the chat or native build under **Generation budget**, expand its allowance, set a finite total from 0 to 200 coins, and choose **Review allowance** or **Review +50 coins**. The host confirmation names the native chat or build, project, account, environment, existing spending, pending holds and resulting remainder. Build confirmation also identifies the owner and machine. This grants a local spending limit; it does not buy coins or submit a job. Each purse starts at zero. Switching the selector never transfers funds.
-
-The panel generates a text-only image at the displayed server price. Gear Zero generation tools and reviewed Toolbox requests also support the existing image, model, video and audio operation vocabulary, including supported local-file uploads. Server capabilities and parameter checks determine availability. Native build workers share their build’s purse automatically; they cannot select another build or draw an ordinary chat’s funds. Uploads retain the invoking worker’s own checkout access. Agent write-tool approvals still apply. Read an existing request to check its job; a new Generate click starts different work. Generated asset IDs can be opened in the library and imported separately.
-
-Limits count prior spending and pending holds across restarts, lower limits and regrants. **Revoke allowance** stops new admission; already admitted requests may still charge. A changed login requires a new reviewed grant without resetting spending. A lost/malformed submit reply retains its hold and is never automatically submitted again. Only a matching, previously accepted job with a server-confirmed refund restores that amount, once. Check Gear Zero directly if no job ID was returned.
-
-A chat purse belongs to one server, account, native chat and canonical workspace. A build purse belongs to one server, account, native build, original project, owner and machine. Other builds and ordinary chats have separate purses. Stop, wrapping, stale native custody or disabling the native build plugin prevents new build grants and dispatches; retained requests remain readable and confirmed refunds restore their original purse. Requests from a stopped/rebound agent registration cannot be newly admitted. The native journal retains up to 64 purses and 512 permanent request records (8 MiB); exhaustion stops new admission while keeping existing reconciliation and revocation available. There is no history eviction or reset button. Keep the daemon state when moving machines; deleting it loses the local limit and request history. Automatic spending is available only through the separate Settings decision below; natural-language requests alone never grant funds.
-### Gear Zero automatic spending
-
-On the local macOS desktop, open **Settings → Account → Gear Zero automatic spending** after connecting Gear Zero in Asset Library. Automatic spending starts off. Choose **Review unlimited automatic spending**, read the account, environment, machine and balance, then choose **Enable unlimited automatic spending** in Cadre’s host dialog. Opening Settings or reviewing without confirming authorizes nothing. Neither agents nor plugin frames can enable this setting.
-
-This grants generation requests from chats, native builds, Toolbox and game ideas on this machine access to the reviewed account **without a total coin limit**, including requests that exceed the finite 200-coin ceiling. The real account balance, unresolved account holds, server capabilities, native workspace/build custody and agent tool approvals still apply. Library purchases retain their separate review. Enabling this setting neither buys coins nor starts a generation.
-
-While enabled for the current login, automatic funding takes precedence over finite chat, build and message funding, including a zero or paused message budget. Finite spending records remain separate; changing or revoking a finite allowance does not disable automatic spending. The message control displays this exception. Use **Disable automatic spending for [account]** in Settings to stop new automatic dispatches. Admitted requests may still charge. Existing jobs remain readable by their original funding identity, and confirmed refunds return once to their original automatic purse. Asset Library shows eight retained requests per page; use **Older requests** and **Newer requests** to browse prior funding modes.
-
-The decision persists in this daemon state profile across restarts and is bound to the reviewed server, account and login credential. A changed login pauses the retained decision until you review it again; you can disable a retained decision without signing in. Refresh Settings after a lost reply before deciding whether to try again; Cadre never retries the confirmation automatically. Settings retains at most 16 account/environment decisions, and automatic history shares the journal’s 64-purse, 512-request and 8 MiB limits. Exhaustion stops new admission rather than discarding history. Keep the daemon state when moving machines.
-
-### Gear Zero message coins
-
-In a local macOS SDK chat with Gear Zero Assets enabled, expand **Message coins** below the composer and select **Review message coins on Send**. **Proposed coins per message** saves only a proposed default, initially zero and bounded to 200. It never authorizes future messages. A nonzero Send opens Cadre’s own review with the complete exact text, chat, canonical project, machine, Gear Zero account and environment, total, existing spend/holds, remainder and current balance. Approve **Send with message allowance** to submit those exact words once. Attachments, mentions, terminal input and fork drafts use ordinary Send.
-
-A zero-coin reviewed Send records the same exact native provenance without a spending dialog. Submitted or queued input is not accepted input. Cadre activates a message purse only after the native SDK adapter reports consumption and the receipt is durable. Pending steers, uncertain sends, mixed ordinary/reviewed batches, overlaps and stale native registrations pause funding. Beginning a new delivery invalidates prior message funding; an ordinary Send never silently falls back to an old standing allowance. Reviewing a new standing chat allowance in Asset Library explicitly leaves message mode. Native build workers continue to use their own build purse.
-
-For a spoken grant, enter an exact substring of the current accepted message under **Exact words from this accepted message**, choose a total and press **Review spoken grant**. The agent can also propose an exact quotation and amount with `propose_message_coins`; the proposal appears here but authorizes nothing. The default proposal is 50 coins and the maximum is 200. Cadre requires a fresh owner review even when setting zero. Quotes are case-sensitive literal substrings of at most 200 characters, and the accepted message must be less than an hour old. The total replaces that message’s previous total while preserving spend and pending holds; it does not add another purse. A job’s `messageId` keeps subsequent reconciliation and confirmed refunds attached to its original message after newer input.
-
-**Revoke message allowance** stops new admission for the displayed receipt. Existing paid dispatches may still charge. Cancelling review retains the exact draft with an explicit **Send without a message grant** action. An uncertain submit result retains the text for inspection, never automatically resends it and offers no immediate fallback Send. Check the conversation and native receipt before deciding what to do next. Restart preserves receipts and message mode but pauses funding until fresh accepted input or a fresh owner review; previous process registrations cannot resume it.
-
-Receipts contain exact message text in private local daemon storage. Text is limited to 32 KiB, with 512 permanent receipts, 64 tracked sessions and 8 MiB total storage; the spending journal separately retains at most 64 purses and 512 requests. Capacity or storage failure stops new reviewed submission without deleting history. Ordinary sending remains available. Preserve this state when moving machines; there is no receipt eviction or reset UI.
-
 ### Native writer custody during Git operations
+
 A native build coordinator can reserve a folder while it changes Git state and publishes the
 result. Starting or awakening a Cadre agent in that folder, its parents or its children refuses
 until custody is released. A session whose shutdown cannot be confirmed keeps the folder
 fenced even after its chat stream ends. See [native writer custody limitations](./known-limitations.md#native-writer-custody) before retrying an uncertain operation.
-## Project Coordinator
-Enable Project Coordinator in the plugin store and open it for a project or project chat. It currently requires the local machine owner on macOS/Linux and a clean named Git branch. Create a working thread, choose Claude or Codex and write the request, then press **Start worker**. Each thread uses its own branch and worktree. Ordinary chat approvals still apply; workspaces use the owner's process access.
-Record progress and decisions in the thread. **Stop and checkpoint** waits for native shutdown and records the before/after revisions plus committed and uncommitted changed paths. It never commits or resets dirty files. Prepare another turn after checkpointing. Resolve a completed thread or delete it from the list; records, branches, worktrees and preservation refs remain, and reopening restores the same thread.
-**Preview landing** freezes the destination branch and both revisions. **Land reviewed changes** rechecks them and advances that branch only when the destination is an ancestor of the source. Divergence requires **Prepare repair thread**, which merges in a new worktree. Resolve and commit its conflicts there, then checkpoint and preview again. Both original commits must remain in its ancestry.
-Git results describe source changes; inspect the worker's test evidence separately before treating a game as ready. This explicit coordinator does not run timed builds. Interrupted dispatches are never automatically resent. Uncertain processes and native-stop failures retain project custody until reconciled. After a daemon interruption, personally stop every worker process before using **Acknowledge manual worker shutdown**; this records your assertion and still requires a fresh checkpoint. Stop any native chat writing in the original project before landing. Mutations require Cadre’s own confirmation; after an uncertain response, refresh before acting again.
-## Phone Check (desktop simulation)
-Enable **Phone Check** in the Plugin Store and open it from a local owner workspace or chat on the Mac desktop. Installed Google Chrome and Cadre's configured Node runtime are required. Select the public output folder and HTML entry, then run the full phase program: 15 seconds untouched, 30 seconds of play, up to four cooperative named starts for 15 seconds each, and 90 seconds of long play. Shorter profiles are explicitly partial. Each run uses a fresh hidden browser at 844 × 390 and 4× CPU slowdown, frozen export bytes, seed 7, real keyboard holds and central touch taps. Authored `data/touch.json` keys are used when available. Game reset/start/seed support and readback are game-reported; unsupported seeding is shown explicitly.
-The live game image and receipt bind actions, observations, timestamps and PNG hashes to the exact frozen export revision. JS heap and main-thread workload come from Chrome; animation callbacks and tracked WASM/audio/canvas allocations are partial instrumentation. GPU/process memory is unavailable. Long-play heap growth needs at least 60 seconds of measured long play and is not a memory-leak verdict. Nothing here establishes physical-phone performance, heat, battery use or crash safety.
-Receipts live in the daemon's private native state, rather than writable project JSON. Cadre retains up to 64 receipts, eight PNGs per receipt, and four playable sources within 512 MiB; expired source bytes fail explicitly. Active checks reserve their source budget first. One check per canonical workspace and two per machine are enforced across same-user daemons with kernel locks. Stopping/failing a run preserves previous completed reports; a closed panel can leave its bounded run active. Disable the plugin or stop the check to cancel it.
-**Automatically check successful builds** is an explicit per-project opt-in. Game Preview passes the already-frozen successful build directly to the same native checker. Its optional **Build exact source commit** checkbox requires a clean repository root and builds the quoted commit in a private detached checkout, without copying/linking `node_modules` or installing dependencies. Use a self-contained script or installed global tools. Tracked source and checkout HEAD are checked afterward. Only that path supplies a source-commit proof; a folder capture or ordinary build records content identity without claiming a commit produced it. Build scripts still run with your account's access.
-Inside a chat, **Ask agent to fix** re-reads the selected native completed report and uses the normal confirmed delegation flow for that chat. **Copy fix request** gives you text to paste elsewhere. Checks do not start model inference or paid remediation. Review changes, repeat the same check, and test on actual phones before making phone claims. Retained sources can be reopened through Game Preview by a host feature that offers the receipt handoff; the plugin receives run metadata, never a player bearer URL.
+
+### Godot pacing measurements
+
+In **Game Preview → Godot pacing**, choose a Godot project folder relative to the
+registered workspace (`.` means its root). **Read pace targets** reads
+`data/pace.json`, falling back to `public/data/pace.json`. It captures the project
+as data without executing it. Targets contain up to 24 named moments, with
+`seconds` or `minutes` and `from: "start"` or `from: "round"`.
+
+**Measure three profiles** opens a host confirmation naming the folder and exact
+captured revision. Measuring runs the project's own `res://pace_bot.gd` and
+`Pace` autoload with local owner access. A private copy keeps ordinary Godot
+imports and bot saves out of the source project; this is not an OS sandbox and
+project scripts can access other files or the network. Run only projects you
+intend to execute. A changed capture requires another inspection and confirmation.
+
+The bot is a Node with `player` (`busy`, `normal`, `casual`) and `seed` properties,
+and an optional no-argument `finished` signal. `Pace.reset()` clears `marks`;
+`Pace.step` is set to `1 / 60`. Report moments as
+`marks[id] = {"at": secondsSinceStart, "round": secondsSinceRoundStart}`. Each
+profile starts from a fresh captured copy and uses seed 123, fixed 60 fps and a
+600 simulated second limit. An official stable Godot 4.7 editor is required;
+installation is separate. There are no provider calls or automatic value edits.
+
+The table compares each game/bot-reported time with its authored target: within
+20% is **met**, otherwise **early** or **late**. A complete outcome without that
+moment is **unreached**; missing/invalid timing or target is **unknown**. A valid
+`minutes` value can supply a target when `seconds` is missing or invalid;
+targets beyond six hours are treated as unknown.
+A failed or incomplete run supplies no invented result. These reports do not
+establish human play quality or device performance. The result identifies the
+captured project revision, engine version, seed and simulation cap.
+
+**Cancel measurement** stops the managed process group. Disabling the plugin,
+disconnecting or losing owner access also cancels it; an abandoned tab loses its
+10 second polling lease. A measurement has a 90 second total wall limit, a 30
+second CPU limit per managed Godot process, a 16 MiB per-file output limit, a
+256 descriptor limit and a 1 MiB limit for each stdout/stderr stream. These are
+execution limits, not containment against malicious project code. The initial
+capture permits up to 4,096 files and 256 MiB, rejects links, special files and dependency trees, and
+excludes hidden entries.

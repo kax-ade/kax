@@ -18,7 +18,7 @@ const binary=process.env.CADRE_TEST_BINARY;
 const probe=process.env.CADRE_GAME_PREVIEW_PROBE_BINARY;
 if(!binary||!probe)throw new Error('Provide freshly built CADRE_TEST_BINARY and CADRE_GAME_PREVIEW_PROBE_BINARY');
 const mode=process.argv[2]??'baseline';
-if(!['baseline','daemon-loss','window-close','live-controls','source-values','build-preview'].includes(mode))throw new Error('Unknown isolated native probe mode');
+if(!['baseline','daemon-loss','window-close','live-controls','source-values'].includes(mode))throw new Error('Unknown isolated native probe mode');
 // The pinned-root policy independently checks the kernel path's grant. Use
 // the canonical temp root rather than macOS's /var -> /private/var alias.
 const base=await mkdtemp(join(await realpath(tmpdir()),'cadre-native-game-'));

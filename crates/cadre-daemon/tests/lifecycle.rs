@@ -2283,29 +2283,6 @@ async fn checked_stop_reports_native_failure_and_never_relabels_it_as_settled() 
 }
 
 #[tokio::test]
-async fn update_stop_reports_native_failure_before_counting_or_replacing_a_session() {
-    let h = Harness::build(HarnessOptions {
-        keep_open: true,
-        stop_error: Some("process still running".into()),
-        ..HarnessOptions::default()
-    });
-    h.manager
-        .handle(spawn_command(), &quiet_ctx("test", None))
-        .await;
-    let result = h
-        .manager
-        .stop_sessions(Vendor::Claude, &["s-1".to_string()])
-        .await;
-    assert!(result.unwrap_err().contains("process still running"));
-    assert_eq!(h.adapter.live_agents().now, 1);
-    assert!(h
-        .manager
-        .stop_sessions(Vendor::Claude, &["s-1".to_string()])
-        .await
-        .is_err());
-}
-
-#[tokio::test]
 async fn correlated_spawn_uses_the_normal_gates_and_checked_stop_observes_exit() {
     let h = Harness::build(HarnessOptions {
         keep_open: true,
