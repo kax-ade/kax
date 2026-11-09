@@ -349,6 +349,7 @@ pub(crate) struct StartParams {
     /// The owner's identity was self-asserted ([`crate::ReplyContext::local`]), so an approval the
     /// gate answers in their name is recorded as "(local, unverified)" (#893).
     pub owner_local: bool,
+    pub native_account_authorized: bool,
     /// Set only by a fork, and only so the archive it creates records what it was branched from.
     pub parent_session_id: Option<String>,
     /// What the row says started this conversation (#977).
@@ -972,6 +973,7 @@ impl SessionManager {
                 owner_user_id: Some(owner_user_id),
                 owner_name: Some(who.name.clone()),
                 owner_local: ctx.local,
+                native_account_authorized: self.native_account_permit(ctx),
                 parent_session_id: None,
                 attribution: SpawnAttribution::Fresh,
                 branched_from: branch.as_ref().map(|b| b.origin.clone()),
@@ -1069,7 +1071,8 @@ impl SessionManager {
                     .filter(|origin| origin.machine_id == p.machine_id && origin.vendor == p.vendor)
                     .map(|origin| origin.session_id.clone()),
                 owner_local: p.owner_local,
-                native_account_authorized: false,
+                native_account_authorized: p.native_account_authorized,
+                tool_free_planning: false,
             })
             .await;
         let started = match started {
@@ -4336,6 +4339,7 @@ impl SessionManager {
                 owner_user_id: Some(plan.owner_user_id.clone()),
                 owner_name: Some(plan.owner_name.clone()),
                 owner_local: plan.owner_local,
+                native_account_authorized: self.native_account_permit(ctx),
                 parent_session_id: None,
                 attribution: SpawnAttribution::Resumed(plan.summary.spawn_source.clone().map(
                     |source| MirrorSpawnOrigin {

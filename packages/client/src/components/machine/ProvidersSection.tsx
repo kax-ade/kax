@@ -46,6 +46,7 @@ import { ExperimentalBadge } from "../ExperimentalBadge.js";
 import { EXPERIMENTAL_VENDORS, VENDOR_LABELS } from "./sections.js";
 import { EYEBROW, SECTION_LABEL } from "../ui/typography.js";
 import { CodexDaemonRestart } from "./CodexDaemonRestart.js";
+import { ProviderAccounts } from "./ProviderAccounts.js";
 import { ProviderCliUpdate } from "./ProviderCliUpdate.js";
 import { ConfigurationChoice } from "../settings/ConfigurationChoice.js";
 import { ItemGroup } from "../ui/item.js";
@@ -1044,6 +1045,7 @@ function EnabledProvidersSection({
             </p>
           ) : (
           <>
+          {(vendor === "claude" || vendor === "codex") && <ProviderAccounts machineId={machineId} machineName={machineName} vendor={vendor} />}
           <AuthGroup
             vendor={vendor}
             machineId={machineId}

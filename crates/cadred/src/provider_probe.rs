@@ -725,6 +725,7 @@ async fn spend_a_turn_in(
             owner_local: false,
             native_account_authorized: true,
             provider_account_source: None,
+            tool_free_planning: false,
         })
         .await;
     // The bridge pinned the actual launch before start, even when the vendor failed. Clean the
