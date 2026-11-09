@@ -58,6 +58,8 @@ import {
   type RoundSummary,
 } from "./rounds.js";
 import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./scroll-anchor.js";
+import { evidenceComposers, type EvidenceComposerRegistration } from "../../evidence/composer.js";
+import type { EvidenceScope } from "../../evidence/schema.js";
 import { ToolRun } from "./ToolRun.js";
 import { summarizeRun, thinkingHeadline } from "./tool-kind.js";
 import { MessageActions, messageText } from "./MessageActions.js";
@@ -73,6 +75,8 @@ import { usePlanReview } from "../PlanReview.js";
 
 const ResponseIdentityContext = createContext<{ identities: Map<number, ResponseIdentity>; fallback: ResponseIdentity }>({ identities: new Map(), fallback: {} });
 const EMPTY_IDENTITY: ResponseIdentity = {};
+const EvidenceComposerGate = createContext<{ blocked: boolean; problem?: string }>({ blocked: false });
+export interface TranscriptEvidenceBinding { scope: EvidenceScope; current(): boolean }
 
 /**
  * The transcript, mounted on assistant-ui (spec §8).
@@ -110,12 +114,12 @@ const EMPTY_IDENTITY: ResponseIdentity = {};
  */
 const IDENTITY = (message: ConverterMessage): ConverterMessage => message;
 
-function firstText(message: AppendMessage): string {
-  return message.content
+function firstText(message: AppendMessage, trim = true): string {
+  const text = message.content
     .filter((part): part is { type: "text"; text: string } => part.type === "text")
     .map((part) => part.text)
-    .join("")
-    .trim();
+    .join("");
+  return trim ? text.trim() : text;
 }
 
 /**
@@ -508,9 +512,11 @@ export function TranscriptRuntimeProvider({
   logLevel = DEFAULT_LOG_LEVEL,
   roundHistory,
   responseIdentity = EMPTY_IDENTITY,
+  evidenceBinding,
   children,
 }: {
   events: readonly SessionEventMsg[];
+  evidenceBinding?: TranscriptEvidenceBinding | undefined;
   roundHistory?: RoundHistoryState | undefined;
   responseIdentity?: ResponseIdentity | undefined;
   sessionId: string;
@@ -811,19 +817,44 @@ export function TranscriptRuntimeProvider({
     [start, sessionId, extend, rounds, reveal, roundHistory, describe],
   );
 
+  const evidenceRegistration = useRef<EvidenceComposerRegistration | undefined>(undefined);
+  const retainedEvidenceGuards = useRef<EvidenceComposerRegistration[]>([]);
+  const [evidenceGate, setEvidenceGate] = useState<{ blocked: boolean; problem?: string }>({ blocked: false });
   const [composerSends, setSent] = useState(0);
   // A send this pane made outside the composer (the queue strip's "send now"), counted by the caller.
   const sent = composerSends + externalSends;
   const onNew = useCallback(
     async (message: AppendMessage) => {
       if (!onSend) return READ_ONLY_ON_NEW();
+      const dispatchGuards: (() => void)[] = [];
+      retainedEvidenceGuards.current = retainedEvidenceGuards.current.filter(guard => guard.retained());
+      if (evidenceBinding || evidenceRegistration.current || retainedEvidenceGuards.current.length) {
+        try {
+          for (const guard of retainedEvidenceGuards.current) {
+            const dispatch = await guard.beforeSend(firstText(message, false), message.attachments);
+            if (dispatch) dispatchGuards.push(dispatch);
+          }
+          const registration = evidenceRegistration.current;
+          if (!registration) throw new Error("This evidence composer is unavailable");
+          const dispatch = await registration.beforeSend(firstText(message, false), message.attachments);
+          if (dispatch) dispatchGuards.push(() => {
+            if (evidenceRegistration.current !== registration) throw new Error("This evidence composer changed before Send");
+            dispatch();
+          });
+          for (const check of dispatchGuards) check();
+        }
+        catch (error) {
+          setEvidenceGate({ blocked: true, problem: error instanceof Error ? error.message : "Evidence draft persistence failed" });
+          throw error;
+        }
+      }
       const text = withAttachments(firstText(message), message);
       if (text.length > 0) {
         onSend(text);
         setSent((n) => n + 1);
       }
     },
-    [onSend],
+    [onSend, evidenceBinding],
   );
 
   const adapter = useMemo(
@@ -839,6 +870,24 @@ export function TranscriptRuntimeProvider({
     [messages, onNew, disabled, onSend, attachments],
   );
   const runtime = useExternalStoreRuntime(adapter);
+  useEffect(() => {
+    if (!evidenceBinding) return;
+    const registration = evidenceComposers.register({ scope: evidenceBinding.scope, sessionId,
+      current: evidenceBinding.current,
+      snapshot: () => runtime.thread.composer.getState(),
+      setText: text => runtime.thread.composer.setText(text),
+      subscribe: listener => runtime.thread.composer.subscribe(listener),
+      blocked: (blocked, problem) => setEvidenceGate({ blocked, ...(problem ? { problem } : {}) }),
+    });
+    evidenceRegistration.current = registration;
+    return () => {
+      registration.dispose();
+      // Keep old custody fences separate from the active binding. Reviewed discard can
+      // release these detached guards without leaving the current composer unreachable.
+      if (registration.retained()) retainedEvidenceGuards.current.push(registration);
+      if (evidenceRegistration.current === registration) evidenceRegistration.current = undefined;
+    };
+  }, [runtime, sessionId, evidenceBinding]);
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -857,7 +906,7 @@ export function TranscriptRuntimeProvider({
               session the store does not know - an archive, read with no daemon behind it - yields
               no host, and the paths in it render as prose. See `fileLinks.tsx`. */}
           <TranscriptSessionProvider sessionId={sessionId}>
-            <FileLinkProvider sessionId={sessionId}>{children}</FileLinkProvider>
+            <FileLinkProvider sessionId={sessionId}><EvidenceComposerGate.Provider value={evidenceGate}>{children}</EvidenceComposerGate.Provider></FileLinkProvider>
           </TranscriptSessionProvider>
         </ViewerProvider>
       </SentContext.Provider>
@@ -2495,7 +2544,8 @@ function TranscriptComposerBase({
   // from, which is exactly the conflation `SessionState` replaced. Read-only is a consequence now,
   // so the honest fallback says only that writing is unavailable; every caller that knows *why*
   // passes `reason`, which wins.
-  const note = reason ?? (readOnly ? tr("session.transcript.composerReadOnly") : undefined);
+  const evidenceGate = useContext(EvidenceComposerGate);
+  const note = evidenceGate.problem ?? reason ?? (readOnly ? tr("session.transcript.composerReadOnly") : undefined);
   // `useId`, not a constant: a split editor mounts two session panes at once, and two elements
   // sharing an id makes `aria-describedby` resolve to whichever one the document happens to hold
   // first.
@@ -2522,9 +2572,10 @@ function TranscriptComposerBase({
     .filter((id) => id !== "")
     .join(" ");
   return (
-    <ComposerPrimitive.Root data-cadre-composer-root className="relative py-2" onSubmit={(event) => {
-      if (onRequestSend?.() === false) event.preventDefault();
-    }}>
+    <ComposerPrimitive.Root data-cadre-composer-root className="relative py-2"
+      onKeyDownCapture={event => { if (evidenceGate.blocked && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.stopPropagation(); } }}
+      onSubmitCapture={event => { if (evidenceGate.blocked) { event.preventDefault(); event.stopPropagation(); } }}
+      onSubmit={event => { if (onRequestSend?.() === false) event.preventDefault(); }}>
       {overlay}
       {planCard}
       {/*
@@ -2645,7 +2696,7 @@ function TranscriptComposerBase({
             {footer}
             {planAction}
             <Tooltip label={tr("session.transcript.sendAria")}>
-            <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND} disabled={planLocked} onClick={(event) => {
+            <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND} disabled={planLocked || evidenceGate.blocked} onClick={(event) => {
               if (onRequestSend?.() === false) event.preventDefault();
             }}>
               {/*
