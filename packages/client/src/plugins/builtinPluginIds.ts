@@ -22,6 +22,7 @@ export const BUILTIN_PLUGIN_ID_RENAMES: Readonly<Record<string, string>> = Objec
   "gear-zero-help": "cadre.gear-zero-help",
   "gear-zero-sync": "cadre.gear-zero-sync",
   "godot-play": "cadre.godot-play",
+  "game-preview": "cadre.game-preview",
   "ui-studio": "cadre.ui-studio",
   "zero-theme": "cadre.zero-theme",
 });

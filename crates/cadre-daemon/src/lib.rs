@@ -161,6 +161,7 @@ mod automation_ops;
 pub mod branch;
 pub mod contact_channel;
 pub mod durability;
+pub mod input_provenance;
 pub mod liveness;
 pub mod manager;
 pub mod plugin_prompts;
@@ -168,6 +169,7 @@ pub mod pty;
 pub mod reattach;
 pub mod registry;
 pub mod testing;
+pub mod writer_fence;
 
 mod commands_registry;
 mod disk_commands;

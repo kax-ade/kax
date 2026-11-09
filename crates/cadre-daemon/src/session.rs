@@ -256,6 +256,8 @@ pub(crate) struct QueuedMessage {
     /// agent already has it — and it leaves the queue only when the agent reports reading it, or
     /// goes back to waiting when the steer fails or is withdrawn.
     pub steering: bool,
+    pub reviewed: Option<crate::input_provenance::ReviewedInput>,
+    pub input_delivery: Option<crate::input_provenance::InputDelivery>,
 }
 
 /// What a message asked of the turn it starts, beside what it says: chosen per message, and held
@@ -683,6 +685,8 @@ impl Session {
             effort: choices.effort,
             reply_language: choices.reply_language,
             steering: false,
+            reviewed: None,
+            input_delivery: None,
         });
         Ok(id)
     }
@@ -713,6 +717,10 @@ impl Session {
         }
     }
 
+    pub(crate) fn queued_message_mut(&mut self, id: &str) -> Option<&mut QueuedMessage> {
+        self.queued.iter_mut().find(|message| message.id == id)
+    }
+
     /// One queued message by id, if `user_id` may act on it (`None` means anyone).
     pub fn queued_message(&self, id: &str, user_id: Option<&str>) -> Option<&QueuedMessage> {
         self.queued
@@ -726,15 +734,6 @@ impl Session {
         let taken = self.queued.remove(at);
         self.queued_bytes = self.queued_bytes.saturating_sub(taken.text.len());
         Some(taken)
-    }
-
-    /// The ids of the steers the agent holds unread, for a Stop to take back.
-    pub fn steering_ids(&self) -> Vec<String> {
-        self.queued
-            .iter()
-            .filter(|m| m.steering)
-            .map(|m| m.id.clone())
-            .collect()
     }
 
     /// Put a drained batch back at the **front**, oldest first, because the delivery it was drained
@@ -752,6 +751,10 @@ impl Session {
     pub fn restore_queued(&mut self, mut messages: Vec<QueuedMessage>) {
         if messages.is_empty() {
             return;
+        }
+        for message in &mut messages {
+            message.reviewed = None;
+            message.input_delivery = None;
         }
         self.queued_bytes += messages.iter().map(|m| m.text.len()).sum::<usize>();
         messages.append(&mut self.queued);

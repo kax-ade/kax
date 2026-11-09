@@ -272,6 +272,8 @@ pub struct PtyTuning {
 
 /// Everything injected. Held behind an `Arc` so a timer callback can read it without the state lock.
 pub struct Deps {
+    /// Native-only adapter acceptance observer; never fed from public DaemonEvent.
+    pub input_observer: Option<Arc<dyn crate::input_provenance::InputObserver>>,
     pub registry: Arc<AdapterRegistry>,
     pub now: Clock,
     pub new_id: IdGen,
@@ -455,6 +457,7 @@ impl Deps {
     pub fn new(registry: Arc<AdapterRegistry>) -> Self {
         Self {
             registry,
+            input_observer: None,
             now: Arc::new(|| {
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
             }),
@@ -505,6 +508,7 @@ pub(crate) struct Inner {
     /// this is a second holder rather than a second identity.
     me: Weak<Inner>,
     pub(crate) state: Mutex<State>,
+    pub(crate) writer_fences: Mutex<crate::writer_fence::WriterFences>,
     /// Everything computed and not yet delivered, across *all* threads, in the order it was
     /// computed. Filled under the state lock and emptied by [`Inner::drain`]; see that function for
     /// why one shared queue rather than a `Vec` per call.
@@ -937,6 +941,7 @@ impl SessionManager {
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
             me: me.clone(),
             state: Mutex::new(State::new(Arc::clone(&deps), me.clone())),
+            writer_fences: Mutex::new(crate::writer_fence::WriterFences::default()),
             outbox: Mutex::new(VecDeque::new()),
             delivery: Mutex::new(()),
             handlers: RwLock::new(Vec::new()),

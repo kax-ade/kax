@@ -3,10 +3,8 @@
 #[cfg(target_os = "macos")]
 mod native {
     use crate::godot_play::{NativeEvent, NativeView};
-    use cadre_protocol::generated::{
-        ClientCommand, ClientHello, DaemonEvent, DaemonInfoCmd, PluginCall, PluginContextRef,
-    };
-    use cadre_transport::{Subscription, TransportClient, TransportClientOptions};
+    pub use crate::native_daemon::Identity;
+    use crate::native_daemon::{Local, NativeService};
     use serde::{Deserialize, Serialize};
     use serde_json::{json, Value};
     use std::{
@@ -21,43 +19,6 @@ mod native {
     use tauri::{Emitter, Manager};
     use tokio::sync::{oneshot, watch};
 
-    #[derive(Clone, Deserialize)]
-    #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    pub struct Identity {
-        pub machine_id: String,
-        #[serde(
-            default,
-            deserialize_with = "cadre_protocol::serde_support::optional_non_null"
-        )]
-        pub session_id: Option<String>,
-        #[serde(
-            default,
-            deserialize_with = "cadre_protocol::serde_support::optional_non_null"
-        )]
-        pub workspace_path: Option<String>,
-        pub instance_id: String,
-        pub run_id: String,
-    }
-    impl Identity {
-        fn context(&self) -> Result<PluginContextRef, String> {
-            let scope = match (&self.session_id, &self.workspace_path) {
-                (Some(session), None) => session,
-                (None, Some(workspace)) => workspace,
-                _ => return Err("Godot runs require exactly one session or project scope".into()),
-            };
-            if [&self.run_id, scope, &self.instance_id, &self.machine_id]
-                .iter()
-                .any(|s| s.trim().is_empty() || s.len() > 4096 || s.contains('\0'))
-            {
-                return Err("Invalid Godot run identity".into());
-            }
-            Ok(PluginContextRef {
-                machine_id: self.machine_id.clone(),
-                session_id: self.session_id.clone(),
-                workspace_path: self.workspace_path.clone(),
-            })
-        }
-    }
     #[derive(Clone, Copy, Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
     pub struct Rect {
@@ -74,168 +35,6 @@ mod native {
     }
     thread_local! {static VIEWS:RefCell<HashMap<String,View>>=RefCell::new(HashMap::new());}
 
-    /// Plugin calls awaiting the daemon's answer, keyed by request id.
-    type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>;
-
-    struct Local {
-        transport: TransportClient,
-        identity: Identity,
-        pending: Pending,
-        _events: Subscription,
-        _closed: Subscription,
-    }
-    #[derive(Deserialize)]
-    struct Lock {
-        port: u16,
-        token: String,
-        nonce: String,
-    }
-    impl Drop for Local {
-        fn drop(&mut self) {
-            let transport = self.transport.clone();
-            tauri::async_runtime::spawn(async move {
-                transport.close().await;
-            });
-        }
-    }
-    impl Local {
-        async fn connect(identity: Identity) -> Result<Self, String> {
-            identity.context()?;
-            let lock: Lock = serde_json::from_slice(
-                &std::fs::read(crate::paths::state_dir()?.join("daemon.lock"))
-                    .map_err(|_| "The local daemon is not running")?,
-            )
-            .map_err(|_| "The local daemon lock is invalid")?;
-            if lock.port == 0 || lock.token.is_empty() {
-                return Err("The local daemon is not ready".into());
-            }
-            let transport = TransportClient::new(
-                format!("ws://127.0.0.1:{}", lock.port),
-                TransportClientOptions {
-                    connect_timeout_ms: 5000,
-                },
-            );
-            let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-            let answers = Arc::clone(&pending);
-            let (info_tx, info_rx) = oneshot::channel();
-            let info_tx = Arc::new(Mutex::new(Some(info_tx)));
-            let events = transport.on_event(Arc::new(move |event| match event {
-                // The pre-auth answer from a current daemon is redacted (#995 §1); only the
-                // authenticated one carries the nonce compared below.
-                DaemonEvent::DaemonInfoResult(info)
-                    if info.nonce != cadre_protocol::DAEMON_INFO_REDACTED =>
-                {
-                    if let Some(tx) = info_tx.lock().unwrap().take() {
-                        let _ = tx.send(info.clone());
-                    }
-                }
-                DaemonEvent::PluginResult(result) => {
-                    if let Some(id) = &result.request_id {
-                        if let Some(tx) = answers.lock().unwrap().remove(id) {
-                            let _ = tx.send(Ok(result.result.clone().unwrap_or(Value::Null)));
-                        }
-                    }
-                }
-                DaemonEvent::PluginError(error) => {
-                    if let Some(id) = &error.request_id {
-                        if let Some(tx) = answers.lock().unwrap().remove(id) {
-                            let _ = tx.send(Err(error.message.clone()));
-                        }
-                    }
-                }
-                _ => {}
-            }));
-            let cancelled = Arc::clone(&pending);
-            let closed = transport.on_close(Arc::new(move |_| {
-                for (_, tx) in cancelled.lock().unwrap().drain() {
-                    let _ = tx.send(Err("The local daemon disconnected".into()));
-                }
-            }));
-            transport.connect().await.map_err(|e| e.to_string())?;
-            // The token only once the listener proved it is the daemon the lock names (#995 §1).
-            // Something else may hold the port; it gets neither the token nor the game.
-            let url = format!("ws://127.0.0.1:{}", lock.port);
-            let credentials = cadre_transport::LoopbackCredentials {
-                token: lock.token,
-                boot_nonce: Some(lock.nonce.clone()),
-            };
-            if let Err(err) = cadre_transport::present_loopback_token(
-                &transport,
-                &url,
-                &credentials,
-                ClientHello {
-                    r#type: ClientHello::TYPE.into(),
-                    name: "Godot Play native view".into(),
-                    user_id: "cadre-godot-native".into(),
-                    protocol_version: Some(cadre_transport::PROTOCOL_VERSION.into()),
-                    token: None,
-                },
-                cadre_transport::IDENTITY_TIMEOUT_MS,
-            )
-            .await
-            {
-                transport.close().await;
-                return Err(err.to_string());
-            }
-            // Asked again after authentication: the pre-auth answer is redacted, and the nonce
-            // compared below must be the authenticated one.
-            transport.send(&ClientCommand::DaemonInfoCmd(DaemonInfoCmd {
-                r#type: DaemonInfoCmd::TYPE.into(),
-            }));
-            let info = match tokio::time::timeout(Duration::from_secs(5), info_rx).await {
-                Ok(Ok(info)) => info,
-                _ => {
-                    transport.close().await;
-                    return Err("Local daemon handshake timed out or failed".into());
-                }
-            };
-            if info.nonce != lock.nonce || info.machine_id.as_deref() != Some(&identity.machine_id)
-            {
-                transport.close().await;
-                return Err(
-                    "Godot Play can only display games from this desktop's local daemon".into(),
-                );
-            }
-            Ok(Self {
-                transport,
-                identity,
-                pending,
-                _events: events,
-                _closed: closed,
-            })
-        }
-        async fn call(&mut self, method: &str, extra: Value) -> Result<Value, String> {
-            let context = self.identity.context()?;
-            let id = uuid::Uuid::new_v4().to_string();
-            let (tx, rx) = oneshot::channel();
-            self.pending.lock().unwrap().insert(id.clone(), tx);
-            let mut params = extra;
-            params["runId"] = json!(self.identity.run_id);
-            self.transport.send(&ClientCommand::PluginCall(PluginCall {
-                r#type: PluginCall::TYPE.into(),
-                plugin_id: "cadre.godot-play".into(),
-                contribution_id: "cadre.godot-play.service".into(),
-                instance_id: Some(self.identity.instance_id.clone()),
-                context,
-                method: method.into(),
-                params: Some(params),
-                request_id: Some(id.clone()),
-            }));
-            let reply = tokio::time::timeout(Duration::from_secs(5), rx).await;
-            self.pending.lock().unwrap().remove(&id);
-            let envelope = reply
-                .map_err(|_| "Godot Play request timed out")?
-                .map_err(|_| "Godot Play disconnected")??;
-            if envelope["ok"] == true {
-                Ok(envelope["value"].clone())
-            } else {
-                Err(envelope["error"]["message"]
-                    .as_str()
-                    .unwrap_or("Godot Play request failed")
-                    .into())
-            }
-        }
-    }
     struct Inputs {
         events: Mutex<VecDeque<NativeEvent>>,
         overflow: AtomicBool,
@@ -345,7 +144,7 @@ mod native {
         window: tauri::WebviewWindow,
         identity: Identity,
     ) -> Result<(), String> {
-        let mut local = Local::connect(identity.clone()).await?;
+        let mut local = Local::connect(identity.clone(), NativeService::GodotPlay).await?;
         let initial = local.call("run.attach", json!({})).await?;
         #[cfg(feature = "godot-embed-probe")]
         eprintln!(
@@ -384,7 +183,7 @@ mod native {
         })
         .map_err(|e| e.to_string())?;
         if let Err(error) = ready_rx.await.map_err(|_| "Native view creation failed")? {
-            local.transport.close().await;
+            local.close().await;
             return Err(error);
         }
         let mut last_context = None;
@@ -410,7 +209,7 @@ mod native {
                     json!({"runId":id,"message":message}),
                 );
             }
-            local.transport.close().await;
+            local.close().await;
             let _ = app.run_on_main_thread(move || {
                 VIEWS.with(|views| {
                     views.borrow_mut().remove(&id);

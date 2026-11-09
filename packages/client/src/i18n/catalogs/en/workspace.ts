@@ -71,8 +71,8 @@ export const workspace = {
   */
   pluginConfirm: {
     setAllowance: "Set allowance",
-    titleAllowance: "Confirm {{plugin}} chat allowance",
-    effectAllowance: "Authorize the finite total shown for generation in this chat and account.",
+    titleAllowance: "Confirm {{plugin}} generation allowance",
+    effectAllowance: "Authorize the finite total shown for the named generation budget and account.",
     limitAllowance: "Future generations can use this allowance. Agent tool approvals still apply. Revoking blocks new admission; already admitted requests may still charge.",
 
     titlePurchase: "Confirm {{plugin}} purchase",
