@@ -63,3 +63,23 @@ logins, paid inference or real provider chats were used. Managed sessions still
 require an engine without its process sandbox, as the current user docs state.
 The earlier author evidence in the dated spec remains separate. Final integrated
 suite and browser results are recorded in the PR description.
+
+Final integration validation: full Rust workspace5,251 passed,59 ignored and no
+failures with the real Go relay; corrected daemon library1,179 passed/31 ignored.
+All three lint floors passed, including Tauri, after a test-only lexical block
+made the lock release before await visible to Clippy. The three focused native
+regressions passed again, then the CLI was rebuilt. Workspace typecheck,
+production build, notices and desktop development build passed. The shared
+development desktop/daemon runs this branch; old/new activeSessions were0.
+
+The full client run passed8,357 cases and skipped32, but its aggregate remains
+red for the existing Windows macOS-icon source parser error and seven startup
+teardown errors. Other packages passed22 commands and failed5 in known Windows,
+platform and plugin fixtures. Go used real Postgres and failed only the existing
+loadgen zero-median assertion. Documentation links report146 false CRLF anchors.
+
+Focused account browser coverage passed; fresh390/1280 captures both passed and
+were inspected. Full browser:1,191 passed,8 failed,1 skipped and2 not run. An
+explicit one-worker rerun passed all19 cases in plugin-panel, plugin-restore and
+plugin-scene-assets, covering every failed and unrun case. The original full
+aggregate remains red; no scheduling cause is asserted as established.
