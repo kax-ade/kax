@@ -555,3 +555,18 @@ more depth, including why a relay you hand keys out for needs TLS.
 When something breaks, start at [troubleshooting.md](./troubleshooting.md). When you are done with
 it and want it gone, [uninstall.md](./uninstall.md) covers the daemon, the login auto-start entry,
 `~/.cadre` and what stays on the relay.
+
+Sprite Actions uses the browser's local image/video decoder; no FFmpeg install or new provider key is required. See [supported sources and limits](./user-guide.md#sprite-actions-in-2d-asset-studio). Generated grids use Asset Studio's existing configured image provider and cost confirmation.
+
+The bundled Game Design plugin includes **Game Assets → 2D rigs** for existing
+assembled-character data files. It needs no provider account or external runtime
+for data-move playback. See the
+[assembled-character guide](user-guide.md#assembled-2d-character-moves).
+
+**Move films** needs Game Design 0.9.0, the updated client and daemon, a configured
+Node.js runtime, and Chrome installed on a Mac daemon. Other daemon hosts
+explicitly refuse native capture until their process-tree teardown is supported. The machine owner
+must explicitly approve running each capture. Provide an existing local Web
+build containing `index.html` and the game's studio demo runtime; build/export it
+yourself after code changes. No provider account or OAuth setup is needed. See
+[named move films](user-guide.md#film-named-moves-from-a-web-build).
