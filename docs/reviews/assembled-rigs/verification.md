@@ -11,7 +11,7 @@ Node 22.23.4; at most two Vitest forks / Playwright workers. The isolated worktr
 
 Initial six mutant guards failed with authority/CAS/Final/image-path/turn-midpoint/composition-budget checks disabled, then focused tests passed after restoration. Six independent-review regressions and four follow-up regressions failed before fixes and passed afterward. The Play-mark fixture locator was corrected before a removed-invalidation mutant established that guard's failure.
 
-Full transcripts and findings/triage are retained in [review.md](./review.md). Native union and broader suites are recorded below after their coordinated leases complete. The later keyed-format compatibility correction has its own passing service tests and fresh independent inline review; its final production rerun is recorded below once complete. No real provider/account call, paid asset, registry publication, merge or automerge was used.
+Full transcripts and findings/triage are retained in [review.md](./review.md). The keyed-format compatibility correction has passing service tests, a fresh independent inline review and a final six-case production rerun. The complete current client suite passed: 569 files, 8,271 tests passed, 33 skipped (194.34 seconds). The current union's broader browser suite remains pending its coordinated resource slot; prior FBX browser evidence is not claimed as coverage of this union. G26 remains open for the separate native code-only move-filming and visual-correction workflow. No real provider/account call, paid asset, registry publication, merge or automerge was used.
 
 Exact native union: `cargo test --workspace --locked --no-fail-fast` passed
 5,233 tests, zero failures, 51 ignored, using the freshly built Go relay and
@@ -26,3 +26,5 @@ base `46a7e0940da06be35ca498d003dec6620fd016bb` (`git diff --quiet` checked both
 HEAD and worktree). Its completed actual-Postgres Go suite and Go lint evidence
 are reused; the optional S3 round trips were not enabled. No current Postgres
 lease or fresh Go-server run is claimed here.
+
+Workspace clippy and rustfmt passed. Tauri passed 143 tests plus clippy and rustfmt. The exact immutable CLI reports `cadre 0.2.25 (commit d9f580b34, protocol 0.1.1, macos native)`; SHA-256 `843fb5c568e8c6fe0fe9832021e26359b30aed60b573bef3aa699880c4940c80`. The following evidence-only commit does not change native sources.

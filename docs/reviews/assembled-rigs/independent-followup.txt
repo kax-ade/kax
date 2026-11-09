@@ -418,24 +418,24 @@ warning: Codex is ignoring 1 unrecognized configuration setting. Check for typos
 codex
 Found four remaining defects, ranked by impact. These are based solely on the inline artifacts; I did not run tests.
 
-1. **P2 — Accumulated tuning can become unsavable.**  
-   Anchors: `rig-view.ts` → `render()` dial `change` handler and Save action; `rig-store.mjs` → `saveRig()` / `requestRig()`.  
-   **Trigger:** Change 25 distinct declared dials across moves. The browser preserves all changes globally without enforcing the service’s 24-entry limit.  
+1. **P2 — Accumulated tuning can become unsavable.**
+   Anchors: `rig-view.ts` → `render()` dial `change` handler and Save action; `rig-store.mjs` → `saveRig()` / `requestRig()`.
+   **Trigger:** Change 25 distinct declared dials across moves. The browser preserves all changes globally without enforcing the service’s 24-entry limit.
    **Impact:** Both Save and correction preparation refuse the draft. The UI offers no selective removal of changes; Reset discards the entire tuning draft. Enforce the limit before accepting a candidate, or provide a compatible way to save accumulated changes.
 
-2. **P2 — Resuming playback leaves a mark attached to a different frame.**  
-   Anchor: `rig-view.ts` → `render()` Play action and correction preparation.  
-   **Trigger:** Pause and click to mark a pose, press Play, let the frame advance, then prepare a correction.  
+2. **P2 — Resuming playback leaves a mark attached to a different frame.**
+   Anchor: `rig-view.ts` → `render()` Play action and correction preparation.
+   **Trigger:** Pause and click to mark a pose, press Play, let the frame advance, then prepare a correction.
    **Impact:** The request pairs the original screen mark with the later frame. Aligning the click clock and copying correction context fixes capture consistency, but does not invalidate the mark during subsequent playback. Clear it when playback resumes, or retain its original frame explicitly.
 
-3. **P2 — Stored move marks survive changes to their fitted coordinate system.**  
-   Anchors: `rig-view.ts` → `drafts`, dial `change` handler, Reset action, and tile selection handler.  
-   **Trigger:** Mark move A, switch to B, change a dial shared with A—or reset tuning that affected A—then return to A.  
+3. **P2 — Stored move marks survive changes to their fitted coordinate system.**
+   Anchors: `rig-view.ts` → `drafts`, dial `change` handler, Reset action, and tile selection handler.
+   **Trigger:** Mark move A, switch to B, change a dial shared with A—or reset tuning that affected A—then return to A.
    **Impact:** A’s saved normalized canvas mark is restored even though its pose or fitted bounds changed. It can point at a different body location in the correction. Invalidate affected stored marks when tuning changes or resets; clearing only `this.mark` misses inactive drafts.
 
-4. **P2 — Save can write successfully and then report failure at the snapshot-size boundary.**  
-   Anchor: `rig-store.mjs` → `saveRig()` final `replace()` / `readRig()` sequence; `snapshot()` reply-size check.  
-   **Trigger:** Start with a normalized snapshot just below 48 KiB, then save valid numeric values whose longer serialization pushes the returned snapshot over the limit.  
+4. **P2 — Save can write successfully and then report failure at the snapshot-size boundary.**
+   Anchor: `rig-store.mjs` → `saveRig()` final `replace()` / `readRig()` sequence; `snapshot()` reply-size check.
+   **Trigger:** Start with a normalized snapshot just below 48 KiB, then save valid numeric values whose longer serialization pushes the returned snapshot over the limit.
    **Impact:** Values are committed before `readRig()` throws. The browser reports failure and retains its old token and draft, although disk contents changed; subsequent attempts fail as stale. Validate the prospective response size before replacement.
 
 The conservative hierarchical discs appear to cover the stated rotations, interpolation and discrete part swaps; their looser fit is deliberate. The supplied changes also address aggregate validation, rejected-preview mutation, decode cancellation and short endpoint seconds. I found no basis to revive the rejected synchronous-handler/rAF race allegation.
@@ -445,24 +445,24 @@ tokens used
 27,146
 Found four remaining defects, ranked by impact. These are based solely on the inline artifacts; I did not run tests.
 
-1. **P2 — Accumulated tuning can become unsavable.**  
-   Anchors: `rig-view.ts` → `render()` dial `change` handler and Save action; `rig-store.mjs` → `saveRig()` / `requestRig()`.  
-   **Trigger:** Change 25 distinct declared dials across moves. The browser preserves all changes globally without enforcing the service’s 24-entry limit.  
+1. **P2 — Accumulated tuning can become unsavable.**
+   Anchors: `rig-view.ts` → `render()` dial `change` handler and Save action; `rig-store.mjs` → `saveRig()` / `requestRig()`.
+   **Trigger:** Change 25 distinct declared dials across moves. The browser preserves all changes globally without enforcing the service’s 24-entry limit.
    **Impact:** Both Save and correction preparation refuse the draft. The UI offers no selective removal of changes; Reset discards the entire tuning draft. Enforce the limit before accepting a candidate, or provide a compatible way to save accumulated changes.
 
-2. **P2 — Resuming playback leaves a mark attached to a different frame.**  
-   Anchor: `rig-view.ts` → `render()` Play action and correction preparation.  
-   **Trigger:** Pause and click to mark a pose, press Play, let the frame advance, then prepare a correction.  
+2. **P2 — Resuming playback leaves a mark attached to a different frame.**
+   Anchor: `rig-view.ts` → `render()` Play action and correction preparation.
+   **Trigger:** Pause and click to mark a pose, press Play, let the frame advance, then prepare a correction.
    **Impact:** The request pairs the original screen mark with the later frame. Aligning the click clock and copying correction context fixes capture consistency, but does not invalidate the mark during subsequent playback. Clear it when playback resumes, or retain its original frame explicitly.
 
-3. **P2 — Stored move marks survive changes to their fitted coordinate system.**  
-   Anchors: `rig-view.ts` → `drafts`, dial `change` handler, Reset action, and tile selection handler.  
-   **Trigger:** Mark move A, switch to B, change a dial shared with A—or reset tuning that affected A—then return to A.  
+3. **P2 — Stored move marks survive changes to their fitted coordinate system.**
+   Anchors: `rig-view.ts` → `drafts`, dial `change` handler, Reset action, and tile selection handler.
+   **Trigger:** Mark move A, switch to B, change a dial shared with A—or reset tuning that affected A—then return to A.
    **Impact:** A’s saved normalized canvas mark is restored even though its pose or fitted bounds changed. It can point at a different body location in the correction. Invalidate affected stored marks when tuning changes or resets; clearing only `this.mark` misses inactive drafts.
 
-4. **P2 — Save can write successfully and then report failure at the snapshot-size boundary.**  
-   Anchor: `rig-store.mjs` → `saveRig()` final `replace()` / `readRig()` sequence; `snapshot()` reply-size check.  
-   **Trigger:** Start with a normalized snapshot just below 48 KiB, then save valid numeric values whose longer serialization pushes the returned snapshot over the limit.  
+4. **P2 — Save can write successfully and then report failure at the snapshot-size boundary.**
+   Anchor: `rig-store.mjs` → `saveRig()` final `replace()` / `readRig()` sequence; `snapshot()` reply-size check.
+   **Trigger:** Start with a normalized snapshot just below 48 KiB, then save valid numeric values whose longer serialization pushes the returned snapshot over the limit.
    **Impact:** Values are committed before `readRig()` throws. The browser reports failure and retains its old token and draft, although disk contents changed; subsequent attempts fail as stale. Validate the prospective response size before replacement.
 
 The conservative hierarchical discs appear to cover the stated rotations, interpolation and discrete part swaps; their looser fit is deliberate. The supplied changes also address aggregate validation, rejected-preview mutation, decode cancellation and short endpoint seconds. I found no basis to revive the rejected synchronous-handler/rAF race allegation.
