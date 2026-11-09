@@ -105,11 +105,49 @@ pub struct RunStore {
 }
 
 impl RunStore {
-    /// Create/open a private authority. Tests use an owned temporary authority; no home is touched.
+    /// Create/open a private authority and synchronize its complete ancestor chain.
+    /// Platforms without directory synchronization refuse before creating storage.
     ///
     /// # Errors
     /// An inaccessible, linked, non-directory or non-private authority path.
     pub fn open(authority: impl AsRef<Path>, runtime_owner: Uuid) -> Result<Self> {
+        #[cfg(unix)]
+        {
+            Self::open_with_sync(authority, runtime_owner, |path| {
+                File::open(path)?.sync_all()
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (authority, runtime_owner);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "build custody needs durable directory publication; this platform is not implemented",
+            )
+            .into())
+        }
+    }
+
+    // Windows exercises the cooperative state machine and real locks only. This test-only
+    // constructor cannot authorize production spending or establish machine-crash durability.
+    #[cfg(test)]
+    pub(super) fn open_for_test(authority: impl AsRef<Path>, runtime_owner: Uuid) -> Result<Self> {
+        #[cfg(unix)]
+        {
+            Self::open(authority, runtime_owner)
+        }
+        #[cfg(not(unix))]
+        {
+            Self::open_with_sync(authority, runtime_owner, |_| Ok(()))
+        }
+    }
+
+    #[cfg(any(unix, test))]
+    fn open_with_sync(
+        authority: impl AsRef<Path>,
+        runtime_owner: Uuid,
+        mut sync_directory: impl FnMut(&Path) -> std::io::Result<()>,
+    ) -> Result<Self> {
         if runtime_owner.is_nil() {
             return Err(invalid("runtime owner must be a host-generated identity"));
         }
@@ -137,8 +175,14 @@ impl RunStore {
                 return Err(invalid("custody authority must be private"));
             }
         }
+        let authority = std::fs::canonicalize(authority)?;
+        // A synced journal directory is insufficient if its newly created parent link is lost.
+        // Sync existing ancestors too: another cooperative opener may have just created them.
+        for directory in authority.ancestors() {
+            sync_directory(directory)?;
+        }
         Ok(Self {
-            authority: std::fs::canonicalize(authority)?,
+            authority,
             runtime_owner,
         })
     }
@@ -173,6 +217,14 @@ impl RunStore {
                 Err(invalid("operation retry changed immutable admission"))
             };
         }
+        if let Some(prior) = self.archived(admission.operation_id)? {
+            return if prior.admission == admission {
+                self.archive(&prior)?;
+                Ok(prior)
+            } else {
+                Err(invalid("archived retry changed immutable admission"))
+            };
+        }
         let root = std::fs::canonicalize(&admission.project_root)?;
         if !root.is_dir() {
             return Err(invalid("project root must be an existing directory"));
@@ -198,7 +250,17 @@ impl RunStore {
             }
         }
         if document.runs.len() >= MAX_RUNS {
-            return Err(Error::Capacity);
+            for closed in document.runs.iter().filter(|run| {
+                run.phase == Phase::Closed && run.admission.purpose == Purpose::Coordinator
+            }) {
+                self.archive(closed)?;
+            }
+            document.runs.retain(|run| {
+                run.phase != Phase::Closed || run.admission.purpose != Purpose::Coordinator
+            });
+            if document.runs.len() >= MAX_RUNS {
+                return Err(Error::Capacity);
+            }
         }
         let mut run = Run {
             id: Uuid::new_v4(),
@@ -240,7 +302,7 @@ impl RunStore {
         Ok(run.clone())
     }
 
-    fn confirm_publication(&self, document: &Document) -> Result<()> {
+    fn confirm_publication(&self, _document: &Document) -> Result<()> {
         let mut options = OpenOptions::new();
         options.read(true).write(true);
         no_follow(&mut options);
@@ -251,7 +313,7 @@ impl RunStore {
         File::open(&self.authority)?
             .sync_all()
             .map_err(|source| Error::DurabilityUncertain {
-                expected: document.runs.iter().map(Run::fence).collect(),
+                expected: _document.runs.iter().map(Run::fence).collect(),
                 source,
             })?;
         Ok(())
@@ -281,6 +343,76 @@ impl RunStore {
             return Err(Error::Stale);
         }
         apply(run, change)?;
+        let result = run.clone();
+        self.publish(&document)?;
+        Ok(result)
+    }
+
+    /// Trusted native caller asserts manual cleanup of every recorded interrupted build writer.
+    /// This closes at the original time ceiling; it cannot resume or recover uncertain budget.
+    pub fn abandon_interrupted_build(
+        &self,
+        fence: Fence,
+        prior_runtime: Uuid,
+        settled_sessions: Vec<String>,
+    ) -> Result<Run> {
+        let _lock = self.lock()?;
+        let mut document = self.load()?;
+        let run = document
+            .runs
+            .iter_mut()
+            .find(|run| run.fence() == fence && run.runtime_owner == prior_runtime)
+            .ok_or(Error::Stale)?;
+        if run.admission.purpose != Purpose::Build || run.phase != Phase::RecoveryRequired {
+            return Err(Error::Phase);
+        }
+        run.runtime_owner = self.runtime_owner;
+        apply(run, Change::AbandonInterrupted { settled_sessions })?;
+        let result = run.clone();
+        self.publish(&document)?;
+        Ok(result)
+    }
+
+    /// Explicit local-owner reconciliation of coordinator custody after manual process cleanup.
+    /// The exact receipt set is an audited caller assertion, never an observed shutdown claim.
+    /// Timed builds cannot use this escape hatch or recover spendable time through it.
+    pub fn reconcile_coordinator(
+        &self,
+        fence: Fence,
+        prior_runtime: Uuid,
+        settled_sessions: Vec<String>,
+    ) -> Result<Run> {
+        let _lock = self.lock()?;
+        let mut document = self.load()?;
+        let run = document
+            .runs
+            .iter_mut()
+            .find(|run| run.fence() == fence)
+            .ok_or(Error::Stale)?;
+        if run.runtime_owner != prior_runtime
+            || run.admission.purpose != Purpose::Coordinator
+            || run.phase == Phase::Closed
+        {
+            return Err(Error::Phase);
+        }
+        let unique: std::collections::BTreeSet<_> = settled_sessions.iter().collect();
+        if unique.len() != settled_sessions.len() || unique != run.sessions.keys().collect() {
+            return Err(invalid(
+                "reconciliation requires the exact recorded session set",
+            ));
+        }
+        run.generation = run
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| invalid("generation exhausted"))?;
+        run.runtime_owner = self.runtime_owner;
+        run.phase = Phase::Closed;
+        run.outcome = Some(Outcome::Abandoned);
+        run.wait_reason = None;
+        run.clock = ClockState::default();
+        run.event(EventKind::CoordinatorReconciled)?;
+        run.journal.last_mut().unwrap().settled_sessions = Some(settled_sessions);
+        run.validate()?;
         let result = run.clone();
         self.publish(&document)?;
         Ok(result)
@@ -322,6 +454,8 @@ impl RunStore {
         }
         if changed {
             self.publish(&document)?;
+        } else if !document.runs.is_empty() {
+            self.confirm_publication(&document)?;
         }
         Ok(document.runs)
     }
@@ -385,10 +519,12 @@ impl RunStore {
         let file = match options.open(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Document {
+                let document = Document {
                     version: VERSION,
                     runs: Vec::new(),
-                });
+                };
+                self.validate_archived_attribution(&document)?;
+                return Ok(document);
             }
             Err(error) => return Err(error.into()),
         };
@@ -401,7 +537,134 @@ impl RunStore {
         let document: Document = serde_json::from_slice(&bytes)
             .map_err(|_| invalid("unreadable or malformed committed journal"))?;
         document.validate()?;
+        self.validate_archived_attribution(&document)?;
         Ok(document)
+    }
+
+    fn validate_archived_attribution(&self, document: &Document) -> Result<()> {
+        let mut archived_sessions = std::collections::BTreeSet::new();
+        let mut archived_conversations = std::collections::BTreeSet::new();
+        let mut archived_ids = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&self.authority)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(operation) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("closed-"))
+                .and_then(|s| s.strip_suffix(".json"))
+                .and_then(|s| Uuid::parse_str(s).ok())
+            else {
+                continue;
+            };
+            let archived = self
+                .archived(operation)?
+                .ok_or_else(|| invalid("archived custody disappeared"))?;
+            if !archived_ids.insert(archived.id)
+                || archived_sessions.contains(&archived.admission.conversation_session_id)
+            {
+                return Err(invalid("archives have conflicting run attribution"));
+            }
+            archived_conversations.insert(archived.admission.conversation_session_id.clone());
+            for session in archived.sessions.keys() {
+                if !archived_sessions.insert(session.clone())
+                    || archived_conversations.contains(session)
+                {
+                    return Err(invalid("archives have conflicting session attribution"));
+                }
+            }
+            for run in &document.runs {
+                if run.id == archived.id {
+                    if run != &archived {
+                        return Err(invalid("archived custody disagrees with retained journal"));
+                    }
+                    continue;
+                }
+                if run.admission.operation_id == archived.admission.operation_id
+                    || run.sessions.keys().any(|session| {
+                        archived.sessions.contains_key(session)
+                            || session == &archived.admission.conversation_session_id
+                    })
+                    || archived
+                        .sessions
+                        .contains_key(&run.admission.conversation_session_id)
+                {
+                    return Err(invalid(
+                        "archived custody has conflicting session attribution",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn archived(&self, operation: Uuid) -> Result<Option<Run>> {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        no_follow(&mut options);
+        let file = match options.open(self.authority.join(format!("closed-{operation}.json"))) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        validate_file(&file)?;
+        let mut bytes = vec![];
+        file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes)?;
+        if bytes.len() > MAX_BYTES {
+            return Err(Error::Capacity);
+        }
+        let run: Run = serde_json::from_slice(&bytes)
+            .map_err(|_| invalid("malformed archived coordinator custody"))?;
+        run.validate()?;
+        if run.admission.operation_id != operation
+            || run.phase != Phase::Closed
+            || run.admission.purpose != Purpose::Coordinator
+        {
+            return Err(invalid("invalid archived coordinator identity"));
+        }
+        Ok(Some(run))
+    }
+    fn archive(&self, run: &Run) -> Result<()> {
+        run.validate()?;
+        if let Some(existing) = self.archived(run.admission.operation_id)? {
+            if existing != *run {
+                return Err(invalid("archived custody disagrees with retained journal"));
+            }
+            let mut options = OpenOptions::new();
+            options.read(true);
+            no_follow(&mut options);
+            let file = options.open(
+                self.authority
+                    .join(format!("closed-{}.json", run.admission.operation_id)),
+            )?;
+            validate_file(&file)?;
+            file.sync_all()?;
+            #[cfg(unix)]
+            File::open(&self.authority)?.sync_all()?;
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec(run).map_err(|_| invalid("archive serialization failed"))?;
+        if bytes.len() > MAX_BYTES {
+            return Err(Error::Capacity);
+        }
+        let mut scratch = tempfile::NamedTempFile::new_in(&self.authority)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            scratch
+                .as_file()
+                .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        scratch.write_all(&bytes)?;
+        scratch.as_file().sync_all()?;
+        scratch
+            .persist(
+                self.authority
+                    .join(format!("closed-{}.json", run.admission.operation_id)),
+            )
+            .map_err(|e| e.error)?;
+        #[cfg(unix)]
+        File::open(&self.authority)?.sync_all()?;
+        Ok(())
     }
 
     fn publish(&self, document: &Document) -> Result<()> {
@@ -418,6 +681,7 @@ impl RunStore {
         sync_parent: impl FnOnce() -> std::io::Result<()>,
     ) -> Result<()> {
         document.validate()?;
+        self.validate_archived_attribution(document)?;
         let bytes =
             serde_json::to_vec(document).map_err(|_| invalid("journal serialization failed"))?;
         if bytes.len() > MAX_BYTES {
@@ -490,9 +754,46 @@ mod publication_tests {
     use super::*;
 
     #[test]
-    fn post_replace_sync_failure_reports_expected_committed_revision() {
+    fn archives_are_cross_validated_even_without_an_active_document() {
         let dir = tempfile::tempdir().unwrap();
         let store = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+        let mut request = crate::build_runs::tests::admission(&dir.path().join("project"));
+        request.purpose = Purpose::Coordinator;
+        let run = store.reserve(request).unwrap();
+        let run = store
+            .change(
+                run.fence(),
+                Change::RecordSession {
+                    session_id: "archived-worker".into(),
+                    role: SessionRole::Lead {},
+                },
+            )
+            .unwrap();
+        let run = store
+            .change(
+                run.fence(),
+                Change::Close {
+                    active_ms: 0,
+                    outcome: Outcome::Stopped,
+                    settled_sessions: vec!["archived-worker".into()],
+                },
+            )
+            .unwrap();
+        store.archive(&run).unwrap();
+        let mut conflicting = run.clone();
+        conflicting.id = Uuid::new_v4();
+        conflicting.admission.operation_id = Uuid::new_v4();
+        conflicting.validate().unwrap();
+        store.archive(&conflicting).unwrap();
+        assert!(store.list().is_err());
+        std::fs::remove_file(store.authority.join("journal.json")).unwrap();
+        assert!(store.list().is_err());
+    }
+
+    #[test]
+    fn post_replace_sync_failure_reports_expected_committed_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = RunStore::open_for_test(dir.path().join("custody"), Uuid::new_v4()).unwrap();
         let request = crate::build_runs::tests::admission(&dir.path().join("project"));
         let run = store.reserve(request).unwrap();
         let _lock = store.lock().unwrap();

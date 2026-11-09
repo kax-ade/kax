@@ -168,11 +168,13 @@ test.describe("left controls follow the chat list", () => {
     await expect(page.locator("[data-sidebar-head]")).toBeHidden();
   });
 
-  test("macOS keeps room for its own lights and draws nothing", async ({ page }) => {
+  test("macOS keeps its traffic lights in the window title bar with the chat list hidden", async ({ page }) => {
     await gotoScenario(page, "workbench-session-sidebar-hidden", { query: { windowChrome: "mac" } });
     await expect(page.locator("[data-window-controls]")).toHaveCount(0);
-    const lights = await box(page, "[data-chrome-layer=left] [data-traffic-lights]");
-    expect(lights.width).toBe(78);
+    const lights = await box(page, "[data-window-title-bar] [data-traffic-lights]");
+    expect(lights.width).toBe(86);
+    expect(lights.x).toBe(0);
+    expect(lights.y).toBe(0);
   });
 
   test("a left-and-right layout splits the buttons", async ({ page }) => {

@@ -2583,8 +2583,8 @@ pub fn plugins_path(state_dir: &Path) -> PathBuf {
 /// present is harmless to leave here: it is simply absent from `machine.plugins.result` the next
 /// time it is joined against the roster, rather than a stale key the roster has to explain.
 ///
-/// Every plugin starts **disabled**: an id absent from `enabled` — including every id, on a machine
-/// that has never written this file — is off. That is why the type has no separate "unset" state.
+/// An id absent from `enabled` is off. Startup migrations seed Core, Git/GitHub and the built-in
+/// providers once; their version stamps preserve later Disable choices.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct StoredPlugins {
     #[serde(default)]
@@ -2602,6 +2602,9 @@ pub struct StoredPlugins {
     /// the `cadre.git-panel` plugin, so Git (and GitHub with it) was turned on everywhere once.
     #[serde(default)]
     pub git_default_version: u8,
+    /// `1` once [`migrate_core_default`] has enabled the bundled session overview.
+    #[serde(default)]
+    pub core_default_version: u8,
     #[serde(default)]
     pub enabled: std::collections::BTreeSet<String>,
     /**
@@ -3124,6 +3127,21 @@ pub fn migrate_provider_split(state_dir: &Path) -> std::io::Result<()> {
             stored.enabled.insert(id.to_string());
         }
         stored.provider_split_version = 1;
+        Ok(true)
+    })?;
+    Ok(())
+}
+
+/// Enable Core's session overview once, preserving later disables and pending permission answers.
+pub fn migrate_core_default(state_dir: &Path) -> std::io::Result<()> {
+    update_enabled_plugins(state_dir, |stored| {
+        if stored.core_default_version >= 1 {
+            return Ok(false);
+        }
+        if !stored.awaiting_permission_answer.contains_key("cadre.core") {
+            stored.enabled.insert("cadre.core".into());
+        }
+        stored.core_default_version = 1;
         Ok(true)
     })?;
     Ok(())

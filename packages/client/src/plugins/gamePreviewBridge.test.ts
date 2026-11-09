@@ -31,16 +31,42 @@ function setup(options:{confirmPacing?:(directory:string,revision:string)=>Promi
 }
 afterEach(()=>{resetGamePreviewFrames();resetPluginBridgeMethods();resetPluginHostRuntime();document.body.replaceChildren();vi.restoreAllMocks()});
 describe("Game Preview host custody",()=>{
+  it("returns stopped status and the native failure so the same tab can restart",async()=>{
+    const {handle,frame,call}=setup({native:{attach:vi.fn(async()=>{throw new Error("Native attachment failed")})}});
+    await handle("run.start",{directory:"dist",entry:"index.html"});
+    await vi.waitFor(()=>expect(frame.failure).toBe("Native attachment failed"));
+    call.mockResolvedValueOnce(reply("stopped"));
+    expect(await handle("run.poll",{runId:"run-1"})).toMatchObject({result:{ok:true,value:{run:{state:"stopped"},native:"detached",nativeError:"Native attachment failed"}}});
+    call.mockResolvedValueOnce(reply("stopped"));
+    expect(await handle("run.stop",{runId:"run-1"})).toMatchObject({result:{ok:true,value:{run:{state:"stopped"}}}});
+  });
   it("starts only the verified context and clips the native viewport to its own stage",async()=>{
-    const {handle,native,call}=setup();
+    const {handle,native,call,frame}=setup();
     const answer=await handle("run.start",{directory:"dist",entry:"index.html"});
     expect(answer).toMatchObject({result:{ok:true,value:{native:"attaching"}}});
     expect(call).toHaveBeenCalledWith(identity,"run.start",{directory:"dist",entry:"index.html"});
     await vi.waitFor(()=>expect(native.attach).toHaveBeenCalledWith({machineId:"mac-1",sessionId:"session-1",instanceId:"tab-1",runId:"run-1"}));
+    expect(frame.captureBinding).toMatchObject({runId:"run-1",revision:"a".repeat(64),directory:"dist",entry:"index.html"});
     await handle("host.viewport",{runId:"run-1",viewport:{x:-100,y:-100,width:10000,height:10000,visible:true}});
     await vi.waitFor(()=>expect(native.viewport).toHaveBeenLastCalledWith("run-1",{x:100,y:50,width:600,height:500,visible:true}));
     expect(await handle("run.poll",{runId:"another"})).toMatchObject({type:"cadre-plugin-bridge.error"});
     expect(call).toHaveBeenCalledTimes(1);
+  });
+  it("rejects a start that does not return a safe captured revision",async()=>{
+    const {handle,call,native}=setup();
+    call.mockResolvedValueOnce({ok:true,value:{run:{id:"run-1",state:"running",capture:null,stale:false}}} as unknown as Awaited<ReturnType<typeof call>>);
+    expect(await handle("run.start",{directory:"dist",entry:"index.html"})).toMatchObject({type:"cadre-plugin-bridge.error"});
+    expect(call).toHaveBeenLastCalledWith(identity,"run.stop",{runId:"run-1"});
+    expect(native.attach).not.toHaveBeenCalled();
+  });
+  it("stops when a later poll changes the captured revision",async()=>{
+    const {handle,call,frame}=setup();
+    await handle("run.start",{directory:"dist",entry:"index.html"});
+    const changed=reply();
+    changed.value.run.capture.revision="b".repeat(64);
+    call.mockResolvedValueOnce(changed);
+    expect(await handle("run.poll",{runId:"run-1"})).toMatchObject({type:"cadre-plugin-bridge.error"});
+    expect(frame.nativeActive).toBe(false);
   });
   it("rejects frame-chosen scope, raw native APIs, and invalid input before dispatch",async()=>{
     const {handle,call,input}=setup();

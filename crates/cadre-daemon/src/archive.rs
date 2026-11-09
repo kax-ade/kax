@@ -821,6 +821,7 @@ impl SessionManager {
                 // at "ask".
                 owner_name: None,
                 owner_local: false,
+                native_account_authorized: self.machine_role_for(&requester) == Some(Role::Owner),
                 name: None,
                 binding_id: ctx.binding_id.clone(),
                 conversation_id: None,

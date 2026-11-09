@@ -69,6 +69,7 @@ export type SlashSurface = "diff" | "review" | "mcp";
 
 /** What the composer should do about a line beginning with `/`. */
 export type SlashIntent =
+  | { kind: "compact" }
   | { kind: "model"; id: string }
   | { kind: "openModelPicker" }
   | { kind: "goal"; objective: string }
@@ -136,6 +137,9 @@ export function parseSlashInput(
   const space = body.search(/\s/u);
   const name = space === -1 ? body : body.slice(0, space);
   const argument = (space === -1 ? "" : body.slice(space)).trim();
+
+  // Reserved even when no vendor menu was advertised: Codex uses an RPC, not slash text.
+  if (name === "compact") return argument === "" ? { kind: "compact" } : { kind: "unsupported", name };
 
   const advertised = commands.find((command) => command.name === name);
   // Not ours: an advertised vendor command, or one nobody advertised. Both are text.

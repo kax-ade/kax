@@ -10,7 +10,7 @@
  * Both halves are typed against this file, so the two cannot drift apart without one of the two
  * typechecks failing. This file itself imports nothing from `plugins/`.
  */
-import type { PluginManifestMsg, PromptEnhanceResultMsg } from "@cadre/protocol";
+import type { PluginManifestMsg, PromptEnhanceResultMsg, ProjectInspectionMsg } from "@cadre/protocol";
 import type { JSX } from "react";
 import type { StoreApi } from "zustand/vanilla";
 import type { Controller } from "../../store/controller.js";
@@ -36,8 +36,12 @@ export interface BundledBridgeDeps {
   store: { getState(): PluginWriteState };
   fileSystemFor: PluginHostDeps["fileSystemFor"];
   pluginWorkspace: PluginWorkspaceOf;
+  makeDir?: PluginHostDeps["makeDir"];
+  writeFile?: PluginHostDeps["writeFile"];
   ideas?: GameIdeasSupport;
+  library?: GameLibrarySupport;
   build?: GameBuildSupport;
+  catalogue?: GameCatalogueSupport;
 }
 
 /** Host decisions for a projectless idea; the plugin never supplies a credential or destination. */
@@ -52,19 +56,40 @@ export interface GameIdeasSupport {
   makeDirectory(machineId: string, path: string, signal: AbortSignal): Promise<void>;
   writeFile(machineId: string, path: string, bytes: Uint8Array, signal: AbortSignal): Promise<void>;
   draftAvailable(machineId: string): boolean;
-  openDraft(identity: PluginMachineBridgeIdentity, path: string, prompt: string, signal: AbortSignal): Promise<void>;
+  openDraft(identity: PluginMachineBridgeIdentity, path: string, prompt: string, signal: AbortSignal, beforeCommit?: () => Promise<void>): Promise<void>;
 }
 
 /** Narrow host decisions for the build library. Custom skill content is frozen per prepared run. */
 export interface GameBuildSupport extends Pick<GameIdeasSupport, "scope" | "current" | "watch" | "draftAvailable" | "openDraft"> {
+  /** Fixed read-only local native execution service; no owner controls or arbitrary routing. */
+  observeNative?(identity: PluginMachineBridgeIdentity, project: string, selectedRunId?: string): Promise<unknown>;
+  /** Actual session/child/held-turn/repository observations only. Absent on older hosts. */
+  observe?(identity: PluginMachineBridgeIdentity, project: string, selectedSessionId?: string): Promise<unknown>;
   chooseProject(identity: PluginMachineBridgeIdentity, signal: AbortSignal): Promise<string | undefined>;
   packaged(identity: PluginMachineBridgeIdentity): Promise<{ pluginId: string; pluginName: string; version: string; name: string; enabled: boolean; available: boolean }[]>;
   readPackaged(identity: PluginMachineBridgeIdentity, pluginId: string, name: string): Promise<string>;
   togglePackaged(identity: PluginMachineBridgeIdentity, pluginId: string, name: string, enabled: boolean): Promise<void>;
 }
 
+export interface GameLibrarySupport extends Pick<GameIdeasSupport, "scope" | "current" | "watch" | "createDirectory" | "draftAvailable"> {
+  chooseFolder(identity: PluginMachineBridgeIdentity, signal: AbortSignal, initialPath?: string): Promise<string | undefined>;
+  inspect(machineId: string, path: string): Promise<ProjectInspectionMsg>;
+  writeExclusive(machineId: string, path: string, bytes: Uint8Array, signal: AbortSignal): Promise<void>;
+  openReviewedDraft(identity: PluginMachineBridgeIdentity, path: string, registrationRoot: string, prompt: string, signal: AbortSignal): Promise<void>;
+}
+
+export interface GameCatalogueSupport {
+ providerReady?(identity:PluginMachineBridgeIdentity,pluginId:string,contributionId:string):boolean;
+ shelves?: import("../toolboxShelvesBridge.js").ToolboxShelvesSupport;
+ services?(identity: PluginMachineBridgeIdentity): {id:string;title:string;description:string;target?:string;status:string;message:string}[];
+ scope(identity: PluginMachineBridgeIdentity): string;
+ current(identity: PluginMachineBridgeIdentity): boolean;
+ prepare(identity: PluginMachineBridgeIdentity, text: string): boolean;
+ open(identity: PluginMachineBridgeIdentity, target: import("../gameCatalogueBridge.js").CatalogueTarget, game: string, signal: AbortSignal, expectedGameId?: string): Promise<boolean>;
+}
+
 /** The host callbacks only bundled plugins call, built from the boot path's store and controller. */
-export type BundledPluginRuntime = Pick<PluginHostDeps, "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "build">;
+export type BundledPluginRuntime = Pick<PluginHostDeps, "openBuildProofPlayer" | "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "build" | "library" | "catalogue">;
 
 /** `#bundled-plugins/host`. */
 export interface BundledPluginHost {

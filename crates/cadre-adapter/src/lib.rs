@@ -88,8 +88,10 @@ pub mod models;
 pub mod path_search;
 pub mod plan;
 pub mod portable;
+pub mod provider_auth;
 pub mod pty;
 pub mod queue;
+pub mod rewind;
 pub mod search;
 pub mod testing;
 pub mod types;
@@ -103,3 +105,5 @@ pub use types::{
     AutoAllow, NormalizedEvent, PtyChannel, SpawnOptions, Subscription,
 };
 pub use version::{Drift, VendorVersion, VersionProbe, VersionReport};
+
+mod provider_quota;
