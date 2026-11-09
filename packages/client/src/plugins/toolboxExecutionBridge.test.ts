@@ -4,9 +4,10 @@ import { ToolboxExecutionActions } from './toolboxExecutionBridge.js';
 import type { ToolboxExecution, ToolboxExecutionRepository } from './toolboxExecutions.js';
 import type { GameCatalogueSupport } from './bundled/api.js';
 import type { PluginMachineBridgeIdentity } from '../workbench/pluginBridge.js';
+import {TRIPO_REVIEW,TRIPO_AUTHORIZE,TRIPO_COIN_REVIEW,TRIPO_COIN_CONFIRM} from './tripoBridge.js';
 const { call, download, confirm } = vi.hoisted(() => ({ call: vi.fn(), download: vi.fn(), confirm: vi.fn() }));
 vi.mock('./hostRuntime.js', () => ({ requirePluginHostRuntime: () => ({ call, download, canWrite: () => true }) }));
-vi.mock('./pluginConfirm.js', () => ({ confirmPluginAction: confirm }));
+vi.mock('./pluginConfirm.js', () => ({ confirmPluginAction: confirm, TRIPO_CONFIRM_EFFECT: "plugin.confirm.effectTripoMembership" }));
 const id = '11111111-1111-4111-8111-111111111111', job = '22222222-2222-4222-8222-222222222222';
 const identity: PluginMachineBridgeIdentity = { pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.toolbox', instanceId: 'toolbox', machineId: 'machine', workspacePath: '/game', sessionId: 'chat', contextId: 'local' };
 const custody = { game: '', workspace: '/game', workspaceIdentity: { dev: '1', ino: '2' }, gameIdentity: { dev: '1', ino: '2' }, manifestSha256: 'a'.repeat(64) };
@@ -73,8 +74,47 @@ function fixture() {
     });
     return { actions, request, rows, repository, seen, support, set current(value: boolean) { current = value; }, set bound(value: string) { bound = value; } };
 }
-beforeEach(() => { vi.stubGlobal('crypto', webcrypto); confirm.mockResolvedValue(true); });
+beforeEach(() => { vi.stubGlobal('crypto', webcrypto); confirm.mockReset().mockResolvedValue(true); });
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
+function ownTripo(f:ReturnType<typeof fixture>){
+ f.request.operation='tripo.text';Object.assign(f.request.parameters,{faces:5000,keepPrivate:true});const original=call.getMockImplementation()!;
+ call.mockImplementation(async(who,method,p)=>{
+  if(who.pluginId==='cadre.tripo'){
+   let value:unknown;
+   if(method==='readiness')value={ready:true,connected:true,accountId:'tripo-account'};
+   else if(method===TRIPO_REVIEW)value={token:'f'.repeat(32),account:{accountId:'tripo-account',email:'owner@example.test',membership:'basic',credits:100},prompt:p.prompt,faces:p.faces,public:true,root:'/game',sessionId:'chat'};
+   else if(method===TRIPO_AUTHORIZE){expect(f.rows).toHaveLength(1);value={id:f.rows[0]!.id,accountId:'tripo-account',status:'approved'};}
+   else if(method==='generation.submit'){expect(f.rows[0]!.accountId).toBe('tripo-account');value={id:p.id,accountId:'tripo-account',status:'working'};}
+   else if(method==='jobs.refresh')value={id:p.id,accountId:'tripo-account',status:'completed'};
+   else if(method===TRIPO_COIN_REVIEW)value={token:'f'.repeat(32),request:p.request,reason:p.reason,detail:p.detail,tripoAccountId:'tripo-account',zeroAccountId:'account',server:'local'};
+   else if(method===TRIPO_COIN_CONFIRM)value={tripoException:job};
+   else return original(who,method,p);
+   return {ok:true,value};
+  }return original(who,method,p);
+ });
+}
+it('prefers ready own Tripo for automatic text models, retains intent before approval and never opens coins',async()=>{
+ const f=fixture();ownTripo(f);
+ const tracked=await f.actions.start({...scope,id,route:'auto'},identity,signal);expect(tracked).toMatchObject({route:'tripo',accountId:'tripo-account',status:'working'});
+ expect(call.mock.calls.filter(c=>c[1]==='generation.submit')).toHaveLength(1);expect(call.mock.calls.find(c=>c[1]==='generation.submit')![0].pluginId).toBe('cadre.tripo');expect(call.mock.calls.some(c=>c[1]==='view.open')).toBe(false);
+ expect(await f.actions.refresh({...scope,id:f.rows[0]!.id},identity,signal)).toMatchObject({route:'tripo',status:'completed'});
+});
+it('does not fall back to coin generation after a lost own-account dispatch',async()=>{
+ const f=fixture();ownTripo(f);const original=call.getMockImplementation()!;call.mockImplementation(async(who,method,p)=>{if(who.pluginId==='cadre.tripo'&&method==='generation.submit')throw new Error('lost original reply');return original(who,method,p);});
+ await expect(f.actions.start({...scope,id,route:'auto'},identity,signal)).rejects.toThrow('lost original reply');expect(f.rows[0]).toMatchObject({route:'tripo',phase:'uncertain',accountId:'tripo-account',jobId:f.rows[0]!.id});expect(call.mock.calls.some(c=>c[0].pluginId==='cadre.gear-zero-assets')).toBe(false);
+ await expect(f.actions.start({...scope,id,route:'gear-zero'},identity,signal)).rejects.toThrow('already admitted');
+});
+it('records an owner-confirmed exact request exception before explicit coin text-model dispatch',async()=>{
+ const f=fixture();ownTripo(f);f.request.parameters={};await f.actions.start({...scope,id,route:'gear-zero'},identity,signal);
+ const submit=call.mock.calls.find(c=>c[0].pluginId==='cadre.gear-zero-assets'&&c[1]==='generation.submit')!;expect(submit[2]).toMatchObject({tripoException:job,expectedFunding:{originalFinite:true},expectedToolboxCustody:custody});expect(f.rows[0]!.tripoException).toBe(job);expect(confirm).toHaveBeenCalledTimes(2);
+ expect(call.mock.calls.find(c=>c[1]===TRIPO_COIN_REVIEW)![2].request.expectedFunding).toEqual({originalFinite:true});
+});
+it('does not spend coin allowance when its additional own-account route exception is declined',async()=>{
+ const f=fixture();ownTripo(f);f.request.parameters={};confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);await expect(f.actions.start({...scope,id,route:'gear-zero'},identity,signal)).rejects.toThrow('exception review cancelled');expect(call.mock.calls.some(c=>c[1]===TRIPO_COIN_CONFIRM||c[1]==='generation.submit')).toBe(false);
+});
+it.each(['image-edit','sprite-grid'])('keeps automatic %s on the configured image API',async(operation)=>{
+ const f=fixture();f.request.operation=operation;expect(await f.actions.start({...scope,id,route:'auto'},identity,signal)).toMatchObject({route:'api',jobId:'operation'});
+});
 it('persists intent before native dispatch, tracks real callbacks and refuses duplicate admitted requests', async () => {
     const f = fixture();
     const result = await f.actions.start({ ...scope, id, route: 'native', jobId: 'forged', status: 'completed' }, identity, signal);
