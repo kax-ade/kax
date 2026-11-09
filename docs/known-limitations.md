@@ -55,7 +55,7 @@ inspection reply at 48 KiB. This is partial Gear Zero model-action parity.
 ## Fixed Blender mesh tools
 
 [Fixed Blender tools](./user-guide.md#fixed-local-blender-mesh-tools) support local-owner macOS
-connections and user-installed Blender 4.2–5.x only. Static, self-contained GLBs up to 4 MiB are
+connections and Blender 4.2–5.x only. Static, self-contained GLBs up to 4 MiB are
 accepted; skins, morph targets, animations and extensions are refused. Simplify/repair/fit produce a separate
 reviewable file. They do not bind a thing, update code or establish game-runtime correctness.
 Blender runs with the owner's OS access, with fixed scripts, factory startup and auto-execution
@@ -759,4 +759,4 @@ staging/trash data requires outside inspection. The inherited Game Design lock/C
 coordinate normal project edits; portable Node path APIs do not sandbox a hostile concurrent OS
 owner swapping components between final checks and mutations. Links/hardlinks are refused for writes.
 
-Blender program discovery inspects only the remembered path and fixed system/user Applications locations, without execution. A separately confirmed successful check remembers a path machine-locally. File metadata detects common replacement; it is not signed provenance or protection against arbitrary OS-owner races. Each later job probes its exact executable again. The native app/executable chooser requires the local Mac desktop and current write access. Browser/remote clients use manual entry. Choosing alone never executes or remembers a program. No installer or automatic download is included.
+Blender program discovery inspects only the remembered path and fixed system/user Applications locations, without execution. A separately confirmed successful check remembers a path machine-locally. File metadata detects common replacement; it is not signed provenance or protection against arbitrary OS-owner races. Each later job probes its exact executable again. The native app/executable chooser requires the local Mac desktop and current write access. Browser/remote clients use manual entry. Choosing alone never executes or remembers a program. The optional private installer supports only a local owner connection on Apple Silicon macOS and the pinned official Blender 5.2.1 arm64 DMG. HTTPS, exact byte count and SHA-256 establish release provenance, not a sandbox or notarization check. It copies/probes only after verification and detaches before publishing; selecting/remembering remains separate. At most two immutable candidates are retained, with no removal API. Uncertain mounts/staging block retry until owner inspection. Received cancellation and native publication are ordered; cancellation arriving after commit cannot roll it back. A daemon crash can leave a mount; no automatic crash cleanup or replay is attempted. The daemon uses the owner’s OS access.

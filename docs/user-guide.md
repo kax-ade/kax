@@ -601,10 +601,10 @@ permission to use. Transfer performs no provider call or paid generation.
 
 On a local Mac connection as the workspace owner, enable **3D Asset Studio** and **Game Design**,
 open the game root, and select a self-contained static GLB in `assets/` or `public/assets/`.
-Expand **Local Blender mesh tools**. Install Blender 4.2–5.x from blender.org yourself; Cadre
+Expand **Local Blender mesh tools**. Use Blender 4.2–5.x, installed from blender.org or through the private installer below; Cadre
 checks `/Applications/Blender.app/Contents/MacOS/Blender` by default. Enter another absolute
 Blender executable path if needed. **Check Blender** asks for host confirmation before running
-its version probe. Cadre does not download or install Blender.
+its version probe. The optional private installer is described below.
 
 Choose **Fewer triangles**, **Repair mesh**, or **Height and facing**. The triangle target is
 12–50,000; height is 0.05–50 metres and facing turns in 90-degree steps. Only fields used by the
@@ -661,7 +661,11 @@ uncertain. Active evidence is not removed by expiry cleanup. No automatic replay
 occurs.
 ### Retained editing in Blender
 
-The always-present **Blender program** section can **Find installed Blender** without running candidates. It checks the remembered path plus the system and your user Applications folders; custom installs can be entered manually. On a local Mac desktop connection, **Choose Blender application** opens a native dialog for an app or its executable. Choosing only fills the displayed path; cancel keeps it. Browser/remote clients retain manual entry. **Use this Blender path** only fills the input. **Check and remember Blender** separately confirms the displayed executable, runs a bounded version check, and remembers it for this daemon across windows and restarts. Changed or missing programs are labeled; the version shown is the last observed check, and every job checks the exact requested program again. A failed/canceled check keeps the previous choice. **Forget remembered Blender** separately confirms forgetting only the path; apps, retained editors and game files stay. Another panel changing the choice requires Find and a fresh confirmation. This remains owner-local macOS; automatic installation is unavailable.
+The always-present **Blender program** section can **Find installed Blender** without running candidates. It checks the remembered path plus the system and your user Applications folders; custom installs can be entered manually. On a local Mac desktop connection, **Choose Blender application** opens a native dialog for an app or its executable. Choosing only fills the displayed path; cancel keeps it. Browser/remote clients retain manual entry. **Use this Blender path** only fills the input. **Check and remember Blender** separately confirms the displayed executable, runs a bounded version check, and remembers it for this daemon across windows and restarts. Changed or missing programs are labeled; the version shown is the last observed check, and every job checks the exact requested program again. A failed/canceled check keeps the previous choice. **Forget remembered Blender** separately confirms forgetting only the path; apps, retained editors and game files stay. Another panel changing the choice requires Find and a fresh confirmation. This remains owner-local macOS.
+
+On an Apple Silicon Mac with a local owner connection, **Install official Blender 5.2.1 privately** offers a separate confirmation for the fixed official download, SHA-256, size and daemon-private destination. Cadre downloads exactly 346,264,899 bytes over HTTPS, verifies the pinned digest, mounts the image read-only, copies and checks the app, then detaches before publishing its private path. Reserve up to about 1.3 GiB for image and app, with a 2 GiB expanded-copy ceiling. Installation fills the input; **Check and remember Blender** remains a separate confirmation. It does not open the editor, write game files or change a previous remembered path.
+
+**Cancel Blender installation** waits for owned-mount cleanup. Closing the originating tab, losing its local write scope, disconnecting or disabling the plugin revokes ongoing work. Native cancellation received after the private installation commits cannot undo it; refresh the information before retrying a lost reply. Every attempted install consumes its confirmation revision. Progress is scoped to the originating operation. An interrupted or uncertain mount retains private staging and blocks another install pending owner inspection; Cadre does not replay it. At most two immutable private installations are retained, including orphan candidates; no automatic removal is provided. Other platforms and remote clients retain manual entry and **Official Blender downloads**. Update client, daemon and 3D Asset Studio together.
 
 In **Local Blender mesh tools**, choose a non-Final **Game thing for Blender editing** and
 **Open retained model in Blender**. Accept the host confirmation. Cadre creates a private
@@ -699,7 +703,7 @@ Binding may already have committed. Prepared receipts require inspection; reconc
 automatically repeats an import or binding. A changed original model/thing keeps the `.blend`
 but refuses export/put-back until its game conflict is resolved. The sidebar’s **Retained Blender editors** > **Find retained Blender editors** discovers workspace-bound files even without a readable model. Confirm **Reopen retained Blender editor** to resume editing without changing game assets.
 
-General Blender scripting, make-from-text, rigged processing, automatic installation and agent
+General Blender scripting, make-from-text, rigged processing and agent
 Blender tools remain unavailable.
 
 ### Game Ideas before creating a project
