@@ -1407,10 +1407,10 @@ you can start chats, but not onto that machine itself.
 
 ### Keeping the working machine awake
 
-While a CADRE-managed agent turn is running, the engine requests that its own machine avoid
+While a CADRE-managed agent turn or a managed plugin service call is running, the engine requests that its own machine avoid
 automatic idle sleep. The request belongs to the engine, so it also covers remote work when
 the desktop app or browser disconnects. It does not keep the screen on. Several working chats
-share one request; it is released within about a second after the last chat finishes, fails,
+and plugin calls share one request; it is released within about a second after the last work finishes, fails,
 stops, or waits for a permission or question answer. A new turn requests it again. Engine
 shutdown or process death releases the OS request too.
 
@@ -1421,10 +1421,26 @@ it retries at most once a minute during the same active turn. Read `cadre daemon
 check failures. This is a best-effort OS request: explicit sleep, closing a laptop lid, critical
 battery actions, administrator policy and shutdown can still suspend or end the work.
 
+Asset Studio generation and UI Studio runtime capture keep their request through background
+work and cancellation cleanup, even after the start call returns or the viewer disconnects.
+Their service reports activity every five seconds. A missing heartbeat releases background sleep
+prevention after fifteen seconds and logs a warning; a fresh heartbeat can recover it. One
+continuous period of background activity holds for at most six hours. Reaching that limit releases the request
+and logs a warning while the existing job continues. Service exit, disable or restart releases
+its request; an old service cannot release a replacement service's work.
+
+Durable Unreal build, test, asset, audit and Insights runs start a native helper that owns the
+exact runner it launches. Its request survives a service or engine restart and ends when that
+runner exits, including after cancellation cleanup. It releases after six hours without stopping
+or repeating the work. Unreal Build shows a warning while a run is active if sleep prevention is
+disabled, unavailable, expired or no longer reporting. Older engines can still run these plugins
+without sleep prevention. Check the existing run before retrying a run whose status is uncertain.
+
 To opt out, set `CADRE_KEEP_AWAKE=0` in the engine process environment and restart the engine.
-An idle chat, a scheduled loop waiting for its next turn, a mirrored external session, an open
-terminal or a separate plugin job does not hold the machine awake. Plugins with durable build
-runs and preview resource limits need their own lifecycle integration.
+New plugin runners inherit this choice; existing detached runners keep the choice they started
+with. An idle chat, a scheduled loop waiting for its next turn, a mirrored external session or an
+open terminal does not hold the machine awake. Arbitrary external plugin jobs need explicit
+activity integration. Preview console floods and CPU/memory pressure are outside this feature.
 
 ### Rewinding a conversation
 
