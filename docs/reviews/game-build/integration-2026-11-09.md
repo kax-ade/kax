@@ -89,3 +89,36 @@ suite passed600 cases and Go conformance. The final independent integration pass
 found no concrete defect in the supplied production diff; generated artifacts
 and the separately reviewed plugin were outside that pass. Current combined
 native/package/client/browser checks and dev-pair restart remain pending.
+
+Final combined native suite passed5267 cases with0 failures and59 ignored.
+The client run passed8396 cases with31 skipped, a Windows macOS-helper parser
+suite failure and1 React/jsdom teardown error. Other workspace commands reported
+24 passes and6 failures: UI Studio, Asset Studio, Gear Zero Sync, Godot Play,
+Perforce and Go. Go/Postgres failed the loadgen zero-median assertion and a
+reclaim-mail-count assertion; the latter passed its isolated rerun. Docs reported
+152 unresolved anchors. Original red aggregates remain red. Typecheck, all3
+lint commands including Tauri, production build and notices passed.
+
+The complete browser run passed1210 cases, failed3, skipped1 intentional CSP
+negative control and left2 unrun. The failed cases were renderer crash reporting,
+ended-chat plugin restore and scene-model error recovery. All8 Game Build cases
+passed in that run. An explicit one-worker rerun passed17 cases across all three
+affected files and both Game Build files, covering every failure and unrun case.
+All four fresh desktop/390px phone captures were inspected; labels, text areas
+and controls fit without horizontal overflow. The aggregate was not relabelled
+green after rerunning.
+
+Main roster-repairef0f1ac9 integrated without conflicts as302c78f9 after the
+full browser run. Its diff changes only decoder/tests/limitations/review text;
+Rust, generated schemas and GUI code are identical to the full-run tree.
+The combined protocol passed605 cases plus Go conformance, client typecheck
+passed, and the17-case browser rerun above used this final integrated tree.
+The first CLI rebuild failed because a browser test daemon held the executable;
+no live daemon was killed. After tests released it, this checkout's own CLI
+rebuilt successfully. The pretest binary had passed a mechanical source recency
+comparison. The desktop development build passed too. The final independent
+integration/report pass found no concrete defect in the supplied artifacts.
+The dev pair now runs review/game-build-library: daemon47396 on7878,
+Vite86036 on3000 and desktop108868. Both old and new daemons reported0 active
+sessions before/after restart. Local APIs8788/8790 still refuse connections;
+that separate limitation does not establish a working relay/account backend.
