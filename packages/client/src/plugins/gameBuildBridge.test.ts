@@ -4,6 +4,7 @@ import { GameBuildActions } from "./gameBuildBridge.js";
 import type { BuildRepository } from "./gameBuildStore.js";
 import type { GameBuildSupport } from "./bundled/api.js";
 import type { PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
+import { sampleReport } from "../scenarios/gameBuildReportFixture.js";
 const identity: PluginMachineBridgeIdentity = { pluginId: "cadre.game-build", contributionId: "cadre.game-build.editor", machineId: "m1", contextId: "local", instanceId: "tab" };
 function fixture() {
   const saved = new Map<string, Library>(); let writable = true, owner = "owner", sequence = 0, beforeUpdate: (() => void) | undefined;
@@ -20,6 +21,8 @@ function fixture() {
     scope: who => `${who.machineId}:${owner}`, current: () => writable, watch: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     draftAvailable: vi.fn(() => true), openDraft: vi.fn(async () => {}), chooseProject: vi.fn(async () => "/games/a"),
     packaged: vi.fn(async () => []), readPackaged: vi.fn(async () => "Packaged instructions"), togglePackaged: vi.fn(async () => {}),
+    observeNative: vi.fn(async () => ({ observedAt: "now", complete: true, runs: [] })),
+    observe: vi.fn(async () => ({ sessions: [{ sessionId: "actual", name: "Real chat" }], judge: "unavailable" })),
   };
   const actions = new GameBuildActions(support, repository, () => `id-${++sequence}`);
   const context = { registerCleanup: () => () => {} };
@@ -28,6 +31,39 @@ function fixture() {
   return { saved, support, run, revoke, setOwner: () => { owner = "other"; listeners.forEach(listener => listener()); }, beforeUpdate: (fn: () => void) => { beforeUpdate = fn; } };
 }
 describe("build library host actions", () => {
+  it("anchors actual project observations to the saved snapshot and drops a revoked asynchronous result", async () => {
+    const f = fixture(); await f.run("prepare", { revision: 0, flowId: BUILTIN.id, project: "/games/a", task: "Check actual work" });
+    await f.run("observe", { id: "id-1", project: "/forged", sessionId: "actual" });
+    expect(f.support.observe).toHaveBeenCalledWith(identity, "/games/a", "actual");
+    const pending = f.run("observe", { id: "id-1" }); f.setOwner(); await expect(pending).rejects.toThrow(/changed/);
+  });
+  it("anchors native reads to saved project and ignores frame owner/path/service overrides", async () => {
+    const f = fixture(); await f.run("prepare", { revision: 0, flowId: BUILTIN.id, project: "/games/a", task: "Check native work" });
+    const runId = "11111111-1111-4111-8111-111111111111";
+    await f.run("native.observe", { id: "id-1", runId, project: "/forged", owner: "other", contributionId: "evil", machineId: "foreign", method: "run.start" });
+    expect(f.support.observeNative).toHaveBeenCalledWith(identity, "/games/a", runId);
+    const pending = f.run("native.observe", { id: "id-1", runId }); f.setOwner(); await expect(pending).rejects.toThrow(/changed/);
+  });
+  it("imports atomically at the expected revision, refuses wrong evidence hashes, and freezes the exact weakest follow-up", async () => {
+    const f = fixture(); await f.run("prepare", { revision: 0, flowId: BUILTIN.id, project: "/games/a", task: "Check camera" });
+    const report = { ...sampleReport(), snapshotId: "id-1" };
+    const library = await f.run("board.import", { revision: 1, id: "id-1", report }) as Library;
+    expect(library.boards?.[0]?.title).toBe("Camera and input");
+    await expect(f.run("board.import", { revision: 1, id: "id-1", report })).rejects.toThrow(/changed/);
+    await expect(f.run("board.open", { revision: 1, id: "id-1" })).rejects.toThrow(/report changed/);
+    await f.run("board.open", { revision: 2, id: "id-1" });
+    const prompt = vi.mocked(f.support.openDraft).mock.calls[0]![2]; expect(prompt).toContain("Feet slide"); expect(prompt).toContain("call-2"); expect(prompt).toContain("unverified");
+    const invalid = { ...report, media: [{ id: "shot", label: "Frame", kind: "still", mime: "image/png", base64: "iVBORw0KGgo=", sha256: "0".repeat(64), head: "a".repeat(40), reading: 2, at: "2026-11-06T00:00:00Z" }] };
+    await expect(f.run("board.import", { revision: 2, id: "id-1", report: invalid })).rejects.toThrow(/hash/);
+    expect(f.saved.get("m1:owner")?.revision).toBe(2);
+  });
+  it("deleting a prepared snapshot removes its report and backup imports remap both together", async () => {
+    const f = fixture(); await f.run("prepare", { revision: 0, flowId: BUILTIN.id, project: "/games/a", task: "Check camera" });
+    const library = await f.run("board.import", { revision: 1, id: "id-1", report: { ...sampleReport(), snapshotId: "id-1" } }) as Library;
+    const restored = await f.run("import", { revision: 2, json: JSON.stringify(library) }) as Library;
+    expect(restored.runs[1]?.id).not.toBe("id-1"); expect(restored.boards?.[1]?.snapshotId).toBe(restored.runs[1]?.id);
+    await f.run("run.remove", { revision: 3, id: "id-1" }); expect(f.saved.get("m1:owner")?.boards?.map(each => each.snapshotId)).toEqual([restored.runs[1]!.id]);
+  });
   it("keeps libraries separate by account and rejects revision conflicts without losing lessons", async () => {
     const f = fixture(); await f.run("save", { revision: 0, entry: { kind: "lesson", title: "A lesson", body: "My original finding" } });
     await expect(f.run("save", { revision: 0, entry: { kind: "lesson", title: "Stale", body: "Overwrite" } })).rejects.toThrow(/changed/);
@@ -74,4 +110,15 @@ describe("build library host actions", () => {
     f.setOwner();
     await expect(pending).rejects.toThrow(/changed/);
   });
+});
+
+it("rechecks a report after async project setup and before writing the draft", async () => {
+  const f = fixture(); await f.run("prepare", { revision: 0, flowId: BUILTIN.id, project: "/games/a", task: "Check camera" });
+  await f.run("board.import", { revision: 1, id: "id-1", report: { ...sampleReport(), snapshotId: "id-1" } });
+  let committed = false;
+  vi.mocked(f.support.openDraft).mockImplementation(async (_identity, _project, _prompt, _signal, beforeCommit) => {
+    await f.run("board.remove", { revision: 2, id: "id-1" });
+    await beforeCommit?.(); committed = true;
+  });
+  await expect(f.run("board.open", { revision: 2, id: "id-1" })).rejects.toThrow(/report changed/); expect(committed).toBe(false);
 });

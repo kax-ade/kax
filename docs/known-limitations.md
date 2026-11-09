@@ -46,6 +46,15 @@ local tools/environment, and establish only their own configured command results
 quality and judge scores remain unmeasured. Retained worktrees, check copies and Git refs consume
 disk until you explicitly clean them outside this editor. Recipes need an
 explicit reported failure. Automatic learning and outcome statistics are disabled.
+Builds reads actual project sessions/children, held turns and selected-chat repository commits.
+Explicitly selected native runs expose joined execution/custody facts, frozen-command evidence,
+retained passing commits and text morning exports for registered local-owner projects. Reads fail
+closed when scope or journal identities change. The reported spendable sample is not new spending
+authority. Trusted judge/capture readers and native playable-version handoff remain unavailable,
+so G16 acceptance is partial. Supplemental imported score/result/merge/capture claims
+are always unverified; hashes check bytes, not capture custody. No live worker screens, automatic
+judging, play launch, phone verification or current preview identity is inferred. See the
+[Builds guide](./user-guide.md#builds-board-and-external-reports).
 Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
 project registration already sent while authorized may still finish; it is not rolled back.
 

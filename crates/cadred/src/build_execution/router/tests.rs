@@ -181,6 +181,35 @@ struct Harness {
     script: Arc<Scripted>,
     wire: Arc<Wire>,
 }
+
+#[tokio::test]
+async fn native_report_joins_real_journal_check_and_guarded_landing_without_dispatching_again() {
+    let h = Harness::new();
+    let started = h.start().await;
+    h.approve(started.id).await;
+    let closed = h
+        .wait(started.id, |record| record.phase == Phase::Closed)
+        .await;
+    h.retired(started.id).await;
+    let launches = h.script.starts.lock().unwrap().len();
+    let report = h
+        .answer("run.report", json!({"id": started.id}))
+        .await
+        .unwrap();
+    assert_eq!(report["source"], "native-execution");
+    assert_eq!(report["custody"]["outcome"], "checked-and-landed");
+    assert_eq!(report["record"]["landed"], closed.landed.unwrap());
+    assert_eq!(report["landingReceiptMatches"], true);
+    assert_eq!(report["requiredPartsIntegrated"], true);
+    assert_eq!(report["custody"]["spendableMs"], 0);
+    assert!(report["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["configuredChecksPassed"] == true));
+    assert_eq!(h.script.starts.lock().unwrap().len(), launches);
+    assert_eq!(h.router.writes("run.report"), Some(false));
+}
 impl Harness {
     async fn seed(&self) -> (Record, Arc<Services>, build_runs::Run) {
         let services = self.router.services().unwrap();

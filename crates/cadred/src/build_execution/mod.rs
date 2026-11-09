@@ -7,6 +7,7 @@ mod git_actions;
 mod landing_repair;
 mod model;
 mod native;
+mod report;
 pub mod router;
 mod scheduler;
 mod store;
