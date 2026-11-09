@@ -40,6 +40,8 @@ struct Payload {
     /// Waiting inputs owned by the initiator at the atomic suspension barrier. They cannot be
     /// flushed while suspended, and remain recoverable if the daemon crashes before final apply.
     owned_queue: Vec<RewindInput>,
+    #[serde(default)]
+    files: Option<crate::rewind_files::FilePlan>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -53,6 +55,8 @@ struct Operation {
     payload: Option<Payload>,
     target_session_id: Option<String>,
     at_time: String,
+    #[serde(default)]
+    selected_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -251,6 +255,8 @@ fn payload(
         prompt,
         follow_ups: inputs,
         files: "unavailable".into(),
+        file_preview: None,
+        restored_files: None,
         retained_queue_count,
     };
     if serde_json::to_vec(&recovery).map_or(true, |bytes| bytes.len() > RECOVERY_MAX_BYTES) {
@@ -272,6 +278,7 @@ fn payload(
         native_args,
         recovery,
         owned_queue,
+        files: None,
     })
 }
 
@@ -610,7 +617,37 @@ impl SessionManager {
                 }),
             )
             .await?;
-        let payload = payload(source, queue, retained)?;
+        let cut = crate::rewind_files::FileCut::from_read(&source.read);
+        let cwd = source.cwd.clone();
+        let native = source.read.native_id.clone();
+        let mut payload = payload(source, queue, retained)?;
+        if let (Some(files), Some(native_id)) = (self.file_checkpoints(), native) {
+            let anchor = crate::rewind_files::FileAnchor {
+                cut,
+                native_id,
+                seq: payload.recovery.at.seq,
+                text: crate::rewind_files::input_text(&payload.recovery.prompt),
+            };
+            let plan = match files.preview(&cmd.session_id, &cwd, anchor, ctx).await {
+                Ok(plan) => plan,
+                Err(error) => crate::rewind_files::FilePlan {
+                    view: serde_json::json!({"state":"unavailable","reason":error,"files":[],"omitted":0}),
+                    private: Value::Null,
+                },
+            };
+            payload.recovery.file_preview = Some(
+                serde_json::from_value(plan.view.clone())
+                    .map_err(|_| "the file preview is invalid")?,
+            );
+            payload.files = Some(plan);
+        }
+        if serde_json::to_vec(&payload.recovery)
+            .map_or(true, |bytes| bytes.len() > RECOVERY_MAX_BYTES)
+        {
+            return Err(
+                "the combined conversation and file preview exceeds the recovery limit".into(),
+            );
+        }
         let current = self
             .inner
             .with_state(|state| source_guard(state, &cmd.session_id, user_id))?;
@@ -625,6 +662,7 @@ impl SessionManager {
             &guard,
             &payload.recovery,
             &payload.native_args,
+            &payload.files,
         ))?;
         Ok((guard, payload, version))
     }
@@ -726,6 +764,7 @@ impl SessionManager {
                         payload: None,
                         target_session_id: None,
                         at_time: state.now(),
+                        selected_files: Vec::new(),
                     });
                 }
                 ledger.save(state, &cmd.session_id)?;
@@ -783,6 +822,7 @@ impl SessionManager {
             payload: Some(payload),
             target_session_id: None,
             at_time: self.inner.with_state(|state| state.now()),
+            selected_files: cmd.file_selection.clone().unwrap_or_default(),
         };
         if action == "preview" {
             self.reply_rewind(cmd, ctx, "preview", Some(&operation), None);
@@ -792,6 +832,30 @@ impl SessionManager {
             return Err(
                 "the rewind preview is stale; preview again before stopping the source".into(),
             );
+        }
+        if !operation.selected_files.is_empty() {
+            let plan = operation
+                .payload
+                .as_ref()
+                .and_then(|payload| payload.files.as_ref())
+                .ok_or("this preview has no file checkpoint")?;
+            if plan.view["state"] != "available" {
+                return Err("file restoration is unavailable at this checkpoint".into());
+            }
+            let entries = plan.view["files"]
+                .as_array()
+                .ok_or("invalid file checkpoint preview")?;
+            let unique: std::collections::BTreeSet<_> = operation.selected_files.iter().collect();
+            if unique.len() != operation.selected_files.len()
+                || operation.selected_files.iter().any(|path| {
+                    !entries.iter().any(|entry| {
+                        entry["path"].as_str() == Some(path.as_str())
+                            && entry.get("conflict").is_none()
+                    })
+                })
+            {
+                return Err("a selected file is unavailable or changed outside this chat".into());
+            }
         }
         let _claim = crate::ops::StopClaim::take(&self.inner, &cmd.session_id)
             .ok_or("the source is already being stopped")?;
@@ -938,6 +1002,52 @@ impl SessionManager {
             || final_payload.source.read.codex_turn != frozen.source.read.codex_turn
         {
             return Err("the selected prompt or native cut changed while stopping; the source remains suspended and no replacement prompt was adopted".into());
+        }
+        let mut final_payload = final_payload;
+        final_payload.files = frozen.files.clone();
+        final_payload.recovery.file_preview = frozen.recovery.file_preview.clone();
+        final_payload.recovery.restored_files = Some(operation.selected_files.clone());
+        if serde_json::to_vec(&final_payload.recovery)
+            .map_or(true, |bytes| bytes.len() > RECOVERY_MAX_BYTES)
+        {
+            return Err("the final conversation and file recovery exceeds the limit; source remains suspended and no file restoration started".into());
+        }
+        if !operation.selected_files.is_empty() {
+            let files = self
+                .file_checkpoints()
+                .ok_or("the file checkpoint service is unavailable; source remains suspended")?;
+            let plan = frozen
+                .files
+                .as_ref()
+                .ok_or("the frozen file plan is missing")?;
+            let manager = self.clone();
+            let source_id = cmd.session_id.clone();
+            let request_id = cmd.request_id.clone();
+            let who = identity_of(ctx, None).user_id;
+            let cwd = frozen.source.cwd.clone();
+            let root_guard = Arc::new(
+                crate::rewind_files::RestoreRoot::take(self, &cwd, &cmd.session_id).await?,
+            );
+            let permit = Arc::new(move || {
+                // A blocking restore can outlive this request; its permit retains admission.
+                let Some(writers) = root_guard.safe_writers() else {
+                    return false;
+                };
+                manager.inner.with_state(|state| {
+                    owns_barrier(state, &source_id, &request_id)
+                        && state.effective_role(&source_id, &who) != Role::Observer
+                        && root_guard.writers_unchanged(state, &writers)
+                })
+            });
+            files
+                .restore(
+                    &format!("{}:{}", cmd.session_id, cmd.request_id),
+                    plan,
+                    &operation.selected_files,
+                    ctx,
+                    permit,
+                )
+                .await.map_err(|error| format!("file restoration stopped; some selected paths may already be restored and displaced originals were retained: {error}"))?;
         }
         operation.payload = Some(final_payload);
         operation.phase = Phase::Applied;

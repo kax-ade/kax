@@ -7,7 +7,7 @@ mod bundle_tests;
 mod download;
 #[cfg(test)]
 mod download_tests;
-mod ignore;
+pub(crate) mod ignore;
 #[cfg(test)]
 mod ignore_tests;
 mod presentation;

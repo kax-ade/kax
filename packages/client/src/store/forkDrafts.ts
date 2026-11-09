@@ -11,7 +11,7 @@ export const ForkDraft = z.object({
   seed: BranchSeed.optional(),
   /** A provider-switch placeholder follows the source until its first send. */
   liveSource: z.boolean().optional(),
-  rewind: z.object({ requestId: z.string(), at: BranchPoint, inputIndex: z.number().int().nonnegative(), version: z.string().optional(), applyPending: z.boolean().optional(), acceptedInput: z.boolean().optional(), recovery: RewindRecovery.optional() }).optional(),
+  rewind: z.object({ requestId: z.string(), at: BranchPoint, inputIndex: z.number().int().nonnegative(), version: z.string().optional(), applyPending: z.boolean().optional(), acceptedInput: z.boolean().optional(), fileSelection: z.array(z.string().min(1).max(512)).max(4096).optional(), recovery: RewindRecovery.optional() }).optional(),
   events: z.array(SessionEvent),
   text: z.string(),
   submittedText: z.string().optional(),
