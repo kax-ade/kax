@@ -11083,6 +11083,50 @@ pub struct RewindAttachment {
     pub name: Option<String>,
 }
 
+/// `#/$defs/RewindFilePreview`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RewindFilePreview {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub checkpoint: Option<String>,
+    pub files: Vec<RewindFilePreviewFilesItem>,
+    pub omitted: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub reason: Option<String>,
+    pub state: RewindFilePreviewState,
+}
+
+/// `RewindFilePreview.files[]`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RewindFilePreviewFilesItem {
+    pub bytes: i64,
+    pub change: RewindFilePreviewFilesItemChange,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub conflict: Option<String>,
+    pub path: String,
+}
+
+/// `RewindFilePreview.files[].change`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum RewindFilePreviewFilesItemChange {
+    #[serde(rename = "restore")]
+    Restore,
+    #[serde(rename = "remove")]
+    Remove,
+}
+
+/// `RewindFilePreview.state`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum RewindFilePreviewState {
+    #[serde(rename = "available")]
+    Available,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
 /// `#/$defs/RewindInput`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -11110,10 +11154,14 @@ pub struct RewindInput {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RewindRecovery {
     pub at: BranchPoint,
+    #[serde(rename = "filePreview", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub file_preview: Option<RewindFilePreview>,
     pub files: String,
     #[serde(rename = "followUps")]
     pub follow_ups: Vec<RewindInput>,
     pub prompt: RewindInput,
+    #[serde(rename = "restoredFiles", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub restored_files: Option<Vec<String>>,
     #[serde(rename = "retainedQueueCount")]
     pub retained_queue_count: i64,
     pub seed: BranchSeed,
@@ -12326,6 +12374,8 @@ pub struct SessionRewind {
     pub at: BranchPoint,
     #[serde(rename = "expectedVersion", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub expected_version: Option<String>,
+    #[serde(rename = "fileSelection", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub file_selection: Option<Vec<String>>,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
     #[serde(rename = "requestId")]

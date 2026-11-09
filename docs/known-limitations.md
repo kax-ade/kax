@@ -165,7 +165,36 @@ show an update-required message before creating a fork.
 
 Rewind requires an updated daemon and a managed Claude or Codex chat on the same machine. It
 keeps the original chat as a suspended audit record and creates a continuation only on explicit
-Send. **File restoration is unavailable:** no project file is reset, restored or cleaned up.
+Send. Optional file restoration is available on macOS/Linux for turns captured by the updated
+daemon; Windows and earlier turns keep files unchanged. Only explicitly selected, conflict-free
+paths are restored. Files changed between answers or after the last answer are disabled; changes
+made concurrently during an answer cannot be attributed separately, so pause other writers.
+A second managed agent running in the same, parent or child folder prevents restoration.
+Checkpoints exclude hidden paths (including `.env` and `.git`), instruction files, ignored paths,
+nested repositories, dependencies/build output, key files, links and special files. Each capture
+holds at most 4,096 files, 4 MiB per file and 64 MiB total; each session keeps at most 128 cuts.
+A preview offers at most 4,096 paths; additional paths are counted as omitted and kept unchanged.
+Scans stop after a two-second work budget; incomplete captures make affected rewinds keep files.
+A slow or unresponsive filesystem can delay sending beyond this budget while an active filesystem
+call finishes; scans are awaited so they cannot publish file provenance after sending begins.
+Checkpoint blobs are capped at 512 MiB and metadata at 64 MiB, with 8 MiB per metadata document.
+Oversized writes retain the previous readable document; affected incomplete captures keep files.
+Retained staging/backups reserve
+at most 512 MiB across 1,024 restore operations; capacity exhaustion refuses new restoration
+without deleting recovery. Backups remain beside affected files as hidden `.cadre-rewind-*`
+files, even after recovery is discarded. An interrupted restore can be partial; retry the saved
+operation or explicitly resume the source to cancel further writes. External processes running
+as the same OS user are not isolated: detected races stop restoration and retain displaced bytes
+for manual recovery. Ordinary permission bits are preserved. Files with extended attributes or
+ACLs, and directories with inherited ACLs, are excluded or refuse restoration; an unreadable ACL
+also refuses. Owner and group are preserved; inability to set them refuses restoration.
+Files carrying special permission bits are excluded. A missing parent directory disables its
+files rather than recreating unknown ownership, permissions or inherited access settings.
+Checkpoint storage must belong to the daemon user. Its configured state-directory ancestry is
+trusted administrative configuration, not an untrusted project path; same-user tampering with
+that private storage is outside this protection boundary.
+Directory identity is rechecked around writes, but a
+same-user process can still relocate a directory between the final check and the filesystem call.
 Missing media, ambiguous message locations, an unsupported native fork point, an earlier
 image-only input without a native cut identity, or recovery exceeding 2 MiB refuses the operation.
 Any steered input or another person's or plugin's waiting input must be settled or withdrawn

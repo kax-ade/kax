@@ -843,6 +843,7 @@ dependencies = [
  "cadre-transport",
  "cadre-vcs",
  "chrono",
+ "exacl",
  "flate2",
  "futures",
  "httparse",
@@ -1554,6 +1555,18 @@ checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
  "pin-project-lite",
+]
+
+[[package]]
+name = "exacl"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8de9e551ced9d700a31dacb8b168129640240fcd7a279a3fa4d59608b84ebcae"
+dependencies = [
+ "bitflags 2.13.1",
+ "log",
+ "scopeguard",
+ "uuid",
 ]
 
 [[package]]
