@@ -52,3 +52,16 @@ test("a live reply still streaming never exposes Run",async({page})=>{
   await expect(page.getByRole("button",{name:"Copy code",exact:true})).toBeVisible();
   await expect(page.getByRole("button",{name:"Run",exact:true})).toHaveCount(0);
 });
+
+test("Windows host reply actions run, retain output and stop the same command", async ({page}) => {
+  // Deterministic wire fixture; the separate native tests require an actual Windows host.
+  await gotoScenario(page,"reply-commands",{query:{windows:"1"}});
+  await expect(page.getByRole("button",{name:"Run",exact:true})).toHaveCount(2);
+  await page.getByRole("button",{name:"Run",exact:true}).first().click();
+  await expect(page.getByText("Exited (0)",{exact:true})).toBeVisible();
+  await page.getByText("Command output",{exact:true}).click();
+  await expect(page.locator("[data-reply-command] details pre")).toHaveText("Hello from Cadre\n");
+  await page.getByRole("button",{name:"Run",exact:true}).click();
+  await page.getByRole("button",{name:"Stop",exact:true}).click();
+  await expect(page.getByText("Stopped",{exact:true})).toBeVisible();
+});

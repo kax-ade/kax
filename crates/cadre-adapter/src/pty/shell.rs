@@ -451,9 +451,12 @@ impl ShellHandle {
         if self.closed.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         if self.command_reader.is_some() {
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             self.pty.kill_command_group();
+            #[cfg(windows)]
+            self.pty.kill(); // Held supervisor handle; its job ends the whole command tree.
             return;
         }
         // Two channels, deliberately. Killing the pty child releases the master and the console
@@ -484,7 +487,7 @@ impl ShellHandle {
 ///
 /// A PTY that could not be allocated, or a shell that could not be started.
 pub fn spawn_shell(options: &SpawnShellOptions) -> Result<ShellHandle, std::io::Error> {
-    spawn_shell_args(options, Vec::new())
+    spawn_shell_args(options, Vec::new(), None)
 }
 
 /// Execute an explicitly requested single shell command, with the ordinary shell environment and tree cleanup.
@@ -495,17 +498,42 @@ pub fn spawn_shell_command(
     options: &SpawnShellOptions,
     command: &str,
 ) -> Result<ShellHandle, std::io::Error> {
-    if cfg!(windows) {
-        return Err(std::io::Error::other(
-            "reply shell commands require a POSIX host",
-        ));
-    }
-    spawn_shell_args(options, vec!["-c".into(), command.into()])
+    let host = if cfg!(windows) {
+        std::env::current_exe()?
+    } else {
+        std::path::PathBuf::new()
+    };
+    spawn_shell_command_with_host(options, command, &host)
+}
+
+/// Like [`spawn_shell_command`], with the native Cadre executable explicitly supplied by an
+/// embedder. On Windows this executable must implement the reply-command supervisor dispatch.
+/// This host choice is internal, never accepted from a client request.
+///
+/// # Errors
+/// Returns shell selection, supervisor or PTY startup errors.
+pub fn spawn_shell_command_with_host(
+    options: &SpawnShellOptions,
+    command: &str,
+    host: &std::path::Path,
+) -> Result<ShellHandle, std::io::Error> {
+    let env = std::env::vars().collect();
+    let (shell, args) = super::reply_shell::command_shell(
+        Platform::host(),
+        &env,
+        options.shell.as_deref(),
+        command,
+        &|path| std::path::Path::new(path).is_file(),
+    )?;
+    let mut selected = options.clone();
+    selected.shell = Some(shell);
+    spawn_shell_args(&selected, args, Some(host))
 }
 
 fn spawn_shell_args(
     options: &SpawnShellOptions,
     args: Vec<String>,
+    _command_host: Option<&std::path::Path>,
 ) -> Result<ShellHandle, std::io::Error> {
     let platform = Platform::host();
     let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
@@ -528,8 +556,22 @@ fn spawn_shell_args(
             let _ = sender.send(true);
         })
     });
+    #[cfg(windows)]
+    let (file, args) = if let Some(host) = _command_host {
+        let host = host
+            .to_str()
+            .ok_or_else(|| std::io::Error::other("reply command supervisor path is not Unicode"))?;
+        (
+            host.to_owned(),
+            cadre_process::reply_command::helper_args(&shell, &args)?,
+        )
+    } else {
+        (shell.clone(), args)
+    };
+    #[cfg(not(windows))]
+    let file = shell.clone();
     let pty_options = super::process::SpawnPtyOptions {
-        file: shell.clone(),
+        file,
         args,
         cwd: options.cwd.clone(),
         cols: options.cols,
@@ -540,13 +582,13 @@ fn spawn_shell_args(
         // this drain notification: child exit alone can race the reader's final chunk.
         on_reader_end: reader_sink,
     };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let pty = if command_reader.is_some() {
         super::process::spawn_command_pty(&pty_options)?
     } else {
         super::process::spawn_pty(&pty_options)?
     };
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let pty = super::process::spawn_pty(&pty_options)?;
     let pid = pty.channel().pid();
     Ok(ShellHandle {

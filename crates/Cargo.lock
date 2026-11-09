@@ -536,6 +536,7 @@ dependencies = [
  "cadre-forwarder",
  "cadre-process",
  "cadre-protocol",
+ "cadre-shell",
  "cadre-test-ports",
  "cadre-transport",
  "cadred",

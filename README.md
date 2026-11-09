@@ -50,7 +50,9 @@ open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine
 Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-screen)).
 
 Completed local SDK replies can [run a single shell command](docs/user-guide.md#reading-what-the-agent-did)
-with Run, Stop, folded output and a terminal view on macOS and Linux.
+with Run, Stop, folded output and a terminal view on macOS, Linux and explicitly unsandboxed
+Windows hosts. Windows chooses installed Git Bash or system PowerShell; sandboxed Windows PTYs
+remain unavailable.
 
 > **This is an alpha.** It works, it is rough, and some things are missing. Read
 > [known limitations](./docs/known-limitations.md) before you rely on it. In particular, **a
