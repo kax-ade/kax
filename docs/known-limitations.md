@@ -851,6 +851,28 @@ proxies, and providers without structured plan telemetry may report no limits. M
 stay unknown, and expired readings stay stale until refreshed; displayed quota never changes the
 account or automatically retries work. Quota controls add no provider login or credential-copy flow.
 
+## Game Preview
+
+The optional player currently requires the local Mac desktop and machine owner.
+It plays an already built public static HTML export; it does not install packages,
+run build hooks, start Vite, publish to the LAN, or run hidden automated playtests.
+Windows, Linux, browser and relay connections explicitly report unavailable.
+
+Game output is frozen until explicit reload. A tab/document becoming hidden stops
+the game; returning does not restore in-memory game progress. Desktop or daemon
+restart does not resume runs. Capture/source checks can reject concurrent file
+changes; they do not promise an atomic filesystem snapshot against another process
+writing several files. No persistent game profile is shared between runs.
+
+Game-reported state and readiness are untrusted observations. Contract input uses
+named validated actions, and does not synthesize trusted OS input. Snapshots contain
+only the native game view and are bounded to 2,048 pixels on each axis and 4 MiB.
+Requests time out and tear down a stalled surface, but CPU, memory, audio and
+JavaScript instruction quotas are not implemented. WebKit permissions, navigation,
+temporary storage, CSP and the initialization guard are browser boundaries;
+Game Preview is not an OS network sandbox. An engine/browser exploit is outside
+those guarantees. Keep secrets out of any public build folder.
+
 ## Where these come from
 
 The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-build-plan) under

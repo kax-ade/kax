@@ -52,6 +52,7 @@ import { setPluginFrameLoaderForTest, type PluginFrameLoaderState } from "../wor
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installPluginDataFixture } from "./pluginDataFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
+import { installGamePreviewFixture } from "./gamePreviewFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installPerforceFixture } from "./perforceFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
@@ -4127,6 +4128,8 @@ function workbenchScenario(
      * being seen (#1103).
      */
     corePluginEnabled?: boolean;
+    gamePreviewEnabled?: boolean;
+    gamePreviewUnsupported?: boolean;
     godotPlayEnabled?: boolean;
     /** Enable the Perforce plugin and answer its service in the page (`perforceFixture.ts`). */
     perforceEnabled?: boolean;
@@ -4228,6 +4231,7 @@ function workbenchScenario(
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "cadre.zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "cadre.ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "cadre.3d-previewer")
+        || (options.gamePreviewEnabled === true && plugin.manifest.id === "cadre.game-preview")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
@@ -4259,6 +4263,7 @@ function workbenchScenario(
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store);
+    if (options.gamePreviewEnabled) installGamePreviewFixture(options.gamePreviewUnsupported);
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
@@ -5688,6 +5693,7 @@ const PLUGIN_OPEN_TARGETS = {
   "cadre.game-library": { action: "cadre.game-library:cadre.game-library.editor", title: "Game Library", openTitle: "Game Library" },
   "cadre.game-build": { action: "cadre.game-build:cadre.game-build.editor", title: "Game Build", openTitle: "Game Build" },
   "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
+  "cadre.game-preview": { action: "cadre.game-preview:cadre.game-preview.editor", title: "Game Preview" },
   "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
   "cadre.godot-play": { action: "cadre.godot-play:cadre.godot-play.editor", title: "Godot Play" },
   "cadre.gear-zero-sync": { action: "cadre.gear-zero-sync:cadre.gear-zero-sync.editor", title: "Gear Zero Sync", openTitle: "Gear Zero Sync" },
@@ -17956,6 +17962,18 @@ export const SCENARIOS: Scenario[] = [
     title: "Gear Zero Sync - private staged version",
     description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, noSession: true, openPlugin: "cadre.gear-zero-sync" }); },
+  },
+  {
+    id: "buddy-game-preview",
+    title: "Game Preview · frozen build controls",
+    description: "Packaged optional frame with explicit daemon/native test doubles.",
+    render() { return workbenchScenario({themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, noSession: true, gamePreviewEnabled: true, openPlugin: "cadre.game-preview"}); },
+  },
+  {
+    id: "buddy-game-preview-unsupported",
+    title: "Game Preview · unavailable desktop",
+    description: "Truthful local Mac requirement in the optional preview frame.",
+    render() { return workbenchScenario({themeMode: "light", layoutMode: "buddy", pluginEnabled: true, noSession: true, gamePreviewEnabled: true, gamePreviewUnsupported: true, openPlugin: "cadre.game-preview"}); },
   },
   {
     id: "buddy-godot-play",

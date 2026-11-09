@@ -16,26 +16,31 @@ use tokio::sync::oneshot;
 #[derive(Clone, Copy)]
 pub(crate) enum NativeService {
     GodotPlay,
+    GamePreview,
 }
 impl NativeService {
     fn plugin_id(self) -> &'static str {
         match self {
             Self::GodotPlay => "cadre.godot-play",
+            Self::GamePreview => "cadre.game-preview",
         }
     }
     fn contribution_id(self) -> &'static str {
         match self {
             Self::GodotPlay => "cadre.godot-play.service",
+            Self::GamePreview => "cadre.game-preview.service",
         }
     }
     fn hello_name(self) -> &'static str {
         match self {
             Self::GodotPlay => "Godot Play native view",
+            Self::GamePreview => "Game Preview native view",
         }
     }
     fn user_id(self) -> &'static str {
         match self {
             Self::GodotPlay => "cadre-godot-native",
+            Self::GamePreview => "cadre-game-preview-native",
         }
     }
 }
