@@ -6,6 +6,8 @@ mod glb;
 #[cfg(target_os = "macos")]
 mod native;
 #[cfg(target_os = "macos")]
+mod phone;
+#[cfg(target_os = "macos")]
 mod reachability;
 #[cfg(target_os = "macos")]
 mod slim;

@@ -1910,6 +1910,23 @@ Files outside the chosen output are not inspected. Filename rules are not genera
 detection: inspect the complete included list, and avoid source/reference directory names
 for runtime assets. See the [export limits](known-limitations.md#game-export).
 
+Published exports with supported HTML receive an early external phone runtime, even
+without `data/touch.json`. It adds Safari tap promotion for games listening on the
+window and a low-specificity `touch-action: manipulation` default that authored CSS
+can override. On coarse-pointer screens, 30 measured browser frame gaps determine
+whether to deliver every other frame: displays faster than a 9.5 ms median become
+120→60 or 144→72 callbacks per second. 60/90/100 Hz and fine-pointer clocks stay
+unchanged, and the measurement repeats as the display rate changes. This measures
+callback delivery, not rendered GPU frames. Native preview/playtest clocks retain
+control.
+
+The export review warns if the page declares an HTTP-equivalent meta policy, lacks
+an explicit early head, contains unsupported or ambiguous markup, or conflicts
+with the generated runtime filename. Such pages remain unchanged by this step.
+Hosting CSP may also block the runtime. Inspect the warning and run the extracted
+game before publishing; desktop Chromium/WebKit simulation is not a phone-hardware
+performance or Safari compatibility certificate.
+
 Player saves belong to the game. Export preserves its authored `localStorage` code;
 it does not capture the desktop player's current progress or add a save service.
 Host the extracted game at a stable HTTP(S) origin to keep that browser's saves across

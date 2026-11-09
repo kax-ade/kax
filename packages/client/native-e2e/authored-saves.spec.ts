@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-const sources = ["game_export/tests.rs", "game_export/fixtures/save-game.html", "game_export/native.rs", "game_export/capture.rs", "game_export/slim.rs", "game_export/touch.rs", "touch_controls/mod.rs", "touch_controls/runtime.js"];
+const sources = ["game_export/tests.rs", "game_export/fixtures/save-game.html", "game_export/native.rs", "game_export/capture.rs", "game_export/slim.rs", "game_export/phone.rs", "game_export/phone-runtime.js", "game_export/touch.rs", "touch_controls/mod.rs", "touch_controls/runtime.js"];
 type Manifest = {
   sources: Record<string, string>;
   artifacts: Record<string, { files: Record<string, string>; sha256: string }>;
