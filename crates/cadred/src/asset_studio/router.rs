@@ -42,6 +42,8 @@ pub const CONTRIBUTIONS: [&str; 2] = [
 
 /// The verbs the service implements, and which of them spend disk, credit or history.
 pub const METHODS: &[&str] = &[
+    "sprite.targets",
+    "sprite.import",
     "transfer.assemble",
     "resource.list",
     "resource.inspect",
@@ -73,6 +75,7 @@ pub const METHODS: &[&str] = &[
     "download",
 ];
 const WRITE_METHODS: &[&str] = &[
+    "sprite.import",
     "transfer.assemble",
     // Spends nothing, but sends the owner's key to the provider: not for a read-only viewer.
     "providerModels",
@@ -722,7 +725,10 @@ mod tests {
             .iter()
             .filter(|m| access_of(m) == FsAccess::Write)
             .count();
-        assert_eq!(writes, 16);
+        assert_eq!(writes, 17);
+        assert_eq!(access_of("sprite.targets"), FsAccess::Read);
+        assert_eq!(access_of("sprite.import"), FsAccess::Write);
+        assert!(!hands_credential("sprite.import"));
         assert_eq!(access_of("resource.list"), FsAccess::Read);
         assert_eq!(access_of("resource.save"), FsAccess::Write);
         assert_eq!(access_of("document.save"), FsAccess::Write);

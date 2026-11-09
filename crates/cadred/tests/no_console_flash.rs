@@ -29,6 +29,10 @@ use std::path::{Path, PathBuf};
 /// Files that spawn without hiding a console, and why each is allowed to.
 const ALLOWED: &[(&str, &str)] = &[
     (
+        "cadred/src/move_films/mod.rs",
+        "Native move capture explicitly refuses non-macOS hosts before creating a job or process; its owned process groups run only on a Mac",
+    ),
+    (
         "cadred/src/gear_zero_assets.rs",
         "Assets rejects non-local and non-macOS callers before revealing a project file in Finder",
     ),

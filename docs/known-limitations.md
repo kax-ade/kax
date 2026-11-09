@@ -43,8 +43,16 @@ Quaternius motions and bounded world-rest retargeting for explicitly mapped huma
 target geometry, materials, inverse binds and proportions. Complete finger chains use palm geometry;
 incomplete hands leave all finger tracks unanimated. Unmapped or ambiguous bones need review.
 Nonuniform/negative scales, animated scale/changing limb lengths and unsupported interpolation are
-refused. Local exact-rest copy remains available. Rig creation, editable pose tuning, per-action
-thumbnail cards and FBX action conversion are not included.
+refused. Local exact-rest copy remains available. Numeric thumbnail cards show the standard library
+person, not target-rig fit or engine compatibility. Per-action preview uses the current reviewed
+joint map. [FBX intake](./user-guide.md#convert-fbx-for-offline-actions) is an explicit, bounded local
+conversion for existing skinned humanoids. Selection no longer passes raw FBX to the main-thread
+renderer. Only binary 7.4/7.5 with supported triangle/quad geometry, transform clips and checked
+PNG/JPEG textures is accepted; unsupported features refuse instead of silently dropping them.
+Phong/Lambert materials use a PBR approximation. Inspect skin, textures and scale before import.
+An import receipt records an unverified source association with independently validated browser
+output; it does not attest derivation. Assembled 2D rigs/move tuning and engine/provider
+orchestration remain separate; this workflow does not create rigs or edit poses.
 The game root must be the viewer's workspace; nested-game redirection is unavailable here.
 Only one non-Final thing's file binding changes; code references and runtime integration remain
 for the author to update and verify. The original model and every retained output stay on disk.
@@ -757,3 +765,40 @@ expiration; copy restoration does not preserve source timestamps/permissions. In
 staging/trash data requires outside inspection. The inherited Game Design lock/CAS/no-follow checks
 coordinate normal project edits; portable Node path APIs do not sandbox a hostile concurrent OS
 owner swapping components between final checks and mutations. Links/hardlinks are refused for writes.
+
+### Sprite actions
+
+Sprite Actions samples local video and splits local/generated image grids; it does not generate action videos or synthesize missing frames. Codec support and finite duration depend on the browser. Floor/edge/background cleanup and endpoint trimming are visual controls, not physical or seamless-loop guarantees. Imported sheets and timing metadata update supported `data/things.json` declarations; runtime integration still needs verification. Late source conflicts retain newly imported files for recovery. See [the workflow and bounds](./user-guide.md#sprite-actions-in-2d-asset-studio).
+
+- Assembled 2D character playback currently covers rig-file data moves, not
+  hidden-window recordings of code-only moves. Correction drafts contain checked
+  text context, frame/time and a normalized mark; they do not attach rendered
+  frame images. Local dial previews do not broadcast to a running game. A saved
+  values file takes effect through the game's own integration/reload behavior.
+  The workflow refuses unsupported rigs instead of evaluating game code: 96 parts
+  and pieces, hierarchy depth 16, 48 moves, 8,000 total keys, a 48 KiB normalized
+  reply, 16 pictures/8 MiB/16 million decoded pixels, and 192 composed canvases/
+  32 million pixels. Combined dial factors are limited to ±16 and conservative
+  posed coordinates to ±100 million; the fit may leave extra margin around a rig.
+  At most 24 dial changes can remain unsaved. See [the guide](user-guide.md#assembled-2d-character-moves).
+
+- **Move films** separately records code-only and rig named starts from an
+  existing local Web build. This first scope requires Chrome and configured Node.js on a Mac
+  daemon; other daemon hosts explicitly refuse capture. It also requires explicit machine-owner consent and a working studio demo contract.
+  Cadre does not build source or attest that an existing bundle matches it.
+  Local tuning works when that build reads the overlaid `data/values.json`.
+  Capture uses the existing owner-access model; the disposable profile is not
+  a protected execution sandbox. HTTP requests outside the frozen build are
+  blocked and WebSockets disabled, but this is not a general network sandbox.
+  Direct native Godot/3D filming and Live propagation are not provided.
+  The snapshot ceiling is 4,096 files, 64 MiB per file, 128 MiB total and depth 24;
+  symlinks, special files and known credential paths are refused or excluded.
+  There are at most 48 moves/128 numeric slots per thing, 24 unsaved values,
+  eight cached films, 30 frames/12 MiB per film and 480 pixels per image edge.
+  Timings are measured and may exceed the nominal 100 ms cadence under load.
+  Source changes invalidate films; restart loses the cache and sweeps abandoned
+  capture runs. View navigation cancels capture; loss of the owner status polling
+  lease stops native work within five seconds. PNG/receipt staging
+  can leave an output on disk if a later write or chat-context check fails.
+  The existing filesystem check/use race against a hostile concurrent OS owner
+  still applies. See [named move films](user-guide.md#film-named-moves-from-a-web-build).

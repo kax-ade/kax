@@ -4101,6 +4101,7 @@ function workbenchScenario(
     /** With `pluginEnabled`, turn cadre.3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
     modelActionsEnabled?: boolean;
+    fbxIntakeEnabled?: boolean;
     /**
      * With `pluginEnabled`, report the client-owned panel fixture too: one Summary-card section and
      * one right-panel view. It is the only package here that exercises the two panel kinds, because
@@ -4249,7 +4250,7 @@ function workbenchScenario(
     if (options.corePluginEnabled === true) installPluginDataFixture(store);
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
-    if (options.pbrEnabled) installThreeDPreviewerFixture(store, options.modelActionsEnabled);
+    if (options.pbrEnabled) installThreeDPreviewerFixture(store, options.modelActionsEnabled, options.fbxIntakeEnabled);
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
@@ -17709,6 +17710,10 @@ export const SCENARIOS: Scenario[] = [
         pbrEnabled: true,
       });
     },
+  },
+  {
+    id: "buddy-fbx-intake", title: "FBX intake", description: "Real opaque worker and renderer; explicit test-local IPC service seam requires the FBX browser spec.",
+    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,pbrEnabled:true,modelActionsEnabled:true,fbxIntakeEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.3d-previewer"}); },
   },
   {
     id: "buddy-model-actions", title: "3D model actions", description: "Existing 3D renderer with explicit action mapping and retained model versions. File-service replies are scenario doubles.",
