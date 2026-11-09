@@ -126,6 +126,7 @@ pub struct DaemonHandle {
     projects: Option<Arc<ProjectManager>>,
     shells: Arc<ShellManager>,
     discovery: Option<Arc<MirrorDiscovery<crate::mirror::Tail>>>,
+    provider_watch: tokio::task::JoinHandle<()>,
     /// The relay uplinks, and the reconcile loop that keeps adding to them. `None` for a daemon
     /// started with `relay: false`, which is every test that does not want a relay.
     uplinks: Option<Arc<crate::bindings::BindingUplinks>>,
@@ -134,6 +135,7 @@ pub struct DaemonHandle {
     /// What the start-time hardening changed (#755), for the caller's log. See
     /// [`DaemonHandle::hardening_log`].
     hardening_log: Vec<crate::harden::HardenLogLine>,
+    power: Option<crate::power::Monitor>,
 }
 
 impl std::fmt::Debug for DaemonHandle {
@@ -192,6 +194,7 @@ impl DaemonHandle {
 
     /// Stop everything, in the reverse of the order it came up.
     pub async fn stop(&self) {
+        self.provider_watch.abort();
         // The watch first, and that ordering matters: a sweep or a filesystem event landing between
         // the two loops below would start a *new* uplink into a daemon that is shutting down, and
         // nothing after this point would stop it again.
@@ -223,6 +226,9 @@ impl DaemonHandle {
         // `Future` here would only add a way for a shutdown path to forget to poll it.
         self.shells.stop_all();
         self.manager.stop_all().await;
+        if let Some(power) = &self.power {
+            power.stop();
+        }
         let _ = self.server.stop().await;
         if let Some(lock) = &self.lock {
             lock.release();
@@ -385,6 +391,18 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         &state_dir,
         Arc::clone(&http),
     ));
+    cadre_process::sandbox::set_node_resolver({
+        let node_runtime = Arc::clone(&node_runtime);
+        Arc::new(move || {
+            node_runtime
+                .resolve()
+                .node
+                .map(|located| located.path)
+                .ok_or_else(|| {
+                    "no Node.js is available to run CADRE's process sandbox; install Node 22 or newer, or download one in Settings".to_string()
+                })
+        })
+    });
     // Computer use (`crate::computer_use`): one store for the adapters, which give each session the
     // owner starts its `computer-use` server, and for the `machine.computerUse.*` commands, so what
     // Settings shows is what a session gets. Built here for the Node store's reason: the registry
@@ -451,6 +469,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     }
 
     let mut deps = Deps::new(Arc::clone(&registry));
+    let gear_zero_inputs = crate::gear_zero_input::Controller::new(&state_dir);
+    deps.input_observer = Some(gear_zero_inputs.clone());
     deps.plugin_prompts = Some(Arc::clone(&agent_prompts) as Arc<dyn cadre_daemon::PluginPrompts>);
     /*
         A session's cwd becomes an `fs.*` grant, so one started in the state directory used to hand
@@ -511,8 +531,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     deps.vault = Some(Arc::new(
         cadre_daemon_support::conversation::TranscriptVault::new(state_dir.join("transcripts")),
     ));
-    deps.locate_transcript = Some(Arc::new(crate::transcripts::VendorTranscripts));
-    deps.vendor_transcript_path = Some(Arc::new(crate::transcripts::VendorTranscripts));
+    deps.locate_transcript = Some(Arc::new(crate::transcripts::VendorTranscripts::new(
+        &state_dir,
+    )));
+    deps.vendor_transcript_path = Some(Arc::new(crate::transcripts::VendorTranscripts::new(
+        &state_dir,
+    )));
     // The portable CADRE transcript every archive seals beside the raw one at finalize. Wired
     // whether or not `archive` is (it is not, below): it is consulted only by an archiver, so it
     // costs nothing until archiving is turned on, and turning it on then needs no second plumbing.
@@ -694,10 +718,72 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::new(asset_studio.clone()),
     );
     plugins_shared.set_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play));
+    #[cfg(target_os = "macos")]
+    let hidden_store = crate::web_preview::hidden_playtest::Store::new(&config_dir);
+    #[cfg(target_os = "macos")]
+    let hidden_playtests = crate::web_preview::hidden_playtest::Router::new(
+        crate::asset_studio::StudioAuthorizer::new(
+            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+        ),
+        hidden_store.clone(),
+        node_runtime.clone(),
+        {
+            let weak = Arc::downgrade(&plugins_shared);
+            Arc::new(move || weak.upgrade()?.service_entry("cadre.phone-check"))
+        },
+        stamped_machine_id.clone(),
+    );
+    #[cfg(target_os = "macos")]
+    plugins_shared.set_service("cadre.phone-check", Arc::new(hidden_playtests.clone()));
+    #[cfg(target_os = "macos")]
+    plugins_shared.set_service(
+        crate::web_preview::PLUGIN_ID,
+        Arc::new(
+            crate::web_preview::Router::new(crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            ))
+            .with_writer_manager(manager.clone())
+            .with_hidden_playtests(hidden_playtests.clone()),
+        ),
+    );
+    #[cfg(unix)]
+    let build_execution = {
+        let builds = crate::build_execution::router::Router::new(
+            crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            ),
+            manager.clone(),
+            config_dir.clone(),
+        );
+        #[cfg(target_os = "macos")]
+        let builds = builds.with_proofs(hidden_store.clone(), registry.clone(), providers.clone());
+        plugins_shared.set_service(
+            crate::build_execution::router::PLUGIN_ID,
+            Arc::new(builds.clone()),
+        );
+        builds
+    };
+    plugins_shared.set_service(
+        crate::coordinator::router::PLUGIN_ID,
+        Arc::new(crate::coordinator::router::Router::new(
+            crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            ),
+            manager.clone(),
+            config_dir.clone(),
+        )),
+    );
     // Gear Zero Help and the Gear Zero asset library share Gear Zero Sync's credentials and
     // directory locks, so they are views of its router rather than routers of their own.
     let gear_zero_help = gear_zero_sync.help_router();
     let gear_zero_assets = gear_zero_sync.assets_router();
+    #[cfg(unix)]
+    let gear_zero_assets = gear_zero_assets.with_builds(build_execution);
+    let gear_zero_assets = gear_zero_assets.with_inputs(gear_zero_inputs, manager.clone());
     plugins_shared.set_service(crate::gear_zero_sync::PLUGIN_ID, Arc::new(gear_zero_sync));
     plugins_shared.set_service(
         crate::gear_zero_sync::HELP_PLUGIN_ID,
@@ -891,16 +977,23 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let mirror_index = crate::search::MirrorIndex::new();
     let search = crate::search::SearchService::new(
         manager.clone(),
-        Arc::new(crate::transcripts::VendorTranscripts),
+        Arc::new(crate::transcripts::VendorTranscripts::new(&state_dir)),
         Arc::clone(&mirror_index),
     );
     // The same index, and for the same reason it is shared with `search`: a scroll-up over a
     // binding must reach the transcripts a local one reaches. See [`crate::history`].
     let history = crate::history::HistoryService::new(
         manager.clone(),
-        Arc::new(crate::transcripts::VendorTranscripts),
+        Arc::new(crate::transcripts::VendorTranscripts::new(&state_dir)),
         Arc::clone(&mirror_index),
     );
+    history.set_rewind_media_authorizer(crate::fs::create_fs_authorizer(
+        &projects, &manager, &state_dir,
+    ));
+    manager.set_file_checkpoints(crate::rewind_files::Checkpoints::new(
+        state_dir.join("rewind-files"),
+        crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+    ));
     // `session.branch` reads its source through the same lookup (#1027).
     manager.set_branch_source(Arc::clone(&history) as Arc<dyn cadre_daemon::branch::BranchSource>);
 
@@ -1159,11 +1252,17 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .with_model_refresh({
             let registry = Arc::clone(&registry);
             let providers = Arc::clone(&providers);
+            let gate = Arc::clone(&provider_gate);
             Arc::new(move |vendor| {
                 let registry = Arc::clone(&registry);
                 let providers = Arc::clone(&providers);
+                let gate = Arc::clone(&gate);
                 Box::pin(async move {
-                    let asked = registry.harvesters(vendor);
+                    let asked: Vec<_> = registry
+                        .harvesters(vendor)
+                        .into_iter()
+                        .filter(|adapter| gate.turned_off(adapter.vendor()).is_none())
+                        .collect();
                     // **The version probe is refreshed here too**, and this is the deterministic
                     // half of `read_executables`' lazy arrangement: the memo is keyed on the
                     // binary's size and mtime, so a `claude` that upgraded itself in place turns
@@ -1266,9 +1365,14 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     */
     {
         let registry = Arc::clone(&registry);
+        let gate = Arc::clone(&provider_gate);
         tokio::spawn(async move {
             crate::providers::warm_executables(
-                &registry.harvesters(None),
+                &registry
+                    .harvesters(None)
+                    .into_iter()
+                    .filter(|adapter| gate.turned_off(adapter.vendor()).is_none())
+                    .collect::<Vec<_>>(),
                 cadre_adapter::version::version_probe(),
             )
             .await;
@@ -1292,8 +1396,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     {
         let providers = Arc::clone(&providers);
         let registry = Arc::clone(&registry);
+        let gate = Arc::clone(&provider_gate);
         tokio::spawn(async move {
             for adapter in registry.harvesters(None) {
+                if gate.turned_off(adapter.vendor()).is_some() {
+                    continue;
+                }
                 crate::models::harvest_with_endpoint(
                     &providers,
                     crate::discovery::shared_transport(),
@@ -1341,6 +1449,18 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     ));
     crate::boot::enter(boot, "binding the loopback port");
     server.start().await?;
+    let provider_watch = {
+        let manager = manager.clone();
+        let mut changes = provider_gate.subscribe();
+        tokio::spawn(async move {
+            loop {
+                manager.settle_provider_plugins().await;
+                if changes.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+    };
     crate::boot::enter(boot, "starting mirror discovery and relay uplinks");
     bound_port.store(server.port(), Ordering::SeqCst);
     // (2) Only now: a client must never dial a bound-but-not-serving port (§7.4).
@@ -1417,6 +1537,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         }
     }
 
+    let power = crate::power::Monitor::start(
+        manager.clone(),
+        Arc::clone(&plugins_shared),
+        options.log.clone(),
+    );
     Ok(DaemonHandle {
         port: server.port(),
         token,
@@ -1427,10 +1552,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         projects: Some(projects),
         shells,
         discovery,
+        provider_watch,
         uplinks,
         watch,
         lock,
         hardening_log,
+        power,
     })
 }
 
@@ -1864,6 +1991,7 @@ pub(crate) fn binding_host(
     // The same question the local socket answers, from the same registry.
     .with_provider_executables(provider_executables(&registry))
     .with_provider_cli(provider_cli(manager, &registry))
+    .with_provider_accounts(manager.clone())
     // And the same *verification*, from the same builder — so a machine cannot verify a vendor for
     // the person at its keyboard and refuse to for its owner over a relay. The role rule is applied
     // by the host, not here; see `RelayModelsHost::with_provider_probe`.
@@ -2221,7 +2349,7 @@ mod tests {
     fn test_search(manager: &SessionManager) -> Arc<crate::search::SearchService> {
         crate::search::SearchService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             crate::search::MirrorIndex::new(),
         )
     }
@@ -2230,7 +2358,7 @@ mod tests {
     fn test_history(manager: &SessionManager) -> Arc<crate::history::HistoryService> {
         crate::history::HistoryService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             crate::search::MirrorIndex::new(),
         )
     }

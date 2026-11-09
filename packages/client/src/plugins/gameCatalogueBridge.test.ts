@@ -6,7 +6,7 @@ import { claudeSession, seedSession } from '../scenarios/seed.js';
 import { resetPluginRegistry, setMachinePlugins } from '../workbench/pluginRegistry.js';
 import type { PluginBridgeMethodRegistration, PluginMachineBridgeIdentity } from '../workbench/pluginBridge.js';
 import type { Controller } from '../store/controller.js';
-const { methods, call, open } = vi.hoisted(() => ({ methods: new Map<string, PluginBridgeMethodRegistration>(), call: vi.fn(), open: vi.fn(async () => 'opened') }));
+const { methods, call, open } = vi.hoisted(() => ({ methods: new Map<string, PluginBridgeMethodRegistration>(), call: vi.fn(), open: vi.fn(async (_deps: unknown, _target: unknown, _anchors: unknown, _options: { stillWanted(state: unknown): boolean }) => 'opened') }));
 vi.mock('../workbench/pluginBridge.js', async importOriginal => ({ ...await importOriginal<typeof import('../workbench/pluginBridge.js')>(),
  registerMachinePluginBridgeMethod: (plugin: string, contribution: string, method: string, registration: PluginBridgeMethodRegistration) => {
   const key = `${plugin}:${contribution}:${method}`; methods.set(key, registration); return () => methods.delete(key);
@@ -71,4 +71,13 @@ it('opens only fixed tools with the original trusted anchors and rejects arbitra
  await expect(method.handler({ target: '../arbitrary' }, identity, f.context)).rejects.toThrow('Choose');
  expect(methods.has('cadre.asset-studio:cadre.asset-studio.editor:host.catalogue.open')).toBe(true);
  expect(methods.has('cadre.3d-previewer:cadre.3d-previewer.editor:host.catalogue.open')).toBe(true);
+});
+
+it('limits shelf support to the advertised local owner machine and a writable live scope', () => {
+ const f=fixture(),shelves=f.support.shelves!;
+ expect(shelves.current(identity)).toBe(true);
+ expect(shelves.current({...identity,machineId:'foreign'})).toBe(false);
+ expect(shelves.current({...identity,contextId:'relay'})).toBe(false);
+ f.store.getState().setPluginInstalled(identity.pluginId,false);
+ expect(shelves.current(identity)).toBe(false);
 });

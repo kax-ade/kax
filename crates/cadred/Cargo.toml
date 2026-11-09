@@ -51,9 +51,16 @@ fake-adapter = []
 cadre-process = { path = "../cadre-process" }
 base64 = { workspace = true }
 tempfile = "3"
+# Native directory identity prevents case aliases on case-insensitive APFS/NTFS bypassing custody.
+# Already in the workspace lockfile through the filesystem watcher.
+same-file = "1"
 # One non-blocking `peek` on an accepted debugger socket (`godot_play/runtime.rs`): Windows reports
 # a reset only to a read, and tokio's own reads wait on readiness rather than asking the socket.
 socket2 = "0.6"
+# Bounded HTTP parsing and UTF-8 URL decoding for the static-preview substrate.
+# Both are already resolved by the transport stack in Cargo.lock.
+httparse = "1.10.1"
+percent-encoding = "2.3.2"
 # The frame this daemon writes to the supervised Asset Studio child (`plugins/asset-studio/service.mjs`).
 cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
 cadre-adapter = { path = "../cadre-adapter" }
@@ -142,11 +149,11 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 semver = "1"
 
 [target.'cfg(unix)'.dependencies]
-# Descriptor-relative no-follow Blender snapshots on Unix; the macOS-only Godot
-# runtime also uses the process API below.
-# Keep the exited Godot leader unreaped until its process group is killed. This
-# safe waitid(WNOWAIT) wrapper already exists in the lockfile and supports Darwin.
-rustix = { version = "1.1.4", features = ["process", "fs"] }
+# Atomic O_NOFOLLOW opens for the private build journal/lock; already in the workspace lockfile.
+libc = "0.2"
+# Descriptor-relative no-follow Blender snapshots and safe uid checks on Unix. Keep the exited
+# Godot leader unreaped until its process group is killed; this waitid wrapper supports Darwin.
+rustix = { version = "1.1.4", features = ["process", "fs", "time"] }
 
 # The footprint sampler (`src/bin/idle_footprint.rs`) measures the daemon **from outside**, so it
 # needs `OpenProcess` + `GetProcessMemoryInfo`. Same pin and same features as
@@ -154,6 +161,7 @@ rustix = { version = "1.1.4", features = ["process", "fs"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }

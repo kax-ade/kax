@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as pluginPackages from "./build-plugin-packages.mjs";
 import {
   FRAMES,
   buildPackage,
@@ -18,6 +19,53 @@ import {
   serviceInstallSettings,
   sharedModules,
 } from "./build-plugin-packages.mjs";
+
+test("desktop packaging requires every core package, even with no private submodule", () => {
+  const ids = ["cadre.git-panel", "cadre.core", "cadre.github"];
+  const packages = ids.map((id) => ({ id }));
+  assert.deepEqual(pluginPackages.requireCorePluginPackages(packages), packages);
+  assert.throws(() => pluginPackages.requireCorePluginPackages([]), /missing core plugin packages.*cadre.git-panel.*cadre.core.*cadre.github/);
+  for (const id of ids) {
+    assert.throws(() => pluginPackages.requireCorePluginPackages(packages.filter((pkg) => pkg.id !== id)), (error) => error.message.includes(id));
+  }
+  assert.throws(() => pluginPackages.requireCorePluginPackages([...packages, packages[0]]), /duplicate core plugin package.*cadre.git-panel/);
+});
+
+test("packaging checks built identity and panel frames rather than trusting the source manifest", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cadre-pkg-verify-"));
+  const pkg = { id: "cadre.core", dir, manifest: { id: "cadre.core", contributions: [] } };
+  const triple = "x86_64-pc-windows-msvc";
+  assert.throws(() => pluginPackages.verifyBuiltPackage(pkg, triple), /is not built/);
+  mkdirSync(join(dir, "dist", "frame"), { recursive: true });
+  const path = join(dir, "dist", "manifest.json");
+  writeFileSync(path, JSON.stringify({ id: "other", contributions: [] }));
+  assert.throws(() => pluginPackages.verifyBuiltPackage(pkg, triple), /different plugin id/);
+  writeFileSync(path, JSON.stringify({ id: "cadre.core", contributions: [{ kind: "panelSection", entry: "frame/summary.html" }] }));
+  assert.throws(() => pluginPackages.verifyBuiltPackage(pkg, triple), /frame\/summary.html was not built/);
+  writeFileSync(join(dir, "dist", "frame", "summary.html"), "<html/>");
+  assert.equal(pluginPackages.verifyBuiltPackage(pkg, triple), join(dir, "dist"));
+});
+
+test("core bundle validation runs before bundling debug and release installers", () => {
+  const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+  assert.equal(config.build.beforeBundleCommand, "node scripts/check-core-plugin-bundles.mjs");
+  const root = mkdtempSync(join(tmpdir(), "cadre-core-packaged-"));
+  assert.throws(() => pluginPackages.verifyCorePluginBundles(root, "x86_64-pc-windows-msvc"), /missing core plugin packages/);
+  for (const id of ["cadre.core", "cadre.git-panel", "cadre.github"]) {
+    mkdirSync(join(root, id));
+    writeFileSync(join(root, id, "manifest.json"), JSON.stringify({ id, contributions: [] }));
+  }
+  assert.doesNotThrow(() => pluginPackages.verifyCorePluginBundles(root, "x86_64-pc-windows-msvc"));
+});
+
+test("file-bearing contributions must declare usable entries", () => {
+  for (const entry of [undefined, null, 7, ""]) {
+    for (const kind of ["editor", "widget", "panelSection", "panelView"]) {
+      assert.throws(() => missingFrameOutputs({ id: "a", contributions: [{ kind, entry }] }, "."), /frame entry/);
+    }
+    assert.throws(() => requiredServiceFiles({ id: "cadre.git-panel", contributions: [{ kind: "service", runtime: "node", entry }] }, "x86_64-pc-windows-msvc"), /service entry/);
+  }
+});
 
 test("sharedModules lists the modules but not the tests, and refuses a missing or empty directory", () => {
   const root = mkdtempSync(join(tmpdir(), "cadre-pkg-shared-"));

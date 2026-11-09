@@ -253,6 +253,7 @@ async fn restores_a_swept_transcript_before_invoking_native_resume() {
                 session_id: "s-1".to_string(),
                 to: RebindTarget {
                     permission_mode: None,
+                    profile_id: None,
                     endpoint: Some("https://proxy.test".to_string()),
                     model: None,
                     vendor: None,
@@ -853,6 +854,7 @@ async fn a_pty_to_sdk_rebind_clears_the_row_the_terminal_left_behind() {
                 session_id: "s-1".to_string(),
                 to: RebindTarget {
                     permission_mode: None,
+                    profile_id: None,
                     mode: Some(SessionMode::Sdk),
                     endpoint: None,
                     model: None,
@@ -907,6 +909,7 @@ async fn a_pty_rebind_that_learns_its_native_id_clears_the_row_it_wrote_without_
                 session_id: "s-1".to_string(),
                 to: RebindTarget {
                     permission_mode: None,
+                    profile_id: None,
                     endpoint: Some("https://proxy.test".to_string()),
                     mode: None,
                     model: None,
@@ -977,6 +980,7 @@ async fn a_rebind_captures_what_the_outgoing_process_flushed_on_its_way_out() {
                 session_id: "s-1".to_string(),
                 to: RebindTarget {
                     permission_mode: None,
+                    profile_id: None,
                     endpoint: Some("https://proxy.test".to_string()),
                     mode: None,
                     model: None,

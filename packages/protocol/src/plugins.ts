@@ -798,8 +798,12 @@ export type PluginInstalledMsg = z.infer<typeof PluginInstalled>;
 /** A bundled copy hidden by a user-installed one of the same id. */
 export const PluginShadowed = z.object({ version: PluginVersion });
 
+/** One packaged skill preference. Actual availability also requires its enabled, unblocked plugin. */
+export const PluginAgentSkillState = z.object({ name: PluginAgentName, enabled: z.boolean() });
 /** One plugin as a machine reports it: its manifest, whether it is enabled, and where it came from. */
 export const MachinePluginState = z.object({
+  /** Present only when individual packaged-skill control is supported. Future chats only. */
+  agentSkills: z.array(PluginAgentSkillState).max(16).optional(),
   manifest: PluginManifest,
 
   enabled: z.boolean(),
@@ -1053,6 +1057,8 @@ export const MachinePluginsSetEnabledCmd = z.object({
    * file or is refused as stale.
    */
   answering: z.string().min(1).max(64).optional(),
+  /** Requires agentSkills support in the roster. Changes only this skill, never its plugin. */
+  skill: PluginAgentName.optional(),
   enabled: z.boolean(),
   requestId: RequestId.optional(),
 });
@@ -1273,12 +1279,12 @@ export const MachinePluginsResult = z.object({
 export type MachinePluginsResultMsg = z.infer<typeof MachinePluginsResult>;
 
 /**
- * Read one file of an installed or bundled package: a frame document or the icon. The daemon
- * refuses any `path` the manifest does not name (an entry or the icon) — a package directory is not
- * a file server — and answers with `plugin.asset.chunk` binary frames, 256 KiB each, `seq`-numbered,
+ * Read a frame document, icon or checked Markdown file of a declared packaged skill. The daemon
+ * refuses paths outside those assets — a package directory is not a file server — and answers
+ * with `plugin.asset.chunk` binary frames, 256 KiB each, `seq`-numbered,
  * the last marked `final`, as `fs.readFile` does. A refusal is the out-of-band error event.
  */
-export const PluginAssetPath = z.string().regex(/^(?:frame\/[A-Za-z0-9._-]+\.html|icon\.png|icon\.svg)$/);
+export const PluginAssetPath = z.string().regex(/^(?:frame\/[A-Za-z0-9._-]+\.html|icon\.png|icon\.svg|skills\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9._-]+\.md)$/);
 export const MachinePluginsAssetReadCmd = z.object({
   type: z.literal("machine.plugins.asset.read"),
   machineId: MachineId,
