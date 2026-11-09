@@ -14,13 +14,17 @@ use cadre_protocol::generated::{PluginCall, PluginContextRef, Role};
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
-use super::{values, values_file};
+use super::{pacing, values, values_file};
 use super::{Capture, CaptureInfo, SourceWatch, StaticPreview};
 use crate::asset_studio::{StudioAuthorizer, StudioError, StudioResult, Workspace};
 
 pub const PLUGIN_ID: &str = "cadre.game-preview";
 const METHODS: &[&str] = &[
     "inspect",
+    "pace.inspect",
+    "pace.start",
+    "pace.poll",
+    "pace.cancel",
     "run.start",
     "run.poll",
     "run.stop",
@@ -43,6 +47,14 @@ struct Inner {
     runs: Mutex<HashMap<String, Arc<Run>>>,
     pending: Mutex<HashMap<uuid::Uuid, (String, Arc<AtomicBool>)>>,
     jobs: Arc<Semaphore>,
+    pacing_jobs: Arc<Semaphore>,
+    #[cfg(test)]
+    before_pacing_execute: Mutex<Option<Arc<tests::Pause>>>,
+    #[cfg(test)]
+    before_pacing_authorize: Mutex<Option<Arc<tests::Pause>>>,
+    #[cfg(test)]
+    before_pacing_final_authorize: Mutex<Option<Arc<tests::Pause>>>,
+    measurements: Mutex<HashMap<String, Arc<PacingRun>>>,
     #[cfg(test)]
     after_listener: Mutex<Option<Arc<tests::Pause>>>,
     #[cfg(test)]
@@ -121,6 +133,14 @@ struct Run {
     value_operation: Arc<Semaphore>,
     prepared_values: Mutex<Option<PreparedValues>>,
 }
+struct PacingRun {
+    context: PluginContextRef,
+    instance: String,
+    owner: String,
+    generation: u64,
+    root: Arc<File>,
+    measurement: Arc<pacing::Measurement>,
+}
 struct PreparedValues {
     token: String,
     snapshot: values::Snapshot,
@@ -163,6 +183,14 @@ impl Router {
             runs: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             jobs: Arc::new(Semaphore::new(2)),
+            pacing_jobs: Arc::new(Semaphore::new(1)),
+            #[cfg(test)]
+            before_pacing_execute: Mutex::new(None),
+            #[cfg(test)]
+            before_pacing_authorize: Mutex::new(None),
+            #[cfg(test)]
+            before_pacing_final_authorize: Mutex::new(None),
+            measurements: Mutex::new(HashMap::new()),
             #[cfg(test)]
             after_listener: Mutex::new(None),
             #[cfg(test)]
@@ -275,6 +303,18 @@ impl Router {
         let params = call.params.clone().unwrap_or_else(|| json!({}));
         if !params.is_object() {
             return Err(bad_params());
+        }
+
+        if call.method.starts_with("pace.") {
+            // Bound the whole admission, not each I/O stage independently, so
+            // a capture cannot publish a new executable job after the frame's
+            // request deadline. Blocking jobs retain their own permits.
+            return tokio::time::timeout(
+                IO_DEADLINE,
+                self.pacing_operation(call, &params, ctx, generation, admission, instance),
+            )
+            .await
+            .map_err(|_| unavailable())?;
         }
 
         if matches!(call.method.as_str(), "inspect" | "run.start") {
@@ -768,6 +808,255 @@ impl Router {
         Ok(json!({"run":run.snapshot()}))
     }
 
+    async fn pacing_operation(
+        &self,
+        call: &PluginCall,
+        params: &Value,
+        ctx: &dyn ReplyContext,
+        generation: u64,
+        admission: &Admission,
+        instance: &str,
+    ) -> StudioResult<Value> {
+        let starting = matches!(call.method.as_str(), "pace.inspect" | "pace.start");
+        let allowed = if call.method == "pace.start" {
+            vec!["directory", "revision"]
+        } else if starting {
+            vec!["directory"]
+        } else {
+            vec!["measurementId"]
+        };
+        if params.as_object().is_none_or(|map| {
+            map.len() != allowed.len() || map.keys().any(|key| !allowed.contains(&key.as_str()))
+        }) {
+            return Err(bad_params());
+        }
+        if !starting {
+            let id = text(params, "measurementId")?;
+            let run = self
+                .0
+                .measurements
+                .lock()
+                .unwrap()
+                .get(id)
+                .cloned()
+                .ok_or_else(|| {
+                    StudioError::recoverable(
+                        "PACING_GONE",
+                        "This measurement is no longer available.",
+                    )
+                })?;
+            if run.context != call.context
+                || run.instance != instance
+                || run.owner != ctx.connection_id()
+                || run.generation != generation
+            {
+                return Err(owner_required());
+            }
+            // A caller bound to this exact job can stop its own execution even
+            // while a slow filesystem authorization is being rechecked.
+            if call.method == "pace.cancel" {
+                run.measurement.cancel();
+            }
+            if let Err(error) = self
+                .authorize(&run.context, requester_of(ctx), Some(run.root.clone()))
+                .await
+            {
+                run.measurement.cancel();
+                return Err(error);
+            }
+            admission.check()?;
+            self.admitted(generation)?;
+            let _runs = self.0.measurements.lock().unwrap();
+            admission.check()?;
+            self.admitted(generation)?;
+            if call.method == "pace.cancel" {
+                run.measurement.cancel();
+            }
+            return Ok(json!({"measurement":run.measurement.snapshot(true)}));
+        }
+        let workspace = self
+            .authorize(&call.context, requester_of(ctx), None)
+            .await?;
+        let permit = self
+            .0
+            .jobs
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| busy())?;
+        let open_job = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            rustix::fs::open(
+                workspace.root.as_str(),
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .map(|fd| Arc::new(File::from(fd)))
+        });
+        let root = tokio::time::timeout(IO_DEADLINE, open_job)
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
+        self.authorize(&call.context, requester_of(ctx), Some(root.clone()))
+            .await?;
+        admission.check()?;
+        self.admitted(generation)?;
+        let directory = text(params, "directory")?.to_owned();
+        let permit = self
+            .0
+            .jobs
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| busy())?;
+        let capture_root = root.clone();
+        let cancelled = admission.cancelled.clone();
+        let capture_job = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            Capture::project(&capture_root, &directory, &cancelled)
+        });
+        let capture = tokio::time::timeout(IO_DEADLINE, capture_job)
+            .await
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?
+            .map_err(|_| unavailable())?;
+        let targets = pacing::targets(&capture)?;
+        self.authorize(&call.context, requester_of(ctx), Some(root.clone()))
+            .await?;
+        admission.check()?;
+        self.admitted(generation)?;
+        if call.method == "pace.inspect" {
+            return Ok(
+                json!({"capture":capture.info(),"targets":targets,"profiles":pacing::PROFILES,"capSeconds":pacing::CAP,"seed":pacing::SEED,"source":"authored-targets"}),
+            );
+        }
+        if text(params, "revision")? != capture.info().revision {
+            return Err(StudioError::recoverable(
+                "PACING_CHANGED",
+                "The project changed. Inspect and confirm its new revision.",
+            ));
+        }
+        if !capture.assets.contains_key("pace_bot.gd") {
+            return Err(StudioError::recoverable(
+                "PACING_UNAVAILABLE",
+                "This project needs its own res://pace_bot.gd bot.",
+            ));
+        }
+        let permit = self
+            .0
+            .pacing_jobs
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| busy())?;
+        let run = Arc::new(PacingRun {
+            context: call.context.clone(),
+            instance: instance.into(),
+            owner: ctx.connection_id().into(),
+            generation,
+            root,
+            measurement: pacing::Measurement::new(),
+        });
+        {
+            let mut runs = self.0.measurements.lock().unwrap();
+            admission.check()?;
+            self.admitted(generation)?;
+            runs.retain(|_, run| !run.measurement.done() || !run.measurement.expired());
+            if runs.len() >= 8 {
+                return Err(busy());
+            }
+            runs.insert(run.measurement.id.clone(), run.clone());
+        }
+        let response = json!({"measurement":run.measurement.snapshot(false)});
+        let router = self.clone();
+        let requester = requester_of(ctx);
+        let jobs = self.0.jobs.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let execute = async {
+                #[cfg(test)]
+                tests::pause(&router.0.before_pacing_execute).await;
+                pacing::execute(capture, targets, run.measurement.cancelled.clone(), jobs).await
+            };
+            let guard = async {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    #[cfg(test)]
+                    tests::pause(&router.0.before_pacing_authorize).await;
+                    router
+                        .authorize(&run.context, requester.clone(), Some(run.root.clone()))
+                        .await?;
+                }
+            };
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+            let result = tokio::select! {
+                result = execute => result,
+                result = guard => result,
+                result = router.pacing_liveness(&run, &requester) => result,
+                _ = tokio::time::sleep_until(deadline) => Err(StudioError::recoverable("PACING_TIMEOUT", "Measurement exceeded its 90 second wall limit.")),
+            };
+            let result = router
+                .final_pacing_result(&run, &requester, result, deadline)
+                .await;
+            run.measurement.finish(result);
+        });
+        Ok(response)
+    }
+
+    async fn pacing_liveness(
+        &self,
+        run: &PacingRun,
+        requester: &FsRequester,
+    ) -> StudioResult<Value> {
+        // This check stays independent of any suspended filesystem work.
+        loop {
+            self.check_pacing_liveness(run, requester)?;
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    fn check_pacing_liveness(&self, run: &PacingRun, requester: &FsRequester) -> StudioResult<()> {
+        if run.measurement.cancelled.load(Ordering::SeqCst)
+            || run.measurement.expired()
+            || self.admitted(run.generation).is_err()
+            || self.0.authorizer.role_of(requester) != Some(Role::Owner)
+        {
+            run.measurement.cancel();
+            return Err(StudioError::recoverable(
+                "CANCELLED",
+                "Measurement cancelled or its authority ended.",
+            ));
+        }
+        Ok(())
+    }
+
+    async fn final_pacing_result(
+        &self,
+        run: &PacingRun,
+        requester: &FsRequester,
+        result: StudioResult<Value>,
+        deadline: tokio::time::Instant,
+    ) -> StudioResult<Value> {
+        // Failed/cancelled work has no private result to disclose and must
+        // release its process slot without another filesystem authorization.
+        let value = result?;
+        let authorize = async {
+            #[cfg(test)]
+            tests::pause(&self.0.before_pacing_final_authorize).await;
+            self.authorize(&run.context, requester.clone(), Some(run.root.clone()))
+                .await?;
+            self.check_pacing_liveness(run, requester)?;
+            Ok(value)
+        };
+        tokio::select! {
+            biased;
+            result = self.pacing_liveness(run, requester) => result,
+            _ = tokio::time::sleep_until(deadline) => Err(StudioError::recoverable("PACING_TIMEOUT", "Measurement exceeded its 90 second wall limit.")),
+            result = authorize => result,
+        }
+    }
+
     async fn check_source(
         &self,
         run: &Arc<Run>,
@@ -818,13 +1107,23 @@ impl crate::plugins::ServicePlugin for Router {
                 for run in self.0.runs.lock().unwrap().values() {
                     run.cancel();
                 }
+                for run in self.0.measurements.lock().unwrap().values() {
+                    run.measurement.cancel();
+                }
             }
         }
     }
     fn on_disconnect(&self, connection: &str) {
+        // Fence pending starts before sweeping published jobs. A start checks
+        // admission while holding measurements, so it cannot slip between both.
         for (owner, cancelled) in self.0.pending.lock().unwrap().values() {
             if owner == connection {
                 cancelled.store(true, Ordering::SeqCst);
+            }
+        }
+        for run in self.0.measurements.lock().unwrap().values() {
+            if run.owner == connection {
+                run.measurement.cancel();
             }
         }
         for run in self.0.runs.lock().unwrap().values() {
@@ -874,9 +1173,10 @@ impl crate::plugins::ServicePlugin for Router {
         crate::asset_studio::router::reply_unroutable(ctx, call, message);
     }
     fn writes(&self, method: &str) -> Option<bool> {
-        METHODS
-            .contains(&method)
-            .then_some(!matches!(method, "inspect" | "run.poll"))
+        METHODS.contains(&method).then_some(!matches!(
+            method,
+            "inspect" | "run.poll" | "pace.inspect" | "pace.poll"
+        ))
     }
 }
 

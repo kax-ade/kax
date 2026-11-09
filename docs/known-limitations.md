@@ -713,8 +713,9 @@ explicit confirmation and reload discards the whole temporary player. The seeded
 random algorithm is versioned, but seed/start alone are not a replay recording:
 initial values, saves, callbacks, input and step sequence also matter. Moment
 observations and control receipts are game-reported, not independently verified
-success, phone performance or automated pacing evidence. Engine adapters,
-generic source adapters and automatic pacing playtests remain separate work.
+success or phone performance. The separate Godot pacing workflow runs only a
+cooperative project bot and reports its own marks; generic engine adapters,
+automatic tuning and independently judged pacing remain separate work.
 
 Optional Live source persistence accepts only a complete matching grouped JSON
 values file at `data/values.json` or `public/data/values.json` (256 KiB maximum).
@@ -750,3 +751,24 @@ restarting the daemon is not proof that a writer stopped and does not authorize 
 uncertain coordinator operation. These in-memory fences cover one daemon's managed writers;
 external editors, other daemons and arbitrary tool/background descendants remain outside this
 coordination boundary. Protected workspace isolation (G09) remains deferred.
+
+## Godot pacing
+
+Headless pacing is local-owner-only on the Mac desktop and requires an official
+stable Godot 4.7 editor plus authored targets, `pace_bot.gd` and a `Pace` autoload.
+It runs scripts with owner access after explicit confirmation. Private project
+copies and process limits are not an OS sandbox; absolute file/network access
+from project code is not contained. Each profile gets a separate fresh copy;
+hidden files, symlinks, hardlinks, special files and dependency trees are not
+supported. Capture revision hashes identify exact copied bytes, not an atomic
+filesystem snapshot or the current mutable workspace.
+
+Fixed frames and seed support reproducible inputs, but bots can ignore them or
+use other clocks/randomness. Marks, including round-relative times, are
+game/bot-reported and can be false. Limits can end a run before a six-hour
+authored target; the simulation cap is only ten minutes per profile. Missing
+complete outcomes fail the measurement. No result is a human-quality judgment,
+independent observation, physical-device measurement or tuning recommendation.
+Cancelling kills the managed process group; detached processes created by
+project code are outside that custody. No automatic tuning, source persistence,
+provider spending or registry publication is part of this workflow.

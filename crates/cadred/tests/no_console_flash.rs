@@ -29,6 +29,10 @@ use std::path::{Path, PathBuf};
 /// Files that spawn without hiding a console, and why each is allowed to.
 const ALLOWED: &[(&str, &str)] = &[
     (
+        "cadred/src/web_preview/pacing.rs",
+        "web_preview is compiled only on macOS; its managed Godot subprocess cannot spawn a Windows console",
+    ),
+    (
         "cadred/src/web_preview/values_file.rs",
         "the Unix-only test fixture creates a FIFO with mkfifo; it is never compiled on Windows",
     ),
