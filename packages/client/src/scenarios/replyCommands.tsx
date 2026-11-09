@@ -11,7 +11,10 @@ import { TranscriptSessionProvider } from "../components/transcript/transcriptSe
 
 /** Scripted wire only: the real shell process is exercised by the daemon's PTY tests. */
 export function replyCommandScenario(store: StoreApi<SessionState>, baseController: Controller) {
-  store.getState().applyEvent({type:"session.lifecycle",sessionId:"s",change:"created",summary:{sessionId:"s",machineId:"local",vendor:"claude",cwd:"/workspace/cadre",name:"Reply commands",status:"running",startedAt:"2026-11-06T00:00:00Z",lastSeq:0,state:"alive",mode:"sdk"}});
+  const windows = new URLSearchParams(location.search).get("windows") === "1";
+  const cwd = windows ? "C:\\Work\\Cadre" : "/workspace/cadre";
+  if (windows) store.getState().setMachines([{machineId:"local",name:"Windows command host",online:true,pathStyle:"windows",lastSeenAt:"2026-11-09T00:00:00Z",capabilities:["claude"]}]);
+  store.getState().applyEvent({type:"session.lifecycle",sessionId:"s",change:"created",summary:{sessionId:"s",machineId:"local",vendor:"claude",cwd,name:"Reply commands",status:"running",startedAt:"2026-11-06T00:00:00Z",lastSeq:0,state:"alive",mode:"sdk"}});
   const wire = commandTestEngine();
   const originalSend = wire.engine.send.bind(wire.engine);
   const runs = new Map<string, { info: ReplyCommandInfo; output: string }>();
@@ -24,7 +27,7 @@ export function replyCommandScenario(store: StoreApi<SessionState>, baseControll
     queueMicrotask(() => {
       if (command.type === "reply.command.run") {
         const interactive = command.command.startsWith("read");
-        const run = {info:{...command,cwd:"/workspace/cadre",terminalId:command.runId,status:interactive ? "running" as const : "exited" as const,...(interactive ? {} : {exitCode:0})},output:interactive ? "Name: " : "Hello from Cadre\r\n"};
+        const run = {info:{...command,cwd,terminalId:command.runId,status:interactive ? "running" as const : "exited" as const,...(interactive ? {} : {exitCode:0})},output:interactive ? "Name: " : "Hello from Cadre\r\n"};
         runs.set(command.runId, run); publish(run);
       } else if (command.type === "reply.command.stop") {
         const run = runs.get(command.runId); if (run) { run.info = {...run.info,status:"stopped",exitCode:137}; publish(run); }
