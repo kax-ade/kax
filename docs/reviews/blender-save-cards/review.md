@@ -81,3 +81,10 @@ visible in the supplied artifacts). Input/output are
 `/tmp/cadre-blender-save-cards-settlement-review-input.txt` and
 `/tmp/cadre-blender-save-cards-settlement-review.txt`. This is a text review, not evidence
 that any test, browser interaction or Blender process succeeded.
+
+After draft publication, a fresh inline Codex pass reviewed the compatibility fixture adjustment.
+It identified two concrete issues: the fixture had registered the read-only `blender.editor.saves`
+method with `requiresWrite: true`, and its one-row response ignored cursor input. Both were
+confirmed and fixed: saves are now read-authorized, and the fixture validates generation/offset,
+returning the row only on page zero. TypeScript typecheck passed after the correction. The review
+was limited to this fixture hunk and did not replace the broader source review.
