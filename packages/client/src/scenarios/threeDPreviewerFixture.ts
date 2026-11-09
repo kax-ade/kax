@@ -305,7 +305,7 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
     }));
 
     const resultPath = "assets/imported/models/model-actions-fixture.glb";
-    for (const method of ["model.read","model.apply","model.rollback"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{
+    for (const method of ["model.read","model.apply","model.replace","model.rollback"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer","cadre.3d-previewer.editor",method,{
       requiresWrite:method!=="model.read",effect:method==="model.read"?"read":"confirm",
       handler(raw) {
         const input = raw as {path:string;source?:string};
