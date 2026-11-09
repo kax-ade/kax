@@ -22,14 +22,28 @@ export const RewindInput = z.object({
   effort: z.string().max(32).optional(),
   replyLanguage: z.string().max(80).optional(),
 });
+export const RewindFilePreview = z.object({
+  state: z.enum(["available", "unavailable"]),
+  reason: z.string().max(1000).optional(),
+  checkpoint: z.string().max(200).optional(),
+  files: z.array(z.object({
+    path: z.string().min(1).max(512),
+    change: z.enum(["restore", "remove"]),
+    bytes: z.number().int().nonnegative(),
+    conflict: z.string().max(1000).optional(),
+  })).max(4096),
+  omitted: z.number().int().nonnegative(),
+});
 export const RewindRecovery = z.object({
   /** Canonical transcript location, resolved by the source; never a client-guessed byte offset. */
   at: BranchPoint,
   seed: BranchSeed,
   prompt: RewindInput,
   followUps: z.array(RewindInput).max(100),
-  /** File checkpoints are a separate prerequisite. No filesystem change is implied by rewind. */
+  /** Older peers lack filePreview and always leave project files unchanged. */
   files: z.literal("unavailable"),
+  filePreview: RewindFilePreview.optional(),
+  restoredFiles: z.array(z.string().min(1).max(512)).max(4096).optional(),
   /** Reserved for durable shared-queue custody; current daemons refuse such queued inputs. */
   retainedQueueCount: z.number().int().nonnegative(),
 });
@@ -43,6 +57,8 @@ export const SessionRewind = z.object({
   at: BranchPoint,
   /** The preview's token. Required by the daemon on apply; stale tokens change nothing. */
   expectedVersion: z.string().max(200).optional(),
+  /** Explicit selected preview paths. Absent/empty leaves all project files unchanged. */
+  fileSelection: z.array(z.string().min(1).max(512)).max(4096).optional(),
 });
 export type SessionRewindMsg = z.infer<typeof SessionRewind>;
 export const SessionRewindResult = z.object({

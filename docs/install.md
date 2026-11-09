@@ -43,7 +43,8 @@ is **experimental** in this alpha: see [known limitations](./known-limitations.m
 
 To use conversation rewind, update both the desktop app and the engine on the chat's machine.
 An older engine cannot provide recovery; update it if the preview never answers. Rewind
-does not install file checkpoints or restore project files; see [the rewind guide](./user-guide.md#rewinding-a-conversation).
+captures bounded file checkpoints for new managed turns on macOS/Linux; older turns and Windows
+keep project files unchanged. See [the rewind guide](./user-guide.md#rewinding-a-conversation).
 
 You **do** need Node.js 22 or newer for Claude sessions: CADRE drives Claude through Anthropic's
 Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. The installer

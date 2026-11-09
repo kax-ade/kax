@@ -3329,7 +3329,7 @@ mod tests {
         };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), 27);
+        assert_eq!(result.plugins.len(), 28);
     }
 
     #[test]
