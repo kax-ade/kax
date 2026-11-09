@@ -34,6 +34,8 @@ pub(super) struct Scope {
     // Omission preserves the exact serialized key of existing v1 chat purses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<Build>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<uuid::Uuid>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -46,12 +48,15 @@ impl Scope {
     pub fn key(&self) -> String {
         digest(&serde_json::to_vec(self).unwrap())
     }
-    fn valid(&self) -> bool {
+    pub(super) fn valid(&self) -> bool {
         [&self.server, &self.account, &self.session]
             .iter()
             .all(|v| !v.is_empty() && v.len() <= 256)
             && !self.root.is_empty()
             && self.root.len() <= 4096
+            && self
+                .message
+                .is_none_or(|id| !id.is_nil() && self.build.is_none())
             && self.build.as_ref().is_none_or(|build| {
                 !build.run.is_nil()
                     && self.session == format!("build:{}", build.run)
@@ -567,6 +572,7 @@ mod tests {
     fn scope() -> Scope {
         Scope {
             build: None,
+            message: None,
             server: "https://gearzero.ai".into(),
             account: "one".into(),
             session: "session-one".into(),

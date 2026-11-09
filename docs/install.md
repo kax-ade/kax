@@ -543,7 +543,7 @@ more depth, including why a relay you hand keys out for needs TLS.
 
 ## 14. Gear Zero generation
 
-Gear Zero generation additionally requires a Gear Zero server/account that exposes generated assets, asset generation and coin billing. It uses the existing local macOS account connection; each native chat and build starts with a zero local allowance and requires a reviewed finite grant in Asset Library. For a build, open Asset Library from its original project and select the native build under **Generation budget**. No separate OAuth setup is added by this feature.
+Gear Zero generation additionally requires a Gear Zero server/account that exposes generated assets, asset generation and coin billing. It uses the existing local macOS account connection; each native chat and build starts with a zero local allowance and requires a reviewed finite grant in Asset Library. For a build, open Asset Library from its original project and select the native build under **Generation budget**. For per-message funding, enable **Review message coins on Send** in the SDK composer’s **Message coins** control. A zero-coin Send records accepted exact words for later spoken review; a nonzero proposal requires its own host confirmation. Message receipts and their spending history live in the same daemon state profile. No separate OAuth setup is added by this feature.
 
 ---
 

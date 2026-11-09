@@ -451,6 +451,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     }
 
     let mut deps = Deps::new(Arc::clone(&registry));
+    let gear_zero_inputs = crate::gear_zero_input::Controller::new(&state_dir);
+    deps.input_observer = Some(gear_zero_inputs.clone());
     deps.plugin_prompts = Some(Arc::clone(&agent_prompts) as Arc<dyn cadre_daemon::PluginPrompts>);
     /*
         A session's cwd becomes an `fs.*` grant, so one started in the state directory used to hand
@@ -759,6 +761,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let gear_zero_assets = gear_zero_sync.assets_router();
     #[cfg(unix)]
     let gear_zero_assets = gear_zero_assets.with_builds(build_execution);
+    let gear_zero_assets = gear_zero_assets.with_inputs(gear_zero_inputs, manager.clone());
     plugins_shared.set_service(crate::gear_zero_sync::PLUGIN_ID, Arc::new(gear_zero_sync));
     plugins_shared.set_service(
         crate::gear_zero_sync::HELP_PLUGIN_ID,

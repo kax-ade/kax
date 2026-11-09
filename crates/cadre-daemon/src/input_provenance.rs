@@ -68,9 +68,17 @@ impl ReviewedInput {
 impl SessionManager {
     /// Snapshot the private native process epoch before persisting an exact-text host receipt.
     pub fn native_input_binding(&self, session: &str) -> Option<InputBinding> {
+        if self.has_terminal(session) {
+            return None;
+        }
         self.inner.with_state(|state| {
             if state.state_of(session) != cadre_protocol::generated::SessionState::Alive
                 || state.provider_suspended(session)
+                || state.summaries.get(session).is_some_and(|summary| {
+                    summary
+                        .mode
+                        .is_some_and(|mode| mode != cadre_protocol::generated::SessionMode::Sdk)
+                })
             {
                 return None;
             }

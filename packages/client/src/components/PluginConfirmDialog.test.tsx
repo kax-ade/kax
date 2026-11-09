@@ -182,3 +182,23 @@ describe("the build-and-preview confirmation", () => {
     expect((screen.getByRole("button",{name:"Build and preview"}) as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+describe("message coin review", () => {
+  const label = { pluginName: "Gear Zero Assets", effectLabel: "plugin.confirm.effectMessageCoins" };
+  it("shows the entire exact long message and final financial disclosure", async () => {
+    mount();
+    const text = "Exact message:\n" + "x".repeat(32_768) + "\nEND OF EXACT MESSAGE\nAccount: owner";
+    let answer: Promise<boolean> | undefined;
+    act(() => { answer = confirmPluginAction(question({ method: "message.send", params: { text } }), label); });
+    expect(screen.getByText((_, element) => element?.tagName === "P" && element.textContent === text).textContent).toBe(text);
+    expect(screen.getByRole("note").textContent).toMatch(/standing plugin consent does not skip/);
+    expect(screen.queryByRole("button", { name: "Allow for this chat" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Send with message allowance" }));
+    await expect(answer).resolves.toBe(true);
+  });
+  it.each([{ text: "x".repeat(40_001) }, { text: "review", hidden: "different destination" }, { text: "" }])("disables approval for incomplete message disclosure", params => {
+    mount();
+    act(() => { void confirmPluginAction(question({ method: "message.spokenGrant", params }), label); });
+    expect((screen.getByRole("button", { name: "Set message allowance" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});

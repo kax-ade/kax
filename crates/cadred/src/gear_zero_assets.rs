@@ -19,6 +19,8 @@ use std::{
 
 #[path = "gear_zero_generation.rs"]
 mod generations;
+#[path = "gear_zero_input_routes.rs"]
+mod input_routes;
 #[path = "gear_zero_purchases.rs"]
 mod purchases;
 
@@ -121,6 +123,9 @@ struct Inner {
     pending: Mutex<HashMap<String, Pending>>,
     purchases: purchases::Purchases,
     generations: generations::Generations,
+    inputs: Option<Arc<crate::gear_zero_input::Controller>>,
+    input_manager: Option<cadre_daemon::SessionManager>,
+    input_reviews: Mutex<HashMap<String, input_routes::Review>>,
     #[cfg(unix)]
     builds: Option<crate::build_execution::router::Router>,
 }
@@ -134,6 +139,9 @@ impl Router {
     ) -> Self {
         Self(Arc::new(Inner {
             generations: generations::Generations::new(&client.state_dir),
+            inputs: None,
+            input_manager: None,
+            input_reviews: Mutex::new(HashMap::new()),
             #[cfg(unix)]
             builds: None,
             authorizer,
@@ -146,6 +154,28 @@ impl Router {
             pending: Mutex::new(HashMap::new()),
             purchases: purchases::Purchases::default(),
         }))
+    }
+    pub(crate) fn with_inputs(
+        mut self,
+        inputs: Arc<crate::gear_zero_input::Controller>,
+        manager: cadre_daemon::SessionManager,
+    ) -> Self {
+        let inner = Arc::get_mut(&mut self.0).expect("attach input funding before sharing assets");
+        inner.generations.journal = inputs.journal.clone();
+        inner.inputs = Some(inputs.clone());
+        inner.input_manager = Some(manager);
+        let weak = Arc::downgrade(&self.0);
+        inputs.start(Arc::new(move |receipt| {
+            weak.upgrade().is_some_and(|inner| {
+                inner.enabled.load(Ordering::SeqCst)
+                    && inner.generation.load(Ordering::SeqCst) == receipt.plugin_generation
+                    && inner
+                        .client
+                        .secret(&receipt.scope.server, "token")
+                        .is_some_and(|token| digest(token.as_bytes()) == receipt.authorization)
+            })
+        }));
+        self
     }
     #[cfg(unix)]
     pub(crate) fn with_builds(mut self, builds: crate::build_execution::router::Router) -> Self {
@@ -228,6 +258,11 @@ impl Router {
         generation: u64,
         phase: Arc<Mutex<ImportPhase>>,
     ) -> Result<Value> {
+        // Capture before the first await: later input cannot retarget this invocation's purse.
+        let input = self.0.inputs.as_ref().map_or(
+            crate::gear_zero_input::Selection::Standing(None),
+            |inputs| inputs.capture(call.context.session_id.as_deref()),
+        );
         if is_relay_connection(ctx.connection_id()) || !cfg!(target_os = "macos") {
             return Err(fail(
                 "LOCAL_MAC_REQUIRED",
@@ -292,6 +327,7 @@ impl Router {
                         | "generation.operations"
                         | "generation.submit"
                         | "generation.job"
+                        | "generation.propose"
                 )
             {
                 return Err(fail(
@@ -315,6 +351,7 @@ impl Router {
                         view: None,
                         server: &server,
                         credential: &credential,
+                        input: input.clone(),
                     },
                     &params,
                 )
@@ -415,6 +452,7 @@ impl Router {
                         view: Some(view),
                         server: &server,
                         credential: credential.as_deref().unwrap_or(""),
+                        input,
                     },
                     &params,
                 )
@@ -919,6 +957,11 @@ impl ServicePlugin for Router {
         self.0.purchases.forget_connection(&prefix);
         self.0.generations.forget_connection(&prefix);
         self.0
+            .input_reviews
+            .lock()
+            .unwrap()
+            .retain(|_, review| !review.owner.starts_with(&prefix));
+        self.0
             .views
             .lock()
             .unwrap()
@@ -933,10 +976,14 @@ impl ServicePlugin for Router {
         self.0.generation.load(Ordering::SeqCst)
     }
     fn set_enabled(&self, enabled: bool) {
+        if let Some(inputs) = &self.0.inputs {
+            inputs.set_enabled(enabled);
+        }
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
         }
         if !enabled {
+            self.0.input_reviews.lock().unwrap().clear();
             self.0.purchases.clear();
             self.0.generations.clear();
             self.0.pending.lock().unwrap().clear();
@@ -951,6 +998,11 @@ impl ServicePlugin for Router {
     ) -> futures::future::BoxFuture<'static, ()> {
         let router = self.clone();
         Box::pin(async move {
+            if input_routes::is_host(&call.method) {
+                let result = router.input_answer(&call, ctx.clone(), generation).await;
+                crate::asset_studio::router::reply(ctx.as_ref(), &call, result);
+                return;
+            }
             let phase = Arc::new(Mutex::new(ImportPhase::default()));
             let mut result = await_call(
                 router.answer_with_phase(&call, ctx.as_ref(), generation, phase.clone()),

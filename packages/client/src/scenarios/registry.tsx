@@ -64,6 +64,7 @@ import { installGameBuildExecutionFixture } from "./gameBuildExecutionFixture.js
 import { installGameBuildFixture } from "./gameBuildFixture.js";
 import { installGameIdeasFixture } from "./gameIdeasFixture.js";
 import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
+import { installGearZeroMessageCoinsFixture } from "./gearZeroMessageCoinsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
@@ -4140,6 +4141,7 @@ function workbenchScenario(
     gearZeroSyncEnabled?: boolean;
     gearZeroHelpEnabled?: boolean;
     gearZeroAssetsEnabled?: boolean;
+    gearZeroMessageCoins?: boolean;
     gameIdeasEnabled?: boolean;
     gameLibraryEnabled?: boolean;
     gameDesignEnabled?: boolean;
@@ -4279,6 +4281,7 @@ function workbenchScenario(
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
+    if (options.gearZeroMessageCoins) installGearZeroMessageCoinsFixture();
     if (options.gameDesignEnabled) installGameDesignFixture();
     if (options.gameAssetsEnabled) installGameAssetsFixture(store, controller);
     if (options.toolboxEnabled) installToolboxFixture(store,controller);
@@ -17798,6 +17801,10 @@ export const SCENARIOS: Scenario[] = [
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `buddy-gear-zero-generation-${themeMode}`, title: `Gear Zero chat generation ${themeMode}`, description: "Actual chat editor/frame/host confirmation with explicitly doubled native journal and billing.",
     render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,gearZeroGeneration:true,openPlugin:"cadre.gear-zero-assets"}); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `buddy-gear-zero-message-coins-${themeMode}`, title: `Message coins ${themeMode}`, description: "Production composer and owner review dialog, with explicit native receipt and billing doubles.",
+    render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,gearZeroMessageCoins:true}); },
   })),
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `buddy-gear-zero-assets-${themeMode}`, title: `Gear Zero Assets ${themeMode}`, description: "Real library frame, bridge and animated renderer with explicit cloud/file doubles.",
