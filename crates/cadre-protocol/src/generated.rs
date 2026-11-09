@@ -1457,6 +1457,16 @@ pub enum ClientCommand {
     SessionMcpRefresh(SessionMcpRefresh),
     /// `type`: `session.context`
     SessionContext(SessionContext),
+    /// `type`: `machine.providerAccounts.read`
+    MachineProviderAccountsReadCmd(MachineProviderAccountsReadCmd),
+    /// `type`: `machine.providerAccounts.create`
+    MachineProviderAccountsCreateCmd(MachineProviderAccountsCreateCmd),
+    /// `type`: `machine.providerAccounts.select`
+    MachineProviderAccountsSelectCmd(MachineProviderAccountsSelectCmd),
+    /// `type`: `machine.providerAccounts.retire`
+    MachineProviderAccountsRetireCmd(MachineProviderAccountsRetireCmd),
+    /// `type`: `machine.providerAccounts.quota`
+    MachineProviderAccountsQuotaCmd(MachineProviderAccountsQuotaCmd),
     /// `type`: `session.input`
     SessionInput(SessionInput),
     /// `type`: `session.queue.remove`
@@ -1748,6 +1758,21 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("session.context") => serde_json::from_value(value)
                 .map(Self::SessionContext)
+                .map_err(D::Error::custom),
+            Some("machine.providerAccounts.read") => serde_json::from_value(value)
+                .map(Self::MachineProviderAccountsReadCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providerAccounts.create") => serde_json::from_value(value)
+                .map(Self::MachineProviderAccountsCreateCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providerAccounts.select") => serde_json::from_value(value)
+                .map(Self::MachineProviderAccountsSelectCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providerAccounts.retire") => serde_json::from_value(value)
+                .map(Self::MachineProviderAccountsRetireCmd)
+                .map_err(D::Error::custom),
+            Some("machine.providerAccounts.quota") => serde_json::from_value(value)
+                .map(Self::MachineProviderAccountsQuotaCmd)
                 .map_err(D::Error::custom),
             Some("session.input") => serde_json::from_value(value)
                 .map(Self::SessionInput)
@@ -2452,6 +2477,8 @@ pub enum DaemonEvent {
     SessionInputAccepted(SessionInputAccepted),
     /// `type`: `session.context.result`
     SessionContextResult(SessionContextResult),
+    /// `type`: `machine.providerAccounts.result`
+    MachineProviderAccountsResult(MachineProviderAccountsResult),
     /// `type`: `session.list.result`
     SessionListResult(SessionListResult),
     /// `type`: `session.lifecycle`
@@ -2626,6 +2653,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("session.context.result") => serde_json::from_value(value)
                 .map(Self::SessionContextResult)
+                .map_err(D::Error::custom),
+            Some("machine.providerAccounts.result") => serde_json::from_value(value)
+                .map(Self::MachineProviderAccountsResult)
                 .map_err(D::Error::custom),
             Some("session.list.result") => serde_json::from_value(value)
                 .map(Self::SessionListResult)
@@ -5934,6 +5964,122 @@ pub struct MachineProvider {
     #[serde(rename = "settingsFile", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub settings_file: Option<ProviderSettingsFile>,
     pub vendor: Vendor,
+}
+
+/// `#/$defs/MachineProviderAccountsCreateCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderAccountsCreateCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    pub name: String,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderAccountsCreateCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerAccounts.create";
+}
+
+/// `#/$defs/MachineProviderAccountsQuotaCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderAccountsQuotaCmd {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderAccountsQuotaCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerAccounts.quota";
+}
+
+/// `#/$defs/MachineProviderAccountsReadCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderAccountsReadCmd {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+}
+
+impl MachineProviderAccountsReadCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerAccounts.read";
+}
+
+/// `#/$defs/MachineProviderAccountsResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderAccountsResult {
+    pub accounts: Vec<ProviderAccount>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub revision: String,
+    pub selected: Vec<ProviderAccountSelection>,
+    pub r#type: String,
+}
+
+impl MachineProviderAccountsResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerAccounts.result";
+}
+
+/// `#/$defs/MachineProviderAccountsRetireCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderAccountsRetireCmd {
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderAccountsRetireCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerAccounts.retire";
+}
+
+/// `#/$defs/MachineProviderAccountsSelectCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineProviderAccountsSelectCmd {
+    #[serde(rename = "accountId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub account_id: Option<String>,
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "requestId")]
+    pub request_id: RequestId,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineProviderAccountsSelectCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.providerAccounts.select";
 }
 
 /// `#/$defs/MachineProviderCliOutput`
@@ -9384,6 +9530,32 @@ pub struct PromptEnhancementSettings {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub vendor: Option<Vendor>,
+}
+
+/// `#/$defs/ProviderAccount`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderAccount {
+    pub id: String,
+    #[serde(rename = "lastQuota", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub last_quota: Option<ProviderQuota>,
+    #[serde(rename = "loginPending")]
+    pub login_pending: bool,
+    pub name: String,
+    pub retired: bool,
+    pub sealed: bool,
+    pub vendor: Vendor,
+}
+
+/// `#/$defs/ProviderAccountSelection`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderAccountSelection {
+    #[serde(rename = "accountId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub account_id: Option<String>,
+    pub vendor: Vendor,
 }
 
 /// `#/$defs/ProviderAuthMode`

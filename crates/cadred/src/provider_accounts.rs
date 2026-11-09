@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use cadre_protocol::binding::vendor_wire_name;
-use cadre_protocol::generated::Vendor;
+use cadre_protocol::generated::{ProviderQuota, Vendor};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -19,6 +19,9 @@ const SCHEMA: u32 = 1;
 const MAX_INDEX_BYTES: u64 = 128 * 1024;
 const MAX_PIN_BYTES: u64 = 16 * 1024;
 const MAX_PROFILES: usize = 32;
+const MAX_QUOTA_BYTES: u64 = 32 * 1024;
+// Accept up to a leap year; structured native windows must have a meaningful bounded duration.
+const MAX_QUOTA_WINDOW_MINUTES: f64 = 366.0 * 24.0 * 60.0;
 
 #[derive(Clone, Debug)]
 pub struct ProviderAccounts {
@@ -113,6 +116,16 @@ impl ProviderAccounts {
         }
     }
 
+    pub(crate) async fn blocking<T: Send + 'static>(
+        &self,
+        transaction: impl FnOnce(Self) -> io::Result<T> + Send + 'static,
+    ) -> io::Result<T> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || transaction(store))
+            .await
+            .map_err(io::Error::other)?
+    }
+
     fn root(&self) -> PathBuf {
         self.state_dir.join("provider-accounts")
     }
@@ -191,6 +204,82 @@ impl ProviderAccounts {
     pub fn list(&self) -> io::Result<NativeAccounts> {
         let _lock = self.lock()?;
         self.read()
+    }
+
+    fn quota_path(&self, vendor: Vendor, id: &str) -> io::Result<PathBuf> {
+        supported(vendor)?;
+        valid_id(id)?;
+        reject_link(&self.root().join("quota"))?;
+        reject_link(&self.root().join("quota").join(vendor_wire_name(vendor)))?;
+        Ok(self
+            .root()
+            .join("quota")
+            .join(vendor_wire_name(vendor))
+            .join(format!("{id}.json")))
+    }
+
+    /// Last native measurement; reading it never starts a vendor or opens a credential file.
+    pub fn quota(&self, vendor: Vendor, id: &str) -> io::Result<Option<ProviderQuota>> {
+        let _lock = self.lock()?;
+        // Cached metadata stays readable when login was interrupted, so the owner can see and
+        // retire that account. Reading a measurement never needs permission to launch its home.
+        if !self
+            .read()?
+            .accounts
+            .iter()
+            .any(|account| account.vendor == vendor && account.id == id)
+        {
+            return Err(invalid("native account not found"));
+        }
+        let quota = read_json(&self.quota_path(vendor, id)?, MAX_QUOTA_BYTES)?;
+        if let Some(quota) = &quota {
+            valid_quota(quota)?;
+        }
+        Ok(quota)
+    }
+
+    pub fn pinned_account(&self, vendor: Vendor, session_id: &str) -> io::Result<Option<String>> {
+        if !self.root().try_exists()? {
+            return Ok(None);
+        }
+        let _lock = self.lock()?;
+        match self
+            .read_pin("cadre", vendor, session_id)?
+            .map(|pin| pin.account)
+        {
+            Some(AccountRef::Managed { id }) => {
+                self.managed_home(&self.read()?, vendor, &id)?;
+                Ok(Some(id))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// The account is the immutable launch decision, never whichever default is selected now.
+    pub(crate) fn record_quota(
+        &self,
+        launch: &AccountLaunch,
+        quota: &ProviderQuota,
+    ) -> io::Result<()> {
+        let AccountRef::Managed { id } = &launch.account else {
+            return Ok(());
+        };
+        valid_quota(quota)?;
+        let _lock = self.lock()?;
+        self.managed_home(&self.read()?, launch.vendor, id)?;
+        let path = self.quota_path(launch.vendor, id)?;
+        if let Some(previous) = read_json::<ProviderQuota>(&path, MAX_QUOTA_BYTES)? {
+            valid_quota(&previous)?;
+            if quota_time(&previous.measured_at)? > quota_time(&quota.measured_at)? {
+                return Ok(());
+            }
+        }
+        private_dir(&self.root().join("quota"))?;
+        private_dir(
+            path.parent()
+                .ok_or_else(|| invalid("quota parent missing"))?,
+        )?;
+        publish(&path, quota)
     }
 
     pub fn create(&self, vendor: Vendor, name: &str) -> io::Result<NativeAccount> {
@@ -618,6 +707,45 @@ fn valid_name(name: &str) -> io::Result<()> {
     }
 }
 
+fn quota_time(value: &str) -> io::Result<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map_err(|_| invalid("invalid provider quota timestamp"))
+}
+
+fn valid_quota(quota: &ProviderQuota) -> io::Result<()> {
+    quota_time(&quota.measured_at)?;
+    if quota.windows.len() > 16 {
+        return Err(invalid("too many provider quota windows"));
+    }
+    for window in &quota.windows {
+        if window.id.is_empty()
+            || window.id.len() > 128
+            || window.id.chars().any(char::is_control)
+            || window
+                .label
+                .as_ref()
+                .is_some_and(|label| label.len() > 256 || label.chars().any(char::is_control))
+            || window
+                .used_percent
+                .is_some_and(|percent| !percent.is_finite() || !(0.0..=100.0).contains(&percent))
+            || window.minutes.is_some_and(|minutes| {
+                !minutes.is_finite()
+                    || !(0.0..=MAX_QUOTA_WINDOW_MINUTES).contains(&minutes)
+                    || minutes == 0.0
+            })
+        {
+            return Err(invalid("invalid provider quota window"));
+        }
+        if let Some(reset) = &window.resets_at {
+            quota_time(reset)?;
+        }
+    }
+    if serde_json::to_vec(quota)?.len() > MAX_QUOTA_BYTES as usize {
+        return Err(invalid("provider quota measurement is too large"));
+    }
+    Ok(())
+}
+
 fn valid_identity(id: &str) -> io::Result<()> {
     if id.is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
         Err(invalid("invalid session identity"))
@@ -829,6 +957,84 @@ mod tests {
                     .managed
             );
         }
+    }
+
+    #[test]
+    fn quotas_stay_with_the_immutable_launch_account_and_reject_bad_or_old_readings() {
+        let (_dir, store, ambient) = fixture();
+        let a = store.create(Vendor::Codex, "Work").unwrap();
+        let b = store.create(Vendor::Codex, "Personal").unwrap();
+        assert!(store.quota(Vendor::Codex, &a.id).unwrap().is_none());
+        store.select(Vendor::Codex, Some(&a.id)).unwrap();
+        let launch = store
+            .prepare(Vendor::Codex, "chat-a", None, &ambient, true, true)
+            .unwrap();
+        store.select(Vendor::Codex, Some(&b.id)).unwrap();
+        let measurement: ProviderQuota = serde_json::from_value(serde_json::json!({
+            "measuredAt": "2026-11-06T00:05:00Z", "available": true,
+            "windows": [{"id": "weekly", "usedPercent": 100, "resetsAt": "2026-11-09T00:00:00Z"}]
+        }))
+        .unwrap();
+        store.record_quota(&launch, &measurement).unwrap();
+        assert_eq!(
+            store.quota(Vendor::Codex, &a.id).unwrap().unwrap(),
+            measurement
+        );
+        assert!(store.quota(Vendor::Codex, &b.id).unwrap().is_none());
+        assert_eq!(
+            store
+                .pinned_account(Vendor::Codex, "chat-a")
+                .unwrap()
+                .as_deref(),
+            Some(a.id.as_str())
+        );
+        let mut older = measurement.clone();
+        older.measured_at = "2026-11-06T00:00:00Z".into();
+        older.available = false;
+        older.windows.clear();
+        store.record_quota(&launch, &older).unwrap();
+        assert_eq!(
+            store.quota(Vendor::Codex, &a.id).unwrap().unwrap(),
+            measurement
+        );
+        for malformed in [
+            {
+                let mut q = measurement.clone();
+                q.measured_at = "yesterday".into();
+                q
+            },
+            {
+                let mut q = measurement.clone();
+                q.windows[0].used_percent = Some(101.0);
+                q
+            },
+            {
+                let mut q = measurement.clone();
+                q.windows[0].minutes = Some(1e308);
+                q
+            },
+            {
+                let mut q = measurement.clone();
+                q.windows[0].resets_at = Some("soon".into());
+                q
+            },
+            {
+                let mut q = measurement.clone();
+                q.windows = vec![q.windows[0].clone(); 17];
+                q
+            },
+        ] {
+            assert!(store.record_quota(&launch, &malformed).is_err());
+        }
+        assert_eq!(
+            store.quota(Vendor::Codex, &a.id).unwrap().unwrap(),
+            measurement
+        );
+        store.retire(Vendor::Codex, &a.id).unwrap();
+        assert_eq!(
+            store.quota(Vendor::Codex, &a.id).unwrap().unwrap(),
+            measurement
+        );
     }
 
     #[test]

@@ -508,7 +508,7 @@ fn answered_by(wrapper: &str) -> &'static [&'static str] {
 /// Every type in this crate's sources that implements `ForwarderHost`, minus the test doubles.
 fn wrapper_impls_in_crate() -> BTreeSet<String> {
     /// Doubles defined inside `#[cfg(test)]` modules, which are not part of any chain.
-    const DOUBLES: &[&str] = &["InnerHost", "Passthrough", "Recorder"];
+    const DOUBLES: &[&str] = &["InnerHost", "Passthrough", "Recorder", "EmptyHost"];
     fn walk(dir: &std::path::Path, found: &mut BTreeSet<String>) {
         for entry in std::fs::read_dir(dir).expect("read src") {
             let path = entry.expect("dir entry").path();

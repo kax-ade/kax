@@ -184,12 +184,15 @@ can. Rewind inherits this limitation; actual byte ceilings do not close the path
 
 **Claude Code and Codex** are the supported agents in this alpha.
 
-**Several native provider accounts are currently a local CLI feature.**
-[`cadre provider-accounts`](./user-guide.md#separate-provider-login-accounts) creates isolated
-Claude/Codex login homes and selects one for future new local CLI-auth chats. Managed-account
-starts and resumes over relay connections are refused. Provider **Test** uses the selected login;
-prompt enhancement refuses managed selections for now. The desktop Providers page and per-account
-quota list do not yet expose these accounts. Retirement keeps credentials and existing sessions;
+**Native provider accounts require the machine owner.**
+[`cadre provider-accounts`](./user-guide.md#separate-provider-login-accounts) and the desktop
+Providers page create isolated Claude/Codex login homes and select one for future new CLI-auth
+chats. Login runs locally through the vendor CLI; authenticated relay machine owners can manage
+and launch accounts remotely. Collaborators cannot read the private account list or restart a
+protected account. Provider **Test** and owner-started prompt enhancement use the selected login.
+Per-account quota refresh needs a matching running session with native quota support; it never
+starts a paid turn. Missing measurements remain unknown and old readings are marked stale.
+Retirement keeps credentials and existing sessions;
 it does not sign an account out. A login interrupted with CADRE must be retired and replaced,
 so a surviving vendor login cannot change credentials under a session. Codex transcript restoration remains unavailable if the vendor
 has swept the original rollout file.
@@ -796,7 +799,7 @@ arriving after a newer prompt begins.
 Provider limits are read explicitly from the running session. Older Claude builds, API keys,
 proxies, and providers without structured plan telemetry may report no limits. Missing readings
 stay unknown, and expired readings stay stale until refreshed; displayed quota never changes the
-account or automatically retries work. No provider login or credential-copy flow is added.
+account or automatically retries work. Quota controls add no provider login or credential-copy flow.
 
 ## Where these come from
 
