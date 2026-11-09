@@ -16833,7 +16833,7 @@ export const SCENARIOS: Scenario[] = [
   ...["wide", "narrow", "uncertain", "uncertain-light"].map((size) => ({
     id: `rewind-draft-${size}`,
     title: `Recovered rewind draft (${size})`,
-    description: "Frozen prior conversation, editable prompt, separately sent later inputs, and an explicit file-restore limitation.",
+    description: "Frozen prior conversation, editable prompt, separately sent later inputs, and optional file restoration recorded separately.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: size === "uncertain-light" ? "light" : "dark" });
       const sessionId = seedActiveTranscript(store);

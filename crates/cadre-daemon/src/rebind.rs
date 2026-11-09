@@ -945,6 +945,7 @@ impl SessionManager {
     ///    outgoing session, would consume the sequence number the replacement is about to start
     ///    from.
     async fn rebind_t1(&self, session_id: &str, mut plan: T1Plan, ctx: &ReplyContext) {
+        let _file_launch = self.inner.file_launch_gate.read().await;
         // Step 1. `rebinding` was set under the same lock that produced this plan, so the pump
         // cannot observe the stop as an ending even if it runs before this line.
         let _ = plan.agent.stop().await;

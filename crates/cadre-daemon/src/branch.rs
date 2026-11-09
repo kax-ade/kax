@@ -338,7 +338,7 @@ impl SessionManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(source);
     }
 
-    fn branch_source(&self) -> Option<Arc<dyn BranchSource>> {
+    pub(crate) fn branch_source(&self) -> Option<Arc<dyn BranchSource>> {
         self.inner
             .branch_source
             .read()
