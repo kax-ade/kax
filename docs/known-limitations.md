@@ -1021,6 +1021,8 @@ The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-bui
 [#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
 [#757](https://github.com/AlayaGear/gear-cadre/issues/757).
 
+Phone Check is a desktop Chrome simulation, not physical-phone certification. Its provisional cadence/workload bands are heuristics; JS heap excludes GPU/browser/native/WASM memory. It needs installed Google Chrome and a static public export that works without external requests, workers or child frames. Engine-specific named starts, deterministic game-state seeding, memory-leak diagnosis and automatic post-build checks are pending. One/two-run admission is per service process; separate daemons do not share the admission counter.
+
 ## Native writer custody
 
 Daemon-owned Git coordination excludes ordinary Cadre agent launches in overlapping canonical
