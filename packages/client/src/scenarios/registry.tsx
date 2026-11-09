@@ -4215,6 +4215,7 @@ function workbenchScenario(
     pbrEnabled?: boolean;
     modelActionsEnabled?: boolean;
     blenderSaveCardsEnabled?: boolean;
+    fbxIntakeEnabled?: boolean;
     /**
      * With `pluginEnabled`, report the client-owned panel fixture too: one Summary-card section and
      * one right-panel view. It is the only package here that exercises the two panel kinds, because
@@ -4402,7 +4403,7 @@ function workbenchScenario(
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
     const evidence = options.spotEvidenceEnabled ? installSpotEvidenceFixture(store) : undefined;
-    if (options.pbrEnabled) installThreeDPreviewerFixture(store, { modelActions: options.modelActionsEnabled, evidence });
+    if (options.pbrEnabled) installThreeDPreviewerFixture(store, { modelActions: options.modelActionsEnabled, fbxIntake: options.fbxIntakeEnabled, evidence });
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gameExportEnabled) installGameExportFixture();
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
@@ -18270,6 +18271,10 @@ export const SCENARIOS: Scenario[] = [
   {
     id:"buddy-blender-save-cards",title:"Blender save cards in their original chat",description:"Product host cards with explicit export and put-back over a frontend service double; native save custody is checked separately.",
     render(){return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,pbrEnabled:true,gameAssetsEnabled:true,blenderSaveCardsEnabled:true});},
+  },
+  {
+    id: "buddy-fbx-intake", title: "FBX intake", description: "Real opaque worker and renderer; explicit test-local IPC service seam requires the FBX browser spec.",
+    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,pbrEnabled:true,modelActionsEnabled:true,fbxIntakeEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.3d-previewer"}); },
   },
   {
     id: "buddy-model-actions", title: "3D model actions", description: "Existing 3D renderer with explicit action mapping and retained model versions. File-service replies are scenario doubles.",

@@ -275,6 +275,49 @@ describe("pbr.list", () => {
 });
 
 describe("pbr.read", () => {
+  it("checks actual retained model bytes after receipt inspection and refuses later replacement",async () => {
+    const {createHash,webcrypto} = await import("node:crypto");vi.stubGlobal("crypto",webcrypto);
+    try {
+      const original = bytes(9,8,7,6),hash = createHash("sha256").update(original).digest("hex"),path = `assets/imported/models/${hash}.glb`;
+      const files = {[`${ROOT}/${path}`]:original},session = viewerSession(bytesFileSystem(files));
+      const valid = await session.handle(request(PBR_READ,{path}));expect(valid?.type).toBe("cadre-plugin-bridge.result");
+      files[`${ROOT}/${path}`] = bytes(1,2,3,4);
+      for(const relative of [path,"/"+path,path.replaceAll("/","\\"),path.replace("/models/","/models/./")]) {
+        const changed = await session.handle(request(PBR_READ,{path:relative}));expect(changed?.type).toBe("cadre-plugin-bridge.error");
+      }
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each<{ alias: string; path(hash: string): string }>([
+    { alias: "directory casing", path: hash => `Assets/Imported/Models/${hash}.glb` },
+    { alias: "hash casing", path: hash => `assets/imported/models/${hash.toUpperCase()}.glb` },
+    { alias: "extension casing", path: hash => `assets/imported/models/${hash}.GLB` },
+    { alias: "combined casing", path: hash => `ASSETS/IMPORTED/MODELS/${hash.toUpperCase()}.GLB` },
+    { alias: "leading slash and casing", path: hash => `/Assets/Imported/Models/${hash.toUpperCase()}.GLB` },
+    { alias: "backslashes and casing", path: hash => `Assets\\Imported\\Models\\${hash.toUpperCase()}.GLB` },
+  ])("checks retained bytes through actual bridge reads with $alias on a case-insensitive filesystem", async ({ path: alias }) => {
+    const { createHash, webcrypto } = await import("node:crypto");
+    vi.stubGlobal("crypto", webcrypto);
+    try {
+      const original = bytes(9, 8, 7, 6), hash = createHash("sha256").update(original).digest("hex");
+      const canonical = `${ROOT}/assets/imported/models/${hash}.glb`, files = { [canonical]: original };
+      const fs = bytesFileSystem(files), read = fs.readFileBytes!.bind(fs), stat = fs.stat.bind(fs);
+      // Simulate case-insensitive file lookup at the FS seam, leaving the root fence intact.
+      const lookup = (path: string) => Object.keys(files).find(key => key.toLowerCase() === path.toLowerCase()) ?? path;
+      fs.stat = path => stat(lookup(path));
+      fs.readFileBytes = vi.fn(path => read(lookup(path)));
+      const session = viewerSession(fs), path = alias(hash);
+      const valid = await session.handle(request(PBR_READ, { path }));
+      expect(valid?.type).toBe("cadre-plugin-bridge.result");
+      expect(fs.readFileBytes).toHaveBeenCalledWith(fenceViewerPath(ROOT, path));
+      files[canonical] = bytes(1, 2, 3, 4);
+      const changed = await session.handle(request(PBR_READ, { path })) as PluginBridgeCallError;
+      expect(changed.type).toBe("cadre-plugin-bridge.error");
+      expect(changed.message).toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
+      expect(fs.reads).toEqual([canonical, canonical]);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("hands the frame a model's bytes as a transferred buffer, with the relative path echoed", async () => {
     const fs = bytesFileSystem({ [`${ROOT}/assets/crate.glb`]: bytes(9, 8, 7, 6) });
     const session = viewerSession(fs);
