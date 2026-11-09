@@ -7,6 +7,7 @@
 import { selectLocalMachineId, selectViewerUserId } from "../../store/context.js";
 import { pluginTargetWritable } from "../hostInstall.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
+import { registerGameLibraryBridge } from "../gameLibraryBridge.js";
 import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
 import { isPluginInstalled } from "../../workbench/pluginScope.js";
 import { onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
@@ -25,7 +26,8 @@ import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProje
 import { GearZeroSyncNotice } from "../../components/GearZeroSyncNotice.js";
 import type { BundledPluginHost } from "./api.js";
 
-export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas }) => {
+export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, library }) => {
+  const unregisterLibrary = library ? registerGameLibraryBridge(library, fileSystemFor) : () => {};
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
@@ -43,6 +45,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   });
   const unregister = () => {
     unregisterIdeas();
+    unregisterLibrary();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();
@@ -73,7 +76,8 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   return unregister;
 };
 
-export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = ({ store, controller }) => ({
+export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = ({ store, controller }) => {
+ const runtime: ReturnType<BundledPluginHost["bundledPluginRuntime"]> = {
   ideas: {
     scope: identity => JSON.stringify([identity.contextId, identity.machineId, selectViewerUserId(store.getState())]),
     current(identity) {
@@ -155,7 +159,33 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
       { machineId: identity.machineId }, { contextId: identity.contextId });
     if (opened !== "opened") throw new Error("请从插件商店打开接单助手。");
   },
-});
+ };
+ runtime.library = {
+   ...runtime.ideas!,
+   async chooseFolder(identity, signal, initialPath) {
+     return await choosePluginTarget({ link: "project", pluginTitle: "Choose a game folder", options: [],
+       contextId: identity.contextId ?? "local", directory: { machineId: identity.machineId, initialPath } }, signal) ?? undefined;
+   },
+   async inspect(machineId, path) {
+     const answer = await controller.inspectProject(machineId, path);
+     if (!answer.inspection || answer.error) throw new Error(answer.error ?? "Folder inspection is unavailable.");
+     return answer.inspection;
+   },
+   writeExclusive: (machineId, path, bytes, signal) => controller.writeFile(machineId, path, bytes, { signal, overwrite: false }),
+   async openReviewedDraft(identity, path, registrationRoot, prompt, signal) {
+     const scope = runtime.ideas!.scope(identity);
+     const current = () => !signal.aborted && runtime.ideas!.scope(identity) === scope && runtime.ideas!.current(identity);
+     if (!current()) throw new Error("The game connection changed.");
+     if (!runtime.ideas!.draftAvailable(identity.machineId)) throw new Error("An unsent chat already exists. Finish it before opening a game chat.");
+     const result = await controller.addDaemonProject(identity.machineId, path);
+     if (result.path !== registrationRoot) throw new Error(`The registration root changed to ${result.path}. Review this folder again before opening chat.`);
+     if (!current() || !runtime.ideas!.draftAvailable(identity.machineId)) throw new Error("An unsent chat appeared or the connection changed.");
+     store.getState().setDraft(identity.machineId, { path, text: prompt });
+     await openDraftPane(identity.machineId);
+   },
+ };
+ return runtime;
+};
 
 export const registerBundledWidgetBridges: BundledPluginHost["registerBundledWidgetBridges"] = registerDesktopPetBridge;
 
