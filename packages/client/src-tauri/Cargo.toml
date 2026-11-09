@@ -13,10 +13,15 @@ publish = false
 [features]
 # Opt-in AppKit input fixtures for isolated developer probes.
 godot-embed-probe = []
+ipc-isolation-probe = ["tauri/unstable"]
 
 [[example]]
 name = "godot_embed_probe"
 required-features = ["godot-embed-probe"]
+
+[[example]]
+name = "ipc_isolation_probe"
+required-features = ["ipc-isolation-probe"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
