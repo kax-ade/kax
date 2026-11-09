@@ -1473,6 +1473,9 @@ game that stops answering the native watchdog close that preview and show a reas
 game and explicitly reload the captured build to try again; nothing is retried automatically.
 The desktop refuses another preview when its own physical footprint reaches 4 GiB and closes
 previews at 6 GiB. These host checks do not measure a game's renderer CPU or heap.
+The preview bridge also exposes a bounded `game.telemetry` reading for the host footprint and
+guard counters without running code in the game page. Renderer CPU, heap and PID fields are
+explicitly unavailable because WKWebView has no stable public per-view identity.
 
 Only public static exports are supported. Keep credentials and private material
 out of the output folder. This player uses fresh temporary WebKit storage,

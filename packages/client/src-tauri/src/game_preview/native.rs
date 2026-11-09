@@ -31,6 +31,7 @@ struct Surface {
     stopped: watch::Sender<bool>,
     requests: Arc<Semaphore>,
     control_sequence: Mutex<u32>,
+    latest_guard: Mutex<Option<Snapshot>>,
 }
 type Surfaces = HashMap<String, Arc<Surface>>;
 fn surfaces() -> &'static Mutex<Surfaces> {
@@ -259,6 +260,7 @@ pub async fn game_preview_attach(
         stopped,
         requests: Arc::new(Semaphore::new(1)),
         control_sequence: Mutex::new(0),
+        latest_guard: Mutex::new(None),
     });
     {
         let mut entries = surfaces().lock().unwrap();
@@ -387,7 +389,43 @@ async fn check_guard(
         return Ok(());
     }
     let snapshot = Snapshot::parse(&value.to_string())?;
+    *surface.latest_guard.lock().unwrap() = Some(snapshot.clone());
     watchdog.sample(snapshot, std::time::Instant::now(), host_bytes)
+}
+
+/// Return bounded guard counters and host pressure without evaluating the game WebView. This
+/// remains useful when a renderer is busy: CPU, heap and PID are intentionally null because
+/// WebKit does not expose a stable per-view identity through its public API.
+#[tauri::command]
+pub async fn game_preview_telemetry(run_id: String) -> Result<Value, String> {
+    let surface = get(&run_id)?;
+    let host_bytes = pressure::host_bytes()?;
+    let guard = surface.latest_guard.lock().unwrap().clone();
+    Ok(json!({
+        "runId": run_id,
+        "loaded": surface.loaded.load(Ordering::SeqCst),
+        "created": surface.created.load(Ordering::SeqCst),
+        "host": {
+            "physicalBytes": host_bytes,
+            "pressure": guard::pressure_band(host_bytes),
+            "admissionBytes": guard::ADMISSION_BYTES,
+            "stopBytes": guard::STOP_BYTES,
+        },
+        "guard": guard.map(|snapshot| json!({
+            "armed": snapshot.armed,
+            "calls": snapshot.calls,
+            "dropped": snapshot.dropped,
+            "errors": snapshot.errors,
+            "forwarded": snapshot.forwarded,
+        })),
+        "renderer": {
+            "cpuPercent": Value::Null,
+            "heapBytes": Value::Null,
+            "pid": Value::Null,
+            "supported": false,
+            "reason": "WebKit does not expose a stable per-view renderer identity",
+        },
+    }))
 }
 
 async fn evaluate(
@@ -688,6 +726,7 @@ mod tests {
             stopped,
             requests: Arc::new(Semaphore::new(1)),
             control_sequence: Mutex::new(0),
+            latest_guard: Mutex::new(None),
         });
         surfaces()
             .lock()

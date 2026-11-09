@@ -1,6 +1,6 @@
 //! Native policy uses bounded console counters and real host physical footprint. It does not
 //! claim that host memory measures a WebKit renderer, or infer per-view CPU/heap/PID ownership.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
 pub const ADMISSION_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -13,14 +13,26 @@ pub fn admit(host_bytes: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[derive(Deserialize)]
+/// The host pressure band reported to the desktop bridge. This is deliberately about the
+/// desktop process' physical footprint; it never pretends to identify a WebKit renderer.
+pub fn pressure_band(host_bytes: u64) -> &'static str {
+    if host_bytes >= STOP_BYTES {
+        "stop"
+    } else if host_bytes >= ADMISSION_BYTES {
+        "admission"
+    } else {
+        "normal"
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub armed: bool,
-    calls: u32,
-    dropped: u32,
-    errors: u32,
-    forwarded: u32,
+    pub calls: u32,
+    pub dropped: u32,
+    pub errors: u32,
+    pub forwarded: u32,
 }
 impl Snapshot {
     pub fn parse(value: &str) -> Result<Self, &'static str> {
@@ -172,9 +184,27 @@ mod tests {
         assert!(admit(ADMISSION_BYTES - 1).is_ok());
         assert!(admit(ADMISSION_BYTES).is_err());
         assert!(admit(STOP_BYTES).is_err());
+        assert_eq!(pressure_band(ADMISSION_BYTES - 1), "normal");
+        assert_eq!(pressure_band(ADMISSION_BYTES), "admission");
+        assert_eq!(pressure_band(STOP_BYTES), "stop");
         let mut guard = Watchdog::default();
         assert!(guard
             .sample(sample(0, 0), Instant::now(), STOP_BYTES)
             .is_err());
+    }
+
+    #[test]
+    fn valid_snapshot_serializes_only_bounded_counter_fields() {
+        let value = serde_json::to_value(sample(12, 3)).expect("snapshot serializes");
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "armed": true,
+                "calls": 12,
+                "dropped": 12,
+                "errors": 3,
+                "forwarded": 0
+            })
+        );
     }
 }
