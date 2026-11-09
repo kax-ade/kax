@@ -12,6 +12,9 @@ mod live_controls_probe;
 #[path = "../src/native_daemon.rs"]
 mod native_daemon;
 #[cfg(target_os = "macos")]
+#[path = "game_preview_probe/source_values.rs"]
+mod source_values_probe;
+#[cfg(target_os = "macos")]
 mod paths {
     pub fn state_dir() -> Result<std::path::PathBuf, String> {
         std::env::var("CADRE_CONFIG_DIR")
@@ -87,6 +90,7 @@ fn main() {
             game_preview::game_preview_detach, game_preview::game_preview_observe,
             game_preview::game_preview_input, game_preview::game_preview_capture, probe_secret,
             game_preview::game_preview_controls, game_preview::game_preview_control,
+            game_preview::game_preview_source_prepare, game_preview::game_preview_source_save,
         ]))
         .register_uri_scheme_protocol("game-probe", |_, _| tauri::http::Response::builder().header("Content-Type", "text/html").body(b"<!doctype html><body style='margin:0;background:#ff00ff'><h1>HOST ONLY</h1>".to_vec()).unwrap())
         .on_window_event(|window,event| {if matches!(event,tauri::WindowEvent::Destroyed) {game_preview::window_closed(window.label())}})
@@ -117,6 +121,11 @@ fn main() {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                     if ipc_answer.as_deref()!=Some("This run already has a native surface") {return Err(format!("host attach IPC extraction failed: {ipc_answer:?}"));}
+                    if mode == "source-values" {
+                        source_values_probe::verify(&handle,&run,&output).await?;
+                        game_preview::game_preview_detach(handle.clone(),run.clone()).await?;
+                        return Ok(());
+                    }
                     if mode == "live-controls" {
                         live_controls_probe::verify(&handle,&run,&output).await?;
                         game_preview::game_preview_detach(handle.clone(),run.clone()).await?;

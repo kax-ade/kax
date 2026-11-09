@@ -65,6 +65,7 @@ struct Fixture {
     root: std::path::PathBuf,
     role: Arc<Mutex<Option<Role>>>,
     router: Router,
+    manager: cadre_daemon::SessionManager,
     owner: Caller,
 }
 impl Fixture {
@@ -96,16 +97,28 @@ impl Fixture {
                 })
             },
         );
+        let adapter =
+            cadre_daemon::testing::FakeAdapter::new(cadre_daemon::testing::FakeAdapterOptions {
+                id: "fake".into(),
+                keep_open: true,
+                ..Default::default()
+            });
+        let mut registry = cadre_daemon::AdapterRegistry::new();
+        registry.register(adapter);
+        let manager =
+            cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(Arc::new(registry)));
         let router = Router::new(StudioAuthorizer::new(
             Arc::new(Sessions(root.to_string_lossy().into_owned())),
             Arc::new(fs),
-        ));
+        ))
+        .with_writer_manager(manager.clone());
         router.set_enabled(true);
         Self {
             temp,
             root,
             role,
             router,
+            manager,
             owner: Caller::owner("owner"),
         }
     }
@@ -147,6 +160,165 @@ impl Fixture {
     fn run(&self, result: &Value) -> Arc<Run> {
         self.router.0.runs.lock().unwrap()[result["run"]["id"].as_str().unwrap()].clone()
     }
+}
+
+fn source_snapshot(root: &std::path::Path, value: bool) -> Value {
+    std::fs::create_dir_all(root.join("data")).unwrap();
+    let bytes = br#"{"motion":{"values":{"grid":true}}}"#;
+    std::fs::write(root.join("data/values.json"), bytes).unwrap();
+    json!({"schemaRevision":"schema-1","lastSequence":0,"sourceValues":{"path":"data/values.json","version":values_file::hash(bytes)},"values":[{"kind":"boolean","id":"motion.grid","label":"Grid","value":value}]})
+}
+
+#[tokio::test]
+async fn source_requires_native_attachment_and_explicit_preview_then_marks_capture_stale() {
+    let fixture = Fixture::new();
+    let snapshot = source_snapshot(&fixture.root, false);
+    let started = fixture.start().await;
+    let run = fixture.run(&started);
+    let native = Caller::native();
+    let params = json!({"runId":run.id,"snapshot":snapshot});
+    assert!(fixture
+        .call(&fixture.owner, "values.prepare", params.clone())
+        .await
+        .is_err());
+    assert!(fixture
+        .call(&native, "values.prepare", params.clone())
+        .await
+        .is_err());
+    fixture
+        .call(&native, "run.attach", json!({"runId":run.id}))
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.save",
+                json!({"runId":run.id,"snapshot":snapshot,"token":"missing"})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "VALUES_PREVIEW_REQUIRED"
+    );
+    let preview = fixture
+        .call(&native, "values.prepare", params)
+        .await
+        .unwrap();
+    assert_eq!(preview["status"], "prepared");
+    assert_eq!(
+        preview["changes"],
+        json!([{"id":"motion.grid","before":true,"after":false}])
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("data/values.json")).unwrap(),
+        r#"{"motion":{"values":{"grid":true}}}"#
+    );
+    let saved = fixture
+        .call(
+            &native,
+            "values.save",
+            json!({"runId":run.id,"snapshot":snapshot,"token":preview["token"]}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["status"], "saved");
+    assert_eq!(saved["stale"], true);
+    assert!(run.stale.load(Ordering::SeqCst));
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join("data/values.json")).unwrap(),
+        r#"{"motion":{"values":{"grid":false}}}"#
+    );
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.prepare",
+                json!({"runId":run.id,"snapshot":snapshot})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "VALUES_STALE"
+    );
+    run.stop().await;
+}
+
+#[tokio::test]
+async fn source_preview_is_single_use_binds_full_snapshot_and_refuses_writer_custody() {
+    let fixture = Fixture::new();
+    let snapshot = source_snapshot(&fixture.root, false);
+    let started = fixture.start().await;
+    let run = fixture.run(&started);
+    let native = Caller::native();
+    fixture
+        .call(&native, "run.attach", json!({"runId":run.id}))
+        .await
+        .unwrap();
+    let exclusive = fixture
+        .manager
+        .exclusive_worktree(&fixture.root)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.prepare",
+                json!({"runId":run.id,"snapshot":snapshot})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "VALUES_BUSY"
+    );
+    drop(exclusive);
+    let preview = fixture
+        .call(
+            &native,
+            "values.prepare",
+            json!({"runId":run.id,"snapshot":snapshot}),
+        )
+        .await
+        .unwrap();
+    let mut changed = snapshot.clone();
+    changed["values"][0]["value"] = json!(true);
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.save",
+                json!({"runId":run.id,"snapshot":changed,"token":preview["token"]})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "VALUES_PREVIEW_CHANGED"
+    );
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.save",
+                json!({"runId":run.id,"snapshot":snapshot,"token":preview["token"]})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "VALUES_PREVIEW_REQUIRED"
+    );
+    let noop = fixture
+        .call(
+            &native,
+            "values.prepare",
+            json!({"runId":run.id,"snapshot":changed}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(noop["status"], "unchanged");
+    assert!(noop.get("token").is_none());
+    assert!(!run.stale.load(Ordering::SeqCst));
+    run.stop().await;
 }
 
 #[tokio::test]
@@ -351,26 +523,28 @@ async fn root_substitution_and_permission_loss_cancel_instead_of_serving_new_fil
 
 #[tokio::test]
 async fn permission_loss_while_starting_a_listener_prevents_publication() {
-    let fixture = Fixture::new();
-    let barrier = Arc::new(Pause::default());
-    *fixture.router.0.after_listener.lock().unwrap() = Some(barrier.clone());
-    let start = fixture.call(
-        &fixture.owner,
-        "run.start",
-        json!({"directory":"dist","entry":"index.html"}),
-    );
-    let revoke = async {
-        barrier.entered.notified().await;
-        *fixture.role.lock().unwrap() = None;
-        barrier.proceed.notify_one();
-    };
-    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(start, revoke)
-    })
-    .await
-    .expect("listener race fixture timed out");
-    assert!(result.is_err(), "listener start must recheck its authority");
-    assert!(fixture.router.0.runs.lock().unwrap().is_empty());
+    for role in [None, Some(Role::Collaborator), Some(Role::Observer)] {
+        let fixture = Fixture::new();
+        let barrier = Arc::new(Pause::default());
+        *fixture.router.0.after_listener.lock().unwrap() = Some(barrier.clone());
+        let start = fixture.call(
+            &fixture.owner,
+            "run.start",
+            json!({"directory":"dist","entry":"index.html"}),
+        );
+        let revoke = async {
+            barrier.entered.notified().await;
+            *fixture.role.lock().unwrap() = role;
+            barrier.proceed.notify_one();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(start, revoke)
+        })
+        .await
+        .expect("listener race fixture timed out");
+        assert!(result.is_err(), "listener start must recheck its authority");
+        assert!(fixture.router.0.runs.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]
@@ -677,4 +851,501 @@ async fn relay_nonowners_and_outside_paths_cannot_capture() {
             .await
             .is_err());
     }
+}
+
+#[tokio::test]
+async fn source_cancellation_before_admission_never_writes_and_after_commit_keeps_stale_bookkeeping(
+) {
+    for after_commit in [false, true] {
+        let fixture = Fixture::new();
+        let snapshot = source_snapshot(&fixture.root, false);
+        let started = fixture.start().await;
+        let run = fixture.run(&started);
+        let native = Arc::new(Caller::native());
+        fixture
+            .call(native.as_ref(), "run.attach", json!({"runId":run.id}))
+            .await
+            .unwrap();
+        let preview = fixture
+            .call(
+                native.as_ref(),
+                "values.prepare",
+                json!({"runId":run.id,"snapshot":snapshot}),
+            )
+            .await
+            .unwrap();
+        let barrier = Arc::new(Pause::default());
+        *(if after_commit {
+            &fixture.router.0.after_values_commit
+        } else {
+            &fixture.router.0.before_values_commit
+        })
+        .lock()
+        .unwrap() = Some(barrier.clone());
+        let mut call = fixture.command(
+            "values.save",
+            json!({"runId":run.id,"snapshot":snapshot,"token":preview["token"]}),
+        );
+        call.contribution_id = "cadre.game-preview.service".into();
+        let cancel = Arc::new(tokio::sync::Notify::new());
+        let future = fixture.router.handle_cancellable(
+            call,
+            native.clone(),
+            fixture.router.generation(),
+            cancel.clone(),
+        );
+        let task = tokio::spawn(future);
+        barrier.entered.notified().await;
+        assert!(fixture
+            .manager
+            .exclusive_worktree(&fixture.root)
+            .await
+            .is_err());
+        cancel.notify_one();
+        task.await.unwrap();
+        assert!(serde_json::to_string(&*native.replies.lock().unwrap())
+            .unwrap()
+            .contains("VALUES_COMPLETION_UNKNOWN"));
+        barrier.proceed.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(guard) = fixture.manager.exclusive_worktree(&fixture.root).await {
+                    drop(guard);
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let bytes = std::fs::read_to_string(fixture.root.join("data/values.json")).unwrap();
+        assert_eq!(bytes.contains("false"), after_commit);
+        assert_eq!(run.stale.load(Ordering::SeqCst), after_commit);
+        run.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_live_native_agent_blocks_source_preview_until_observed_stop() {
+    let fixture = Fixture::new();
+    let snapshot = source_snapshot(&fixture.root, false);
+    let started = fixture.start().await;
+    let run = fixture.run(&started);
+    let native = Caller::native();
+    fixture
+        .call(&native, "run.attach", json!({"runId":run.id}))
+        .await
+        .unwrap();
+    let command=serde_json::from_value(json!({"type":"session.spawn","machineId":"machine","vendor":"claude","cwd":fixture.root.to_string_lossy(),"args":{"adapterId":"fake"}})).unwrap();
+    fixture
+        .manager
+        .handle(command, &cadre_daemon::ReplyContext::direct())
+        .await;
+    let fences = fixture.manager.native_writer_fences();
+    assert_eq!(fences.len(), 1);
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.prepare",
+                json!({"runId":run.id,"snapshot":snapshot})
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "VALUES_BUSY"
+    );
+    fixture
+        .manager
+        .stop_checked(&fences[0].session_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture
+            .call(
+                &native,
+                "values.prepare",
+                json!({"runId":run.id,"snapshot":snapshot})
+            )
+            .await
+            .unwrap()["status"],
+        "prepared"
+    );
+    run.stop().await;
+}
+
+#[tokio::test]
+async fn source_authorization_generation_and_connection_loss_do_not_publish_late_success() {
+    for after_commit in [false, true] {
+        for interruption in ["role", "generation", "disconnect"] {
+            let fixture = Fixture::new();
+            let snapshot = source_snapshot(&fixture.root, false);
+            let started = fixture.start().await;
+            let run = fixture.run(&started);
+            let native = Caller::native();
+            fixture
+                .call(&native, "run.attach", json!({"runId":run.id}))
+                .await
+                .unwrap();
+            let preview = fixture
+                .call(
+                    &native,
+                    "values.prepare",
+                    json!({"runId":run.id,"snapshot":snapshot}),
+                )
+                .await
+                .unwrap();
+            let barrier = Arc::new(Pause::default());
+            *(if after_commit {
+                &fixture.router.0.after_values_commit
+            } else {
+                &fixture.router.0.before_values_commit
+            })
+            .lock()
+            .unwrap() = Some(barrier.clone());
+            let save = fixture.call(
+                &native,
+                "values.save",
+                json!({"runId":run.id,"snapshot":snapshot,"token":preview["token"]}),
+            );
+            let revoke = async {
+                barrier.entered.notified().await;
+                match interruption {
+                    "role" => *fixture.role.lock().unwrap() = None,
+                    "generation" => fixture.router.set_enabled(false),
+                    _ => fixture.router.on_disconnect(native.connection_id()),
+                };
+                barrier.proceed.notify_one();
+            };
+            let (answer, ()) = tokio::join!(save, revoke);
+            assert!(
+                answer.is_err(),
+                "{interruption} after_commit={after_commit}"
+            );
+            if after_commit {
+                assert_eq!(answer.unwrap_err().code, "VALUES_COMPLETION_UNKNOWN");
+            }
+            assert_eq!(run.stale.load(Ordering::SeqCst), after_commit);
+            assert_eq!(
+                std::fs::read_to_string(fixture.root.join("data/values.json"))
+                    .unwrap()
+                    .contains("false"),
+                after_commit
+            );
+            run.stop().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn stopping_a_run_during_final_source_authorization_cannot_publish_success() {
+    for save in [false, true] {
+        let fixture = Fixture::new();
+        let snapshot = source_snapshot(&fixture.root, false);
+        let started = fixture.start().await;
+        let run = fixture.run(&started);
+        let native = Caller::native();
+        fixture
+            .call(&native, "run.attach", json!({"runId":run.id}))
+            .await
+            .unwrap();
+        let preview = fixture
+            .call(
+                &native,
+                "values.prepare",
+                json!({"runId":run.id,"snapshot":snapshot}),
+            )
+            .await
+            .unwrap();
+        let barrier = Arc::new(Pause::default());
+        *fixture.router.0.after_values_authorization.lock().unwrap() = Some(barrier.clone());
+        let params = if save {
+            json!({"runId":run.id,"snapshot":snapshot,"token":preview["token"]})
+        } else {
+            json!({"runId":run.id,"snapshot":snapshot})
+        };
+        let operation = fixture.call(
+            &native,
+            if save {
+                "values.save"
+            } else {
+                "values.prepare"
+            },
+            params,
+        );
+        let stop = async {
+            barrier.entered.notified().await;
+            run.stop().await;
+            barrier.proceed.notify_one();
+        };
+        let (answer, ()) = tokio::join!(operation, stop);
+        assert!(answer.is_err());
+        assert_eq!(run.stale.load(Ordering::SeqCst), save);
+        assert!(run.prepared_values.lock().unwrap().is_none());
+    }
+}
+
+fn authored_pacing(f: &Fixture) {
+    std::fs::create_dir(f.root.join("game")).unwrap();
+    std::fs::create_dir(f.root.join("game/data")).unwrap();
+    std::fs::write(f.root.join("game/project.godot"), "config_version=5\n").unwrap();
+    std::fs::write(f.root.join("game/pace_bot.gd"), "extends Node\n").unwrap();
+    std::fs::write(
+        f.root.join("game/data/pace.json"),
+        r#"{"moments":{"first":{"seconds":2}}}"#,
+    )
+    .unwrap();
+}
+#[tokio::test]
+async fn pacing_inspection_executes_nothing_and_changed_revision_is_refused() {
+    let f = Fixture::new();
+    authored_pacing(&f);
+    let inspected = f
+        .call(&f.owner, "pace.inspect", json!({"directory":"game"}))
+        .await
+        .unwrap();
+    assert_eq!(inspected["targets"]["moments"][0]["seconds"], 2.0);
+    assert!(f.router.0.measurements.lock().unwrap().is_empty());
+    std::fs::write(f.root.join("game/pace_bot.gd"), "extends Node\n# changed\n").unwrap();
+    let error = f
+        .call(
+            &f.owner,
+            "pace.start",
+            json!({"directory":"game","revision":inspected["capture"]["revision"]}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "PACING_CHANGED");
+    assert!(f.router.0.measurements.lock().unwrap().is_empty());
+    assert!(f
+        .call(&f.owner, "pace.inspect", json!({"directory":"../game"}))
+        .await
+        .is_err());
+    assert!(f
+        .call(
+            &f.owner,
+            "pace.inspect",
+            json!({"directory":"game","execute":true})
+        )
+        .await
+        .is_err());
+}
+#[tokio::test]
+async fn pacing_requires_local_owner_and_binds_lifecycle_to_exact_tab_connection_and_generation() {
+    let f = Fixture::new();
+    authored_pacing(&f);
+    let root = Arc::new(File::open(&f.root).unwrap());
+    let measurement = pacing::Measurement::new();
+    let run = Arc::new(PacingRun {
+        context: f.command("pace.poll", json!({})).context,
+        instance: "pane".into(),
+        owner: "owner".into(),
+        generation: f.router.generation(),
+        root,
+        measurement: measurement.clone(),
+    });
+    f.router
+        .0
+        .measurements
+        .lock()
+        .unwrap()
+        .insert(measurement.id.clone(), run);
+    let params = json!({"measurementId":measurement.id});
+    assert!(f
+        .call(&Caller::owner("another"), "pace.poll", params.clone())
+        .await
+        .is_err());
+    let mut command = f.command("pace.poll", params.clone());
+    command.instance_id = Some("other-pane".into());
+    let admission = Admission::new(f.router.0.clone(), "owner");
+    assert!(f
+        .router
+        .answer(&command, &f.owner, f.router.generation(), &admission)
+        .await
+        .is_err());
+    *f.role.lock().unwrap() = Some(Role::Collaborator);
+    assert!(f.call(&f.owner, "pace.poll", params.clone()).await.is_err());
+    assert!(measurement.cancelled.load(Ordering::SeqCst));
+    *f.role.lock().unwrap() = Some(Role::Owner);
+    assert!(f
+        .call(
+            &Caller::owner("relay:remote"),
+            "pace.inspect",
+            json!({"directory":"game"})
+        )
+        .await
+        .is_err());
+    f.router.on_disconnect("owner");
+    assert!(measurement.cancelled.load(Ordering::SeqCst));
+    f.router.set_enabled(false);
+    f.router.set_enabled(true);
+    assert!(f.call(&f.owner, "pace.poll", params).await.is_err());
+}
+
+#[tokio::test]
+async fn pacing_cancellation_does_not_wait_for_inflight_authorization() {
+    let f = Fixture::new();
+    authored_pacing(&f);
+    let inspected = f
+        .call(&f.owner, "pace.inspect", json!({"directory":"game"}))
+        .await
+        .unwrap();
+    let execution = Arc::new(Pause::default());
+    let authorization = Arc::new(Pause::default());
+    *f.router.0.before_pacing_execute.lock().unwrap() = Some(execution.clone());
+    *f.router.0.before_pacing_authorize.lock().unwrap() = Some(authorization.clone());
+    let result = f
+        .call(
+            &f.owner,
+            "pace.start",
+            json!({"directory":"game","revision":inspected["capture"]["revision"]}),
+        )
+        .await
+        .unwrap();
+    execution.entered.notified().await;
+    authorization.entered.notified().await;
+    let id = result["measurement"]["id"].as_str().unwrap();
+    let measurement = f
+        .router
+        .0
+        .measurements
+        .lock()
+        .unwrap()
+        .get(id)
+        .unwrap()
+        .measurement
+        .clone();
+    f.call(&f.owner, "pace.cancel", json!({"measurementId":id}))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_millis(500), async {
+        while !measurement.done() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("cancellation waited for stalled authorization");
+    assert_eq!(measurement.snapshot(false)["state"], "cancelled");
+}
+#[test]
+fn disconnect_fences_pending_pacing_starts_before_waiting_for_publication() {
+    let f = Fixture::new();
+    let admission = Admission::new(f.router.0.clone(), "owner");
+    let published = f.router.0.measurements.lock().unwrap();
+    let router = f.router.clone();
+    let disconnect = std::thread::spawn(move || router.on_disconnect("owner"));
+    let deadline = std::time::Instant::now() + Duration::from_millis(500);
+    while !admission.cancelled.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let fenced = admission.cancelled.load(Ordering::SeqCst);
+    drop(published);
+    disconnect.join().unwrap();
+    assert!(
+        fenced,
+        "disconnect waited on publication before fencing its pending start"
+    );
+}
+
+fn stored_pacing_run(f: &Fixture) -> Arc<PacingRun> {
+    let run = Arc::new(PacingRun {
+        context: f.command("pace.poll", json!({})).context,
+        instance: "pane".into(),
+        owner: "owner".into(),
+        generation: f.router.generation(),
+        root: Arc::new(File::open(&f.root).unwrap()),
+        measurement: pacing::Measurement::new(),
+    });
+    f.router
+        .0
+        .measurements
+        .lock()
+        .unwrap()
+        .insert(run.measurement.id.clone(), run.clone());
+    run
+}
+
+#[tokio::test]
+async fn pacing_cancel_sets_flag_even_when_authorization_budget_is_full() {
+    let f = Fixture::new();
+    let run = stored_pacing_run(&f);
+    let _permits = f.router.0.jobs.clone().acquire_many_owned(2).await.unwrap();
+    let error = f
+        .call(
+            &f.owner,
+            "pace.cancel",
+            json!({"measurementId":run.measurement.id}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "PREVIEW_BUSY");
+    assert!(run.measurement.cancelled.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn pacing_final_authorization_cannot_delay_cancellation_or_wall_deadline() {
+    for cancel in [true, false] {
+        let f = Fixture::new();
+        let run = stored_pacing_run(&f);
+        let authorization = Arc::new(Pause::default());
+        *f.router.0.before_pacing_final_authorize.lock().unwrap() = Some(authorization.clone());
+        let requester = requester_of(&f.owner);
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_millis(if cancel { 5000 } else { 100 });
+        let result = f.router.final_pacing_result(
+            &run,
+            &requester,
+            Ok(json!({"private":"result"})),
+            deadline,
+        );
+        let stop = async {
+            authorization.entered.notified().await;
+            if cancel {
+                run.measurement.cancel();
+            }
+        };
+        let (answer, ()) = tokio::time::timeout(Duration::from_millis(500), async {
+            tokio::join!(result, stop)
+        })
+        .await
+        .expect("terminal publication waited for stalled authorization");
+        assert_eq!(
+            answer.unwrap_err().code,
+            if cancel {
+                "CANCELLED"
+            } else {
+                "PACING_TIMEOUT"
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn pacing_final_authorization_rechecks_cancel_between_liveness_ticks() {
+    let f = Fixture::new();
+    let run = stored_pacing_run(&f);
+    let authorization = Arc::new(Pause::default());
+    *f.router.0.before_pacing_final_authorize.lock().unwrap() = Some(authorization.clone());
+    tokio::time::pause();
+    // Keep the paused clock from auto-advancing while filesystem work returns.
+    let clock_guard = tokio::spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    let requester = requester_of(&f.owner);
+    let result = f.router.final_pacing_result(
+        &run,
+        &requester,
+        Ok(json!({"private":"result"})),
+        tokio::time::Instant::now() + Duration::from_secs(90),
+    );
+    let stop = async {
+        authorization.entered.notified().await;
+        run.measurement.cancel();
+        authorization.proceed.notify_one();
+    };
+    let (answer, ()) = tokio::join!(result, stop);
+    clock_guard.abort();
+    assert_eq!(answer.unwrap_err().code, "CANCELLED");
 }

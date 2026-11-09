@@ -62,10 +62,30 @@ impl Capture {
         entry: &str,
         cancelled: &AtomicBool,
     ) -> io::Result<Self> {
+        Self::capture_entries(workspace, directory, entry, cancelled, false)
+    }
+
+    /// A Godot project uses the same confined, bounded source custody. It is
+    /// captured as data here; only a separately confirmed operation executes it.
+    pub(super) fn project(
+        workspace: &File,
+        directory: &str,
+        cancelled: &AtomicBool,
+    ) -> io::Result<Self> {
+        Self::capture_entries(workspace, directory, "project.godot", cancelled, true)
+    }
+
+    fn capture_entries(
+        workspace: &File,
+        directory: &str,
+        entry: &str,
+        cancelled: &AtomicBool,
+        project: bool,
+    ) -> io::Result<Self> {
         check_cancelled(cancelled)?;
         let components = relative(directory, true)?;
         relative(entry, false)?;
-        if !entry.to_ascii_lowercase().ends_with(".html") {
+        if !project && !entry.to_ascii_lowercase().ends_with(".html") {
             return Err(invalid("Choose an HTML entry in the built directory"));
         }
         if FileType::from_raw_mode(rustix::fs::fstat(workspace)?.st_mode) != FileType::Directory {
@@ -131,6 +151,43 @@ impl Capture {
 
     pub fn info(&self) -> &CaptureInfo {
         &self.info
+    }
+
+    pub(super) fn read_named(&self, name: &str, maximum: u64) -> io::Result<Option<Vec<u8>>> {
+        let Some(asset) = self.assets.get(name) else {
+            return Ok(None);
+        };
+        if asset.bytes > maximum {
+            return Err(invalid("The project descriptor exceeds its byte limit"));
+        }
+        let mut bytes = Vec::new();
+        self.open(asset)?
+            .take(maximum + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > maximum {
+            return Err(invalid("The project descriptor exceeds its byte limit"));
+        }
+        Ok(Some(bytes))
+    }
+
+    /// Materialize only captured bytes into a new private tree. Godot may mutate
+    /// this execution copy; it never receives a path to the authorized source.
+    pub(super) fn materialize(
+        &self,
+        destination: &std::path::Path,
+        cancelled: &AtomicBool,
+    ) -> io::Result<()> {
+        for (name, asset) in &self.assets {
+            check_cancelled(cancelled)?;
+            let path = destination.join(name);
+            std::fs::create_dir_all(path.parent().unwrap())?;
+            let mut output = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)?;
+            io::copy(&mut self.open(asset)?, &mut output)?;
+        }
+        Ok(())
     }
 
     /// Bounded metadata checks for changes to the captured source. This never

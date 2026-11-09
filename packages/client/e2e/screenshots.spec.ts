@@ -11,6 +11,22 @@ test.beforeAll(() => {
 });
 
 for (const width of [390, 1280]) {
+  for (const mode of ["light", "dark"]) {
+    test(`captures godot-pacing-${mode}-${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 1100 });
+      await gotoScenario(page, "buddy-game-preview", { query: { mode } });
+      const frame = page.locator('iframe[title="Game Preview"]').contentFrame();
+      await frame.getByRole("button", { name: "Read pace targets", exact: true }).click();
+      await expect(frame.locator(".pacing-status")).toContainText("Authored targets");
+      await frame.getByRole("button", { name: "Measure three profiles", exact: true }).click();
+      await expect(frame.locator(".pacing-status")).toContainText("Completed");
+      await frame.locator(".preview-pacing").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `screenshots/godot-pacing-${mode}-${width}.png`, animations: "disabled" });
+    });
+  }
+}
+
+for (const width of [390, 1280]) {
   for (const theme of ["light", "dark"]) {
     test(`captures effort-panel-${theme}-${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });

@@ -556,3 +556,15 @@ Cooperative Live controls require the game to integrate the plugin's bundled
 `live-controls` runtime/skill or the matching versioned contract. This installs
 no engine or build tool and never starts a build or wipes saves automatically.
 Updated build coordinators require a matching daemon and bundled Claude host for [native writer custody](./known-limitations.md#native-writer-custody). An older host cannot confirm managed Claude shutdown, so custody remains fenced.
+
+Source persistence is optional: a cooperative game must declare the supported
+values-file path and the exact source hash used by its build. The Live panel
+provides separate explicit preview/save actions. See
+[Game Preview](user-guide.md#game-preview) for the source-save workflow.
+
+Game Preview's optional **Godot pacing** measurement needs an official stable
+Godot 4.7 editor on the local Mac. Install it separately; automatic discovery
+uses `GODOT_BIN`, `PATH` and the standard Mac Godot application locations.
+Reading pace targets runs no project code. Measuring requires a separate local
+owner confirmation because Godot executes the project's scripts and bot with
+that owner's access. See [Game Preview](user-guide.md#game-preview).

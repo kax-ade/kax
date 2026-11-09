@@ -47,8 +47,12 @@
     return Math.abs(count - Math.round(count)) <= 1e-7;
   };
   const validate = descriptor => {
-    fields(descriptor, ['version','schemaRevision','lastSequence','capabilities','saveScope','simulation','starts','values','moments']);
+    fields(descriptor, ['version','schemaRevision','lastSequence','capabilities','saveScope','simulation','starts','values','moments','sourceValues'], ['sourceValues']);
     if (descriptor.version !== 1 || !id(descriptor.schemaRevision) || !Number.isInteger(descriptor.lastSequence) || !finite(descriptor.lastSequence,0,0x7fffffff)) fail();
+    if (descriptor.sourceValues !== undefined) {
+      fields(descriptor.sourceValues, ['path','version']);
+      if (!['data/values.json','public/data/values.json'].includes(descriptor.sourceValues.path) || typeof descriptor.sourceValues.version !== 'string' || !/^[a-f0-9]{64}$/.test(descriptor.sourceValues.version)) fail();
+    }
     const caps = descriptor.capabilities;
     fields(caps, ['pause','rates','starts','values','reset','clearRuntimeSaves']);
     for (const name of ['pause','starts','values','reset','clearRuntimeSaves']) if (typeof caps[name] !== 'boolean') fail();
@@ -96,6 +100,12 @@
     const descriptor = validate(copy(sync(describe.call(controls))));
     // Reserve enough budget for the receipt before any game-side effect.
     if (JSON.stringify(descriptor).length > 49152) fail();
+    if (request.kind === 'sourceDescribe') {
+      // JSON cannot carry -0 faithfully. Refuse persistence before serialization;
+      // ordinary temporary controls remain available through describe/apply.
+      if (descriptor.values.some(item => item.kind === 'number' && ['value','min','max','step'].some(key => Object.is(item[key],-0)))) return respond({status:'unavailable',reason:'Source persistence does not support negative zero. Temporary controls remain available.'});
+      return respond({status:'available',descriptor});
+    }
     if (request.kind === 'describe') return respond({status:'available',descriptor});
     const command = request.command;
     const common = ['kind','commandId','sequence','schemaRevision'];
