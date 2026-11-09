@@ -46,13 +46,15 @@ export function operationKind(operation: string): FreeFirstKind | null {
   return null;
 }
 
-function validCandidate(value: FreeFirstCandidate): boolean {
-  return PROVIDERS.includes(value.provider)
-    && typeof value.provider === "string"
-    && (value.model === undefined || (typeof value.model === "string" && value.model.length <= MAX_MODEL && !value.model.includes("\0")))
-    && typeof value.available === "boolean"
-    && typeof value.free === "boolean"
-    && (value.reason === undefined || (typeof value.reason === "string" && value.reason.length <= MAX_REASON && !value.reason.includes("\0")));
+function validCandidate(value: unknown): value is FreeFirstCandidate {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Partial<FreeFirstCandidate>;
+  return typeof candidate.provider === "string"
+    && PROVIDERS.includes(candidate.provider as FreeFirstProvider)
+    && (candidate.model === undefined || (typeof candidate.model === "string" && candidate.model.length <= MAX_MODEL && !candidate.model.includes("\0")))
+    && typeof candidate.available === "boolean"
+    && typeof candidate.free === "boolean"
+    && (candidate.reason === undefined || (typeof candidate.reason === "string" && candidate.reason.length <= MAX_REASON && !candidate.reason.includes("\0")));
 }
 
 /**
