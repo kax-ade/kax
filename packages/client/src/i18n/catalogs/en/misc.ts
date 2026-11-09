@@ -9,6 +9,33 @@
  * of keys should be promoted to its own area file rather than accreting here.
  */
 export const misc = {
+  replyCommand: {
+    "queuedResult": "Command result",
+    "limit": "The command history is full. Restart the daemon and reload the app to clear it.",
+    "notSent": "The request was not sent. Reconnect to check the command.",
+    "noAck": "The daemon has not acknowledged this command. Check its status before running it again.",
+
+    "result": "Command result sent to agent",
+    "run": "Run",
+    "again": "Run again",
+    "stop": "Stop",
+    "terminal": "Open terminal",
+    "check": "Check status",
+    "pending": "Waiting for daemon…",
+    "running": "Running",
+    "stopped": "Stopped",
+    "exited": "Exited ({{code}})",
+    "output": "Command output",
+    "runHint": "Run this command in the session folder using the host’s default shell",
+    "terminalFailed": "Could not open the terminal. The command output is still available below the reply."
+},
+  codeBlock: {
+    copy: "Copy",
+    copyAria: "Copy code",
+    copying: "Copying…",
+    copied: "Copied",
+    failed: "Could not copy. Select the code and copy it yourself.",
+  },
   previewEmpty: {
     noFileOpen: "No file open",
     filesAppearHere: "Files you open from a chat appear here.",

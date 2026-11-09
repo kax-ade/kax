@@ -86,7 +86,7 @@ export function pluginContributionStatus(
 ): PluginContributionStatus {
   if (!byMachine.has(machineId)) return "unknown";
   const plugin = machinePlugin(machineId, pluginId);
-  if (!plugin?.enabled) return "disabled";
+  if (!plugin?.enabled || plugin.blocked?.length) return "disabled";
   return plugin.manifest.contributions.some((contribution) => contribution.id === contributionId)
     ? "enabled"
     : "disabled";

@@ -1,0 +1,22 @@
+{
+  "baseCommit": "32a555fa36de27e8d83ad077a22edcb2d460d257",
+  "boundary": "Plugin sources and generated package bytes used by the final focused, screenshot and broad browser runs; plugin source commit and exact core gitlink are recorded after the frozen revision suites.",
+  "builtPackage": {
+    "game-preview/dist/frame/game-preview.editor.html": "b13b3824e5616843a8cc773fe1c18340804ceead732b7f44f65b112e76cd2311",
+    "game-preview/dist/icon.svg": "565a49c73ac29d6e20fd1dbeed7ec5dcc0fdd42fdfe46923fd1ea45e25ce52de",
+    "game-preview/dist/manifest.json": "895c41960975df4868c90ed4bb347f4997f63c301e15b4f5607775c1f318cd45",
+    "game-preview/dist/skills/live-controls/SKILL.md": "dffc09ecd84ecb7c1d0f0583818ccd71cb0bb6f06b4b92e9b69e4d8a85846c55",
+    "game-preview/dist/skills/live-controls/assets/live-runtime.mjs": "ccbf05e0b70b3aec86b0d3a661a6e96f207dae32dca558010f74aaa5b9ae24c8",
+    "game-preview/dist/skills/live-controls/assets/sample.html": "fa826b5a087cb740813596b7a784c1f5ff5a813d74b8e5a7350941f7660ab29f",
+    "game-preview/dist/skills/live-controls/assets/source-sample.html": "4731fcde940d5a2f7f191649789f16854b49204b76c21af1f4083e09ceba5458",
+    "game-preview/dist/skills/live-controls/assets/source-values.json": "c7fcc6c876854c3921091c94d384f9f426e1766f62d1086aef146b0b10b78973"
+  },
+  "source": {
+    "game-preview/manifest.json": "895c41960975df4868c90ed4bb347f4997f63c301e15b4f5607775c1f318cd45",
+    "game-preview/package.json": "a7a73a3150f6832959a0615c8841ea33919615e34d791cdb101efe3d25e5375b",
+    "game-preview/skills/live-controls/SKILL.md": "dffc09ecd84ecb7c1d0f0583818ccd71cb0bb6f06b4b92e9b69e4d8a85846c55",
+    "game-preview/style.css": "91c8bbb3266852f8eebf8d733c7951c05285a99a96853633a76d92ab44553f58",
+    "game-preview/view.test.mjs": "5f52f85e53cdc19b2fa2b89dad1436a9682557fa172131824b61d789f613b108",
+    "game-preview/view.ts": "ee771578cefce5dcd30eeda38eb8143fc891dcdd554225e92f703b91cfbbc581"
+  }
+}

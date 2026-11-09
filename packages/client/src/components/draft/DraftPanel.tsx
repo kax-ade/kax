@@ -39,6 +39,7 @@ import {
 import type { MachineFolderGroup } from "./draftSpawn.js";
 import { normalizePath } from "../machine-overview.js";
 import { Tooltip } from "../ui/tooltip.js";
+import { usePlanReview } from "../PlanReview.js";
 
 /**
  * A chat before it exists.
@@ -361,6 +362,13 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     && draft !== undefined
     && folder !== undefined
     && model !== undefined;
+  const planning = usePlanReview({
+    machineId, request: text,
+    identity: JSON.stringify([folder?.path, draft?.vendor, modelToSend, draft?.permissionMode, runIn, attachments.attachments.map((file) => file.id)]),
+    ...(folder?.path === undefined ? {} : { context: `${draft?.vendor ?? "claude"} chat in ${folder.path}` }),
+    disabled: !sendable,
+    dispatch: (approved) => { void send(approved); },
+  });
 
   /**
    * A folder was chosen, which is now only ever a folder on this machine.
@@ -374,7 +382,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
    * through Radix, and quietly doing nothing beats writing a path this pane cannot resolve.
    */
   function pickFolder(target: string, path: string) {
-    if (inFlight) return;
+    if (inFlight || planning.locked) return;
     if (target !== machineId) return;
     // `runIn` goes with the folder: a `worktree.existing:<id>` remembered for one repository names a
     // worktree the next one has never heard of, and the spawn would be refused by the daemon with a
@@ -382,7 +390,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     setDraft(machineId, { path, runIn: undefined });
   }
 
-  async function send() {
+  async function send(approvedText?: string) {
     // `modelToSend` rather than `model`: the two are defined together by construction (the option is
     // found by the resolved id), and naming the one that is actually sent is what keeps the guard and
     // the payload the same fact rather than two.
@@ -407,7 +415,8 @@ export function DraftPanel({ machineId }: { machineId: string }) {
       spawn as an intent; the rest is a reason on the line. A vendor command, or plain text, parses to
       nothing and travels as the first message exactly as before.
     */
-    const intent = parseSlashInput(text.trim(), slashCommands);
+    const message = approvedText ?? text;
+    const intent = parseSlashInput(message.trim(), slashCommands);
     const outcome = intent === undefined ? undefined : draftIntent(intent, t);
     if (outcome !== undefined && outcome.kind !== "spawn") {
       setFinished(false);
@@ -446,7 +455,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
         runIn,
         orgProject: active?.orgProject,
         ...(outcome === undefined
-          ? { text: withAttachmentPaths(text.trim(), staged) }
+          ? { text: withAttachmentPaths(message.trim(), staged) }
           : { text: undefined, firstIntent: outcome.intent }),
         controller,
       });
@@ -492,16 +501,17 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           against it — above the card, as the session composer's is above its own root.
         */}
         <div data-cadre-composer-root className={cn("relative w-full max-w-2xl", COMPOSER_CARD)}>
+          {planning.card}
           <SlashCommandMenu
             commands={slashCommands}
             vendorName={draft?.vendor ?? "claude"}
             localRefusal={localRefusal}
             models={modelChoices}
-            disabled={inFlight}
+            disabled={inFlight || planning.locked}
           />
           <AttachmentChips
             attachments={attachments.attachments}
-            disabled={inFlight}
+            disabled={inFlight || planning.locked}
             onRemove={attachments.remove}
           />
           {/*
@@ -534,14 +544,15 @@ export function DraftPanel({ machineId }: { machineId: string }) {
             // Frozen while the spawn this text belongs to is in flight, for the reason the controls
             // are: `sendDraft` carries the text from the render Send was pressed in, so a keystroke
             // after that would be a field showing something the session will never receive.
-            disabled={inFlight}
+            disabled={inFlight || planning.locked}
+            readOnly={planning.locked}
             onChange={(event) => setDraft(machineId, { text: event.target.value })}
             onKeyDown={(event) => {
               // Enter sends, Shift+Enter breaks the line - `submitMode="enter"`, the same contract
               // `TranscriptComposer` gives a live session, so the muscle memory transfers.
               if (event.key !== "Enter" || event.shiftKey) return;
               event.preventDefault();
-              if (sendable) void send();
+              if (sendable && planning.requestSend()) void send();
             }}
             // No ring of its own: the card carries it, and two would be two boxes. `max-h-48` on top
             // of the shared field shape because this is a plain `<textarea>` with a fixed `rows`
@@ -567,12 +578,12 @@ export function DraftPanel({ machineId }: { machineId: string }) {
                   the wire - and the `created` that lands retires the draft by machine id regardless,
                   taking the newer selections with it.
                 */
-                disabled={inFlight}
+                disabled={inFlight || planning.locked}
                 attach={
                   <AttachButton
                     blocker={attachments.blocker}
-                    disabled={inFlight}
-                    onFiles={(files) => void attachments.add(files)}
+                    disabled={inFlight || planning.locked}
+                    onFiles={(files) => { if (!planning.locked) void attachments.add(files); }}
                   />
                 }
                 onPatch={(patch) => setDraft(machineId, patch)}
@@ -627,18 +638,19 @@ export function DraftPanel({ machineId }: { machineId: string }) {
             <EnhancePromptButton
               machineId={machineId}
               draft={text}
-              disabled={inFlight}
+              disabled={inFlight || planning.locked}
               context={
                 folder?.path !== undefined
                   ? `${VENDOR_LABELS[draft?.vendor ?? "claude"]} chat in ${folder.path}`
                   : `${VENDOR_LABELS[draft?.vendor ?? "claude"]} chat`
               }
             />
+            {planning.action}
             <Tooltip label={t("spawn.draft.sendAria")}><button
               type="button"
               aria-label={t("spawn.draft.sendAria")}
-              disabled={!sendable}
-              onClick={() => void send()}
+              disabled={!sendable || planning.locked}
+              onClick={() => { if (planning.requestSend()) void send(); }}
               className={COMPOSER_SEND}
             >
               <SendHorizontal className="h-3.5 w-3.5" aria-hidden />
@@ -692,7 +704,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           recent={recent}
           machineId={machineId}
           selected={folder?.path}
-          disabled={inFlight}
+          disabled={inFlight || planning.locked}
           onPick={pickFolder}
         />
       </div>

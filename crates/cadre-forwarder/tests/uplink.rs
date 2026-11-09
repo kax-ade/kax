@@ -2325,6 +2325,8 @@ async fn a_prompt_enhancement_settings_change_is_broadcast_to_the_machine() {
                 },
                 version: "v1".to_owned(),
                 ready: true,
+                plan_review: None,
+                idea_chat: None,
                 blocked: None,
             },
         ));

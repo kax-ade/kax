@@ -1,5 +1,17 @@
 /** notifications strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
 export const notifications = {
+  inbox: "通知",
+  inboxAria: "通知（{{count}} 条需要关注）",
+  inboxDescription: "当前工作区收到的待处理请求和会话动态。",
+  empty: "暂无通知。",
+  markRead: "全部标为已读",
+  clearRead: "清除已读动态",
+  waiting: "等待你处理",
+  unread: "未读",
+  unavailable: "会话不可用",
+  openFailed: "无法打开此会话。",
+  planTitle: "计划：{{session}}",
+  taskTitle: "后台任务：{{session}}",
   doneTitle: "已完成：{{session}}",
   doneBody: "智能体已完成，正在等你。",
   errorTitle: "已停止：{{session}}",

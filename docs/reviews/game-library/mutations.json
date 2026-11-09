@@ -1,0 +1,67 @@
+[
+  {
+    "mutation": "explicit-trust",
+    "exitCode": 1,
+    "failedAsExpected": true
+  },
+  {
+    "mutation": "manifest-last",
+    "exitCode": 1,
+    "failedAsExpected": true
+  },
+  {
+    "mutation": "preserve-user-notes",
+    "exitCode": 1,
+    "failedAsExpected": true
+  },
+  {
+    "mutation": "changed-inspection",
+    "exitCode": 1,
+    "failedAsExpected": true
+  },
+  {
+    "mutation": "changed-files",
+    "exitCode": 1,
+    "failedAsExpected": true
+  },
+  {
+    "mutation": "copied-identity",
+    "exitCode": 1,
+    "failedAsExpected": true
+  },
+  {
+    "mutation": "retained-manifest",
+    "exitCode": 1,
+    "failedAsExpected": true
+  },
+  {
+    "mutation": "frame-cleanup",
+    "exitCode": 1,
+    "failedAsExpected": true
+  },
+  {
+    "mutation": "failure-journal",
+    "exitCode": 1,
+    "failedAsExpected": true
+  },
+  {
+    "mutation": "recovery-dismiss",
+    "exitCode": 1,
+    "failedAsExpected": true
+  },
+  {
+    "mutation": "inspection-machine-route",
+    "exitCode": 1,
+    "failedAsExpected": true
+  },
+  {
+    "mutation": "native-inspection-owner-gate",
+    "exitCode": 101,
+    "failedAsExpected": true
+  },
+  {
+    "mutation": "native-scan-first-pass-incomplete",
+    "exitCode": 101,
+    "failedAsExpected": true
+  }
+]

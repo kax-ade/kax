@@ -30,6 +30,7 @@ import (
 	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/config"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
@@ -165,7 +166,7 @@ func describeOrgBus(cfg *config.Config) string {
 // unverifiedPublicWarning is the startup WARN for a public deployment that config.Load let start
 // with email verification off because no mail server is configured, and "" for every other shape.
 func unverifiedPublicWarning(cfg *config.Config) string {
-	if cfg.Deployment != config.DeploymentPublic || cfg.RequireEmailVerification {
+	if cfg.Deployment != config.DeploymentPublic || cfg.RequireEmailVerification || cfg.AuthMode == config.AuthClerk {
 		return ""
 	}
 	return "cadre-api: public mode without email verification: no SMTP configured. Anyone can " +
@@ -370,6 +371,13 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	// One challenge store for every route that redeems a `POST /auth/challenge` challenge: sign-in,
 	// the device-binding routes, and machine enrolment (#995 §2).
 	challenges := challenge.New(challenge.Config{})
+	var clerkClient *clerk.Client
+	if cfg.Clerk != nil {
+		clerkClient, err = clerk.New(*cfg.Clerk)
+		if err != nil {
+			return err
+		}
+	}
 	apiHandler, err := server.New(server.Config{
 		Signer: signer,
 		// The probe is the pool's own cheapest round trip. It is bounded and cached inside
@@ -407,6 +415,8 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		// *is* process state: see internal/challenge for why that is the right place for it
 		// and what it costs when this service runs more than one replica.
 		Accounts: &server.AccountRoutes{
+			Clerk:      clerkClient,
+			ClerkOnly:  cfg.AuthMode == config.AuthClerk,
 			Verifier:   verifier,
 			Identity:   identity.NewRepository(database.Reader),
 			Issuer:     issuer,

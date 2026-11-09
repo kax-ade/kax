@@ -335,8 +335,21 @@ async fn dropping_the_registration_revokes_its_token() {
     let registration = f.tools.register("s-1", "/work").expect("registered");
     let token = bearer(&registration);
     assert!(f.tools.session_for(&token).is_some());
+    let reply = CallReply {
+        session_id: registration.tools.session_id.clone(),
+        active: Arc::clone(&registration.tools.active),
+        connection_id: "agent-tools:s-1".into(),
+        request_id: "delayed-call".into(),
+        answer: Mutex::new(None),
+    };
+    assert_eq!(cadre_fs::ReplyContext::agent_session(&reply), Some("s-1"));
+    assert!(cadre_fs::ReplyContext::invocation_active(&reply));
     drop(registration);
     assert!(f.tools.session_for(&token).is_none());
+    assert!(!cadre_fs::ReplyContext::invocation_active(&reply));
+    let rebound = f.tools.register("s-1", "/different").expect("rebound");
+    assert!(rebound.tools.active.load(Ordering::SeqCst));
+    assert!(!cadre_fs::ReplyContext::invocation_active(&reply));
 }
 
 fn bearer(registration: &Registration) -> String {

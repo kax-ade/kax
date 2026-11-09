@@ -710,6 +710,8 @@ export type RegisterResponse = z.infer<typeof RegisterResponse>;
  */
 export const AuthConfigResponse = z.object({
   emailVerificationRequired: z.boolean(),
+  localLoginEnabled: z.boolean().default(true),
+  clerkEnabled: z.boolean().default(false),
 });
 export type AuthConfigResponse = z.infer<typeof AuthConfigResponse>;
 

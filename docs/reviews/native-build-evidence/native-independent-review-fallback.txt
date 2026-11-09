@@ -1,0 +1,13 @@
+Independent fresh Codex session; inline artifacts only. Claude was attempted first but returned 503 (no available accounts).
+
+1. **P1 — Disabling the plugin can miss an admitted paid judge.**
+   Anchors: `proofs.rs::proof_action` (`judge.start`), `router.rs::guard`, `router.rs::set_enabled`.
+
+   `guard` checks enabled/generation before awaiting repository and root authorization. Disable can occur during those awaits: `proofs.stop()` sees no registered job and cancels nothing. The guard then returns, start persists `Running`, registers an uncancelled job, and submits the paid turn. The serial mutex does not coordinate with `set_enabled`. Final admission and cancellation registration need synchronization with disable.
+
+2. **P2 — Live worker joins reject valid captures from private checkouts.**
+   Anchors: `proof_join.rs::worker`, `proofs.rs::worker`, `proofs.rs::proof_action` (`proof.read` / `proof.frame`).
+
+   The worker join requires `source.directory.starts_with(scope.root)`. Under the supplied provenance contract, `scope.root` is the original requested task worktree, while `source.directory` is the actual private checkout output directory. When that private checkout lies outside the original worktree, an otherwise matching running task/session/receipt fails the join. Its preview disappears from `workers`, and requesting its frame with `taskId` is refused. The join needs to recognize verified private-checkout custody.
+
+Reviewed only the supplied artifacts; no commands or file reads.
