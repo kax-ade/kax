@@ -211,6 +211,15 @@ pub enum DaemonStatus {
         url: String,
         #[serde(rename = "canStart")]
         can_start: bool,
+        /// `daemon.lock` is still on disk and its pid is gone: the last daemon here **died** rather
+        /// than being stopped, because a clean stop removes the lock (#1368). The app restarts an
+        /// engine only on this, so a deliberate `cadre daemon stop` stays stopped.
+        #[serde(
+            rename = "uncleanExit",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
+        unclean_exit: bool,
     },
     Failed {
         url: String,
@@ -285,6 +294,11 @@ pub async fn daemon_status(options: &StatusOptions) -> Result<DaemonStatus, Fail
         tcp_timeout_ms: options.tcp_timeout_ms,
         info_timeout_ms: options.info_timeout_ms,
         resolve_conflict: options.resolve_conflict.unwrap_or(true),
+        lock_holder: lock.as_ref().map(|record| crate::probe::LockHolder {
+            pid: i64::from(record.pid),
+            port: record.port,
+            alive: pid_alive(i64::from(record.pid)),
+        }),
     })
     .await
     .map_err(Failure::unknown)?;
@@ -293,6 +307,12 @@ pub async fn daemon_status(options: &StatusOptions) -> Result<DaemonStatus, Fail
         ProbeResult::Stopped { url } => DaemonStatus::Stopped {
             url,
             can_start: true,
+            // Read again *after* the probe: a daemon that stopped cleanly while the probe ran has
+            // removed its lock since the read above, and must not read as a death (review).
+            unclean_exit: cadred::lock::read_lock_record(&target.state_dir).is_some_and(|record| {
+                !pid_alive(i64::from(record.pid))
+                    && stopping_pid(&target.state_dir) != Some(i64::from(record.pid))
+            }),
         },
         ProbeResult::Failed {
             url,
@@ -556,7 +576,7 @@ fn spawn_detached(
     options: &StartOptions,
     target: &ResolvedTarget,
 ) -> Result<std::process::Child, Failure> {
-    let mut command = std::process::Command::new(exe);
+    let mut command = cadre_process::command(exe);
     command.arg("up");
     command.args(["--port", &target.port.to_string()]);
     // Always passed, never left to the environment: the child is detached and inherits whatever
@@ -858,6 +878,7 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
         DaemonStatus::Stopped {
             url: target.url.clone(),
             can_start: false,
+            unclean_exit: false,
         }
     } else {
         daemon_status(&StatusOptions {
@@ -868,6 +889,55 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
         })
         .await?
     };
+
+    // A CADRE daemon that holds its port and has stopped answering (#1368). It cannot be asked to
+    // shut down, so it is ended, and `daemon.log` says who ended it and why: the daemon itself has
+    // no chance to (#1369).
+    if let DaemonStatus::Failed {
+        kind: DaemonErrorKind::Unresponsive,
+        conflict: Some(owner),
+        ..
+    } = &status
+    {
+        // Gated on the lock's origin when the lock names this pid; otherwise there is no origin to
+        // read, and only an unrestricted caller (`cadre daemon stop`, the app) may proceed.
+        let origin = lock
+            .as_ref()
+            .filter(|record| i64::from(record.pid) == owner.pid)
+            .map(|record| DaemonOrigin {
+                started_by: record.started_by,
+                nonce: record.nonce.clone(),
+            });
+        let permitted = match &origin {
+            Some(origin) => can_stop_daemon(origin, &options.gate),
+            None => options.gate.unrestricted,
+        };
+        // Killed only when the OS itself named a cadre binary on the port. A lock-only
+        // identification could be a reused pid, and ending a stranger is not ours to do (§7.7).
+        if !crate::probe::is_cadre_process_name(&owner.process_name) {
+            return Err(status.as_failure().expect("a failed status is a failure"));
+        }
+        if !permitted {
+            return Err(origin.map_or_else(
+                || status.as_failure().expect("a failed status is a failure"),
+                |origin| not_stoppable(&origin, owner.pid),
+            ));
+        }
+        log_forced_stop(
+            &state_dir,
+            owner.pid,
+            "it holds its port but did not answer daemon.info",
+        );
+        let killed_lock = mark_deliberate_stop(&state_dir, owner.pid);
+        force_kill(&state_dir, owner.pid).await;
+        release_killed_lock(&state_dir, owner.pid, killed_lock.as_deref()).await;
+        return Ok(StopResult {
+            stopped: true,
+            method: StopMethod::Force,
+            reason: Some("unresponsive".to_string()),
+            pid: Some(owner.pid),
+        });
+    }
 
     // Something that is not a CADRE daemon holds the port. Killing it is not ours to do (§7.7).
     if let Some(failure) = status.as_failure() {
@@ -902,7 +972,15 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
         }
         let (host, port) = parse_daemon_url(&target.url).map_err(Failure::unknown)?;
         if !options.force {
-            request_shutdown(&target.url, token.as_deref()).await;
+            // The token travels with the nonce of the boot it belongs to, so the shutdown connection
+            // re-proves the listener rather than trusting the probe a moment ago (#995 §1).
+            let credentials = token
+                .clone()
+                .map(|token| cadre_transport::LoopbackCredentials {
+                    token,
+                    boot_nonce: Some(info.nonce.clone()),
+                });
+            request_shutdown(&target.url, credentials.as_ref()).await;
             if wait_for_port_free(&host, port, timeout_ms).await {
                 return Ok(StopResult {
                     stopped: true,
@@ -912,7 +990,18 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
                 });
             }
         }
-        force_kill(info.pid).await;
+        log_forced_stop(
+            &state_dir,
+            info.pid,
+            if options.force {
+                "--force was given"
+            } else {
+                "it did not exit within the stop timeout after daemon.shutdown"
+            },
+        );
+        let killed_lock = mark_deliberate_stop(&state_dir, info.pid);
+        force_kill(&state_dir, info.pid).await;
+        release_killed_lock(&state_dir, info.pid, killed_lock.as_deref()).await;
         return Ok(StopResult {
             stopped: true,
             method: StopMethod::Force,
@@ -933,7 +1022,14 @@ pub async fn stop_daemon(options: &StopOptions) -> Result<StopResult, Failure> {
             if !can_stop_daemon(&origin, &options.gate) {
                 return Err(not_stoppable(&origin, pid));
             }
-            force_kill(pid).await;
+            log_forced_stop(
+                &state_dir,
+                pid,
+                "its socket is unreachable but its process is alive",
+            );
+            let killed_lock = mark_deliberate_stop(&state_dir, pid);
+            force_kill(&state_dir, pid).await;
+            release_killed_lock(&state_dir, pid, killed_lock.as_deref()).await;
             return Ok(StopResult {
                 stopped: true,
                 method: StopMethod::Force,
@@ -969,8 +1065,88 @@ fn foreign_daemon_on_lock_port(state_dir: &Path, port: u16, pid: i64) -> Failure
     )
 }
 
+/// Record a forced stop in the daemon's own log, **before** the kill (#1369).
+///
+/// A killed process writes nothing, so without this the log of a daemon ended by `daemon stop`'s
+/// fallback stops mid-sentence, and the next reader cannot tell that from a crash. Best-effort, like
+/// every write to that file: a log that cannot be opened must not stop the stop.
+fn log_forced_stop(state_dir: &Path, pid: i64, why: &str) {
+    write_control_log(
+        state_dir,
+        crate::log_sink::LogLevel::Warn,
+        &format!("force-stopping the daemon (pid {pid}) from `cadre daemon stop`: {why}"),
+    );
+}
+
+/// One line in the daemon's log, written from the CLI. Best-effort, like every write to that file.
+fn write_control_log(state_dir: &Path, level: crate::log_sink::LogLevel, message: &str) {
+    // Not mirrored to the console: `daemon stop --json` owns stdout, and the result says it forced.
+    if let Ok(mut sink) = crate::log_sink::FileLogSink::open_at(
+        cadred::paths::log_path(state_dir),
+        crate::log_sink::DEFAULT_MAX_BYTES,
+        crate::log_sink::DEFAULT_GENERATIONS,
+        false,
+    ) {
+        sink.write(level, "cadre-control", message);
+    }
+}
+
+/// The marker a forced stop writes **before** it kills (review of #1368): `<state>/daemon.stopping`.
+fn stopping_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("daemon.stopping")
+}
+
+/// The pid a forced stop is ending, if one is in progress or left its marker.
+fn stopping_pid(state_dir: &Path) -> Option<i64> {
+    std::fs::read_to_string(stopping_path(state_dir))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// Say that the coming kill is deliberate, and return the nonce of the lock it will orphan.
+///
+/// A forced stop is still a stop the user asked for. Between the kill and [`release_killed_lock`]
+/// a status poll would otherwise see a lock whose pid is dead and report `uncleanExit`, and an app
+/// watching the daemon would restart what a terminal just ended. The marker names the pid, so a
+/// later death of a *different* daemon is still reported. Best-effort: without it the window is
+/// only as wide as the kill.
+fn mark_deliberate_stop(state_dir: &Path, pid: i64) -> Option<String> {
+    let _ = std::fs::write(stopping_path(state_dir), pid.to_string());
+    cadred::lock::read_lock_record(state_dir)
+        .filter(|record| i64::from(record.pid) == pid)
+        .map(|record| record.nonce)
+}
+
+/// Remove the lock a daemon this stop just killed left behind, then the marker.
+///
+/// Only the lock **this kill orphaned**: its nonce is compared again immediately before the
+/// unlink, so a successor that has since taken the directory keeps its lock. What remains is the
+/// read-then-unlink window, the same check-then-act `cadred::lock` documents for reaping (residual
+/// hole 2), and it needs a start racing a stop within the same instant.
+async fn release_killed_lock(state_dir: &Path, pid: i64, nonce: Option<&str>) {
+    // A killed process can still read as alive until it is reaped, so give it a moment.
+    let deadline = Instant::now() + Duration::from_millis(KILLED_LOCK_WAIT_MS);
+    while pid_alive(pid) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if !pid_alive(pid) {
+        if let (Some(nonce), Some(record)) = (nonce, cadred::lock::read_lock_record(state_dir)) {
+            if record.nonce == nonce {
+                let _ = std::fs::remove_file(cadred::paths::lock_path(state_dir));
+            }
+        }
+        // Left in place while the pid lives on, so it keeps reading as deliberate.
+        let _ = std::fs::remove_file(stopping_path(state_dir));
+    }
+}
+
+/// How long [`release_killed_lock`] waits for a killed daemon to be gone.
+const KILLED_LOCK_WAIT_MS: u64 = 3_000;
+
 /// Best-effort: the ack is a courtesy, and the port going quiet is the actual proof.
-async fn request_shutdown(url: &str, token: Option<&str>) {
+async fn request_shutdown(url: &str, credentials: Option<&cadre_transport::LoopbackCredentials>) {
     let client = TransportClient::new(
         url.to_string(),
         TransportClientOptions {
@@ -988,13 +1164,29 @@ async fn request_shutdown(url: &str, token: Option<&str>) {
     }));
     let _acked = tokio::time::timeout(Duration::from_millis(SHUTDOWN_ACK_TIMEOUT_MS), async {
         client.connect().await.ok()?;
-        client.send(&ClientCommand::ClientHello(ClientHello {
+        let hello = ClientHello {
             name: "cadre-control".into(),
             protocol_version: None,
-            token: token.map(str::to_string),
+            token: None,
             r#type: ClientHello::TYPE.to_string(),
             user_id: "cadre-control".into(),
-        }));
+        };
+        match credentials {
+            // A listener that cannot prove it is the daemon gets neither the token nor the
+            // shutdown; the caller's port-free wait then falls through to its forced path.
+            Some(credentials) => {
+                cadre_transport::present_loopback_token(
+                    &client,
+                    url,
+                    credentials,
+                    hello,
+                    SHUTDOWN_ACK_TIMEOUT_MS,
+                )
+                .await
+                .ok()?;
+            }
+            None => client.send(&ClientCommand::ClientHello(hello)),
+        }
         client.send(&ClientCommand::DaemonShutdownCmd(DaemonShutdownCmd {
             r#type: DaemonShutdownCmd::TYPE.to_string(),
         }));
@@ -1030,19 +1222,20 @@ async fn wait_for_port_free(host: &str, port: u16, timeout_ms: u64) -> bool {
 /// graceful stop there and killing an *agent CLI* mid-write truncates a transcript. That reasoning
 /// does not transfer: the target here is a daemon that has already been asked to leave and did not,
 /// and `taskkill` is the documented §7.5 fallback for exactly it.
-async fn force_kill(pid: i64) {
+async fn force_kill(state_dir: &Path, pid: i64) {
     if pid <= 0 {
         return;
     }
     if cfg!(windows) {
         let _ = run_quiet(
+            state_dir,
             "taskkill",
             &["/PID".into(), pid.to_string(), "/T".into(), "/F".into()],
         )
         .await;
         return;
     }
-    if run_quiet("kill", &["-TERM".into(), pid.to_string()])
+    if run_quiet(state_dir, "kill", &["-TERM".into(), pid.to_string()])
         .await
         .is_none()
     {
@@ -1056,21 +1249,46 @@ async fn force_kill(pid: i64) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     // Exited between the check and the signal is fine; `kill` simply reports no such process.
-    let _ = run_quiet("kill", &["-KILL".into(), pid.to_string()]).await;
+    let _ = run_quiet(state_dir, "kill", &["-KILL".into(), pid.to_string()]).await;
 }
 
 /// `Some(())` when the command ran and succeeded.
-async fn run_quiet(program: &str, args: &[String]) -> Option<()> {
-    let mut command = tokio::process::Command::new(program);
-    command.args(args);
+///
+/// **Nothing the child prints reaches this process's stdout** (#1546). `daemon stop --json` owns
+/// stdout, and an inherited one let `taskkill`'s `SUCCESS: The process with PID … has been
+/// terminated.` land ahead of the JSON, so the desktop app and every script reading the result
+/// failed to parse it on exactly the forced path. Both streams are captured instead, and whatever
+/// the child said goes into `daemon.log` beside the forced-stop line that explains it.
+async fn run_quiet(state_dir: &Path, program: &str, args: &[String]) -> Option<()> {
+    let mut command = cadre_process::tokio_command(program);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     // CREATE_NO_WINDOW, so a force-kill never flashes a console at the user.
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
-    let status = tokio::time::timeout(Duration::from_secs(10), command.kill_on_drop(true).status())
+    let output = tokio::time::timeout(Duration::from_secs(10), command.kill_on_drop(true).output())
         .await
         .ok()?
         .ok()?;
-    status.success().then_some(())
+    let said = child_output_line(program, &output.stdout, &output.stderr);
+    if let Some(line) = said {
+        write_control_log(state_dir, crate::log_sink::LogLevel::Info, &line);
+    }
+    output.status.success().then_some(())
+}
+
+/// What a helper printed, as one log line naming it, or `None` when it printed nothing.
+fn child_output_line(program: &str, stdout: &[u8], stderr: &[u8]) -> Option<String> {
+    let text = [stdout, stderr]
+        .iter()
+        .map(|bytes| String::from_utf8_lossy(bytes).trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!text.is_empty()).then(|| format!("`{program}` said: {text}"))
 }
 
 fn pid_alive(pid: i64) -> bool {
@@ -1098,8 +1316,16 @@ pub struct RestartOptions {
 pub async fn restart_daemon(options: &RestartOptions) -> Result<StartResult, Failure> {
     restart_with(
         options,
-        |stop| async move { stop_daemon(&stop).await },
-        |start| async move { start_daemon_detached(&start).await },
+        /*
+          **Each half boxed onto the heap.** The CLI polls this on its main thread, whose stack is
+          1 MiB on Windows, and by 0.2.24 a debug build overflowed it in the poll chain under the
+          unboxed halves ("thread 'main' has overflowed its stack", the Windows nightly's
+          `restart_*` cases), while `daemon start` and `daemon stop` alone still fitted. Boxing
+          took restart's own future from 13,568 bytes to 760 and the poll chain under 1 MiB
+          (reproduced and fixed on macOS with `ulimit -s 1024`). The size test below pins it.
+        */
+        |stop| async move { Box::pin(stop_daemon(&stop)).await },
+        |start| async move { Box::pin(start_daemon_detached(&start)).await },
     )
     .await
 }
@@ -1390,6 +1616,7 @@ mod tests {
         let stopped = serde_json::to_value(DaemonStatus::Stopped {
             url: "ws://x".into(),
             can_start: true,
+            unclean_exit: false,
         })
         .expect("serialize");
         assert_eq!(stopped["state"], "stopped");
@@ -1430,6 +1657,34 @@ mod tests {
         assert_eq!(json["method"], "none");
         assert_eq!(json["reason"], "not-running");
         assert!(json.get("pid").is_none());
+    }
+
+    /// #1546: `taskkill` prints `SUCCESS: …` on success, and `daemon stop --json` owns stdout. What
+    /// a force-kill helper says has to be captured, not inherited, and it goes to `daemon.log`.
+    #[tokio::test]
+    async fn a_kill_helpers_output_goes_to_the_daemon_log_and_not_to_stdout() {
+        let dir = temp_dir("helper-output");
+        let marker = "helper-said-this-1546";
+        let (program, args): (&str, Vec<String>) = if cfg!(windows) {
+            ("cmd", vec!["/C".into(), "echo".into(), marker.into()])
+        } else {
+            ("echo", vec![marker.into()])
+        };
+        assert_eq!(run_quiet(&dir, program, &args).await, Some(()));
+        let log = std::fs::read_to_string(cadred::paths::log_path(&dir)).unwrap_or_default();
+        assert!(
+            log.contains(&format!("`{program}` said: {marker}")),
+            "the helper's output is not in daemon.log: {log:?}"
+        );
+    }
+
+    #[test]
+    fn a_helper_that_printed_nothing_logs_nothing() {
+        assert_eq!(child_output_line("kill", b"", b" \n"), None);
+        assert_eq!(
+            child_output_line("taskkill", b"SUCCESS: done\r\n", b"warn\n").as_deref(),
+            Some("`taskkill` said: SUCCESS: done\nwarn")
+        );
     }
 
     #[tokio::test]
@@ -1510,6 +1765,57 @@ mod tests {
         .expect("write lock");
     }
 
+    /// #1368 review: a lock whose pid is dead reads as a death, unless a forced stop said it was
+    /// ending that pid, in which case it is deliberate and the app must not restart it.
+    #[tokio::test]
+    async fn a_dead_lock_is_an_unclean_exit_unless_a_forced_stop_marked_it() {
+        let dir = temp_dir("unclean-exit");
+        // A port nothing listens on, from the shared allocator: a port bound to `127.0.0.1:0` and
+        // released was in the ephemeral range, and in nightly run 40822461864 something was
+        // accepting on it by the time the status probe dialled it (#1546).
+        let port = cadre_test_ports::free_port();
+        let mut record = lock_on(port);
+        // pid 0 is never a live user process.
+        record.pid = 0;
+        write_lock(&dir, &record);
+        let status = || async {
+            daemon_status(&StatusOptions {
+                target: DaemonTarget {
+                    state_dir: Some(dir.clone()),
+                    port: Some(port),
+                    ..Default::default()
+                },
+                resolve_conflict: Some(false),
+                ..Default::default()
+            })
+            .await
+            .expect("status")
+        };
+        let unclean = |status: &DaemonStatus| match status {
+            DaemonStatus::Stopped { unclean_exit, .. } => *unclean_exit,
+            other => panic!("expected stopped, got {other:?}"),
+        };
+        assert!(
+            unclean(&status().await),
+            "a lock left by a dead pid is a death"
+        );
+
+        mark_deliberate_stop(&dir, 0);
+        assert!(
+            !unclean(&status().await),
+            "a marked pid was stopped on purpose"
+        );
+
+        // The marker names one pid; another daemon's death is still a death.
+        record.pid = 999_999_999;
+        write_lock(&dir, &record);
+        assert!(unclean(&status().await));
+
+        // And with the lock removed, a stop is clean whatever the marker says.
+        std::fs::remove_file(cadred::paths::lock_path(&dir)).expect("rm");
+        assert!(!unclean(&status().await));
+    }
+
     fn stopped_nothing() -> StopResult {
         StopResult {
             stopped: false,
@@ -1524,9 +1830,26 @@ mod tests {
             status: DaemonStatus::Stopped {
                 url: "ws://x".into(),
                 can_start: true,
+                unclean_exit: false,
             },
             pid: None,
         }
+    }
+
+    /// Restart's two halves stay boxed (see [`restart_daemon`]). A **proxy**: the overflow itself is
+    /// in the stack frames a debug build uses while polling the unboxed chain, which no unit test
+    /// can measure, and the future's own size is only its visible symptom -- 760 bytes boxed against
+    /// 13,568 unboxed when this was written. The behaviour is covered by the Windows nightly's
+    /// `restart_*` cases in `tests/daemon_lifecycle.rs`, and reproduces on macOS under
+    /// `ulimit -s 1024`.
+    #[test]
+    fn restarts_future_keeps_its_halves_off_the_stack() {
+        let options = RestartOptions::default();
+        let size = std::mem::size_of_val(&restart_daemon(&options));
+        assert!(
+            size < 4 * 1024,
+            "restart's future is {size} bytes: is a half unboxed again?"
+        );
     }
 
     #[tokio::test]
@@ -1574,11 +1897,11 @@ mod tests {
     /// but not yet exited.
     fn lingering_process() -> std::process::Child {
         let mut command = if cfg!(windows) {
-            let mut command = std::process::Command::new("ping");
+            let mut command = cadre_process::command("ping");
             command.args(["-n", "60", "127.0.0.1"]);
             command
         } else {
-            let mut command = std::process::Command::new("sleep");
+            let mut command = cadre_process::command("sleep");
             command.arg("60");
             command
         };

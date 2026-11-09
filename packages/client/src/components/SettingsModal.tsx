@@ -1,5 +1,4 @@
 import { useState } from "react";
-import type { Vendor } from "@cadre/protocol";
 import { Modal } from "./Modal.js";
 import { cn } from "../lib/utils.js";
 import { AppearanceSettings } from "./settings/AppearanceSettings.js";
@@ -9,11 +8,7 @@ import { KeybindingsSettings } from "./settings/KeybindingsSettings.js";
 import { AccountSettings } from "./settings/AccountSettings.js";
 import { ExperimentsSettings } from "./settings/ExperimentsSettings.js";
 import { AboutSettings } from "./settings/AboutSettings.js";
-import { MachineSectionBody } from "./machine/MachineSectionBody.js";
-import { GeneralSection } from "./machine/GeneralSection.js";
-import { DAEMON_SECTIONS, EXPERIMENTAL_VENDORS, PROVIDER_VENDORS, VENDOR_LABELS, type MachineSettingsSection } from "./machine/sections.js";
-import { MachineProviderIcon } from "./ProviderIcon.js";
-import { ExperimentalBadge } from "./ExperimentalBadge.js";
+import { openMachineSettings } from "./workspacePages/route.js";
 import { Button } from "./ui/button.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { useSessionState } from "../react/context.js";
@@ -24,20 +19,19 @@ import { EYEBROW } from "./ui/typography.js";
 import { NAV_ROW, navRowState } from "./ui/nav.js";
 import { X } from "lucide-react";
 import { QuickSetupButton } from "./settings/QuickSetupButton.js";
+import { GearZeroAutomaticSettings } from "./settings/GearZeroAutomaticSettings.js";
 import { SettingsSectionPicker } from "./settings/SettingsSectionPicker.js";
 
 /**
  * Which page of app settings a caller asks for.
  *
- * Two values are **aliases**, kept rather than removed because callers pass them and every one of
- * them still means what it meant:
+ * Four values are **aliases**, kept rather than removed so an older caller still lands somewhere:
  *
- * - `connection` (design 2026-09-06 §3) is what `AppShell`'s daemon routes, the home page and the
- *   daemon panel pass, and every one means "take me to the daemon" -- which is `engine`.
- * - `node` (design 2026-09-07 §D4) was Node.js as a page of its own under This machine. It is the
- *   same page, now one of this machine's sections rather than a peer of Engine, so the value lands on
- *   `machine` with the Node.js section open. `providers` is the same shape for the Providers group,
- *   landing on Claude, which is where the machine page's rail lands too.
+ * - `connection` (design 2026-09-06 §3) is what `AppShell`'s daemon routes and the daemon panel
+ *   pass, and every one means "take me to the daemon" -- which is `engine`.
+ * - `machine`, `node` and `providers` named This machine's own sections, which are the Machine
+ *   settings dialog's alone now (owner, 2026-10-20). They land on Engine, the one page App settings'
+ *   This machine group still has; a caller that wants a machine section opens that dialog instead.
  *
  * See {@link normalizeSection}.
  */
@@ -46,27 +40,27 @@ export type SettingsSection =
   | "connection" | "node" | "providers";
 
 /** The pages that really exist. The aliases are not among them. */
-export type SettingsPage = Exclude<SettingsSection, "connection" | "node" | "providers">;
+export type SettingsPage = Exclude<SettingsSection, "connection" | "node" | "providers" | "machine">;
 
-/** Where a caller lands: the page, and for `machine` which of its sections. */
+/** Where a caller lands. */
 export interface SettingsPlace {
   readonly page: SettingsPage;
-  readonly section: MachineSettingsSection;
 }
 
 /**
- * Resolve what a caller asked for to a page that exists, and the section it opens on.
+ * Resolve what a caller asked for to a page that exists.
  *
  * Exported so it can be tested as the compatibility seam it is: the callers above must keep landing
  * where they meant to, and a test that only mounted the dialog would not say which value took them
- * there. The section defaults to General for every page but the Node.js alias, because that is where
- * the machine rail lands too.
+ * there.
  */
 export function normalizeSection(section: SettingsSection): SettingsPlace {
-  if (section === "connection") return { page: "engine", section: "general" };
-  if (section === "node") return { page: "machine", section: "node" };
-  if (section === "providers") return { page: "machine", section: "providers" };
-  return { page: section, section: "general" };
+  if (section === "connection") return { page: "engine" };
+  // This machine's own sections are the Machine settings dialog now (owner, 2026-10-20); App
+  // settings keeps the engine, and its This machine group's door opens the dialog. The three
+  // aliases that used to land on those sections land on the group's one page, Engine.
+  if (section === "machine" || section === "node" || section === "providers") return { page: "engine" };
+  return { page: section };
 }
 
 /**
@@ -83,7 +77,7 @@ const SECTIONS = [
 ] as const satisfies readonly { id: SettingsPage; labelKey: MessageKey }[];
 
 /** Every ungrouped page's label, for the header above the open one. */
-const LABELS: Record<Exclude<SettingsPage, "machine">, MessageKey> = {
+const LABELS: Record<SettingsPage, MessageKey> = {
   engine: "settings.modal.engine",
   appearance: "settings.modal.appearance",
   notifications: "settings.modal.notifications",
@@ -100,7 +94,7 @@ const row = (here: boolean, indent: "none" | "group" | "nested") =>
 export function SettingsModal({
   open,
   onClose,
-  initialSection = "machine",
+  initialSection = "engine",
 }: {
   open: boolean;
   onClose: () => void;
@@ -109,16 +103,6 @@ export function SettingsModal({
   const t = useT();
   const platform = usePlatform();
   const [page, setPage] = useState<SettingsPage>(normalizeSection(initialSection).page);
-  /**
-   * Which of this machine's sections is open, and which agent's page under Providers.
-   *
-   * The same pair `MachineSettingsPage` keeps, for the same reason: `ProvidersSection` stays at one
-   * position in the tree while `vendor` moves, so React keeps the one instance -- and with it the one
-   * `machine.providers.read` the whole group needs. Encoding the vendor in the section would remount
-   * on every rail click and ask the machine again each time.
-   */
-  const [machineSection, setMachineSection] = useState<MachineSettingsSection>(normalizeSection(initialSection).section);
-  const [vendor, setVendor] = useState<Vendor>("claude");
   /**
    * Follow the section a caller opens on **during render**, not in an effect.
    *
@@ -148,35 +132,21 @@ export function SettingsModal({
     if (open) {
       const place = normalizeSection(initialSection);
       setPage(place.page);
-      setMachineSection(place.section);
     }
   }
 
   /*
-    The subject of This machine: the box this window runs on, as the local roster names it. The one
-    place these features still ask which box that is (design 2026-09-07 §D5) -- the machine page
-    never needs to, because every machine's settings are on that machine's own page.
+    The subject of This machine: the box this window runs on, as the local roster names it. Its
+    settings are the Machine settings dialog; this entry opens it, and `AppShell` closes this one.
   */
   const localMachineId = useLocalMachineId();
   const localMachineName = useSessionState((s) =>
     localMachineId === undefined ? undefined : s.contexts.get(LOCAL_CONTEXT_ID)?.machines.get(localMachineId)?.name,
   );
-
-  const onMachine = page === "machine";
-  const onProviders = onMachine && machineSection === "providers";
-  const crumb = onMachine
-    ? onProviders
-      ? t("settings.modal.thisMachineProviderCrumb", { vendor: VENDOR_LABELS[vendor] })
-      : t("settings.modal.thisMachineCrumb", { page: t(DAEMON_SECTIONS.find((s) => s.id === machineSection)?.labelKey ?? "settings.modal.engine") })
-    : page === "engine"
-      ? t("settings.modal.thisMachineCrumb", { page: t(LABELS.engine) })
-      : t(LABELS[page]);
-
-  const openMachine = (section: MachineSettingsSection, agent?: Vendor) => {
-    setPage("machine");
-    setMachineSection(section);
-    if (agent !== undefined) setVendor(agent);
-  };
+  const openThisMachine = localMachineId === undefined
+    ? undefined
+    : () => openMachineSettings({ machineId: localMachineId, machineName: localMachineName ?? localMachineId, section: "general" });
+  const crumb = page === "engine" ? t("settings.modal.thisMachineCrumb", { page: t(LABELS.engine) }) : t(LABELS[page]);
 
   return (
     <Modal open={open} title={t("settings.modal.title")} onClose={onClose}>
@@ -189,17 +159,14 @@ export function SettingsModal({
           <div className="px-2 pb-2 text-sm font-semibold">{t("settings.modal.title")}</div>
 
           {/*
-            The group, and what is in it (design 2026-09-07 §D4): the engine on this box, then the
-            sections of this box's configuration -- the *same* sections its Machine Settings page
-            draws, from the same list, for the same machine. A heading rather than a row, as the
-            machine page's Providers group is: the parent has nothing of its own to show, so the
-            children carry `aria-current`.
+            The group: the engine on this box, and a door to this box's Machine settings. Its own
+            sections (General, Node.js, Agents, Prompt enhancement) used to be drawn here too; they
+            are the Machine settings dialog's alone now (owner, 2026-10-20), so the door opens that
+            dialog and `AppShell` closes this one -- one dialog at a time. A heading rather than a
+            row, as before: the parent has nothing of its own to show.
 
-            General leads the list. Engine recovery routes still open Engine directly.
-
-            Indented rather than badged, exactly as the machine page's Providers group is: the rail
-            stays well short of scrolling at `w-44`, so the structure can be spatial rather than a
-            disclosure the reader has to open.
+            Indented rather than badged: the rail stays well short of scrolling at `w-44`, so the
+            structure can be spatial rather than a disclosure the reader has to open.
           */}
           <div
             id="settings-this-machine-group"
@@ -210,60 +177,23 @@ export function SettingsModal({
           <div role="group" aria-labelledby="settings-this-machine-group" className="flex flex-col gap-0.5">
             <button
               type="button"
-              aria-current={onMachine && machineSection === "general" ? "page" : undefined}
-              className={row(onMachine && machineSection === "general", "group")}
-              onClick={() => openMachine("general")}
-            >
-              {t("machine.settings.general")}
-            </button>
-            <button
-              type="button"
               aria-current={page === "engine" ? "page" : undefined}
               className={row(page === "engine", "group")}
               onClick={() => setPage("engine")}
             >
               {t("settings.modal.engine")}
             </button>
-            {DAEMON_SECTIONS.filter((s) => s.id !== "general").map((s) =>
-              s.id === "providers" ? (
-                <div key={s.id} className="pt-1">
-                  <div
-                    id="settings-providers-group"
-                    className={`${EYEBROW} pl-5 pr-2 py-1`}
-                  >
-                    {t(s.labelKey)}
-                  </div>
-                  <div role="group" aria-labelledby="settings-providers-group" className="flex flex-col gap-0.5">
-                    {PROVIDER_VENDORS.map((candidate) => {
-                      const here = onProviders && candidate === vendor;
-                      return (
-                        <button
-                          key={candidate}
-                          type="button"
-                          aria-current={here ? "page" : undefined}
-                          className={cn(row(here, "nested"), "flex items-center gap-1.5")}
-                          onClick={() => openMachine("providers", candidate)}
-                        >
-                          <MachineProviderIcon machineId={localMachineId ?? ""} vendor={candidate} />{VENDOR_LABELS[candidate]}
-                          {/* The space is for the accessible name ("Gemini Experimental"); flex drops it visually. */}
-                          {EXPERIMENTAL_VENDORS.has(candidate) ? <>{" "}<ExperimentalBadge /></> : null}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : (
-                <button
-                  key={s.id}
-                  type="button"
-                  aria-current={onMachine && machineSection === s.id ? "page" : undefined}
-                  className={row(onMachine && machineSection === s.id, "group")}
-                  onClick={() => openMachine(s.id)}
-                >
-                  {t(s.labelKey)}
-                </button>
-              ),
-            )}
+            {/* A door, not a page: this machine's settings are their own dialog, which replaces this one. */}
+            <button
+              type="button"
+              data-settings-open-machine=""
+              {...(openThisMachine ? {} : { "aria-disabled": true, "aria-describedby": "settings-open-machine-reason", title: t("settings.modal.noLocalMachine") })}
+              className={cn(row(false, "group"), !openThisMachine && "cursor-default opacity-50")}
+              onClick={() => openThisMachine?.()}
+            >
+              {t("settings.modal.machineSettings")}
+            </button>
+            {openThisMachine ? null : <span id="settings-open-machine-reason" className="sr-only">{t("settings.modal.noLocalMachine")}</span>}
           </div>
 
           {/* The colours are the ones this rail already had: `bg-accent` for the selected row,
@@ -288,19 +218,16 @@ export function SettingsModal({
         </nav>
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center justify-between px-4 py-2">
-            {/* A breadcrumb on the grouped pages, because "Engine" or "General" alone would not say
-                which of the three settings scopes this is. The machine page's Providers header does
-                the same. */}
-            <span className="settings-breadcrumb flex min-w-0 items-center gap-1.5 text-sm font-medium">{onProviders ? <MachineProviderIcon machineId={localMachineId ?? ""} vendor={vendor} /> : null}<span className="truncate">{crumb}</span></span>
+            {/* A breadcrumb on the grouped page, because "Daemon" alone would not say it is this
+                machine's engine rather than an app-wide setting. */}
+            <span className="settings-breadcrumb flex min-w-0 items-center gap-1.5 text-sm font-medium"><span className="truncate">{crumb}</span></span>
             <SettingsSectionPicker
-              value={onMachine ? onProviders ? `providers:${vendor}` : `machine:${machineSection}` : page}
+              value={page}
               label={t("settings.modal.navAria")}
               choices={[
-                { value: "machine:general", label: t("settings.modal.thisMachineCrumb", { page: t("machine.settings.general") }), onSelect: () => openMachine("general") },
                 { value: "engine", label: t("settings.modal.thisMachineCrumb", { page: t(LABELS.engine) }), onSelect: () => setPage("engine") },
-                ...DAEMON_SECTIONS.filter((s) => s.id !== "general").flatMap((s) => s.id === "providers"
-                  ? PROVIDER_VENDORS.map((candidate) => ({ value: `providers:${candidate}`, label: t("settings.modal.thisMachineProviderCrumb", { vendor: VENDOR_LABELS[candidate] }), onSelect: () => openMachine("providers", candidate) }))
-                  : [{ value: `machine:${s.id}`, label: t("settings.modal.thisMachineCrumb", { page: t(s.labelKey) }), onSelect: () => openMachine(s.id) }]),
+                // Offered only when it can open: a picker option has no way to say why it cannot.
+                ...(openThisMachine ? [{ value: "machine-settings", label: t("settings.modal.machineSettings"), onSelect: openThisMachine }] : []),
                 ...SECTIONS.map((s) => ({ value: s.id, label: t(s.labelKey), onSelect: () => setPage(s.id) })),
               ]}
             />
@@ -310,30 +237,11 @@ export function SettingsModal({
           </div>
           <div className="settings-content scrollbar-monaco min-h-0 flex-1 overflow-y-auto p-4">
             {page === "engine" ? <EngineSettings /> : null}
-            {/*
-              This box's sections, or -- with no local machine to be about (the web build, a daemon
-              that has not connected) -- one sentence saying so and pointing at Engine, which is where
-              that is fixed. A rail entry must never open onto a header and a close button.
-            */}
-            {onMachine ? (
-              localMachineId === undefined ? (
-                <p className="text-sm text-muted-foreground">{t("settings.modal.noLocalMachine")}</p>
-              ) : machineSection === "general" ? (
-                <GeneralSection machineId={localMachineId} machineName={localMachineName ?? localMachineId} />
-              ) : (
-                <MachineSectionBody
-                  machineId={localMachineId}
-                  machineName={localMachineName ?? localMachineId}
-                  section={machineSection}
-                  vendor={vendor}
-                />
-              )
-            ) : null}
-            {onMachine && machineSection === "general" && platform.hasLocalDaemon ? <div className="mt-6 border-t pt-4"><QuickSetupButton /></div> : null}
+            {page === "engine" && platform.hasLocalDaemon ? <div className="mt-6 border-t pt-4"><QuickSetupButton /></div> : null}
             {page === "appearance" ? <AppearanceSettings /> : null}
             {page === "notifications" ? <NotificationSettings /> : null}
             {page === "keybindings" ? <KeybindingsSettings /> : null}
-            {page === "account" ? <AccountSettings /> : null}
+            {page === "account" ? <><AccountSettings /><GearZeroAutomaticSettings /></> : null}
             {page === "experiments" ? <ExperimentsSettings /> : null}
             {page === "about" ? <AboutSettings /> : null}
           </div>

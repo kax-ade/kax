@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { MachinePluginStateMsg } from "@cadre/protocol";
 import { pluginHeaderActions, pluginWidgetActions } from "./pluginHeaderActions.js";
+import { BUNDLED_PLUGINS_PRESENT } from "../test-support/bundledPlugins.js";
 
 const PET_PALETTE = {
   bg: "#111111", surface: "#222222", fg: "#eeeeee", muted: "#aaaaaa", border: "#eeeeee",
@@ -91,7 +92,7 @@ describe("pluginHeaderActions", () => {
    * The counterpart rule for widgets: `app`-level, so the bundled manifests and the installed set
    * alone decide -- no roster, no machine, feeding the header's checkboxes and the widget layer.
    */
-  it("offers a widget action per widget contribution of an installed bundled plugin, and none for editors or uninstalled plugins", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("offers a widget action per widget contribution of an installed bundled plugin, and none for editors or uninstalled plugins", () => {
     expect(pluginWidgetActions(["cadre.asset-studio", "cadre.desktop-pet"])).toEqual([
       { pluginId: "cadre.desktop-pet", contributionId: "cadre.desktop-pet.widget", title: "Desktop Pet" },
     ]);

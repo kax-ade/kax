@@ -28,21 +28,23 @@
     "check:official-relay-url": "node scripts/check-official-relay-url.mjs",
     "check:third-party-notices": "node scripts/third-party-notices.mjs --check",
     "check:doc-links": "node scripts/check-doc-links.mjs",
+    "check:changelog": "node packages/client/scripts/changelog-cli.mjs check",
+    "check:atif-harbor": "node scripts/check-atif-harbor.mjs",
     "test:scripts": "node --test scripts/*.test.mjs",
     "lint": "eslint .",
     "lint:go": "node scripts/lint-go.mjs",
-    "lint:rust": "cargo fmt --all --check --manifest-path crates/Cargo.toml && cargo fmt --all --check --manifest-path packages/client/src-tauri/Cargo.toml && cargo clippy --manifest-path crates/Cargo.toml --workspace --all-targets --all-features --locked -- -D warnings",
+    "lint:rust": "cargo fmt --all --check --manifest-path crates/Cargo.toml && cargo fmt --all --check --manifest-path packages/client/src-tauri/Cargo.toml && cargo clippy --manifest-path crates/Cargo.toml --workspace --all-targets --all-features --locked -- -D warnings && cargo clippy --manifest-path packages/client/src-tauri/Cargo.toml --all-targets --all-features --locked -- -D warnings",
     "dev:daemon": "cargo run --manifest-path crates/Cargo.toml -p cadre-cli -- up",
     "dev:gui": "pnpm --filter @cadre/client tauri dev",
     "dev:gui:web": "pnpm --filter @cadre/client dev"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.12.0",
+    "eslint": "^10.14.0",
     "eslint-plugin-react-hooks": "^7.1.1",
-    "globals": "^17.13.0",
+    "globals": "^17.14.0",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
-    "typescript-eslint": "^8.71.1"
+    "typescript-eslint": "^8.72.1"
   }
 }

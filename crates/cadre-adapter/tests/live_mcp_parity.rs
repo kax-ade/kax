@@ -33,7 +33,7 @@ fn the_reader_names_the_servers_claude_mcp_list_names() {
         .cloned()
         .collect();
 
-    let output = std::process::Command::new(if cfg!(windows) {
+    let output = cadre_process::command(if cfg!(windows) {
         "claude.cmd"
     } else {
         "claude"
@@ -42,7 +42,7 @@ fn the_reader_names_the_servers_claude_mcp_list_names() {
     .current_dir(&cwd)
     .output()
     .or_else(|_| {
-        std::process::Command::new("claude")
+        cadre_process::command("claude")
             .args(["mcp", "list"])
             .current_dir(&cwd)
             .output()

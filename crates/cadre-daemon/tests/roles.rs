@@ -60,10 +60,12 @@ fn input(user_id: &str, text: &str, msg_id: &str) -> ClientCommand {
         client_msg_id: msg_id.to_string(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         // A person at a keyboard, which is what every role case here is about. A plugin's
         // attribution has its own coverage, not in the role matrix.
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     })
 }
 
@@ -739,7 +741,7 @@ async fn emits_a_user_message_using_the_context_identity() {
     let event = h.out.session_events(EventKind::UserMessage).pop().unwrap();
     assert_eq!(
         event.event.data.unwrap(),
-        serde_json::json!({ "userId": "u-1", "name": "Alice", "text": "hi" })
+        serde_json::json!({ "userId": "u-1", "name": "Alice", "text": "hi", "clientMsgId": "m-1" })
     );
 }
 
@@ -755,6 +757,6 @@ async fn falls_back_to_the_command_user_id_as_the_name_when_no_identity_is_prese
     let event = h.out.session_events(EventKind::UserMessage).pop().unwrap();
     assert_eq!(
         event.event.data.unwrap(),
-        serde_json::json!({ "userId": "u-9", "name": "u-9", "text": "yo" })
+        serde_json::json!({ "userId": "u-9", "name": "u-9", "text": "yo", "clientMsgId": "m-2" })
     );
 }

@@ -7,17 +7,18 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use cadre_protocol::binding::{
-    endpoint_env, mcp_names, permission_mode_grants_all, permission_mode_refusal,
-    reserved_cli_flag, reserved_cli_flag_refusal, reserved_spawn_arg, reserved_spawn_arg_refusal,
-    vendor_spawn_permission_mode,
+    endpoint_env, mcp_names, permission_mode_grants_all, permission_mode_owner_only,
+    permission_mode_refusal, reserved_cli_flag, reserved_cli_flag_refusal, reserved_spawn_arg,
+    reserved_spawn_arg_refusal, vendor_spawn_permission_mode,
 };
 use cadre_protocol::generated::{
     BindingSpec, EventKind, InjectedSpanKind, McpServerConfig, PermissionDecision,
     PermissionDecisionScope, PermissionWithdrawalCause, RebindTarget, RebindTier, Role,
     SessionActivityState, SessionInput, SessionInterrupt, SessionLifecycleChange,
-    SessionMcpRefresh, SessionMode, SessionQueueClear, SessionQueueFlush, SessionQueueRemove,
-    SessionSetPermissionMode, SessionSpawn, SessionState, SessionStatus, SessionSubagentBackground,
-    SessionSubagentStop, SessionSummary, SessionTakeover, SpawnArgs, Vendor, Viewer,
+    SessionMcpRefresh, SessionMode, SessionQueueClear, SessionQueueDefer, SessionQueueFlush,
+    SessionQueueRemove, SessionQueueSteer, SessionSetPermissionMode, SessionSpawn, SessionState,
+    SessionStatus, SessionSubagentBackground, SessionSubagentStop, SessionSummary, SessionTakeover,
+    SpawnArgs, Vendor, Viewer,
 };
 use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::{json, Value};
@@ -348,6 +349,7 @@ pub(crate) struct StartParams {
     /// The owner's identity was self-asserted ([`crate::ReplyContext::local`]), so an approval the
     /// gate answers in their name is recorded as "(local, unverified)" (#893).
     pub owner_local: bool,
+    pub native_account_authorized: bool,
     /// Set only by a fork, and only so the archive it creates records what it was branched from.
     pub parent_session_id: Option<String>,
     /// What the row says started this conversation (#977).
@@ -429,10 +431,17 @@ pub(crate) fn binding_from(
     if let Some(adapter_id) = &args.adapter_id {
         rest.insert("adapterId".to_string(), Value::String(adapter_id.clone()));
     }
+    if let Some(profile_id) = &args.profile_id {
+        // Keep the selected provider instance with the stored launch recipe so a T1 rebind can
+        // restart the same conversation under the requested instance. The adapter bridge removes
+        // this CADRE-only key before handing args to the vendor.
+        rest.insert("profileId".to_string(), Value::String(profile_id.clone()));
+    }
     BindingSplit {
         binding: BindingSpec {
             vendor,
             mode,
+            profile_id: args.profile_id.clone(),
             model: args.model.clone(),
             /*
               The spawn's own asking, carried onto the binding so every window sees it and a later
@@ -470,6 +479,7 @@ pub(crate) fn binding_from(
 pub(crate) fn bare_spawn_args() -> SpawnArgs {
     SpawnArgs {
         adapter_id: None,
+        profile_id: None,
         cols: None,
         endpoint: None,
         env: None,
@@ -502,7 +512,8 @@ const COLLABORATOR_SPAWN_EXTRA_KEYS: &[&str] = &["checkoutId", "orgProjectId"];
 ///    then recorded as the new session's owner, which would outrank the observer role for every
 ///    later command. **No role is a refusal**, never the `collaborator` default
 ///    `State::effective_role` gives an unknown id.
-/// 2. **Launch-shaping fields are the machine owner's alone.** `env`, `mcpServers` and `endpoint`
+/// 2. **Launch-shaping fields are the machine owner's alone.** `env`, `mcpServers`, `endpoint` and
+///    `profileId`
 ///    each act outside the agent's approval gate — an environment variable or an MCP server's
 ///    `command` runs a program before any tool call is asked about, and an endpoint decides where
 ///    the host's credentials are sent — which is the same line the shell (owner-only, and local
@@ -522,13 +533,13 @@ pub(crate) fn spawn_role_refusal(
                 "observer role is read-only: starting an agent on this machine needs the \
                  collaborator or owner role"
                     .to_string(),
-            )
+            );
         }
         Some(None) => {
             return Some(
                 "this machine is not shared with you, so you cannot start an agent on it"
                     .to_string(),
-            )
+            );
         }
     };
     debug_assert_eq!(role, Role::Collaborator);
@@ -541,6 +552,9 @@ pub(crate) fn spawn_role_refusal(
     }
     if args.endpoint.is_some() {
         owner_only.push("endpoint");
+    }
+    if args.profile_id.is_some() {
+        owner_only.push("profileId");
     }
     for key in args.extra.keys() {
         if !COLLABORATOR_SPAWN_EXTRA_KEYS.contains(&key.as_str()) {
@@ -569,6 +583,51 @@ impl SessionManager {
         self.spawn_inner(command, ctx, None).await;
     }
 
+    /// Spawn through the ordinary role, workspace and adapter gates, returning its native receipt.
+    /// Internal services must retain an uncertain dispatch before calling and must never replay it
+    /// when this future or its reply is lost. This grants no additional launch permissions.
+    pub async fn spawn_correlated(
+        &self,
+        command: SessionSpawn,
+        ctx: &ReplyContext,
+    ) -> Option<String> {
+        self.spawn_inner(command, ctx, None).await
+    }
+
+    /// Admit one coordinator writer atomically against every overlapping ordinary writer.
+    /// The UUID must have been journaled before this call; refused/uncertain launches are never
+    /// replayed with a new UUID. The unique admission lasts through observed native writer exit.
+    pub async fn spawn_correlated_reserved_unique(
+        &self,
+        command: SessionSpawn,
+        ctx: &ReplyContext,
+        session_id: String,
+    ) -> Option<String> {
+        self.reserve_unique_writer(&session_id);
+        self.spawn_correlated_reserved(command, ctx, session_id)
+            .await
+    }
+
+    /// Internal services may durably record this UUID before any process can launch.
+    /// This uses every ordinary spawn gate and does not replace an existing native session.
+    pub async fn spawn_correlated_reserved(
+        &self,
+        command: SessionSpawn,
+        ctx: &ReplyContext,
+        session_id: String,
+    ) -> Option<String> {
+        if uuid::Uuid::parse_str(&session_id).is_err()
+            || !self.inner.with_state(|state| {
+                !state.summaries.contains_key(&session_id)
+                    && state.reserved_spawn_ids.insert(session_id.clone())
+            })
+        {
+            return None;
+        }
+        self.spawn_inner_with_identity(command, ctx, None, Some(session_id))
+            .await
+    }
+
     /// `session.spawn`, and the spawn a `session.branch` runs through (#1027).
     ///
     /// A branch is a spawn in every respect the caller controls — the same role table, the same
@@ -582,13 +641,30 @@ impl SessionManager {
         ctx: &ReplyContext,
         branch: Option<crate::branch::BranchLaunch>,
     ) -> Option<String> {
+        self.spawn_inner_with_identity(command, ctx, branch, None)
+            .await
+    }
+
+    async fn spawn_inner_with_identity(
+        &self,
+        command: SessionSpawn,
+        ctx: &ReplyContext,
+        branch: Option<crate::branch::BranchLaunch>,
+        reserved: Option<String>,
+    ) -> Option<String> {
         let adapter_id = command.args.adapter_id.clone();
         let mode = command.args.mode;
         // Minted before the first refusal, not after the last one. Every answer this method can give
         // has to be able to carry the correlation, and a refusal stamped with an id that was never
         // associated with the request is precisely the unattributable answer `requestId` exists to
         // end.
-        let session_id = (self.inner.deps.new_id)();
+        let session_id = reserved.unwrap_or_else(|| (self.inner.deps.new_id)());
+        let checkpoint_fresh = branch.is_none()
+            && command
+                .args
+                .extra
+                .keys()
+                .all(|key| matches!(key.as_str(), "checkoutId" | "orgProjectId"));
         if let Some(request_id) = command.request_id.clone() {
             self.inner.with_state(|state| {
                 state.spawn_requests.insert(session_id.clone(), request_id);
@@ -884,7 +960,11 @@ impl SessionManager {
                         .session_meta
                         .records()
                         .iter()
-                        .filter(|row| row.pending_branch_seed.is_some())
+                        .filter(|row| {
+                            row.pending_branch_seed.is_some()
+                                || row.suspension.is_some()
+                                || row.rewind_ledger.is_some()
+                        })
                         .count()
                         >= state.deps.session_meta_cap
                     {
@@ -931,6 +1011,20 @@ impl SessionManager {
                 );
             });
         }
+        if let Some(operation_id) = branch
+            .as_ref()
+            .and_then(|branch| branch.rewind_request_id.as_deref())
+        {
+            let source_id = &branch.as_ref().expect("rewind branch").origin.session_id;
+            if let Err(error) = self
+                .reserve_rewind_target(source_id, operation_id, &session_id, ctx)
+                .await
+            {
+                self.inner
+                    .with_state(|state| state.emit_error(&session_id, &error, None));
+                return None;
+            }
+        }
         self.start_managed(
             &session_id,
             adapter.as_ref(),
@@ -947,6 +1041,7 @@ impl SessionManager {
                 owner_user_id: Some(owner_user_id),
                 owner_name: Some(who.name.clone()),
                 owner_local: ctx.local,
+                native_account_authorized: self.native_account_permit(ctx),
                 parent_session_id: None,
                 attribution: SpawnAttribution::Fresh,
                 branched_from: branch.as_ref().map(|b| b.origin.clone()),
@@ -968,6 +1063,11 @@ impl SessionManager {
             self.persist_session_meta(&session_id).await;
             return None;
         }
+        if checkpoint_fresh {
+            if let Some(files) = self.file_checkpoints() {
+                files.fresh(&session_id);
+            }
+        }
         if let Some(branch) = branch {
             self.follow_through_branch(&session_id, &first_message, branch, ctx)
                 .await;
@@ -981,6 +1081,21 @@ impl SessionManager {
         adapter: &dyn AgentAdapter,
         p: StartParams,
     ) {
+        // A restore drains in-flight launches before checking the running roster.
+        let _file_launch = self.inner.file_launch_gate.read().await;
+        if self
+            .inner
+            .with_state(|state| state.file_restore_busy(&p.cwd))
+        {
+            self.inner.with_state(|state| {
+                state.emit_error(
+                    session_id,
+                    "file restoration holds this folder; retry after it finishes",
+                    None,
+                )
+            });
+            return;
+        }
         let mut split = binding_from(
             p.vendor,
             &p.args,
@@ -994,6 +1109,14 @@ impl SessionManager {
             args.insert(key.clone(), value.clone());
         }
         self.with_transcript_path(&split.binding, &mut args, p.vendor, session_id, &p.cwd);
+        let writer = match self.admit_native_writer(&p.cwd, session_id) {
+            Ok(writer) => writer,
+            Err(error) => {
+                self.inner
+                    .with_state(|state| state.emit_error(session_id, &error, None));
+                return;
+            }
+        };
         let started = adapter
             .start(SpawnOptions {
                 cwd: p.cwd.clone(),
@@ -1008,23 +1131,37 @@ impl SessionManager {
                     .as_ref()
                     .and_then(vendor_spawn_permission_mode)
                     .map(str::to_owned),
+                // No-approval mode, for a driver whose vendor can skip asking (#1417). The gate
+                // below answers either way, so a driver that cannot loses nothing.
+                bypass_approvals: permission_mode_grants_all(
+                    split.binding.permission_mode.as_ref(),
+                ),
                 env: split.env.clone(),
                 mcp_servers: split.mcp_servers.clone().unwrap_or_default(),
                 cols: split.binding.cols,
                 rows: split.binding.rows,
                 session_id: Some(session_id.to_owned()),
+                provider_account_source: p
+                    .branched_from
+                    .as_ref()
+                    .filter(|origin| origin.machine_id == p.machine_id && origin.vendor == p.vendor)
+                    .map(|origin| origin.session_id.clone()),
                 owner_local: p.owner_local,
+                native_account_authorized: p.native_account_authorized,
+                tool_free_planning: false,
             })
             .await;
         let started = match started {
             Ok(started) => started,
             Err(err) => {
+                self.native_launch_failed(writer, &err.to_string());
                 let message = launch_failure_message(&err.to_string(), &p.cwd);
                 self.inner
                     .with_state(|state| state.emit_error(session_id, &message, None));
                 return;
             }
         };
+        self.observe_native_writer(writer, Arc::clone(&started.session));
         // The size the PTY actually allocated, not the one that was asked for. Recording the request
         // would let a later rebind that names the *running* size compute a restart, and the point of
         // recording a binding is that it describes the process.
@@ -1153,6 +1290,7 @@ impl SessionManager {
                     env: split.env.clone(),
                     mcp_servers: split.mcp_servers.clone(),
                     native_session_id: native_id.clone(),
+                    artifact_filed: None,
                     generation,
                 },
             );
@@ -1299,8 +1437,13 @@ impl SessionManager {
     ) {
         let now = (self.inner.deps.now)();
         self.inner.with_state(|state| {
+            // **Claimed is asked again here, under the lock that registers** (#1476). Discovery
+            // asked before it awaited, and one of this daemon's own chats can name this transcript
+            // in between; a mirror registered after that would list the chat a second time with
+            // nothing left to retire it.
             if state.sessions.contains_key(session_id)
                 || state.deferred_mirrors.contains_key(session_id)
+                || state.is_claimed(session_id)
             {
                 return;
             }
@@ -1407,6 +1550,12 @@ impl SessionManager {
     }
 
     async fn start_deferred_mirror(&self, session_id: &str) -> Result<(), AgentError> {
+        let vendor = self
+            .inner
+            .with_state(|state| state.summaries.get(session_id).map(|s| s.vendor));
+        if vendor.is_some_and(|vendor| self.provider_refusal(vendor).is_some()) {
+            return Ok(());
+        }
         let plan = self.inner.with_state(|state| {
             let has_summary = state.summaries.contains_key(session_id);
             // The ring is **cloned**, not taken. A factory that fails leaves the mirror deferred so
@@ -1436,10 +1585,15 @@ impl SessionManager {
         // later attach can retry, rather than stranding a listed summary whose every attach answers
         // `unknown session`.
         let started = factory(start_offset).await?;
-        self.inner.with_state(|state| {
+        let refused = self.inner.with_state(|state| {
             let Some(summary) = state.summaries.get(session_id).cloned() else {
-                return;
+                return Some(started);
             };
+            // The factory awaited disk I/O. A disable may already have settled while this mirror
+            // was still deferred, so it must not publish a new live tailer afterwards.
+            if self.provider_refusal(summary.vendor).is_some() {
+                return Some(started);
+            }
             state.deferred_mirrors.remove(session_id);
             state.mirror_tick += 1;
             let tick = state.mirror_tick;
@@ -1462,7 +1616,11 @@ impl SessionManager {
                 binding_id,
                 Some((start_seq, seed)),
             );
+            None
         });
+        if let Some(started) = refused {
+            let _ = started.session.stop().await;
+        }
         Ok(())
     }
 
@@ -1532,6 +1690,46 @@ impl SessionManager {
         self.evict_live_mirrors().await;
     }
 
+    /// Apply provider plugin changes without retiring conversations or their replay buffers.
+    pub async fn settle_provider_plugins(&self) {
+        let (off, resume) = self.inner.with_state(|state| {
+            let off: Vec<(String, bool)> = state
+                .summaries
+                .values()
+                .filter(|s| self.provider_refusal(s.vendor).is_some())
+                .map(|s| {
+                    (
+                        s.session_id.clone(),
+                        state.live_mirrors.contains_key(&s.session_id),
+                    )
+                })
+                .collect();
+            let resume: Vec<String> = state
+                .deferred_mirrors
+                .keys()
+                .into_iter()
+                .filter(|id| {
+                    state.has_viewers(id)
+                        && state
+                            .summaries
+                            .get(id)
+                            .is_some_and(|s| self.provider_refusal(s.vendor).is_none())
+                })
+                .collect();
+            (off, resume)
+        });
+        for (id, mirror) in off {
+            if mirror {
+                self.evict_mirror(&id).await;
+            } else {
+                let _ = self.end_agent(&id).await;
+            }
+        }
+        for id in resume {
+            let _ = self.materialise_mirror(&id).await;
+        }
+    }
+
     /// Free live tailers until one more fits under the cap. Only mirrors with zero attached
     /// connections are candidates; if every one is attached the cap is exceeded rather than
     /// enforced, because concurrency there is user-driven.
@@ -1581,6 +1779,7 @@ impl SessionManager {
             // silent: `finish_session` retires a registration it can still find, and this one is
             // already gone. Owned locally rather than parked in `closing` (which `stop` does),
             // because an evicted mirror has no withdrawals to emit and no ending to announce.
+            state.invalidate_input(session_id);
             let session = state.sessions.remove(session_id)?;
             // Held here too, for the window before the deferred entry below exists: an awakening
             // that lands in it finds no session and no mirror to carry the numbering from.
@@ -1645,12 +1844,16 @@ impl SessionManager {
                     .map(|summary| (summary.vendor, summary.cwd.clone()))
             });
             match key {
-                Some((vendor, cwd)) => self.inner.disk_commands.get(vendor, &cwd).await,
-                None => Vec::new(),
+                Some((vendor, cwd)) if self.provider_refusal(vendor).is_none() => {
+                    self.inner.disk_commands.get(vendor, &cwd).await
+                }
+                _ => Vec::new(),
             }
         };
         self.inner.with_state(|state| {
-            if !state.sessions.contains_key(session_id) {
+            if !state.sessions.contains_key(session_id)
+                && !state.deferred_mirrors.contains_key(session_id)
+            {
                 // Replied to the requester only: a broadcast would tell every client about one
                 // connection's mistake.
                 state.reply_error(
@@ -1686,6 +1889,16 @@ impl SessionManager {
                 .sessions
                 .get(session_id)
                 .map(|s| s.buffered(from_seq))
+                .or_else(|| {
+                    state.deferred_mirrors.get(session_id).map(|mirror| {
+                        mirror
+                            .seed
+                            .iter()
+                            .filter(|entry| entry.event.seq >= from_seq)
+                            .map(|entry| entry.event.clone())
+                            .collect()
+                    })
+                })
                 .unwrap_or_default();
             for event in replay {
                 state.reply(
@@ -1734,6 +1947,50 @@ impl SessionManager {
 
     // ----------------------------------------------------------- write intent
 
+    /// A daemon-owned result. Attribution is internal, so session.input cannot forge this origin.
+    pub async fn submit_reply_command_result(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        epoch: u64,
+        text: String,
+        ctx: &ReplyContext,
+    ) {
+        let command: SessionInput = serde_json::from_value(json!({
+            "type": "session.input", "sessionId": session_id,
+            "userId": ctx.identity.as_ref().map(|i| i.user_id.as_str()).unwrap_or(""),
+            "text": text, "clientMsgId": format!("reply-command:{run_id}"),
+            "queueWhenBusy": true,
+        }))
+        .expect("internal session.input shape");
+        self.input_with_review(command, ctx, true, None, Some((run_id.into(), epoch)))
+            .await;
+    }
+
+    /// Resolve only a live SDK binding: results never become keystrokes or awaken another agent.
+    pub fn reply_command_target(
+        &self,
+        session_id: &str,
+        user_id: &str,
+    ) -> Result<(String, u64), String> {
+        self.inner.with_state(|state| {
+            if state.effective_role(session_id, user_id) == Role::Observer
+                || state.provider_suspended(session_id)
+            {
+                return Err("reply commands need a live writable SDK session".into());
+            }
+            let session = state
+                .sessions
+                .get(session_id)
+                .ok_or("reply commands need a live writable SDK session")?;
+            if session.agent.pty().is_some() || state.state_of(session_id) != SessionState::Alive {
+                return Err("reply commands need a live writable SDK session".into());
+            }
+            let summary = state.summaries.get(session_id).ok_or("unknown session")?;
+            Ok((summary.cwd.clone(), session.epoch))
+        })
+    }
+
     /// `session.input` — **write intent**, the trigger that replaced the take-over ritual.
     ///
     /// Sending the first message to a `dead` conversation *awakens* it and then delivers the
@@ -1752,7 +2009,30 @@ impl SessionManager {
         ctx: &'a ReplyContext,
         awakened: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        self.input_with_review(command, ctx, awakened, None, None)
+    }
+
+    pub(crate) fn input_with_review<'a>(
+        &'a self,
+        command: SessionInput,
+        ctx: &'a ReplyContext,
+        awakened: bool,
+        reviewed: Option<crate::input_provenance::ReviewedInput>,
+        reply_command: Option<(String, u64)>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
         Box::pin(async move {
+            // `/compact` is an operation, including for vendors whose CLI has no slash parser.
+            // Never submit it as an ordinary prompt and claim compaction happened.
+            if command.text.split_whitespace().next() == Some("/compact") {
+                self.inner.with_state(|state| state.reply_error(ctx, &command.session_id,
+                    "use the explicit session.context compact action; /compact cannot be sent as an ordinary prompt",
+                    Some(&command.client_msg_id)));
+                return;
+            }
+            let admission = self
+                .rewind_delivery_gate(&command.session_id)
+                .read_owned()
+                .await;
             /*
               **A plugin prompt becomes its text here, before anything else reads it** -- the
               `user_message` logged below, a queue that holds it, the turn that delivers it. See
@@ -1766,7 +2046,11 @@ impl SessionManager {
               line breaks would submit it a paragraph at a time.
             */
             let mut command = command;
-            if !awakened && command.mentions.is_empty() && !self.has_terminal(&command.session_id) {
+            if reply_command.is_none()
+                && !awakened
+                && command.mentions.is_empty()
+                && !self.has_terminal(&command.session_id)
+            {
                 if let Some(expanded) = self
                     .inner
                     .deps
@@ -1776,6 +2060,14 @@ impl SessionManager {
                 {
                     command.text = expanded;
                 }
+            }
+            // `/compact` is an operation, including for vendors whose CLI has no slash parser.
+            // Never submit it as an ordinary prompt and claim compaction happened.
+            if command.text.split_whitespace().next() == Some("/compact") {
+                self.inner.with_state(|state| state.reply_error(ctx, &command.session_id,
+                    "use the explicit session.context compact action; /compact cannot be sent as an ordinary prompt",
+                    Some(&command.client_msg_id)));
+                return;
             }
             let session_id = command.session_id.clone();
             let msg_id = command.client_msg_id.clone();
@@ -1806,7 +2098,14 @@ impl SessionManager {
                     // A branch's carried conversation this send took (#1027), so a refusal puts
                     // back exactly this one — owned by the delivery, not by the session.
                     Option<String>,
+                    // What to remember about who composed this turn once it is delivered (#1133):
+                    // the words as typed, the attribution keys of its `user_message`, and when the
+                    // send began. `None` when the turn merges messages from different authors,
+                    // which one row cannot attribute.
+                    Option<(String, String, String)>,
                 ),
+                /// A message just queued that asked to steer the running turn (#1443).
+                Steer(Arc<dyn crate::adapter::AgentSession>, String),
             }
             // Read before the lock, because the bridge map is a different lock and the two are never
             // held together. See `crate::pty::bridge`'s header.
@@ -1822,6 +2121,13 @@ impl SessionManager {
             // The level of the turn this send starts: its own, or — when it carries waiting messages
             // in front of it and chose none — the newest one they chose, as a flush would.
             let mut turn_effort = effort.clone();
+            // The reply language this message pinned (#1383), defanged once here because it becomes
+            // prompt text. Chosen like the effort: its own, or the newest one a carried queue chose.
+            let reply_language = command
+                .reply_language
+                .as_deref()
+                .and_then(crate::reply_language::sanitize);
+            let mut turn_language = reply_language.clone();
             if let Some(refusal) = command
                 .plugin_origin
                 .as_ref()
@@ -1835,7 +2141,14 @@ impl SessionManager {
             // Whether this send took the conversation back out of the archive, so the set can be
             // persisted once the state lock has dropped. See `State::unfile_on_write`.
             let mut unfiled = false;
+            let mut input_receipts = Vec::new();
             let next = self.inner.with_state(|state| {
+                if let Some((_, epoch)) = &reply_command {
+                    if !state.sessions.get(&session_id).is_some_and(|s| s.epoch == *epoch && s.agent.pty().is_none()) {
+                        state.reply_error(ctx, &session_id, "command result was not submitted: the session ended or its binding changed", Some(&msg_id));
+                        return Next::Done;
+                    }
+                }
                 // An id nobody has heard of is **unknown**, not dead — checked first so it keeps
                 // answering with the `clientMsgId` echo that lets a client hand the typed message
                 // back, rather than being routed into an awakening that has nothing to awaken.
@@ -1847,8 +2160,18 @@ impl SessionManager {
                     );
                     return Next::Done;
                 }
+                if let Some(seal) = &reviewed {
+                    if state.state_of(&session_id) != SessionState::Alive || !state.sessions.get(&session_id).is_some_and(|s| seal.valid_for(&session_id, s.epoch)) {
+                        state.reply_error(ctx, &session_id, "the reviewed native registration changed; input was not sent", Some(&msg_id));
+                        return Next::Done;
+                    }
+                }
                 // State next, and before the session lookup: a conversation nothing of ours executes
                 // is unwritable whether or not its tailer has been materialised.
+                if state.provider_suspended(&session_id) || state.stopping.contains(&session_id) {
+                    state.reply_error(ctx, &session_id, "this session is suspended or being stopped; resume it explicitly before sending", Some(&msg_id));
+                    return Next::Done;
+                }
                 match state.state_of(&session_id) {
                     SessionState::Occupied => {
                         let message = state.occupied_refusal(&session_id);
@@ -1935,6 +2258,8 @@ impl SessionManager {
                         &who.name,
                         &command.text,
                         command.plugin_origin.as_ref(),
+                        Some(&command.client_msg_id),
+                        reply_command.as_ref().map(|(id, _)| id.as_str()),
                     );
                     data["mentions"] = json!(usable);
                     let seq = state.emit_session_event(&session_id, EventKind::UserMessage, data);
@@ -1992,11 +2317,19 @@ impl SessionManager {
                                 &command.text,
                                 &now,
                                 command.plugin_origin.clone(),
-                                effort.clone(),
+                                Some(command.client_msg_id.clone()),
+                                crate::session::TurnChoices {
+                                    reply_command_run_id: reply_command.as_ref().map(|(id, _)| id.clone()),
+                                    effort: effort.clone(),
+                                    reply_language: reply_language.clone(),
+                                },
                             )
                         });
                         match queued {
-                            Some(Ok(())) => {
+                            Some(Ok(queued_id)) => {
+                                if let Some(message) = state.sessions.get_mut(&session_id).and_then(|s| s.queued_message_mut(&queued_id)) {
+                                    message.reviewed = reviewed.clone();
+                                }
                                 // **D4 applies to a queued message too.** The badge tracks whether
                                 // its owner has spoken, and somebody who answers their colleague by
                                 // queueing a turn has spoken — leaving it lit until the flush would
@@ -2014,6 +2347,12 @@ impl SessionManager {
                                 // rather than replied — see `State::emit_queue_state`.
                                 state.emit_queue_state(&session_id);
                                 unfiled = state.unfile_on_write(&session_id);
+                                // **A steer, when the agent can take one (#1443).** Queued first, so
+                                // it is visible and withdrawable while the agent has not read it;
+                                // an agent that cannot steer leaves it waiting, as before.
+                                if command.steer && agent.can_steer() {
+                                    return Next::Steer(Arc::clone(&agent), queued_id);
+                                }
                                 return Next::Done;
                             }
                             // Refused, never silently dropped. A cap that discarded the oldest
@@ -2123,11 +2462,20 @@ impl SessionManager {
                     .get_mut(&session_id)
                     .map(Session::drain_queued)
                     .unwrap_or_default();
+                input_receipts.extend(queued.iter().map(|message| message.reviewed.as_ref().filter(|seal| state.sessions.get(&session_id).is_some_and(|s| seal.valid_for(&session_id, s.epoch))).map(|seal| seal.receipt)));
+                if !carried.is_empty() || omitted > 0 { input_receipts.push(None); }
+                input_receipts.push(reviewed.as_ref().map(|seal| seal.receipt));
                 if !queued.is_empty() {
                     state.emit_queue_state(&session_id);
                 }
                 if turn_effort.is_none() {
                     turn_effort = queued.iter().rev().find_map(|message| message.effort.clone());
+                }
+                if turn_language.is_none() {
+                    turn_language = queued
+                        .iter()
+                        .rev()
+                        .find_map(|message| message.reply_language.clone());
                 }
                 if let Some(session) = state.sessions.get_mut(&session_id) {
                     if session.clear_pending(&who.user_id) {
@@ -2169,7 +2517,13 @@ impl SessionManager {
                     // own event when it arrives.
                     let now = state.now();
                     if let Some(session) = state.sessions.get_mut(&session_id) {
-                        session.expect_user_message(&who.user_id, &who.name, &command.text, &now);
+                        session.expect_user_message(
+                            &who.user_id,
+                            &who.name,
+                            &command.text,
+                            Some(&command.client_msg_id),
+                            &now,
+                        );
                     }
                     // **The carry goes in front of the keystrokes, on one line.** A PTY write is
                     // typing and a newline submits the prompt, so `carry_line` re-marks internal
@@ -2195,10 +2549,32 @@ impl SessionManager {
                         Some(carry) => format!("{carry}{to_send}"),
                         None => to_send,
                     };
+                    // **The reply-language reminder goes last, on the same line** (#1383): a newline
+                    // would submit the prompt. Not parked with the author, like the carry above — the
+                    // mirror strips it, so the plain text is what comes back to be matched.
+                    let to_send = match turn_language
+                        .as_deref()
+                        .and_then(crate::reply_language::suffix_line)
+                    {
+                        Some(reminder) => format!("{to_send}{reminder}"),
+                        None => to_send,
+                    };
                     // No `user_message` was logged (R2, above), so a refusal has nothing on this
                     // session's stream to correct and must stay addressed to the sender — and the
                     // carried queue rides along so a refusal can put it back rather than lose it.
-                    return Next::Deliver(agent, false, to_send, queued, None);
+                    // Remembered for the tail's own `user_message` on a later rebuild, as the parked
+                    // author is remembered for the live one — but only when an inherited queue riding
+                    // the same line is this person's words too.
+                    let remember = cadre_daemon_support::turn_attribution::attribution_of(
+                        &json!({ "userId": who.user_id, "name": who.name }),
+                    )
+                    .filter(|attribution| {
+                        queued
+                            .iter()
+                            .all(|message| queued_attribution(message).as_ref() == Some(attribution))
+                    })
+                    .map(|attribution| (command.text.clone(), attribution, state.now()));
+                    return Next::Deliver(agent, false, to_send, queued, None, remember);
                 }
                 // **Read before the `user_message`, because the `user_message` is what changes
                 // it.** A refusal is only this session's news when *this* send is the turn the
@@ -2267,20 +2643,40 @@ impl SessionManager {
                     }
                     None => to_send,
                 };
+                // **The reply-language reminder, last** (#1383): after the person's words and after
+                // any carry, so it is the newest thing in context when the model starts writing.
+                // Declared like every other injection, so the bubble still shows what was typed.
+                let to_send = match turn_language
+                    .as_deref()
+                    .and_then(crate::reply_language::suffix)
+                {
+                    Some(reminder) => {
+                        spans.push(json!({
+                            "kind": InjectedSpanKind::ReplyLanguage.as_str(),
+                            "chars": reminder.chars().count(),
+                        }));
+                        format!("{to_send}{reminder}")
+                    }
+                    None => to_send,
+                };
                 let mut data = crate::automation::user_message_author(
                     &who.user_id,
                     &who.name,
                     &command.text,
                     command.plugin_origin.as_ref(),
+                    Some(&command.client_msg_id),
+                    reply_command.as_ref().map(|(id, _)| id.as_str()),
                 );
                 /*
                   **Where the attribution is true.** A plugin acts over the signed-in person's own
                   socket, so at this point the command is indistinguishable from that person typing:
                   the claim can only come from the client that dispatched it, and it is carried into
-                  the event rather than kept client-side so it reaches *every* viewer. **Not
-                  "survives a restart"**: our event lives in the session's ring, so it survives a
-                  second viewer, a re-attach and a rebind, and a conversation rebuilt from the
-                  vendor's transcript loses it — see `state.rs::queue_state` and
+                  the event rather than kept client-side so it reaches *every* viewer. Our event
+                  lives in the session's ring, so it survives a second viewer, a re-attach and a
+                  rebind on its own; a conversation rebuilt from the vendor's transcript — a
+                  restart's rediscovery, a history page past the ring — gets it back from the row
+                  `remember_turn_attribution` writes once this turn is delivered (#1133, see
+                  `cadre_daemon_support::turn_attribution`). An archive still loses it — see
                   `docs/known-limitations.md`. That is the whole reason this is a protocol field
                   rather than a client-side decoration (see `SessionInput.plugin_origin`).
 
@@ -2301,7 +2697,18 @@ impl SessionManager {
                 // three people wrote rather than as one merged blob attributed to whoever typed
                 // last — which is the same reason the multi-author case labels them for the model.
                 // Emitted before this message's `user_message` so the log order is the send order.
-                let queued_text = state.emit_queued(&session_id, &queued);
+                // `None`: this message, logged next, is the last thing in the turn and carries the
+                // reply-language reminder itself.
+                let queued_text = state.emit_queued(&session_id, &queued, None);
+                // Every message this turn carries must say the same thing about who composed it,
+                // or no row can: the vendor records the batch as one turn (#1133).
+                let remember = cadre_daemon_support::turn_attribution::attribution_of(&data)
+                    .filter(|attribution| {
+                        queued
+                            .iter()
+                            .all(|message| queued_attribution(message).as_ref() == Some(attribution))
+                    })
+                    .map(|attribution| (command.text.clone(), attribution, state.now()));
                 state.emit_session_event(&session_id, EventKind::UserMessage, data);
                 /*
                   **The held carry stays at the very front, ahead of the queued batch**, so the send
@@ -2350,14 +2757,21 @@ impl SessionManager {
                 // (the agent refusing the turn) leaves it unarchived, which is the honest result --
                 // the person did try to continue it, and their message is on screen.
                 unfiled = state.unfile_on_write(&session_id);
-                Next::Deliver(agent, started_the_turn, to_send, Vec::new(), seed_taken)
+                Next::Deliver(agent, started_the_turn, to_send, Vec::new(), seed_taken, remember)
             });
             if unfiled {
                 self.persist_session_meta(&session_id).await;
             }
             match next {
                 Next::Done => {}
-                Next::Deliver(agent, started_the_turn, to_send, carried_queue, seed_taken) => {
+                Next::Deliver(
+                    agent,
+                    started_the_turn,
+                    to_send,
+                    carried_queue,
+                    seed_taken,
+                    remember,
+                ) => {
                     let marked = self.inner.with_state(|state| {
                         if seed_taken.is_none() {
                             return false;
@@ -2401,10 +2815,28 @@ impl SessionManager {
                     // two, also logged** — see the `Err` arm: those refuse before anything is
                     // written, while this one refuses after a `user_message` is already in the
                     // numbered stream.
+                    self.checkpoint_before(&session_id, started_the_turn, &to_send)
+                        .await;
                     let effort_turn = self
                         .apply_effort(&session_id, &agent, turn_effort.clone())
                         .await;
-                    let delivered = agent.send(&to_send).await;
+                    let input_delivery = self.inner.with_state(|state| {
+                        state.begin_input(&session_id, &agent, &input_receipts)
+                    });
+                    let delivered = if self
+                        .inner
+                        .with_state(|state| state.provider_suspended(&session_id))
+                    {
+                        Err(crate::adapter::AgentError(
+                            "session suspended by provider switch".into(),
+                            None,
+                        ))
+                    } else {
+                        agent.send(&to_send).await
+                    };
+                    self.inner.with_state(|state| {
+                        state.finish_input(input_delivery.as_ref(), delivered.is_ok())
+                    });
                     drop(effort_turn);
                     match delivered {
                         // **The lifecycle's only input that is evidence without output**, and on a
@@ -2424,6 +2856,18 @@ impl SessionManager {
                         // corrected by the next settle, rather than invisibly wrong for ever.
                         Ok(()) => {
                             let cleared = self.inner.with_state(|state| {
+                                // After the send, not beside the `user_message`: a refused send
+                                // never reached the transcript, and a Codex thread id the key needs
+                                // is known only once the agent has accepted a turn.
+                                if let Some((typed, attribution, sent_at)) = &remember {
+                                    state.remember_turn_attribution(
+                                        &session_id,
+                                        typed,
+                                        &to_send,
+                                        attribution,
+                                        sent_at,
+                                    );
+                                }
                                 state.note_operation(&session_id, LifecycleOperation::Send);
                                 let now = state.now();
                                 seed_taken.is_some()
@@ -2518,6 +2962,12 @@ impl SessionManager {
                                     }
                                     state.emit_queue_state(&session_id);
                                 }
+                                // **And un-park the author the `pty` path parked for it**, or the
+                                // next identical turn would be stamped with this refused send's
+                                // name and `clientMsgId`. A no-op on `sdk`, which parks nothing.
+                                if let Some(session) = state.sessions.get_mut(&session_id) {
+                                    session.forget_expected(&msg_id);
+                                }
                                 if started_the_turn {
                                     state.emit_session_event(
                                         &session_id,
@@ -2544,7 +2994,12 @@ impl SessionManager {
                         }
                     }
                 }
+                Next::Steer(agent, queued_id) => {
+                    drop(admission);
+                    self.steer_queued(&session_id, agent, &queued_id, ctx).await;
+                }
                 Next::Awaken => {
+                    drop(admission);
                     // The model chosen while the conversation was resting, if one was. This is the
                     // moment it becomes honourable — there was no agent to tell until now, which is
                     // why `session.setModel` parked it instead of starting one. See
@@ -2560,7 +3015,8 @@ impl SessionManager {
                         .inner
                         .with_state(|state| state.state_of(&session_id) == SessionState::Alive);
                     if alive {
-                        self.input(command, ctx, true).await;
+                        self.input_with_review(command, ctx, true, reviewed, reply_command)
+                            .await;
                     } else {
                         self.inner.with_state(|state| {
                             state.emit_error(
@@ -2902,11 +3358,21 @@ impl SessionManager {
                 return None;
             }
             session.interrupting = true;
+            // A new interrupt starts afresh: until it is confirmed, its turn's `result` is still what
+            // settles that turn. See `InterruptedTurn`.
+            session.interrupted_turn = crate::session::InterruptedTurn::None;
             Some(session.activity.subscribe())
         });
         let Some(mut activity) = activity else {
             return false;
         };
+        /*
+          **Unread steers come back before the Stop (#1443).** The CLI keeps a message it has not read
+          across an interrupt and runs it as the next turn, which would start work right after the
+          person said stop. Withdrawn ones wait in the queue again, held like any queue after Stop;
+          one the agent already read has steered and is delivered by its own echo.
+        */
+        self.take_back_steers(session_id, &agent).await;
         // **Subagents first, then the turn**, and the order is measured rather than chosen: a
         // `stop_task` wakes the parent for a turn about the agent it stopped (claude 2.1.280), and
         // the interrupt that follows is what cancels that turn. The other way round leaves the
@@ -2969,6 +3435,9 @@ impl SessionManager {
                 return false;
             }
             state.note_operation(session_id, LifecycleOperation::Interrupt);
+            if let Some(session) = state.sessions.get_mut(session_id) {
+                session.interrupted_turn = crate::session::InterruptedTurn::Stopped;
+            }
             // The turn did stop, so this is not a failed interrupt — but a subagent that may still
             // be running is news for the person who pressed Stop, and only for them.
             if let Some(err) = &swept {
@@ -2995,39 +3464,387 @@ impl SessionManager {
     /// that has already happened; answering it with an error would put a failure on screen for a
     /// user whose message was in fact sent. An id belonging to somebody else misses for the same
     /// reason it is not authorised: see `Session::remove_queued`.
-    pub(crate) fn queue_remove(&self, command: SessionQueueRemove, ctx: &ReplyContext) {
-        self.inner.with_state(|state| {
+    pub(crate) async fn queue_remove(&self, command: SessionQueueRemove, ctx: &ReplyContext) {
+        let _admission = self
+            .rewind_delivery_gate(&command.session_id)
+            .read_owned()
+            .await;
+        if self
+            .inner
+            .with_state(|state| state.stopping.contains(&command.session_id))
+        {
+            return;
+        }
+        // A steer the agent holds is withdrawn from it first; one it already read cannot be removed —
+        // it has been said — and its own delivery takes it out of the queue (#1443).
+        //
+        // **Decided and done under one lock.** A Steer from another window can hand the message to
+        // the agent between a first look and the removal, so the removal re-reads `steering` and,
+        // if the message has become a steer, withdraws it and tries again rather than deleting an
+        // entry the agent still holds (independent review).
+        for _ in 0..3 {
+            let next = self.inner.with_state(|state| {
+                let who = identity_of(ctx, Some(&command.user_id));
+                if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
+                    state.reply_error(ctx, &command.session_id, "observer role is read-only", None);
+                    return None;
+                }
+                let session = state.sessions.get_mut(&command.session_id)?;
+                let message = session.queued_message(&command.queued_id, Some(&who.user_id))?;
+                if message.steering {
+                    return Some((Arc::clone(&session.agent), message.input_delivery.clone()));
+                }
+                if session.remove_queued(&command.queued_id, &who.user_id) {
+                    state.emit_queue_state(&command.session_id);
+                }
+                None
+            });
+            let Some((agent, expected)) = next else {
+                return;
+            };
+            if !agent.unsteer(&command.queued_id).await.unwrap_or(false) {
+                // Read already: it has been said, and its delivery takes it out of the queue.
+                return;
+            }
+            self.inner.with_state(|state| {
+                if !state.withdraw_input(&command.session_id, &command.queued_id, expected.as_ref())
+                {
+                    return;
+                }
+                if let Some(s) = state.sessions.get_mut(&command.session_id) {
+                    s.set_steering(&command.queued_id, false);
+                }
+            });
+        }
+    }
+
+    /// `session.queue.clear` — drop everything the caller has queued on this session.
+    ///
+    /// A steer the agent holds is withdrawn first (#1443); one it has already read stays, because
+    /// it has been said and its delivery logs it. Clearing it would leave the agent acting on an
+    /// instruction the log never shows (independent review).
+    pub(crate) async fn queue_clear(&self, command: SessionQueueClear, ctx: &ReplyContext) {
+        let _admission = self
+            .rewind_delivery_gate(&command.session_id)
+            .read_owned()
+            .await;
+        if self
+            .inner
+            .with_state(|state| state.stopping.contains(&command.session_id))
+        {
+            return;
+        }
+        let steering = self.inner.with_state(|state| {
             let who = identity_of(ctx, Some(&command.user_id));
             if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
                 state.reply_error(ctx, &command.session_id, "observer role is read-only", None);
-                return;
+                return None;
             }
-            let removed = state
+            let session = state.sessions.get(&command.session_id)?;
+            let ids: Vec<_> = session
+                .queued()
+                .iter()
+                .filter(|m| m.steering && m.user_id == who.user_id)
+                .map(|m| (m.id.clone(), m.input_delivery.clone()))
+                .collect();
+            Some((Arc::clone(&session.agent), ids, who.user_id))
+        });
+        let Some((agent, ids, user_id)) = steering else {
+            return;
+        };
+        for (id, expected) in &ids {
+            if agent.unsteer(id).await.unwrap_or(false) {
+                self.inner.with_state(|state| {
+                    if !state.withdraw_input(&command.session_id, id, expected.as_ref()) {
+                        return;
+                    }
+                    if let Some(s) = state.sessions.get_mut(&command.session_id) {
+                        s.set_steering(id, false);
+                    }
+                });
+            }
+        }
+        self.inner.with_state(|state| {
+            let cleared = state
                 .sessions
                 .get_mut(&command.session_id)
-                .is_some_and(|s| s.remove_queued(&command.queued_id, &who.user_id));
-            if removed {
+                .is_some_and(|s| s.clear_waiting(&user_id));
+            if cleared {
                 state.emit_queue_state(&command.session_id);
             }
         });
     }
 
-    /// `session.queue.clear` — drop everything the caller has queued on this session.
-    pub(crate) fn queue_clear(&self, command: SessionQueueClear, ctx: &ReplyContext) {
-        self.inner.with_state(|state| {
+    /// `session.queue.steer` — hand one of your own waiting messages to the running turn (#1443).
+    pub(crate) async fn queue_steer(&self, command: SessionQueueSteer, ctx: &ReplyContext) {
+        let session_id = command.session_id.clone();
+        let agent = self.inner.with_state(|state| {
             let who = identity_of(ctx, Some(&command.user_id));
-            if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
-                state.reply_error(ctx, &command.session_id, "observer role is read-only", None);
-                return;
+            if state.effective_role(&session_id, &who.user_id) == Role::Observer {
+                state.reply_error(ctx, &session_id, "observer role is read-only", None);
+                return None;
             }
-            let cleared = state
-                .sessions
-                .get_mut(&command.session_id)
-                .is_some_and(|s| s.clear_queued(&who.user_id));
-            if cleared {
-                state.emit_queue_state(&command.session_id);
+            let session = state.sessions.get(&session_id)?;
+            // Silent: the flush may have delivered it already.
+            session.queued_message(&command.queued_id, Some(&who.user_id))?;
+            if !session.agent.can_steer() {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    "this agent cannot take a message mid-turn, so it waits for the turn to end",
+                    None,
+                );
+                return None;
             }
+            Some(Arc::clone(&session.agent))
         });
+        if let Some(agent) = agent {
+            self.steer_queued(&session_id, agent, &command.queued_id, ctx)
+                .await;
+        }
+    }
+
+    /// `session.queue.defer` — take a steer the agent has not read back, to wait for the turn's end.
+    pub(crate) async fn queue_defer(&self, command: SessionQueueDefer, ctx: &ReplyContext) {
+        let _admission = self
+            .rewind_delivery_gate(&command.session_id)
+            .read_owned()
+            .await;
+        if self
+            .inner
+            .with_state(|state| state.stopping.contains(&command.session_id))
+        {
+            return;
+        }
+        let session_id = command.session_id.clone();
+        let agent = self.inner.with_state(|state| {
+            let who = identity_of(ctx, Some(&command.user_id));
+            if state.effective_role(&session_id, &who.user_id) == Role::Observer {
+                state.reply_error(ctx, &session_id, "observer role is read-only", None);
+                return None;
+            }
+            let session = state.sessions.get(&session_id)?;
+            let message = session.queued_message(&command.queued_id, Some(&who.user_id))?;
+            // Not steering: it is already waiting for the turn boundary.
+            message
+                .steering
+                .then(|| (Arc::clone(&session.agent), message.input_delivery.clone()))
+        });
+        let Some((agent, expected)) = agent else {
+            return;
+        };
+        if agent.unsteer(&command.queued_id).await.unwrap_or(false) {
+            self.unmark_steer(&session_id, &command.queued_id, expected.as_ref(), true)
+                .await;
+        } else {
+            self.inner.with_state(|state| {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    "the agent had already read this message, so it steered the turn and cannot \
+                     be sent again after it",
+                    None,
+                );
+            });
+        }
+    }
+
+    /// Hand one queued message to the running turn as a steer. The shared tail of a mid-turn send
+    /// and of `session.queue.steer`.
+    ///
+    /// Marked `steering` **before** the adapter is asked, so a flush racing it leaves it alone, and
+    /// unmarked when there turned out to be no turn: it then waits for the boundary like any queued
+    /// message — the fallback that keeps a lost race from losing the message.
+    pub(crate) async fn steer_queued(
+        &self,
+        session_id: &str,
+        agent: Arc<dyn crate::adapter::AgentSession>,
+        queued_id: &str,
+        ctx: &ReplyContext,
+    ) {
+        let _admission = self.rewind_delivery_gate(session_id).read_owned().await;
+        let delivery = self.inner.with_state(|state| {
+            state
+                .sessions
+                .get(session_id)
+                .map(|s| Arc::clone(&s.effort))
+        });
+        let delivery = match delivery {
+            Some(lock) => Some(lock.lock_owned().await),
+            None => None,
+        };
+        let text = self.inner.with_state(|state| {
+            if state.provider_suspended(session_id) || state.stopping.contains(session_id) {
+                return None;
+            }
+            let session = state.sessions.get_mut(session_id)?;
+            if !Arc::ptr_eq(&session.agent, &agent)
+                || session.interrupting
+                || *session.lifecycle.state() == SessionActivityState::Idle
+            {
+                return None;
+            }
+            let message = session.queued_message(queued_id, None)?;
+            if message.steering {
+                return None;
+            }
+            let text = message.text.clone();
+            let receipt = message
+                .reviewed
+                .as_ref()
+                .filter(|seal| seal.valid_for(session_id, session.epoch))
+                .map(|seal| seal.receipt);
+            session.set_steering(queued_id, true);
+            let attempt = state.begin_input(session_id, &agent, &[receipt]);
+            if let Some(message) = state
+                .sessions
+                .get_mut(session_id)
+                .and_then(|s| s.queued_message_mut(queued_id))
+            {
+                message.input_delivery = attempt.clone();
+            }
+            state.emit_queue_state(session_id);
+            Some((text, attempt))
+        });
+        let Some((text, attempt)) = text else {
+            return;
+        };
+        let outcome = agent.steer(queued_id, &text).await;
+        drop(delivery);
+        let flush = match outcome {
+            Ok(cadre_protocol::lifecycle::SteerOutcome::Pending) => false,
+            Ok(cadre_protocol::lifecycle::SteerOutcome::Delivered) => {
+                self.inner.with_state(|state| {
+                    if state.input_attempt_current(session_id, queued_id, attempt.as_ref()) {
+                        state.deliver_steer(session_id, queued_id, false);
+                    }
+                });
+                false
+            }
+            Ok(cadre_protocol::lifecycle::SteerOutcome::NoTurn) => {
+                self.unmark_steer(session_id, queued_id, attempt.as_ref(), true)
+                    .await
+            }
+            Err(err) => {
+                self.inner.with_state(|state| {
+                    if state.input_attempt_current(session_id, queued_id, attempt.as_ref()) {
+                        state.finish_input(attempt.as_ref(), false);
+                    }
+                });
+                let reviewed = self.inner.with_state(|state| {
+                    state
+                        .sessions
+                        .get(session_id)
+                        .and_then(|s| s.queued_message(queued_id, None))
+                        .is_some_and(|m| m.reviewed.is_some())
+                });
+                if !reviewed {
+                    self.unmark_steer(session_id, queued_id, attempt.as_ref(), false)
+                        .await;
+                }
+                self.inner.with_state(|state| {
+                    state.reply_error(
+                        ctx,
+                        session_id,
+                        &if reviewed {
+                            format!("the message delivery is uncertain, so this reviewed message will not be resent automatically: {err}")
+                        } else {
+                            format!("the message could not steer the running turn, so it waits for the turn to end: {err}")
+                        },
+                        None,
+                    );
+                });
+                false
+            }
+        };
+        // A waiting rewind writer makes recursive delivery reads block. Complete the steer's
+        // queue mutation under its admission, then let a possible flush acquire its own guard.
+        drop(_admission);
+        if flush {
+            self.flush_queue(session_id).await;
+        }
+    }
+
+    /// Put a steer the agent does not hold back to waiting, and release it if the turn it was meant
+    /// for has already ended cleanly — that turn's settle found nothing waiting, so nothing else will.
+    async fn unmark_steer(
+        &self,
+        session_id: &str,
+        queued_id: &str,
+        expected: Option<&crate::input_provenance::InputDelivery>,
+        proven_withdrawn: bool,
+    ) -> bool {
+        let flush = self.inner.with_state(|state| {
+            if !state.input_attempt_current(session_id, queued_id, expected) {
+                return None;
+            }
+            if proven_withdrawn {
+                state.withdraw_input(session_id, queued_id, expected);
+            }
+            let session = state.sessions.get_mut(session_id)?;
+            if !session.set_steering(queued_id, false) {
+                return None;
+            }
+            let flush = *session.lifecycle.state() == SessionActivityState::Idle
+                && session.lifecycle.idle_reason()
+                    == Some(&cadre_protocol::generated::StopReason::EndTurn);
+            state.emit_queue_state(session_id);
+            Some(flush)
+        });
+        flush == Some(true)
+    }
+
+    /// Withdraw every steer `agent` holds unread, putting each back to waiting. See the interrupt.
+    async fn take_back_steers(
+        &self,
+        session_id: &str,
+        agent: &Arc<dyn crate::adapter::AgentSession>,
+    ) {
+        let ids = self.inner.with_state(|state| {
+            state
+                .sessions
+                .get(session_id)
+                .map(|session| {
+                    session
+                        .queued()
+                        .iter()
+                        .filter(|m| m.steering)
+                        .map(|m| (m.id.clone(), m.input_delivery.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        });
+        let mut changed = false;
+        for (id, expected) in ids {
+            match agent.unsteer(&id).await {
+                Ok(true) => {
+                    changed |= self.inner.with_state(|state| {
+                        if !state.withdraw_input(session_id, &id, expected.as_ref()) { return false; }
+                        state
+                            .sessions
+                            .get_mut(session_id)
+                            .is_some_and(|s| s.set_steering(&id, false))
+                    });
+                }
+                // Read already: it steered, and its delivery logs it.
+                Ok(false) => {}
+                // Unknown: the agent may still hold it and run it after this Stop. Said in the
+                // stream, where everyone sees it, rather than assumed read (independent review).
+                Err(err) => self.inner.with_state(|state| {
+                    state.emit_session_event(
+                        session_id,
+                        EventKind::Error,
+                        json!({ "message": format!(
+                            "a message sent to steer the turn could not be taken back before                              stopping, so the agent may still act on it: {err}"
+                        ) }),
+                    );
+                }),
+            }
+        }
+        if changed {
+            self.inner
+                .with_state(|state| state.emit_queue_state(session_id));
+        }
     }
 
     /// `session.queue.flush` — stop the turn in progress, then send everything queued.
@@ -3120,6 +3937,9 @@ impl SessionManager {
     /// on remembering which paths those are. An arm nobody drained would fire late, into a session
     /// that had moved on.
     pub(crate) async fn run_due_flushes(&self) {
+        // Models picked mid-turn first, so a queued follow-up is the first turn under the new one
+        // rather than the last under the old (#1418). See `apply_due_models`.
+        self.apply_due_models().await;
         let due = self.inner.with_state(crate::state::State::take_flush_due);
         for session_id in &due {
             self.flush_queue(session_id).await;
@@ -3186,8 +4006,23 @@ impl SessionManager {
     /// front of itself. Both re-read under the state lock, so whichever arrives second finds it
     /// empty and returns.
     pub(crate) async fn flush_queue(&self, session_id: &str) {
+        let _admission = self.rewind_delivery_gate(session_id).read_owned().await;
+        let vendor = self
+            .inner
+            .with_state(|state| state.summaries.get(session_id).map(|s| s.vendor));
+        if vendor.is_some_and(|vendor| self.provider_refusal(vendor).is_some()) {
+            return;
+        }
+        if self.inner.with_state(|state| {
+            state.provider_suspended(session_id) || state.stopping.contains(session_id)
+        }) {
+            return;
+        }
         // The agent, what to send it, and whether a refusal is this session's news.
         let next = self.inner.with_state(|state| {
+            if state.provider_suspended(session_id) || state.stopping.contains(session_id) {
+                return None;
+            }
             // The agent is resolved **before** anything is drained. Draining first and then finding
             // no session would delete messages nobody had been given, which is precisely the
             // stranding this feature exists to prevent.
@@ -3198,8 +4033,19 @@ impl SessionManager {
             if state
                 .sessions
                 .get(session_id)
-                .is_none_or(|s| s.interrupting || s.queued().is_empty())
+                .is_none_or(|s| s.interrupting || !s.has_waiting())
             {
+                return None;
+            }
+            /*
+              **Not while a model picked mid-turn is still waiting to be applied (#1418).** The
+              queue is the next turn, and the pick was made for the next turn. `run_due_flushes`
+              applies due picks first, but two drains can overlap - a command's tail and the pump
+              - and the one that did not take the pick could otherwise deliver the queue under the
+              old model while the other waits on the rebind gate. `apply_due_models` re-arms the
+              flush once the pick is spent.
+            */
+            if state.pending_models.contains_key(session_id) {
                 return None;
             }
             /*
@@ -3244,21 +4090,80 @@ impl SessionManager {
                 .iter()
                 .rev()
                 .find_map(|message| message.effort.clone());
-            let queued_text = state.emit_queued(session_id, &queued);
+            // The newest message that pinned a reply language decides the turn's, as for the effort;
+            // the reminder rides the last message, which is the end of the turn (#1383).
+            let reminder = queued
+                .iter()
+                .rev()
+                .find_map(|message| message.reply_language.as_deref())
+                .and_then(crate::reply_language::suffix);
+            let queued_text = state.emit_queued(session_id, &queued, reminder.as_deref());
+            // The batch is one vendor turn, so it is remembered only when every message in it says
+            // the same thing about who composed it (#1133).
+            let remember = queued.split_first().and_then(|(first, rest)| {
+                let attribution = queued_attribution(first)?;
+                rest.iter()
+                    .all(|message| queued_attribution(message).as_ref() == Some(&attribution))
+                    .then(|| (queued_text.clone(), attribution, state.now()))
+            });
             let to_send = match crate::mentions::carry_block(&carried, omitted) {
                 Some(carry) => format!("{carry}{queued_text}"),
                 None => queued_text,
             };
-            Some((agent, to_send, started_the_turn, effort))
+            let mut receipts: Vec<_> = queued
+                .iter()
+                .map(|message| {
+                    message
+                        .reviewed
+                        .as_ref()
+                        .filter(|seal| {
+                            state
+                                .sessions
+                                .get(session_id)
+                                .is_some_and(|s| seal.valid_for(session_id, s.epoch))
+                        })
+                        .map(|seal| seal.receipt)
+                })
+                .collect();
+            if !carried.is_empty() || omitted > 0 {
+                receipts.push(None);
+            }
+            Some((agent, to_send, started_the_turn, effort, remember, receipts))
         });
-        let Some((agent, to_send, started_the_turn, effort)) = next else {
+        let Some((agent, to_send, started_the_turn, effort, remember, receipts)) = next else {
             return;
         };
+        self.checkpoint_before(session_id, started_the_turn, &to_send)
+            .await;
         let effort_turn = self.apply_effort(session_id, &agent, effort).await;
-        let delivered = agent.send(&to_send).await;
+        let input_delivery = self
+            .inner
+            .with_state(|state| state.begin_input(session_id, &agent, &receipts));
+        let delivered = if self
+            .inner
+            .with_state(|state| state.provider_suspended(session_id))
+        {
+            Err(crate::adapter::AgentError(
+                "session suspended by provider switch".into(),
+                None,
+            ))
+        } else {
+            agent.send(&to_send).await
+        };
+        self.inner
+            .with_state(|state| state.finish_input(input_delivery.as_ref(), delivered.is_ok()));
         drop(effort_turn);
         match delivered {
             Ok(()) => self.inner.with_state(|state| {
+                if let Some((typed, attribution, sent_at)) = &remember {
+                    state.remember_turn_attribution(
+                        session_id,
+                        typed,
+                        &to_send,
+                        attribution,
+                        sent_at,
+                    );
+                }
                 state.note_operation(session_id, LifecycleOperation::Send);
             }),
             // Logged rather than replied, which is the one way this differs from `input`'s refusal
@@ -3362,6 +4267,10 @@ impl SessionManager {
         });
         let _awakening = gate.lock().await;
         let plan = self.inner.with_state(|state| {
+            if state.provider_suspended(session_id) {
+                state.reply_error(ctx, session_id, "this session is suspended; resume it explicitly", None);
+                return Plan::Refused;
+            }
             // Re-read *after* the gate: whoever held it may have just awakened this conversation,
             // and resuming an already-running one is the corruption I1 exists to prevent.
             if state.state_of(session_id) == SessionState::Alive {
@@ -3371,6 +4280,19 @@ impl SessionManager {
                 state.emit_error(session_id, &format!("unknown session {session_id}"), None);
                 return Plan::Refused;
             };
+            // **Not while its CLI is being replaced (#1371).** See `State::vendors_updating`.
+            if state.vendors_updating.contains(&summary.vendor) {
+                let label = cadre_protocol::providers::descriptor(summary.vendor).label;
+                state.reply_error(
+                    ctx,
+                    session_id,
+                    &format!(
+                        "{label} is being updated on this machine; send your message again once the update has finished"
+                    ),
+                    None,
+                );
+                return Plan::Refused;
+            }
             let who = identity_of(ctx, None);
             if state.refuse_observer(ctx, session_id, &who.user_id, None) {
                 return Plan::Refused;
@@ -3525,7 +4447,11 @@ impl SessionManager {
                 plan.conversation_id.clone(),
             )
             .await;
-        self.stop(session_id).await;
+        if let Err(error) = self.stop_checked(session_id).await {
+            self.inner
+                .with_state(|state| state.reply_error(ctx, session_id, &error, None));
+            return;
+        }
         let mut args = bare_spawn_args();
         args.mode = Some(mode);
         // #149 C6. The rest of what was asked for, carried rather than dropped. `binding_from` is
@@ -3535,6 +4461,7 @@ impl SessionManager {
         // asked for.
         if let Some(to) = &to {
             args.model = to.model.clone();
+            args.profile_id = to.profile_id.clone();
             args.endpoint = to.endpoint.clone();
             args.mcp_servers = to.mcp_servers.clone();
             args.cols = to.cols;
@@ -3596,6 +4523,7 @@ impl SessionManager {
                 owner_user_id: Some(plan.owner_user_id.clone()),
                 owner_name: Some(plan.owner_name.clone()),
                 owner_local: plan.owner_local,
+                native_account_authorized: self.native_account_permit(ctx),
                 parent_session_id: None,
                 attribution: SpawnAttribution::Resumed(plan.summary.spawn_source.clone().map(
                     |source| MirrorSpawnOrigin {
@@ -3928,6 +4856,39 @@ impl SessionManager {
                         cap,
                     );
                 for record in &records {
+                    if let Some(source) = record
+                        .suspension
+                        .as_deref()
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                        .and_then(|value| value.get("source").cloned())
+                    {
+                        if let (Some(summary), Some(native)) = (
+                            source.get("summary"),
+                            source.get("nativeId").and_then(Value::as_str),
+                        ) {
+                            if let Ok(mut summary) =
+                                serde_json::from_value::<SessionSummary>(summary.clone())
+                            {
+                                summary.state = SessionState::Dead;
+                                summary.status = SessionStatus::Ended;
+                                state.apply_session_meta(&mut summary);
+                                state
+                                    .mirror_resume_ids
+                                    .insert(record.session_id.clone(), native.to_owned());
+                                state.taken_over.insert(native.to_owned());
+                                state
+                                    .origins
+                                    .insert(record.session_id.clone(), Origin::Spawned);
+                                if let Some(roles) = source
+                                    .get("roles")
+                                    .and_then(|roles| serde_json::from_value(roles.clone()).ok())
+                                {
+                                    state.roles.insert(record.session_id.clone(), roles);
+                                }
+                                state.summaries.insert(record.session_id.clone(), summary);
+                            }
+                        }
+                    }
                     if let Some(text) = &record.pending_branch_seed {
                         let carried = match serde_json::from_str::<DeferredHandover>(text) {
                             Ok(mut saved) => {
@@ -4004,6 +4965,71 @@ impl SessionManager {
                  be derived again from the transcripts"
             ),
         }
+    }
+
+    /// Read the remembered turn attributions into [`crate::state::State::turn_attributions`]. Once,
+    /// at boot, before discovery registers anything a tail could rebuild (#1133).
+    ///
+    /// A failed read is logged and survivable: an empty set rebuilds turns exactly as they were
+    /// rebuilt before the table existed, and writes are appends, so nothing it could not see is lost.
+    pub async fn hydrate_turn_attributions(&self) {
+        let Some(store) = self.inner.deps.turn_attribution_store.clone() else {
+            return;
+        };
+        let cap = self.inner.deps.turn_attribution_cap;
+        match store.load().await {
+            Ok(records) => self.inner.with_state(|state| {
+                state.turn_attributions =
+                    cadre_daemon_support::turn_attribution::TurnAttributionSet::from_records(
+                        records, cap,
+                    );
+            }),
+            Err(err) => eprintln!(
+                "[cadre] the remembered turn attributions could not be read ({err}) -- turns read \
+                 back from a transcript will not say who composed them"
+            ),
+        }
+    }
+
+    /// Wait until every remembered attribution handed to the writer has been written. A no-op when
+    /// nothing has been remembered, or there is nowhere to keep it.
+    pub async fn drain_turn_attributions(&self) {
+        let writer = self
+            .inner
+            .with_state(|state| state.attribution_writes.clone());
+        let Some(writer) = writer else {
+            return;
+        };
+        let (done, drained) = tokio::sync::oneshot::channel();
+        if writer
+            .send(crate::state::AttributionWrite::Drained(done))
+            .is_ok()
+        {
+            let _ = drained.await;
+        }
+    }
+
+    /// One session's remembered attributions, detached from the lock, for a reader that rebuilds
+    /// turns from the vendor's transcript on its own thread — a history page (#1133).
+    ///
+    /// `vendor` is the transcript's, which the reader already knows: a transcript discovery tracks
+    /// can be paged before its session is on the roster, and a mirror's session id is its native id,
+    /// so that pair is the key whenever the roster has nothing better.
+    #[must_use]
+    pub fn turn_attributions_for(
+        &self,
+        session_id: &str,
+        vendor: Vendor,
+    ) -> cadre_daemon_support::turn_attribution::SessionAttributions {
+        self.inner.with_state(|state| {
+            let (vendor, native) = state.attribution_key(session_id).unwrap_or_else(|| {
+                (
+                    cadre_daemon_support::mirror_entry::vendor_key(vendor).to_string(),
+                    state.native_id_of(session_id),
+                )
+            });
+            state.turn_attributions.for_session(&vendor, &native)
+        })
     }
 
     /// Read the remembered `locate` results into memory. Once, at boot.
@@ -4164,6 +5190,15 @@ impl SessionManager {
             if state.refuse_observer(ctx, &session_id, &who.user_id, None) {
                 return Route::Done;
             }
+            if state.provider_suspended(&session_id) {
+                state.reply_error(
+                    ctx,
+                    &session_id,
+                    "this session is suspended; use session.resume",
+                    Some(&command.client_msg_id),
+                );
+                return Route::Done;
+            }
             match state.state_of(&session_id) {
                 SessionState::Alive => Route::Lease,
                 SessionState::Dead => Route::Awaken,
@@ -4175,13 +5210,62 @@ impl SessionManager {
             Route::Lease => self.take_lease(command, ctx),
             Route::Awaken => self.awaken(&session_id, ctx, None).await,
             Route::StopAndAwaken => {
-                if self.stop_occupant(&session_id, ctx).await {
+                // One stop per session at a time, claimed under the state lock and held through
+                // the awaken that follows, so "one at a time" covers the whole take-over. Released
+                // by `Drop`, so a panic in a probe or a cancelled handler cannot leave the session
+                // refusing every later take-over as `stopInProgress`.
+                let Some(_claim) = StopClaim::take(&self.inner, &session_id) else {
+                    self.inner.with_state(|state| {
+                        state.reply_takeover_refusal(
+                            ctx,
+                            &session_id,
+                            "take-over refused: this session's process is already being stopped",
+                            Some("stopInProgress"),
+                            &command.client_msg_id,
+                        );
+                    });
+                    return;
+                };
+                if self.stop_occupant(command, ctx).await {
                     self.awaken(&session_id, ctx, None).await;
                 }
             }
         }
     }
+}
 
+/// A session's claim on `State::stopping`, released when dropped. See `takeover`.
+pub(crate) struct StopClaim {
+    inner: Arc<crate::manager::Inner>,
+    session_id: String,
+}
+
+impl StopClaim {
+    /// The claim, or `None` when another take-over of this session already holds it.
+    pub(crate) fn take(inner: &Arc<crate::manager::Inner>, session_id: &str) -> Option<Self> {
+        inner
+            .with_state(|state| {
+                let taken = state.stopping.insert(session_id.to_string());
+                if taken {
+                    state.invalidate_input(session_id);
+                }
+                taken
+            })
+            .then(|| Self {
+                inner: Arc::clone(inner),
+                session_id: session_id.to_string(),
+            })
+    }
+}
+
+impl Drop for StopClaim {
+    fn drop(&mut self) {
+        self.inner
+            .with_state(|state| state.stopping.remove(&self.session_id));
+    }
+}
+
+impl SessionManager {
     /// §5(a): take the write lease from whoever holds it. Nothing is stopped.
     ///
     /// `acquire_turn` refuses to steal, and that refusal is right for an ordinary acquire — the whole
@@ -4232,9 +5316,12 @@ impl SessionManager {
     /// §5(b): stop the process occupying this conversation. `true` when it stopped.
     ///
     /// The stop is not a kill. It asks, it **waits** — a CLI mid-write has to finish its line or the
-    /// transcript is truncated — and **if the process will not stop it refuses**. `force` does not
-    /// override this: it exists for interrupting a person, not for escalating to a kill.
-    async fn stop_occupant(&self, session_id: &str, ctx: &ReplyContext) -> bool {
+    /// transcript is truncated — and **if the process will not stop it refuses**, saying
+    /// `stopFailed` when a forced stop could end it. `force` does not override this: it exists for
+    /// interrupting a person. `kill` does - it is the second, separately confirmed request a client
+    /// sends after that refusal, once the person has been warned the process ends mid-write.
+    async fn stop_occupant(&self, command: &SessionTakeover, ctx: &ReplyContext) -> bool {
+        let session_id = command.session_id.as_str();
         let target = self.inner.with_state(|state| {
             let vendor = state.summaries.get(session_id).map(|s| s.vendor);
             let occupant = state.occupant_of(session_id);
@@ -4252,22 +5339,24 @@ impl SessionManager {
         };
         let Some(probe) = self.inner.deps.liveness.clone() else {
             self.inner.with_state(|state| {
-                state.reply_error(
+                state.reply_takeover_refusal(
                     ctx,
                     session_id,
                     "this daemon cannot stop the process running this session",
                     None,
+                    &command.client_msg_id,
                 );
             });
             return false;
         };
-        if let Some(refusal) = probe.stop(vendor, &native_id, occupant).await {
+        if let Some(refusal) = probe.stop(vendor, &native_id, occupant, command.kill).await {
             self.inner.with_state(|state| {
-                state.reply_error(
+                state.reply_takeover_refusal(
                     ctx,
                     session_id,
-                    &format!("take-over refused: {refusal}"),
-                    None,
+                    &format!("take-over refused: {}", refusal.message),
+                    refusal.forceable.then_some("stopFailed"),
+                    &command.client_msg_id,
                 );
             });
             return false;
@@ -4331,7 +5420,9 @@ impl SessionManager {
             if state.refuse_observer(ctx, &command.session_id, &who.user_id, None) {
                 return true;
             }
-            if permission_mode_grants_all(Some(&command.mode))
+            // `Auto` as well as `Bypass`: both take a person out of approvals (the vendor's reviewer
+            // decides first), and only the owner may make that choice for everybody.
+            if permission_mode_owner_only(&command.mode)
                 && state.effective_role(&command.session_id, &who.user_id) != Role::Owner
             {
                 state.reply_error(
@@ -4365,6 +5456,7 @@ impl SessionManager {
             permission_mode: Some(command.mode.clone()),
             vendor: None,
             mode: None,
+            profile_id: None,
             model: None,
             endpoint: None,
             mcp_servers: None,
@@ -4565,6 +5657,20 @@ impl SessionManager {
 
     /// Retire a session: stop its agent, then drop everything derived from it.
     pub async fn stop(&self, session_id: &str) {
+        let _ = self.stop_checked(session_id).await;
+    }
+
+    /// Retire only after the adapter confirms shutdown. On failure custody remains in `closing`
+    /// and repeated calls refuse settlement; a missing roster row is never shutdown evidence.
+    ///
+    /// # Errors
+    /// A failed native stop or another stop whose settlement is still uncertain.
+    pub async fn stop_checked(&self, session_id: &str) -> Result<(), String> {
+        if self.inner.with_state(|state| {
+            state.closing.contains_key(session_id) || state.uncertain_stops.contains(session_id)
+        }) {
+            return Err("Native stop is already pending or its completion is uncertain.".into());
+        }
         // A rebind in flight owns this session's agent; retiring it underneath would leave the
         // replacement running with no summary. It aborts itself once this returns — the generation
         // check in `rebind_t1` is what notices. Skipped when *this* call came from inside the
@@ -4601,6 +5707,7 @@ impl SessionManager {
                 return None;
             }
             state.live_mirrors.remove(session_id);
+            state.invalidate_input(session_id);
             let session = state.sessions.remove(session_id);
             if let Some(session) = session {
                 let handle = (Arc::clone(&session.agent), session.epoch);
@@ -4617,10 +5724,24 @@ impl SessionManager {
             }
             Some(None)
         });
-        let Some(handle) = taken else { return };
+        let Some(handle) = taken else {
+            return self
+                .unconfirmed_native_writer(session_id)
+                .map_or(Ok(()), Err);
+        };
         if let Some((agent, epoch)) = handle {
-            let _ = agent.stop().await;
+            self.inner.with_state(|state| {
+                state.uncertain_stops.insert(session_id.into());
+            });
+            agent
+                .stop()
+                .await
+                .map_err(|error| format!("Native stop failed; custody was retained: {error}"))?;
+            self.confirm_native_exit(&agent).await?;
             self.inner.await_pump(session_id, epoch).await;
+            self.inner.with_state(|state| {
+                state.uncertain_stops.remove(session_id);
+            });
         } else {
             // A never-materialised mirror has no agent to stop, but its summary must still be
             // retired — otherwise the roster keeps a phantom.
@@ -4698,6 +5819,7 @@ impl SessionManager {
                 (lease.cancel)();
             }
         });
+        Ok(())
     }
 
     /// The sessions this daemon is **executing** for `vendor` right now: running, and a binding of
@@ -4719,17 +5841,147 @@ impl SessionManager {
         })
     }
 
-    /// Stop those of `ids` this daemon is still executing for `vendor`, through the same teardown a
-    /// person's Stop takes, so each ends recorded rather than as a crashed agent. A session started
-    /// since `ids` was read is not among them and keeps running. Returns how many were stopped.
-    pub async fn stop_sessions(&self, vendor: Vendor, ids: &[String]) -> usize {
+    /// Mark `vendor`'s CLI as being updated, so no conversation of it is awakened until
+    /// [`Self::end_vendor_update`]. Taken by the update **before** [`Self::stop_sessions`] and
+    /// released after the update command has exited, which is the whole window in which a resumed
+    /// chat would start the old binary. See `State::vendors_updating`.
+    pub fn begin_vendor_update(&self, vendor: Vendor) {
+        self.inner.with_state(|state| {
+            state.vendors_updating.insert(vendor);
+        });
+    }
+
+    /// Release [`Self::begin_vendor_update`].
+    pub fn end_vendor_update(&self, vendor: Vendor) {
+        self.inner.with_state(|state| {
+            state.vendors_updating.remove(&vendor);
+        });
+    }
+
+    /// End the agent of those of `ids` this daemon is still executing for `vendor`, and leave each
+    /// conversation **resting** rather than retired. A session started since `ids` was read is not
+    /// among them and keeps running. Returns how many were ended.
+    ///
+    /// # Why not [`Self::stop`] (#1371)
+    ///
+    /// This is what a CLI update calls, and the update's whole point is that the conversation
+    /// carries on under the new build. `stop` retires a session: it drops the summary, the
+    /// conversation row and the binding, so the id the reader's open pane still holds stops meaning
+    /// anything to this daemon. Every message typed into that pane afterwards was refused with
+    /// `unknown session <id>` -- forever, because nothing would ever make the id known again (a
+    /// Codex rollout is rediscovered under its thread id, not under CADRE's). The reader's only way
+    /// out was a new conversation.
+    ///
+    /// Ending only the agent leaves the conversation exactly where a CLI that exited on its own
+    /// leaves it: on the roster, `dead`, its native id recorded. The next message awakens it -- a
+    /// resume at the same id, so one entry and one history -- and that resume starts the CLI the
+    /// update has just installed.
+    pub async fn stop_sessions(&self, vendor: Vendor, ids: &[String]) -> Result<usize, String> {
         let current = self.executing_for(vendor);
         let mut stopped = 0;
         for id in current.iter().filter(|id| ids.contains(id)) {
-            self.stop(id).await;
+            self.end_agent(id).await?;
             stopped += 1;
         }
-        stopped
+        Ok(stopped)
+    }
+
+    /// Stop a session's agent and wait for its pump to record the end, **keeping** the
+    /// conversation: summary, conversation row and binding all stay, so it reads `dead` and the
+    /// next message awakens it. The teardown a CLI exiting on its own gets, caused deliberately.
+    /// See [`Self::stop_sessions`] for why that, and not [`Self::stop`], is what an update needs.
+    pub(crate) async fn end_agent(&self, session_id: &str) -> Result<(), String> {
+        // A rebind in flight owns this session's agent, exactly as in `stop`.
+        self.settle_rebind(session_id).await;
+        let handle = self.inner.with_state(|state| {
+            let session = state.sessions.get(session_id)?;
+            let handle = (Arc::clone(&session.agent), session.epoch);
+            // The turn in flight is settled by the operation that ended it, as a person's Stop
+            // settles it, so a client sees the work stop before it sees the session end.
+            state.note_operation(session_id, LifecycleOperation::Stop);
+            Some(handle)
+        });
+        let Some((agent, epoch)) = handle else {
+            return Ok(());
+        };
+        if let Err(error) = agent.stop().await {
+            self.inner.with_state(|state| {
+                state.uncertain_stops.insert(session_id.into());
+            });
+            return Err(format!("Native stop failed; custody was retained: {error}"));
+        }
+        if let Err(error) = self.confirm_native_exit(&agent).await {
+            self.inner.with_state(|state| {
+                state.uncertain_stops.insert(session_id.into());
+            });
+            return Err(format!(
+                "Native exit could not be confirmed; custody was retained: {error}"
+            ));
+        }
+        // The pump's `finish_session` marks the summary ended, withdraws the questions the agent
+        // held, records a late native id (Codex) and retires the terminal row. Awaited, so the
+        // caller's next step -- the update command replacing the binary -- finds the process gone.
+        self.inner.await_pump(session_id, epoch).await;
+        Ok(())
+    }
+
+    /// A rewind reads final recovery only after the vendor and its pump have both stopped.
+    /// A failed or stuck stop leaves the durable source barrier in place.
+    pub(crate) async fn end_agent_checked(&self, session_id: &str) -> Result<(), String> {
+        self.settle_rebind(session_id).await;
+        let handle = self.inner.with_state(|state| {
+            state.sessions.get(session_id).map(|session| {
+                let ended = state.summaries.get(session_id).is_some_and(|summary| {
+                    summary.status != cadre_protocol::generated::SessionStatus::Running
+                });
+                (Arc::clone(&session.agent), session.epoch, ended)
+            })
+        });
+        let Some((agent, epoch, ended)) = handle else {
+            return Ok(());
+        };
+        let bound = std::time::Duration::from_secs(20);
+        // A Reserved retry after a failed final read still finds the ended agent object. Its
+        // terminal pump already recorded the end; do not invoke vendor stop a second time.
+        if !ended {
+            let stopped = tokio::time::timeout(bound, agent.stop())
+                .await
+                .map_err(|_| {
+                    "the agent did not stop in time; the source remains suspended".to_owned()
+                })
+                .and_then(|result| {
+                    result.map_err(|error| {
+                        format!(
+                            "the agent could not be stopped: {error}; the source remains suspended"
+                        )
+                    })
+                });
+            if let Err(error) = stopped {
+                // The agent can exit naturally while stop is in flight. Its terminal event is
+                // stronger evidence than a closed transport's refusal, for this same epoch only.
+                let ended_during_stop = self.inner.with_state(|state| {
+                    state
+                        .sessions
+                        .get(session_id)
+                        .is_some_and(|session| session.epoch == epoch)
+                        && state.summaries.get(session_id).is_some_and(|summary| {
+                            summary.status != cadre_protocol::generated::SessionStatus::Running
+                        })
+                });
+                if !ended_during_stop {
+                    return Err(error);
+                }
+            }
+            self.inner
+                .with_state(|state| state.note_operation(session_id, LifecycleOperation::Stop));
+        }
+        tokio::time::timeout(bound, self.inner.await_pump(session_id, epoch))
+            .await
+            .map_err(|_| {
+                "the agent's final transcript did not settle in time; the source remains suspended"
+                    .to_owned()
+            })?;
+        Ok(())
     }
 
     /// Tear down every session. Sets `stopping_all` **before** awaiting anything, so work queued
@@ -4760,6 +6012,9 @@ impl SessionManager {
         for id in ids {
             self.stop(&id).await;
         }
+        // Every attribution remembered before shutdown reaches the table before the daemon lets go,
+        // or the next boot's one read misses it (#1133).
+        self.drain_turn_attributions().await;
         self.inner.with_state(|state| {
             state.summaries.clear();
             state.deferred_mirrors.clear();
@@ -4802,6 +6057,20 @@ fn default_id_hint(vendor: Vendor) -> &'static str {
 /// `user_message`, and is charged against the session's replay ring — one such turn evicts every
 /// other event a late attacher would have been replayed. Held to the Zod schema here, before
 /// anything is logged. The message never repeats the value: it is the attacker's choice of size.
+/// The attribution keys a queued message's `user_message` carries — the same payload
+/// `State::emit_queued` writes for it — as [`cadre_daemon_support::turn_attribution::attribution_of`]
+/// renders them.
+fn queued_attribution(message: &QueuedMessage) -> Option<String> {
+    cadre_daemon_support::turn_attribution::attribution_of(&crate::automation::user_message_author(
+        &message.user_id,
+        &message.name,
+        &message.text,
+        message.plugin_origin.as_ref(),
+        None,
+        message.reply_command_run_id.as_deref(),
+    ))
+}
+
 fn plugin_origin_refusal(
     origin: &cadre_protocol::generated::PluginTurnOrigin,
 ) -> Option<&'static str> {

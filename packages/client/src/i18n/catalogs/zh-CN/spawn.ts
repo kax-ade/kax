@@ -1,6 +1,7 @@
 /** spawn strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
 export const spawn = {
   effort: {
+    reset: "恢复默认",
     aria: "下一条消息的推理强度",
     levels: {
       default: "默认",
@@ -31,6 +32,7 @@ export const spawn = {
   },
   draft: {
     tabTitle: "新对话 · {{machine}}",
+    discard: "关闭并丢弃这个新对话",
     controlsAria: "新对话设置",
     greeting: "我们来做点什么？",
     folderAria: "文件夹",
@@ -41,6 +43,7 @@ export const spawn = {
     providerPlaceholder: "供应商",
     vendorTesting: "测试中…",
     vendorUnusable: "在这台机器上不可用",
+    vendorUnavailable: "{{vendor}} 不可用",
     configureProviders: "配置供应商…",
     modelAria: "模型",
     modelPlaceholder: "模型",
@@ -117,10 +120,12 @@ export const spawn = {
     withReason: "{{what}}：{{reason}}",
     noConnection: "{{what}}——当前没有到守护进程的连接。请重新连接后再发送一次。",
     dismiss: "关闭",
+    resend: "重新发送",
   },
 
   sendFailure: {
     keyRefused: "{{machine}} 尚未向您下发密钥，因此发送给它的内容都无法送达。请让它的所有者授予您访问权限。",
+    unknownSession: "这个对话已经结束，引擎里已经没有它，无法在这里继续。请新建一个对话接着做。",
     message: "您的消息未发送",
     questionAnswer: "您的答案未发送",
     questionSkip: "您的跳过未发送",

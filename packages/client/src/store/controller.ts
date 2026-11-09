@@ -1,9 +1,20 @@
+import { ReplyCommandClient } from "../replyCommands/client.js";
+import { ProviderAccountRequestError } from "./providerAccountErrors.js";
 import type { StoreApi } from "zustand/vanilla";
 import type {
+  MachineProviderAccountsResultMsg,
+  SessionContextMsg,
+  SessionContextResultMsg,
   MachineProviderCliPlanMsg,
   MachineProviderCliUpdatedMsg,
   CheckoutCreateRequest,
   ClientCommandMsg,
+  FolderVerdictMsg,
+  ProjectInspectResultMsg,
+  ConfigEditRequestMsg,
+  EnvironmentIssueMsg,
+  EnvironmentUndoMsg,
+  MachineEnvironmentFixResultMsg,
   CustomModelInput,
   PermissionMode,
   MachineInfo,
@@ -43,6 +54,8 @@ import type {
   SessionHistoryResultMsg,
   SessionRoundsResultMsg,
   SessionBranchExportResultMsg,
+  SessionRewindMsg,
+  SessionRewindResultMsg,
   BranchPoint,
   SessionSummary,
   SessionTaskOutputResultMsg,
@@ -50,6 +63,7 @@ import type {
   SpawnTargetMsg,
   VcsDiffResultMsg,
   VcsRemoteResultMsg,
+  VcsStatusResult,
   VcsSummaryResultMsg,
   Vendor,
   WorkspaceInviteResponse,
@@ -69,7 +83,7 @@ export interface QuestionAnswerInput {
   answers: { questionId: string; optionIds: string[]; other?: string }[];
   notes?: string;
 }
-import { isBuiltinProviderPlugin } from "@cadre/protocol";
+import { isBuiltinProviderPlugin, SessionErrorData } from "@cadre/protocol";
 
 /** Whether any built-in provider plugin (`cadre.claude`, …) is on in one roster and off in the other. */
 function providerSwitchesChanged(
@@ -89,14 +103,17 @@ import { MultiMachineTransport, RelayCredentialRefusedError, RelayTransportClien
 import {
   localHello,
   resolveLoopbackToken,
+  type LoopbackCredentials,
   type LoopbackTokenSource,
 } from "../daemon/loopbackToken.js";
-import type { KeyAccessFailure, MachineKeyChange, MachineKeyPinStore } from "@cadre/transport/client";
+import type { KeyAccessFailure, MachineKeyPinStore } from "@cadre/transport/client";
 import {
   SNAPSHOT_MAX_SESSIONS,
+  TRANSCRIPT_MAX_EVENTS,
   SNAPSHOT_VERSION,
   startedAtMs,
   type RelaySnapshotStore,
+  type CachedTranscript,
 } from "./relaySnapshot.js";
 import type { Engine } from "../engine/engine.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
@@ -117,7 +134,7 @@ import {
  * constructed once and outlives every locale switch the reader makes.
  */
 import { t as translate } from "../i18n/index.js";
-import { keyFingerprint, localMachineKeyPins } from "../relay/machineKeyPins.js";
+import { localMachineKeyPins } from "../relay/machineKeyPins.js";
 import { draftPaneMachineId } from "../workbench/draftPane.js";
 import { closeDraftPane } from "../workbench/openDraft.js";
 import {
@@ -125,7 +142,8 @@ import {
   clearMachinePlugins as clearMirroredMachinePlugins,
   setMachinePlugins as mirrorMachinePlugins,
 } from "../workbench/pluginRegistry.js";
-import type { RelayUser, SendFailure, SessionState } from "./store.js";
+import type { RelayUser, SendFailure, SessionState, TakeoverStop } from "./store.js";
+import { HISTORY_TOTAL_MAX_BYTES, historySliceBytes } from "./historyBudget.js";
 import {
   selectActiveServer,
   selectLocalMachineId,
@@ -133,7 +151,10 @@ import {
   selectRelayOffline,
   type ActiveScope,
   type ContextId,
+  type MachineRow,
   type PromptEnhancementSnapshot,
+  type RelayContext,
+  type ComputerUseSnapshot,
 } from "./context.js";
 import {
   addWorkspaceMember as addRelayWorkspaceMember,
@@ -155,6 +176,9 @@ import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess, renameMachine as renameRelayMachine } from "../relay/permissions.js";
 import { machineRosterIsStale } from "../relay/registry.js";
 import { effortForMessage } from "../components/effort.js";
+import { joinHistory } from "../components/transcript/joinHistory.js";
+import { hostLanguageTags } from "../i18n/locale.js";
+import { replyLanguageForMessage } from "./replyLanguage.js";
 
 /**
  * One machine's whole Providers page, from one reading.
@@ -184,6 +208,13 @@ export interface MachineNodeSnapshot {
   /** A managed download is running on that daemon right now. */
   installing: boolean;
 }
+
+/**
+ * One machine's computer use, from one reading of `machine.computerUse.result`: the driver its
+ * sessions would get, the owner's switch, whether a download is running, and whether a session
+ * started now gets it. The store's own type, so a page reads the same thing a broadcast filed.
+ */
+export type MachineComputerUseSnapshot = ComputerUseSnapshot;
 
 export interface MachineNameSnapshot {
   /** The configured default, or `null` when this machine advertises none. */
@@ -314,6 +345,8 @@ export interface MachinePluginsSnapshot {
 export interface PluginConfigSnapshot {
   values: Readonly<Record<string, string>>;
   secretsSet: readonly string[];
+  /** What the daemon found on its machine for a setting, in the order it would use them (#1384). */
+  detected?: Readonly<Record<string, readonly string[]>>;
 }
 
 /**
@@ -388,11 +421,14 @@ export interface BranchRequest {
   requestId?: string;
   focus?: boolean;
   deferInput?: boolean;
+  providerSwitch?: boolean;
+  rewindRequestId?: string;
 }
 
 export class BranchPendingError extends Error {}
 
 export interface Controller {
+  readonly replyCommands?: ReplyCommandClient;
   connect(): Promise<void>;
   connectRelay(machineId: string): Promise<void>;
   connectRelayFanout(): Promise<void>;
@@ -487,6 +523,8 @@ export interface Controller {
    */
   branchSession(request: BranchRequest): Promise<string>;
   exportBranch(request: BranchRequest): Promise<NonNullable<SessionBranchExportResultMsg["seed"]>>;
+  rewindSession(request: Omit<SessionRewindMsg, "type" | "machineId"> & { machineId?: string }): Promise<SessionRewindResultMsg>;
+  resumeSession(sessionId: string): void;
   renameSession(sessionId: string, name: string): void;
   /**
    * Declare a conversation finished, or take that back.
@@ -545,7 +583,7 @@ export interface Controller {
    * belongs here: the daemon does not parse `@name` out of `text`, deliberately, so an address like
    * `ops@example.com` can never silently withhold somebody's message.
    */
-  sendInput(sessionId: string, text: string, mentions?: readonly MentionRef[], pluginOrigin?: { pluginId: string; contributionId?: string; name?: string }): void;
+  sendInput(sessionId: string, text: string, mentions?: readonly MentionRef[], pluginOrigin?: { pluginId: string; contributionId?: string; name?: string }, recoveredPreferences?: { effort?: string; replyLanguage?: string }): void;
   /**
    * Withdraw one of **your own** queued messages. Silent when it has already gone — a `remove`
    * races the flush that would have delivered it, and the loser of that race is asking for
@@ -562,6 +600,10 @@ export interface Controller {
    * another person's queued message.
    */
   flushQueued(sessionId: string): void;
+  /** 立即引导: hand one of **your own** waiting messages to the running turn now (#1443). */
+  steerQueued(sessionId: string, queuedId: string): void;
+  /** 等这一轮结束再发: take your own steering message back to wait for the turn's end (#1443). */
+  deferQueued(sessionId: string, queuedId: string): void;
   /**
    * Subscribe to a session's **terminal bytes** (§7.2) and return the unsubscribe.
    *
@@ -628,6 +670,7 @@ export interface Controller {
    * daemon publishes an `mcp_status`, never on the click.
    */
   refreshMcp(sessionId: string): void;
+  contextControl(sessionId: string, action: SessionContextMsg["action"]): Promise<SessionContextResultMsg>;
   /**
    * Stop one subagent of a session (`session.subagent.stop`) - the Stop in a subagent tab's header.
    * Not optimistic: the agent's next `subagent` event saying `cancelled` is the answer, and a
@@ -652,6 +695,8 @@ export interface Controller {
    * reason the transcript shows.
    */
   restartAgent(sessionId: string): void;
+  /** Restart a session on another configured provider instance of the same base vendor. */
+  switchProvider?(sessionId: string, profileId: string): void;
   /**
    * Change the model a live conversation uses, in place — the composer's model picker.
    *
@@ -701,8 +746,13 @@ export interface Controller {
    * @param force proceed even though it takes an **unexpired** lease from somebody who has not
    * finished with it. Only ever passed from a confirmation the user actually gave — the daemon
    * refuses without it, and that refusal is what stops a one-click interruption.
+   * @param kill end an occupying process **forcibly** if it will not stop when asked. Only ever
+   * passed from the force-stop confirmation, which warns that the process is ended mid-write.
+   *
+   * While a take-over of an `occupied` session is stopping its process this is a no-op, from any
+   * pane: one stop per session at a time (see `TakeoverStop`).
    */
-  takeover(sessionId: string, force?: boolean): void;
+  takeover(sessionId: string, force?: boolean, kill?: boolean): void;
   grantRole(sessionId: string, userId: string, role: Role): void;
   acquireTurn(sessionId: string): void;
   releaseTurn(sessionId: string): void;
@@ -722,7 +772,8 @@ export interface Controller {
   removeDaemonProject(projectId: string): Promise<void>;
   reconnectProject(projectId: string): void;
   listProjects(): void;
-  listWorktrees(projectId: string): void;
+  /** List a project's worktrees. `sizes` also measures each idle one (#1385) — a walk of its tree. */
+  listWorktrees(projectId: string, opts?: { sizes?: boolean }): void;
   /**
    * Cut a linked worktree, and answer with it — or **reject with the daemon's own sentence**.
    *
@@ -737,21 +788,32 @@ export interface Controller {
    * uncommitted changes, which are then gone. Rejects with the daemon's reason — a live session in
    * it, or a dirty checkout without `force`.
    */
-  removeWorktree(worktreeId: string, deleteRef?: boolean, force?: boolean): Promise<WorktreeInfo>;
+  removeWorktree(worktreeId: string, deleteRef?: boolean, force?: boolean, opts?: { onlyIfIdle?: boolean }): Promise<WorktreeInfo>;
   mergeWorktree(worktreeId: string, into?: string): void;
   openReview(worktreeId: string): void;
   browseRoots(machineId: string, opts?: { signal?: AbortSignal }): Promise<{ home: string; roots: { name: string; path: string }[]; separator: string; scoped?: boolean }>;
+  /**
+   * Hand a file to a machine's own desktop: `reveal` shows it in the file manager, `open` opens it
+   * with the default program (#1378). Only a daemon reached over its local socket accepts it, and
+   * only for a file inside a project, a worktree or `sessionId`'s directory. Rejects with an
+   * `FsRequestError` whose `denied` is `executable` when opening would run the file and
+   * `allowExecutable` was not set.
+   */
+  openNative(
+    machineId: string,
+    path: string,
+    opts: { action: "reveal" | "open"; sessionId?: string; allowExecutable?: boolean },
+  ): Promise<void>;
   browseDir(machineId: string, path: string, opts?: { signal?: AbortSignal }): Promise<{ machineId: string; path: string; parent: string | null; entries: { name: string; path: string; isDir: boolean }[]; truncated?: boolean }>;
   /**
    * Create a directory on a machine, parents included.
    *
    * Beside the two `browse` methods rather than folded into them because it is the first
    * *write* on this surface: browsing needs `observer`, and this needs `collaborator` or
-   * better (`cadre-fs/src/authorizer.rs`). Recursive is not a parameter - every caller so far
-   * wants the mkdir -p semantics, and a non-recursive variant would only be a way to fail
-   * halfway.
+   * better (`cadre-fs/src/authorizer.rs`). The default is mkdir -p semantics. Pass recursive: false when an operation must exclusively create a
+   * fresh destination and refuse existing directories.
    */
-  makeDir(machineId: string, path: string, opts?: { signal?: AbortSignal }): Promise<void>;
+  makeDir(machineId: string, path: string, opts?: { signal?: AbortSignal; recursive?: boolean }): Promise<void>;
   /**
    * Write a whole file to a machine, as bytes.
    *
@@ -818,6 +880,32 @@ export interface Controller {
    */
   readMachineName(machineId: string): Promise<MachineNameSnapshot>;
   /**
+   * Ask one machine which of these folders are worth offering as a project (#1382): which `project.add`
+   * would refuse, and which are temporary, CADRE's own, the system's, a scratch folder, or gone. One
+   * verdict per path, in the order asked. Read-only.
+   *
+   * Rejects on a daemon that predates the command, for the reason {@link readMachineModels} gives;
+   * the import page reads that as "no verdicts".
+   */
+  inspectProject(machineId: string, path: string): Promise<ProjectInspectResultMsg>;
+  vetFolders(machineId: string, paths: readonly string[]): Promise<FolderVerdictMsg[]>;
+  /**
+   * Ask one machine what is wrong with its agents' setup that only it can see (#1380): MCP servers
+   * nothing answers on, keys Codex ignores, a `notify` program that is gone, proxy and base-URL
+   * variables naming dead addresses, catalogue models the endpoint does not serve. Read-only, and
+   * owner-only over a relay. Rejects on a daemon that predates the command; Home reads that as
+   * "no issues from the machine".
+   */
+  checkMachineEnvironment(machineId: string): Promise<EnvironmentIssueMsg[]>;
+  /**
+   * Make one vendor-file edit the check proposed, after the person confirmed it. The daemon backs
+   * the file up first and answers with the backup and an undo token. Rejects with the daemon's
+   * sentence when it refuses (the file changed since, or the caller is not the owner).
+   */
+  fixMachineEnvironment(machineId: string, edit: ConfigEditRequestMsg, expectedBefore: string | null): Promise<MachineEnvironmentFixResultMsg>;
+  /** Put a fix's backup back. See `machine.environment.undo`. */
+  undoMachineEnvironment(machineId: string, undo: EnvironmentUndoMsg): Promise<MachineEnvironmentFixResultMsg>;
+  /**
    * Set or clear one machine's default name, and return the state after the write.
    *
    * `null` clears the setting, which stops the machine steering its name rather than putting every
@@ -846,6 +934,17 @@ export interface Controller {
    * not a file read.
    */
   installMachineNode(machineId: string): Promise<MachineNodeSnapshot>;
+  /** Read one machine's computer use. Rejects rather than hanging on a daemon that predates it. */
+  readMachineComputerUse(machineId: string): Promise<MachineComputerUseSnapshot>;
+  /** Turn computer use on or off for the sessions one machine starts from now on. Owner only. */
+  writeMachineComputerUse(machineId: string, enabled: boolean): Promise<MachineComputerUseSnapshot>;
+  /**
+   * Download and install the pinned computer-use driver on one machine. Its own deadline, as
+   * {@link installMachineNode}: a download of tens of megabytes.
+   */
+  installMachineComputerUse(machineId: string): Promise<MachineComputerUseSnapshot>;
+  /** Ask one machine's operating system for the driver's permissions (macOS). Owner only. */
+  grantMachineComputerUse(machineId: string): Promise<MachineComputerUseSnapshot>;
   /** Restart Codex's shared app-server daemon using this machine's configured Codex CLI. */
   restartMachineCodexDaemon(machineId: string): Promise<void>;
   /**
@@ -892,7 +991,7 @@ export interface Controller {
   enhancePrompt(
     machineId: string,
     draft: string,
-    options?: { context?: string; signal?: AbortSignal },
+    options?: { context?: string; signal?: AbortSignal; purpose?: "plan" | "idea"; expectedSettingsVersion?: string },
   ): Promise<PromptEnhanceResultMsg>;
   /**
    * Ask a machine to harvest its vendors' model lists again, **starting a vendor process to do it**,
@@ -973,6 +1072,13 @@ export interface Controller {
    * which instant they describe.
    */
   readMachineProviders(machineId: string): Promise<MachineProvidersSnapshot>;
+  /** Owner-only coding-provider logins; private replies never update the shared roster. */
+  readMachineProviderAccounts?(machineId: string): Promise<MachineProviderAccountsResultMsg>;
+  createMachineProviderAccount?(machineId: string, vendor: Vendor, name: string): Promise<MachineProviderAccountsResultMsg>;
+  selectMachineProviderAccount?(machineId: string, vendor: Vendor, accountId?: string): Promise<MachineProviderAccountsResultMsg>;
+  retireMachineProviderAccount?(machineId: string, vendor: Vendor, accountId: string): Promise<MachineProviderAccountsResultMsg>;
+  refreshMachineProviderAccountQuota?(machineId: string, vendor: Vendor, accountId: string): Promise<MachineProviderAccountsResultMsg>;
+
   /**
    * **Spend a turn per vendor to find out which of them actually work on this machine.**
    *
@@ -1086,6 +1192,7 @@ export interface Controller {
    * plugin's own configuration or data -- it only stops the daemon from routing a `plugin.call` to
    * it and stops this client from offering its contributions anywhere else in the product.
    */
+  setMachineSkillEnabled(machineId: string, pluginId: string, skill: string, enabled: boolean, options?: { stillWanted?: () => boolean }): Promise<MachinePluginsSnapshot>;
   setMachinePluginEnabled(
     machineId: string,
     pluginId: string,
@@ -1168,7 +1275,16 @@ export interface Controller {
    * a daemon that predates `session.history` drops what it cannot parse and answers nothing at all,
    * so the deadline is the only thing that can say "this machine cannot page history".
    */
-  loadOlderHistory(sessionId: string): Promise<{ fetched: number; hasMore: boolean }>;
+  loadOlderHistory(sessionId: string, options?: { background?: boolean }): Promise<{ fetched: number; hasMore: boolean }>;
+  /**
+   * The last copy this window kept of a conversation, for a pane with nothing else to paint while
+   * the daemon's own answer is on its way. Never merged into the live transcript - the daemon
+   * numbers its replay ring from 0 on every start, so a cached `seq` names nothing live. Optional
+   * because embedded replay-only controllers keep no cache.
+   */
+  readCachedTranscript?(sessionId: string, contextId?: ContextId): Promise<readonly SessionEventMsg[] | undefined>;
+  readCachedTranscriptView?(sessionId: string, contextId?: ContextId): Promise<CachedTranscript | undefined>;
+  cacheTranscriptView?(sessionId: string, contextId: ContextId, view: CachedTranscript): void;
   /** Embedded replay-only controllers can omit indexed history. */
   readSessionRounds?(sessionId: string, roundId?: string, cursor?: string): Promise<SessionRoundsResultMsg>;
   /**
@@ -1202,6 +1318,12 @@ export interface Controller {
   readVcsDiff(sessionId: string, target: string, maxBytes?: number): Promise<VcsDiffResultMsg>;
   /** Best-effort GitHub data for the session's remote. `unavailable` when `gh` cannot answer. */
   readVcsRemote(sessionId: string): Promise<VcsRemoteResultMsg>;
+  /**
+   * Every changed file under one checkout root on `machineId`, from the VCS plugin that claims the
+   * root's kind (owner, 2026-10-21). `ignored` asks for ignored files too. A root no VCS knows
+   * resolves `available: false`; a provider that failed rejects with its sentence.
+   */
+  readVcsStatus(machineId: string, root: string, ignored?: boolean): Promise<VcsStatusResult>;
   /**
    * One **byte-bounded** page of a session's transcript, for the plugin data family.
    *
@@ -1298,7 +1420,21 @@ export interface Controller {
   forgetRelayCache?(serverId: string): Promise<void>;
 }
 
+/**
+ * The pause between two background history pages. Long enough that a page (up to 1 MiB of
+ * transcript resolved on the machine, then folded into the store) does not crowd the live stream,
+ * short enough that a p95 session (8 MiB, about eight pages) is read in a few seconds.
+ */
+export const HISTORY_PREFETCH_DELAY_MS = 250;
+
 export interface ControllerOptions {
+  /**
+   * Read every attached session's history to its start in the background. Default `true`; a test
+   * that asserts the exact frames an attach sends turns it off.
+   */
+  historyPrefetch?: boolean;
+  /** The pause before each background history page. Default {@link HISTORY_PREFETCH_DELAY_MS}. */
+  historyPrefetchDelayMs?: number;
   fsTimeoutMs?: number;
   /**
    * How long a branch (#1027) may take to be created: a transcript read, and a vendor process
@@ -1406,6 +1542,11 @@ export interface ControllerOptions {
    */
   reconnect?: { baseMs?: number; maxMs?: number; enabled?: boolean };
   /**
+   * How long a message sent before the connection dropped may go unconfirmed after it, before it is
+   * reported as not delivered. Test hook; the default is {@link UNCONFIRMED_GRACE_MS}.
+   */
+  unconfirmedGraceMs?: number;
+  /**
    * Retry policy for the workspace list. Test hook; the defaults are
    * {@link ORG_RETRY_ATTEMPTS} / {@link ORG_RETRY_BASE_MS} / {@link ORG_RETRY_MAX_MS}.
    *
@@ -1468,6 +1609,8 @@ const EMPTY_TRANSPORT_ERROR = "websocket connection error";
  */
 const SNAPSHOT_WRITE_DEBOUNCE_MS = 2_000;
 const TRANSCRIPT_WRITE_DEBOUNCE_MS = 3_000;
+/** How many local sessions may be written between two bounds of their family. See `scheduleTranscriptWrite`. */
+const LOCAL_TRANSCRIPT_PRUNE_EVERY = 25;
 
 /**
  * The pseudo-session `cadred` reports project and worktree failures on.
@@ -1515,7 +1658,39 @@ const NO_CONNECTION_DETAIL = "There is no connection to the daemon, so nothing w
  * user pressing anything, and one dial per 30 s is not a hot loop. Giving up entirely would trade
  * this defect for its mirror image - a client that is quietly disconnected forever.
  */
+/**
+ * How close together two attaches of one session on one connection count as one burst.
+ *
+ * One click attaches from three places within milliseconds (four in development); two seconds is
+ * far longer than that burst and far shorter than a reader coming back to a conversation.
+ */
+export const ATTACH_BURST_MS = 2_000;
+
 export const RECONNECT_BASE_MS = 1_000;
+/**
+ * How long after a drop a message sent before it may stay unconfirmed. Long enough for a redial and
+ * the re-attach's replay, which is what confirms a message that did arrive; short enough that the
+ * reader is told while they still remember what they typed.
+ */
+export const UNCONFIRMED_GRACE_MS = 10_000;
+
+/** A confirmed send whose `user_message` has not been seen yet. See `echoesOwed` in {@link createController}. */
+interface OwedEcho {
+  /** Its `clientMsgId`; absent for a part of a notice that was a draft rather than a send. */
+  id?: string;
+  text: string;
+}
+
+/** A message on its way that nothing has confirmed yet. See `unconfirmed` in {@link createController}. */
+interface UnconfirmedSend {
+  sessionId: string;
+  text: string;
+  mentions: readonly MentionRef[];
+  /** The highest seq the transcript held when it was sent: a replayed `user_message` at or below it is older. */
+  afterSeq: number;
+  /** When it is judged; set only once the connection has been in trouble. */
+  deadline?: number;
+}
 export const RECONNECT_MAX_MS = 30_000;
 
 /**
@@ -1592,6 +1767,7 @@ export function keyAccessHandlers(
 }
 
 export function createController(store: StoreApi<SessionState>, engine: Engine, options: ControllerOptions = {}): Controller {
+  const replyCommands = new ReplyCommandClient(engine);
   const fsTimeoutMs = options.fsTimeoutMs ?? 10_000;
   const branchTimeoutMs = options.branchTimeoutMs ?? 60_000;
   // Two minutes: the daemon's own worst case is three 30s vendor turns in sequence plus their cold
@@ -1727,6 +1903,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   let snapshotTimer: ReturnType<typeof setTimeout> | undefined;
   /** One pending transcript write per session; see {@link scheduleTranscriptWrite}. */
   const transcriptTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const transcriptViews = new Map<string, { view: CachedTranscript; revision: SessionEventMsg | undefined }>();
+  // Small lifetime tokens fence late replies without retaining the closed transcript itself.
+  const transcriptLifetimes = new Map<string, { closed: boolean }>();
+  const transcriptKey = (contextId: ContextId, sessionId: string) => JSON.stringify([contextId, sessionId]);
+  function reopenTranscript(sessionId: string): void {
+    const key = transcriptKey(store.getState().active.contextId, sessionId);
+    if (transcriptLifetimes.get(key)?.closed !== false) transcriptLifetimes.set(key, { closed: false });
+  }
+  function transcriptClosed(sessionId: string, contextId = store.getState().active.contextId): boolean {
+    return transcriptLifetimes.get(transcriptKey(contextId, sessionId))?.closed === true;
+  }
+  const transcriptRevision = (events: readonly SessionEventMsg[]) => {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const event = events[i]!;
+      if (event.event.kind === "user_message" || event.event.kind === "assistant_text" || event.event.kind === "state_update") return event;
+    }
+    return undefined;
+  };
+  /**
+   * Local sessions written since the local family was last bounded; `undefined` until the first
+   * write of a run, which bounds it once. See `scheduleTranscriptWrite`.
+   */
+  let localWrittenSincePrune: Set<string> | undefined;
 
   /**
    * The sessions a panel is currently subscribed to, so they can be re-subscribed after a drop.
@@ -1743,6 +1942,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * out of the reconnect replay.
    */
   const attachCounts = new Map<string, number>();
+  const attachContexts = new Map<string, ContextId>();
 
   /**
    * The same bookkeeping for the **terminal** channel, and kept apart from {@link attachCounts} on
@@ -1773,6 +1973,38 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * is the one signal that means "this connection can route this session", on all three transports.
    */
   const pendingResume = new Set<string>();
+  /**
+   * When this connection last sent `session.attach` for each session, so a **burst** sends one.
+   *
+   * One click on a conversation used to attach it three times over - the row's `openSession`, the
+   * panel mounting (`attach`), and `AppShell` mirroring the newly active tab back into `openSession`
+   * (four in development, where effects run twice) - and with nothing held yet each asked for the
+   * whole replay ring from seq 0. The daemon serialized up to a thousand events three times and the
+   * page parsed them three times, all on the path to the first paint.
+   *
+   * An attach is a subscription of the *connection*, so a second one while the first stands adds
+   * nothing but its replay. Only a **burst** is coalesced, though, not the life of the connection:
+   * `send` reporting `true` means a transport took the frame, not that the daemon subscribed - a
+   * fan-out can accept one before it knows where the session lives, and the daemon can refuse one -
+   * and every later open re-attaching is what used to recover from that. So a repeat inside
+   * {@link ATTACH_BURST_MS} is skipped and anything later is sent as it always was (from the highest
+   * seq held, so cheaply). Forgotten on a detach, and whenever the connection is lost, redialled or
+   * torn down, because the daemon drops every attachment with its socket.
+   */
+  const attachedHere = new Map<string, number>();
+
+  /**
+   * Attach `sessionId` unless this connection just did. `true` when an attach was sent now or within
+   * the burst (so the caller has nothing to resume), `false` when nothing carried it.
+   */
+  function attachOnce(sessionId: string): boolean {
+    const at = attachedHere.get(sessionId);
+    // Monotonic: a wall clock stepped backwards would otherwise stretch the burst indefinitely.
+    if (at !== undefined && performance.now() - at < ATTACH_BURST_MS) return true;
+    const sent = engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) });
+    if (sent) attachedHere.set(sessionId, performance.now());
+    return sent;
+  }
 
   /**
    * Messages typed here that the daemon has not answered for yet, by their `clientMsgId`.
@@ -1810,6 +2042,58 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   const sentText = new Map<string, { sessionId: string; text: string; pluginOrigin?: PluginTurnOrigin }>();
   const MAX_REMEMBERED_SENDS = 64;
+
+  /**
+   * A person's message the transport accepted and the daemon has not yet been seen to take.
+   *
+   * `engine.send` returning true means the frame left this process, not that it arrived: a relay
+   * socket that is already dead accepts a write, and its bounded outbound queue drops what does not
+   * fit, with nothing but a log line. On a phone that is the common case rather than the edge - a
+   * prompt sent just before the screen locks - and assistant-ui has already cleared the composer, so
+   * the text would be gone with no sign it never got there.
+   *
+   * Confirmed, and dropped from here, by any of the daemon's answers: `session.inputAccepted` for
+   * this id, a refusal for it (the refusal path reports that itself), our own entry in the session's
+   * `queue.state`, or our own `user_message`. A daemon that echoes `clientMsgId` on `user_message`
+   * (#1503) confirms exactly the send it names; an older one sends no id, and then the echo is
+   * matched by text and must be **newer than the transcript was when it was sent** - the steer and
+   * held-mention paths send nothing else, and a replay of an older, identical message must not
+   * count. Only ever *judged* after the connection has been in trouble
+   * ({@link suspectUnconfirmed}), because a healthy connection's slow answer is not a failure.
+   */
+  const unconfirmed = new Map<string, UnconfirmedSend>();
+  const MAX_UNCONFIRMED_SENDS = 32;
+  /**
+   * Per session, the notice this mechanism raised and the sends it stands for, kept so a confirmation
+   * that arrives *after* the grace period - the daemon's `inputAccepted`, the queue, the replay - takes
+   * back exactly its own part rather than leaving a "Send again" that would run the prompt twice.
+   *
+   * Identified by the notice **object**, not its text: anything else that writes this session's
+   * notice replaces the object, and from then on the notice is not this mechanism's to change.
+   */
+  const reportedNotices = new Map<string, { failure: SendFailure; parts: { id?: string; entry: UnconfirmedSend }[] }>();
+  /**
+   * Per session, our messages the daemon has taken whose `user_message` has not been seen yet. That
+   * echo belongs to the send already confirmed, so it is consumed here instead of vouching for a
+   * second, identical message that may be the one that was lost. Kept with the send's id, so an
+   * echo that names it (#1503) settles exactly its own entry; only an id-less echo goes by text.
+   */
+  const echoesOwed = new Map<string, OwedEcho[]>();
+  /**
+   * Per session, the seqs of our own `user_message`s already weighed. A re-attach replays from the
+   * last seq held *inclusive*, so the same echo arrives twice, and the second time it must not count
+   * again - it would vouch for an identical message sent after it and lost.
+   *
+   * **What text matching cannot settle, stated.** Against a daemon that predates `clientMsgId` on
+   * `user_message`, two messages with the same text sent around one drop can be told apart only by
+   * order: an accepted one whose notice the reader dismissed, or an older queued copy draining, can
+   * be taken for the lost one. A daemon that echoes the id (#1503) never reaches this path - its echo
+   * confirms the send it names or nothing - so the ambiguity is confined to older daemons.
+   */
+  const weighedEchoSeqs = new Map<string, Set<number>>();
+  /** Per session, the queue entries already seen, so only an entry *new* since a send can confirm it. */
+  const seenQueueEntries = new Map<string, Set<string>>();
+  let unconfirmedTimer: ReturnType<typeof setTimeout> | undefined;
 
   /**
    * `sessionId` -> the texts **we** have queued that the daemon still holds.
@@ -1979,13 +2263,33 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * something changes, and a dead connection is worth retrying.
      */
     reason?: string,
+    /** The @-mentions the message carried, so a resend by hand carries them again. */
+    mentions?: readonly MentionRef[],
   ): SendFailure {
     return {
       sessionId,
       what: translate("spawn.sendFailure.message"),
       ...(reason === undefined ? {} : { reason }),
-      ...(pluginOrigin === undefined ? { draft: text } : { plugin: pluginNote(pluginOrigin) }),
+      ...(pluginOrigin === undefined
+        ? { draft: text, ...(mentions !== undefined && mentions.length > 0 ? { draftMentions: [...mentions] } : {}) }
+        : { plugin: pluginNote(pluginOrigin) }),
     };
+  }
+
+  /**
+   * The daemon's refusal, in words the reader can act on where the daemon's own are a dead end.
+   *
+   * **`unknown session <id>` is the one rewritten (#1371).** It is true and useless: the reader is
+   * looking at the conversation the daemon says does not exist, and sending again only earns the
+   * same sentence. What it means is that the daemon on that machine no longer has the conversation
+   * at all (an engine older than the CLI-update fix retired it outright), so nothing typed into this
+   * pane will ever arrive - the way forward is a new conversation, carrying the text the notice
+   * hands back. Every other refusal is quoted verbatim, as before.
+   */
+  function refusalReason(message: string): string {
+    return /^unknown session \S+$/.test(message.trim())
+      ? translate("spawn.sendFailure.unknownSession")
+      : message;
   }
 
   function rememberSentText(sessionId: string, clientMsgId: string, text: string, pluginOrigin?: PluginTurnOrigin): void {
@@ -2018,6 +2322,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * window draws for itself.
      */
     pluginOrigin?: { pluginId: string; contributionId?: string; name?: string },
+    recoveredPreferences?: { effort?: string; replyLanguage?: string },
   ): void {
     const { userId } = store.getState();
     /**
@@ -2044,7 +2349,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (resolved !== undefined && store.getState().sessionEfforts[sessionId] === undefined) {
       store.getState().pinSessionEffort(sessionId, resolved.choice);
     }
-    const effort = resolved?.send;
+    const effort = recoveredPreferences?.effort ?? resolved?.send;
+    // Restated with every message, because a rule said once is what drifted in #1383. See
+    // `replyLanguage.ts`.
+    const replyLanguage = recoveredPreferences?.replyLanguage ?? replyLanguageForMessage(store.getState().replyLanguage, store.getState().locale, hostLanguageTags());
     send(
       {
         type: "session.input",
@@ -2062,11 +2370,154 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
          * predates the field ignores it and behaves exactly as it does today.
          */
         queueWhenBusy: fork === undefined,
+        /**
+         * **Steer by default** when this session's agent can take a message mid-turn (#1443): the
+         * agent reads it at its next tool-call gap without the turn stopping. Only meaningful beside
+         * `queueWhenBusy`, and ignored by the daemon when the agent cannot, so a session that never
+         * advertised `canSteer` keeps the queue exactly as before.
+         */
+        steer: fork === undefined && store.getState().steerable.has(sessionId),
         ...(pluginOrigin === undefined ? {} : { pluginOrigin }),
         ...(effort === undefined ? {} : { effort }),
+        ...(replyLanguage === undefined ? {} : { replyLanguage }),
       },
-      { sessionId, failure: () => undelivered(sessionId, text, pluginOrigin) },
+      { sessionId, failure: () => ({ ...undelivered(sessionId, text, pluginOrigin, undefined, mentions), clientMsgId }) },
     );
+    // A person's turn only: a plugin's is not theirs to resend (see `undelivered`), and a fork
+    // draft keeps its own copy until its `inputAccepted` arrives.
+    if (pluginOrigin === undefined && fork === undefined && store.getState().sendFailures.get(sessionId)?.draft !== text) {
+      unconfirmed.set(clientMsgId, {
+        sessionId,
+        text,
+        mentions: [...mentions],
+        afterSeq: resumeSeq(sessionId),
+      });
+      while (unconfirmed.size > MAX_UNCONFIRMED_SENDS) {
+        const oldest = unconfirmed.keys().next();
+        if (oldest.done === true) break;
+        unconfirmed.delete(oldest.value);
+      }
+    }
+  }
+
+  /**
+   * The connection has just been in trouble: give every message still unconfirmed a short while to
+   * be confirmed by the replay a re-attach brings, then report the rest as not delivered.
+   *
+   * Reported through the ordinary `sendFailures` notice, with the text, so the reader can send it
+   * again by hand. **Never resent automatically**: the message may have reached the daemon and only
+   * its answer been lost, and a duplicate prompt runs the agent twice.
+   */
+  function suspectUnconfirmed(): void {
+    for (const [id, draft] of Object.entries(store.getState().forkDrafts)) {
+      if (draft.rewind && draft.contextId === store.getState().active.contextId && draft.sessionId !== undefined && draft.submittedText !== undefined) {
+        store.getState().setForkDraft(id, { ...draft, submittedText: undefined, uncertain: true });
+      }
+    }
+    const deadline = Date.now() + (options.unconfirmedGraceMs ?? UNCONFIRMED_GRACE_MS);
+    // Only what was outstanding *when* the trouble happened: a message sent after the connection
+    // recovered is on a healthy connection and is not judged by this drop's clock.
+    for (const entry of unconfirmed.values()) entry.deadline ??= deadline;
+    armUnconfirmedTimer();
+  }
+
+  function armUnconfirmedTimer(): void {
+    if (unconfirmedTimer !== undefined) clearTimeout(unconfirmedTimer);
+    unconfirmedTimer = undefined;
+    let next: number | undefined;
+    for (const entry of unconfirmed.values()) {
+      if (entry.deadline !== undefined && (next === undefined || entry.deadline < next)) next = entry.deadline;
+    }
+    if (next === undefined) return;
+    unconfirmedTimer = setTimeout(judgeUnconfirmed, Math.max(0, next - Date.now()));
+  }
+
+  function judgeUnconfirmed(): void {
+    unconfirmedTimer = undefined;
+    if (disposed) return;
+    const now = Date.now();
+    const due = new Map<string, { id: string; entry: UnconfirmedSend }[]>();
+    for (const [id, entry] of [...unconfirmed]) {
+      if (entry.deadline === undefined || entry.deadline > now) continue;
+      unconfirmed.delete(id);
+      due.set(entry.sessionId, [...(due.get(entry.sessionId) ?? []), { id, entry }]);
+    }
+    for (const [sessionId, lost] of due) {
+      /*
+        One notice per session, so every message lost there goes into it - each written over the last
+        would leave only the newest recoverable. A draft already on screen is kept too, whoever raised
+        it: it is the reader's text, and this must not be the thing that discards it.
+      */
+      const current = store.getState().sendFailures.get(sessionId);
+      const mine = reportedNotices.get(sessionId);
+      const parts = mine !== undefined && mine.failure === current
+        ? [...mine.parts]
+        : current?.draft !== undefined
+          ? [{ entry: { sessionId, text: current.draft, mentions: current.draftMentions ?? [], afterSeq: Number.POSITIVE_INFINITY } }]
+          : [];
+      parts.push(...lost);
+      writeReportedNotice(sessionId, parts, current?.plugin);
+    }
+    armUnconfirmedTimer();
+  }
+
+  /** Write (or clear) the notice for `parts`, and remember it as this mechanism's. */
+  function writeReportedNotice(sessionId: string, parts: { id?: string; entry: UnconfirmedSend }[], plugin?: string): void {
+    if (parts.length === 0) {
+      reportedNotices.delete(sessionId);
+      store.getState().setSendFailure(sessionId);
+      return;
+    }
+    const mentions = new Map<string, MentionRef>();
+    for (const part of parts) for (const mention of part.entry.mentions) mentions.set(JSON.stringify(mention), mention);
+    const failure: SendFailure = {
+      ...undelivered(sessionId, parts.map((part) => part.entry.text).join("\n\n"), undefined, undefined, [...mentions.values()]),
+      ...(plugin === undefined ? {} : { plugin }),
+    };
+    store.getState().setSendFailure(sessionId, failure);
+    reportedNotices.set(sessionId, { failure, parts });
+  }
+
+  /**
+   * The daemon has a message after all - `matches` says which. Stops waiting for an unconfirmed one,
+   * or takes its part out of the notice this mechanism raised for it, if that notice is still the one
+   * on screen. Returns the send it confirmed, if any - its id and text - for {@link oweEcho}.
+   */
+  function confirmDelivered(sessionId: string, matches: (id: string | undefined, entry: UnconfirmedSend) => boolean): OwedEcho | undefined {
+    for (const [id, entry] of unconfirmed) {
+      if (entry.sessionId === sessionId && matches(id, entry)) {
+        unconfirmed.delete(id);
+        armUnconfirmedTimer();
+        return { id, text: entry.text };
+      }
+    }
+    const mine = reportedNotices.get(sessionId);
+    if (mine === undefined) return undefined;
+    const current = store.getState().sendFailures.get(sessionId);
+    if (mine.failure !== current) {
+      reportedNotices.delete(sessionId); // dismissed, or replaced by something else: not ours now
+      return undefined;
+    }
+    const at = mine.parts.findIndex((part) => part.id !== undefined && matches(part.id, part.entry));
+    if (at < 0) return undefined;
+    const [confirmed] = mine.parts.splice(at, 1);
+    writeReportedNotice(sessionId, mine.parts, current.plugin);
+    return confirmed === undefined ? undefined : { id: confirmed.id, text: confirmed.entry.text };
+  }
+
+  /** An acceptance or a queue entry confirmed a send: its `user_message` is owed and is not evidence. */
+  function oweEcho(sessionId: string, echo: OwedEcho | undefined): void {
+    if (echo === undefined) return;
+    const owed = [...(echoesOwed.get(sessionId) ?? []), echo];
+    echoesOwed.set(sessionId, owed.slice(-MAX_UNCONFIRMED_SENDS));
+  }
+
+  /** Settle the owed echo at `at`, if there is one. */
+  function payEcho(sessionId: string, owed: OwedEcho[] | undefined, at: number): boolean {
+    if (owed === undefined || at < 0) return false;
+    owed.splice(at, 1);
+    if (owed.length === 0) echoesOwed.delete(sessionId);
+    return true;
   }
 
   /*
@@ -2142,6 +2593,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   function flushQueued(sessionId: string): void {
     const { userId } = store.getState();
     send({ type: "session.queue.flush", sessionId, userId });
+  }
+
+  function steerQueued(sessionId: string, queuedId: string): void {
+    const { userId } = store.getState();
+    send({ type: "session.queue.steer", sessionId, userId, queuedId });
+  }
+
+  function deferQueued(sessionId: string, queuedId: string): void {
+    const { userId } = store.getState();
+    send({ type: "session.queue.defer", sessionId, userId, queuedId });
   }
 
   /**
@@ -2232,26 +2693,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const relayLog = options.onRelayLog ? { log: options.onRelayLog } : {};
 
   /**
-   * Machine key pinning for every relay client (issue #876): trust on first use, and a problem
-   * notice the moment a grant this app could open comes from a key other than the one it trusts.
-   * The transport refuses that grant either way; this is what makes the refusal visible.
+   * Machine key pinning for every relay client (issue #876): trust on first use. A grant from a key
+   * other than the pinned one is still refused by the transport and logged through its sink, but no
+   * longer raised as a workbench problem (#980): in a trusted workspace the relay re-seals keys
+   * itself, so the warning was custody UI with nothing for the reader to do.
    */
-  function machineKeyPinning(relayUrl: string): {
-    machineKeyPins: MachineKeyPinStore;
-    onMachineKeyChanged: (change: MachineKeyChange) => void;
-  } {
-    return {
-      machineKeyPins: options.machineKeyPins?.(relayUrl) ?? localMachineKeyPins(relayUrl),
-      onMachineKeyChanged: (change) => {
-        const machine = machineName(change.machineId);
-        reportProblem(
-          translate("connection.machineKeyChanged.what", { machine }),
-          translate("connection.machineKeyChanged.detail", {
-            machine, pinned: keyFingerprint(change.pinned), offered: keyFingerprint(change.offered),
-          }),
-        );
-      },
-    };
+  function machineKeyPinning(relayUrl: string): { machineKeyPins: MachineKeyPinStore } {
+    return { machineKeyPins: options.machineKeyPins?.(relayUrl) ?? localMachineKeyPins(relayUrl) };
   }
 
   /**
@@ -2315,6 +2763,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return delivered;
   }
 
+  /**
+   * Stop waiting out the backoff and dial now, because a person just asked for something.
+   *
+   * `scheduleReconnect` doubles from a second to thirty, which is right for a daemon that is staying
+   * down and wrong for a reader who is looking at the window: after a restart (a rebuild, an update,
+   * the Start button) the app can be seven seconds into a sixteen-second wait while the daemon has
+   * been up since the second one, and opening a conversation then sits on a dead connection until
+   * the timer fires. Measured: a click during a backoff window took 10.5 s and 17.7 s to show any
+   * text, against 0.7 s for the same click with a live socket.
+   *
+   * A redial the *reader* caused cannot crash-loop — the thing that made `scheduleReconnect` back
+   * off — so this cancels the pending timer and dials at once. The attempt counter is left alone:
+   * a failed dial here still grows the next automatic wait, so a flapping daemon is not hammered.
+   * Nothing happens while a dial is already in the air, and nothing at all once connected.
+   */
+  function redialSooner(): void {
+    if (disposed || !reconnectEnabled || !lastConnect || redialling) return;
+    if (store.getState().connection === "connected") return;
+    cancelReconnect();
+    void runReconnect();
+  }
+
   function openSession(sessionId: string) {
     /**
      * A draft tab is not a session, and must not be treated as one.
@@ -2328,6 +2798,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * spawn was in flight would have raised "No session was started" over a spawn that was fine.
      */
     if (draftPaneMachineId(sessionId) !== undefined) return;
+    reopenTranscript(sessionId);
+    // The click is the signal that somebody is waiting for an answer now.
+    redialSooner();
     store.getState().setActiveSession(sessionId);
     // Deliberately not counted in `attachCounts`: the panel this opens calls `attach` on mount and
     // `detach` on unmount, and one paired source of truth is what keeps the count from drifting up
@@ -2338,7 +2811,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // frame each) as duplicates - and a duplicate still cost a store publish and a label refresh
     // per open tab. A first open still sends 0, because that is what `resumeSeq` returns when
     // there is no transcript yet.
-    engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) });
+    attachOnce(sessionId);
   }
 
   /**
@@ -2369,6 +2842,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (pendingResume.has(sessionId)
         && engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
         pendingResume.delete(sessionId);
+        attachedHere.set(sessionId, performance.now());
       }
       // No `fromSeq`: the terminal channel has none. The snapshot this answers with is the whole
       // recovery, and it is why a re-attached terminal shows a coherent screen rather than the
@@ -2448,6 +2922,32 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * observed from. Optional on the interface (a hand-written `Engine` in a test need not have it),
    * so a missing subscription degrades to today's behaviour rather than throwing.
    */
+  /**
+   * The transport dropped and redialled by itself, and the engine never went `disconnected` - so the
+   * status handler below, which is where every re-attach used to come from, never ran.
+   *
+   * The relay socket does exactly this on a network blip, and on every resume of a phone whose OS
+   * killed it in the background. It loses no command it had buffered, which is why the transport
+   * keeps quiet, but every *event* the daemon emitted meanwhile went to a connection that no longer
+   * existed. Without this the viewer received what came after the gap and nothing from inside it,
+   * permanently, with no sign anything was missing.
+   *
+   * Resumed directly rather than on the next list result: the pool's routing survived (it is the
+   * same transport), so the re-attach can go now. One that cannot is left on {@link pendingResume},
+   * and the next list result retries it as it does after a redial.
+   */
+  const unsubscribeReconnect = engine.onReconnect?.(() => {
+    if (disposed || !connectionExpected) return;
+    // The next attach asks from the highest seq *held*; a batch still buffered would be counted
+    // as missing and asked for again, or worse, ignored as if it had arrived.
+    flushSessionEvents();
+    // The redialled socket carries none of the old attachments.
+    attachedHere.clear();
+    for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
+    for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
+    resumeAttachments(new Set([...attachCounts.keys(), ...ptyAttachCounts.keys()]));
+    suspectUnconfirmed();
+  });
   const unsubscribeStatus = engine.onStatusChange?.((status) => {
     if (disposed) return;
     if (status === "connected") {
@@ -2458,6 +2958,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // The connection went away without anybody asking: say so where the dot, the badge and the
     // Disconnect button are drawn from, name the reason, and start redialling.
     connectionExpected = false;
+    suspectUnconfirmed();
+    // The daemon dropped every attachment with the socket.
+    attachedHere.clear();
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     /*
       Drop the @-mention badges, because the reconnect will re-seed them and a *clear* that happened
@@ -2512,6 +3015,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       that moment.
     */
     forgetAllMachinePlugins();
+    failPendingForConnection("the connection went away before the daemon answered");
     store.getState().setConnection("disconnected", engine.lastCloseReason?.());
     store.getState().setTransportMode(undefined);
     scheduleReconnect();
@@ -3063,7 +3567,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     /** The machine this request was addressed to. */
     machineId: string;
   }
-  const pendingAdd = new Map<string, Pending<any>>();
+  const pendingAdd = new Map<string, Pending<ProjectInfo>>();
   let reqCounter = 0;
   /**
    * The tag is per-controller and random, so no two clients mint the same id.
@@ -3076,7 +3580,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const reqTag = Math.random().toString(36).slice(2, 8);
   const nextRequestId = () => `cli-${reqTag}-${Date.now().toString(36)}-${(++reqCounter).toString(36)}`;
 
-  function settleAdd(requestId: string, payload: any) {
+  function settleAdd(requestId: string, payload: ProjectInfo) {
     const entry = pendingAdd.get(requestId);
     if (!entry) return;
     pendingAdd.delete(requestId);
@@ -3349,6 +3853,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
 
   /** `session.branchExport` replies in flight (#1027), correlated strictly like history pages. */
   const pendingBranchExport = new Map<string, Pending<SessionBranchExportResultMsg>>();
+  const pendingRewinds = new Map<string, Pending<SessionRewindResultMsg> & { sessionId: string; action: SessionRewindMsg["action"]; contextId: string }>();
   /**
    * `session.branch` requests in flight, by the `requestId` their `created` (or refusal) will carry.
    * Resolved with the new session's id. The spawn bookkeeping runs beside it — the same request id
@@ -3416,6 +3921,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const pendingVcsSummary = new Map<string, Pending<VcsSummaryResultMsg>>();
   const pendingVcsDiff = new Map<string, Pending<VcsDiffResultMsg>>();
   const pendingVcsRemote = new Map<string, Pending<VcsRemoteResultMsg>>();
+  const pendingVcsStatus = new Map<string, Pending<VcsStatusResult>>();
 
   function settleVcs<T extends { requestId: string; error?: string | undefined }>(
     map: Map<string, Pending<T>>,
@@ -3494,6 +4000,31 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * both families carry a model list onto the roster, so a providers read that started before a
    * models write must not be allowed to put the pre-write list back merely because it landed second.
    */
+  const pendingProviderAccounts = new Map<string, Pending<MachineProviderAccountsResultMsg>>();
+  function askProviderAccounts(machineId: string, command: (requestId: string) => ClientCommandMsg) {
+    return new Promise<MachineProviderAccountsResultMsg>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingProviderAccounts.delete(requestId);
+        reject(new ProviderAccountRequestError("timeout"));
+      }, fsTimeoutMs);
+      pendingProviderAccounts.set(requestId, { resolve, reject, timer, machineId });
+      if (!engine.send(command(requestId))) {
+        pendingProviderAccounts.delete(requestId);
+        clearTimeout(timer);
+        reject(new ProviderAccountRequestError("disconnected"));
+      }
+    });
+  }
+  function failProviderAccounts(requestId: string, reason: string, denied: unknown): boolean {
+    const entry = pendingProviderAccounts.get(requestId);
+    if (!entry) return false;
+    pendingProviderAccounts.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(denied === "native-account-owner-required" ? new ProviderAccountRequestError("forbidden", reason) : new Error(reason));
+    return true;
+  }
+
   const pendingProviders = new Map<string, Pending<MachineProvidersSnapshot> & { seq: number }>();
 
   /** Correlated strictly, with no positional fallback — see {@link settleModels}. */
@@ -3605,6 +4136,69 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     });
   }
 
+  /** The `project.vetFolders` questions in flight, by `requestId` (#1382). Its own map, as {@link pendingName}. */
+  const pendingProjectInspect = new Map<string, Pending<ProjectInspectResultMsg>>();
+
+  const pendingVet = new Map<string, Pending<FolderVerdictMsg[]>>();
+
+  function settleVet(requestId: string, folders: FolderVerdictMsg[]): void {
+    const entry = pendingVet.get(requestId);
+    if (!entry) return;
+    pendingVet.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(folders);
+  }
+
+  /** A refused `project.vetFolders` (a relay caller who is not the owner). See {@link failName}. */
+  function failVet(requestId: string, reason: string): boolean {
+    const entry = pendingVet.get(requestId);
+    if (!entry) return false;
+    pendingVet.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
+  /**
+   * The `machine.environment.*` commands in flight (#1380), by `requestId`. One map for the three:
+   * each settles on its own result type, and a refusal is claimed by id whichever it was.
+   */
+  const pendingEnvironment = new Map<string, Pending<unknown>>();
+
+  function settleEnvironment(requestId: string, value: unknown): void {
+    const entry = pendingEnvironment.get(requestId);
+    if (!entry) return;
+    pendingEnvironment.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(value);
+  }
+
+  function failEnvironment(requestId: string, reason: string): boolean {
+    const entry = pendingEnvironment.get(requestId);
+    if (!entry) return false;
+    pendingEnvironment.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
+  function askEnvironment<T>(machineId: string, label: string, timeoutMs: number, build: (requestId: string) => ClientCommandMsg): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingEnvironment.delete(requestId);
+        reject(new Error(`${label} timeout`));
+      }, timeoutMs);
+      // Each request settles with its own result type; the map holds them all, so `T` is erased here.
+      pendingEnvironment.set(requestId, { resolve: resolve as (value: unknown) => void, reject, timer, machineId });
+      if (!engine.send(build(requestId))) {
+        pendingEnvironment.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${label} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
   /** The `machine.node` reads, writes and installs in flight, by `requestId`. Its own map, as {@link pendingName}. */
   const pendingNode = new Map<string, Pending<MachineNodeSnapshot>>();
   const pendingCodexDaemon = new Map<string, Pending<void>>();
@@ -3673,6 +4267,72 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       pendingNode.set(requestId, { resolve, reject, timer, machineId });
       if (!engine.send(command(requestId))) {
         pendingNode.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${what} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
+  /** The `machine.computerUse` commands in flight, by `requestId`. Its own map, as {@link pendingNode}. */
+  const pendingComputerUse = new Map<string, Pending<MachineComputerUseSnapshot>>();
+  /**
+   * The order this window asked in, and the newest ask whose answer is on each machine's row. The
+   * daemon answers each command on its own task, so a slow read can land after a write sent later;
+   * filed regardless, it would put the page back on the state before the write.
+   */
+  let computerUseAsks = 0;
+  const computerUseTicket = new Map<string, number>();
+  const computerUseFiled = new Map<string, number>();
+
+  /**
+   * Every `machine.computerUse.result`, correlated or not, updates the machine row the page reads;
+   * a correlated one also settles its caller. The broadcast after another window's switch or install
+   * is what keeps two windows' pages agreeing.
+   */
+  function settleComputerUse(machineId: string, requestId: string | undefined, snapshot: MachineComputerUseSnapshot) {
+    // A broadcast reports a write that has finished, so it is at least as new as anything asked so
+    // far; a correlated answer is filed only when nothing newer is on the row already.
+    const ticket = requestId === undefined ? computerUseAsks : computerUseTicket.get(requestId);
+    if (requestId !== undefined) computerUseTicket.delete(requestId);
+    if (ticket === undefined || ticket >= (computerUseFiled.get(machineId) ?? 0)) {
+      if (ticket !== undefined) computerUseFiled.set(machineId, ticket);
+      store.getState().setMachineComputerUse(machineId, snapshot);
+    }
+    if (requestId === undefined) return;
+    const entry = pendingComputerUse.get(requestId);
+    if (!entry) return;
+    pendingComputerUse.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.resolve(snapshot);
+  }
+
+  /** A refused or failed `machine.computerUse` command. See {@link failName}. */
+  function failComputerUse(requestId: string, reason: string): boolean {
+    const entry = pendingComputerUse.get(requestId);
+    if (!entry) return false;
+    pendingComputerUse.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
+  function askComputerUse(
+    machineId: string,
+    what: string,
+    timeoutMs: number,
+    command: (requestId: string) => ClientCommandMsg,
+  ): Promise<MachineComputerUseSnapshot> {
+    return new Promise<MachineComputerUseSnapshot>((resolve, reject) => {
+      const requestId = nextRequestId();
+      computerUseTicket.set(requestId, ++computerUseAsks);
+      const timer = setTimeout(() => {
+        computerUseTicket.delete(requestId);
+        pendingComputerUse.delete(requestId);
+        reject(new Error(`${what} timeout`));
+      }, timeoutMs);
+      pendingComputerUse.set(requestId, { resolve, reject, timer, machineId });
+      if (!engine.send(command(requestId))) {
+        pendingComputerUse.delete(requestId);
         clearTimeout(timer);
         reject(new Error(`${what} was not sent: no connection to this machine`));
       }
@@ -3799,7 +4459,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().setMachinePlugins(machineId, snapshot.plugins, { supportsProjectContext: snapshot.supportsProjectContext, supportedLevels: snapshot.supportedLevels, broken: snapshot.broken, unreadable: snapshot.unreadable, installing: snapshot.installing }, store.getState().active.contextId);
     // The app-wide installed set is seeded once, from the first roster this install ever sees: an
     // existing user keeps the plugins they had enabled, and a fresh install records the defaults
-    // (`DEFAULT_INSTALLED_PLUGINS`: the theme and the pet).
+    // (`DEFAULT_INSTALLED_PLUGINS`: the theme, the pet and the full core set, including providers).
     // Nothing after that first answer re-seeds (spec §3).
     store.getState().seedInstalledPlugins(snapshot.plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.manifest.id));
     mirrorMachinePlugins(machineId, snapshot.plugins);
@@ -3879,7 +4539,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       ));
       return;
     }
-    entry.resolve({ values: event.values, secretsSet: event.secretsSet });
+    entry.resolve({
+      values: event.values,
+      secretsSet: event.secretsSet,
+      ...(event.detected === undefined ? {} : { detected: event.detected }),
+    });
+  }
+
+  const pendingContext = new Map<string, Pending<SessionContextResultMsg> & { sessionId: string }>();
+  function askContext(sessionId: string, action: SessionContextMsg["action"]): Promise<SessionContextResultMsg> {
+    return new Promise((resolve, reject) => {
+      const requestId = nextRequestId();
+      const machineId = store.getState().sessions.get(sessionId)?.machineId ?? "";
+      const timer = setTimeout(() => {
+        pendingContext.delete(requestId);
+        reject(new Error(translate("session.contextControls.timeout")));
+      }, 35_000);
+      pendingContext.set(requestId, { resolve, reject, timer, machineId, sessionId });
+      if (!engine.send({ type: "session.context", requestId, sessionId, userId: store.getState().userId, action })) {
+        pendingContext.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(translate("session.contextControls.notSent")));
+      }
+    });
   }
 
   /**
@@ -4176,28 +4858,102 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /**
-   * Keep a copy of one conversation, so an outage can still show it.
+   * Keep a copy of one conversation, so an outage can still show it - and so the next first open of
+   * it, after a restart, has something to paint before the daemon answers (`readCachedTranscript`).
    *
    * Debounced per session and **not** re-armed, for `scheduleSnapshotWrite`'s reason: this is called
    * as events arrive, and re-arming on each would mean a busy agent's conversation was never written
    * at all. Skipped while the relay is unreachable, because the events held then may themselves have
-   * come out of this cache.
+   * come out of this cache. A local context never seeds from it, so it is written whenever connected.
+   *
+   * What is written is **what the pane shows**: the history pages joined to the replay ring, not the
+   * ring alone. For a mirrored conversation the ring holds only the last few dozen events, and the
+   * rest of the screen is history - so a ring-only copy painted as a first frame would be a sliver.
    */
-  function scheduleTranscriptWrite(sessionId: string): void {
-    if (disposed || snapshots === undefined || transcriptTimers.has(sessionId)) return;
+  function scheduleTranscriptWrite(sessionId: string, sourceContextId?: ContextId): void {
+    if (disposed || snapshots === undefined) return;
     const state = store.getState();
-    const context = state.contexts.get(state.active.contextId);
-    if (context?.kind !== "relay" || context.relayReachability !== "online") return;
-    transcriptTimers.set(sessionId, setTimeout(() => {
-      transcriptTimers.delete(sessionId);
-      const now = store.getState();
-      const ctx = now.contexts.get(now.active.contextId);
-      if (ctx?.kind !== "relay" || ctx.relayReachability !== "online") return;
-      const events = ctx.transcripts.get(sessionId);
-      const machineId = ctx.sessions.get(sessionId)?.machineId;
-      if (events === undefined || events.length === 0 || machineId === undefined) return;
-      void snapshots.saveTranscript(ctx.contextId, machineId, sessionId, { takenAt: Date.now(), events });
+    // Bound to the context it was scheduled in, not whichever is active three seconds later: a
+    // switch inside the window would otherwise write - or skip - some other context's session.
+    const contextId = sourceContextId ?? state.active.contextId;
+    const timerKey = `${contextId}\u0000${sessionId}`;
+    if (transcriptTimers.has(timerKey)) return;
+    if (!transcriptWorthSaving(state.contexts.get(contextId))) return;
+    transcriptTimers.set(timerKey, setTimeout(() => {
+      transcriptTimers.delete(timerKey);
+      writeTranscript(sessionId, contextId);
     }, TRANSCRIPT_WRITE_DEBOUNCE_MS));
+  }
+
+  function writeTranscript(sessionId: string, contextId: ContextId): void {
+    if (snapshots === undefined || disposed) return;
+    const ctx = store.getState().contexts.get(contextId);
+    if (ctx === undefined || !transcriptWorthSaving(ctx)) return;
+    // Bounded before the join, so a session whose history was read deep costs the same as one
+    // that was not: only the newest stretch can survive the store's own cap anyway.
+    const pages = ctx.history.get(sessionId)?.events ?? [];
+    const machineId = ctx.sessions.get(sessionId)?.machineId;
+    const viewKey = `${contextId}\u0000${sessionId}\u0000${machineId}`;
+    const retained = transcriptViews.get(viewKey);
+    const replay = ctx.transcripts.get(sessionId) ?? [];
+    const view = retained?.revision === transcriptRevision(replay) ? retained?.view : undefined;
+    if (view === undefined) transcriptViews.delete(viewKey);
+    const events = view?.events ?? joinHistory(
+      pages.length > TRANSCRIPT_MAX_EVENTS ? pages.slice(-TRANSCRIPT_MAX_EVENTS) : pages, replay,
+    );
+    if (events.length === 0 || machineId === undefined) return;
+    // The completion callback must not retain the whole context while a disk write is pending.
+    const local = ctx.kind === "local";
+    void snapshots.saveTranscript(contextId, machineId, sessionId, {
+      takenAt: Date.now(),
+      ...(view?.rounds === undefined ? {} : { rounds: view.rounds }),
+      // Slice before serialising: deeply read history need not be copied into the saved preview.
+      events: events.length > TRANSCRIPT_MAX_EVENTS ? events.slice(-TRANSCRIPT_MAX_EVENTS) : [...events],
+    }).then(() => {
+      // A local context has no roster to prune against. Bound its saved previews by write recency.
+      if (!local || disposed) return;
+      if (localWrittenSincePrune !== undefined) {
+        localWrittenSincePrune.add(sessionId);
+        if (localWrittenSincePrune.size < LOCAL_TRANSCRIPT_PRUNE_EVERY) return;
+      }
+      localWrittenSincePrune = new Set();
+      void snapshots.pruneOldest(contextId, SNAPSHOT_MAX_SESSIONS);
+    });
+  }
+
+  /** Whether a conversation held in this context is the daemon's own account, and so worth keeping. */
+  function transcriptWorthSaving(context: RelayContext | undefined): boolean {
+    if (context === undefined) return false;
+    if (context.kind === "relay") return context.relayReachability === "online";
+    return context.connection === "connected";
+  }
+
+  /**
+   * The copy {@link scheduleTranscriptWrite} kept of this conversation, for a pane that has nothing
+   * else to paint yet. `undefined` on a miss, and on any failure: this is a head start, never a source.
+   */
+  async function readCachedTranscript(
+    sessionId: string,
+    contextId?: ContextId,
+  ): Promise<readonly SessionEventMsg[] | undefined> {
+    const held = await loadCachedTranscript(sessionId, contextId);
+    return held === undefined || held.events.length === 0 ? undefined : held.events;
+  }
+
+  async function readCachedTranscriptView(sessionId: string, contextId?: ContextId): Promise<CachedTranscript | undefined> {
+    const held = await loadCachedTranscript(sessionId, contextId);
+    // Old replay-only copies have a different layout. Rewarm them from the round index once.
+    return held?.rounds === undefined ? undefined : held;
+  }
+
+  async function loadCachedTranscript(sessionId: string, contextId?: ContextId): Promise<CachedTranscript | undefined> {
+    if (snapshots === undefined) return undefined;
+    const state = store.getState();
+    const context = state.contexts.get(contextId ?? state.active.contextId);
+    const machineId = context?.sessions.get(sessionId)?.machineId;
+    if (context === undefined || machineId === undefined) return undefined;
+    const held = await snapshots.loadTranscript(context.contextId, machineId, sessionId).catch(() => undefined);
+    return held;
   }
 
   /**
@@ -4217,8 +4973,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     const machineId = context?.sessions.get(sessionId)?.machineId;
     if (context === undefined || machineId === undefined) return;
     const serverId = context.contextId;
+    const key = transcriptKey(serverId, sessionId);
+    const lifetime = transcriptLifetimes.get(key);
     void snapshots.loadTranscript(serverId, machineId, sessionId).then((held) => {
-      if (held === undefined) return;
+      if (held === undefined || transcriptLifetimes.get(key) !== lifetime || transcriptClosed(sessionId, serverId)) return;
       store.getState().seedTranscript(serverId, sessionId, held.events);
     });
   }
@@ -4313,29 +5071,37 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   function failPendingForMachine(machineId: string): void {
     const reason = `${machineId} left the machine pool before it answered`;
-    const maps: Map<string, Pending<any>>[] =
+    const maps: Map<string, Omit<Pending<never>, "resolve">>[] =
       [
         pendingAdd,
         pendingModels,
         pendingName,
+        pendingVet,
+        pendingProjectInspect,
+        pendingEnvironment,
         pendingNode,
+        pendingComputerUse,
         pendingCodexDaemon,
         pendingCliPlan,
         pendingCliUpdate,
         pendingPromptSettings,
         pendingEnhance,
         pendingProviders,
+        pendingProviderAccounts,
         pendingPlugins,
         pendingPluginConfig,
         pendingCommandLists,
+        pendingContext,
         pendingDiscovery,
         pendingHistory,
         pendingRounds,
         pendingTaskOutput,
         pendingBranchExport,
+        pendingRewinds,
         pendingVcsSummary,
         pendingVcsDiff,
         pendingVcsRemote,
+        pendingVcsStatus,
         pendingWorktree,
         pendingRemove,
       ];
@@ -4360,6 +5126,47 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     for (const [requestId, held] of [...pendingFirstIntents]) {
       if (held.machineId === machineId) pendingFirstIntents.delete(requestId);
+    }
+  }
+
+  /**
+   * Give up on every **read** still on the wire, because the wire is gone.
+   *
+   * A restart (a rebuild, an update, the Start button) closes the socket with requests in flight and
+   * the daemon never saw them. Nothing settled them, so each sat for its whole deadline — ten
+   * seconds for a page of round history or session history — and the pane that asked showed nothing
+   * until it expired. Opening a conversation was therefore ten seconds slow exactly once after any
+   * restart, which is the case a person meets every time they update.
+   *
+   * Only the reads. A write may already have landed before the socket went, and rejecting it would
+   * tell the caller it did not when the file on disk says otherwise; those keep their deadline and
+   * their ambiguity, which the reconnect path already handles.
+   *
+   * **Rejected rather than re-issued here.** The engine is about to redial, and what should be asked
+   * again is a question for the caller that knows whether anybody is still looking at the answer —
+   * a round index that was being drawn, a history page somebody scrolled to. The rejection says
+   * plainly that the connection went, so a caller can tell it from a refusal and ask again.
+   */
+  function failPendingForConnection(reason: string): void {
+    const reads: Map<string, Omit<Pending<never>, "resolve">>[] = [
+      pendingContext,
+      pendingHistory,
+      pendingRounds,
+      pendingTaskOutput,
+      pendingBranchExport,
+      pendingRewinds,
+      pendingVcsSummary,
+      pendingVcsDiff,
+      pendingVcsRemote,
+      pendingVcsStatus,
+    ];
+    for (const map of reads) {
+      // Snapshotted for the reason `failPendingForMachine` gives.
+      for (const [requestId, entry] of [...map]) {
+        map.delete(requestId);
+        clearTimeout(entry.timer);
+        entry.reject(new Error(reason));
+      }
     }
   }
 
@@ -4439,6 +5246,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * flushed at the boundary instead of being merged across it.
    */
   function bufferSessionEvent(event: SessionEventMsg): void {
+    if (transcriptClosed(event.sessionId)) return;
     const contextId = store.getState().active.contextId;
     if (pendingSessionEvents.length > 0 && pendingSessionContext !== contextId) flushSessionEvents();
     pendingSessionContext = contextId;
@@ -4446,6 +5254,62 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (sessionEventFlushQueued) return;
     sessionEventFlushQueued = true;
     sessionEventFlushTimer = setTimeout(flushSessionEvents, SESSION_EVENT_FLUSH_MS);
+  }
+
+  /**
+   * Bounds how long a take-over stop reads as in flight when no answer comes back at all - a dropped
+   * connection, or a daemon that predates `requestId` on take-over refusals. The daemon's own budget
+   * is a five-second graceful wait plus, with `kill`, a five-second wait for the forced stop, then
+   * the awakening; a minute covers that with room, and expiring is what keeps a lost answer from
+   * leaving the control disabled for good.
+   */
+  const TAKEOVER_STOP_TIMEOUT_MS = 60_000;
+  const takeoverStopTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  function setTakeoverStop(sessionId: string, stop: TakeoverStop | undefined): void {
+    const timer = takeoverStopTimers.get(sessionId);
+    if (timer !== undefined && stop?.pending === undefined) {
+      clearTimeout(timer);
+      takeoverStopTimers.delete(sessionId);
+    }
+    store.getState().setTakeoverStop(sessionId, stop);
+  }
+
+  /**
+   * Settle the take-over stops this frame answers.
+   *
+   * A refusal is matched by the `requestId` the daemon echoes off the refused command, so only the
+   * take-over this client sent is settled by it. Success has no reply of its own - it is the
+   * conversation leaving `occupied` (awakened here, or the process exiting by itself) - so any
+   * session no longer occupied forgets its stop, which also keeps a later occupation from
+   * inheriting a stale "Force stop".
+   */
+  function settleTakeoverStops(event: DaemonEventMsg): void {
+    const stops = store.getState().takeoverStops;
+    if (stops.size === 0) return;
+    if (event.type === "session.event" && event.event.kind === "error" && event.requestId !== undefined) {
+      const stop = stops.get(event.sessionId);
+      if (stop?.pending !== undefined && stop.pending.clientMsgId === event.requestId) {
+        const data = SessionErrorData.safeParse(event.event.data);
+        const message = data.success ? data.data.message : "";
+        // A forced stop that was refused is not offered again: the daemon only says `stopFailed`
+        // for a refusal `kill` can change, and it just did not.
+        const forceable = data.success && data.data.takeover === "stopFailed" && !stop.pending.kill ? message : undefined;
+        setTakeoverStop(event.sessionId, {
+          forceable,
+          pid: forceable === undefined ? undefined : store.getState().sessions.get(event.sessionId)?.occupant?.pid,
+        });
+      }
+    }
+    const sessions = store.getState().sessions;
+    for (const [sessionId, stop] of [...store.getState().takeoverStops]) {
+      const session = sessions.get(sessionId);
+      if (session?.state !== "occupied") setTakeoverStop(sessionId, undefined);
+      // Still occupied, but by a different process: the failure was about the one that left.
+      else if (stop.forceable !== undefined && session.occupant?.pid !== stop.pid) {
+        setTakeoverStop(sessionId, { pending: stop.pending });
+      }
+    }
   }
 
   engine.onEvent((event) => {
@@ -4474,7 +5338,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // re-attaches a terminal and re-reads its size, an `error` may be a refusal to route to a
     // terminal or a banner, and a correlated one settles a pending spawn. Returning early here
     // skipped all of that - it cost four PTY rebind tests, which is what caught it.
-    if (!deferred) store.getState().applyEvent(event);
+    if (!deferred && !(event.type === "session.event" && transcriptClosed(event.sessionId))) store.getState().applyEvent(event);
+    settleTakeoverStops(event);
     store.getState().setTransportMode(engine.transportInfo());
     // Keep late creation answers after the branch promise times out. A retry must never spawn
     // another agent merely because the first answer arrived after its client-side deadline.
@@ -4484,28 +5349,40 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         ? event.sessions.find((session) => session.machineId === draft.source.machineId && session.branchedFrom?.requestId === draft.requestId)
         : undefined;
       if (recovered !== undefined) {
-        store.getState().setForkDraft(id, { ...draft, sessionId: recovered.sessionId, submittedText: undefined, error: undefined });
-        engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 });
+        store.getState().setForkDraft(id, { ...draft, sessionId: recovered.sessionId, submittedText: undefined,
+          ...(draft.rewind ? { uncertain: undefined } : {}), error: undefined });
+        if (engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 })) attachedHere.set(recovered.sessionId, performance.now());
       } else if (event.type === "session.lifecycle" && event.change === "created"
-        && event.requestId !== undefined && event.requestId === draft.requestId) {
+        && event.requestId !== undefined && event.requestId === draft.requestId
+        && (draft.rewind === undefined || draft.sessionId === undefined)) {
         const waiting = pendingBranches.has(event.requestId);
         store.getState().setForkDraft(id, { ...draft, sessionId: event.sessionId,
-          submittedText: waiting ? draft.submittedText : undefined, error: undefined });
+          submittedText: waiting ? draft.submittedText : undefined,
+          ...(draft.rewind ? { uncertain: undefined } : {}), error: undefined });
         // Listen before the daemon follows through with the first input, even if the pane closed.
-        engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 });
+        if (engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 })) attachedHere.set(event.sessionId, performance.now());
       } else if (event.type === "session.event" && event.event.kind === "error"
         && event.requestId !== undefined && event.requestId === draft.requestId && draft.sessionId === undefined) {
         store.getState().setForkDraft(id, { ...draft, requestId: undefined,
           submittedText: undefined,
           error: String((event.event.data as { message?: unknown })?.message ?? "") });
       } else if (event.type === "session.inputAccepted" && event.sessionId === draft.sessionId
-        && draft.submittedText !== undefined && event.clientMsgId === draft.clientMsgId) {
+        && (draft.submittedText !== undefined || draft.rewind !== undefined) && event.clientMsgId === draft.clientMsgId) {
         if (event.recoverySaved === false) {
           store.getState().setForkDraft(id, { ...draft, submittedText: undefined, uncertain: true });
+        } else if (draft.rewind && !draft.rewind.recovery) {
+          store.getState().setForkDraft(id, { ...draft, submittedText: undefined, uncertain: undefined, clientMsgId: undefined,
+            rewind: { ...draft.rewind, acceptedInput: true } });
         } else {
-          store.getState().setForkDraft(id, undefined);
-          void closeDraftPane(id);
-          openSession(event.sessionId);
+          const next = draft.rewind?.recovery?.followUps[draft.rewind.inputIndex];
+          if (draft.rewind !== undefined) {
+            store.getState().setForkDraft(id, { ...draft, text: next?.text ?? "", submittedText: undefined, clientMsgId: undefined, uncertain: undefined,
+              rewind: { ...draft.rewind, inputIndex: draft.rewind.inputIndex + 1 } });
+          } else {
+            store.getState().setForkDraft(id, undefined);
+            void closeDraftPane(id);
+            openSession(event.sessionId);
+          }
         }
       } else if (event.type === "session.event" && event.sessionId === draft.sessionId
         && event.event.kind === "error" && draft.submittedText !== undefined
@@ -4569,6 +5446,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "session.rounds.result") {
       if (pendingRounds.get(event.requestId)?.machineId === event.machineId) settleVcs(pendingRounds, event);
     }
+    if (event.type === "session.rewind.result") {
+      const entry = pendingRewinds.get(event.requestId);
+      if (entry && entry.machineId === event.machineId && entry.sessionId === event.sessionId
+        && entry.action === event.action && entry.contextId === store.getState().active.contextId) {
+        pendingRewinds.delete(event.requestId);
+        clearTimeout(entry.timer);
+        entry.resolve(event);
+      }
+    }
     if (event.type === "session.branchExport.result") {
       settleBranchExport(event);
     }
@@ -4584,6 +5470,24 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "vcs.remote.result") {
       settleVcs(pendingVcsRemote, event);
     }
+    if (event.type === "vcs.status.result") {
+      settleVcs(pendingVcsStatus, event);
+    }
+    if (event.type === "project.inspect.result") {
+      const entry = pendingProjectInspect.get(event.requestId);
+      if (entry?.machineId === event.machineId) {
+        pendingProjectInspect.delete(event.requestId); clearTimeout(entry.timer); entry.resolve(event);
+      }
+    }
+    if (event.type === "project.vetFolders.result") {
+      settleVet(event.requestId, event.folders);
+    }
+    if (event.type === "machine.environment.result") {
+      settleEnvironment(event.requestId, event.issues);
+    }
+    if (event.type === "machine.environment.fix.result") {
+      settleEnvironment(event.requestId, event);
+    }
     if (event.type === "machine.name.result") {
       settleName(event.requestId, {
         name: event.name,
@@ -4596,6 +5500,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         settings: event.settings,
         version: event.version,
         ready: event.ready,
+        ...(event.planReview === undefined ? {} : { planReview: event.planReview }),
+        ...(event.ideaChat === undefined ? {} : { ideaChat: event.ideaChat }),
         ...(event.blocked === undefined ? {} : { blocked: event.blocked }),
       });
     }
@@ -4629,6 +5535,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         version: event.version,
         installing: event.installing,
       });
+    }
+    if (event.type === "machine.computerUse.result") {
+      settleComputerUse(event.machineId, event.requestId, {
+        resolution: event.resolution,
+        enabled: event.enabled,
+        installing: event.installing,
+        active: event.active,
+      });
+    }
+    if (event.type === "machine.providerAccounts.result") {
+      const entry = pendingProviderAccounts.get(event.requestId);
+      if (entry?.machineId === event.machineId) {
+        pendingProviderAccounts.delete(event.requestId);
+        clearTimeout(entry.timer);
+        entry.resolve(event);
+      }
     }
     if (event.type === "machine.providers.result") {
       settleProviders(event.requestId, {
@@ -4680,6 +5602,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       settlePluginConfig(event);
     }
     // A draft's `/` menu asked; the answer finds its promise or is nobody's and is dropped.
+    if (event.type === "session.context.result") {
+      const pending = pendingContext.get(event.requestId);
+      if (pending) {
+        pendingContext.delete(event.requestId);
+        clearTimeout(pending.timer);
+        if (pending.sessionId !== event.sessionId) pending.reject(new Error(translate("session.contextControls.invalidResponse")));
+        else if (!event.ok) pending.reject(new Error(event.error ?? translate("session.contextControls.refused")));
+        else pending.resolve(event);
+      }
+    }
     if (event.type === "commands.list.result") {
       settleCommandList(event);
     }
@@ -4743,16 +5675,30 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         event.requestId !== undefined
         && (failModels(event.requestId, reason)
           || failProviders(event.requestId, reason)
+          || failProviderAccounts(event.requestId, reason, (event.event.data as { denied?: unknown }).denied)
           // The machine-name pair rides the same sentinel and needs the same claim: unclaimed, its
           // refusal would be filed as a version-control failure and take every pending folder
           // registration down with it.
           || failName(event.requestId, reason)
+          // The import page's folder check (#1382), refused through `models::refusal` on the
+          // same sentinel when a relay caller is not the owner.
+          || (() => {
+            const entry = pendingProjectInspect.get(event.requestId);
+            if (!entry) return false;
+            pendingProjectInspect.delete(event.requestId); clearTimeout(entry.timer); entry.reject(new Error(reason)); return true;
+          })()
+          || failVet(event.requestId, reason)
+          // The environment check and its fixes (#1380), refused through `models::refusal` too.
+          || failEnvironment(event.requestId, reason)
           || failCodexDaemon(event.requestId, reason)
           // The CLI update pair refuses through `models::refusal` too (`crates/cadred/src/provider_cli.rs`).
           || failCli(event.requestId, reason)
           // The Node runtime triple rides the same sentinel too (`crates/cadred/src/node_runtime.rs`
           // and a failed install both answer through `models::refusal`).
           || failNode(event.requestId, reason)
+          // Computer use answers a refusal or a failed install the same way
+          // (`crates/cadred/src/computer_use.rs`).
+          || failComputerUse(event.requestId, reason)
           // Prompt enhancement's settings pair answers a refused write through `models::refusal`
           // too (`crates/cadred/src/prompt_enhance.rs`), on the same sentinel.
           || failPromptSettings(event.requestId, reason)
@@ -4775,6 +5721,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const refused = !modelsRefused && correlated?.sessionId === event.sessionId ? correlated : undefined;
       if (refused !== undefined) {
         sentText.delete(event.requestId as string);
+        unconfirmed.delete(event.requestId as string);
         /*
           **The same guard the other two paths apply (#1110 review).**
 
@@ -4795,7 +5742,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           */
           store.getState().setSendFailure(
             refused.sessionId,
-            undelivered(refused.sessionId, refused.text, refused.pluginOrigin, message),
+            { ...undelivered(refused.sessionId, refused.text, refused.pluginOrigin, refusalReason(message)), clientMsgId: event.requestId },
           );
         }
       } else if (!modelsRefused && event.sessionId === VCS_SESSION_ID) {
@@ -4809,8 +5756,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
          * is also what stops it being read as *something else's* failure: see the spawn gate below,
          * which excludes this id for that reason.
          */
+        const refusedId = typeof event.requestId === "string" ? event.requestId : undefined;
+        // Titled by what was refused when the id says so (#1382): a folder refused as a project --
+        // the home directory, say -- read as "a version-control action failed", which named neither
+        // the action nor the reason, and sent the reader looking at git.
         reportProblem(
-          "A version-control action failed",
+          refusedId !== undefined && pendingAdd.has(refusedId)
+            ? "A folder could not be added as a project"
+            : "A version-control action failed",
           message === "" ? "the daemon gave no reason" : message,
         );
         // And whoever is *awaiting* a project or worktree write hears it now rather than at their
@@ -4818,7 +5771,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         // without one falls back to every waiter of its kind. The two maps are settled separately
         // because a bare refusal is *known* to be about an add (`project.add` is the only project
         // write with no correlation the client uses) and merely *possible* for a worktree write.
-        const refusedId = typeof event.requestId === "string" ? event.requestId : undefined;
         failAdds(
           message === "" ? "the daemon refused the project" : message,
           refusedId,
@@ -4962,9 +5914,60 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * holding it. What that leaves behind is precisely the entries a *disconnect* strands, which
      * {@link returnQueuedDrafts} then hands back to the composer.
      */
+    if (event.type === "session.inputAccepted") {
+      oweEcho(event.sessionId, confirmDelivered(event.sessionId, (id) => id === event.clientMsgId));
+    }
+    if (event.type === "session.event" && event.event.kind === "user_message") {
+      const data = event.event.data as { userId?: string; text?: string; clientMsgId?: unknown };
+      if (data.userId === store.getState().userId && typeof data.clientMsgId === "string") {
+        /*
+          **The daemon named the send (#1503): confirm that one and nothing else.** No text, no
+          order, no replay bookkeeping - an echo of a send already confirmed, a replay of one already
+          weighed, and an identical message that is not this one all simply match nothing. Falling
+          back to text when the id matches nothing would bring back exactly the ambiguity the id
+          removes, so it does not.
+        */
+        const id = data.clientMsgId;
+        confirmDelivered(event.sessionId, (sentId) => sentId === id);
+        const owed = echoesOwed.get(event.sessionId);
+        payEcho(event.sessionId, owed, owed?.findIndex((echo) => echo.id === id) ?? -1);
+      } else if (data.userId === store.getState().userId && typeof data.text === "string") {
+        // A daemon older than `clientMsgId` on `user_message`: match by text and order.
+        const text = data.text;
+        const seq = event.seq;
+        const weighed = weighedEchoSeqs.get(event.sessionId) ?? new Set<number>();
+        const replayed = weighed.has(seq);
+        weighed.add(seq);
+        if (weighed.size > MAX_REMEMBERED_SENDS) weighed.delete(weighed.values().next().value as number);
+        weighedEchoSeqs.set(event.sessionId, weighed);
+        const owed = replayed ? undefined : echoesOwed.get(event.sessionId);
+        const paid = payEcho(event.sessionId, owed, owed?.findIndex((echo) => echo.text === text) ?? -1);
+        if (!paid && !replayed && unconfirmed.size + reportedNotices.size > 0) {
+          confirmDelivered(event.sessionId, (_id, sent) => sent.text === text && seq > sent.afterSeq);
+        }
+      }
+    }
     if (event.type === "queue.state") {
       store.getState().setQueue(event.sessionId, event.entries);
       const mine = store.getState().userId;
+      // Queued is held by the daemon: from here the queue strip and `returnQueuedDrafts` answer for it.
+      // Only an entry this client had not seen before can be a send's confirmation - an identical
+      // message queued earlier must not vouch for one that was lost.
+      const seen = seenQueueEntries.get(event.sessionId) ?? new Set<string>();
+      for (const entry of event.entries) {
+        if (entry.userId === mine && !seen.has(entry.id)) {
+          // By id when the daemon names the send (#1503): by text, an identical send that was lost
+          // would be confirmed by this one's entry, and this one again by its own echo.
+          const byId = entry.clientMsgId;
+          oweEcho(
+            event.sessionId,
+            confirmDelivered(event.sessionId, (id, sent) => (byId === undefined ? sent.text === entry.text : id === byId)),
+          );
+        }
+      }
+      const current = new Set(event.entries.map((entry) => entry.id));
+      if (current.size > 0) seenQueueEntries.set(event.sessionId, current);
+      else seenQueueEntries.delete(event.sessionId);
       /**
        * **The whole entry is shadowed, not just its text** (#1110 review). What a stranded message
        * becomes on the way back depends on who composed it — a person's is a draft to send again, a
@@ -4989,6 +5992,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     */
     if (event.type === "session.commands") {
       store.getState().setCommands(event.sessionId, event.commands);
+      store.getState().setSteerable(event.sessionId, event.canSteer === true);
     }
     /**
      * The binding's terminal size, which only a snapshot carries (§7.3).
@@ -5166,6 +6170,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "session.list.result" && (pendingResume.size > 0 || pendingPtyResume.size > 0)) {
       resumeAttachments(event.sessions.map((session) => session.sessionId));
     }
+    // A roster is what gives an attached session a machine to read its history from, so a panel
+    // opened before the connection could route it starts its background read here.
+    if (event.type === "session.list.result") {
+      for (const session of event.sessions) if (attachCounts.has(session.sessionId)) queueHistory(session.sessionId);
+    }
     /**
      * What the local daemon says it can execute, filed on the one machine a local context has.
      *
@@ -5176,8 +6185,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * machine (`SpawnModeChoice`, the capability chips) gets the same answer for the local daemon it
      * already gets for a relay-attached one.
      *
-     * `adapters` is spread rather than assigned: absent on the wire means "this daemon predates mode
-     * advertisement", and writing `[]` for it would tell a spawn surface the machine can run nothing.
+     * Absent `adapters` means "this daemon predates mode advertisement"; `[]` would mean that the
+     * machine can run nothing. Each response replaces these advertised fields while retaining the
+     * plugin roster and other independently loaded machine data.
      *
      * **`unavailable` is kept for the same reason `capabilities` is, and dropping it was a real
      * defect.** It is the other half of the same statement - the supported vendors this machine
@@ -5185,8 +6195,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * the two fixes - and it is carried by `daemon.info.result` alone. Thrown away here, every
      * surface downstream could see *that* a vendor was missing and had to invent *why*: the terminal
      * notes settled on "node-pty failed to load", which is a native-module hunt handed to somebody
-     * whose actual problem is a CLI they never installed. Spread like `adapters`, so absent stays
-     * absent rather than becoming an assertion that nothing is missing.
+     * whose actual problem is a CLI they never installed. An absent value clears an earlier reason
+     * when a provider is enabled again.
      *
      * **And it is where the row learns its own id**, which turned out to matter more than any of the
      * capability fields; see `machineId` below.
@@ -5263,19 +6273,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           actually adopted; a result for a context that has gone has told this client nothing.
         */
         localMachineIdSettled = true;
+        const previousMachine: MachineRow = local.machines.get(machineId) ?? local.machines.get(LOCAL_MACHINE.machineId) ?? LOCAL_MACHINE;
+        const {
+          adapters: _adapters, unavailable: _unavailable, pathStyle: _pathStyle, models: _models,
+          ...machineData
+        } = previousMachine;
         store.getState().setMachines([{
           ...LOCAL_MACHINE,
+          // Capability refreshes after provider toggles must retain separately loaded machine data.
+          ...machineData,
           machineId,
           capabilities: event.capabilities,
           ...(event.adapters === undefined ? {} : { adapters: event.adapters }),
           ...(event.unavailable === undefined ? {} : { unavailable: event.unavailable }),
-          // Spread for the same reason `adapters` is, and with the same meaning: until this result
-          // lands the local row says nothing about its path rules, and the workbench reads them off
-          // the paths themselves rather than off the OS the window is drawn on (#33).
+          // Until this result lands the workbench infers path rules from the paths themselves (#33).
           ...(event.pathStyle === undefined ? {} : { pathStyle: event.pathStyle }),
           /*
-            Spread for the third time, and for the third time the omission is the statement: a
-            daemon that harvests its model list from real sessions has nothing to say until one has
+            A daemon that harvests its model list from real sessions has nothing to say until one has
             run, so absent means "not known yet" and an empty array would mean "runs no models".
 
             Without this line the advertisement reaches a relay machine through `MachineInfo` and
@@ -5347,9 +6361,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * It is also what lets the fan-out pool's `clientFactory` - which is synchronous, so it cannot
    * await anything - hand its loopback client a token at all.
    */
-  const loopbackTokens = new Map<string, string | undefined>();
+  const loopbackTokens = new Map<string, LoopbackCredentials | undefined>();
 
-  async function readLoopbackToken(url: string): Promise<string | undefined> {
+  /** The boot nonce for `url`'s daemon, for the identity check's legacy path (#995 §1). */
+  function loopbackBootNonce(url: string) {
+    return () => loopbackTokens.get(url)?.bootNonce;
+  }
+
+  async function readLoopbackToken(url: string): Promise<LoopbackCredentials | undefined> {
     if (!loopbackToken) return undefined;
     const token = await resolveLoopbackToken(loopbackToken, url);
     loopbackTokens.set(url, token);
@@ -5400,6 +6419,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           handshakenName = name;
           return localHello({ userId, name }, loopbackTokens.get(daemonUrl));
         },
+        bootNonce: loopbackBootNonce(daemonUrl),
       });
       if (!isCurrent()) return;
       localIdentityUrl = daemonUrl;
@@ -5548,6 +6568,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           void readLoopbackToken(url);
           return new TransportClient(url, {
             handshake: loopbackHello(url, { userId: server.userId, name: server.displayName }),
+            bootNonce: loopbackBootNonce(url),
           });
         },
         ...keyAccess,
@@ -5648,6 +6669,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     lastConnect = undefined;
     pendingResume.clear();
     pendingPtyResume.clear();
+    // The next connection - to this daemon or another context's - carries no attachments yet.
+    attachedHere.clear();
     /**
      * A spawn whose answer went with the socket is not outstanding any more.
      *
@@ -5676,6 +6699,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // answer is never coming from this connection, and a `clientMsgId` that collides after a
     // reconnect would hand back a draft belonging to a command nobody refused.
     sentText.clear();
+    // Not cleared with `sentText`: these are judged by what the next connection replays, which is
+    // the one place the answer to "did it arrive" can still come from.
+    suspectUnconfirmed();
     selectOnNextCreate = false;
     dropDraftlessSendFailures();
     store.getState().clearPtyState();
@@ -5767,6 +6793,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   async function switchContext(scope: ActiveScope): Promise<void> {
+    replyCommands.reset();
     await disconnectEngine();
     store.getState().setActiveScope(scope);
     // By server id, which is what a relay context is keyed by: matching on the relay url would
@@ -5812,15 +6839,150 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       }
     });
     if (exported.seed === undefined) throw new Error(exported.error ?? translate("session.branch.errorNoReason"));
-    if (request.deferInput && exported.deferInputSupported !== true) {
+    if ((request.providerSwitch && exported.providerSwitchSupported !== true)
+      || (request.deferInput && exported.deferInputSupported !== true)) {
       throw new Error(translate("session.providerFork.upgradeRequired"));
     }
     return exported.seed;
   }
 
-  return {
+  // -- background history reader -------------------------------------------
+
+  /**
+   * One `session.history` request per session in flight, shared by the background reader and the
+   * scroll-to-top reader. See `loadOlderHistory`.
+   */
+  const historyInFlight = new Map<string, Promise<{ fetched: number; hasMore: boolean }>>();
+  /**
+   * The sessions whose history is being read in the background, in turn.
+   *
+   * **Attached sessions only, one page at a time across all of them.** A session is queued when a
+   * panel attaches it and when a roster arrives naming it (the attach may have happened before the
+   * connection could route it), and it leaves the queue when it is detached, reaches the start of
+   * its conversation, hits the memory budget (`historyBudget.ts`), is evicted, or a page fails. The
+   * queue is round-robin, so a 60 MiB session does not hold up a short one opened after it.
+   *
+   * A failed page is not retried here: a daemon that predates `session.history` answers with a
+   * timeout every time, and retrying would spend a request every ten seconds for ever. The next
+   * attach or roster tries again.
+   */
+  const historyQueue: string[] = [];
+  let historyPumping = false;
+  let historyTimer: ReturnType<typeof setTimeout> | undefined;
+  const historyPrefetch = options.historyPrefetch ?? true;
+  const historyPrefetchDelayMs = options.historyPrefetchDelayMs ?? HISTORY_PREFETCH_DELAY_MS;
+
+  /** Whether the background reader has anything left to read for this session. */
+  function historyWanted(sessionId: string): boolean {
+    if (!attachCounts.has(sessionId)) return false;
+    const state = store.getState();
+    if (state.sessions.get(sessionId)?.machineId === undefined) return false;
+    const held = state.history.get(sessionId);
+    if (held !== undefined && (!held.hasMore || held.capped === true || held.evicted === true)) return false;
+    return historyRoomLeft(state);
+  }
+
+  /**
+   * Whether the history budget can take another page without growing past its total.
+   *
+   * The store evicts *closed* sessions to make room, but never an open one (`historyBudget.ts`), so
+   * once open sessions alone fill {@link HISTORY_TOTAL_MAX_BYTES} a further page has nowhere to go.
+   * Asking here, before the request, is what keeps the overshoot to the one page already in flight
+   * rather than one page per open chat.
+   */
+  function historyRoomLeft(state: SessionState): boolean {
+    let total = 0;
+    let evictable = 0;
+    for (const [contextId, ctx] of state.contexts) {
+      for (const [id, slice] of ctx.history) {
+        const bytes = historySliceBytes(slice);
+        total += bytes;
+        if (contextId !== state.active.contextId || !state.historyOpen.has(id)) evictable += bytes;
+      }
+    }
+    return total - evictable < HISTORY_TOTAL_MAX_BYTES;
+  }
+
+  function queueHistory(sessionId: string): void {
+    if (!historyPrefetch || disposed || !historyWanted(sessionId)) return;
+    if (!historyQueue.includes(sessionId)) historyQueue.push(sessionId);
+    // Reading from the moment it is queued, not from its first request: a Summary opened in the
+    // pause before that request would otherwise be told this session's history is not being read.
+    store.getState().setHistoryReading(sessionId, true);
+    scheduleHistory();
+  }
+
+  function dropHistory(sessionId: string): void {
+    const index = historyQueue.indexOf(sessionId);
+    if (index >= 0) historyQueue.splice(index, 1);
+    store.getState().setHistoryReading(sessionId, false);
+  }
+
+  /**
+   * The next page, after a pause. The pause is what makes this a *background* reader: a page is up
+   * to 1 MiB of transcript resolved on the machine and folded into the store, and back-to-back
+   * pages would compete with the live stream and with the reader's own typing.
+   */
+  function scheduleHistory(): void {
+    if (historyPumping || historyTimer !== undefined || historyQueue.length === 0 || disposed) return;
+    historyTimer = setTimeout(() => {
+      historyTimer = undefined;
+      void pumpHistory();
+    }, historyPrefetchDelayMs);
+  }
+
+  async function pumpHistory(): Promise<void> {
+    if (historyPumping || disposed) return;
+    const sessionId = historyQueue.shift();
+    if (sessionId === undefined) return;
+    if (!historyWanted(sessionId)) {
+      dropHistory(sessionId);
+      scheduleHistory();
+      return;
+    }
+    historyPumping = true;
+    store.getState().setHistoryReading(sessionId, true);
+    let failed = false;
+    try {
+      await controller.loadOlderHistory(sessionId, { background: true });
+    } catch {
+      // Background work: the scroll-to-top reader owns the visible failure card. See the queue.
+      failed = true;
+    } finally {
+      historyPumping = false;
+    }
+    if (disposed) return;
+    // A roster or a second attach may have queued it again while the page was in flight (a
+    // reconnect does exactly that), and that entry is a fresh request to read it: keep it.
+    const requeued = historyQueue.includes(sessionId);
+    if (!failed && historyWanted(sessionId)) {
+      if (!requeued) historyQueue.push(sessionId);
+    } else if (!requeued) {
+      store.getState().setHistoryReading(sessionId, false);
+    }
+    scheduleHistory();
+  }
+
+  const controller: Controller = {
     connect: connectLocal,
     exportBranch,
+    rewindSession(request) {
+      const state = store.getState();
+      const source = state.sessions.get(request.sessionId);
+      const machineId = source?.machineId ?? request.machineId;
+      if (!machineId || (source && request.machineId !== undefined && source.machineId !== request.machineId)) return Promise.reject(new Error(translate("session.branch.errorUnknownSource")));
+      return new Promise((resolve, reject) => {
+        if (pendingRewinds.has(request.requestId)) { reject(new Error(translate("session.rewind.inProgress"))); return; }
+        const timer = setTimeout(() => { pendingRewinds.delete(request.requestId);
+          reject(new Error(translate("session.rewind.silent"))); }, branchTimeoutMs);
+        pendingRewinds.set(request.requestId, { resolve, reject, timer, sessionId: request.sessionId,
+          machineId, action: request.action, contextId: state.active.contextId });
+        if (!engine.send({ ...request, type: "session.rewind", machineId })) {
+          pendingRewinds.delete(request.requestId); clearTimeout(timer);
+          reject(new Error(translate("session.branch.errorSourceOffline")));
+        }
+      });
+    },
     connectRelay: connectRelayMachine,
     connectRelayFanout: connectRelayFanoutActive,
     connectActive,
@@ -5833,6 +6995,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (!server) return;
       await refreshMachineAccess(server);
     },
+    replyCommands,
     disconnect: disconnectEngine,
     async forgetRelayCache(serverId) {
       await snapshots?.clear(serverId);
@@ -5879,9 +7042,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       }
     },
     openSession,
+    resumeSession(sessionId) {
+      send({ type: "session.resume", sessionId, clientMsgId: nextRequestId() },
+        { sessionId, failure: () => ({ sessionId, what: translate("session.providerFork.resume") }) });
+    },
     async branchSession(request) {
       const source = store.getState().sessions.get(request.sourceSessionId);
-      if (source === undefined && request.seed === undefined) throw new Error(translate("session.branch.errorUnknownSource"));
+      if (source === undefined && request.seed === undefined && request.rewindRequestId === undefined) throw new Error(translate("session.branch.errorUnknownSource"));
       const sourceMachine = source?.machineId ?? request.machineId;
       const crossMachine = request.machineId !== sourceMachine;
       // Another machine cannot read the source, so it is handed the conversation, rendered on the
@@ -5890,6 +7057,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (crossMachine && seed === undefined) seed = await exportBranch(request);
       // The daemon defaults a same-machine branch to the source's folder, so only a choice travels.
       const cwd = request.cwd;
+      if (request.providerSwitch) {
+        const contextId = store.getState().active.contextId;
+        await exportBranch({ ...request, deferInput: true });
+        if (store.getState().active.contextId !== contextId) throw new Error(translate("session.providerFork.contextChanged"));
+      }
       if (crossMachine && cwd === undefined) throw new Error(translate("session.branch.errorNeedsFolder"));
       return new Promise<string>((resolve, reject) => {
         // Minted into `pendingSpawnRequests` so the refusal path correlates it as ours; the focus flag
@@ -5914,7 +7086,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           ...(cwd === undefined ? {} : { cwd }),
           ...(followUp === undefined ? {} : { followUp }),
           ...(request.deferInput === undefined ? {} : { deferInput: request.deferInput }),
+          ...(request.providerSwitch === undefined ? {} : { providerSwitch: request.providerSwitch }),
           ...(seed === undefined ? {} : { seed }),
+          ...(request.rewindRequestId === undefined ? {} : { rewindRequestId: request.rewindRequestId }),
         });
         if (!sent) {
           retireBranch(requestId);
@@ -5958,7 +7132,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     setGoalStatus: goalSetStatus,
     setLoop: loopSet,
     attach(sessionId) {
+      reopenTranscript(sessionId);
+      attachContexts.set(sessionId, store.getState().active.contextId);
       attachCounts.set(sessionId, (attachCounts.get(sessionId) ?? 0) + 1);
+      // Opened now: most recently viewed for the history budget, and its history read in the
+      // background so the Summary's plan does not depend on the reader scrolling to the top.
+      store.getState().setHistoryOpen(sessionId, true);
+      store.getState().touchHistory(sessionId);
+      queueHistory(sessionId);
       /*
         A cached conversation is the only thing that can fill this pane while the relay is down: the
         attach below has no transport to reach that machine on, so no transcript will ever arrive.
@@ -5967,7 +7148,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       seedCachedTranscript(sessionId);
       // `resumeSeq`, not 0: a panel that mounts while the connection is down attaches for real
       // only on the next connect, and by then the store may already hold part of the transcript.
-      if (!engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
+      if (!attachOnce(sessionId)) {
         // Nothing carried it, so this session is one the next live connection has to catch up.
         pendingResume.add(sessionId);
       }
@@ -5981,13 +7162,36 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         return;
       }
       attachCounts.delete(sessionId);
+      // Drain the final burst and start the saved preview write before releasing its source arrays.
+      flushSessionEvents();
+      const contextId = attachContexts.get(sessionId) ?? store.getState().active.contextId;
+      attachContexts.delete(sessionId);
+      writeTranscript(sessionId, contextId);
+      const timerKey = `${contextId}\u0000${sessionId}`;
+      const timer = transcriptTimers.get(timerKey);
+      if (timer !== undefined) clearTimeout(timer);
+      transcriptTimers.delete(timerKey);
+      const machineId = store.getState().contexts.get(contextId)?.sessions.get(sessionId)?.machineId;
+      transcriptViews.delete(`${timerKey}\u0000${machineId}`);
+      transcriptLifetimes.set(transcriptKey(contextId, sessionId), { closed: true });
+      historyInFlight.delete(sessionId);
+      store.getState().releaseTranscript(sessionId, contextId);
       pendingResume.delete(sessionId);
+      dropHistory(sessionId);
+      store.getState().setHistoryOpen(sessionId, false);
+      attachedHere.delete(sessionId);
       engine.send({ type: "session.detach", sessionId });
+      // A closed chat's history is now evictable, which may be the room a chat still open was
+      // refused for (`historyRoomLeft`): offer the open ones their turn again. `queueHistory` skips
+      // any with nothing left to read, so this is a no-op for the usual case.
+      for (const open of attachCounts.keys()) queueHistory(open);
     },
     sendInput,
     removeQueued,
     clearQueued,
     flushQueued,
+    steerQueued,
+    deferQueued,
     ptyAttach(sessionId, listener) {
       // Its own engine subscription rather than a shared registry: `engine.onEvent` already
       // multicasts and survives a transport swap, so a per-view handler is the whole mechanism.
@@ -6087,6 +7291,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.stop") }) },
       );
     },
+    contextControl(sessionId, action) { return askContext(sessionId, action); },
     refreshMcp(sessionId) {
       const { userId } = store.getState();
       send(
@@ -6108,6 +7313,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           acceptTier: "T1",
           // See the interface: a rebind requires idle, and interrupting a turn is a second
           // destructive act with its own consent. The daemon's refusal reaches the transcript.
+          interrupt: false,
+        },
+        { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.restart") }) },
+      );
+    },
+    switchProvider(sessionId, profileId) {
+      send(
+        {
+          type: "session.rebind",
+          sessionId,
+          to: { profileId },
+          acceptTier: "T1",
           interrupt: false,
         },
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.restart") }) },
@@ -6173,8 +7390,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         },
       );
     },
-    takeover(sessionId, force = false) {
+    takeover(sessionId, force = false, kill = false) {
       const { userId } = store.getState();
+      const stopping = store.getState().sessions.get(sessionId)?.state === "occupied";
+      if (stopping && store.getState().takeoverStops.get(sessionId)?.pending !== undefined) return;
+      const clientMsgId = `${userId}-${++msgCounter}`;
       // Best-effort follow: selects/attaches the next session created (shared with spawn). Not
       // correlated to this exact takeover - see plan out-of-scope.
       selectOnNextCreate = true;
@@ -6184,10 +7404,22 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // A take-over that never left asked for nothing, so its focus request must not outlive it:
       // left armed, the next session created by *anybody* - a mirror found on disk, a colleague's
       // spawn over the relay - would take the window this one asked for.
+      // Recorded before the send: a synchronous transport can answer inside it.
+      if (stopping) {
+        setTakeoverStop(sessionId, { ...store.getState().takeoverStops.get(sessionId), pending: { clientMsgId, kill } });
+        takeoverStopTimers.set(sessionId, setTimeout(() => {
+          takeoverStopTimers.delete(sessionId);
+          const stop = store.getState().takeoverStops.get(sessionId);
+          if (stop?.pending?.clientMsgId === clientMsgId) setTakeoverStop(sessionId, { ...stop, pending: undefined });
+        }, TAKEOVER_STOP_TIMEOUT_MS));
+      }
       if (!send(
-        { type: "session.takeover", sessionId, userId, force, clientMsgId: `${userId}-${++msgCounter}` },
+        { type: "session.takeover", sessionId, userId, force, kill, clientMsgId },
         { sessionId, failure: () => ({ sessionId, what: translate("spawn.sendFailure.takeOver") }) },
-      )) selectOnNextCreate = false;
+      )) {
+        selectOnNextCreate = false;
+        if (stopping) setTakeoverStop(sessionId, { ...store.getState().takeoverStops.get(sessionId), pending: undefined });
+      }
     },
     grantRole(sessionId, userId, role) {
       send(
@@ -6249,8 +7481,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     listProjects() {
       engine.send({ type: "project.list" });
     },
-    listWorktrees(projectId) {
-      engine.send({ type: "worktree.list", projectId });
+    listWorktrees(projectId, opts) {
+      engine.send({ type: "worktree.list", projectId, ...(opts?.sizes === true ? { sizes: true } : {}) });
     },
     createWorktree(projectId, ref, base) {
       return new Promise((resolve, reject) => {
@@ -6272,7 +7504,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         }
       });
     },
-    removeWorktree(worktreeId, deleteRef, force) {
+    removeWorktree(worktreeId, deleteRef, force, opts) {
       return new Promise((resolve, reject) => {
         const requestId = nextRequestId();
         const timer = setTimeout(() => {
@@ -6286,6 +7518,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           requestId,
           ...(deleteRef === undefined ? {} : { deleteRef }),
           ...(force === undefined ? {} : { force }),
+          // The cleanup's removal (#1385): the daemon re-judges idleness now and refuses otherwise.
+          ...(opts?.onlyIfIdle === true ? { onlyIfIdle: true } : {}),
         })) {
           pendingWorktree.delete(requestId);
           clearTimeout(timer);
@@ -6308,6 +7542,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     browseRoots(machineId, opts = {}) {
       return fsClient.roots(machineId, opts);
     },
+    openNative(machineId, path, opts) {
+      return fsClient.openNative(machineId, path, opts);
+    },
     searchSessions(machineIds, query, opts = {}) {
       return searchClient.searchAll(machineIds, query, opts);
     },
@@ -6317,7 +7554,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       return fsClient.listDir(machineId, path, { ...opts, stat: false });
     },
     makeDir(machineId, path, opts = {}) {
-      return fsClient.mkdir(machineId, path, { ...opts, recursive: true });
+      return fsClient.mkdir(machineId, path, { ...opts, recursive: opts.recursive ?? true });
     },
     writeFile(machineId, path, bytes, opts = {}) {
       return fsClient.writeFile(machineId, path, bytes, opts);
@@ -6353,6 +7590,48 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     readMachineModels(machineId) {
       return askModels(machineId, `machine.models.read ${machineId}`, (requestId) => ({ type: "machine.models.read", machineId, requestId }));
+    },
+    inspectProject(machineId, path) {
+      return new Promise<ProjectInspectResultMsg>((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => { pendingProjectInspect.delete(requestId); reject(new Error("Folder inspection timed out. Reopen with an up-to-date daemon.")); }, Math.max(fsTimeoutMs, 30_000));
+        pendingProjectInspect.set(requestId, { resolve, reject, timer, machineId });
+        if (!engine.send({ type: "project.inspect", machineId, path, requestId })) {
+          pendingProjectInspect.delete(requestId); clearTimeout(timer); reject(new Error("No connection to inspect this machine."));
+        }
+      });
+    },
+    vetFolders(machineId, paths) {
+      return new Promise<FolderVerdictMsg[]>((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => {
+          pendingVet.delete(requestId);
+          reject(new Error(`project.vetFolders ${machineId} timeout`));
+        }, fsTimeoutMs);
+        pendingVet.set(requestId, { resolve, reject, timer, machineId });
+        if (!engine.send({ type: "project.vetFolders", machineId, paths: [...paths], requestId })) {
+          pendingVet.delete(requestId);
+          clearTimeout(timer);
+          reject(new Error(`project.vetFolders ${machineId} was not sent: no connection to this machine`));
+        }
+      });
+    },
+    checkMachineEnvironment(machineId) {
+      // A check connects to every address it finds and may run `codex doctor`, so it gets longer
+      // than a file read.
+      return askEnvironment<EnvironmentIssueMsg[]>(machineId, `machine.environment.check ${machineId}`, Math.max(fsTimeoutMs, 120_000),
+        (requestId) => ({ type: "machine.environment.check", machineId, requestId }));
+    },
+    fixMachineEnvironment(machineId, edit, expectedBefore) {
+      // Longer than the daemon can take: a fix may re-ask codex which keys it ignores (`codex doctor`,
+      // then `codex features list`, 45s each), and a deadline that expired before a write that then
+      // succeeded would lose its Undo.
+      return askEnvironment<MachineEnvironmentFixResultMsg>(machineId, `machine.environment.fix ${machineId}`, Math.max(fsTimeoutMs, 120_000),
+        (requestId) => ({ type: "machine.environment.fix", machineId, requestId, edit, expectedBefore }));
+    },
+    undoMachineEnvironment(machineId, undo) {
+      return askEnvironment<MachineEnvironmentFixResultMsg>(machineId, `machine.environment.undo ${machineId}`, Math.max(fsTimeoutMs, 120_000),
+        (requestId) => ({ type: "machine.environment.undo", machineId, requestId, undo }));
     },
     readMachineName(machineId) {
       return askName(machineId, `machine.name.read ${machineId}`, (requestId) => ({ type: "machine.name.read", machineId, requestId }));
@@ -6420,6 +7699,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           machineId,
           requestId,
           draft,
+          ...(options.purpose === undefined ? {} : { purpose: options.purpose }),
+          ...(options.expectedSettingsVersion === undefined ? {} : { expectedSettingsVersion: options.expectedSettingsVersion }),
           ...(options.context === undefined ? {} : { context: options.context }),
         });
         if (!sent) {
@@ -6496,6 +7777,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     installMachineNode(machineId) {
       return askNode(machineId, `machine.node.install ${machineId}`, installTimeoutMs, (requestId) => ({ type: "machine.node.install", machineId, requestId }));
     },
+    readMachineComputerUse(machineId) {
+      return askComputerUse(machineId, `machine.computerUse.read ${machineId}`, fsTimeoutMs, (requestId) => ({ type: "machine.computerUse.read", machineId, requestId }));
+    },
+    writeMachineComputerUse(machineId, enabled) {
+      return askComputerUse(machineId, `machine.computerUse.write ${machineId}`, fsTimeoutMs, (requestId) => ({ type: "machine.computerUse.write", machineId, enabled, requestId }));
+    },
+    installMachineComputerUse(machineId) {
+      return askComputerUse(machineId, `machine.computerUse.install ${machineId}`, installTimeoutMs, (requestId) => ({ type: "machine.computerUse.install", machineId, requestId }));
+    },
+    grantMachineComputerUse(machineId) {
+      return askComputerUse(machineId, `machine.computerUse.grant ${machineId}`, fsTimeoutMs, (requestId) => ({ type: "machine.computerUse.grant", machineId, requestId }));
+    },
     refreshMachineModels(machineId, vendor) {
       return askModels(
         machineId,
@@ -6543,6 +7836,21 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           requestId,
         }),
       );
+    },
+    readMachineProviderAccounts(machineId) {
+      return askProviderAccounts(machineId, (requestId) => ({ type: "machine.providerAccounts.read", machineId, requestId }));
+    },
+    createMachineProviderAccount(machineId, vendor, name) {
+      return askProviderAccounts(machineId, (requestId) => ({ type: "machine.providerAccounts.create", machineId, requestId, vendor, name }));
+    },
+    selectMachineProviderAccount(machineId, vendor, accountId) {
+      return askProviderAccounts(machineId, (requestId) => ({ type: "machine.providerAccounts.select", machineId, requestId, vendor, ...(accountId === undefined ? {} : { accountId }) }));
+    },
+    retireMachineProviderAccount(machineId, vendor, accountId) {
+      return askProviderAccounts(machineId, (requestId) => ({ type: "machine.providerAccounts.retire", machineId, requestId, vendor, accountId }));
+    },
+    refreshMachineProviderAccountQuota(machineId, vendor, accountId) {
+      return askProviderAccounts(machineId, (requestId) => ({ type: "machine.providerAccounts.quota", machineId, requestId, vendor, accountId }));
     },
     readMachineProviders(machineId) {
       return askProviders(machineId, `machine.providers.read ${machineId}`, (requestId) => ({
@@ -6622,6 +7930,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // second command for the same answer. A roster already `known`, or one that `failed`, is still
       // re-read here - Settings asking again is a refresh and has to reach the daemon.
       return ensureMachinePlugins(machineId);
+    },
+    async setMachineSkillEnabled(machineId, pluginId, skill, enabled, options) {
+      // An old daemon ignores unknown optional fields. Never let it interpret this as a plugin toggle.
+      const snapshot = await ensureMachinePlugins(machineId);
+      if (options?.stillWanted?.() === false) throw new Error("The skill-control connection changed.");
+      const plugin = snapshot.plugins.find(item => item.manifest.id === pluginId);
+      if (!plugin?.agentSkills?.some(item => item.name === skill)) throw new Error("This daemon does not support individual control of that packaged skill.");
+      return askPlugins(machineId, `machine.plugins.setEnabled ${machineId}`, requestId => ({
+        type: "machine.plugins.setEnabled", machineId, pluginId, skill, enabled, requestId,
+      }));
     },
     setMachinePluginEnabled(machineId, pluginId, enabled, answering) {
       if (!machinePluginsReachable(machineId)) {
@@ -6721,70 +8039,110 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         }
       });
     },
-    loadOlderHistory(sessionId) {
-      const state = store.getState();
-      const held = state.history.get(sessionId);
-      // The start of the conversation has already been reached, so there is nothing to ask for and
-      // asking would cost a round trip to be told so again. `hasMore` can only be false here once a
-      // page has said so; a session with no page yet has no entry at all.
-      if (held !== undefined && !held.hasMore) {
-        return Promise.resolve({ fetched: 0, hasMore: false });
-      }
-      const machineId = state.sessions.get(sessionId)?.machineId;
-      if (machineId === undefined) {
-        return Promise.reject(new Error(`session.history: no machine is known for ${sessionId}`));
-      }
-      return new Promise<{ fetched: number; hasMore: boolean }>((resolve, reject) => {
-        const requestId = nextRequestId();
-        const what = `session.history ${sessionId}`;
-        const timer = setTimeout(() => {
-          pendingHistory.delete(requestId);
-          reject(new Error(`${what} timeout`));
-        }, fsTimeoutMs);
-        pendingHistory.set(requestId, {
-          timer,
-          reject,
-          machineId,
-          resolve: (result) => {
-            /*
-              Converted to `session.event` frames on the way in, so everything downstream of the
-              store -- the transcript converter, the tool pairing, the announcer -- reads one shape.
-
-              `ts` is carried verbatim: it is the stamp the *vendor* wrote, so a page resolved today
-              out of a three-week-old transcript is not dated today. That is issue #455 applied to a
-              paged read, and it is what leaves the transcript's day separators something to find.
-            */
-            const events: SessionEventMsg[] = result.events.map((page) => ({
-              type: "session.event" as const,
-              sessionId,
-              seq: page.seq,
-              ts: page.ts,
-              event: page.event,
-            }));
-            store.getState().applyHistoryPage(sessionId, {
-              events,
-              ...(result.cursor === undefined ? {} : { cursor: result.cursor }),
-              hasMore: result.hasMore,
-            });
-            resolve({ fetched: events.length, hasMore: result.hasMore });
-          },
-        });
-        const sent = engine.send({
-          type: "session.history",
-          machineId,
-          requestId,
-          sessionId,
-          // The window bounds are left to the daemon's defaults: the client has no reason to differ
-          // yet, and a second place that decides how big a page is would be a second thing to keep
-          // in step with the protocol's ceilings.
-          ...(held?.cursor === undefined ? {} : { before: held.cursor }),
-        });
-        if (!sent) {
-          pendingHistory.delete(requestId);
-          clearTimeout(timer);
-          reject(new Error(`${what} was not sent: no connection to this machine`));
-        }
+    loadOlderHistory(sessionId, options) {
+      /*
+        **One page per session in flight, shared by everybody who asks.** The background reader and a
+        reader scrolling to the top both page through the same cursor, and two requests sent from the
+        same cursor fetch the same window twice. The second caller is handed the first one's answer.
+      */
+      const running = historyInFlight.get(sessionId);
+      if (running !== undefined) return running;
+      const request = requestOlderHistory().finally(() => {
+        if (historyInFlight.get(sessionId) === request) historyInFlight.delete(sessionId);
       });
+      historyInFlight.set(sessionId, request);
+      return request;
+
+      function requestOlderHistory(): Promise<{ fetched: number; hasMore: boolean }> {
+        const state = store.getState();
+        let held = state.history.get(sessionId);
+        // An evicted session asked for again starts over from the newest window. See `touchHistory`.
+        if (held?.evicted === true) {
+          state.touchHistory(sessionId);
+          held = store.getState().history.get(sessionId);
+        }
+        // The start of the conversation has already been reached, so there is nothing to ask for and
+        // asking would cost a round trip to be told so again. `hasMore` can only be false here once a
+        // page has said so; a session with no page yet has no entry at all.
+        if (held !== undefined && !held.hasMore) {
+          return Promise.resolve({ fetched: 0, hasMore: false });
+        }
+        // The per-session memory budget was reached: the *background* reader holds no more of this
+        // session's history. A reader scrolling up is still answered — the budget bounds what is
+        // read without anybody asking, not how far a person may scroll. See `historyBudget.ts`.
+        if (held?.capped === true && options?.background === true) {
+          return Promise.resolve({ fetched: 0, hasMore: true });
+        }
+        const machineId = state.sessions.get(sessionId)?.machineId;
+        // The context and the cursor this page is asked for in: a reply is applied to *them*, not
+        // to whichever context is active when it lands. See `applyHistoryPage`'s `before`.
+        const contextId = store.getState().active.contextId;
+        const key = transcriptKey(contextId, sessionId);
+        const lifetime = transcriptLifetimes.get(key);
+        const before = held?.cursor;
+        if (machineId === undefined) {
+          return Promise.reject(new Error(`session.history: no machine is known for ${sessionId}`));
+        }
+        return new Promise<{ fetched: number; hasMore: boolean }>((resolve, reject) => {
+          const requestId = nextRequestId();
+          const what = `session.history ${sessionId}`;
+          const timer = setTimeout(() => {
+            pendingHistory.delete(requestId);
+            reject(new Error(`${what} timeout`));
+          }, fsTimeoutMs);
+          pendingHistory.set(requestId, {
+            timer,
+            reject,
+            machineId,
+            resolve: (result) => {
+              if (transcriptLifetimes.get(key) !== lifetime || transcriptClosed(sessionId, contextId)) {
+                resolve({ fetched: 0, hasMore: true });
+                return;
+              }
+              /*
+                Converted to `session.event` frames on the way in, so everything downstream of the
+                store -- the transcript converter, the tool pairing, the announcer -- reads one shape.
+
+                `ts` is carried verbatim: it is the stamp the *vendor* wrote, so a page resolved today
+                out of a three-week-old transcript is not dated today. That is issue #455 applied to a
+                paged read, and it is what leaves the transcript's day separators something to find.
+              */
+              const events: SessionEventMsg[] = result.events.map((page) => ({
+                type: "session.event" as const,
+                sessionId,
+                seq: page.seq,
+                ts: page.ts,
+                event: page.event,
+              }));
+              store.getState().applyHistoryPage(sessionId, {
+                events,
+                ...(result.cursor === undefined ? {} : { cursor: result.cursor }),
+                hasMore: result.hasMore,
+                ...(before === undefined ? {} : { before }),
+              }, contextId);
+              // History is most of what a mirrored conversation's pane shows, so it is what the copy
+              // kept for the next first open has to hold. Debounced per session, like every other write.
+              scheduleTranscriptWrite(sessionId, contextId);
+              resolve({ fetched: events.length, hasMore: result.hasMore });
+            },
+          });
+          const sent = engine.send({
+            type: "session.history",
+            machineId,
+            requestId,
+            sessionId,
+            // The window bounds are left to the daemon's defaults: the client has no reason to differ
+            // yet, and a second place that decides how big a page is would be a second thing to keep
+            // in step with the protocol's ceilings.
+            ...(held?.cursor === undefined ? {} : { before: held.cursor }),
+          });
+          if (!sent) {
+            pendingHistory.delete(requestId);
+            clearTimeout(timer);
+            reject(new Error(`${what} was not sent: no connection to this machine`));
+          }
+        });
+      }
     },
     readTaskOutput(sessionId, taskId, offset) {
       const machineId = store.getState().sessions.get(sessionId)?.machineId;
@@ -6847,6 +8205,23 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingVcsDiff,
       );
     },
+    readVcsStatus(machineId, root, ignored) {
+      const what = `vcs.status ${root}`;
+      return new Promise<VcsStatusResult>((resolve, reject) => {
+        const requestId = nextRequestId();
+        const timer = setTimeout(() => {
+          pendingVcsStatus.delete(requestId);
+          reject(new Error(`${what} timeout`));
+        }, fsTimeoutMs);
+        pendingVcsStatus.set(requestId, { timer, reject, machineId, resolve });
+        const sent = engine.send({ type: "vcs.status", requestId, machineId, root, ...(ignored ? { ignored } : {}) });
+        if (!sent) {
+          pendingVcsStatus.delete(requestId);
+          clearTimeout(timer);
+          reject(new Error(`${what} was not sent: no connection to this machine`));
+        }
+      });
+    },
     readVcsRemote(sessionId) {
       return askVcs<VcsRemoteResultMsg>(
         sessionId,
@@ -6854,6 +8229,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         (requestId, machineId) => ({ type: "vcs.remote", machineId, requestId, sessionId }),
         pendingVcsRemote,
       );
+    },
+    readCachedTranscript,
+    readCachedTranscriptView,
+    cacheTranscriptView(sessionId, contextId, view) {
+      const ctx = store.getState().contexts.get(contextId);
+      const machineId = ctx?.sessions.get(sessionId)?.machineId;
+      if (disposed || machineId === undefined || transcriptClosed(sessionId, contextId)) return;
+      const key = `${contextId}\u0000${sessionId}\u0000${machineId}`;
+      transcriptViews.delete(key);
+      transcriptViews.set(key, { view, revision: transcriptRevision(ctx?.transcripts.get(sessionId) ?? []) });
+      if (transcriptViews.size > SNAPSHOT_MAX_SESSIONS) transcriptViews.delete(transcriptViews.keys().next().value!);
+      scheduleTranscriptWrite(sessionId, contextId);
     },
     readSessionRounds(sessionId, roundId, cursor) {
       return askVcs<SessionRoundsResultMsg>(sessionId, `session.rounds ${sessionId}`,
@@ -6991,6 +8378,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       await refreshOrgTree();
     },
     dispose() {
+      replyCommands.dispose();
       // `disposed` first: an in-flight dial can still resolve after this returns, and without the
       // flag its `connectSucceeded` would repopulate `lastConnect` and start the redial loop again
       // on a controller nobody is using.
@@ -7004,6 +8392,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       cancelReconnect();
       cancelOrgRetry();
       unsubscribeStatus?.();
+      unsubscribeReconnect?.();
+      if (unconfirmedTimer !== undefined) clearTimeout(unconfirmedTimer);
       unsubscribePlugins();
       unsubscribeLocalName();
       lastConnect = undefined;
@@ -7022,8 +8412,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       snapshotTimer = undefined;
       for (const timer of transcriptTimers.values()) clearTimeout(timer);
       transcriptTimers.clear();
+      transcriptViews.clear();
+      transcriptLifetimes.clear();
+      attachContexts.clear();
+      if (historyTimer !== undefined) clearTimeout(historyTimer);
+      historyTimer = undefined;
+      historyQueue.length = 0;
+      // Nothing will read these any more, so nothing may go on saying it is.
+      for (const sessionId of store.getState().historyReading) store.getState().setHistoryReading(sessionId, false);
       ownedFsClient?.dispose();
       ownedSearchClient?.dispose();
     },
   };
+  return controller;
 }

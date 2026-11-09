@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { ClientCommand } from "./commands.js";
 import { DaemonEvent, type DaemonEventMsg } from "./events.js";
 import {
@@ -87,12 +87,27 @@ const CONTRIBUTION_KINDS: ReadonlySet<string> = new Set(
  * `unreadable` is a field of `MachinePluginsResult` like every other.
  */
 export function decodeDaemonEventTolerant(raw: unknown): DaemonEventMsg | null {
-  const strict = DaemonEvent.safeParse(raw);
-  if (strict.success) return strict.data;
+  const strict = readContainer(DaemonEvent, raw);
+  if (strict !== undefined) return strict;
   const repaired = repairRoster(raw);
   if (repaired === undefined) return null;
-  const again = DaemonEvent.safeParse(repaired);
-  return again.success ? again.data : null;
+  return readContainer(DaemonEvent, repaired) ?? null;
+}
+
+/**
+ * Zod's object parser spreads nested issues into `push`; enough invalid array entries exceed
+ * the engine's argument limit before `safeParse` can return a failure. Treat that range failure
+ * like a refused container so the roster can still be repaired per entry. This does not accept
+ * unchecked data: repaired entries and the final envelope must still parse successfully.
+ */
+function readContainer<T>(schema: z.ZodType<T>, raw: unknown): T | undefined {
+  try {
+    const parsed = schema.safeParse(raw);
+    return parsed.success ? parsed.data : undefined;
+  } catch (error) {
+    if (error instanceof RangeError) return undefined;
+    throw error;
+  }
 }
 
 /** The roster, with every entry this build can read, plus what it could not. `undefined` = not a roster to repair. */
@@ -211,8 +226,8 @@ const BROKEN_REASON_MAX = 2000;
  * alternative to that is what this replaces -- dropping everyone's.
  */
 function readRosterEntry(raw: unknown): { state?: MachinePluginStateMsg; unreadable: MachinePluginUnreadableMsg[] } {
-  const whole = MachinePluginState.safeParse(raw);
-  if (whole.success) return { state: whole.data, unreadable: [] };
+  const whole = readContainer(MachinePluginState, raw);
+  if (whole !== undefined) return { state: whole, unreadable: [] };
 
   const entry = asRecord(raw);
   // Not an object at all: there is no manifest to have failed, so `malformed-manifest` would be a
@@ -231,7 +246,7 @@ function readRosterEntry(raw: unknown): { state?: MachinePluginStateMsg; unreada
     const seen = new Set<string>();
     let unreadableArms = 0;
     for (const contribution of contributions) {
-      if (PluginContribution.safeParse(contribution).success) {
+      if (readContainer(PluginContribution, contribution) !== undefined) {
         kept.push(contribution);
         continue;
       }
@@ -249,8 +264,8 @@ function readRosterEntry(raw: unknown): { state?: MachinePluginStateMsg; unreada
       contributions and nothing to open.
     */
     if (unreadableArms > 0 && kept.length > 0) {
-      const repaired = MachinePluginState.safeParse({ ...entry, manifest: { ...manifest, contributions: kept } });
-      if (repaired.success) return { state: repaired.data, unreadable: dropped };
+      const repaired = readContainer(MachinePluginState, { ...entry, manifest: { ...manifest, contributions: kept } });
+      if (repaired !== undefined) return { state: repaired, unreadable: dropped };
     }
     // Every arm dropped: the package is gone, but each arm that could not be read is still named, so
     // a person sees *which* contributions went missing rather than only that the package did.
@@ -276,7 +291,7 @@ function readRosterEntry(raw: unknown): { state?: MachinePluginStateMsg; unreada
     malformed manifest.
   */
   const manifestValue = entry.manifest;
-  if (PluginManifest.safeParse(manifestValue).success) {
+  if (readContainer(PluginManifest, manifestValue) !== undefined) {
     return { unreadable: [unreadableFor(identity, "other")] };
   }
   return {
@@ -301,7 +316,7 @@ function contributionKindOf(raw: unknown): "unknown-contribution" | undefined {
  * One place a closed enum sits: a path of object keys, where `"*"` means "each entry of this list",
  * and the schema whose members this build knows.
  */
-type EnumSite = readonly [path: readonly string[], schema: z.ZodEnum<[string, ...string[]]>, standIn?: string];
+type EnumSite = readonly [path: readonly string[], schema: z.ZodEnum, standIn?: string];
 
 /**
  * Every closed enum a contribution arm declares, **by kind**.
@@ -392,7 +407,7 @@ function contributionReason(raw: unknown): PluginUnreadableReasonMsg {
   const sites = armSites(raw);
   if (sites === undefined) return "malformed-manifest";
   const repaired = withKnownMembers(raw, sites);
-  return repaired !== undefined && PluginContribution.safeParse(repaired).success ? "unknown-contribution" : "malformed-manifest";
+  return repaired !== undefined && readContainer(PluginContribution, repaired) !== undefined ? "unknown-contribution" : "malformed-manifest";
 }
 
 /**
@@ -425,7 +440,7 @@ function manifestIsFromANewerBuild(raw: unknown): boolean {
   }
   const repaired = withKnownMembers(next, MANIFEST_ENUM_SITES);
   if (repaired !== undefined) changed = true;
-  return changed && PluginManifest.safeParse(repaired ?? next).success;
+  return changed && readContainer(PluginManifest, repaired ?? next) !== undefined;
 }
 
 /**
@@ -437,7 +452,7 @@ function manifestIsFromANewerBuild(raw: unknown): boolean {
  */
 function manifestShellReads(manifest: Record<string, unknown>): boolean {
   const shell = { ...manifest, contributions: [] };
-  return PluginManifest.safeParse(withKnownMembers(shell, MANIFEST_ENUM_SITES) ?? shell).success;
+  return readContainer(PluginManifest, withKnownMembers(shell, MANIFEST_ENUM_SITES) ?? shell) !== undefined;
 }
 
 /**

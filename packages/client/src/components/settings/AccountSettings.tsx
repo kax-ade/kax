@@ -5,13 +5,14 @@ import { useSessionState } from "../../react/context.js";
 import { getRecoveryStatus } from "../../relay/recovery.js";
 import { deleteAvatar, fetchCurrentAvatarUrl, forgetAvatars, putAvatar } from "../../relay/avatar.js";
 import { toAvatarPng } from "../../lib/avatar-image.js";
+import type { RecoveryStatusResponse } from "@cadre/protocol";
 import type { JoinedServer } from "../../store/context.js";
 import { Avatar } from "../Avatar.js";
 import { RegenerateRecoveryCode, type RegenerateRecoveryCodeProps } from "./RegenerateRecoveryCode.js";
-import { SecurityTier, type SecurityTierProps } from "./SecurityTier.js";
 import { DeviceApprovals, type DeviceApprovalsProps } from "./DeviceApprovals.js";
 import { ExportRecoveryKey, type ExportRecoveryKeyProps } from "./ExportRecoveryKey.js";
 import { DeleteAccount, type DeleteAccountProps } from "./DeleteAccount.js";
+import { DownloadMyData, type DownloadMyDataProps } from "./DownloadMyData.js";
 import { Button } from "../ui/button.js";
 import { LocalProfileSettings } from "./LocalProfileSettings.js";
 import { useRemoteFeatures } from "../use-remote-features.js";
@@ -50,7 +51,8 @@ type RowState =
   /**
    * `secure` is `undefined` when the relay did not report a tier, which is a relay predating root
    * wraps. Carried as a third value rather than defaulted, because defaulting it either way would
-   * state a security property nobody asserted -- see `SecurityTier`'s `tierSummary`.
+   * state a security property nobody asserted. Kept for the account-status summary; the tier
+   * switch itself was retired with #980.
    */
   | {
       kind: "rotatable";
@@ -85,9 +87,6 @@ export type AccountSettingsProps = Pick<
    * owns whether the resize is correct; this seam owns whether its output is what leaves.
    */
   toAvatarPngImpl?: typeof toAvatarPng;
-  /** The two tier switches, injected for the same jsdom/argon2id reason as `rotateImpl`. */
-  secureImpl?: SecurityTierProps["secureImpl"];
-  normalImpl?: SecurityTierProps["normalImpl"];
   /** The approval list and the approval itself — see `DeviceApprovals`. */
   listImpl?: DeviceApprovalsProps["listImpl"];
   approveImpl?: DeviceApprovalsProps["approveImpl"];
@@ -96,6 +95,9 @@ export type AccountSettingsProps = Pick<
   exportKeyAvailable?: ExportRecoveryKeyProps["available"];
   /** The account deletion request -- see `DeleteAccount`. */
   deleteImpl?: DeleteAccountProps["deleteImpl"];
+  /** The data export request and the save -- see `DownloadMyData`. */
+  exportDataImpl?: DownloadMyDataProps["exportImpl"];
+  saveDataImpl?: DownloadMyDataProps["saveImpl"];
 };
 
 export function AccountSettings(injected: AccountSettingsProps = {}) {
@@ -151,6 +153,7 @@ function ServerRow({
   onDeleted: (server: JoinedServer) => void;
 }) {
   const [state, setState] = useState<RowState>({ kind: "loading" });
+  const [secureMode, setSecureMode] = useState(false);
   const holdsUsk = Boolean(server.usk ?? server.recoverySecretKey);
   // From *this membership's* own context, never the active one — see `AvatarControl`'s note.
   const token = useSessionState((s) => s.contexts.get(server.serverId)?.identity?.accessToken);
@@ -162,6 +165,7 @@ function ServerRow({
       try {
         const status = await statusImpl(server.relayUrl, server, fetchImpl);
         if (cancelled) return;
+        setSecureMode(choseSecureMode(status));
         if (!status.provisioned) {
           setState({ kind: "unprovisioned" });
           return;
@@ -185,6 +189,7 @@ function ServerRow({
         });
       } catch (err) {
         if (cancelled) return;
+        setSecureMode(false);
         // A relay that cannot be reached is reported as such rather than as "not set up", which would
         // invite a user to provision a second key over a first one they still have.
         setState({ kind: "unreachable", detail: err instanceof Error ? err.message : String(err) });
@@ -201,11 +206,25 @@ function ServerRow({
         <div className="text-xs text-muted-foreground">as {server.displayName}</div>
       </div>
       <AvatarControl server={server} injected={injected} />
+      {/*
+        Beside RowBody rather than in one of its arms: the mode belongs to the account, so it is said
+        whether or not this device holds the root -- a device without it is exactly the one whose
+        user most needs to know the password will not be enough.
+      */}
+      {secureMode ? <SecureModeNote /> : null}
       <RowBody state={state} server={server} token={token} injected={injected} />
       {/*
         Outside RowBody on purpose: deleting the account does not depend on the recovery state, and
         a relay whose status cannot be checked must still let a person leave it.
       */}
+      {/* Outside RowBody for the deletion's reason: it does not depend on the recovery state. */}
+      <DownloadMyData
+        server={server}
+        token={token}
+        fetchImpl={fetchImpl}
+        exportImpl={injected.exportDataImpl}
+        saveImpl={injected.saveDataImpl}
+      />
       <DeleteAccount
         server={server}
         token={token}
@@ -213,6 +232,44 @@ function ServerRow({
         deleteImpl={injected.deleteImpl}
         onDeleted={onDeleted}
       />
+    </div>
+  );
+}
+
+/**
+ * Whether this account chose Secure tier on purpose, so its password cannot reach the root.
+ *
+ * Read from the relay's own two fields (`GET /auth/recovery/status`) rather than re-derived from
+ * `rootWrapKinds`: `secureTierChosen` is the deliberate choice (#872, `User.secureTierChosenAt`),
+ * and `secure` is the relay's single definition of "no password wrap". Both are required.
+ *
+ * - `secure` alone is not the choice. An account with no password wrap that never chose the tier is
+ *   healed to password unlock on its next password sign-in (`adoptNormalTier`), so telling it the
+ *   password will never be enough would be wrong. Since #1487 that state is transient.
+ * - `secureTierChosen` alone is checked against `secure` anyway, so the note never claims the
+ *   password cannot unlock an account the relay says it can. The relay refuses a password wrap on a
+ *   chosen account, so the two should not disagree; if they ever do, saying nothing is the honest
+ *   reading. An absent field (an older relay) is "not known", never `true`.
+ */
+export function choseSecureMode(status: RecoveryStatusResponse): boolean {
+  return status.provisioned && status.secureTierChosen === true && status.secure === true;
+}
+
+/**
+ * The read-only note for an account in Secure mode (#980, owner decision 2026-10-26).
+ *
+ * Deliberately no control: the switch was retired with #1487, the choice is kept as the user made
+ * it, and nothing here changes it. A `note` landmark rather than an alert -- it is a standing fact
+ * about the account, not something that just went wrong.
+ */
+function SecureModeNote() {
+  const t = useT();
+  return (
+    <div role="note" aria-label={t("settings.secureMode.heading")} className="grid gap-1 rounded-md border border-border p-3">
+      <p className="text-xs font-medium">{t("settings.secureMode.heading")}</p>
+      <p className="text-xs text-muted-foreground">{t("settings.secureMode.body")}</p>
+      <p className="text-xs text-muted-foreground">{t("settings.secureMode.recovery")}</p>
+      <p className="text-xs text-muted-foreground">{t("settings.secureMode.docs")}</p>
     </div>
   );
 }
@@ -291,20 +348,6 @@ function RowBody({
               now={injected.now}
             />
           </div>
-          {/*
-            Only in this arm, and that is a real constraint rather than tidiness: both directions of
-            a tier switch have to seal the root under a new passphrase, so a device that does not
-            hold the root -- or holds the wrong one -- has nothing to seal. Offering the buttons in
-            the other arms would produce a control whose only outcome is a refusal.
-          */}
-          <SecurityTier
-            server={server}
-            secure={state.secure}
-            expectedRecoveryPublicKey={state.recoveryPublicKey ?? undefined}
-            fetchImpl={injected.fetchImpl}
-            secureImpl={injected.secureImpl}
-            normalImpl={injected.normalImpl}
-          />
           {/*
             In this arm for the same reason, and one more: approving a machine seals *this account's*
             root to it, so a device holding the wrong key would produce a wrap that opens nothing --

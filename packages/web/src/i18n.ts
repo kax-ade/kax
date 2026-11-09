@@ -16,12 +16,24 @@ import type { TFunction } from "i18next";
  * - **Its own catalog.** Importing the client's would ship ~400 desktop strings to a login page.
  */
 const en = {
+ clerk: {
+  continue: "Continue with AlayaLab account",
+  loading: "Checking sign-in...",
+  unavailable: "Sign-in is unavailable right now. Try again in a moment.",
+  failed: "Sign-in did not finish. Please try again.",
+  conflict: "An existing relay account uses this email. Ask the relay operator to link your AlayaLab account.",
+  retry: "Try again",
+  confirmDeletion: "Confirm with AlayaLab account",
+  confirming: "Opening account confirmation...",
+  confirmationRequired: "Confirm with your AlayaLab account before deleting this account.",
+  accountMismatch: "That AlayaLab account belongs to a different CADRE account. Confirm with the account you are deleting.",
+ },
   app: {
     title: "cadre",
     tagline: "Sign in to approve devices or manage your relay account.",
     logIn: "Log in",
     register: "Register",
-    deleteAccount: "Delete your account",
+    deleteAccount: "Download your data or delete your account",
   },
   /* Failures, keyed the way `api-errors.ts` maps a relay response onto a sentence. */
   error: {
@@ -122,7 +134,7 @@ const en = {
     missingCode: "This link has no device code. Start the sign-in again on the device you are signing in, and open the approval link it shows.",
   },
   account: {
-    title: "Delete account",
+    title: "Your account",
     warning:
       "This deletes your account on this relay, and it cannot be undone. Your devices and sign-ins, the machines you enrolled and their sessions, your archives, and any workspace only you use are deleted. Other people lose access to your machines, and you are removed from workspaces you share.",
     password: "Your password",
@@ -141,6 +153,14 @@ const en = {
     blockedItem: "{{name}}: {{reason}}",
     blockedRemedy: "Remove the other members and what they left there, or ask the relay's operator.",
     home: "Back to the start",
+    exportTitle: "Download my data",
+    exportIntro:
+      "A JSON file with everything this relay stores about your account: profile, devices, workspaces, machines, sessions, shares, invites and the audit log about them. End-to-end encrypted values are included as stored; password and token hashes are not.",
+    exportSubmit: "Download my data",
+    exporting: "Preparing...",
+    exported: "Your data was handed to the browser to download.",
+    exportFailed: "Your data could not be downloaded.",
+    deleteTitle: "Delete account",
   },
   /* The privacy notice and beta terms (#753), and the alpha's known issues (#756). The documents
      themselves are English-only; see pages/Legal.tsx. */
@@ -160,13 +180,25 @@ const en = {
 /** Annotated `typeof en` for the same reason the client's zh barrel is: a missing key is a
  * typecheck failure rather than a silent English fallback. */
 const zhCN: typeof en = {
+ clerk: {
+  continue: "使用 AlayaLab 账号继续",
+  loading: "正在检查登录...",
+  unavailable: "登录暂时不可用，请稍后重试。",
+  failed: "登录未完成，请重试。",
+  conflict: "已有中继账号使用此邮箱，请联系中继管理员绑定 AlayaLab 账号。",
+  retry: "重试",
+  confirmDeletion: "使用 AlayaLab 账号确认",
+  confirming: "正在打开账号确认...",
+  confirmationRequired: "删除此账号前，请使用你的 AlayaLab 账号确认。",
+  accountMismatch: "该 AlayaLab 账号属于另一个 CADRE 账号，请使用要删除的账号确认。",
+ },
   app: {
     // Not translated: the product name is a proper noun.
     title: "cadre",
     tagline: "登录以批准设备或管理你的中继账户。",
     logIn: "登录",
     register: "注册",
-    deleteAccount: "删除你的账户",
+    deleteAccount: "下载你的数据或删除你的账户",
   },
   error: {
     altchaRequired: "此中继要求新账户完成验证校验。正在准备，请稍后重试。",
@@ -258,7 +290,7 @@ const zhCN: typeof en = {
     missingCode: "此链接缺少设备代码。请在要登录的设备上重新发起登录，并打开它显示的批准链接。",
   },
   account: {
-    title: "删除账户",
+    title: "你的账户",
     warning:
       "这将删除你在此中继上的账户，且无法撤销。你的设备和登录、你注册的机器及其会话、你的归档，以及只有你使用的工作区都会被删除。其他人将无法再访问你的机器，你也会被移出与他人共享的工作区。",
     password: "你的密码",
@@ -277,6 +309,14 @@ const zhCN: typeof en = {
     blockedItem: "{{name}}：{{reason}}",
     blockedRemedy: "请先移除其他成员及其留下的内容，或联系中继的运营者。",
     home: "返回首页",
+    exportTitle: "下载我的数据",
+    exportIntro:
+      "一个 JSON 文件，包含此中继保存的有关你账户的全部内容：个人资料、设备、工作区、机器、会话、共享、邀请以及相关的审计记录。端到端加密的值按存储原样包含；密码和令牌的哈希不包含在内。",
+    exportSubmit: "下载我的数据",
+    exporting: "正在准备...",
+    exported: "你的数据已交给浏览器下载。",
+    exportFailed: "无法下载你的数据。",
+    deleteTitle: "删除账户",
   },
   legal: {
     terms: "测试版条款",

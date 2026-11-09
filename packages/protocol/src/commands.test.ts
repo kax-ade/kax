@@ -122,8 +122,14 @@ describe("SessionTakeover", () => {
     const msg = { type: "session.takeover", sessionId: "s-1", userId: "u-1", clientMsgId: "c-1", force: false };
     const parsed = ClientCommand.parse(msg);
     // `force` defaults false: a take-over that interrupts a person must be asked for explicitly,
-    // and a command that omits the flag has not asked.
-    expect(parsed).toEqual({ ...msg, force: false });
+    // and a command that omits the flag has not asked. `kill` likewise: ending a process mid-write
+    // is only ever sent from a confirmation that warned about it.
+    expect(parsed).toEqual({ ...msg, force: false, kill: false });
+  });
+
+  it("carries kill when a forced stop was confirmed", () => {
+    const msg = { type: "session.takeover", sessionId: "s-1", userId: "u-1", clientMsgId: "c-1", force: false, kill: true };
+    expect(ClientCommand.parse(msg)).toEqual(msg);
   });
 
   it("rejects a takeover missing userId", () => {

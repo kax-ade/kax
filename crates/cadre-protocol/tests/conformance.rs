@@ -5,7 +5,7 @@
 //! theirs: a standard draft 2020-12 validator, in a language that has never seen the zod source,
 //! reads only `schema/generated/protocol.schema.json` and reproduces the TypeScript verdicts —
 //! including the four cross-field constraints that exist in TypeScript only inside `.refine()`
-//! closures and that `zod-to-json-schema` drops. Those are spliced into the artifact as
+//! closures and that no JSON Schema emitter can see. Those are spliced into the artifact as
 //! `if`/`then`/`else`, so no predicate is ported per language; the validator enforces them.
 //!
 //! # The two traps the Go runner documents, and how they land in Rust
@@ -139,6 +139,8 @@ const WANT_DIRECT: &[&str] = &[
     "PtyOutput/and minus one is outside it",
     "PtyOutput/an `integer` is not a `number`: a fractional sequence number is refused by all three",
     "PtyOutput/JavaScript's largest exact integer crosses all three parsers unchanged",
+    "PtyOutput/and one past it is refused by all three: an `int` is a safe integer, and `maximum` says so",
+    "PtyOutput/2^63 is refused before the i64 the Rust type renders has to",
     "PtyTarget/inside a union the same duplication is accepted, because dispatch buffers first",
     "PtyTarget/the agent arm carries a sessionId",
     "PtyTarget/an arm is closed: the other arm's key is not an extra, it is wrong",
@@ -158,15 +160,13 @@ const WANT_DIRECT: &[&str] = &[
 /// Every vector whose generated type must **refuse** an input the artifact and zod admit — the
 /// `expect.rejectedBy` set, pinned for the same reason as the other four.
 ///
-/// Two today, and they are the two mechanisms the corpus format was extended for: a duplicate JSON
-/// key, which serde's derive reports as `duplicate field` where every other reader takes last-wins,
-/// and 2^63, which is an `integer` to every validator and out of range for the `i64` the generator
-/// renders. A vector leaving this set means the divergence has closed, which is a change to what a
-/// Rust peer can be handed and has to be an explicit edit.
-const WANT_REJECTED: &[&str] = &[
-    "PtyOutput/2^63 satisfies every validator and does not fit the i64 the Rust type renders",
-    "PtyOutput/a repeated key is last-wins to zod and to a validator, and a refusal to serde",
-];
+/// One today: a duplicate JSON key, which serde's derive reports as `duplicate field` where every
+/// other reader takes last-wins. 2^63 was the second until zod 4 made `.int()` a safe integer and
+/// the artifact gained a `maximum` to match; it is an ordinary `ok: false` vector now. A vector
+/// leaving this set means the divergence has closed, which is a change to what a Rust peer can be
+/// handed and has to be an explicit edit.
+const WANT_REJECTED: &[&str] =
+    &["PtyOutput/a repeated key is last-wins to zod and to a validator, and a refusal to serde"];
 
 /// Every vector this runner migrates before validating — the same 15 the Go runner migrates.
 ///
@@ -275,8 +275,7 @@ struct Expect {
     /// The corpus's one per-language expectation. `ok` alone can only say "every reader agrees",
     /// and two conforming readers of the same artifact can still disagree about whether a document
     /// is admissible: a duplicate key is last-wins to `JSON.parse` and a `duplicate field` error to
-    /// serde's derive, and 2^63 is an `integer` to every validator and out of range for the `i64`
-    /// the generated Rust renders. The substring is what makes the assertion specific — "it
+    /// serde's derive. The substring is what makes the assertion specific — "it
     /// errored" is satisfied by a runner that could not read the input at all.
     #[serde(rename = "rejectedBy")]
     rejected_by: Option<BTreeMap<String, String>>,
@@ -1198,7 +1197,7 @@ fn the_corpus_is_the_size_both_other_runners_pin() {
             ("base64.json", 7),
             ("duplicate-keys.json", 2),
             ("nullability.json", 7),
-            ("numbers.json", 5),
+            ("numbers.json", 6),
             ("open-enum.json", 10),
             ("path-style.json", 9),
             ("refinements.json", 24),

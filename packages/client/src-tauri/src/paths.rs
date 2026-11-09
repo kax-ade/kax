@@ -33,9 +33,12 @@ pub struct Paths {
     pub plugin_root: Option<String>,
     /// The bundled Claude host's resource directory, handed to the daemon as `CADRE_CLAUDE_HOST`.
     /// `null` in dev (the daemon finds the checkout's `packages/claude-host/src/host.mjs` itself)
-    /// and in any build packed without `CADRE_BUNDLE_CLAUDE_HOST` — see
-    /// [`resolve_claude_host_bundle`] for why that is opt-in rather than the default.
+    /// and in a local build packed with `CADRE_BUNDLE_CLAUDE_HOST=0` — see
+    /// [`resolve_claude_host_bundle`].
     pub claude_host: Option<String>,
+    /// The bundled Anthropic sandbox runtime entry point, or `null` in dev where the checkout's
+    /// `packages/claude-host/node_modules` is used.
+    pub sandbox_runtime: Option<String>,
     /// The OS login name (`$USER`, or `$USERNAME` on Windows), which the app uses as the person's
     /// display name until they have one. `null` when neither is set.
     pub os_user: Option<String>,
@@ -203,6 +206,7 @@ pub const CLAUDE_HOST_DIR: &str = "claude-host";
 
 /// The host script inside [`CLAUDE_HOST_DIR`], the path the daemon's `discover` looks for.
 pub const CLAUDE_HOST_SCRIPT: &str = "host.mjs";
+pub const SANDBOX_RUNTIME_DIR: &str = "sandbox-runtime";
 
 /// The packaged plugin bundles: `<resources>/plugin-bundles`, when at least one package's
 /// `manifest.json` is there -- which is what proves the directory is a real bundle rather than the
@@ -231,12 +235,13 @@ pub fn resolve_plugin_bundle(
 /// the plugin registry lists; the host is CADRE's own code and must not be replaceable by an
 /// installed plugin id; and the host wants a non-empty check of its own on a release build.
 ///
-/// The switch is `CADRE_BUNDLE_CLAUDE_HOST` at pack time rather than a default, because shipping the
-/// vendor's SDK inside an installer is a **redistribution decision** —
-/// `@anthropic-ai/claude-agent-sdk` is (c) Anthropic PBC under its Commercial Terms. The bundle
-/// script builds it and `pack-sidecar.mjs` copies it when asked; until the owner decides, the
-/// default is not to ship it, and this returns `None` so the daemon reports a missing host rather
-/// than a host that is silently absent.
+/// **Every installer ships it.** Shipping the vendor's SDK inside an installer was a
+/// redistribution decision — `@anthropic-ai/claude-agent-sdk` is (c) Anthropic PBC under its
+/// Commercial Terms — and the owner approved it (#1366). The opt-in switch that stood in for the
+/// decision is why 0.2.20 to 0.2.22 shipped without the host; it is now an opt-out
+/// (`CADRE_BUNDLE_CLAUDE_HOST=0`) for local builds only. This still returns `None` when the file is
+/// absent, so the daemon reports a missing host rather than being pointed at a directory that does
+/// not hold one.
 ///
 /// `is_dev` returns `None` for [`resolve_plugin_bundle`]'s reason: in a checkout the daemon finds
 /// `packages/claude-host/src/host.mjs` itself and a stale bundle beside the binary would shadow it.
@@ -247,6 +252,39 @@ pub fn resolve_claude_host_bundle(is_dev: bool, resource_dir: Option<&Path>) -> 
     }
     let root = without_verbatim_prefix(resource_dir?).join(CLAUDE_HOST_DIR);
     root.join(CLAUDE_HOST_SCRIPT).is_file().then_some(root)
+}
+
+/// The bundled sandbox runtime entry point. Its sibling `vendor/` directory is copied with it,
+/// which is how the runtime finds the Windows `srt-win.exe` helper.
+#[must_use]
+pub fn resolve_sandbox_runtime(
+    is_dev: bool,
+    resource_dir: Option<&Path>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let root = if is_dev {
+        let relative = Path::new("packages")
+            .join("claude-host")
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join("sandbox-runtime")
+            .join("dist")
+            .join("cli.js");
+        std::env::current_exe().ok().and_then(|exe| {
+            exe.ancestors().find_map(|ancestor| {
+                let candidate = ancestor.join(&relative);
+                exists(&candidate).then_some(candidate)
+            })
+        })
+    } else {
+        resource_dir.map(|resource| {
+            without_verbatim_prefix(resource)
+                .join(SANDBOX_RUNTIME_DIR)
+                .join("dist")
+                .join("cli.js")
+        })
+    }?;
+    exists(&root).then_some(root)
 }
 
 /// Whether any immediate child of `root` is a package: a directory with a `manifest.json` in it.
@@ -356,9 +394,12 @@ fn unrepresentable_in_win32(component: &std::path::Component<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        any_child_has_manifest, resolve_native_cli, resolve_plugin_bundle, state_dir_from,
-        without_verbatim_prefix, DEV_NATIVE_CLI_DIRS, NATIVE_CLI_STEM,
+        any_child_has_manifest, resolve_native_cli, resolve_plugin_bundle, resolve_sandbox_runtime,
+        state_dir_from, DEV_NATIVE_CLI_DIRS, NATIVE_CLI_STEM,
     };
+    // Only the `cfg(windows)` tests below call it: `\\?\` is a prefix on Windows alone.
+    #[cfg(windows)]
+    use super::without_verbatim_prefix;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -710,6 +751,21 @@ mod tests {
             "`bundle.externalBin` entry `{entry}` must be relative to the directory holding \
              tauri.conf.json",
         );
+    }
+
+    #[test]
+    fn the_primary_window_matches_gear_zero_desktop_defaults() {
+        let conf: serde_json::Value =
+            serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
+        let window = conf["app"]["windows"]
+            .as_array()
+            .and_then(|windows| windows.iter().find(|window| window["label"] == "main"))
+            .expect("tauri.conf.json declares a main window");
+
+        assert_eq!(window["width"], 1440);
+        assert_eq!(window["height"], 900);
+        assert_eq!(window["minWidth"], 1080);
+        assert_eq!(window["minHeight"], 680);
     }
 
     /// The claim the whole sidecar arrangement rests on, proven against Tauri's own naming rather
@@ -1179,7 +1235,7 @@ mod tests {
         );
         assert_eq!(
             asked.borrow().as_slice(),
-            &[root.clone()],
+            std::slice::from_ref(&root),
             "the predicate is asked of the bundle root"
         );
         assert_eq!(
@@ -1191,6 +1247,17 @@ mod tests {
             None
         );
         assert_eq!(resolve_plugin_bundle(false, None, &has_manifest), None);
+    }
+
+    #[test]
+    fn the_packaged_sandbox_runtime_resolves_inside_resources() {
+        let resource = Path::new("resources");
+        let entry = resource.join("sandbox-runtime").join("dist").join("cli.js");
+        assert_eq!(
+            resolve_sandbox_runtime(false, Some(resource), &only(&[&entry.to_string_lossy()])),
+            Some(entry),
+        );
+        assert_eq!(resolve_sandbox_runtime(false, None, &only(&[])), None);
     }
 
     /// The real predicate against a real directory: a package is a child with a `manifest.json`; a

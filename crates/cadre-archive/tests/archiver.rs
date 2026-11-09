@@ -89,6 +89,7 @@ fn deps(
         now: Arc::new(|| 0),
         trusted_recovery_keys: trusted(),
         projection: None,
+        relay_grantee: None,
     }
 }
 

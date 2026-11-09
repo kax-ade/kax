@@ -25,13 +25,24 @@ the imported source.
 
 Change a value at the token, never at the call site. A theme can only restyle what reads a token.
 
-The default **Alaya Lab** built-in maps the Alaya Lab website's cyan palette to CADRE's existing tokens:
-dark background `#131d20`, surface `#202e31`, foreground `#d4e2e5` and primary `#80eaff`.
-Its light variant uses a pale cool-gray canvas and brighter panels with a darker teal primary
-to preserve contrast. The palette's `bg` and `surface` fields configure these colours separately.
-It recommends self-hosted Geologica for headings and body text, retains the user's monospace
-choice, and uses comfortable density with an 8px radius. Appearance's **Use theme fonts** action
-applies the recommendation explicitly; selecting a theme does not rewrite font preferences.
+The default **Alaya Lab** built-in follows the
+[Alaya Studio design system](https://github.com/AlayaGear/alaya-studio-design-system) (October 2026).
+Dark is the shipped dark system unchanged: background `#131d20`, surface `#202e31`, foreground
+`#d4e2e5`, primary `#80eaff`. Light is the console's light design: white panels on a `#f5f9fa`
+chrome, `#2b3134` text, brand cyan `#4fd8f5` fills carrying ink `#06323d` labels, and a deeper
+`#1a7690` for cyan that is *read* (links, labels, the focus ring), darkened from the system's
+`#0895bb` to clear 4.5:1. In both modes the panels are hairline outlines (`surface.borderWidth`
+with `keepShadows`), text is weight 250 and emphasis 400 (`weights`), and the hovered and current
+rows of a list take a cyan tint in light (`wash`). It recommends self-hosted Geologica, bundled as
+one variable face so any weight renders, retains the user's monospace choice, and uses comfortable
+density (36px controls) with an 8px radius. Appearance's **Use theme fonts** action applies the
+recommendation explicitly; selecting a theme does not rewrite font preferences.
+
+Three optional palette fields let a theme split a role the base ten give to one colour, each falling
+back to the field it splits from: `input` (field edges, switch tracks; then `border` may be a
+hairline), `accentInk` (the accent as text; then `accent` may be a pale fill whose `accentFg` label
+carries it), and `wash` (the list-row tint). `theme/contrast.ts` moves its floors onto the split
+fields rather than lifting them.
 
 ## Colour
 
@@ -42,9 +53,12 @@ Use the semantic tokens only:
 - **Text:** `foreground`, `muted-foreground` for secondary text, and `*-foreground` on its paired
   fill.
 - **Intent:** `primary` (brand, selection), `destructive` (errors, irreversible actions), `ok`
-  (connected, running, added) and `warn` (pending, dirty, modified, degraded).
-- **Lines:** `border` for the edge of a control or card, and `divider` for the seam between chrome
-  and content.
+  (connected, running, added) and `warn` (pending, dirty, modified, degraded). `primary` is a
+  *fill*; where the brand colour is text or a thin line (a link, a speaker's name, a highlighted
+  label) use `primary-ink`, which is `primary` unless the theme's fill is too pale to read.
+- **Rows:** `row-hover` and `row-selected` for the hovered and current item of a navigation list.
+- **Lines:** `border` for the edge of a card or panel, `input` for the edge of a field and an
+  unchecked switch track, and `divider` for the seam between chrome and content.
 
 Alpha modifiers work on every token (`bg-warn/15`, `hover:bg-accent/60`): Tailwind 4 mixes the
 CSS variable with transparent using `color-mix`, including plugin-provided colour values.
@@ -54,7 +68,7 @@ utility (`bg-[#1769aa]`). Neither changes when the user picks a theme. The only 
 two *identity* palettes, which must look the same in every theme: `Avatar.tsx`, where each person
 gets one fixed colour, and `pluginIcon.tsx`, where each plugin keeps the gradient its manifest names.
 
-Native radios, checkboxes, range sliders and progress bars take `accent-color: var(--primary)`
+Native radios, checkboxes, range sliders and progress bars take `accent-color: var(--primary-ink)`
 from `styles.css`, so they follow the theme without any per-call-site class.
 
 ## Type
@@ -80,7 +94,9 @@ The rules:
 - **No arbitrary absolute sizes** (`text-[10px]`, `text-[0.7rem]`). Relative `em` sizes are
   allowed, because Markdown uses them to size inline code relative to the surrounding text.
 - **Weights:** `font-medium` for labels, row titles and buttons, and `font-semibold` for headings
-  and titles. `font-bold` appears in the chrome only through `SECTION_LABEL`.
+  and titles. `font-bold` appears in the chrome only through `SECTION_LABEL`. These name a *role*,
+  not a number: a theme's `weights` sets what each one is (Alaya Lab draws body text at 250 and
+  every emphasis at 400), so never reach for `font-[350]`.
 - **Group labels** use one of two recipes from `ui/typography.ts`. Do not hand-write
   `uppercase tracking-*`:
   - `EYEBROW` (`2xs`, medium, uppercase, `tracking-wide`, muted) goes over a group of rows inside

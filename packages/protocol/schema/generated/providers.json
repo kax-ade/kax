@@ -36,6 +36,7 @@
         "setsModel": true,
         "requeriesMcp": false,
         "planMode": true,
+        "autoApproval": true,
         "branching": true,
         "forkNeedsSameFolder": true,
         "rewindCaveat": true,
@@ -84,6 +85,7 @@
         "setsModel": false,
         "requeriesMcp": true,
         "planMode": false,
+        "autoApproval": true,
         "branching": true,
         "forkNeedsSameFolder": false,
         "rewindCaveat": false,
@@ -96,7 +98,7 @@
         "longContext": []
       },
       "cliVersion": {
-        "minimum": "0.162.1"
+        "minimum": "0.164.0"
       },
       "cliUpdate": [
         "update"
@@ -127,6 +129,7 @@
         "setsModel": false,
         "requeriesMcp": false,
         "planMode": false,
+        "autoApproval": false,
         "branching": false,
         "forkNeedsSameFolder": false,
         "rewindCaveat": false,

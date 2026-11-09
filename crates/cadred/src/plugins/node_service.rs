@@ -47,6 +47,12 @@ pub struct ServiceSpec {
     pub contribution_ids: Vec<String>,
     /// The endpoint allowlist. The endpoint *is* the `plugin.call` method.
     pub methods: Vec<MethodSpec>,
+    /// The manifest declares a `godotPath` text setting, so a call with none configured is handed
+    /// the Godot this machine has installed (#1384). See [`with_detected_godot`].
+    pub detects_godot: bool,
+    /// The service's IPC helper understands a cancel frame (`cancellable` in the manifest), so a
+    /// call the caller stopped waiting for may be stopped. Off, no cancel frame is ever sent.
+    pub cancellable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,11 +117,17 @@ impl ServiceSpec {
                 secrets: method.secrets.unwrap_or(false),
             })
             .collect();
+        let detects_godot = manifest.settings.iter().flatten().any(|field| {
+            field.key == super::GODOT_PATH_SETTING
+                && field.kind == cadre_protocol::generated::PluginSettingFieldKind::Text
+        });
         Some(Self {
             plugin_id: manifest.id.clone(),
             name: manifest.name.clone(),
             contribution_ids,
             methods,
+            detects_godot,
+            cancellable: service.cancellable.unwrap_or(false),
         })
     }
 
@@ -154,6 +166,31 @@ struct Inner {
     supervisor: Arc<Supervisor>,
     state_dir: PathBuf,
     sweeper: std::sync::OnceLock<()>,
+    /// The installed-Godot search; a parameter so a test can name what is installed.
+    godot: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+}
+
+/// A `godotPath` left empty is filled with the first Godot installed on this machine, so a plugin
+/// whose own search does not know WinGet, Scoop or Steam still finds the one the daemon does
+/// (#1384). Only the config the call carries changes -- the stored setting stays empty, so a later
+/// install or uninstall is picked up -- and a configured path is never replaced. The plugin still
+/// checks the version it needs; this only says where to look first.
+pub fn with_detected_godot(
+    config: &mut serde_json::Map<String, serde_json::Value>,
+    detects_godot: bool,
+    detect: impl FnOnce() -> Vec<String>,
+) {
+    let key = super::GODOT_PATH_SETTING;
+    let configured = config
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|path| !path.trim().is_empty());
+    if !detects_godot || configured {
+        return;
+    }
+    if let Some(found) = detect().into_iter().next() {
+        config.insert(key.to_owned(), serde_json::Value::String(found));
+    }
 }
 
 impl std::fmt::Debug for Router {
@@ -203,8 +240,25 @@ impl Router {
                 supervisor,
                 state_dir: state_dir.into(),
                 sweeper: std::sync::OnceLock::new(),
+                godot: Box::new(crate::godot_discovery::detect_cached),
             }),
         }
+    }
+
+    /// Replace the installed-Godot search -- for a test, before the router is shared.
+    ///
+    /// # Panics
+    ///
+    /// When the router has already been cloned.
+    #[must_use]
+    pub fn with_godot_search(
+        mut self,
+        search: impl Fn() -> Vec<String> + Send + Sync + 'static,
+    ) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("set the Godot search before sharing the router")
+            .godot = Box::new(search);
+        self
     }
 
     #[must_use]
@@ -274,9 +328,31 @@ impl Router {
         ctx: Arc<dyn ReplyContext>,
         generation: u64,
     ) {
+        self.answer(call, ctx, generation, None).await;
+    }
+
+    /// The same, stoppable through `cancel` when the manifest declares the service `cancellable`.
+    pub async fn handle_cancellable(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn ReplyContext>,
+        generation: u64,
+        cancel: Arc<tokio::sync::Notify>,
+    ) {
+        let cancel = self.inner.spec.cancellable.then_some(cancel);
+        self.answer(call, ctx, generation, cancel).await;
+    }
+
+    async fn answer(
+        &self,
+        call: PluginCall,
+        ctx: Arc<dyn ReplyContext>,
+        generation: u64,
+        cancel: Option<Arc<tokio::sync::Notify>>,
+    ) {
         self.ensure_sweeper();
         let outcome = match self.resolve(&call, ctx.as_ref(), generation).await {
-            Ok(caller) => self.dispatch(&call, &caller).await,
+            Ok(caller) => self.dispatch(&call, &caller, cancel).await,
             Err(denied) => Err(denied),
         };
         reply(ctx.as_ref(), &call, outcome);
@@ -323,6 +399,7 @@ impl Router {
         &self,
         call: &PluginCall,
         caller: &Caller,
+        cancel: Option<Arc<tokio::sync::Notify>>,
     ) -> StudioResult<serde_json::Value> {
         let spec = &self.inner.spec;
         let Some(method) = spec.method(&call.method) else {
@@ -332,16 +409,38 @@ impl Router {
             ));
         };
         let params = call.params.clone().unwrap_or(serde_json::Value::Null);
-        let config = serde_json::Value::Object(crate::paths::read_plugin_config(
-            &self.inner.state_dir,
-            &spec.plugin_id,
-        ));
+        let mut config = crate::paths::read_plugin_config(&self.inner.state_dir, &spec.plugin_id);
+        with_detected_godot(&mut config, spec.detects_godot, &self.inner.godot);
+        let config = serde_json::Value::Object(config);
         // `canCapture`: whether the caller is the machine owner -- the one capability beyond the
         // write bit a service is told. UI Studio's runtime capture runs the game's own scripts, so
         // it refuses to start or cancel one without this, even for a collaborator who may write.
         let can_capture = caller.workspace.role == cadre_protocol::generated::Role::Owner;
-        let body =
-            serde_json::json!({ "config": config, "params": params, "canCapture": can_capture });
+        // `sessionId`: **who** called, when the call is at session level, so a service can keep
+        // state per chat rather than per workspace. Absent, not `null`, for a project-level call --
+        // the daemon already resolved the directory from the session it was given
+        // (`asset_studio::authz`), and a service that then keyed anything on the id would be keying
+        // it on a session that may not exist. The Perforce panel is the first consumer: two chats
+        // in one checkout must bind two changelists, which a workspace-keyed store cannot express.
+        //
+        // This is an identifier, not an authority: the service performs no authorization (see
+        // `cadre_plugin_ipc::ServiceRequest`), and `workspace` above is still the only directory it
+        // may touch. It names the chat for storage, the way `config` names the plugin.
+        let session_id = caller.session_id.as_deref();
+        let body = {
+            let mut body = serde_json::json!({
+                "config": config,
+                "params": params,
+                "canCapture": can_capture,
+            });
+            // Set only when there is one: `json!({ "sessionId": None })` writes `null`, and a
+            // service that keyed storage on the value would then key on "null" rather than on
+            // nothing. The key's *absence* is the statement.
+            if let Some(session_id) = session_id {
+                body["sessionId"] = serde_json::Value::String(session_id.to_owned());
+            }
+            body
+        };
         let secret = method.secrets.then(|| {
             serde_json::to_string(&crate::paths::read_plugin_secrets(
                 &self.inner.state_dir,
@@ -352,7 +451,7 @@ impl Router {
         let answered = self
             .inner
             .supervisor
-            .call(
+            .call_cancellable(
                 caller.generation,
                 &method.name,
                 &caller.workspace.root,
@@ -360,6 +459,7 @@ impl Router {
                 body,
                 secret,
                 Vec::new(),
+                cancel,
             )
             .await?;
         Ok(answered.value)
@@ -448,6 +548,8 @@ mod tests {
                 secrets,
             })
             .collect(),
+            detects_godot: true,
+            cancellable: false,
         }
     }
 
@@ -471,6 +573,7 @@ mod tests {
         ));
         let authorizer = StudioAuthorizer::new(Arc::new(OneSession(workspace)), fs);
         Router::with_supervisor(spec(), authorizer, dir, echo_supervisor())
+            .with_godot_search(Vec::new)
     }
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
@@ -481,6 +584,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    /// #1384: an empty `godotPath` reaches the service as the Godot this machine has installed.
+    #[tokio::test]
+    async fn an_unset_godot_path_is_handed_the_installed_godot_and_a_set_one_is_kept() {
+        let dir = temp_dir("godot");
+        let installed = r"C:\Users\ann\AppData\Local\Microsoft\WinGet\Packages\GodotEngine.GodotEngine_x\Godot_v4.7-stable_win64.exe";
+        let router = |dir: &std::path::Path| {
+            router(dir, Some(Role::Owner))
+                .with_godot_search(move || vec![installed.to_owned(), "/usr/bin/godot".to_owned()])
+        };
+        let wire = Arc::new(Wire::default());
+        router(&dir)
+            .handle(call("status", serde_json::json!({})), wire.clone())
+            .await;
+        assert_eq!(
+            result_of(&wire)["value"]["body"]["config"]["godotPath"],
+            installed
+        );
+        // Nothing is written: the stored setting stays empty.
+        assert!(!dir.join("cadre.ui-studio.json").exists());
+
+        std::fs::write(
+            dir.join("cadre.ui-studio.json"),
+            r#"{"godotPath":"/opt/godot"}"#,
+        )
+        .unwrap();
+        let wire = Arc::new(Wire::default());
+        router(&dir)
+            .handle(call("status", serde_json::json!({})), wire.clone())
+            .await;
+        assert_eq!(
+            result_of(&wire)["value"]["body"]["config"]["godotPath"],
+            "/opt/godot"
+        );
+    }
+
+    #[test]
+    fn only_a_plugin_declaring_godot_path_is_handed_one() {
+        let mut config = serde_json::Map::new();
+        with_detected_godot(&mut config, false, || vec!["/usr/bin/godot".into()]);
+        assert!(config.is_empty());
+        config.insert("godotPath".into(), "  ".into());
+        with_detected_godot(&mut config, true, Vec::new);
+        assert_eq!(config["godotPath"], "  ");
+        with_detected_godot(&mut config, true, || vec!["/usr/bin/godot".into()]);
+        assert_eq!(config["godotPath"], "/usr/bin/godot");
     }
 
     #[tokio::test]
@@ -508,6 +658,9 @@ mod tests {
         assert_eq!(echoed["body"]["params"]["projectId"], "p1");
         assert_eq!(echoed["body"]["config"]["godotPath"], "/opt/godot");
         assert_eq!(echoed["body"]["config"]["renderTimeoutMs"], "45000");
+        // The session the call was made for, so a service can keep per-chat state. A node service
+        // is told this and nothing else about the caller; see `dispatch`.
+        assert_eq!(echoed["body"]["sessionId"], "s1");
         assert_eq!(
             std::fs::canonicalize(echoed["workspace"].as_str().unwrap()).unwrap(),
             std::fs::canonicalize(&dir).unwrap()
@@ -550,6 +703,13 @@ mod tests {
         assert_eq!(
             result_of(&wire)["value"]["workspace"],
             dir.to_string_lossy().as_ref()
+        );
+        // A project-level call names no session, and the body says so by omitting the key rather
+        // than sending `null`: a service that keyed storage on it would otherwise key on nothing.
+        assert_eq!(
+            result_of(&wire)["value"]["body"].get("sessionId"),
+            None,
+            "a project call carries no sessionId key at all"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -647,9 +807,16 @@ mod tests {
     /// 13 writes used to be constants in `ui_studio.rs`, and now they are read.
     #[test]
     fn a_spec_is_read_from_a_manifests_service_contribution() {
-        let manifest: PluginManifest =
-            serde_json::from_str(include_str!("../../../../plugins/ui-studio/manifest.json"))
-                .unwrap();
+        // Read at run time, not `include_str!`d: plugins/ is a private submodule (#740), and a
+        // checkout without it must still compile this crate's tests.
+        let Some(plugins) = crate::plugins::test_support::plugins_checkout(
+            "a_spec_is_read_from_a_manifests_service_contribution",
+        ) else {
+            return;
+        };
+        let read =
+            |dir: &str| std::fs::read_to_string(plugins.join(dir).join("manifest.json")).unwrap();
+        let manifest: PluginManifest = serde_json::from_str(&read("ui-studio")).unwrap();
         let spec =
             ServiceSpec::from_manifest(&manifest).expect("cadre.ui-studio declares a node service");
         assert_eq!(spec.plugin_id, "cadre.ui-studio");
@@ -673,17 +840,12 @@ mod tests {
             FsAccess::Read,
             "an unknown method is admitted as a read and refused by name in dispatch"
         );
-        let daemon: PluginManifest =
-            serde_json::from_str(include_str!("../../../../plugins/godot-play/manifest.json"))
-                .unwrap();
+        let daemon: PluginManifest = serde_json::from_str(&read("godot-play")).unwrap();
         assert!(
             ServiceSpec::from_manifest(&daemon).is_none(),
             "a daemon service has no generic spec"
         );
-        let widget: PluginManifest = serde_json::from_str(include_str!(
-            "../../../../plugins/desktop-pet/manifest.json"
-        ))
-        .unwrap();
+        let widget: PluginManifest = serde_json::from_str(&read("desktop-pet")).unwrap();
         assert!(
             ServiceSpec::from_manifest(&widget).is_none(),
             "a plugin with no service has no spec"
@@ -701,9 +863,7 @@ mod tests {
         assert_eq!(ServiceSpec::from_manifest(&implicit), Some(spec.clone()));
         // A theme beside the service is not addressable, so it is not admitted: `contribution_scope`
         // has no scope for a theme, and a call naming it would pass no fence.
-        let theme: PluginManifest =
-            serde_json::from_str(include_str!("../../../../plugins/zero-theme/manifest.json"))
-                .unwrap();
+        let theme: PluginManifest = serde_json::from_str(&read("zero-theme")).unwrap();
         let mut themed: serde_json::Value = serde_json::to_value(&manifest).unwrap();
         themed["contributions"]
             .as_array_mut()

@@ -95,7 +95,7 @@ test.describe("plugin widget", () => {
     await expect(widget(page)).toHaveCount(1);
 
     await openPluginStore(page);
-    if (!(await page.getByRole("dialog").isVisible())) await page.getByRole("button", { name: "View details for Desktop Pet" }).click();
+    if (!(await page.getByRole("dialog", { name: "Desktop Pet" }).isVisible())) await page.getByRole("button", { name: "View details for Desktop Pet" }).click();
     const toggle = page.getByRole("checkbox", { name: "Desktop Pet", exact: true });
     await expect(toggle).toBeChecked();
     await toggle.click();

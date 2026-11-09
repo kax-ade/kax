@@ -7,6 +7,31 @@
     "ClientNotification|initialized|result": {
       "present": false
     },
+    "ClientRequest|account/rateLimits/read|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": []
+    },
+    "ClientRequest|account/rateLimits/read|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "rateLimits"
+      ]
+    },
+    "ClientRequest|config/read|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": []
+    },
+    "ClientRequest|config/read|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "config",
+        "origins"
+      ]
+    },
     "ClientRequest|initialize|params": {
       "alternatives": 1,
       "present": true,
@@ -56,6 +81,30 @@
       ]
     },
     "ClientRequest|skills/extraRoots/set|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": []
+    },
+    "ClientRequest|thread/archive|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    "ClientRequest|thread/archive|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": []
+    },
+    "ClientRequest|thread/compact/start|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    "ClientRequest|thread/compact/start|result": {
       "alternatives": 1,
       "present": true,
       "required": []
@@ -118,6 +167,20 @@
         "thread"
       ]
     },
+    "ClientRequest|thread/unarchive|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    "ClientRequest|thread/unarchive|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "thread"
+      ]
+    },
     "ClientRequest|turn/interrupt|params": {
       "alternatives": 1,
       "present": true,
@@ -144,6 +207,22 @@
       "present": true,
       "required": [
         "turn"
+      ]
+    },
+    "ClientRequest|turn/steer|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "expectedTurnId",
+        "input",
+        "threadId"
+      ]
+    },
+    "ClientRequest|turn/steer|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "turnId"
       ]
     },
     "ServerNotification|error|params": {
@@ -232,6 +311,17 @@
     "ServerNotification|thread/closed|result": {
       "present": false
     },
+    "ServerNotification|thread/compacted|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "threadId",
+        "turnId"
+      ]
+    },
+    "ServerNotification|thread/compacted|result": {
+      "present": false
+    },
     "ServerNotification|thread/started|params": {
       "alternatives": 1,
       "present": true,
@@ -240,6 +330,18 @@
       ]
     },
     "ServerNotification|thread/started|result": {
+      "present": false
+    },
+    "ServerNotification|thread/tokenUsage/updated|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "threadId",
+        "tokenUsage",
+        "turnId"
+      ]
+    },
+    "ServerNotification|thread/tokenUsage/updated|result": {
       "present": false
     },
     "ServerNotification|turn/completed|params": {
@@ -362,9 +464,103 @@
       "required": [
         "permissions"
       ]
+    },
+    "ServerRequest|mcpServer/elicitation/request|params": {
+      "alternatives": 4,
+      "present": true,
+      "required": [
+        "message",
+        "mode",
+        "requestedSchema",
+        "serverName",
+        "threadId"
+      ]
+    },
+    "ServerRequest|mcpServer/elicitation/request|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "action"
+      ]
     }
   },
   "paths": {
+    "ClientRequest|account/rateLimits/read|result|rateLimits": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "object"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimits.primary.resetsAt": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer",
+        "null"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimits.primary.usedPercent": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimits.primary.windowDurationMins": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer",
+        "null"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimits.secondary.resetsAt": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer",
+        "null"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimits.secondary.usedPercent": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimits.secondary.windowDurationMins": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer",
+        "null"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimitsByLimitId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "object"
+      ]
+    },
+    "ClientRequest|config/read|params|cwd": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
+    "ClientRequest|config/read|result|config": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "object"
+      ]
+    },
     "ClientRequest|initialize|params|capabilities": {
       "present": true,
       "stringValues": [],
@@ -442,6 +638,20 @@
         "array"
       ]
     },
+    "ClientRequest|thread/archive|params|threadId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|thread/compact/start|params|threadId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
     "ClientRequest|thread/fork|params|approvalPolicy": {
       "present": true,
       "stringValues": [
@@ -452,6 +662,18 @@
       "types": [
         "null",
         "object",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/fork|params|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "null",
         "string"
       ]
     },
@@ -487,11 +709,53 @@
         "string"
       ]
     },
+    "ClientRequest|thread/fork|params|sandbox": {
+      "present": true,
+      "stringValues": [
+        "danger-full-access",
+        "read-only",
+        "workspace-write"
+      ],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
     "ClientRequest|thread/fork|params|threadId": {
       "present": true,
       "stringValues": [],
       "types": [
         "string"
+      ]
+    },
+    "ClientRequest|thread/fork|result|approvalPolicy": {
+      "present": true,
+      "stringValues": [
+        "never",
+        "on-request",
+        "untrusted"
+      ],
+      "types": [
+        "object",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/fork|result|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|thread/fork|result|sandbox": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "object"
       ]
     },
     "ClientRequest|thread/fork|result|thread.id": {
@@ -511,6 +775,18 @@
       "types": [
         "null",
         "object",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/resume|params|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "null",
         "string"
       ]
     },
@@ -538,11 +814,53 @@
         "string"
       ]
     },
+    "ClientRequest|thread/resume|params|sandbox": {
+      "present": true,
+      "stringValues": [
+        "danger-full-access",
+        "read-only",
+        "workspace-write"
+      ],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
     "ClientRequest|thread/resume|params|threadId": {
       "present": true,
       "stringValues": [],
       "types": [
         "string"
+      ]
+    },
+    "ClientRequest|thread/resume|result|approvalPolicy": {
+      "present": true,
+      "stringValues": [
+        "never",
+        "on-request",
+        "untrusted"
+      ],
+      "types": [
+        "object",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/resume|result|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|thread/resume|result|sandbox": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "object"
       ]
     },
     "ClientRequest|thread/resume|result|thread.id": {
@@ -562,6 +880,18 @@
       "types": [
         "null",
         "object",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/start|params|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "null",
         "string"
       ]
     },
@@ -597,7 +927,56 @@
         "string"
       ]
     },
+    "ClientRequest|thread/start|params|sandbox": {
+      "present": true,
+      "stringValues": [
+        "danger-full-access",
+        "read-only",
+        "workspace-write"
+      ],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/start|result|approvalPolicy": {
+      "present": true,
+      "stringValues": [
+        "never",
+        "on-request",
+        "untrusted"
+      ],
+      "types": [
+        "object",
+        "string"
+      ]
+    },
+    "ClientRequest|thread/start|result|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|thread/start|result|sandbox": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "object"
+      ]
+    },
     "ClientRequest|thread/start|result|thread.id": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|thread/unarchive|params|threadId": {
       "present": true,
       "stringValues": [],
       "types": [
@@ -618,11 +997,44 @@
         "string"
       ]
     },
+    "ClientRequest|turn/start|params|approvalPolicy": {
+      "present": true,
+      "stringValues": [
+        "never",
+        "on-request",
+        "untrusted"
+      ],
+      "types": [
+        "null",
+        "object",
+        "string"
+      ]
+    },
+    "ClientRequest|turn/start|params|approvalsReviewer": {
+      "present": true,
+      "stringValues": [
+        "auto_review",
+        "guardian_subagent",
+        "user"
+      ],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
     "ClientRequest|turn/start|params|input": {
       "present": true,
       "stringValues": [],
       "types": [
         "array"
+      ]
+    },
+    "ClientRequest|turn/start|params|sandboxPolicy": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "object"
       ]
     },
     "ClientRequest|turn/start|params|threadId": {
@@ -647,6 +1059,27 @@
         "inProgress",
         "interrupted"
       ],
+      "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|turn/steer|params|expectedTurnId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|turn/steer|params|input": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "array"
+      ]
+    },
+    "ClientRequest|turn/steer|params|threadId": {
+      "present": true,
+      "stringValues": [],
       "types": [
         "string"
       ]
@@ -939,6 +1372,35 @@
         "string"
       ]
     },
+    "ServerNotification|thread/compacted|params|threadId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerNotification|thread/tokenUsage/updated|params|tokenUsage.last.totalTokens": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer"
+      ]
+    },
+    "ServerNotification|thread/tokenUsage/updated|params|tokenUsage.modelContextWindow": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer",
+        "null"
+      ]
+    },
+    "ServerNotification|thread/tokenUsage/updated|params|tokenUsage.total.totalTokens": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer"
+      ]
+    },
     "ServerNotification|turn/completed|params|threadId": {
       "present": true,
       "stringValues": [],
@@ -1076,9 +1538,34 @@
       "types": [
         "string"
       ]
+    },
+    "ServerRequest|mcpServer/elicitation/request|params|message": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerRequest|mcpServer/elicitation/request|params|serverName": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerRequest|mcpServer/elicitation/request|result|action": {
+      "present": true,
+      "stringValues": [
+        "accept",
+        "cancel",
+        "decline"
+      ],
+      "types": [
+        "string"
+      ]
     }
   },
-  "recordedAgainst": "codex-cli 0.162.1",
+  "recordedAgainst": "codex-cli 0.164.0",
   "unionMethods": {
     "ClientNotification": [
       "initialized"
@@ -1175,6 +1662,7 @@
       "account/workspaceMessages/read",
       "account/sendAddCreditsNudgeEmail",
       "feedback/upload",
+      "feedback/save",
       "command/exec",
       "command/exec/write",
       "command/exec/terminate",
@@ -1194,6 +1682,7 @@
       "error",
       "thread/started",
       "thread/status/changed",
+      "thread/readState/changed",
       "thread/archived",
       "thread/deleted",
       "thread/unarchived",

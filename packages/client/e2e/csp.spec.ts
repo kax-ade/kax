@@ -67,9 +67,11 @@
  *   inline module runs because the shipped policy names its hash, and the package document it runs
  *   inside that frame runs because of `blob:` (both under `script-src` above); `frame-ancestors
  *   'self'` still prevents cross-origin framing of the main app.
- * - `media-src 'none'`, `object-src 'none'`, `base-uri 'self'`,
- *   `form-action 'none'` - no audio/video, no plugins, no `<base>`, and all five
- *   `<form>`s in the app `preventDefault()`, so none of these costs anything.
+ * - `media-src blob:` - a chat plays a video in place (#1377, `chatImages/ChatVideo.tsx`), from
+ *   bytes the daemon read and the page wrapped in a `blob:`, exactly like an image tile. `blob:`
+ *   alone: no `'self'`, no network scheme, so a `<video src>` can never fetch anything by itself.
+ * - `object-src 'none'`, `base-uri 'self'`, `form-action 'none'` - no plugins, no `<base>`, and
+ *   all five `<form>`s in the app `preventDefault()`, so none of these costs anything.
  *
  * ### Not covered here
  *
@@ -268,6 +270,8 @@ test("the policy forbids the things a webview compromise would need", () => {
   expect(directives.get("base-uri")).toEqual(["'self'"]);
   expect(directives.get("form-action")).toEqual(["'none'"]);
   expect(directives.get("frame-src")).toEqual(["'none'"]);
+  // A chat video's bytes are already in the page (#1377); nothing may make a `<video>` fetch.
+  expect(directives.get("media-src")).toEqual(["blob:"]);
   for (const [name, sources] of directives) {
     expect(sources, `${name} must not use a wildcard`).not.toContain("*");
   }
@@ -339,6 +343,9 @@ const SCENARIOS = [
   // seam returned, including an inline image block and an SVG. A tile that pointed an `<img>` at a
   // path, a `file:` URL or a remote host would be refused by `img-src` here.
   "chat-images",
+  // Chat media (#1377): a `<video>` playing from a `blob:` URL is refused by `media-src 'none'`,
+  // which is what this policy said before videos played in the chat.
+  "chat-media",
   "buddy-chat-images",
   "login-panel",
   "theme-dark",

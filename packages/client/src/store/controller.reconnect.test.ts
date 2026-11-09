@@ -21,6 +21,8 @@ type TestEngine = Engine & {
   connectCalls: number;
   /** The socket went away on its own. */
   die(reason?: string): void;
+  /** The transport dropped and redialled by itself; the engine stayed connected throughout. */
+  comeBack(): void;
   /** Make the next `n` dials fail, the way a daemon that is not up yet does. */
   failNextDials(n: number): void;
   /** Deliver an event, as the daemon would. */
@@ -53,6 +55,7 @@ const listResult = (...sessionIds: string[]): DaemonEventMsg => ({
 function testEngine(): TestEngine {
   const eventHandlers = new Set<(event: DaemonEventMsg) => void>();
   const statusHandlers = new Set<(status: EngineStatus) => void>();
+  const reconnectHandlers = new Set<() => void>();
   let live = false;
   let closeReason: string | undefined;
   let failures = 0;
@@ -106,6 +109,13 @@ function testEngine(): TestEngine {
       statusHandlers.add(handler);
       return () => statusHandlers.delete(handler);
     },
+    onReconnect(handler) {
+      reconnectHandlers.add(handler);
+      return () => reconnectHandlers.delete(handler);
+    },
+    comeBack() {
+      for (const handler of [...reconnectHandlers]) handler();
+    },
     lastCloseReason: () => closeReason,
     status: () => (live ? "connected" : "disconnected"),
     transportInfo: () => (live ? { mode: "direct" } : undefined),
@@ -134,7 +144,10 @@ function testEngine(): TestEngine {
 /** Fast enough that a test does not wait on it, slow enough that it is still a delay. */
 const FAST = { baseMs: 1, maxMs: 2 };
 
-function setup(reconnect: { baseMs?: number; maxMs?: number; enabled?: boolean } = FAST) {
+function setup(
+  reconnect: { baseMs?: number; maxMs?: number; enabled?: boolean } = FAST,
+  extra: { unconfirmedGraceMs?: number } = {},
+) {
   const store = createSessionStore();
   const engine = testEngine();
   /** What `main.tsx` hands to `WorkbenchProblems`: the failures that have no session to render on. */
@@ -142,6 +155,7 @@ function setup(reconnect: { baseMs?: number; maxMs?: number; enabled?: boolean }
   const controller = createController(store, engine, {
     reconnect,
     onProblem: (what, detail) => problems.push({ what, detail }),
+    ...extra,
   });
   const states: ConnectionState[] = [];
   store.subscribe((s: SessionState) => {
@@ -206,6 +220,45 @@ describe("controller reconnect", () => {
       { type: "session.attach", sessionId: "s-1", fromSeq: 7 },
       { type: "session.attach", sessionId: "s-2", fromSeq: 0 },
     ]);
+  });
+
+  it("re-attaches from the last seq held when the transport came back without ever disconnecting", async () => {
+    // The relay socket's own redial: the engine stays "connected", so the status handler never
+    // runs, and the events emitted during the gap are gone unless something asks for them again.
+    const { store, engine, controller } = setup();
+    await controller.connect();
+    controller.attach("s-1");
+    controller.attach("s-2");
+    seedTranscript(store, "s-1", [0, 1, 2, 7]);
+    engine.sent.length = 0;
+
+    engine.comeBack();
+
+    expect(store.getState().connection).toBe("connected");
+    expect(engine.sent.filter((c) => c.type === "session.attach")).toEqual([
+      { type: "session.attach", sessionId: "s-1", fromSeq: 7 },
+      { type: "session.attach", sessionId: "s-2", fromSeq: 0 },
+    ]);
+    // Resumed once, now: a later list result must not re-attach the same sessions again.
+    engine.fire(listResult("s-1", "s-2"));
+    expect(engine.sent.filter((c) => c.type === "session.attach")).toHaveLength(2);
+  });
+
+  it("does not re-attach on a reconnect after the user disconnected, or after dispose", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    controller.attach("s-1");
+    await controller.disconnect();
+    engine.sent.length = 0;
+
+    engine.comeBack();
+    expect(engine.sent).toEqual([]);
+
+    await controller.connect();
+    controller.dispose?.();
+    engine.sent.length = 0;
+    engine.comeBack();
+    expect(engine.sent).toEqual([]);
   });
 
   it("waits for the list result before resuming, because a fresh fan-out cannot route yet", async () => {
@@ -403,6 +456,7 @@ describe("controller send delivery", () => {
       sessionId: "s-1",
       what: "Your message was not sent",
       draft: "deploy the thing",
+      clientMsgId: expect.any(String),
     });
   });
 
@@ -878,5 +932,483 @@ describe("controller pty reconnect", () => {
 
     expect(engine.sent.filter((c) => c.type === "pty.attach")).toHaveLength(1);
     expect(store.getState().connection).toBe("connected");
+  });
+});
+
+/**
+ * A message the transport accepted and the daemon never got: a write into a socket that was already
+ * dead, or one the bounded outbound queue dropped. assistant-ui has cleared the composer by then, so
+ * without this the text was simply gone.
+ */
+describe("controller: messages lost in a drop", () => {
+  const GRACE = 20;
+  const userMessage = (sessionId: string, seq: number, text: string, userId = "u-me"): DaemonEventMsg => ({
+    type: "session.event",
+    sessionId,
+    seq,
+    ts: "2026-10-26T10:00:00Z",
+    event: { kind: "user_message", data: { userId, name: "Me", text } },
+  });
+  const ready = async () => {
+    const ctx = setup(FAST, { unconfirmedGraceMs: GRACE });
+    ctx.store.getState().setUserId("u-me");
+    await ctx.controller.connect();
+    ctx.controller.attach("s-1");
+    seedTranscript(ctx.store, "s-1", [0, 1, 2]);
+    return ctx;
+  };
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("reports a message nothing confirmed once the connection came back, with its text", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "run the migration");
+
+    engine.comeBack();
+
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("run the migration"));
+    // Reported, not resent: a message that did arrive would otherwise run the agent twice.
+    expect(engine.sent.filter((c) => c.type === "session.input")).toHaveLength(1);
+  });
+
+  it("does not report one the replay shows arrived", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "run the migration");
+
+    engine.comeBack();
+    engine.fire(userMessage("s-1", 3, "run the migration"));
+    await wait(GRACE * 3);
+
+    expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+  });
+
+  it("does not count an older identical message the replay carries", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "yes");
+
+    engine.comeBack();
+    engine.fire(userMessage("s-1", 2, "yes")); // already in the transcript before the send
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+  });
+
+  it("does not report one the daemon accepted or queued", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "first");
+    const accepted = engine.sent.find((c) => c.type === "session.input") as { clientMsgId: string };
+    engine.fire({ type: "session.inputAccepted", sessionId: "s-1", clientMsgId: accepted.clientMsgId });
+    controller.sendInput("s-1", "second");
+    engine.fire({
+      type: "queue.state",
+      sessionId: "s-1",
+      entries: [{ id: "q-1", userId: "u-me", name: "Me", text: "second", at: "2026-10-26T10:00:00Z" }],
+    } as DaemonEventMsg);
+
+    engine.comeBack();
+    await wait(GRACE * 3);
+
+    expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+  });
+
+  it("judges nothing while the connection is healthy, however slow the answer", async () => {
+    const { store, controller } = await ready();
+    controller.sendInput("s-1", "take your time");
+
+    await wait(GRACE * 3);
+
+    expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+  });
+
+  it("does not judge a message sent after the connection recovered by the drop's clock", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "before");
+    engine.comeBack();
+    engine.fire(userMessage("s-1", 3, "before")); // the replay confirms the one that was at risk
+
+    controller.sendInput("s-1", "after"); // on a healthy connection
+    await wait(GRACE * 3);
+
+    expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+  });
+
+  it("keeps the notice when the replay carries only an older message with the same text", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "yes");
+    engine.die();
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+
+    engine.fire(userMessage("s-1", 1, "yes"));
+
+    expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes");
+  });
+
+  it("withdraws its notice when the daemon's acceptance arrives after the grace period", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "run the migration");
+    const sent = engine.sent.find((c) => c.type === "session.input") as { clientMsgId: string };
+    engine.comeBack();
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("run the migration"));
+
+    engine.fire({ type: "session.inputAccepted", sessionId: "s-1", clientMsgId: sent.clientMsgId });
+
+    expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+  });
+
+  it("does not let an identical message queued earlier vouch for one that was lost", async () => {
+    const { store, engine, controller } = await ready();
+    const queued = {
+      type: "queue.state",
+      sessionId: "s-1",
+      entries: [{ id: "q-1", userId: "u-me", name: "Me", text: "yes", at: "2026-10-26T10:00:00Z" }],
+    } as DaemonEventMsg;
+    engine.fire(queued);
+    controller.sendInput("s-1", "yes");
+
+    engine.comeBack();
+    engine.fire(queued); // the same entry again, not a new one
+
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+  });
+
+  it("still reports it after the reader switched to another context", async () => {
+    // A session id names one conversation in every context that shows it, and the notice outlives
+    // a switch by design - so the reader finds their text when they come back to it.
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "run the migration");
+    engine.comeBack();
+
+    store.getState().setActiveScope({ contextId: "https://other.test#u-2" });
+
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("run the migration"));
+  });
+
+  it("does not let the echo of an accepted message vouch for an identical one that was lost", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "yes");
+    controller.sendInput("s-1", "yes");
+    const [first] = engine.sent.filter((c) => c.type === "session.input") as { clientMsgId: string }[];
+    engine.fire({ type: "session.inputAccepted", sessionId: "s-1", clientMsgId: first!.clientMsgId });
+    engine.fire(userMessage("s-1", 3, "yes")); // the first one's echo
+
+    engine.comeBack();
+
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+  });
+
+  it("does not let a replay of an echo already weighed vouch for a later identical message", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "yes");
+    controller.sendInput("s-1", "yes");
+    const [first] = engine.sent.filter((c) => c.type === "session.input") as { clientMsgId: string }[];
+    engine.fire({ type: "session.inputAccepted", sessionId: "s-1", clientMsgId: first!.clientMsgId });
+    engine.fire(userMessage("s-1", 3, "yes"));
+
+    engine.comeBack();
+    engine.fire(userMessage("s-1", 3, "yes")); // the re-attach replays from seq 3 inclusive
+
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+  });
+
+  it("puts every message lost in one session into its notice", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "first");
+    controller.sendInput("s-1", "second");
+
+    engine.comeBack();
+
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("first\n\nsecond"));
+  });
+
+  it("takes back only its own part when one of them turns out to have arrived", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "first");
+    controller.sendInput("s-1", "second");
+    engine.comeBack();
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("first\n\nsecond"));
+
+    engine.fire(userMessage("s-1", 3, "first"));
+
+    expect(store.getState().sendFailures.get("s-1")?.draft).toBe("second");
+  });
+
+  it("does not clear a newer notice when an older send is confirmed late", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "yes");
+    const [first] = engine.sent.filter((c) => c.type === "session.input") as { clientMsgId: string }[];
+    engine.comeBack();
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+
+    // The reader sends it again by hand, and that one is lost too.
+    store.getState().setSendFailure("s-1");
+    controller.sendInput("s-1", "yes");
+    engine.comeBack();
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+
+    engine.fire({ type: "session.inputAccepted", sessionId: "s-1", clientMsgId: first!.clientMsgId });
+
+    expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes");
+  });
+
+  it("keeps the mentions, so sending it again mentions the same people", async () => {
+    const { store, engine, controller } = await ready();
+    const ada = { userId: "u-ada", name: "Ada" } as never;
+    controller.sendInput("s-1", "@Ada look", [ada]);
+    engine.comeBack();
+
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draftMentions).toEqual([ada]));
+  });
+
+  it("withdraws its notice when the confirmation arrives late", async () => {
+    const { store, engine, controller } = await ready();
+    controller.sendInput("s-1", "run the migration");
+    engine.die();
+    await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("run the migration"));
+
+    engine.fire(userMessage("s-1", 3, "run the migration"));
+
+    expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+  });
+  /*
+    A daemon that echoes `clientMsgId` on `user_message` (#1503). The two cases below are the ones
+    text matching could not settle: an identical message that is *not* the lost one arrives after the
+    reconnect, newer than the lost one's send, and used to vouch for it.
+  */
+  describe("against a daemon that names the send", () => {
+    const echo = (seq: number, text: string, clientMsgId: string): DaemonEventMsg => {
+      const event = userMessage("s-1", seq, text);
+      (event as { event: { data: Record<string, unknown> } }).event.data.clientMsgId = clientMsgId;
+      return event;
+    };
+    const ids = (engine: { sent: unknown[] }) =>
+      (engine.sent as { type: string; clientMsgId: string }[]).filter((c) => c.type === "session.input").map((c) => c.clientMsgId);
+
+    it("does not let an accepted message whose notice was dismissed vouch for an identical one that was lost", async () => {
+      const { store, engine, controller } = await ready();
+      controller.sendInput("s-1", "yes"); // arrives, but its answer is lost in the drop
+      engine.comeBack();
+      await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+      store.getState().setSendFailure("s-1"); // the reader dismisses the notice
+
+      controller.sendInput("s-1", "yes"); // and this one is really lost
+      const [first] = ids(engine);
+      engine.comeBack();
+      engine.fire(echo(3, "yes", first!)); // the replay carries the first one's echo
+
+      await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+    });
+
+    it("does not let an older queued copy draining after the reconnect vouch for one that was lost", async () => {
+      const { store, engine, controller } = await ready();
+      engine.fire({
+        type: "queue.state",
+        sessionId: "s-1",
+        entries: [{ id: "q-1", userId: "u-me", name: "Me", text: "yes", at: "2026-10-26T10:00:00Z" }],
+      } as DaemonEventMsg); // queued before this send, by an earlier send of ours
+      controller.sendInput("s-1", "yes");
+
+      engine.comeBack();
+      engine.fire({ type: "queue.state", sessionId: "s-1", entries: [] } as DaemonEventMsg);
+      engine.fire(echo(3, "yes", "u-me-older-1")); // the queued copy drains
+
+      await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+    });
+
+    it("confirms the send it names, even after its notice went up", async () => {
+      // Told apart by their mentions, which the notice keeps per part: by text and order the first
+      // part would be taken, by id the second is.
+      const ada = { userId: "u-ada", name: "Ada" } as never;
+      const bob = { userId: "u-bob", name: "Bob" } as never;
+      const { store, engine, controller } = await ready();
+      controller.sendInput("s-1", "first", [ada]);
+      controller.sendInput("s-1", "first", [bob]);
+      const [, second] = ids(engine);
+      engine.comeBack();
+      await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("first\n\nfirst"));
+
+      engine.fire(echo(3, "first", second!));
+
+      expect(store.getState().sendFailures.get("s-1")?.draft).toBe("first");
+      expect(store.getState().sendFailures.get("s-1")?.draftMentions).toEqual([ada]);
+    });
+
+    it("does not let a queued identical send confirm one that was lost before it", async () => {
+      const { store, engine, controller } = await ready();
+      controller.sendInput("s-1", "yes"); // lost
+      controller.sendInput("s-1", "yes"); // arrives, and waits behind a busy turn
+      const [, second] = ids(engine);
+      engine.fire({
+        type: "queue.state",
+        sessionId: "s-1",
+        entries: [{ id: "q-1", userId: "u-me", name: "Me", text: "yes", at: "2026-10-26T10:00:00Z", clientMsgId: second }],
+      } as DaemonEventMsg);
+
+      engine.comeBack();
+      engine.fire({ type: "queue.state", sessionId: "s-1", entries: [] } as DaemonEventMsg);
+      engine.fire(echo(3, "yes", second!)); // it drains
+
+      await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("yes"));
+    });
+
+    it("confirms by id an echo whose text the daemon reports differently", async () => {
+      const { store, engine, controller } = await ready();
+      controller.sendInput("s-1", "run it");
+      const [sent] = ids(engine);
+      engine.comeBack();
+      engine.fire(echo(3, "run it ", sent!));
+      await wait(GRACE * 3);
+
+      expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+    });
+  });
+
+  describe("against an older daemon that sends no id", () => {
+    it("still confirms a send by its text", async () => {
+      const { store, engine, controller } = await ready();
+      controller.sendInput("s-1", "run the migration");
+      engine.comeBack();
+      engine.fire(userMessage("s-1", 3, "run the migration")); // no `clientMsgId`
+      await wait(GRACE * 3);
+
+      expect(store.getState().sendFailures.get("s-1")).toBeUndefined();
+    });
+
+    it("still reports a send the replay does not show", async () => {
+      const { store, engine, controller } = await ready();
+      controller.sendInput("s-1", "first");
+      controller.sendInput("s-1", "second");
+      engine.comeBack();
+      engine.fire(userMessage("s-1", 3, "first"));
+
+      await vi.waitFor(() => expect(store.getState().sendFailures.get("s-1")?.draft).toBe("second"));
+    });
+  });
+});
+
+/**
+ * The socket a restart kills takes the questions on it with it.
+ *
+ * A daemon restart - a rebuild, an update, the Start button - closes the connection with reads in
+ * flight that the daemon never saw. Nothing settled them, so each waited out its own ten-second
+ * deadline: opening a conversation after a restart showed nothing for ten seconds, every time. The
+ * reconnect redials, and the caller that still wants an answer asks again on the new connection.
+ * Only the reads: a write may already have landed, so it keeps its deadline and its ambiguity.
+ */
+/**
+ * The backoff is for a daemon nobody is waiting on.
+ *
+ * After a restart the app doubles its wait from a second to thirty, so it can be sixteen seconds
+ * into a wait while the daemon has been up since the second one. A reader opening a conversation
+ * then sat on a dead connection until the timer fired — measured at 10.5 s and 17.7 s to show any
+ * text, against 0.7 s for the same click on a live socket. The click is the signal.
+ */
+describe("controller reconnect: a reader cuts the backoff short", () => {
+  /** A wait long enough that no test can reach it by itself. */
+  const SLOW = { baseMs: 60_000, maxMs: 60_000 };
+
+  it("dialling again as soon as a conversation is opened during the wait", async () => {
+    const { engine, controller } = setup(SLOW);
+    await controller.connect();
+    expect(engine.connectCalls).toBe(1);
+    engine.die("daemon restarted");
+    // The 60 s timer is armed; nothing will reach it while this test runs.
+    controller.openSession("s-1");
+    await vi.waitFor(() => expect(engine.connectCalls).toBe(2));
+  });
+
+  it("leaves a live connection alone", async () => {
+    const { engine, controller } = setup(SLOW);
+    await controller.connect();
+    controller.openSession("s-1");
+    // Opening a conversation on a working socket attaches; it does not redial.
+    expect(engine.connectCalls).toBe(1);
+    expect(engine.sent.some((c) => c.type === "session.attach")).toBe(true);
+  });
+});
+
+describe("controller reconnect: reads in flight when the socket goes", () => {
+  /** Connected, with one known session, so a read has a machine to go to. */
+  const ready = async () => {
+    const ctx = setup();
+    await ctx.controller.connect();
+    ctx.engine.fire(listResult("s-1"));
+    return ctx;
+  };
+
+  it("fails a round history read instead of waiting out its deadline", async () => {
+    const { engine, controller } = await ready();
+    const pending = controller.readSessionRounds!("s-1");
+    // Nothing has answered it, and the socket goes.
+    engine.die("daemon restarted");
+    await expect(pending).rejects.toThrow(/connection went away/);
+  });
+
+  it("fails a session history read the same way", async () => {
+    const { engine, controller } = await ready();
+    const pending = controller.readSessionHistory!("s-1", undefined, 1_000_000);
+    engine.die("daemon restarted");
+    await expect(pending).rejects.toThrow(/connection went away/);
+  });
+});
+
+/**
+ * One click attached a conversation three times (four in development): the row's `openSession`,
+ * the panel mounting, and the active-tab mirror calling `openSession` again. With nothing held yet
+ * each asked for the whole replay ring, so the daemon serialized it - and the page parsed it -
+ * three times on the way to the first paint. An attach is a subscription of the connection; the
+ * second one bought nothing but its replay.
+ */
+describe("controller: one attach per session per connection", () => {
+  const attaches = (engine: ReturnType<typeof setup>["engine"], sessionId: string) =>
+    engine.sent.filter((c) => c.type === "session.attach" && c.sessionId === sessionId).length;
+
+  it("sends one attach for the row, the panel and the tab mirror together", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+    controller.openSession("s-1"); // the row
+    controller.attach("s-1"); // the panel mounting
+    controller.openSession("s-1"); // the active-tab mirror
+    expect(attaches(engine, "s-1")).toBe(1);
+  });
+
+  /**
+   * Coalesced per burst, not per connection. `send` reporting true means a transport took the frame,
+   * not that the daemon subscribed - so a reader coming back later must still attach, which is what
+   * recovers an attach that was accepted and then went nowhere.
+   */
+  it("attaches again when the conversation is opened after the burst", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+    const now = vi.spyOn(performance, "now").mockReturnValue(1_000_000);
+    try {
+      controller.openSession("s-1");
+      controller.attach("s-1");
+      expect(attaches(engine, "s-1")).toBe(1);
+      now.mockReturnValue(1_000_000 + 5_000);
+      controller.openSession("s-1");
+      expect(attaches(engine, "s-1")).toBe(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("attaches again once the last panel has detached", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+    controller.attach("s-1");
+    controller.detach("s-1");
+    controller.openSession("s-1");
+    expect(attaches(engine, "s-1")).toBe(2);
+  });
+
+  it("attaches again on the next connection after the socket goes", async () => {
+    const { engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-1"));
+    controller.attach("s-1");
+    engine.die("daemon restarted");
+    await vi.waitFor(() => expect(engine.connectCalls).toBe(2));
+    engine.fire(listResult("s-1"));
+    await vi.waitFor(() => expect(attaches(engine, "s-1")).toBe(2));
   });
 });

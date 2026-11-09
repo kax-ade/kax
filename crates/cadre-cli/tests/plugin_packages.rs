@@ -20,7 +20,10 @@
 //! no in-process fake would.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+
+mod support;
+use support::free_port;
 
 struct Run {
     code: i32,
@@ -66,7 +69,7 @@ impl Fixture {
 
     /// The `cadre` binary, with the environment every case in this file needs.
     fn cadre(&self, args: &[&str]) -> Run {
-        let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
+        let output = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
             .args(args)
             // The fixture's state dir as the config dir too: `cadre plugin` reads the loopback token
             // from `daemon.lock` there (#746), and the daemon was started with `--state-dir` on it.
@@ -89,12 +92,6 @@ impl Fixture {
 fn fixture_package() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../cadred/tests/fixtures/plugin-packages/hello-frame")
-}
-
-/// A port nothing is listening on — bounded exactly as `daemon_lifecycle.rs`'s is.
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.local_addr().expect("addr").port()
 }
 
 /// Leaves nothing running, whatever the test did or how it failed.

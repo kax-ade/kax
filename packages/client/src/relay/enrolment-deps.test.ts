@@ -12,7 +12,7 @@ import type { JoinedServer } from "../store/context.js";
  * the root a device accepts is the account's. Both defects fixed in this file's cases were invisible
  * to a stubbed suite, because a stub can be made to agree with itself.
  *
- * Runs under node for the reason `recovery-tier.test.ts` gives: jsdom's `TextEncoder` hands
+ * Runs under node because jsdom's `TextEncoder` hands
  * tweetnacl a foreign-realm `Uint8Array` and its `instanceof` check rejects it, so a sealed box
  * cannot be opened under jsdom at all.
  *
@@ -52,7 +52,7 @@ function relayWith(wrapRoot: typeof ACCOUNT, reportedUpk: string) {
   );
   return vi.fn(async (url: string) => {
     if (url.endsWith("/auth/challenge")) {
-      return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: "AA==" }) };
+      return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" }) };
     }
     if (url.endsWith("/auth/verify")) {
       return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
@@ -136,7 +136,7 @@ describe("approveDevice", () => {
     const posted: unknown[] = [];
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith("/auth/challenge")) {
-        return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: "AA==" }) };
+        return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" }) };
       }
       if (url.endsWith("/auth/verify")) {
         return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };

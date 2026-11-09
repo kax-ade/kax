@@ -28,14 +28,17 @@ export const createActionButton = <TProps,>(
     ActionButtonElement,
     PrimitiveButtonProps & TProps
   >((props, forwardedRef) => {
-    const forwardedProps = {} as TProps;
-    const primitiveProps = {} as PrimitiveButtonProps;
+    // Plain bags while the keys are sorted; the same objects are read back as their typed shapes.
+    const forwardedBag: Record<PropertyKey, unknown> = {};
+    const primitiveBag: Record<PropertyKey, unknown> = {};
+    const forwardedProps = forwardedBag as TProps;
+    const primitiveProps = primitiveBag as PrimitiveButtonProps;
 
     (Object.keys(props) as Array<keyof typeof props>).forEach((key) => {
       if (forwardProps.includes(key as keyof TProps)) {
-        (forwardedProps as any)[key] = props[key];
+        forwardedBag[key] = props[key];
       } else {
-        (primitiveProps as any)[key] = props[key];
+        primitiveBag[key] = props[key];
       }
     });
 

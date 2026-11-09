@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { SessionId, Timestamp } from "./primitives.js";
 
 /**
@@ -20,6 +20,10 @@ import { SessionId, Timestamp } from "./primitives.js";
  * chunks, which are the vendor's file byte for byte and need a vendor parser to mean anything.
  *
  * ## Versioning
+ *
+ * **This document is version 1, and a daemon no longer writes it.** Version 2 is an ATIF trajectory
+ * carrying the same events and the same envelope facts under `extra.cadre` (`atif.ts`). Readers
+ * read both, because archives sealed before version 2 keep this one.
  *
  * - `format` names the document; a reader refuses anything else.
  * - `version` is the **major** version of this shape. A reader that sees a larger one than it
@@ -47,7 +51,7 @@ export const PortableTranscriptEvent = z.object({
   ts: Timestamp,
   event: z.object({
     kind: z.string().min(1),
-    data: z.unknown(),
+    data: z.unknown().optional(),
   }),
   /**
    * The source record this event came from, when the vendor has a stable id for one — Claude's

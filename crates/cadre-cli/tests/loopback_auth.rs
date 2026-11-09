@@ -8,7 +8,7 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
@@ -62,7 +62,7 @@ impl Drop for Up {
 }
 
 fn up(state_dir: &Path, require_token: Option<&str>) -> Up {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cadre"));
+    let mut command = cadre_process::command(env!("CARGO_BIN_EXE_cadre"));
     command
         .args([
             "up",
@@ -272,7 +272,7 @@ fn the_cli_verbs_still_reach_a_token_protected_daemon() {
     let daemon = up(dir.path(), None);
     let port = daemon.port.to_string();
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
+        let output = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
             .args(args)
             .args([
                 "--port",
@@ -316,7 +316,7 @@ fn cadre_spawn_presents_the_token_it_reads_from_the_lock() {
     let url = format!("ws://127.0.0.1:{}", daemon.port);
     let cwd = dir.path().to_string_lossy().to_string();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let mut child = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args([
             "spawn",
             "--vendor",
@@ -370,7 +370,7 @@ fn cadre_spawn_reading_another_state_dir_fails_fast_instead_of_hanging() {
     let url = format!("ws://127.0.0.1:{}", daemon.port);
     let cwd = dir.path().to_string_lossy().to_string();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let mut child = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args([
             "spawn",
             "--vendor",
@@ -429,7 +429,21 @@ async fn the_probe_identifies_a_token_protected_daemon_with_or_without_the_token
         without.is_some(),
         "daemon.info must be answered to a probe that has no token"
     );
-    let token = lock_token(state.path());
-    let with = cadre_cli::probe::request_daemon_info(&url, Some(&token), 5000).await;
-    assert_eq!(with.map(|info| info.nonce), without.map(|info| info.nonce));
+    // Before authentication a current daemon withholds its nonce and paths (#995 §1)...
+    assert_eq!(
+        without.as_ref().map(|info| info.nonce.as_str()),
+        Some(cadre_protocol::DAEMON_INFO_REDACTED)
+    );
+    // ...and the probe that holds the token gets them, after the daemon proved itself.
+    let raw = std::fs::read_to_string(state.path().join("daemon.lock")).expect("daemon.lock");
+    let lock: serde_json::Value = serde_json::from_str(&raw).expect("lock json");
+    let credentials = cadre_transport::LoopbackCredentials {
+        token: lock_token(state.path()),
+        boot_nonce: lock["nonce"].as_str().map(str::to_string),
+    };
+    let with = cadre_cli::probe::request_daemon_info(&url, Some(&credentials), 5000).await;
+    assert_eq!(
+        with.map(|info| info.nonce),
+        lock["nonce"].as_str().map(str::to_string)
+    );
 }

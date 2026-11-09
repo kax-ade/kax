@@ -80,6 +80,7 @@ import { pluginSummarySections, SUMMARY_PANEL_ID, SUMMARY_SECTION_ORDER, withPlu
 import { PluginSectionFrame } from "./PluginSectionFrame.js";
 import { useSectionFolds, useSubagentsView } from "./useSummaryPrefs.js";
 import type { SummaryCardState } from "./useSummaryCard.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /** The testid every shell of the card carries, for the e2e specs and the scenarios. */
 export const SUMMARY_CARD_TESTID = "summary-card";
@@ -115,13 +116,21 @@ export function SummaryPopoverRoot({ state, children }: { state: SummaryCardStat
   );
 }
 
-/** The header's list-icon button. `aria-expanded` says whether the card is on screen, either mode. */
-export const SummaryToggle = forwardRef<HTMLButtonElement, { state: SummaryCardState; controls: string }>(
-  function SummaryToggle({ state, controls }, ref) {
+/**
+ * The header's list-icon button. `aria-expanded` says whether the card is on screen, either mode.
+ *
+ * `reading` puts a small pulsing mark on it while the background reader is still paging this
+ * chat's history in (`SessionState.historyReading`): the card's plan is drawn from what is held, so
+ * until the reading finishes an older plan may still turn up. Said in the tooltip and the accessible
+ * name too, since a dot alone is not a sentence.
+ */
+export const SummaryToggle = forwardRef<HTMLButtonElement, { state: SummaryCardState; controls: string; reading?: boolean }>(
+  function SummaryToggle({ state, controls, reading = false }, ref) {
     const t = useT();
-    const label = state.open ? t("summary.card.hide") : t("summary.card.show");
+    const base = state.open ? t("summary.card.hide") : t("summary.card.show");
+    const label = reading ? `${base} (${t("summary.card.readingHistory")})` : base;
     return (
-      <PopoverAnchor asChild>
+      <Tooltip label={label}><PopoverAnchor asChild>
         <button
           ref={ref}
           type="button"
@@ -131,18 +140,25 @@ export const SummaryToggle = forwardRef<HTMLButtonElement, { state: SummaryCardS
           // Only while the card exists to point at: an `aria-controls` naming a missing id is an error.
           aria-controls={state.open ? controls : undefined}
           aria-label={label}
-          title={label}
           onClick={() => state.setOpen(!state.open)}
+          data-reading={reading ? "" : undefined}
           className={cn(
             buttonVariants({ variant: "ghost", size: "icon" }),
-            "h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
+            "relative h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
             state.open && "bg-accent text-foreground",
             FOCUS_RING,
           )}
         >
           <ListTodo aria-hidden />
+          {reading ? (
+            <span
+              aria-hidden
+              data-testid="summary-toggle-reading"
+              className="pointer-events-none absolute right-0.5 top-0.5 size-1.5 animate-pulse rounded-full bg-primary"
+            />
+          ) : null}
         </button>
-      </PopoverAnchor>
+      </PopoverAnchor></Tooltip>
     );
   },
 );
@@ -152,6 +168,7 @@ export const SummaryToggle = forwardRef<HTMLButtonElement, { state: SummaryCardS
 // ---------------------------------------------------------------------------------------------
 
 export interface SummaryCardProps {
+  readonly readOnly?: boolean;
   readonly id: string;
   readonly sessionId: string;
   /** From {@link useSummaryContent}. */
@@ -192,6 +209,24 @@ export function SummaryCard(props: SummaryCardProps) {
   const t = useT();
   const { state, toggle, id } = props;
   const dismissedOutside = useRef(false);
+  const buddy = useSessionState((s) => s.layoutMode === "buddy");
+  /*
+    **In buddy mode the popover ends at the app's right edge**, not at the toggle (owner, 2026-10-23).
+    The toggle sits at the right of the *chat's* group, and on a narrow window that group is a thin
+    column with the reference group beside it: right-aligned to the toggle, the card hung off to the
+    left, over the sidebar. A virtual anchor at the toggle's height and the editor area's right edge
+    puts it where the reader looks for a side panel. A workbench split keeps the toggle, so a card
+    never opens over the other chat.
+  */
+  const edgeAnchor = useMemo(() => (buddy ? {
+    getBoundingClientRect() {
+      const at = toggle.current?.getBoundingClientRect();
+      const area = document.querySelector(".part.editor")?.getBoundingClientRect();
+      const right = (area?.right ?? document.documentElement.clientWidth) - EDGE_INSET_PX;
+      const width = at?.width ?? 0;
+      return new DOMRect(right - width, at?.y ?? 0, width, at?.height ?? 0);
+    },
+  } : undefined), [buddy, toggle]);
 
   if (state.mode === "wide") {
     if (!state.open) return null;
@@ -227,6 +262,7 @@ export function SummaryCard(props: SummaryCardProps) {
       align="end"
       sideOffset={6}
       collisionPadding={8}
+      {...(edgeAnchor === undefined ? {} : { anchor: edgeAnchor })}
       onOpenAutoFocus={(event) => {
         /*
           A popover the reader just opened takes focus, as a menu does; one that is open because they
@@ -258,6 +294,9 @@ export function SummaryCard(props: SummaryCardProps) {
     </PopoverContent>
   );
 }
+
+/** The narrow card's gap from the editor area's right edge in buddy mode. */
+const EDGE_INSET_PX = 8;
 
 /**
  * A raised surface, borderless, in the popover's colour: the quiet language the transcript's rows
@@ -328,6 +367,7 @@ function SummaryBody({
   onOpenDiff = openFileDiff,
   onOpenImage = openImageInPanel,
   onLoopStatus = () => {},
+  readOnly = false,
   onClose,
 }: SummaryCardProps & { onClose: () => void }) {
   const t = useT();
@@ -404,6 +444,7 @@ function SummaryBody({
       node: (
         <LoopSection
           row={content.loop}
+          readOnly={readOnly}
           onPause={() => onLoopStatus("paused")}
           onResume={() => onLoopStatus("active")}
           onStop={() => onLoopStatus("cleared")}
@@ -438,7 +479,6 @@ function SummaryBody({
         type="button"
         data-testid="summary-close"
         aria-label={t("summary.card.close")}
-        title={t("summary.card.close")}
         onClick={onClose}
         className={cn(
           buttonVariants({ variant: "ghost", size: "icon" }),
@@ -500,13 +540,13 @@ function EmptySection({ id, title, line }: { id: SummarySectionId; title: string
  * The body is `LoopFacts`, and the three handlers are `onLoopStatus`'s rather than a direct
  * controller call, so the card stays a view of `content`: see {@link SummaryCardProps.onLoopStatus}.
  */
-function LoopSection({ row, onPause, onResume, onStop }: { row: LoopRow } & LoopHandlers) {
+function LoopSection({ row, readOnly, onPause, onResume, onStop }: { row: LoopRow; readOnly: boolean } & LoopHandlers) {
   const t = useT();
   return (
     <Section
       id="loop"
       title={t("summary.loop.title")}
-      aside={<LoopControls row={row} onPause={onPause} onResume={onResume} onStop={onStop} />}
+      aside={readOnly ? undefined : <LoopControls row={row} onPause={onPause} onResume={onResume} onStop={onStop} />}
     >
       <div
         role="note"
@@ -554,7 +594,7 @@ function PlanSection({ plan }: { plan: readonly BoardPlanEntry[] }) {
                 aria-hidden
                 className={cn(
                   "mt-0.5 size-3.5 shrink-0",
-                  isCurrent ? "text-primary" : "text-muted-foreground",
+                  isCurrent ? "text-primary-ink" : "text-muted-foreground",
                 )}
               />
               <span className="sr-only">{planStatusWord(entry.status, t)}</span>

@@ -100,33 +100,42 @@ func visibilityRooms(visibility Visibility) []string {
 	return rooms
 }
 
-// machineRooms is where an event about one machine -- or about a session on it -- is addressed.
+// machineAudience is where an event about one machine -- or about a session on it -- is addressed:
+// the `user:` room of its owner and of every person the machine's own permissions admit.
 //
-// Hub.emit takes the union with a set, so a user who is both the owner and a workspace member
-// receives one copy, not two.
+// # Why per-user rooms and not `ws:` / `share:`
 //
-// # An unshared machine is addressed to its owner alone
+// Those two rooms are joined by *membership* and by *any* `Share` row, so addressing them reaches
+// people the lattice refuses: a workspace member the owner denied by name, and every holder of a
+// workspace role the grid sets to `none` (issue #139: deny wins). The lattice's machine layer is a
+// union with a short-circuit, which a room intersection cannot express. So the audience is
+// resolved per event through machinePermissions -- the same fold the daemon roster uses -- and a
+// person the daemon is not told about is not told about the machine either.
 //
-// The two derived rooms are dropped, which is the same narrowing the lattice performs one layer
-// down: while sharing is off, `CanRead(EffectiveRole(...))` is false for everybody but the owner, so
-// addressing `share:` or `ws:` would deliver a machine's id, name and liveness -- and every
-// `registry.session.upsert` on it -- to people the relay refuses every read to. That is precisely
-// the privacy half of the defect this file was written to close, so it must be gated here too.
+// `user:<id>` is joined by every user socket at connect and is published across the cluster like
+// any other room, so nothing about joining or the sweep changes. The `ws:` and `share:` rooms are
+// still joined (presence and the departure announcement read them) but no machine event is
+// addressed to them any more.
 //
-// Note what is deliberately *not* changed: the rooms a socket has **joined**. A viewer keeps holding
-// `share:<machineId>` from a grant that still exists, and that is harmless because nothing addresses
-// it any more -- gating the addressing side is total, needs no sweep to converge, and cannot leave a
-// socket half-subscribed the way a re-derivation racing a flip could.
-func machineRooms(machine Machine) []string {
+// An unshared machine resolves to its owner alone, because machinePermissions names nobody for it.
+//
+// # A failed read addresses the owner alone
+//
+// The owner is entitled whatever the grid and the shares say, so they are the one address that is
+// not a guess. Everybody else is dropped rather than guessed at -- the cost is a roster that lags
+// until the next REST snapshot, which is the direction to lose in.
+func machineAudience(ctx context.Context, store Store, machine Machine) ([]string, error) {
 	rooms := []string{userRoom(machine.OwnerUserID)}
-	if !machine.Shared {
-		return rooms
+	permissions, err := machinePermissions(ctx, store, machine)
+	if err != nil {
+		return rooms, err
 	}
-	rooms = append(rooms, shareRoom(machine.ID))
-	if machine.WorkspaceID != "" {
-		rooms = append(rooms, workspaceRoom(machine.WorkspaceID))
+	for _, held := range permissions {
+		if held.Permission != PermissionNone {
+			rooms = append(rooms, userRoom(held.UserID))
+		}
 	}
-	return rooms
+	return rooms, nil
 }
 
 // machineRoomsUnknown is where a machine event goes when the machine row cannot be read:

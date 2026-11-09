@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use tokio::process::Command;
 
 use crate::asset_studio::{StudioError, StudioResult};
 
@@ -328,24 +327,11 @@ pub fn values(root: &Path, project_id: &str) -> StudioResult<Value> {
 }
 
 pub async fn engine(configured: Option<&str>) -> StudioResult<(PathBuf, String)> {
-    let mut paths = Vec::new();
-    if let Some(path) = configured.filter(|p| !p.trim().is_empty()) {
-        paths.push(PathBuf::from(path));
-    } else {
-        if let Some(path) = std::env::var_os("GODOT_BIN") {
-            paths.push(path.into());
-        }
-        for name in ["godot", "godot4"] {
-            for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-                paths.push(dir.join(name));
-            }
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            paths.push(PathBuf::from(&home).join(".local/bin/godot"));
-            paths.push(PathBuf::from(home).join("Applications/Godot.app"));
-        }
-        paths.push("/Applications/Godot.app".into());
-    }
+    let paths = match configured.filter(|p| !p.trim().is_empty()) {
+        Some(path) => vec![PathBuf::from(path)],
+        // The one shared search (#1384): GODOT_BIN, PATH, then each package manager's layout.
+        None => crate::godot_discovery::system_search_paths(),
+    };
     for mut path in paths {
         if path.extension().is_some_and(|ext| ext == "app") {
             path = path.join("Contents/MacOS/Godot");
@@ -358,12 +344,12 @@ pub async fn engine(configured: Option<&str>) -> StudioResult<(PathBuf, String)>
         let Ok(path) = path.canonicalize() else {
             continue;
         };
-        let mut cmd = Command::new(&path);
+        let mut cmd = cadre_process::tokio_command(&path);
         cmd.args(["--headless", "--version"]).kill_on_drop(true);
         if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await {
             let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
             if output.status.success() && supported_version(&version) {
-                let mut help = Command::new(&path);
+                let mut help = cadre_process::tokio_command(&path);
                 help.args(["--headless", "--help"]).kill_on_drop(true);
                 if let Ok(Ok(output)) =
                     tokio::time::timeout(Duration::from_secs(5), help.output()).await

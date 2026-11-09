@@ -41,12 +41,15 @@ import {
   pluginPresence,
   pluginProjectWorktrees,
   pluginSession,
+  pluginSessionLoop,
+  pluginSessionPlan,
   pluginSessionRounds,
   pluginSessionVcs,
   pluginSessions,
   pluginSubagents,
   type PluginDataAnchors,
   type PluginDataSource,
+  type PluginSessionPlan,
 } from "./pluginData.js";
 import type { PluginBridgeCallRequest, PluginBridgeMethodRegistration, PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import type { SessionState } from "../store/store.js";
@@ -66,6 +69,8 @@ export const PLUGIN_DATA_METHODS = {
   sessionsSubagents: "plugin.data.sessions.subagents",
   sessionsRounds: "plugin.data.sessions.rounds",
   sessionsEvents: "plugin.data.sessions.events",
+  sessionsPlan: "plugin.data.sessions.plan",
+  sessionsLoop: "plugin.data.sessions.loop",
   presence: "plugin.data.presence",
   vcsStatus: "plugin.data.vcs.status",
   vcsSummary: "plugin.data.vcs.summary",
@@ -92,6 +97,8 @@ export const PLUGIN_DATA_SOURCES: Readonly<Record<PluginDataMethod, PluginDataSo
   [PLUGIN_DATA_METHODS.sessionsSubagents]: "client",
   [PLUGIN_DATA_METHODS.sessionsRounds]: "client",
   [PLUGIN_DATA_METHODS.sessionsEvents]: "daemon",
+  [PLUGIN_DATA_METHODS.sessionsPlan]: "client",
+  [PLUGIN_DATA_METHODS.sessionsLoop]: "client",
   [PLUGIN_DATA_METHODS.presence]: "client",
   [PLUGIN_DATA_METHODS.vcsStatus]: "client",
   [PLUGIN_DATA_METHODS.vcsSummary]: "daemon",
@@ -131,7 +138,8 @@ export interface PluginDataRedaction {
  */
 export interface PluginDataDeps {
   /** Read **live**, on every call, exactly as `canWrite` is — a stale snapshot answers stale data. */
-  getState(): Pick<SessionState, "active" | "sessions" | "projects" | "worktrees" | "worktreeStatuses" | "worktreeFiles" | "machines" | "presence" | "turns" | "transcripts">;
+  getState(): Pick<SessionState, "active" | "sessions" | "projects" | "worktrees" | "worktreeStatuses" | "worktreeFiles" | "machines" | "presence" | "turns" | "transcripts">
+    & Partial<Pick<SessionState, "history" | "historyReading">>;
   /**
    * The controller's own git readers.
    *
@@ -266,12 +274,49 @@ const CLIENT_READERS: Readonly<Record<string, ClientReader>> = {
   [PLUGIN_DATA_METHODS.sessionsSummary]: (source, anchors, params) => withSessionId(params, (id) => pluginSession(source, anchors, id)),
   [PLUGIN_DATA_METHODS.sessionsSubagents]: (source, anchors, params) => withSessionId(params, (id) => pluginSubagents(source, anchors, id)),
   [PLUGIN_DATA_METHODS.sessionsRounds]: (source, anchors, params) => withSessionId(params, (id) => pluginSessionRounds(source, anchors, id)),
+  [PLUGIN_DATA_METHODS.sessionsPlan]: (source, anchors, params) => withSessionId(params, (id) => {
+    const plan = pluginSessionPlan(source, anchors, id);
+    return plan === undefined ? undefined : clampPlan(plan);
+  }),
+  [PLUGIN_DATA_METHODS.sessionsLoop]: (source, anchors, params) => withSessionId(params, (id) => pluginSessionLoop(source, anchors, id)),
   [PLUGIN_DATA_METHODS.presence]: (source, anchors, params) => withSessionId(params, (id) => pluginPresence(source, anchors, id)),
   [PLUGIN_DATA_METHODS.vcsStatus]: (source, anchors, params) => {
     if (typeof params.projectId === "string") return pluginProjectWorktrees(source, anchors, params.projectId);
     return withSessionId(params, (id) => pluginSessionVcs(source, anchors, id));
   },
 };
+
+/**
+ * Fit a plan inside the bridge's envelope.
+ *
+ * A plan is model-written text with no bound of its own, and the bridge refuses an oversized result
+ * outright rather than delivering part of it. So each entry's text is cut to
+ * {@link PLUGIN_DATA_PLAN_ENTRY_CHARS} and entries are kept, first to last, while the answer fits
+ * {@link PLUGIN_DATA_EVENTS_MAX_BYTES}; `truncated` says that something was cut, so a frame can say
+ * so rather than present a shortened plan as the whole of it.
+ */
+function clampPlan(plan: PluginSessionPlan): PluginSessionPlan & { truncated?: true } {
+  if (plan.entries === undefined) return plan;
+  let truncated = false;
+  const kept: NonNullable<PluginSessionPlan["entries"]> = [];
+  let bytes = jsonByteLength({ ...plan, entries: [], truncated: true });
+  for (const entry of plan.entries) {
+    const content = entry.content.length > PLUGIN_DATA_PLAN_ENTRY_CHARS ? entry.content.slice(0, PLUGIN_DATA_PLAN_ENTRY_CHARS) : entry.content;
+    if (content !== entry.content) truncated = true;
+    const next = { ...entry, content };
+    const size = jsonByteLength(next) + 1;
+    if (bytes + size > PLUGIN_DATA_EVENTS_MAX_BYTES) {
+      truncated = true;
+      break;
+    }
+    bytes += size;
+    kept.push(next);
+  }
+  return { ...plan, entries: kept, ...(truncated ? { truncated: true as const } : {}) };
+}
+
+/** The most characters of one plan entry `plugin.data.sessions.plan` carries. */
+export const PLUGIN_DATA_PLAN_ENTRY_CHARS = 2000;
 
 /**
  * Run `read` for the session `params` names.
@@ -639,6 +684,11 @@ const PLUGIN_DATA_REDACTIONS: Readonly<Record<PluginDataMethod, (params: Record<
     do is *claim* a redaction it does not perform: the value here is the truthful one.
   */
   [PLUGIN_DATA_METHODS.sessionsEvents]: () => ({ paths: false, prompts: false }),
+  // A plan is the agent's own checklist: no path field and no prompt the reader typed.
+  [PLUGIN_DATA_METHODS.sessionsPlan]: () => ({ paths: false, prompts: false }),
+  // A loop's `prompt` is text somebody (or the model) wrote, so it follows the session projections:
+  // kept unless the caller asks for `redactPrompts`. It carries no path field.
+  [PLUGIN_DATA_METHODS.sessionsLoop]: (params) => ({ paths: false, prompts: params.redactPrompts === true }),
   [PLUGIN_DATA_METHODS.presence]: () => ({ paths: true, prompts: false }),
   /*
     **The member `#1120` did not name and the same defect covered.** `vcs.status` is client-sourced,
@@ -737,6 +787,13 @@ function redactEntry(entry: unknown, redaction: PluginDataRedaction): unknown {
     */
   }
   if (redaction.prompts && typeof out.prompt === "string" && out.prompt.length > 0) out.prompt = "[redacted]";
+  // `sessions.loop`'s own nesting, named for the reason `repo` is above: the prompt sits one level
+  // down, under `loop`, where the shallow rule would not reach it.
+  const loop = out.loop;
+  if (redaction.prompts && loop !== null && typeof loop === "object") {
+    const nested = loop as Record<string, unknown>;
+    if (typeof nested.prompt === "string" && nested.prompt.length > 0) out.loop = { ...nested, prompt: "[redacted]" };
+  }
   return out;
 }
 

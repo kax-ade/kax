@@ -27,7 +27,7 @@ use serde_json::json;
 use crate::availability::{AdapterAvailability, AvailabilityProbe};
 use crate::claude::executable::resolve_claude_executable;
 use crate::jsonrpc::{ClientHandlers, JsonRpcClient, Transport};
-use crate::path_search::{PathSearchDeps, SpawnVia};
+use crate::path_search::PathSearchDeps;
 use crate::queue;
 use crate::types::{AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, SpawnOptions};
 use crate::version::VersionProbe;
@@ -124,7 +124,7 @@ impl ClaudeHostAdapter {
     fn resolved_executable(&self) -> Result<String, String> {
         match &self.executable {
             Some(path) => Ok(path.clone()),
-            None => resolve_claude_executable(&PathSearchDeps::host(), SpawnVia::StdProcess),
+            None => resolve_claude_executable(&PathSearchDeps::host(), super::CLAUDE_SPAWN),
         }
     }
 
@@ -134,7 +134,7 @@ impl ClaudeHostAdapter {
     /// the memo — this exists only to avoid re-entering its registry on every `daemon.info`.
     fn availability(&self) -> &'static AvailabilityProbe {
         self.probe
-            .get_or_init(|| crate::claude::support::claude_availability(SpawnVia::StdProcess))
+            .get_or_init(|| crate::claude::support::claude_availability(super::CLAUDE_SPAWN))
     }
 
     /// Spawn the host child.
@@ -144,7 +144,9 @@ impl ClaudeHostAdapter {
     /// resolver's refusal can be reported from.
     fn spawn_host(&self, opts: &SpawnOptions) -> Result<tokio::process::Child, AdapterError> {
         let node = (self.node)().map_err(AdapterError::Unavailable)?;
-        let mut command = tokio::process::Command::new(&node);
+        let policy = self.sandbox_policy(opts);
+        let mut command =
+            cadre_process::sandbox::tokio_command(&node, policy).map_err(AdapterError::Io)?;
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
         /*
@@ -158,6 +160,12 @@ impl ClaudeHostAdapter {
         */
         if !opts.cwd.is_empty() {
             command.current_dir(&opts.cwd);
+        }
+        if opts.isolated_provider_account {
+            command.env_clear().envs(crate::provider_auth::without_auth(
+                Vendor::Claude,
+                std::env::vars().collect(),
+            ));
         }
         command
             .arg(&self.host_script)
@@ -176,6 +184,15 @@ impl ClaudeHostAdapter {
             .kill_on_drop(true)
             .spawn()
             .map_err(AdapterError::Io)
+    }
+
+    fn sandbox_policy(&self, opts: &SpawnOptions) -> cadre_process::sandbox::Policy {
+        let cwd = (!opts.cwd.is_empty()).then(|| std::path::Path::new(&opts.cwd));
+        let mut policy = cadre_process::sandbox::Policy::for_cwd(cwd);
+        policy.forward_env = opts.env.keys().cloned().collect();
+        // The packaged host is self-contained and may live in the denied private state tree.
+        policy.allow_read.push(self.host_script.clone());
+        policy
     }
 
     /// Spawn a host, ask it to open a session, take the handshake result, and kill it.
@@ -405,6 +422,9 @@ impl AgentAdapter for ClaudeHostAdapter {
             executable.clone(),
             Arc::clone(&session_mcp),
         );
+        // What the transcript will be called, known before the CLI says so; `system/init` confirms
+        // or corrects it. See [`ClaudeHostSession::vendor_session_id`].
+        session.expect_native_id(expected_native_id(&opts));
         client.start(handlers);
 
         /*
@@ -435,7 +455,15 @@ impl AgentAdapter for ClaudeHostAdapter {
           The stamp is taken from the catalog, which keys on the executable — and it is read here
           rather than at spawn time because `start` has already resolved the executable above.
         */
+        // Who answers approvals from here on: the CLI if the host launched it in its bypass, which a
+        // root refusal turns into `default` (#1417). A host too old to say is taken at the mode
+        // requested — see `VendorBypass::launched_in` for why that is the safe reading.
+        session
+            .vendor_bypass()
+            .launched_in(launch_permission_mode(&opts), init.get("permissionMode"));
+
         if let Some(init) = init.get("init") {
+            session.observe_context_controls(init);
             let list = crate::models::claude_models_from_initialize(init);
             if !list.is_empty() {
                 let stamp = self.catalog().stamp_of(&executable);
@@ -469,6 +497,38 @@ impl AgentAdapter for ClaudeHostAdapter {
     }
 }
 
+/// The vendor mode to launch in: the one the daemon named (`plan`), else the CLI's own bypass for
+/// CADRE's no-approval mode (#1417), else none — the CLI's default, with CADRE's gate asking.
+fn launch_permission_mode(opts: &SpawnOptions) -> Option<&str> {
+    opts.permission_mode
+        .as_deref()
+        .or(opts.bypass_approvals.then_some(super::session::BYPASS))
+}
+
+/// Whether the spawn asked for a fork. The daemon sends `forkSession: true`, a boolean, which
+/// `arg_str` (strings only) never saw — so every fork used to reach the host as a plain resume.
+/// A non-empty string is still honoured, as it was.
+fn fork_requested(opts: &SpawnOptions) -> bool {
+    opts.arg_true("forkSession") || opts.arg_str("forkSession").is_some()
+}
+
+/// The id the CLI will file this session's transcript under, as far as the spawn says.
+///
+/// A plain resume continues the resumed id; a fresh session or a fork takes the `sessionId` the
+/// daemon named (`start_frame` passes it, and the host only where the SDK accepts it). A fork with
+/// no `sessionId` gets an id the CLI mints, which only `system/init` can tell.
+fn expected_native_id(opts: &SpawnOptions) -> Option<String> {
+    let named = opts
+        .arg_str("sessionId")
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    match opts.arg_str("resume").filter(|id| !id.is_empty()) {
+        Some(resumed) if !fork_requested(opts) => Some(resumed.to_owned()),
+        Some(_) => named,
+        None => named,
+    }
+}
+
 /// The `start` request's params: everything the host needs to open one session.
 ///
 /// Lifted out of [`ClaudeHostAdapter::start`] so the frame can be asserted without a process.
@@ -483,7 +543,8 @@ fn start_frame(
         "cwd": opts.cwd,
         "env": opts.env,
         "model": opts.model,
-        "permissionMode": opts.permission_mode,
+        "permissionMode": launch_permission_mode(opts),
+        "persistSession": opts.args.get("persistSession").and_then(serde_json::Value::as_bool),
         // Absent rather than empty: the SDK's `mcpServers` is optional and an empty object is
         // a different instruction from "use the defaults".
         "mcpServers": if mcp_servers.is_empty() {
@@ -497,6 +558,10 @@ fn start_frame(
           twice. Absent for every session the daemon gave no such server.
         */
         "daemonToolServer": opts.daemon_tool_server,
+        // The read-only tools of a server the daemon injected (`SpawnOptions::auto_allowed_tools`),
+        // by server: the host lets them run without asking. Every other tool of that server asks
+        // as the session's permission mode says.
+        "autoAllowedTools": opts.auto_allowed_tools,
         // Plugin skills (`SpawnOptions::skills_dir`), which the host hands the SDK as a local plugin.
         // `null` for a session given none.
         "skillsDir": opts.skills_dir.as_ref().map(|dir| dir.to_string_lossy().into_owned()),
@@ -505,7 +570,15 @@ fn start_frame(
           them: a resume wins over a pin, and a fork is a resume that says so.
         */
         "resume": opts.arg_str("resume"),
-        "forkSession": opts.arg_str("forkSession").is_some(),
+        "forkSession": fork_requested(opts),
+        /*
+          **CADRE's own id for a fresh conversation (#1476)**, which the CLI then files the
+          transcript under. Dropped in the port to the SDK host, so every chat's transcript got an id
+          the daemon never learned: nothing linked the chat to it, discovery listed it a second time
+          and history and a provider switch found no transcript. The host passes it only where the
+          SDK accepts it — a fresh session or a fork, never beside a plain resume.
+        */
+        "sessionId": opts.arg_str("sessionId"),
         "resumeSessionAt": opts.arg_str("resumeSessionAt"),
         /*
           `args.cliArgs`, mapped to the SDK's `extraArgs` record by `cli_args`. `null` when the
@@ -540,10 +613,17 @@ const CLAUDE_EVALUATED_AGAINST: &str = "claude 2.1.x";
 /// rather than by the CLI, since `settingSources: []` stops the CLI reading the very settings files
 /// that would carry it.
 fn merge_mcp(opts: &SpawnOptions) -> serde_json::Map<String, serde_json::Value> {
+    // Internal text-only planning must not start ambient MCP processes, even ones that only read.
+    if opts.args.get("noTools") == Some(&json!(true)) {
+        return serde_json::Map::new();
+    }
     use crate::claude::ambient_mcp;
 
     let ambient = {
         let mut child_env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        if opts.isolated_provider_account {
+            child_env = crate::provider_auth::without_auth(Vendor::Claude, child_env);
+        }
         child_env.extend(opts.env.iter().map(|(k, v)| (k.clone(), v.clone())));
         let home = ambient_mcp::ClaudeHome::from_env(&child_env);
         // Absolute, because the CLI's `projects` keys are: a relative `cwd` would match no entry
@@ -586,7 +666,7 @@ struct HostTransport {
     /// Shared with the two pump tasks, which is why it is an `Arc`: they record why they stopped
     /// and this reads it back for `Transport::failure`.
     failure: Arc<std::sync::Mutex<Option<String>>>,
-    killer: std::sync::Mutex<Option<tokio::process::Child>>,
+    lifetime: crate::child_lifetime::ChildLifetime,
     /// The stdout reader, aborted by `close`. Ending the inbound stream must not depend on the
     /// killed host's pipe reaching EOF: a descendant that inherited it would keep the reader - and
     /// with it the JSON-RPC handlers and the session's event stream - alive, and a daemon stopping
@@ -687,7 +767,7 @@ impl HostTransport {
             outbound,
             inbound: tokio::sync::Mutex::new(inbound_rx),
             failure,
-            killer: std::sync::Mutex::new(Some(child)),
+            lifetime: crate::child_lifetime::ChildLifetime::new(child),
             reader: std::sync::Mutex::new(Some(reader)),
         })
     }
@@ -710,17 +790,12 @@ impl Transport for HostTransport {
             .clone()
     }
 
+    async fn wait_for_exit(&self) -> Result<(), String> {
+        self.lifetime.wait().await
+    }
+
     fn close(&self) {
-        if let Some(mut child) = self
-            .killer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            // `start_kill` rather than `kill().await`: `close` is called from a synchronous
-            // teardown path, and a child that has already exited makes this a no-op.
-            let _ = child.start_kill();
-        }
+        self.lifetime.close();
         if let Some(reader) = self
             .reader
             .lock()
@@ -776,6 +851,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_tool_free_internal_turn_has_no_explicit_or_ambient_mcp_servers() {
+        let mut opts = opts_with_mcp(&["weather", "docs"]);
+        opts.args.insert("noTools".into(), serde_json::json!(true));
+        assert!(merge_mcp(&opts).is_empty());
+        let frame = start_frame(&opts, "claude", merge_mcp(&opts), None);
+        assert!(frame["mcpServers"].is_null());
+        opts.args
+            .insert("persistSession".into(), serde_json::json!(false));
+        let frame = start_frame(&opts, "claude", merge_mcp(&opts), None);
+        assert_eq!(frame["persistSession"], false);
+    }
+
     /// The session's entry wins a name whole — `claude_options` records the measurement, and this
     /// is the half a naive `extend` in the wrong direction would lose.
     #[test]
@@ -803,6 +891,107 @@ mod tests {
         opts.daemon_tool_server = Some("cadre".into());
         let gated = start_frame(&opts, "claude", serde_json::Map::new(), None);
         assert_eq!(gated["daemonToolServer"], "cadre");
+    }
+
+    /// **No-approval mode launches the CLI in its own bypass (#1417)**, so it never asks. Before,
+    /// the frame carried no mode and CADRE's gate approved each request, two chat rows per tool call.
+    #[test]
+    fn no_approval_mode_reaches_the_start_frame_as_bypass_permissions() {
+        let mut opts = SpawnOptions::new(".");
+        let asking = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(asking["permissionMode"], serde_json::Value::Null);
+        opts.bypass_approvals = true;
+        let bypassing = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(bypassing["permissionMode"], "bypassPermissions");
+        // A vendor mode the daemon named still wins: it is never both.
+        opts.permission_mode = Some("plan".into());
+        let planning = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(planning["permissionMode"], "plan");
+    }
+
+    /// The read-only tools of a server the daemon injected reach the host by server, so it can
+    /// allow them unasked; a session given none sends an empty map, which allows nothing.
+    #[test]
+    fn auto_allowed_tools_reach_the_start_frame() {
+        let mut opts = SpawnOptions::new(".");
+        let plain = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(plain["autoAllowedTools"], serde_json::json!({}));
+        opts.auto_allowed_tools.insert(
+            "cua".into(),
+            crate::AutoAllow {
+                tools: vec!["list_apps".into()],
+                unless_args: vec!["prompt".into()],
+            },
+        );
+        let given = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(
+            given["autoAllowedTools"],
+            serde_json::json!({ "cua": { "tools": ["list_apps"], "unlessArgs": ["prompt"] } })
+        );
+    }
+
+    /// **Every key of the start frame is forwarded by the host**, which hands `Session#start` each
+    /// field by name (`packages/claude-host/src/start-args.mjs`). A key added here and not there is
+    /// dropped one layer below the code that produced it -- `mcpServers` once was, and so was
+    /// `autoAllowedTools`, found only by a live session asking for a screenshot it should have taken
+    /// unasked. This holds the key list equal to the frame; the host's `start-args.test.mjs` runs
+    /// the real forwarding over the same list.
+    #[test]
+    fn host_mjs_forwards_every_key_of_the_start_frame() {
+        let listed = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/claude-host/test/fixtures/start-frame-keys.json");
+        let listed: Vec<String> = serde_json::from_str(
+            &std::fs::read_to_string(&listed).expect("the key list is in the checkout"),
+        )
+        .expect("a JSON array of strings");
+        let frame = start_frame(
+            &SpawnOptions::new("."),
+            "claude",
+            serde_json::Map::new(),
+            None,
+        );
+        let mut keys: Vec<String> = frame
+            .as_object()
+            .expect("an object")
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys, listed,
+            "start-frame-keys.json must list exactly the keys start_frame sends"
+        );
+    }
+
+    /// **#1476: the daemon's id reaches the host**, so the CLI names the transcript after the chat.
+    /// Dropped in the port to the SDK, which is why no chat could ever find its own transcript.
+    #[test]
+    fn the_daemons_session_id_reaches_the_start_frame() {
+        let mut opts = SpawnOptions::new(".");
+        let plain = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(plain["sessionId"], serde_json::Value::Null);
+        opts.args.insert("sessionId".into(), json!("s-1"));
+        let named = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(named["sessionId"], "s-1");
+    }
+
+    /// Which id the transcript will carry, before the CLI confirms it: the named one for a fresh
+    /// session or a fork, the resumed one for a plain resume.
+    #[test]
+    fn the_expected_native_id_follows_resume_and_fork() {
+        let mut opts = SpawnOptions::new(".");
+        assert_eq!(expected_native_id(&opts), None);
+        opts.args.insert("sessionId".into(), json!("s-1"));
+        assert_eq!(expected_native_id(&opts).as_deref(), Some("s-1"));
+        opts.args.insert("resume".into(), json!("r-1"));
+        assert_eq!(expected_native_id(&opts).as_deref(), Some("r-1"));
+        opts.args.insert("forkSession".into(), json!(true));
+        assert_eq!(expected_native_id(&opts).as_deref(), Some("s-1"));
+        // The boolean the daemon sends is a fork on the wire too, not a plain resume.
+        let frame = start_frame(&opts, "claude", serde_json::Map::new(), None);
+        assert_eq!(frame["forkSession"], true);
+        opts.args.remove("sessionId");
+        assert_eq!(expected_native_id(&opts), None);
     }
 
     /// Plugin skills reach the host as a directory, and a session given none sends `null`.
@@ -889,6 +1078,68 @@ mod tests {
         let _ = child.kill().await;
     }
 
+    #[test]
+    fn a_managed_host_script_is_readable_without_granting_its_state_directory() {
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
+        let state = PathBuf::from(home).join(".cadre");
+        let host = state.join("managed/claude-host/host.mjs");
+        let adapter = ClaudeHostAdapter::new(&host, Arc::new(|| Err("unused".into())));
+        let policy = adapter.sandbox_policy(&SpawnOptions::new("."));
+        assert!(policy.allow_read.contains(&host));
+        assert!(!policy.allow_read.contains(&state));
+        assert!(policy.deny_read.contains(&state));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn isolated_account_spawn_removes_inherited_auth_before_the_node_host() {
+        const CHILD: &str = "CADRE_ACCOUNT_ENV_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = cadre_process::command(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "claude_host::adapter::tests::isolated_account_spawn_removes_inherited_auth_before_the_node_host", "--nocapture"])
+                .env_clear().env(CHILD, "1").env("PATH", "/usr/bin:/bin")
+                .env("ANTHROPIC_API_KEY", "synthetic-ambient-key")
+                .env("ANTHROPIC_BASE_URL", "https://synthetic.invalid")
+                .env("CLAUDE_CODE_USE_BEDROCK", "1")
+                .output().expect("subprocess");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let dir = tempfile::tempdir().expect("scratch");
+        let script = dir.path().join("host.sh");
+        std::fs::write(&script, "env\n").expect("script");
+        let adapter = ClaudeHostAdapter::new(script, Arc::new(|| Ok("/bin/sh".into())));
+        let mut opts = SpawnOptions::new(dir.path().to_string_lossy());
+        opts.isolated_provider_account = true;
+        opts.env
+            .insert("CLAUDE_CONFIG_DIR".into(), "/synthetic/managed-home".into());
+        let output = adapter
+            .spawn_host(&opts)
+            .expect("host")
+            .wait_with_output()
+            .await
+            .expect("output");
+        let env = String::from_utf8(output.stdout).expect("UTF-8");
+        assert!(output.status.success());
+        assert!(env.contains("CLAUDE_CONFIG_DIR=/synthetic/managed-home"));
+        assert!(env.contains("PATH=/usr/bin:/bin"));
+        for key in [
+            "ANTHROPIC_API_KEY=",
+            "ANTHROPIC_BASE_URL=",
+            "CLAUDE_CODE_USE_BEDROCK=",
+        ] {
+            assert!(
+                !env.contains(key),
+                "inherited auth selector survived: {key}"
+            );
+        }
+    }
+
     /// **`close` ends the inbound stream even while a descendant holds the host's stdout.**
     ///
     /// Killing the host only reaches EOF if nothing else has the pipe open. A child the host left
@@ -897,7 +1148,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn close_ends_the_stream_even_when_a_descendant_holds_stdout() {
-        let child = tokio::process::Command::new("sh")
+        let child = cadre_process::tokio_command("sh")
             .args(["-c", "sleep 30 & exec sleep 30"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -921,7 +1172,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_write_to_the_host_is_recorded() {
-        let child = tokio::process::Command::new("sh")
+        let child = cadre_process::tokio_command("sh")
             .args(["-c", "exec 0<&-; sleep 10"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

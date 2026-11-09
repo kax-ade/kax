@@ -55,6 +55,7 @@ import { Input } from "../ui/input.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { X } from "lucide-react";
+import { Tooltip } from "../ui/tooltip.js";
 
 /** One completion offer. `insert` is what replaces the token's value; `label` is what the row reads. */
 interface Suggestion {
@@ -704,14 +705,14 @@ export function SearchBar({
                 }`}
               >
                 <span className="min-w-0 truncate">{chip.key}:{chipLabel(chip, roster) || "…"}</span>
-                <button
+                <Tooltip label={t("search.tokens.removeAria", { token: chip.text })}><button
                   type="button"
                   aria-label={t("search.tokens.removeAria", { token: chip.text })}
                   className={`shrink-0 rounded-full opacity-60 hover:opacity-100 ${HIT_TARGET_24} ${FOCUS_RING}`}
                   onClick={() => onChange(removeToken(value, chip))}
                 >
                   <X className="h-3 w-3" aria-hidden />
-                </button>
+                </button></Tooltip>
               </span>
             );
           })}

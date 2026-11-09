@@ -4,7 +4,7 @@ import type { SessionSummary } from "@cadre/protocol";
 import { ChevronDown, ChevronRight, Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
 import { Tooltip } from "./ui/tooltip.js";
 import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
-import { CARD_EXEMPT, onCardExemptControl } from "./hoverCard.js";
+import { CARD_EXEMPT, onCardExemptControl, useCardClickPause, useSoleHoverCard } from "./hoverCard.js";
 import { useSessionState, useStoreApi } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -145,11 +145,11 @@ export function SessionGroup({
     state.setProjectCollapsed(group.key, state.collapsedProjects[group.key] !== true);
     /*
       And the card stays out of it. A real click focuses the button before it clicks, and focus
-      arriving schedules the card - so without this a fold was followed 700ms later by a card
-      nobody asked for, and a click while the card was already up left it there over the change.
-      Cleared here rather than by skipping the focus handler, because keyboard focus arriving
-      *without* a click should still open it. The pointer is still on the heading, so nothing
-      re-arms it until the reader leaves and comes back.
+      arriving opens the card - so without this a fold was followed by a card nobody asked for,
+      and a click while the card was already up left it there over the change. Cleared here rather
+      than by skipping the focus handler, because keyboard focus arriving *without* a click should
+      still open it. A pointer press also pauses the card (`cardPause`), so it comes back after
+      `CARD_CLICK_PAUSE_MS` if the pointer is still resting on the name; Enter only closes it.
     */
     clearTimeout(cardTimer.current);
     setCardOpen(false);
@@ -190,9 +190,10 @@ export function SessionGroup({
     The project card: hover-triggered and interactive, like a session row's.
 
     It used to open on click only (a `PopoverTrigger`), below the heading, so it was the one card in
-    the sidebar a reader had to know to click for. It now uses `SessionRow`'s mechanism -- open after
-    `CARD_DELAY_MS` of resting on the heading or of keyboard focus arriving there, close on leave,
-    blur and Escape -- and opens to the right of the heading like the session card, so it never
+    the sidebar a reader had to know to click for. It now uses `SessionRow`'s mechanism -- open as soon
+    as the pointer reaches the heading or keyboard focus arrives there, close on leave, blur and
+    Escape, step aside for a second on a click, and give way to any other card (`hoverCard.ts`) --
+    and opens to the right of the heading like the session card, so it never
     covers the rows under it.
 
     Its buttons (Pin, the health fix, Edit project) stay reachable across pointer and focus moves:
@@ -239,43 +240,35 @@ export function SessionGroup({
    * `<body>` either way, so the DOM cannot say whether focus was ever inside.
    */
   const cardHadFocus = useRef(false);
-  /** Whether `cardTimer` is the *open* countdown, so moving about the heading does not restart it. */
-  const openPending = useRef(false);
-  const openCardSoon = () => {
+  const cardPause = useCardClickPause(() => setCardOpen(true));
+  const openCard = () => {
     // Back on a heading whose card is up: what is pending, if anything, is a close -- cancel it.
-    if (cardOpen) {
-      clearTimeout(cardTimer.current);
-      return;
-    }
-    if (restoringFocusAfterEscape.current || openPending.current) return;
     clearTimeout(cardTimer.current);
-    openPending.current = true;
-    cardTimer.current = setTimeout(() => {
-      openPending.current = false;
-      setCardOpen(true);
-    }, CARD_DELAY_MS);
+    if (cardOpen || restoringFocusAfterEscape.current || cardPause.paused()) return;
+    setCardOpen(true);
   };
   /*
     The pointer on the heading: the card for the heading, **not** for its buttons.
 
     `pointerover` rather than `pointerenter`, because it fires again as the pointer crosses from the
     name onto the `+` or the `...` -- neither of which leaves the heading. On one of those the card is
-    closed and its countdown cancelled, since the button's own tooltip is what belongs there; back on
+    closed, since the button's own tooltip is what belongs there; back on
     the name, it opens as before. See `hoverCard.ts`. The keyboard is left alone: a card the reader
     has tabbed into stays up.
   */
   const onHeadingPointerOver = (event: React.PointerEvent) => {
     if (!onCardExemptControl(event.target)) {
-      openCardSoon();
+      cardPause.pointer(true);
+      if (soleCard.mayOpen(event)) openCard();
       return;
     }
+    cardPause.pointer(false);
+    soleCard.offTitle();
     clearTimeout(cardTimer.current);
-    openPending.current = false;
     if (!cardRef.current?.contains(document.activeElement)) setCardOpen(false);
   };
   const closeCardSoon = () => {
     clearTimeout(cardTimer.current);
-    openPending.current = false;
     // Don't close if focus is inside the card - the reader tabbed or clicked into it, and the
     // pointer leaving the heading for elsewhere should not dismiss what the keyboard is using.
     if (cardRef.current?.contains(document.activeElement)) return;
@@ -285,15 +278,12 @@ export function SessionGroup({
       setCardOpen(false);
     }, CARD_CLOSE_GRACE_MS);
   };
-  const keepCard = () => {
-    clearTimeout(cardTimer.current);
-    openPending.current = false;
-  };
+  const keepCard = () => clearTimeout(cardTimer.current);
   const closeCard = () => {
     clearTimeout(cardTimer.current);
-    openPending.current = false;
     setCardOpen(false);
   };
+  const soleCard = useSoleHoverCard(cardOpen, closeCard, cardRef, () => openCard());
   /**
    * Focus leaving the heading *and* its card, as opposed to moving between them or about inside
    * either. The same test `SessionRow` makes, widened to the card because the card is portalled out
@@ -331,7 +321,11 @@ export function SessionGroup({
         ref={headingRef}
         className={`${SECTION_LABEL} group flex items-center gap-1 px-2 py-1`}
         onPointerOver={onHeadingPointerOver}
-        onPointerLeave={closeCardSoon}
+        onPointerLeave={(event) => {
+          cardPause.pointer(false);
+          soleCard.pointerLeft(event);
+          closeCardSoon();
+        }}
         onFocusCapture={(event) => {
           // Only the heading's own DOM. The `...` menu is portalled but still a React child of this
           // heading, so its items' focus events bubble here too; moving between them is not a visit
@@ -339,7 +333,7 @@ export function SessionGroup({
           if (!inHeading(event.target)) return;
           // Only an arrival from outside: a move between the heading's own controls, or back from
           // the card, is not a new visit.
-          if (focusLeftCardArea(event.relatedTarget)) openCardSoon();
+          if (focusLeftCardArea(event.relatedTarget)) openCard();
         }}
         onBlurCapture={(event) => {
           if (!inHeading(event.target)) return;
@@ -369,6 +363,10 @@ export function SessionGroup({
           aria-controls={collapsed ? undefined : listId}
           aria-describedby={cardOpen ? cardId : undefined}
           className={cn("flex min-w-0 items-center gap-1.5 rounded text-left hover:text-foreground", FOCUS_RING, HIT_TARGET_24)}
+          onPointerDown={(event) => {
+            // On the press, not the click: the press focuses the name, and focus arriving opens the card.
+            if (event.button === 0) cardPause.pause();
+          }}
           onClick={toggleCollapsed}
         >
           {collapsed
@@ -537,7 +535,10 @@ export function SessionGroup({
           // would close and reopen the card in one gesture.
           if (event.target instanceof Node && headingRef.current?.contains(event.target)) event.preventDefault();
         }}
-        onPointerEnter={keepCard}
+        onPointerEnter={() => {
+          soleCard.pointerInCard();
+          keepCard();
+        }}
         onPointerLeave={closeCardSoon}
         onBlurCapture={(event) => {
           if (focusLeftCardArea(event.relatedTarget)) closeCard();
@@ -695,12 +696,6 @@ function ProjectCard({
     </>
   );
 }
-
-/**
- * How long a pointer must rest on a project heading before its card opens: the session row's delay
- * (`ChatList.tsx`), so the two cards in one sidebar answer a hover in the same time.
- */
-export const CARD_DELAY_MS = 700;
 
 /**
  * How long the card waits after the pointer leaves the heading (or the card) before closing: long

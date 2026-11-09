@@ -33,7 +33,9 @@ function dots(page: Page): Locator {
 /** Park the scroll box at the top of what is mounted, and wait for it to hold. */
 async function parkAtTop(page: Page): Promise<void> {
   for (let attempt = 0; attempt < 10; attempt += 1) {
-    await viewport(page).evaluate((el) => { el.scrollTop = 0; });
+    // The reader's wheel before the move: a transcript stops following its end only for the reader's
+    // own input, and a bare `scrollTop` write is what a layout clamp looks like (`readerIsScrolling`).
+    await viewport(page).evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = 0; });
     await page.waitForTimeout(120);
     if ((await viewport(page).evaluate((el) => el.scrollTop)) === 0) return;
   }
@@ -170,6 +172,8 @@ test.describe("round nav jumps", () => {
   test("lands the last dot at the end of the conversation, with no blank band", async ({ page }) => {
     await gotoScenario(page, "session-rounds-windowed-live");
     await parkAtTop(page);
+    // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
+    await dots(page).last().focus();
     await dots(page).last().click();
     const landed = await settled(page);
 
@@ -204,6 +208,8 @@ test.describe("round nav jumps", () => {
     await parkAtTop(page);
     const last = dots(page).last();
     const lastKey = await last.getAttribute("data-round-dot");
+    // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
+    await last.focus();
     await last.click();
     await settled(page);
     await expect(page.locator(`[data-round-dot="${lastKey}"][data-round-dot-active]`)).toHaveCount(1);
@@ -247,6 +253,8 @@ test.describe("round nav jumps", () => {
     const firstKey = await first.getAttribute("data-round-dot");
     // Held back, or there is no reveal to test.
     await expect(page.locator(`[data-round="${firstKey}"]`)).toHaveCount(0);
+    // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
+    await first.focus();
     await first.click();
     // Mounted back into the document...
     await expect(page.locator(`[data-round="${firstKey}"]`)).toHaveCount(1);
@@ -283,6 +291,8 @@ test.describe("round nav jumps", () => {
         .filter((key) => document.querySelector(`[data-round="${CSS.escape(key)}"]`) === null));
     const firstKey = await dots(page).first().getAttribute("data-round-dot");
     expect(heldBack).toContain(firstKey);
+    // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
+    await dots(page).first().focus();
     await dots(page).first().click();
     await expect(page.locator(`[data-round="${firstKey}"]`)).toHaveCount(1);
     await settled(page);
@@ -322,6 +332,8 @@ test.describe("round nav jumps", () => {
   test("gives the marker back to the scroll position when the reader scrolls", async ({ page }) => {
     await gotoScenario(page, "session-rounds-windowed");
     await parkAtTop(page);
+    // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
+    await dots(page).last().focus();
     await dots(page).last().click();
     await settled(page);
 
@@ -353,6 +365,8 @@ test.describe("round nav jumps", () => {
   test("keeps following new output after a press, on a live round", async ({ page }) => {
     await gotoScenario(page, "session-rounds-windowed-live");
     await parkAtTop(page);
+    // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
+    await dots(page).last().focus();
     await dots(page).last().click();
     await settled(page);
     expect(await blankBelow(page)).toBeLessThan(60);

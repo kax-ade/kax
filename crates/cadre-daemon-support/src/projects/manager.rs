@@ -17,8 +17,9 @@ use super::worktree_watcher::{
     CreateWorktreeWatcher, ProjectWorktreeWatcher, WorktreeWatcherOptions,
 };
 use super::{
-    IdFactory, ProjectCommand, ProjectError, ProjectEvent, ProjectEventSink, Reply,
-    SessionActivityProbe, SessionActivitySource, ShellCwdProbe, ShellCwdSource,
+    FileStatusSlot, FileStatusSource, IdFactory, ProjectCommand, ProjectError, ProjectEvent,
+    ProjectEventSink, Reply, SessionActivityProbe, SessionActivitySource, ShellCwdProbe,
+    ShellCwdSource,
 };
 
 pub struct ProjectManagerDeps {
@@ -43,6 +44,8 @@ pub struct ProjectManager {
     sessions: SessionActivitySource,
     /// Where live terminal panels are running, for the removal guard. See [`ShellCwdProbe`].
     shell_cwds: ShellCwdSource,
+    /// Where plugin-supplied file status comes from. See [`FileStatusSlot`].
+    file_status: FileStatusSlot,
     create_watcher: CreateWorktreeWatcher,
     /// Shared as an `Arc` because every watcher callback publishes through it, and a watcher
     /// outlives the `start_watcher` call that built it. Cloning the *contents* into the callback
@@ -80,6 +83,7 @@ impl ProjectManager {
             new_id: deps.new_id,
             sessions: SessionActivitySource::default(),
             shell_cwds: ShellCwdSource::default(),
+            file_status: FileStatusSlot::default(),
             create_watcher: deps.create_watcher,
             handlers: Arc::new(Mutex::new(Vec::new())),
             worktree_managers: Mutex::new(HashMap::new()),
@@ -123,6 +127,18 @@ impl ProjectManager {
         self.shell_cwds.set(probe);
     }
 
+    /// Install the plugin file-status source every worktree watcher asks first. See
+    /// [`FileStatusSlot`]; watchers already running see it on their next refresh.
+    pub fn on_file_status(&self, source: Arc<dyn FileStatusSource>) {
+        self.file_status.set(source);
+    }
+
+    /// The installed plugin file-status source, for a direct `vcs.status` read.
+    #[must_use]
+    pub fn file_status_source(&self) -> Option<Arc<dyn FileStatusSource>> {
+        self.file_status.get()
+    }
+
     /// What the installed shell probe answers, for a test that has to know the wiring is real.
     ///
     /// Not a production accessor: the guard is the only caller that matters, and it asks the source
@@ -133,11 +149,18 @@ impl ProjectManager {
         self.shell_cwds.query()
     }
 
+    /// Resolve the registration root without registering a project or writing state.
+    pub async fn inspect_root(
+        &self,
+        path: &str,
+    ) -> Result<cadre_vcs::registry::VcsDetection, ProjectError> {
+        self.registry.inspect_root(path).await
+    }
+
     /// Handle one project/worktree command.
     ///
-    /// Never returns an error: the TypeScript wraps the whole body in `try/catch` and answers a
-    /// failure as a `session.event{error}` on the *reply* channel, because a command that fails
-    /// must not tear the connection down. [`Reply`] carries that.
+    /// Never returns an error: failures are answered on the reply channel rather than
+    /// tearing down the connection.
     pub async fn handle(&self, command: ProjectCommand, reply: &Reply) {
         let request_id = match &command {
             ProjectCommand::WorktreeCreate { request_id, .. }
@@ -214,9 +237,12 @@ impl ProjectManager {
                     request_id: None,
                 }));
             }
-            ProjectCommand::WorktreeList { project_id } => {
+            ProjectCommand::WorktreeList { project_id, sizes } => {
                 let project = self.require_project(&project_id)?;
-                let worktrees = self.manager_for(&project)?.list(&project).await?;
+                let worktrees = self
+                    .manager_for(&project)?
+                    .list_judged(&project, sizes)
+                    .await?;
                 self.reconcile(&project, &worktrees);
                 // A missing checkout has no directory to watch, and notify refuses to watch one —
                 // which used to fail the whole listing (#1138).
@@ -249,11 +275,12 @@ impl ProjectManager {
                 worktree_id,
                 delete_ref,
                 force,
+                only_if_idle,
                 request_id,
             } => {
                 let (project, manager) = self.find_worktree(&worktree_id).await?;
                 let worktree = manager
-                    .remove(&project, &worktree_id, delete_ref, force)
+                    .remove(&project, &worktree_id, delete_ref, force, only_if_idle)
                     .await?;
                 self.stop_watcher(&worktree_id).await;
                 self.project_by_worktree_id
@@ -595,6 +622,7 @@ impl ProjectManager {
                 }
             }),
             debounce: WorktreeWatcherOptions::DEFAULT_DEBOUNCE,
+            file_status: self.file_status.clone(),
         });
         self.watchers
             .lock()

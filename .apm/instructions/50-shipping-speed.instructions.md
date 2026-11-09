@@ -47,6 +47,10 @@ why`, `#[allow(clippy::…)] // why`, `//lint:ignore <check> why` — and ESLint
 that no longer suppresses anything. A lint that points at a real bug is fixed or filed, never
 silenced. The lint timings were measured on 2026-09-25, on macOS.
 
+`pnpm lint:rust` covers both Rust trees: `crates/` and the Tauri shell
+(`packages/client/src-tauri`). CI clippies the shell on Windows (`tauri-shell.yml`), so the shell's
+`cfg(target_os = "macos")` code is linted only by a local run on a Mac.
+
 So do not spend thought on selecting a minimal subset — running everything costs less than
 deciding what to skip, and far less than a red `main`. Skip only the e2e run when your change
 cannot reach the GUI.

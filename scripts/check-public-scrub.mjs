@@ -74,6 +74,8 @@ const RANGE_BOUNDS = [
  */
 const NOT_ADDRESSES = [
   ["services/api/internal/registry/store_test.go", "1.0.0.0", "a four-component version string the registry's semver check must refuse"],
+  ["crates/cadred/src/plugins/packages.rs", "1.0.0.0", "`^1.0.0.0`, a four-component agentProvider range the daemon's grammar must refuse"],
+  ["packages/protocol/src/plugins.test.ts", "1.0.0.0", "`^1.0.0.0`, the same refused range, held in parity with the daemon's list"],
 ];
 
 /** Public addresses fixtures use as stand-ins. `address -> why`. */
@@ -115,6 +117,14 @@ const RECORDED = [
     "packages/client/src/components/ErrorBoundary.test.tsx",
     "alice",
     "the same fixture, in the error boundary's diagnostics test (#855)",
+  ],
+  // macOS's `Shared` folder under `/Users` is the counterpart of Windows' `Public`, owned by no account, and where the
+  // Epic Games Launcher installs Unreal Engine. Scoped to the one file that probes it rather than
+  // added to {@link PLACEHOLDER_USERS}, where it would also excuse a real account named `Shared`.
+  [
+    "plugins/unreal-shared/engine.mjs",
+    "Shared",
+    "`Shared/Epic Games/UE_5.x` under `/Users`, the Epic Games Launcher's install root on macOS (#1355)",
   ],
   // There was an `ADMIN` entry for `crates/cadre-claude-sdk/tests/fixtures/recorded/` here. #1182
   // deleted that crate and its recordings, and a prefix that matches no tracked file exempts

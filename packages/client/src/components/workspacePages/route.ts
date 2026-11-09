@@ -19,47 +19,56 @@
  * the chat list, which never left the screen. A stack would need a rule for what happens when the
  * workspace changes underneath it, for a cost nobody asked to pay.
  *
- * `machine` used to bend that once: it is the single page reachable *from another page* (workspace
- * settings > Machines > permissions), so it carried a `returnTo` naming the section to go back to,
- * and the header's `<` went up there rather than to the chat. The chrome is one format now - an `x`
- * on the right that reveals the conversation, like the session panel's - so the field is gone and
- * this page closes to the chat like every other. The roster it was opened from is one click away
- * again through the sidebar.
+ * Machine settings used to be a page here too. It is a dialog of its own now (owner, 2026-10-20),
+ * opened by {@link openMachineSettings} over whatever page is showing; see
+ * `machine/machineSettingsDialogStore.ts`.
  *
  * # Why the route is a union
  *
- * `machine` needs a machine, `plugins` may prefer one, and the other pages carry neither. A single
- * interface with every field optional would let `{ page: "machine" }` typecheck with nothing to render and
- * `{ page: "search", machineId }` typecheck with a field nothing reads. Discriminating on `page`
- * makes the host's `route.page === "machine"` branch narrow to a shape that has the id, so the page
- * component takes the route itself rather than six props unpacked from it.
+ * `project` needs a project, `plugins` may prefer a machine, and the other pages carry neither. A
+ * single interface with every field optional would let `{ page: "project" }` typecheck with nothing
+ * to render and `{ page: "search", machineId }` typecheck with a field nothing reads. Discriminating
+ * on `page` makes each of the host's branches narrow to a shape that has what it needs.
  */
 
 import { useSyncExternalStore } from "react";
 import type { Vendor } from "@cadre/protocol";
 import type { MachineSettingsSection } from "../machine/sections.js";
 import type { AddProjectTarget } from "../project/addProjectTarget.js";
+import { openMachineSettingsDialog, type MachineSettingsRequest } from "../machine/machineSettingsDialogStore.js";
 
-export type WorkspacePageId =
-  | "search" | "plugins" | "settings" | "machine" | "home" | "archived" | "newProject" | "project";
+export type WorkspacePageId = "settings" | "home" | "newProject" | "project" | "importProjects";
 
 /**
- * The pages that are opened by name alone, which is every page the workspace nav lists.
+ * **Search, the Plugin Store and Archived are dialogs**, not pages (owner, 2026-10-28). They open over
+ * whatever the editor area is showing - a conversation, home, a project panel - and closing one puts
+ * the reader back exactly there, which a page in the one-page slot below could not do: opening Search
+ * over a half-filled project panel used to throw the panel away.
  *
- * `home` is excluded along with `machine`, and for the mirror-image reason: it is not a destination
+ * They keep a slot of their own beside the route, opened by the same {@link openWorkspacePage} and
+ * {@link openPluginStore} their callers already used, so the chord, the nav rows and every "open the
+ * store" button are unchanged. One at a time: opening one replaces another.
+ */
+export type WorkspaceDialogId = "search" | "plugins" | "archived";
+
+/**
+ * The page that is opened by name alone: workspace settings, reached from the machine switcher's
+ * menu. The dialogs above are opened by name too, through the same function.
+ *
+ * `home` is excluded because it is not a destination
  * anybody navigates *to*. It is what a local workspace shows when nothing is open, opened by
  * `AppShell` rather than by a row, so a nav entry for it would be a button that means "stop looking
  * at what you are looking at". See {@link openLocalHome}.
  */
-export type PlainWorkspacePageId = Exclude<WorkspacePageId, "machine" | "home" | "newProject" | "project">;
+export type PlainWorkspacePageId = Exclude<WorkspacePageId, "home" | "newProject" | "project" | "importProjects">;
 
 /**
  * A section of the workspace settings page, picked from the rail down its left side.
  *
  * `members` is one of them. The roster used to be a page of its own beside settings, with its own
  * nav row and its own title; it is a rail entry of the one page now, so "who is here" and "what is
- * this workspace" are one place with two rows rather than two places. The sidebar's single Settings
- * row opens the page, and the roster is a rail click from there - see `WorkspaceNav`.
+ * this workspace" are one place with two rows rather than two places. The machine switcher's
+ * **Workspace settings…** opens the page, and the roster is a rail click from there.
  */
 export type WorkspaceSettingsSection = "general" | "invite" | "connection" | "machines" | "members";
 
@@ -82,8 +91,13 @@ interface RouteCommon {
   readonly nonce: number;
 }
 
-export interface MachineSettingsRoute extends RouteCommon {
-  readonly page: "machine";
+/**
+ * What the machine settings dialog was opened with. Not a workspace route any more (owner,
+ * 2026-10-20): machine settings is a dialog of its own, see `machine/machineSettingsDialogStore.ts`. The
+ * `page` field stays optional so a request and the old route shape are one type.
+ */
+export interface MachineSettingsRoute extends Omit<MachineSettingsRequest, "nonce">, RouteCommon {
+  readonly page?: "machine";
   readonly machineId: string;
   /**
    * What to call the machine in the page header.
@@ -151,14 +165,13 @@ export type WorkspaceRoute =
   | NewProjectRoute
   | ProjectSettingsRoute
   | (RouteCommon & { readonly page: "home" })
-  | (RouteCommon & { readonly page: "search" })
-  | (RouteCommon & { readonly page: "plugins"; readonly machineId?: string })
   /*
-    The archive, scoped to nothing. It lists what the *selected machine* has filed, which the page
-    reads from the store like the chat list does -- a machine in the route would let the page outlive
-    the switcher's answer and show one box's archive under another's name.
+    **Import projects**: the local folders sessions ran in, offered as projects -- the quick setup's
+    import step, given a page of its own so it can be reached after setup. Opened from the local home
+    page's Projects section; no nav row, because it is an action on this machine's folders rather
+    than a place in the workspace.
   */
-  | (RouteCommon & { readonly page: "archived" })
+  | (RouteCommon & { readonly page: "importProjects" })
   | (RouteCommon & {
       readonly page: "settings";
       /**
@@ -166,14 +179,25 @@ export type WorkspaceRoute =
        *
        * Written by the caller that opens the page, and *also* by the page's own rail through
        * {@link selectWorkspaceSettingsSection}, so the route records where the reader is rather than
-       * only where they arrived. The sidebar no longer reads it - one row marks the whole page now,
-       * whatever section it shows - so this is the honest state of the page, not a nav input.
+       * only where they arrived. Nothing in the sidebar reads it: the page is opened from the machine
+       * switcher's menu, not a nav row - so this is the honest state of the page, not a nav input.
        */
       readonly section?: WorkspaceSettingsSection;
-    })
-  | MachineSettingsRoute;
+    });
+
+/** The dialog open over the editor area, if any. See {@link WorkspaceDialogId}. */
+export type WorkspaceDialog =
+  | (RouteCommon & { readonly page: "search" })
+  | (RouteCommon & { readonly page: "plugins"; readonly machineId?: string })
+  /*
+    The archive, scoped to nothing. It lists what the *selected machine* has filed, which the dialog
+    reads from the store like the chat list does -- a machine here would let it outlive the
+    switcher's answer and show one box's archive under another's name.
+  */
+  | (RouteCommon & { readonly page: "archived" });
 
 let route: WorkspaceRoute | undefined;
+let dialog: WorkspaceDialog | undefined;
 let nonce = 0;
 const listeners = new Set<() => void>();
 
@@ -195,18 +219,17 @@ function emit(): void {
  *
  * The second overload takes the **whole** union rather than the two pages that are not Settings,
  * which looks redundant beside the first and is not: `WorkspaceNav` forwards an id it only
- * knows as a `PlainWorkspacePageId`, and against `"settings" | Exclude<…, "settings">` neither
+ * knows as a union of plain pages, and against `"settings" | Exclude<…, "settings">` neither
  * overload matches a union argument. Sectionless-anything plus sectioned-Settings covers every real
  * call and still rejects a section on the others, which is the whole of what this is for.
  */
 export function openWorkspacePage(id: "settings", section?: WorkspaceSettingsSection): void;
-export function openWorkspacePage(id: PlainWorkspacePageId): void;
-export function openWorkspacePage(id: PlainWorkspacePageId, section?: WorkspaceSettingsSection): void {
+export function openWorkspacePage(id: PlainWorkspacePageId | WorkspaceDialogId): void;
+export function openWorkspacePage(id: PlainWorkspacePageId | WorkspaceDialogId, section?: WorkspaceSettingsSection): void {
   nonce += 1;
-  route =
-    id === "settings"
-      ? { page: id, ...(section === undefined ? {} : { section }), nonce }
-      : { page: id, nonce };
+  // A dialog leaves the page under it where it was; see `WorkspaceDialogId`.
+  if (id !== "settings") dialog = { page: id, nonce };
+  else route = { page: id, ...(section === undefined ? {} : { section }), nonce };
   emit();
 }
 
@@ -218,9 +241,9 @@ export function openWorkspacePage(id: PlainWorkspacePageId, section?: WorkspaceS
  * section the reader just clicked, which is harmless today and a loop the day the page reacts to
  * anything else. Same nonce, new object (`useSyncExternalStore` compares by identity).
  *
- * It kept the sidebar's mark honest while Settings and Members were two rows; the row marks the page
- * now, so what this buys is a route that says which section is showing rather than only where the
- * reader came in.
+ * It kept the sidebar's mark honest while Settings and Members were two rows; no row marks this
+ * page now, so what this buys is a route that says which section is showing rather than only where
+ * the reader came in.
  *
  * A no-op unless the settings page is the one open, so a page rendered on its own (the scenario
  * registry, the unit suites) cannot conjure a route into existence by being clicked.
@@ -234,14 +257,13 @@ export function selectWorkspaceSettingsSection(section: WorkspaceSettingsSection
 /** Open the workspace Plugin Store, optionally preferring the machine of the session that led here. */
 export function openPluginStore(machineId?: string): void {
   nonce += 1;
-  route = { page: "plugins", ...(machineId === undefined ? {} : { machineId }), nonce };
+  dialog = { page: "plugins", ...(machineId === undefined ? {} : { machineId }), nonce };
   emit();
 }
 
 /**
- * Show one machine's settings. The only way to build a `machine` route, and the reason it is not
- * {@link openWorkspacePage} with more arguments: three of these fields are required and none of them
- * mean anything on the other pages.
+ * Show one machine's settings, in the Machine settings dialog (owner, 2026-10-20). Kept here, with
+ * the signature it had as a page, so its callers did not change; `AppShell` keeps one dialog open.
  *
  * `section` is required rather than defaulted here, so that every call site says where it lands and
  * a reader of the call site can see it. The rail passes the machine straight back through with a new
@@ -253,17 +275,9 @@ export function openMachineSettings(options: {
   section: MachineSettingsSection;
   vendor?: Vendor;
 }): void {
-  nonce += 1;
-  const { machineId, machineName, section, vendor } = options;
-  route = {
-    page: "machine",
-    machineId,
-    machineName,
-    section,
-    ...(vendor === undefined ? {} : { vendor }),
-    nonce,
-  };
-  emit();
+  // The machine settings dialog (owner, 2026-10-20), not a page: the editor area keeps whatever it
+  // was showing underneath. `AppShell` closes App settings when this opens, so one dialog is open.
+  openMachineSettingsDialog(options);
 }
 
 /**
@@ -287,7 +301,7 @@ function rememberOpener(): void {
   const active = document.activeElement;
   if (active instanceof HTMLElement && active.closest("[data-cadre-workspace-page]") !== null) {
     // A press inside a project panel (its rail) keeps the opener the panel already had.
-    if (route?.page === "newProject" || route?.page === "project") return;
+    if (route?.page === "newProject" || route?.page === "project" || route?.page === "importProjects") return;
     // Its accessible name: the label when it has one, else its text -- what a reader would call it.
     const label = active.getAttribute("aria-label") ?? (active.textContent?.trim() || null);
     opener = undefined;
@@ -352,10 +366,22 @@ export function closeWorkspacePageIf(expected: number): void {
   emit();
 }
 
-/** Put the editor area back. A no-op when nothing is open, so callers need no guard. */
+/**
+ * Put the editor area back: no page, and no dialog over it. A no-op when nothing is open, so callers
+ * need no guard. The dialog goes too because the callers mean "the reader is going to a
+ * conversation" - a search hit, an archived chat, a notification - and a dialog left up would cover it.
+ */
 export function closeWorkspacePage(): void {
-  if (route === undefined) return;
+  if (route === undefined && dialog === undefined) return;
   route = undefined;
+  dialog = undefined;
+  emit();
+}
+
+/** Close the dialog alone, leaving the page under it. A no-op when none is open. */
+export function closeWorkspaceDialog(): void {
+  if (dialog === undefined) return;
+  dialog = undefined;
   emit();
 }
 
@@ -372,6 +398,14 @@ export function closeWorkspacePage(): void {
  * So a home route that is already open is left exactly as it is, and the function answers whether it
  * did anything only in the sense that the store is unchanged.
  */
+/** Open the import-projects page. See the `importProjects` arm of {@link WorkspaceRoute}. */
+export function openImportProjects(): void {
+  rememberOpener();
+  nonce += 1;
+  route = { page: "importProjects", nonce };
+  emit();
+}
+
 export function openLocalHome(): void {
   if (route?.page === "home") return;
   nonce += 1;
@@ -399,6 +433,18 @@ export function useWorkspaceRoute(): WorkspaceRoute | undefined {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
+const dialogSnapshot = (): WorkspaceDialog | undefined => dialog;
+
+/** The open dialog, or `undefined`. See {@link WorkspaceDialogId}. */
+export function useWorkspaceDialog(): WorkspaceDialog | undefined {
+  return useSyncExternalStore(subscribe, dialogSnapshot, dialogSnapshot);
+}
+
+/** The open dialog, read outside React. */
+export function getWorkspaceDialog(): WorkspaceDialog | undefined {
+  return dialog;
+}
+
 /** Just which page, for the nav rows that only need to know which one to mark. */
 export function useWorkspacePage(): WorkspacePageId | undefined {
   return useWorkspaceRoute()?.page;
@@ -419,6 +465,7 @@ export function getWorkspaceRoute(): WorkspaceRoute | undefined {
 /** Test hook: drop the open page so one case cannot leak into the next. */
 export function resetWorkspacePage(): void {
   route = undefined;
+  dialog = undefined;
   opener = undefined;
   openerInPage = undefined;
   nonce = 0;

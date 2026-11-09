@@ -10,7 +10,7 @@ use crate::control::DaemonStatus;
 #[must_use]
 pub fn format_daemon_status(status: &DaemonStatus) -> Vec<String> {
     match status {
-        DaemonStatus::Stopped { url, can_start } => vec![
+        DaemonStatus::Stopped { url, can_start, .. } => vec![
             format!("stopped  {url}  (nothing is listening)"),
             if *can_start {
                 "start one with `cadre daemon start`".to_string()
@@ -229,6 +229,7 @@ mod tests {
         let text = format_daemon_status(&DaemonStatus::Stopped {
             url: "ws://127.0.0.1:7878".into(),
             can_start: true,
+            unclean_exit: false,
         })
         .join("\n");
         assert!(text.contains("stopped"), "{text}");

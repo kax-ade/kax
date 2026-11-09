@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { ConversationId, DisplayName, UserId, Vendor } from "./primitives.js";
 import { type OpenEnum, openEnum } from "./open-enum.js";
 import { PROVIDERS, PROVIDER_IDS, ProviderDescriptor, providerModes } from "./providers.js";
@@ -78,7 +78,13 @@ export type SessionMode = z.infer<typeof SessionMode>;
  * `ask`**. Preserve it for display, never for permission. `permissionModeGrantsAll` is that rule
  * written once so no reader has to remember it.
  */
-export const PERMISSION_MODES = ["ask", "bypass", "plan"] as const;
+/*
+ * `auto` ("Approve for me", owner 2026-10-24) hands each approval to the vendor's own reviewer -
+ * Codex's `approvalsReviewer: "auto_review"`, Claude's `auto` permission mode - which approves what
+ * it judges safe and leaves the rest for a person. Listed in the order the picker draws them, from
+ * most asking to least, with the vendor-only `plan` last.
+ */
+export const PERMISSION_MODES = ["ask", "auto", "bypass", "plan"] as const;
 export const PermissionMode = openEnum(PERMISSION_MODES);
 export type PermissionMode = OpenEnum<(typeof PERMISSION_MODES)[number]>;
 
@@ -113,16 +119,27 @@ export function permissionModeGrantsAll(mode: PermissionMode | undefined): boole
 export function permissionModeSupported(vendor: Vendor, mode: PermissionMode): boolean {
   if (mode === "ask" || mode === "bypass") return true;
   if (mode === "plan") return PROVIDERS[vendor].capabilities.planMode;
+  if (mode === "auto") return PROVIDERS[vendor].capabilities.autoApproval;
   return false;
+}
+
+/**
+ * Does choosing this mode take a person out of some approvals? `bypass` (nobody asked) and `auto`
+ * (the vendor's reviewer decides first). Only a conversation's owner may choose one of these, which
+ * is the daemon's rule; a client uses this to say so on the row before the click.
+ */
+export function permissionModeOwnerOnly(mode: PermissionMode | undefined): boolean {
+  return mode === "bypass" || mode === "auto";
 }
 
 /** Why {@link permissionModeSupported} said no, as a key a catalog translates. */
 export function permissionModeRefusal(
   vendor: Vendor,
   mode: PermissionMode,
-): "plan.unsupported" | "mode.unknown" | undefined {
+): "plan.unsupported" | "auto.unsupported" | "mode.unknown" | undefined {
   if (permissionModeSupported(vendor, mode)) return undefined;
-  return mode === "plan" ? "plan.unsupported" : "mode.unknown";
+  if (mode === "plan") return "plan.unsupported";
+  return mode === "auto" ? "auto.unsupported" : "mode.unknown";
 }
 
 /**
@@ -1386,12 +1403,12 @@ export const McpServerConfig = z.union([
     type: z.literal("stdio").optional(),
     command: z.string().min(1),
     args: z.array(z.string()).optional(),
-    env: z.record(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
   }),
   z.object({
     type: z.enum(["sse", "http"]),
     url: z.string().min(1),
-    headers: z.record(z.string()).optional(),
+    headers: z.record(z.string(), z.string()).optional(),
   }),
 ]);
 export type McpServerConfig = z.infer<typeof McpServerConfig>;
@@ -1417,15 +1434,17 @@ const TerminalAxis = z.number().int().positive().max(1000);
 export const SpawnArgs = z
   .object({
     adapterId: z.string().min(1).optional(),
+    /** The CADRE provider instance to use for this session. Never a credential. */
+    profileId: z.string().min(1).optional(),
     /** Vendor-neutral model identifier. Each adapter maps it to its own option. */
     model: z.string().min(1).optional(),
     /**
      * Extra environment for the agent process, merged *over* the daemon's own. This is how an
      * endpoint override reaches the vendor; see {@link endpointEnv}.
      */
-    env: z.record(z.string()).optional(),
+    env: z.record(z.string(), z.string()).optional(),
     /** Per-conversation MCP servers, by name. */
-    mcpServers: z.record(McpServerConfig).optional(),
+    mcpServers: z.record(z.string(), McpServerConfig).optional(),
     /** Base URL for the vendor's API — the "GPT behind Claude" lever (§11). */
     endpoint: z.string().min(1).optional(),
     mode: SessionMode.optional(),
@@ -1822,6 +1841,8 @@ export function reservedSpawnArgRefusal(key: string, vendor: Vendor): string {
 export const BindingSpec = z.object({
   vendor: Vendor,
   mode: SessionMode,
+  /** The selected CADRE provider instance, when one was requested. */
+  profileId: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   /**
    * How much of the approval gate is off. On the binding rather than beside it because it is part
@@ -1881,11 +1902,13 @@ export function maxTier(a: RebindTier, b: RebindTier): RebindTier {
 export const RebindTarget = z.object({
   vendor: Vendor.optional(),
   mode: SessionMode.optional(),
+  /** Select another provider instance of the same base vendor. */
+  profileId: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   /** See {@link BindingSpec.permissionMode}. Priced by {@link rebindTier} at T0. */
   permissionMode: PermissionMode.optional(),
   endpoint: z.string().min(1).optional(),
-  mcpServers: z.record(McpServerConfig).optional(),
+  mcpServers: z.record(z.string(), McpServerConfig).optional(),
   /** Terminal size for the resulting binding (§7.3). Only meaningful when it ends up in `pty`. */
   cols: TerminalAxis.optional(),
   rows: TerminalAxis.optional(),
@@ -1936,6 +1959,7 @@ export function rebindTier(
   };
   if (to.vendor !== undefined && to.vendor !== from.vendor) bump("T2");
   if (to.mode !== undefined && to.mode !== from.mode) bump("T1");
+  if (to.profileId !== undefined && to.profileId !== from.profileId) bump("T1");
   if (to.endpoint !== undefined && to.endpoint !== from.endpoint) bump("T1");
   if (to.mcpServers !== undefined && !sameMcp(from.mcp, to.mcpServers, fromServers)) bump("T1");
   if (to.model !== undefined && to.model !== from.model) bump(canSetModelInPlace ? "T0" : "T1");

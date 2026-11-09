@@ -12,6 +12,31 @@
  * which are lowercase in the DOM and capitalised by CSS.
  */
 export const settings = {
+  feedback: {
+    close: "Close",
+    title: "Prepare feedback",
+    hint: "Describe the problem, review the report, then save it to share. Opening the issue tracker sends no report content; attach the saved file yourself.",
+    subject: "Subject",
+    description: "What happened? What did you expect?",
+    diagnostics: "Include redacted diagnostics",
+    picture: "Choose a screenshot (optional)",
+    pictureHint: "PNG, JPEG or WebP, up to 5 MiB and 16 million pixels. Image contents are not redacted: check the preview for private information. Original filenames and image metadata are omitted.",
+    imageLoading: "Preparing screenshot…",
+    imageFailed: "Could not prepare this screenshot. Choose a valid PNG, JPEG or WebP within the size and pixel limits.",
+    picturePreview: "Screenshot included in feedback",
+    removePicture: "Remove screenshot",
+    review: "Review report",
+    preview: "Report text (redacted)",
+    save: "Save report (.json)",
+    saving: "Saving…",
+    saved: "Report saved. Attach it to your feedback when ready.",
+    downloaded: "Report handed to the browser to download. Attach it to your feedback when ready.",
+    cancelled: "Nothing was saved.",
+    saveFailed: "Could not save the report. Your draft is still here.",
+    previewFailed: "Could not prepare diagnostics. Try again or leave diagnostics out.",
+    openIssue: "Open issue tracker",
+    browserFailed: "Could not open the issue tracker. Open {{url}} in your browser.",
+  },
   quickSetup: {
     heading: "Setup this machine",
     appearance: "Appearance",
@@ -36,8 +61,27 @@ export const settings = {
     selectAll: "Select all folders",
     sessions: "Sessions: {{count}}",
     importSelected: "Import selected folders ({{count}})",
+    autoRegister: "Auto register",
+    autoRegisterOnHint: "Every detected folder becomes a project when you finish setup, and so does any folder detected later.",
+    autoRegisterOffHint: "Detected folders stay out of the workspace. Only the folders you import below become projects.",
     importNotice: "If this machine is shared with a workspace, chats in imported folders can be seen there.",
     imported: "Imported folders: {{count}}",
+    // The machine's verdict on a detected folder (#1382, `project.vetFolders`). A cautioned folder is
+    // listed but not ticked, and auto register skips it; a refused one is not offered at all.
+    vetting: "Checking which folders are worth importing…",
+    cautionMissing: "No longer exists",
+    cautionTemp: "Temporary folder",
+    cautionInstall: "CADRE's install folder",
+    cautionSystem: "System folder",
+    cautionScratch: "Scratch folder from a chat with no project",
+    cautionOther: "Not ticked by default",
+    autoSkipped: "{{reason}} · not registered automatically",
+    refusedHeading: "Not offered",
+    refusedHome: "Your home directory can't be a project: everything inside it could be written to. Import the project's own folder instead.",
+    refusedContainsHome: "This folder contains your home directory, so it can't be a project.",
+    refusedRoot: "The root of a drive can't be a project.",
+    refusedSystem: "A system directory can't be a project.",
+    refusedOther: "This folder can't be a project.",
     title: "Quick setups",
     full: "Set up this machine",
     resume: "Resume setup",
@@ -75,6 +119,15 @@ export const settings = {
     stale: "This setup is no longer connected to its machine. Check the connection and try again.",
     workspaceChanged: "The workspace connection changed. Try again.",
     projects: "{{count}} projects",
+    sandbox: "Agent process sandbox",
+    sandboxReady: "The sandbox is ready. Agent processes are isolated from your account and restricted to the project workspace.",
+    sandboxNeedsSetup: "Windows needs one elevated setup step before agent processes can be sandboxed.",
+    sandboxSetup: "Enable sandbox",
+    sandboxUninstall: "Uninstall sandbox",
+    sandboxUninstalling: "Removing sandbox...",
+    sandboxUninstallCancel: "Cancel",
+    sandboxUninstallConfirm: "Stop running agents first. Remove the shared Windows sandbox account and network filters? This also affects Gear Zero and other apps using this runtime. New agent sessions will require sandbox setup again.",
+    sandboxSettingUp: "Opening Windows setup…",
   },
   localProfile: {
     heading: "Local workspace",
@@ -99,6 +152,12 @@ export const settings = {
     exportTheme: "Export theme",
     language: "Language",
     languageAria: "language",
+    /** #1383: the language agents are asked to reply in, restated with every message. */
+    replyLanguage: "Agent reply language",
+    replyLanguageAria: "agent reply language",
+    replyLanguageOff: "Not set",
+    replyLanguageApp: "Same as the app ({{language}})",
+    replyLanguageHint: "Added as a short reminder to every message you send, in both Claude and Codex chats, so a long conversation does not drift into another language.",
     /**
      * The transcript's machinery-row filter. Lives in Appearance because it is about what the
      * reader sees, beside the theme, the language and the fonts.
@@ -139,10 +198,11 @@ export const settings = {
      * of which is reachable for *any* machine. "This" is what says which.
      */
     thisMachine: "This machine",
+    // The This machine group's door to the Machine settings dialog, which replaces App settings.
+    machineSettings: "Machine settings…",
     /** The header over a grouped page: "This machine › Engine", "This machine › General". */
     thisMachineCrumb: "This machine › {{page}}",
     /** The header over one agent's page under This machine, naming both groups it sits in. */
-    thisMachineProviderCrumb: "This machine › Agents › {{vendor}}",
     engine: "Daemon",
     /**
      * This machine's sections with no machine to be about: the web build, or a daemon that has not
@@ -175,6 +235,14 @@ export const settings = {
     unsupported: "This browser cannot show notifications.",
     perDevice: "This setting is per device.",
     systemHint: "If nothing appears, check that notifications for CADRE are allowed in your system settings.",
+    /** The stalled-step threshold (#1396). `{{minutes}}` is a whole number. */
+    stall: "Warn when a step makes no progress",
+    stallHint: "When a running chat has shown no progress for this long, CADRE says so under the chat, offers Interrupt and continue, and sends a notification.",
+    stallOff: "Never",
+    stallAfter: "After {{minutes}} min",
+    /** The background-tasks switch (#1387). */
+    backgroundTasks: "Notify about background tasks",
+    backgroundTasksHint: "Tell me when a background task such as an image generation finishes, fails or gets stuck. A task is stuck when nothing has been heard of it for the time above, or its plugin says it stopped responding.",
   },
   /**
    * Things that are built and that the alpha is testing, each off until somebody switches it on.
@@ -343,12 +411,25 @@ export const settings = {
     noticesLoading: "Loading…",
     noticesFailed: "The third-party notices could not be loaded.",
     noticesAria: "third-party notices",
+    whatsNew: "What's new",
+  },
+  /** The release-notes dialog (`changelog/WhatsNewDialog.tsx`). */
+  whatsNew: {
+    titleSince: "What's new in {{version}}",
+    titleFull: "Changelog",
+    viewFull: "View full changelog",
+    close: "Close",
+    loading: "Loading…",
+    failed: "The changelog could not be loaded.",
   },
   keybindings: {
     navBack: "Navigate back",
     navForward: "Navigate forward",
     openSearch: "Search all chats",
     closeSession: "Close the open chat",
+    toggleSidebar: "Hide or show the sidebar",
+    toggleRailAutoHide: "Auto-hide or pin the workspace rail",
+    enhancePrompt: "Enhance the prompt",
     rejection: "That key types text. Add Ctrl, Alt or Meta - a bare key would be taken away from every text field.",
     listeningAria: "press the keys for {{label}}",
     rebindAria: "rebind {{label}}, currently {{combo}}",
@@ -361,7 +442,7 @@ export const settings = {
    * its `compare` line **is** the security mechanism: the user is being asked to reject an approval
    * whose digits do not match, and a sentence they cannot read is not a mechanism.
    *
-   * `securityTier` and `deleteAccount` below followed (#998). `AccountSettings` and
+   * `deleteAccount` below followed (#998). `AccountSettings` and
    * `RegenerateRecoveryCode` are still hard-coded English.
    */
   deviceApprovals: {
@@ -381,42 +462,34 @@ export const settings = {
     approveAria: "Approve this machine",
   },
   /**
-   * Which passphrase can reach the account's root -- see `components/settings/SecurityTier.tsx`.
-   *
-   * `secureAria` and `normalAria` are the idle labels on purpose: the buttons keep that accessible
-   * name while their visible text says `switching`, so the name does not change mid-request.
+   * The read-only note on an account that chose Secure tier on purpose (#980, owner decision
+   * 2026-10-26). The switch that set it was retired with #1487; the choice is kept, never migrated,
+   * and this note is all that is left of it -- so it offers no control, only what recovery takes.
    */
-  securityTier: {
-    /** Never rendered as secure: "the relay did not say" is not "your password cannot reach it". */
-    summaryUnknown:
-      "Security tier: unknown -- this server did not report it. Both buttons are offered; the one you press is what takes effect.",
-    summarySecure:
-      "Secure tier: your recovery code unlocks your data. Your password cannot, so a stolen copy of the server's database cannot be attacked by guessing it.",
-    summaryNormal:
-      "Normal tier: your account password unlocks your data on any machine you sign in on. A stolen copy of the server's database is only as strong as that password.",
-    adoptedSecure:
-      "Secure tier. Your password can no longer open this account's data -- this code is the only thing that can, apart from a machine that is already signed in.",
-    adoptedNormal:
-      "Normal tier. Signing in on another machine will now unlock your data with this password -- no recovery code needed.",
-    consent:
-      "You will be shown a recovery code once. Keep it: after this, adding a machine needs that code or a machine that is already signed in, and your password alone will not do it. If you lose every machine and the code, the data is not recoverable.",
-    secure: "Switch to secure",
-    secureAria: "Switch to secure",
-    normal: "Switch to normal",
-    normalAria: "Switch to normal",
-    switching: "Switching...",
-    cancel: "Cancel",
-    passwordLabel: "Confirm your account password",
-    passwordNote:
-      "Your data key is sealed under this password, so a stolen copy of the server's database becomes only as strong as the password is.",
-    raced:
-      "Secure tier is on, but a recovery code was set from somewhere else while this was in flight, so the code generated here is not the live one. Regenerate a code above to get one you can keep.",
-    noUsk: "This device does not hold the account's key, so it cannot change the tier.",
-    uskMismatch:
-      "The key stored on this device is not the one this account uses, so sealing it here would produce a wrap that opens nothing. Sign in again, or use a device that holds the right key.",
+  secureMode: {
+    heading: "Secure mode",
+    body: "This account is in Secure mode. Your password alone cannot unlock it on a new device.",
+    recovery:
+      "To recover it, you need your recovery code (or an exported recovery key), or another device that holds this account's key to approve the new one.",
+    docs: "How recovery works: the user guide, \"Accounts in Secure mode\" (docs/user-guide.md).",
   },
   /** Deleting this membership's account on its relay -- see `components/settings/DeleteAccount.tsx`. */
+  /** Download everything the relay stores about the account (#992) -- see `DownloadMyData.tsx`. */
+  exportData: {
+    open: "Download my data",
+    /** Stable while the request is in flight, so a screen reader does not re-announce it. */
+    openAria: "Download my data",
+    exporting: "Preparing...",
+    /** `{{host}}` is the relay's host. */
+    hint: "A JSON file with everything {{host}} stores about your account. Password and token hashes are not included.",
+    saved: "Your data was saved.",
+    /** The web build hands the file to the browser, which cannot report whether it was kept. */
+    handedOff: "Your data was handed to the browser to download.",
+    cancelled: "Nothing was saved.",
+    signedOut: "Your sign-in on this server has expired. Sign in again, then download your data.",
+  },
   deleteAccount: {
+    openBrowser: "Open account in browser",
     /** The notice once the account is gone. `{{host}}` is the relay's host. */
     deleted: "Your account on {{host}} was deleted.",
     open: "Delete account...",
@@ -426,7 +499,7 @@ export const settings = {
       "This deletes your account on {{host}}, and it cannot be undone. Your devices and sign-ins, the machines you enrolled and their sessions, your archives, and any workspace only you use are deleted. Other people lose access to your machines. You are removed from workspaces you share.",
     passwordLabel: "Your account password",
     confirm: "Delete account permanently",
-    /** Stable while the request is in flight, as `securityTier.secureAria` is. */
+    /** Stable while the request is in flight, so a screen reader does not re-announce it. */
     confirmAria: "Delete account permanently",
     deleting: "Deleting...",
     cancel: "Cancel",

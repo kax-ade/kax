@@ -37,6 +37,8 @@ vi.mock("./components/settings/EngineSettings.js", async (importOriginal) => {
 });
 
 import { App } from "./App.js";
+import { openMachineSettings } from "./components/workspacePages/route.js";
+import { resetMachineSettingsDialog } from "./components/machine/machineSettingsDialogStore.js";
 import { AppProvider } from "./react/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
 import { createSessionStore } from "./store/store.js";
@@ -67,6 +69,8 @@ function noopController(): Controller {
     openSession: vi.fn(),
     branchSession: vi.fn(async () => "s-branched"),
     exportBranch: vi.fn(),
+    rewindSession: vi.fn(),
+    resumeSession: vi.fn(),
     renameSession: vi.fn(),
     setSessionDone: vi.fn(() => true),
     setLoopStatus: vi.fn(() => true),
@@ -79,8 +83,11 @@ function noopController(): Controller {
     removeQueued: vi.fn(),
     clearQueued: vi.fn(),
     flushQueued: vi.fn(),
+    steerQueued: vi.fn(),
+    deferQueued: vi.fn(),
     interrupt: vi.fn(),
     refreshMcp: vi.fn(),
+    contextControl: vi.fn(),
     stopSubagent: vi.fn(),
     backgroundSubagent: vi.fn(),
     restartAgent: vi.fn(),
@@ -110,16 +117,26 @@ function noopController(): Controller {
     mergeWorktree: vi.fn(),
     openReview: vi.fn(),
     browseRoots: vi.fn(async () => ({ home: "", roots: [], separator: "/" })),
+    openNative: vi.fn(async () => {}),
     browseDir: vi.fn(async () => ({ machineId: "", path: "", parent: null, entries: [] })),
     makeDir: vi.fn(async () => {}),
     writeFile: vi.fn(async () => {}),
     addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
     readMachineModels: vi.fn(async () => ({ models: [], modelVersions: [], modelDefaults: [] })),
     readMachineName: vi.fn(async () => ({ name: null, hostname: "stub", version: "v0" })),
+    inspectProject: vi.fn(),
+    vetFolders: vi.fn(async () => []),
+    checkMachineEnvironment: vi.fn(async () => []),
+    fixMachineEnvironment: vi.fn(async () => { throw new Error("not in this test"); }),
+    undoMachineEnvironment: vi.fn(async () => { throw new Error("not in this test"); }),
     writeMachineName: vi.fn(async () => ({ name: null, hostname: "stub", version: "v0" })),
     readMachineNode: vi.fn(async () => ({ resolution: NO_NODE, version: "v0", installing: false })),
     writeMachineNode: vi.fn(async () => ({ resolution: NO_NODE, version: "v0", installing: false })),
     installMachineNode: vi.fn(async () => ({ resolution: NO_NODE, version: "v0", installing: false })),
+    readMachineComputerUse: vi.fn(async () => ({ resolution: { driver: null, error: "not installed", managedVersion: "0.38.0", installPath: null, unsupported: null, permissions: null }, enabled: true, installing: false, active: false })),
+    writeMachineComputerUse: vi.fn(async () => ({ resolution: { driver: null, error: "not installed", managedVersion: "0.38.0", installPath: null, unsupported: null, permissions: null }, enabled: true, installing: false, active: false })),
+    installMachineComputerUse: vi.fn(async () => ({ resolution: { driver: null, error: "not installed", managedVersion: "0.38.0", installPath: null, unsupported: null, permissions: null }, enabled: true, installing: false, active: false })),
+    grantMachineComputerUse: vi.fn(async () => ({ resolution: { driver: null, error: "not installed", managedVersion: "0.38.0", installPath: null, unsupported: null, permissions: null }, enabled: true, installing: false, active: false })),
     readPromptEnhancement: vi.fn(async () => ({ settings: { enabled: false }, version: "v0", ready: false, blocked: "disabled" })),
     writePromptEnhancement: vi.fn(async () => ({ settings: { enabled: false }, version: "v0", ready: false, blocked: "disabled" })),
     enhancePrompt: vi.fn(async () => ({ type: "prompt.enhance.result" as const, machineId: "m", requestId: "r", outcome: "cancelled" as const })),
@@ -130,6 +147,7 @@ function noopController(): Controller {
     probeMachineProviders: vi.fn(async () => ({ providers: [], models: [], harvest: [], modelVersions: [], providerVersions: [], modelDefaults: [] })),
     readMachinePlugins: vi.fn(async () => ({ plugins: [], broken: [], unreadable: [], installing: [] })),
     listCommands: vi.fn(async () => []),
+    setMachineSkillEnabled: vi.fn(async () => ({ plugins: [], broken: [], unreadable: [], installing: [] })),
     setMachinePluginEnabled: vi.fn(async () => ({ plugins: [], broken: [], unreadable: [], installing: [] })),
     installMachinePlugin: vi.fn(async () => ({ plugins: [], broken: [], unreadable: [], installing: [] })),
     uninstallMachinePlugin: vi.fn(async () => ({ plugins: [], broken: [], unreadable: [], installing: [] })),
@@ -141,6 +159,7 @@ function noopController(): Controller {
     readTaskOutput: vi.fn(async () => ({ text: "", offset: 0, size: 0 })),
     readVcsSummary: vi.fn(async (sessionId: string) => ({ type: "vcs.summary.result" as const, requestId: "r", sessionId, notRepo: true })),
     readVcsDiff: vi.fn(async (sessionId: string, target: string) => ({ type: "vcs.diff.result" as const, requestId: "r", sessionId, target, files: [] })),
+    readVcsStatus: vi.fn(async (_m: string, root: string) => ({ type: "vcs.status.result" as const, requestId: "r", root, kind: "none", available: false, files: [] })),
     readVcsRemote: vi.fn(async (sessionId: string) => ({ type: "vcs.remote.result" as const, requestId: "r", sessionId, unavailable: "gh is not installed" })),
     readSessionHistory: vi.fn(async () => ({ type: "session.history.result" as const, requestId: "r", machineId: "m", sessionId: "s", events: [], hasMore: false })),
     discoverProviderModels: vi.fn(async () => ({
@@ -432,5 +451,53 @@ describe("App mount", () => {
     // The panel's own diagnosis is what is on screen, and the port change is still reachable.
     expect(screen.getByText(/in use by pid 4216/)).toBeDefined();
     expect(screen.getByLabelText("change daemon port")).toBeDefined();
+  });
+});
+
+/**
+ * **One dialog at a time** (owner, 2026-10-20): App settings and Machine settings, and every door
+ * to each, are never drawn together.
+ */
+describe("the two settings dialogs", () => {
+  function mountApp(store = createSessionStore()) {
+    store.getState().setConnection("connected");
+    store.getState().setMachines([{ machineId: "local", name: "This machine", online: true, capabilities: [], lastSeenAt: "2026-10-08" }], "local");
+    store.getState().setQuickSetup({ version: 1, state: "completed" });
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <LocalDaemonProvider daemon={unstartableDaemon()}><App /></LocalDaemonProvider>
+      </AppProvider>,
+    );
+    return store;
+  }
+
+  it("opening Machine settings closes App settings", async () => {
+    resetMachineSettingsDialog();
+    mountApp();
+    fireEvent.click(screen.getByLabelText("open settings"));
+    expect(await screen.findByRole("dialog", { name: "Settings" })).toBeDefined();
+    act(() => openMachineSettings({ machineId: "local", machineName: "This machine", section: "general" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Machine settings — This machine" })).toBeDefined();
+  });
+
+  it("opening App settings closes Machine settings", async () => {
+    resetMachineSettingsDialog();
+    mountApp();
+    act(() => openMachineSettings({ machineId: "local", machineName: "This machine", section: "general" }));
+    expect(await screen.findByRole("dialog", { name: "Machine settings — This machine" })).toBeDefined();
+    fireEvent.click(screen.getByLabelText("open settings"));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Machine settings — This machine" })).toBeNull());
+    expect(screen.getByRole("dialog", { name: "Settings" })).toBeDefined();
+  });
+
+  /** A machine's settings do not outlive the workspace they were opened in. */
+  it("closes Machine settings when the active workspace changes", async () => {
+    resetMachineSettingsDialog();
+    const store = mountApp();
+    act(() => openMachineSettings({ machineId: "local", machineName: "This machine", section: "general" }));
+    expect(await screen.findByRole("dialog", { name: "Machine settings — This machine" })).toBeDefined();
+    act(() => store.getState().setActiveScope({ contextId: "relay-1" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Machine settings — This machine" })).toBeNull());
   });
 });

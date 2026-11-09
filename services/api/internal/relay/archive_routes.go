@@ -246,7 +246,11 @@ type ArchiveConfig struct {
 	// seven of the nine routes and answers the two that mint URLs with 409
 	// `archive storage not configured`, exactly as `deps.archive === undefined` does.
 	Storage ArchiveStorage
-	Logger  *slog.Logger
+	// GrantKey is the relay's grant identity (issue #980). With it, archive keys in a trusted
+	// workspace may be deposited for the relay (`recipient: "relay"`) and are re-sealed to
+	// authorised readers on `/contents`. Nil is the default and keeps both off.
+	GrantKey *GrantKey
+	Logger   *slog.Logger
 	// Now defaults to time.Now, and is the clock a fence conflict is stamped with.
 	Now func() time.Time
 }
@@ -280,7 +284,7 @@ func NewArchiveRoutes(config ArchiveConfig) (*ArchiveRoutes, error) {
 	return &ArchiveRoutes{deps: &archiveDeps{
 		Store: config.Store, Fence: config.Fence, Archives: config.Archives,
 		Verifier: config.Verifier, Emitter: config.Emitter, Storage: config.Storage,
-		Logger: logger, NowFunc: now,
+		GrantKey: config.GrantKey, Logger: logger, NowFunc: now,
 	}}, nil
 }
 
@@ -380,6 +384,13 @@ func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, pr
 		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
 		return
 	}
+	// Issue #139: a machine that denies the caller covers the archives of its sessions, so the caller
+	// may not file one for it either, and the row records the machine that was checked. The same 404
+	// as the cross-workspace branch below, for the same reason: a refusal of its own would confirm the
+	// session exists. See createAdmits and findArchive.
+	if !a.createAdmits(w, ctx, principal.ID, &input) {
+		return
+	}
 
 	// An owner with no recovery key could never open this archive again, so it is refused before
 	// anything is written rather than after the first chunk lands.
@@ -432,7 +443,55 @@ func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, pr
 		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
 		return
 	}
+	// The row that came back may be an older one naming a different machine than this request did,
+	// and returning it is a metadata read like GET's -- so it passes GET's gate on its own machine.
+	admitted, ok := a.machineAdmits(w, ctx, principal.ID, row.WorkspaceID, row.MachineID, row.SessionID)
+	if !ok {
+		return
+	}
+	if !admitted {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return
+	}
 	writeArchiveJSON(w, http.StatusOK, toArchiveInfo(row, &ownerKey, settings.OrgRecoveryPublicKey))
+}
+
+// createAdmits applies findArchive's machine gate to an archive that does not exist yet, and fixes
+// which machine the row will record. Writes the 404 or the 500 itself and reports false.
+//
+// **The recorded machine is the one that is authorized, and the one later routes will gate on.**
+// When a live Session names the machine the session runs on, that is the producing machine: a
+// request naming no machine has it filled in, and a request naming a *different* one is refused.
+// Otherwise a caller admitted today could file the archive under a machine of their choosing, or
+// under none, and a deny the real producer issued later would never reach it (findArchive gates on
+// the row's machine, and a NULL falls back to the workspace role once the Session is gone). A daemon
+// always names its own machine, which is the machine its sessions run on, so it never meets the
+// refusal. The refusal is the same concealing 404 the deny gets.
+//
+// With no live Session, the machine the request names is all there is to check; with neither, the
+// workspace-role fallback machineAdmits documents applies, which the caller has already passed.
+func (a *ArchiveRoutes) createAdmits(w http.ResponseWriter, ctx context.Context, userID string, input *CreateArchiveInput) bool {
+	session, err := a.deps.Store.FindSession(ctx, input.SessionID)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		a.storeFailure(w, err, "read the archive's producing machine")
+		return false
+	}
+	if err == nil && session.MachineID != "" {
+		if input.MachineID != nil && *input.MachineID != session.MachineID {
+			writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+			return false
+		}
+		input.MachineID = pointer(session.MachineID)
+	}
+	admitted, ok := a.machineAdmits(w, ctx, userID, input.WorkspaceID, input.MachineID, input.SessionID)
+	if !ok {
+		return false
+	}
+	if !admitted {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return false
+	}
+	return true
 }
 
 // ---- GET /archives/{sessionId} ----
@@ -440,7 +499,7 @@ func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, pr
 func (a *ArchiveRoutes) readArchive(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
 	ctx := r.Context()
 	sessionID := r.PathValue("sessionId")
-	row, ok := a.findArchive(w, ctx, sessionID)
+	row, ok := a.findArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -474,7 +533,7 @@ func (a *ArchiveRoutes) patchArchive(w http.ResponseWriter, r *http.Request, pri
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
 	}
-	row, ok := a.findArchive(w, ctx, sessionID)
+	row, ok := a.findArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -534,7 +593,7 @@ func (a *ArchiveRoutes) forkArchive(w http.ResponseWriter, r *http.Request, prin
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
 	}
-	archive, ok := a.findArchive(w, ctx, sessionID)
+	archive, ok := a.findArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -549,21 +608,10 @@ func (a *ArchiveRoutes) forkArchive(w http.ResponseWriter, r *http.Request, prin
 		return
 	}
 
-	// The source machine is in scope, as it is for `/contents` (issue #875): a user the source
-	// machine denies must not read its history back out through a fork onto another machine. The
-	// machine layer is terminal, so its `denied` floor applies whatever the workspace says.
-	sourceScope := RoleScope{WorkspaceID: archive.WorkspaceID, SessionID: sessionID}
-	if archive.MachineID != nil {
-		sourceScope.MachineID = *archive.MachineID
-	}
-	sourceRole, ok := a.resolveRole(w, ctx, principal.ID, sourceScope)
-	if !ok {
-		return
-	}
-	if !CanRead(sourceRole) {
-		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
-		return
-	}
+	// The source machine's own check (issue #875: a user the source machine denies must not read its
+	// history back out through a fork onto another machine) is findArchive's gate above, which every
+	// archive route now shares (#139). It answers the concealing 404 rather than the 403 this route
+	// used to write here.
 	/*
 	   `CanWrite` on the **target machine** (issue #875).
 
@@ -641,7 +689,7 @@ func (a *ArchiveRoutes) rotateKey(w http.ResponseWriter, r *http.Request, princi
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
 	}
-	archive, ok := a.findArchive(w, ctx, sessionID)
+	archive, ok := a.findArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -714,7 +762,7 @@ func (a *ArchiveRoutes) registerChunk(w http.ResponseWriter, r *http.Request, pr
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
 	}
-	row, ok := a.findActiveArchive(w, ctx, sessionID)
+	row, ok := a.findActiveArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -798,7 +846,7 @@ func (a *ArchiveRoutes) confirmChunk(w http.ResponseWriter, r *http.Request, pri
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
 	}
-	row, ok := a.findActiveArchive(w, ctx, sessionID)
+	row, ok := a.findActiveArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -851,7 +899,7 @@ func (a *ArchiveRoutes) putKeyWrap(w http.ResponseWriter, r *http.Request, princ
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
 	}
-	row, ok := a.findArchive(w, ctx, sessionID)
+	row, ok := a.findArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -870,6 +918,11 @@ func (a *ArchiveRoutes) putKeyWrap(w http.ResponseWriter, r *http.Request, princ
 	if wrap.Recipient == WrapOrg && !CanManage(role) {
 		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
 		return
+	}
+	if wrap.Recipient == WrapRelay {
+		if ok := a.admitRelayWrap(w, ctx, principal, row, wrap); !ok {
+			return
+		}
 	}
 	// Lenient: a user device re-wraps after recovery changes. A fenced daemon's wrap would
 	// overwrite the surviving writer's wrap for the same epoch, so its lease is enforced.
@@ -897,7 +950,7 @@ func (a *ArchiveRoutes) putKeyWrap(w http.ResponseWriter, r *http.Request, princ
 func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
 	ctx := r.Context()
 	sessionID := r.PathValue("sessionId")
-	row, ok := a.findArchive(w, ctx, sessionID)
+	row, ok := a.findArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -920,6 +973,9 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 	query := r.URL.Query()
 	grantMachineID := query.Get("grantMachineId")
 	grantSessionID := query.Get("grantSessionId")
+	// A read naming the grants to use is the fork restore, which opens grants with the *machine's*
+	// key. Relay re-seals go to user devices and would only fail that open, so it gets none.
+	namedGrants := grantMachineID != "" && grantSessionID != ""
 
 	all, err := a.deps.Archives.ListArchiveChunks(ctx, row.ID)
 	if err != nil {
@@ -981,6 +1037,21 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 	// but they cannot vouch for the projection, where an epoch number alone is the whole check.
 	callerChoseGrants := false
 	if grantMachineID != "" && grantSessionID != "" {
+		// The caller names the machine whose grants to read, so that machine's permissions apply
+		// (#139): grants on a machine that denies the caller are exactly what `/machines/{id}/keys`
+		// refuses them, and this must not be a second door to them. Not admitted is not a refusal of
+		// the archive -- which the caller may read -- so those grants are simply not consulted.
+		// No workspace is named: the grant machine need not be in the archive's workspace, and the
+		// lattice widens to the machine's own.
+		admitted, ok := a.machineAdmits(w, ctx, principal.ID, "", &grantMachineID, grantSessionID)
+		if !ok {
+			return
+		}
+		if !admitted {
+			grantMachineID = ""
+		}
+	}
+	if grantMachineID != "" && grantSessionID != "" {
 		grants, err := a.deps.Archives.ListKeyGrants(ctx, grantMachineID, principal.ID)
 		if err != nil {
 			a.storeFailure(w, err, "list a grantee's key grants")
@@ -1005,6 +1076,9 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 			})
 		}
 	}
+	// Which device each consulted grant was sealed to, by epoch: a grant opens on its own device
+	// only, so the relay re-seal below must not count one device's grant as covering another's.
+	grantDevices := map[int]map[string]bool{}
 	if len(unwraps) == 0 {
 		machineID := ""
 		if row.MachineID != nil {
@@ -1021,7 +1095,29 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 				return
 			}
 			unwraps = append(unwraps, grantUnwrapsFor(grants, sessionID, keyIDs)...)
+			for _, grant := range grants {
+				if grant.Scope != "session" || grant.Session() != sessionID || grant.GranteeDeviceID == "" {
+					continue
+				}
+				if grantDevices[grant.Epoch()] == nil {
+					grantDevices[grant.Epoch()] = map[string]bool{}
+				}
+				grantDevices[grant.Epoch()][grant.GranteeDeviceID] = true
+			}
 		}
+	}
+
+	// Relay-held archive keys (issue #980, design note 2026-10-26 addendum D): every epoch the
+	// caller holds no grant for is re-sealed from the relay's wrap to the caller's live devices.
+	// Only after the whole admission above -- the machine gate in findArchive, then `CanRead` --
+	// and decided again on every read, because nothing is stored.
+	if !namedGrants {
+		served, err := a.relayUnwraps(ctx, principal, row, keyIDs, grantDevices)
+		if err != nil {
+			a.storeFailure(w, err, "re-seal the relay's archive keys")
+			return
+		}
+		unwraps = append(unwraps, served...)
 	}
 
 	// Mechanism C: a workspace manager holding the reconstructed org secret can read any archive
@@ -1091,7 +1187,7 @@ func (a *ArchiveRoutes) registerProjection(w http.ResponseWriter, r *http.Reques
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
 	}
-	row, ok := a.findActiveArchive(w, ctx, sessionID)
+	row, ok := a.findActiveArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -1172,7 +1268,7 @@ func (a *ArchiveRoutes) confirmProjection(w http.ResponseWriter, r *http.Request
 		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
 		return
 	}
-	row, ok := a.findActiveArchive(w, ctx, sessionID)
+	row, ok := a.findActiveArchive(w, ctx, principal.ID, sessionID)
 	if !ok {
 		return
 	}
@@ -1235,10 +1331,162 @@ func withKeyID(keyIDs []int, keyID int) []int {
 	return keyIDs
 }
 
+// ---- relay-held archive keys (issue #980) ----
+
+// relayHolds reports whether the relay may hold and serve this archive's keys: it has a grant key,
+// and the archive's workspace is `trusted`. A workspace that cannot be read is an error, not a no.
+func (a *ArchiveRoutes) relayHolds(ctx context.Context, row SessionArchive) (bool, error) {
+	if a.deps.GrantKey == nil {
+		return false, nil
+	}
+	settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, row.WorkspaceID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return settings.Trusted, nil
+}
+
+// admitRelayWrap applies addendum C's deposit rules to a `recipient: "relay"` wrap, answering the
+// refusal itself. Runs after findArchive and the workspace `CanWrite`, so the caller is already
+// someone the producing machine admits.
+//
+//  1. The relay must hold a grant key and the workspace must be trusted -- otherwise 403 and
+//     nothing is stored, so an untrusted workspace never has a relay wrap at all.
+//  2. Only the archive's owner (the user the daemon authenticates as) may deposit it. A relay wrap
+//     is what every reader is served, so a workspace manager -- who may deposit an org wrap --
+//     must not be able to name the key behind it.
+//  3. The box must open under the relay's current key against the sender it names, to exactly a
+//     32-byte session key, or the answer is 400. A wrap for a retired key, or garbage, is refused
+//     rather than stored and skipped (or served).
+func (a *ArchiveRoutes) admitRelayWrap(w http.ResponseWriter, ctx context.Context, principal auth.Principal, row SessionArchive, wrap UpsertKeyWrapInput) bool {
+	holds, err := a.relayHolds(ctx, row)
+	if err != nil {
+		a.storeFailure(w, err, "read a workspace's trust mode")
+		return false
+	}
+	if !holds || principal.ID != row.OwnerUserID {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return false
+	}
+	key, ok := a.deps.GrantKey.openBox(wrap.Boxed, wrap.Nonce, wrap.SenderPublicKey)
+	defer clear(key)
+	// An authenticated box is not yet a session key: anything else would be re-sealed to every
+	// reader, and the archive reader takes the first unwrap that opens as the epoch's key.
+	if !ok || len(key) != archiveSessionKeyBytes {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return false
+	}
+	return true
+}
+
+// archiveSessionKeyBytes is the length of K_s, a secretbox key.
+const archiveSessionKeyBytes = 32
+
+// relayUnwraps re-seals the relay's archive wraps to the caller's live devices, for every
+// (epoch, device) in `keyIDs` that `held` -- the devices the daemon's own grants were sealed to, by
+// epoch -- does not already cover. Coverage is per device, as on `/keys`: device A's grant does not
+// open on device B. And only a grant counts, because it is the only kind a device opens on its
+// own: an owner wrap needs the account root and an org wrap the reconstructed org secret, and an
+// owner who has lost their root is exactly the reader this exists for (#649). Returns nothing for
+// a caller that is not a user, a relay with no grant key, or an archive outside a trusted
+// workspace.
+//
+// Each re-seal is a `grant` unwrap whose sender is the relay's grant key -- the archive reader opens
+// a grant with the device key against the sender it is given -- and is never stored. A wrap that
+// does not open (sealed before a key replacement) is skipped and logged rather than failing a read
+// the caller's other material may still serve.
+func (a *ArchiveRoutes) relayUnwraps(ctx context.Context, principal auth.Principal, row SessionArchive, keyIDs []int, held map[int]map[string]bool) ([]archiveUnwrap, error) {
+	if !principal.IsUser() || len(keyIDs) == 0 {
+		return nil, nil
+	}
+	holds, err := a.relayHolds(ctx, row)
+	if err != nil || !holds {
+		return nil, err
+	}
+	var devices []DeviceKey
+	resolved := false
+	key := a.deps.GrantKey
+	var out []archiveUnwrap
+	for _, keyID := range keyIDs {
+		wrap, err := a.deps.Archives.FindArchiveKeyWrap(ctx, row.ID, WrapRelay, keyID)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !resolved {
+			resolved = true
+			user, err := a.deps.Store.FindUser(ctx, principal.ID)
+			if errors.Is(err, ErrNotFound) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			devices = readerDevices(user.Devices, principal.DeviceID)
+		}
+		if len(devices) == 0 {
+			return nil, nil
+		}
+		sessionKey, ok := key.openBox(wrap.Boxed, wrap.Nonce, wrap.SenderPublicKey)
+		if !ok || len(sessionKey) != archiveSessionKeyBytes {
+			clear(sessionKey)
+			a.deps.log().Warn("relay: a relay-held archive wrap did not open to a session key under the current grant key",
+				"archive", row.ID, "keyId", keyID)
+			continue
+		}
+		for _, device := range devices {
+			if held[keyID][device.DeviceID] {
+				continue
+			}
+			boxed, nonce, ok := key.sealTo(sessionKey, device.PublicKey)
+			if !ok {
+				continue
+			}
+			out = append(out, archiveUnwrap{
+				Kind: "grant", Boxed: boxed, Nonce: nonce, SenderPublicKey: key.PublicKey(), KeyID: keyID,
+			})
+		}
+		clear(sessionKey)
+	}
+	return out, nil
+}
+
 // ---- shared handler helpers ----
 
-// findArchive reads an archive or answers 404.
-func (a *ArchiveRoutes) findArchive(w http.ResponseWriter, ctx context.Context, sessionID string) (SessionArchive, bool) {
+// findArchive reads an archive the producing machine lets this caller reach, or answers 404.
+//
+// Every route that names an existing archive comes through here, so this is where the owner
+// decision on issue #139 (2026-10-26) is applied once rather than ten times: **a machine-level deny
+// also covers that machine's archives.** A caller the producing machine does not admit -- an
+// explicit `denied` share, a role-grid `none` with no by-name grant to override it, or a machine
+// whose sharing switch is off -- is answered exactly as if the archive did not exist: the same 404,
+// byte for byte, that a miss gets. That is this plane's spelling of the machine plane's
+// concealment (machines.go, `conceal`): a refusal a caller can tell apart from not-found would
+// confirm that the session was archived at all.
+//
+// It runs **before** anything else the route reads, because each later refusal is an oracle of its
+// own: patchArchive's `archive disabled` 403, findActiveArchive's 409 for a finished archive, and
+// the routes' own 403s would all tell a denied caller the row is there.
+//
+// # What the 404 does not hide, stated rather than left to be discovered
+//
+// Two routes take a session id as an id to *claim* rather than one to read: createArchive's
+// idempotent insert and the fork's `newSessionId` collision check. Both key on a globally unique
+// column, so an admitted caller who probes them still learns the one bit "some archive holds this
+// id" -- the occupancy bit createArchive's comment already concedes for the cross-workspace case.
+// Nothing else about the archive is disclosed, and the probe needs a session id, which is random.
+// Nor is the gate constant-time: a denied hit does lattice reads a miss does not, and a failure in
+// those reads is a 500 where a miss is a 404. Both fail closed; neither reveals contents.
+//
+// It does not replace the routes' own checks. Being admitted by the machine is necessary, not
+// sufficient: the workspace role still decides who may manage, rotate or write, exactly as before.
+// See machineAdmits for the scope, and for archives with no recorded machine.
+func (a *ArchiveRoutes) findArchive(w http.ResponseWriter, ctx context.Context, principalID, sessionID string) (SessionArchive, bool) {
 	row, err := a.deps.Archives.FindSessionArchive(ctx, sessionID)
 	if errors.Is(err, ErrNotFound) {
 		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
@@ -1248,13 +1496,84 @@ func (a *ArchiveRoutes) findArchive(w http.ResponseWriter, ctx context.Context, 
 		a.storeFailure(w, err, "read an archive")
 		return SessionArchive{}, false
 	}
+	admitted, ok := a.machineAdmits(w, ctx, principalID, row.WorkspaceID, row.MachineID, row.SessionID)
+	if !ok {
+		return SessionArchive{}, false
+	}
+	if !admitted {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return SessionArchive{}, false
+	}
 	return row, true
+}
+
+// producingMachine names the machine an archive came from, or "" when nothing records it.
+//
+// The row's own `machineId` first. An archive written before T4 persisted none, and for those the
+// live `Session` row is consulted -- the fallback rotateKey uses to address `session.rotate-key` and
+// readContents uses to find key grants, so the machine whose permissions gate a route is the machine
+// that route acts on. Unlike those two, a failed Session read here is an error rather than a silent
+// "no machine": reading an outage as "unrecorded" would fall back to the workspace role and fail
+// open past a deny.
+func (a *ArchiveRoutes) producingMachine(ctx context.Context, recorded *string, sessionID string) (string, error) {
+	if recorded != nil && *recorded != "" {
+		return *recorded, nil
+	}
+	session, err := a.deps.Store.FindSession(ctx, sessionID)
+	if errors.Is(err, ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return session.MachineID, nil
+}
+
+// machineAdmits reports whether the producing machine's permissions let this user reach its
+// archives, answering 500 itself (and `ok == false`) when that could not be read.
+//
+// The predicate is `CanRead(EffectiveRole(...))` over the archive's workspace and that machine,
+// through the resolver every other machine decision uses (internal/rolelattice): the audience PR
+// #1474 addresses machine events to, and the scope readContents and forkArchive already resolved for
+// the source machine. The archive's workspace is named explicitly so the grid is applied to the role
+// the caller holds where the archive lives (lattice corner 3). That scope admits the machine's owner
+// first, then honours the sharing switch, then a `denied` share, then the union of a by-name grant
+// and the grid -- so a by-name Read or Write still admits somebody whose role the grid set to `none`.
+//
+// # An archive with no recorded machine falls back to the workspace role
+//
+// When neither the row nor a live Session names a machine there is no machine permission to apply,
+// and the answer is `CanRead` of the workspace role -- what these routes required before #139.
+// Refusing every non-owner instead was considered and rejected:
+//
+//  1. Such rows are legacy. The daemon has recorded `machineId` on every archive since T4 (see
+//     SessionArchive.MachineID), so a NULL here is an archive older than that whose Session row has
+//     also gone.
+//  2. A NULL cannot be used to launder a deny. createArchive applies this same gate to the machine
+//     the request names, or failing that to the one the live Session names, before it writes a row.
+//  3. Refusing would land on legitimate people: a workspace manager's org-recovery read of an old
+//     archive (`/contents`, Mechanism C) would stop working with no way back.
+//
+// Nothing is sent to a machine for such an archive either: rotateKey emits `session.rotate-key` only
+// when it can name one. A machine that is recorded but no longer exists resolves the same way, by
+// the lattice's corner 4: an unknown machine narrows nothing, so the workspace role answers.
+func (a *ArchiveRoutes) machineAdmits(w http.ResponseWriter, ctx context.Context, userID, workspaceID string, recorded *string, sessionID string) (bool, bool) {
+	machineID, err := a.producingMachine(ctx, recorded, sessionID)
+	if err != nil {
+		a.storeFailure(w, err, "read the archive's producing machine")
+		return false, false
+	}
+	role, ok := a.resolveRole(w, ctx, userID, RoleScope{WorkspaceID: workspaceID, SessionID: sessionID, MachineID: machineID})
+	if !ok {
+		return false, false
+	}
+	return CanRead(role), true
 }
 
 // findActiveArchive is findArchive plus the two gates the chunk routes share: archiving must be on
 // for the workspace, and the archive must still be accepting writes.
-func (a *ArchiveRoutes) findActiveArchive(w http.ResponseWriter, ctx context.Context, sessionID string) (SessionArchive, bool) {
-	row, ok := a.findArchive(w, ctx, sessionID)
+func (a *ArchiveRoutes) findActiveArchive(w http.ResponseWriter, ctx context.Context, principalID, sessionID string) (SessionArchive, bool) {
+	row, ok := a.findArchive(w, ctx, principalID, sessionID)
 	if !ok {
 		return SessionArchive{}, false
 	}

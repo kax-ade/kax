@@ -15,7 +15,7 @@ use crate::adapter::{
     AdapterAvailability, AdapterCapabilities, AgentAdapter, AgentError, AgentSession,
     ApprovalDecider, ApprovalScope, Decision, NormalizedEvent, SpawnOptions, StartedAgent,
 };
-use crate::liveness::LivenessProbe;
+use crate::liveness::{LivenessProbe, StopRefusal};
 use crate::manager::{Cancel, SessionManager, Timers};
 
 /// Run a send-queue flush directly, bypassing the two things that normally trigger one.
@@ -49,6 +49,7 @@ type QueueRx = Arc<Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<QueueItem>>
 pub struct EventQueue {
     tx: QueueTx,
     rx: QueueRx,
+    closed: tokio::sync::watch::Sender<bool>,
 }
 
 impl Default for EventQueue {
@@ -64,6 +65,7 @@ impl EventQueue {
         Self {
             tx: Arc::new(Mutex::new(Some(tx))),
             rx: Arc::new(Mutex::new(Some(rx))),
+            closed: tokio::sync::watch::channel(false).0,
         }
     }
 
@@ -90,6 +92,20 @@ impl EventQueue {
     /// pump's stream ends and the manager records the session as ended.
     pub fn close(&self) {
         self.tx.lock().unwrap().take();
+        self.closed.send_replace(true);
+    }
+
+    /// The fake process's exit receipt. Only scripted agents use queue closure as process exit;
+    /// production adapters must observe their independent native child reaper.
+    pub async fn wait_for_exit(&self) -> Result<(), AgentError> {
+        let mut closed = self.closed.subscribe();
+        while !*closed.borrow_and_update() {
+            closed
+                .changed()
+                .await
+                .map_err(|_| AgentError::new("fake reaper lost"))?;
+        }
+        Ok(())
     }
 
     /// Take the stream half. Only the first caller gets it, which is the property the manager relies
@@ -122,6 +138,18 @@ pub struct RecordedDecision {
 #[derive(Default)]
 struct FakeState {
     sent: Vec<String>,
+    /// Every `steer` as `(steer id, text)`, in order (#1443).
+    steers: Vec<(String, String)>,
+    /// Every `unsteer` id, in order.
+    unsteers: Vec<String>,
+    /// What `steer` answers; `None` is `Pending`, Claude's shape.
+    steer_outcome: Option<cadre_protocol::lifecycle::SteerOutcome>,
+    /// Set once the agent has "read" a steer, so `unsteer` answers `false` as a real CLI does.
+    unsteer_refused: bool,
+    /// Set to make `unsteer` fail, as a wedged host does.
+    unsteer_error: Option<String>,
+    unsteer_gate: Option<Arc<tokio::sync::Notify>>,
+    steer_error: Option<String>,
     decisions: Vec<RecordedDecision>,
     stops: usize,
     /// Every model this session was asked to switch to in place, in order. A T0 rebind's whole
@@ -133,6 +161,9 @@ struct FakeState {
     /// gate and must reach no agent at all, so a test that switched them and found an entry here
     /// would have found the daemon handing tool permissions to the CLI.
     permission_modes: Vec<String>,
+    /// Every `set_approvals_bypassed`, with how many vendor modes had been sent before it — so a
+    /// test can assert the order the two are told in (#1417).
+    approvals_bypassed: Vec<(bool, usize)>,
     /// Every reasoning effort this session was asked for, in order.
     efforts: Vec<String>,
     /// Set to make `set_effort` refuse, as a session that cannot change it does.
@@ -155,6 +186,15 @@ struct FakeState {
     interrupt_error: Option<String>,
     interrupt_already_idle: bool,
     interrupt_gate: Option<Arc<tokio::sync::Notify>>,
+    /// Holds `set_effort` open after it is recorded, so a test can put an agent event inside the
+    /// control round trip a delivery makes between its `user_message` and its `send`.
+    effort_gate: Option<Arc<tokio::sync::Notify>>,
+    context_gate: Option<Arc<tokio::sync::Notify>>,
+    compactions: usize,
+    /// Explicit stop failures and stalls let transactional teardown prove it never reports a
+    /// successful stop from an unobserved adapter result.
+    stop_error: Option<String>,
+    stop_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 pub struct FakeSession {
@@ -165,9 +205,12 @@ pub struct FakeSession {
     /// whose type-ahead queue is full, an SDK query that has already ended -- which is the whole of
     /// what issue #187's user could not see.
     send_error: Option<String>,
+    stop_error: Option<String>,
     can_set_model: bool,
     /// Whether this session can be asked for its MCP roster again — `false` leaves the trait's own
     /// refusal in place, which is the claude case.
+    /// Whether this session can steer a running turn (#1443).
+    can_steer: bool,
     can_refresh_mcp: bool,
     /// The agent's own slash commands, and how many times it has advertised them.
     ///
@@ -179,13 +222,17 @@ pub struct FakeSession {
     /// request, which the daemon has to report rather than leave a picker sitting on a mode the
     /// session is not in.
     permission_mode_error: Option<String>,
+    /// A `set_approvals_bypassed(false)` that fails — a vendor that cannot leave its own bypass.
+    approvals_bypassed_error: Mutex<Option<String>>,
     /// Decremented exactly once, on the first `stop`. See [`FakeAdapter::live_peak`].
     live: Arc<Mutex<LiveAgents>>,
     stopped: Mutex<bool>,
     /// A `respond_permission` that neither resolves nor rejects until the test says so — the window
     /// the decision-rollback tests hold open on purpose.
     stall: Option<Arc<StallGate>>,
-    vendor_session_id: Option<String>,
+    /// Behind a lock so a test can have the agent name its transcript *after* the spawn, as a
+    /// Claude CLI does on its first `system/init`. See [`FakeSession::report_vendor_session_id`].
+    vendor_session_id: Mutex<Option<String>>,
     session_scoped_approvals: bool,
     /// When set, the per-*request* answer wins over the per-session boolean: only ids with this
     /// prefix can honour `scope: "session"`. See `session_scoped_approvals_for`.
@@ -230,6 +277,13 @@ pub struct LiveAgents {
 }
 
 impl FakeSession {
+    /// The agent names its transcript now — what a Claude CLI does on its first `system/init`,
+    /// and what a Codex session does when its thread starts. The daemon reads it after the next
+    /// event the session emits.
+    pub fn report_vendor_session_id(&self, id: &str) {
+        *self.vendor_session_id.lock().unwrap() = Some(id.to_string());
+    }
+
     #[must_use]
     pub fn sent(&self) -> Vec<String> {
         self.state.lock().unwrap().sent.clone()
@@ -239,6 +293,42 @@ impl FakeSession {
     #[must_use]
     pub fn models(&self) -> Vec<String> {
         self.state.lock().unwrap().models.clone()
+    }
+
+    /// Every steer handed to this agent, as `(steer id, text)` (#1443).
+    #[must_use]
+    pub fn steers(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().steers.clone()
+    }
+
+    /// Every steer withdrawn from this agent, by id.
+    #[must_use]
+    pub fn unsteers(&self) -> Vec<String> {
+        self.state.lock().unwrap().unsteers.clone()
+    }
+
+    /// What the next `steer` answers.
+    pub fn set_steer_outcome(&self, outcome: cadre_protocol::lifecycle::SteerOutcome) {
+        self.state.lock().unwrap().steer_outcome = Some(outcome);
+    }
+
+    /// Delay one withdrawal response after recording its proven outcome.
+    pub fn delay_next_unsteer(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().unsteer_gate = Some(gate);
+    }
+
+    pub fn fail_steer(&self, message: &str) {
+        self.state.lock().unwrap().steer_error = Some(message.into());
+    }
+
+    /// Make `unsteer` fail.
+    pub fn fail_unsteer(&self, message: &str) {
+        self.state.lock().unwrap().unsteer_error = Some(message.to_string());
+    }
+
+    /// Make `unsteer` answer `false`, as a CLI that already read the message does.
+    pub fn refuse_unsteer(&self) {
+        self.state.lock().unwrap().unsteer_refused = true;
     }
 
     pub fn efforts(&self) -> Vec<String> {
@@ -263,6 +353,29 @@ impl FakeSession {
 
     pub fn hold_interrupt(&self, gate: Arc<tokio::sync::Notify>) {
         self.state.lock().unwrap().interrupt_gate = Some(gate);
+    }
+
+    /// Hold every later `set_effort` until `gate` is notified. The effort is recorded first, so
+    /// [`Self::efforts`] says when the call is in flight.
+    pub fn hold_effort(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().effort_gate = Some(gate);
+    }
+
+    pub fn hold_context(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().context_gate = Some(gate);
+    }
+
+    #[must_use]
+    pub fn compactions(&self) -> usize {
+        self.state.lock().unwrap().compactions
+    }
+
+    pub fn fail_stop(&self, message: &str) {
+        self.state.lock().unwrap().stop_error = Some(message.to_owned());
+    }
+
+    pub fn hold_stop(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().stop_gate = Some(gate);
     }
 
     /// The per-agent calls made on this session: `stop:<agent id>`, `background:<tool call id>`.
@@ -327,6 +440,19 @@ impl FakeSession {
         self.state.lock().unwrap().permission_modes.clone()
     }
 
+    /// Make `set_approvals_bypassed(false)` refuse with `message`, or accept again with `None` -- a
+    /// driver that can leave its bypass only between turns, as Codex can (#1417).
+    pub fn refuse_leaving_bypass(&self, message: Option<&str>) {
+        *self.approvals_bypassed_error.lock().unwrap() = message.map(str::to_owned);
+    }
+
+    /// Every no-approval switch this session was told about, and how many vendor modes preceded
+    /// each. See `AgentSession::set_approvals_bypassed`.
+    #[must_use]
+    pub fn approvals_bypassed(&self) -> Vec<(bool, usize)> {
+        self.state.lock().unwrap().approvals_bypassed.clone()
+    }
+
     /// This session's event queue, so a test can make the agent talk **after** a command returned.
     ///
     /// `FakeAdapterOptions::scripted` covers events that exist before `start` returns, which is
@@ -342,6 +468,47 @@ impl FakeSession {
 
 #[async_trait::async_trait]
 impl AgentSession for FakeSession {
+    fn can_compact(&self) -> bool {
+        self.state.lock().unwrap().context_gate.is_some()
+    }
+
+    fn can_read_quota(&self) -> bool {
+        self.can_compact()
+    }
+
+    async fn compact(&self) -> Result<(), AgentError> {
+        self.compact_authorized(&|| true).await
+    }
+
+    async fn compact_authorized(
+        &self,
+        authorized: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), AgentError> {
+        let gate = self.state.lock().unwrap().context_gate.clone();
+        let Some(gate) = gate else {
+            return Err(AgentError::new("unsupported compaction"));
+        };
+        gate.notified().await;
+        if !authorized() {
+            return Err(AgentError::new("context operation is no longer authorized"));
+        }
+        self.state.lock().unwrap().compactions += 1;
+        Ok(())
+    }
+
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, AgentError> {
+        let gate = self.state.lock().unwrap().context_gate.clone();
+        let Some(gate) = gate else {
+            return Err(AgentError::new("unsupported quota"));
+        };
+        gate.notified().await;
+        Ok(cadre_protocol::generated::ProviderQuota {
+            available: true,
+            measured_at: "2026-11-09T00:00:00Z".into(),
+            windows: Vec::new(),
+        })
+    }
+
     async fn send(&self, text: &str) -> Result<(), AgentError> {
         if let Some(message) = &self.send_error {
             return Err(AgentError::new(message.clone()));
@@ -379,8 +546,15 @@ impl AgentSession for FakeSession {
         }
     }
 
+    async fn wait_for_exit(&self) -> Result<(), AgentError> {
+        self.queue.wait_for_exit().await
+    }
+
     async fn stop(&self) -> Result<(), AgentError> {
         self.state.lock().unwrap().stops += 1;
+        if let Some(error) = &self.stop_error {
+            return Err(AgentError::new(error.clone()));
+        }
         // Idempotent against the live count: `stop` is called twice on some paths (a rebind that
         // loses the generation race stops the agent `stop_all` already stopped), and a second
         // decrement would make the count read as fewer live agents than there ever were — which is
@@ -396,7 +570,7 @@ impl AgentSession for FakeSession {
     }
 
     fn vendor_session_id(&self) -> Option<String> {
-        self.vendor_session_id.clone()
+        self.vendor_session_id.lock().unwrap().clone()
     }
 
     fn session_scoped_approvals(&self) -> bool {
@@ -455,10 +629,53 @@ impl AgentSession for FakeSession {
         Ok(())
     }
 
-    async fn set_effort(&self, effort: &str) -> Result<(), AgentError> {
+    fn can_steer(&self) -> bool {
+        self.can_steer
+    }
+
+    /// Recorded, then answered with the configured outcome (`Pending` by default — Claude's shape,
+    /// where the agent reads it later and the test pushes the delivery itself).
+    async fn steer(
+        &self,
+        steer_id: &str,
+        text: &str,
+    ) -> Result<cadre_protocol::lifecycle::SteerOutcome, AgentError> {
         let mut state = self.state.lock().unwrap();
-        state.efforts.push(effort.to_string());
-        match state.effort_error.clone() {
+        state.steers.push((steer_id.to_string(), text.to_string()));
+        if let Some(error) = &state.steer_error {
+            return Err(AgentError::new(error));
+        }
+        Ok(state
+            .steer_outcome
+            .unwrap_or(cadre_protocol::lifecycle::SteerOutcome::Pending))
+    }
+
+    async fn unsteer(&self, steer_id: &str) -> Result<bool, AgentError> {
+        let (gate, result) = {
+            let mut state = self.state.lock().unwrap();
+            state.unsteers.push(steer_id.to_string());
+            let result = state.unsteer_error.clone().map_or_else(
+                || Ok(!state.unsteer_refused),
+                |message| Err(AgentError::new(message)),
+            );
+            (state.unsteer_gate.take(), result)
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        result
+    }
+
+    async fn set_effort(&self, effort: &str) -> Result<(), AgentError> {
+        let (error, gate) = {
+            let mut state = self.state.lock().unwrap();
+            state.efforts.push(effort.to_string());
+            (state.effort_error.clone(), state.effort_gate.clone())
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        match error {
             Some(message) => Err(AgentError::new(message)),
             None => Ok(()),
         }
@@ -476,6 +693,18 @@ impl AgentSession for FakeSession {
             .unwrap()
             .permission_modes
             .push(mode.to_string());
+        Ok(())
+    }
+
+    async fn set_approvals_bypassed(&self, bypassed: bool) -> Result<(), AgentError> {
+        if !bypassed {
+            if let Some(message) = self.approvals_bypassed_error.lock().unwrap().clone() {
+                return Err(AgentError::new(message));
+            }
+        }
+        let mut state = self.state.lock().unwrap();
+        let sent = state.permission_modes.len();
+        state.approvals_bypassed.push((bypassed, sent));
         Ok(())
     }
 
@@ -589,6 +818,8 @@ pub struct FakeAdapterOptions {
     pub respond_permission_error: Option<String>,
     /// Every `send` on a session this adapter starts fails with this message.
     pub send_error: Option<String>,
+    /// A native stop refusal, used to prove callers cannot checkpoint a still-running process.
+    pub stop_error: Option<String>,
     pub vendor_session_id: Option<String>,
     pub probe: Option<AdapterAvailability>,
     pub start_error: Option<String>,
@@ -600,9 +831,14 @@ pub struct FakeAdapterOptions {
     /// Whether the sessions this adapter starts can be asked for their MCP roster again — the codex
     /// capability. Defaults to `false`, matching the trait, so a double never claims it by accident.
     pub can_refresh_mcp: bool,
+    /// Whether the sessions this adapter starts can steer a running turn (#1443). `false` by
+    /// default, matching the trait, so a double never claims it by accident.
+    pub can_steer: bool,
     /// Every `set_permission_mode` on a session this adapter starts fails with this message —
     /// a `claude` build that does not know the control request.
     pub permission_mode_error: Option<String>,
+    /// Every `set_approvals_bypassed(false)` on a session this adapter starts fails with this.
+    pub approvals_bypassed_error: Option<String>,
     /// What [`crate::adapter::AgentAdapter::models`] answers with.
     ///
     /// **Behind a lock so a test can fill it after registration**, which is the shape of the real
@@ -792,13 +1028,15 @@ impl AgentAdapter for FakeAdapter {
             queue: queue.clone(),
             respond_error: self.options.respond_permission_error.clone(),
             send_error: self.options.send_error.clone(),
+            stop_error: self.options.stop_error.clone(),
             stall: self.options.stall.clone(),
-            vendor_session_id: self.options.vendor_session_id.clone(),
+            vendor_session_id: Mutex::new(self.options.vendor_session_id.clone()),
             session_scoped_approvals: self.options.session_scoped_approvals,
             session_scoped_request_prefix: self.options.session_scoped_request_prefix.clone(),
             keep_open: self.options.keep_open,
             can_set_model: self.options.can_set_model,
             can_refresh_mcp: self.options.can_refresh_mcp,
+            can_steer: self.options.can_steer,
             // Its **own** memo, as every real session has. Seeded only when a test said so before
             // the session existed; otherwise empty, which is what a real agent has not yet answered.
             vendor_commands: {
@@ -810,6 +1048,7 @@ impl AgentAdapter for FakeAdapter {
                 Arc::new(memo)
             },
             permission_mode_error: self.options.permission_mode_error.clone(),
+            approvals_bypassed_error: Mutex::new(self.options.approvals_bypassed_error.clone()),
             live: Arc::clone(&self.live),
             stopped: Mutex::new(false),
         });
@@ -931,32 +1170,64 @@ pub fn seq_ids(ids: &[&str]) -> Arc<dyn Fn() -> String + Send + Sync> {
 /// model's read-only-forever behaviour look intentional.
 pub struct FixedProbe {
     occupant: Option<SessionOccupant>,
-    stop_refusal: Option<String>,
+    stop_refusal: Option<StopRefusal>,
     stopped: Mutex<Vec<SessionOccupant>>,
+    kills: Mutex<Vec<bool>>,
+    /// While set, `stop` waits for a permit before answering - a stop that is still in flight.
+    hold: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl FixedProbe {
     #[must_use]
     pub fn reporting(occupant: Option<SessionOccupant>) -> Arc<Self> {
-        Arc::new(Self {
-            occupant,
-            stop_refusal: None,
-            stopped: Mutex::new(Vec::new()),
-        })
+        Self::build(occupant, None, None)
     }
 
+    /// Refuses every stop, killed or not, the way a refusal a forced stop would repeat does.
     #[must_use]
     pub fn refusing(occupant: Option<SessionOccupant>, refusal: &str) -> Arc<Self> {
+        Self::build(occupant, Some(StopRefusal::fixed(refusal)), None)
+    }
+
+    /// Refuses a graceful stop as forceable and **succeeds** when asked to kill - Windows, where
+    /// the graceful request can never be delivered.
+    #[must_use]
+    pub fn refusing_gracefully(occupant: Option<SessionOccupant>, refusal: &str) -> Arc<Self> {
+        Self::build(occupant, Some(StopRefusal::forceable(refusal)), None)
+    }
+
+    /// Every stop waits on `hold` for a permit before answering as [`Self::reporting`] would.
+    #[must_use]
+    pub fn holding(
+        occupant: Option<SessionOccupant>,
+        hold: Arc<tokio::sync::Semaphore>,
+    ) -> Arc<Self> {
+        Self::build(occupant, None, Some(hold))
+    }
+
+    fn build(
+        occupant: Option<SessionOccupant>,
+        stop_refusal: Option<StopRefusal>,
+        hold: Option<Arc<tokio::sync::Semaphore>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             occupant,
-            stop_refusal: Some(refusal.to_string()),
+            stop_refusal,
             stopped: Mutex::new(Vec::new()),
+            kills: Mutex::new(Vec::new()),
+            hold,
         })
     }
 
     #[must_use]
     pub fn stopped(&self) -> Vec<SessionOccupant> {
         self.stopped.lock().unwrap().clone()
+    }
+
+    /// The `kill` flag of every stop asked for, in order.
+    #[must_use]
+    pub fn kills(&self) -> Vec<bool> {
+        self.kills.lock().unwrap().clone()
     }
 }
 
@@ -975,9 +1246,17 @@ impl LivenessProbe for FixedProbe {
         _vendor: Vendor,
         _native_id: &str,
         occupant: SessionOccupant,
-    ) -> Option<String> {
+        kill: bool,
+    ) -> Option<StopRefusal> {
         self.stopped.lock().unwrap().push(occupant);
-        self.stop_refusal.clone()
+        self.kills.lock().unwrap().push(kill);
+        if let Some(hold) = &self.hold {
+            hold.acquire().await.expect("hold closed").forget();
+        }
+        match &self.stop_refusal {
+            Some(refusal) if refusal.forceable && kill => None,
+            other => other.clone(),
+        }
     }
 }
 
@@ -1024,7 +1303,8 @@ impl LivenessProbe for MutableProbe {
         _vendor: Vendor,
         _native_id: &str,
         _occupant: SessionOccupant,
-    ) -> Option<String> {
+        _kill: bool,
+    ) -> Option<StopRefusal> {
         None
     }
 }

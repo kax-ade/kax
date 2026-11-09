@@ -36,6 +36,10 @@ use crate::session::{
     SessionOptions,
 };
 
+/// The `status` phases that end a turn — `cadre_protocol::lifecycle`'s private list, which a pump
+/// cannot reach. Claude's SDK says `result`, Codex's app-server `turn/completed`.
+const SETTLED_PHASES: &[&str] = &["result", "turn/completed"];
+
 /// Out-of-band events carry this seq rather than 0.
 ///
 /// `packages/protocol/src/events.ts:59`. Not 0, because these never enter the replay ring and are
@@ -63,6 +67,13 @@ pub(crate) const DEFAULT_MAX_LIVE_MIRRORS: usize = 8;
 /// does. The cost of that branch is duplicated content for a viewer that still holds the earlier
 /// seqs, which is why it is the fallback and not the design.
 pub(crate) const DEFAULT_DEFERRED_SEED_BYTES: usize = 32 * 1024 * 1024;
+
+/// One message to the attribution writer (#1133). `Drained` answers once every `Put` sent before it
+/// has been written, which is how shutdown waits for them.
+pub(crate) enum AttributionWrite {
+    Put(cadre_daemon_support::turn_attribution::TurnAttributionRecord),
+    Drained(tokio::sync::oneshot::Sender<()>),
+}
 
 /// Composite key for the escalation map: requestIds are unique per session, not globally.
 ///
@@ -206,6 +217,12 @@ pub(crate) struct LiveConversation {
     pub mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
     /// The vendor transcript this conversation resumes from. Known late for Codex.
     pub native_session_id: Option<String>,
+    /// The native id this conversation's `artifact` row was last filed under, by a capture pass.
+    ///
+    /// `None` until the first pass finds the transcript. Compared with [`Self::native_session_id`]
+    /// after every agent event so a settled turn wakes the capture loop while the row is still
+    /// missing, rather than leaving it to the next tick (#1476).
+    pub artifact_filed: Option<String>,
     /// Which incarnation of this row a rebind started against.
     ///
     /// The TypeScript compares object identity (`this.conversationOf.get(id) !== live`) to answer
@@ -544,6 +561,10 @@ pub(crate) struct State {
     /// that emits the ended lifecycle runs against a `Session` the map no longer holds — it works
     /// because the closure captured the object. This is that capture, made explicit.
     pub closing: HashMap<String, Session>,
+    /// A failed adapter stop cannot become positive settlement merely because its pump vanished.
+    /// Once-only identities pre-recorded by internal durable callers.
+    pub reserved_spawn_ids: std::collections::HashSet<String>,
+    pub uncertain_stops: std::collections::HashSet<String>,
     /// **The seq a session id's next registration must start at, at the least.**
     ///
     /// A client keys a transcript on the session id and de-duplicates it on `seq`, so within one
@@ -578,6 +599,25 @@ pub(crate) struct State {
     /// against a race with an ordinary send — both re-read the queue under the lock, and whichever
     /// arrives second finds it already empty and does nothing.
     pub flush_due: Vec<String>,
+    /// A model chosen while a turn was running, per session, waiting for that turn to settle
+    /// (#1418). Mirrored onto `SessionSummary::pending_model` so every window can say so.
+    ///
+    /// **Held here rather than sent to the agent**, because a vendor's in-place switch is not
+    /// scoped to a turn: Claude's `set_model` control request is answered while the turn runs, and
+    /// nothing about it promises the turn's remaining tool rounds stay on the old model — which is
+    /// the turn the person asked to leave alone. The daemon is the only party that sees the turn end and the queued message
+    /// go out on the same lock, so it is the only one that can put the switch between them.
+    ///
+    /// The context is the picker's own, kept so the switch is attributed to them in
+    /// `binding_changed` and a refusal reaches them, exactly as if it had run at once.
+    pub pending_models: HashMap<String, PendingModel>,
+    /// Sessions whose turn just settled with a [`Self::pending_models`] entry waiting. Parked for
+    /// the pump to apply, and drained **before** [`Self::flush_due`] by `run_due_flushes`, so a
+    /// queued follow-up is the first turn under the new model rather than the last under the old.
+    pub model_due: Vec<String>,
+    /// Stamps each [`PendingModel`], so the turn-end apply can tell the pick it started with from
+    /// one that replaced it (or re-parked it) while it waited on the rebind gate.
+    pub pending_model_generation: u64,
 
     pub session_bindings: HashMap<String, String>,
     /// What a resting conversation has been *asked* to come back as, until something wakes it.
@@ -722,6 +762,16 @@ pub(crate) struct State {
     /// messages typed into a dead conversation in quick succession must not start two agents against
     /// one transcript. A mutex for the same reason [`State::materialising`] is one.
     pub awakening: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    pub provider_switches: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// Input and queue admissions settle before a rewind captures its durable delivery barrier.
+    pub rewind_deliveries: HashMap<String, Arc<tokio::sync::RwLock<()>>>,
+    pub file_restore_roots: HashSet<String>,
+    /// Sessions whose occupying process a take-over is stopping right now. One stop per session at
+    /// a time: a second `session.takeover` while the first is still waiting on the process is
+    /// refused with `stopInProgress` rather than signalling it again - a second graceful request
+    /// would come back as a refusal for work the first is about to finish, and a second *kill*
+    /// would race the awaken that follows the first.
+    pub stopping: HashSet<String>,
     pub turns: HashMap<String, TurnLease>,
     pub last_broadcast_state: HashMap<String, String>,
     pub tracked_sessions: HashMap<String, bool>,
@@ -791,6 +841,14 @@ pub(crate) struct State {
     /// that one it is never consulted while a summary is built — it is read during a sweep, to
     /// decide whether a file has to be opened. See [`cadre_daemon_support::mirror_entry`].
     pub mirror_entries: cadre_daemon_support::mirror_entry::MirrorEntrySet,
+    /// Who composed each turn this daemon delivered, loaded once at boot and appended to on every
+    /// delivery. Consulted under the lock whenever the tail hands in a `user_message` that names no
+    /// author, which is how a conversation rebuilt from the vendor's transcript gets its
+    /// attribution back (#1133). See [`cadre_daemon_support::turn_attribution`].
+    pub turn_attributions: cadre_daemon_support::turn_attribution::TurnAttributionSet,
+    /// The writer task's queue, once something has been remembered. See
+    /// [`Self::attribution_writer`].
+    pub(crate) attribution_writes: Option<tokio::sync::mpsc::UnboundedSender<AttributionWrite>>,
 
     /// Serialises writes of the metadata table, so the **last command is the last write**.
     ///
@@ -819,6 +877,11 @@ pub(crate) struct State {
     pub session_meta_writable: bool,
 
     pub stopping_all: bool,
+    /// The vendors whose CLI an update is replacing right now (#1371). A conversation of one of
+    /// them is not awakened until the update is over: the chats the update ended stay resting, and
+    /// a message typed into one during the update would otherwise start the *old* binary -- a
+    /// process the confirmed plan never listed, holding open the file the update is replacing.
+    pub vendors_updating: HashSet<Vendor>,
     pub next_epoch: u64,
     /// Stamps [`LiveConversation::generation`]. Separate from `next_epoch`, which counts agent
     /// registrations: a T1 mints one of each and they answer different questions.
@@ -832,11 +895,14 @@ impl State {
         // Read before the literal moves `deps`: the `deps` field is initialised first, so reaching
         // through it below would be a use-after-move.
         let deps_meta_cap = deps.session_meta_cap;
+        let deps_attribution_cap = deps.turn_attribution_cap;
         Self {
             deps,
             me,
             sessions: OrderedMap::default(),
             closing: HashMap::new(),
+            reserved_spawn_ids: std::collections::HashSet::new(),
+            uncertain_stops: std::collections::HashSet::new(),
             seq_floor: HashMap::new(),
             summaries: OrderedMap::default(),
             deferred_mirrors: OrderedMap::default(),
@@ -846,6 +912,9 @@ impl State {
             live_mirror_cap_warned: false,
             mirror_resume_ids: HashMap::new(),
             flush_due: Vec::new(),
+            pending_models: HashMap::new(),
+            model_due: Vec::new(),
+            pending_model_generation: 0,
             session_bindings: HashMap::new(),
             pending_rebind: HashMap::new(),
             origins: HashMap::new(),
@@ -870,6 +939,10 @@ impl State {
             spawn_requests: HashMap::new(),
             pending_branch_seeds: HashMap::new(),
             awakening: HashMap::new(),
+            provider_switches: HashMap::new(),
+            rewind_deliveries: HashMap::new(),
+            file_restore_roots: HashSet::new(),
+            stopping: HashSet::new(),
             turns: HashMap::new(),
             last_broadcast_state: HashMap::new(),
             tracked_sessions: HashMap::new(),
@@ -883,9 +956,14 @@ impl State {
             ),
             mirror_titles: cadre_daemon_support::mirror_title::MirrorTitleSet::default(),
             mirror_entries: cadre_daemon_support::mirror_entry::MirrorEntrySet::default(),
+            turn_attributions: cadre_daemon_support::turn_attribution::TurnAttributionSet::with_cap(
+                deps_attribution_cap,
+            ),
+            attribution_writes: None,
             meta_save_gate: Arc::new(tokio::sync::Mutex::new(())),
             session_meta_writable: true,
             stopping_all: false,
+            vendors_updating: HashSet::new(),
             next_epoch: 0,
             next_generation: 0,
             out: Vec::new(),
@@ -1056,6 +1134,39 @@ impl State {
         );
     }
 
+    /// A take-over refused for a reason a client acts on: `takeover` names it (`stopFailed`, the
+    /// process would not stop gracefully and a forced stop can end it; `stopInProgress`, another
+    /// take-over is already stopping it), and `answers` is the refused command's `clientMsgId`, so
+    /// the client that sent it - and only that one - stops waiting.
+    pub fn reply_takeover_refusal(
+        &mut self,
+        ctx: &ReplyContext,
+        session_id: &str,
+        message: &str,
+        takeover: Option<&str>,
+        answers: &str,
+    ) {
+        let ts = self.now();
+        let mut data = json!({ "message": message });
+        if let Some(reason) = takeover {
+            data["takeover"] = json!(reason);
+        }
+        self.reply(
+            ctx,
+            DaemonEvent::SessionEvent(SessionEvent {
+                r#type: SessionEvent::TYPE.to_string(),
+                session_id: session_id.to_string(),
+                seq: OUT_OF_BAND_SEQ,
+                ts,
+                event: SessionEventEvent {
+                    kind: EventKind::Error,
+                    data: Some(data),
+                },
+                request_id: Some(answers.to_string()),
+            }),
+        );
+    }
+
     pub fn take_spawn_request(&mut self, session_id: &str) -> Option<String> {
         self.spawn_requests.remove(session_id)
     }
@@ -1117,6 +1228,27 @@ impl State {
             .get(session_id)
             .cloned()
             .unwrap_or_else(|| session_id.to_string())
+    }
+
+    /// The key a session's delivered turns are remembered under: its vendor and the vendor's own id
+    /// for the conversation (#1133).
+    ///
+    /// The live agent's id first — a CADRE-spawned Codex session knows its thread id only from the
+    /// agent — then the mirror's resume id, then the session id itself, which *is* the native id for
+    /// a Claude session and for a mirror. That is what makes the key survive a restart: the
+    /// rediscovered mirror is registered under the same native id the delivery was recorded with.
+    pub fn attribution_key(&self, session_id: &str) -> Option<(String, String)> {
+        let vendor = self.summaries.get(session_id)?.vendor;
+        let native = self
+            .sessions
+            .get(session_id)
+            .or_else(|| self.closing.get(session_id))
+            .and_then(Session::vendor_session_id)
+            .unwrap_or_else(|| self.native_id_of(session_id));
+        Some((
+            cadre_daemon_support::mirror_entry::vendor_key(vendor).to_string(),
+            native,
+        ))
     }
 
     /// The session id behind a **parent's native id**, for a subagent transcript naming its parent.
@@ -1197,7 +1329,30 @@ impl State {
     }
 
     /// Does this daemon hold a conversation row for the session — the second, independent axis.
-    fn is_tracked(&self, session_id: &str) -> bool {
+    pub(crate) fn provider_suspended(&self, session_id: &str) -> bool {
+        // An unreadable table may contain a suspension; never implicitly resume through it.
+        !self.session_meta_writable
+            || self
+                .summaries
+                .get(session_id)
+                .is_some_and(|summary| self.file_restore_busy(&summary.cwd))
+            || self
+                .summaries
+                .get(session_id)
+                .is_some_and(|s| s.suspension.is_some())
+            || self
+                .session_meta
+                .get(session_id)
+                .is_some_and(|r| r.suspension.is_some())
+    }
+
+    pub(crate) fn file_restore_busy(&self, _cwd: &str) -> bool {
+        // Launch admission is global too. Refuse new inputs briefly rather than resolving
+        // arbitrary filesystem aliases while holding the session-state lock.
+        !self.file_restore_roots.is_empty()
+    }
+
+    pub(crate) fn is_tracked(&self, session_id: &str) -> bool {
         if self.origins.get(session_id) == Some(&Origin::Spawned) {
             return true;
         }
@@ -1279,6 +1434,9 @@ impl State {
         }
         let record = self.session_meta.get(&summary.session_id);
         summary.done = record.filter(|record| record.done).map(|_| true);
+        summary.suspension = record
+            .and_then(|record| record.suspension.as_deref())
+            .and_then(|json| serde_json::from_str(json).ok());
         // What it was branched from (#1027), when a restart rebuilt the row: the branch wrote it
         // once, and a stored value that no longer parses is dropped rather than shown half-read.
         if summary.branched_from.is_none() {
@@ -1698,11 +1856,12 @@ impl State {
     pub fn register(
         &mut self,
         session_id: &str,
-        summary: SessionSummary,
+        mut summary: SessionSummary,
         started: StartedAgent,
         binding_id: Option<String>,
         resumed: Option<(i64, Vec<Buffered>)>,
     ) {
+        self.apply_session_meta(&mut summary);
         self.summaries.insert(session_id.to_string(), summary);
         if let Some(binding_id) = binding_id {
             self.session_bindings
@@ -1730,6 +1889,7 @@ impl State {
                 ..SessionOptions::default()
             },
         );
+        self.invalidate_input(session_id);
         self.sessions.insert(session_id.to_string(), session);
         if resumed.is_none() {
             // The success half of the spawn correlation. Consumed here for the same reason a refusal
@@ -1818,9 +1978,31 @@ impl State {
                         // task sees every one of them; and this task is already `async`, where
                         // `with_state`'s own callers include a PTY reader thread with no runtime to
                         // spawn onto.
-                        inner.with_state(|state| {
+                        let settled = event.kind == EventKind::Status
+                            && event
+                                .data
+                                .get("phase")
+                                .and_then(Value::as_str)
+                                .is_some_and(|phase| SETTLED_PHASES.contains(&phase));
+                        let bogus = inner.with_state(|state| {
                             state.on_agent_event(&session_id, epoch, event);
+                            state.track_native_id(&session_id, epoch, settled)
                         });
+                        // Our own transcript, adopted by discovery before the agent named it: one
+                        // conversation listed twice. Retired off this task, because `stop` awaits.
+                        if let Some(bogus) = bogus {
+                            let manager = crate::manager::SessionManager {
+                                inner: Arc::clone(&inner),
+                            };
+                            tokio::spawn(async move { manager.stop(&bogus).await });
+                        }
+                        if settled {
+                            crate::manager::SessionManager {
+                                inner: Arc::clone(&inner),
+                            }
+                            .checkpoint_after(&session_id)
+                            .await;
+                        }
                         // Awaited, not spawned: two flushes of one session must not overlap, and
                         // the next event of the stream can wait for a send this stream's own
                         // settle asked for.
@@ -1870,6 +2052,90 @@ impl State {
         });
     }
 
+    /// True if a transcript with this id should NOT be discovered. See
+    /// [`crate::SessionManager::is_claimed`]; here so that registering a mirror can ask it under the
+    /// same lock that registers it (#1476).
+    pub(crate) fn is_claimed(&self, id: &str) -> bool {
+        self.origins.get(id) == Some(&Origin::Spawned)
+            || self.claimed_native_ids.contains(id)
+            || self.taken_over.contains(id)
+            /*
+                The live agents, asked rather than remembered.
+
+                `claimed_native_ids` is written in `ops::spawn`, from `vendor_session_id()` read
+                the instant the agent starts, and again by `track_native_id` after each event
+                (#1476) -- but a vendor that mints its id *after* start returns `None` at the
+                first, and the second runs only once the pump has seen an event. Codex always does; Claude does
+                until its first message. So the set is empty for exactly the sessions this needs
+                to protect, and discovery then adopts our own transcript as a second session:
+                one row CADRE spawned, one row CADRE found, the same conversation twice.
+
+                Asking the agents closes it because of how the file is named. A transcript is
+                `<native id>.jsonl`, so discovery cannot see one before the id exists -- and
+                once it exists, the agent that minted it can be asked. What remains is the
+                sliver between the vendor writing the file and our adapter observing the id,
+                which is a race between two reads of the same fact rather than a window with no
+                fact in it.
+
+                A scan rather than an index: `sessions` is bounded by what one machine runs, and
+                an index would be a second copy of the answer with its own staleness -- which is
+                precisely what `claimed_native_ids` turned out to be.
+            */
+            || self
+                .sessions
+                .values()
+                .any(|session| session.vendor_session_id().as_deref() == Some(id))
+    }
+
+    /// Follow the id the agent files its transcript under, and get the `artifact` row written.
+    ///
+    /// **#1476.** The row linking a conversation to its transcript was written by the capture loop
+    /// alone, ten seconds after a spawn and only if the transcript could be found under the id the
+    /// daemon *expected*. A Claude chat whose CLI chose its own id never got one: discovery listed
+    /// the transcript as somebody else's conversation, and history and a provider switch found no
+    /// transcript. Run after every event, because the agent states its id in the stream (Claude's
+    /// `system/init`, Codex's thread start), so this is the earliest the daemon can know it.
+    ///
+    /// Learning a new id records it on the conversation, claims it from discovery, and wakes the
+    /// capture loop, whose pass files the row. A settled turn wakes it too while the row is still
+    /// missing — the first turn is when the vendor's file exists for certain. Returns a mirror that
+    /// discovery registered for this same transcript before the id was known, to be retired.
+    pub(crate) fn track_native_id(
+        &mut self,
+        session_id: &str,
+        epoch: u64,
+        settled: bool,
+    ) -> Option<String> {
+        let native = self
+            .sessions
+            .get(session_id)
+            .filter(|session| session.epoch == epoch)?
+            .vendor_session_id()?;
+        let live = self.conversation_of.get_mut(session_id)?;
+        let learned = live.native_session_id.as_deref() != Some(native.as_str());
+        if learned {
+            live.native_session_id = Some(native.clone());
+        }
+        let missing = live.artifact_filed.as_deref() != Some(native.as_str());
+        // **Newly claimed, not newly learned, is what retires a mirror.** A timed capture pass reads
+        // the agent's id too and writes it onto the conversation, so it can get there before this
+        // does — and then `learned` is false here for ever. Only this function and the spawn claim
+        // an id, and the spawn retires its own mirror (`start_managed`), so the first claim is the
+        // one moment that always comes. (Raised by an independent review.)
+        let newly_claimed = self.claimed_native_ids.insert(native.clone());
+        if missing && (learned || newly_claimed || settled) {
+            if let Some(capture) = self.captures.get(session_id) {
+                capture.poke();
+            }
+        }
+        if !newly_claimed || native == session_id {
+            return None;
+        }
+        let discovered = self.origins.get(&native) == Some(&Origin::Discovered)
+            && (self.sessions.contains_key(&native) || self.deferred_mirrors.contains_key(&native));
+        discovered.then_some(native)
+    }
+
     fn on_agent_event(
         &mut self,
         session_id: &str,
@@ -1877,20 +2143,85 @@ impl State {
         event: crate::adapter::NormalizedEvent,
     ) {
         let now = self.now();
+        /*
+          **The agent read a steer (#1443).** Consumed here, in stream order, so the steer's
+          `user_message` is numbered exactly where it landed: after the tool result before it and
+          ahead of the tool call it changed. The status itself never reaches the wire.
+        */
+        if event.kind == EventKind::Status
+            && event.data.get("phase").and_then(Value::as_str)
+                == Some(cadre_protocol::lifecycle::STEER_DELIVERED_PHASE)
+        {
+            if self
+                .sessions
+                .get(session_id)
+                .is_some_and(|s| s.epoch == epoch)
+            {
+                let started_turn = event
+                    .data
+                    .get(cadre_protocol::lifecycle::STEER_STARTED_TURN_KEY)
+                    .and_then(Value::as_bool)
+                    == Some(true);
+                if let Some(id) = event
+                    .data
+                    .get(cadre_protocol::lifecycle::STEER_ID_KEY)
+                    .and_then(Value::as_str)
+                {
+                    self.deliver_steer(session_id, id, started_turn);
+                }
+            }
+            return;
+        }
         // Before the session is borrowed: the check below needs it, and it is a read of `deps`.
         let prompts_revision = self.prompts_revision();
+        // Also before the borrow, and only for the one kind it serves.
+        let attribution_key = if event.kind == EventKind::UserMessage {
+            self.attribution_key(session_id)
+        } else {
+            None
+        };
         let Some(session) = self.sessions.get_mut(session_id) else {
             return;
         };
         if session.epoch != epoch {
             return;
         }
+        // An interrupted turn's late `result`: dropped once a round has replaced that turn, and
+        // otherwise applied without the mark, which is not part of the wire. See `InterruptedTurn`.
+        let mut event = event;
+        let mark = event
+            .data
+            .as_object_mut()
+            .and_then(|data| data.remove(cadre_protocol::lifecycle::INTERRUPTED_TURN_KEY));
+        if let Some(mark) = mark {
+            // A later message reached the agent, so its round is open. Anything else — `stopped`, or a
+            // value this build does not know — is decided from this daemon's own rounds.
+            let superseded =
+                mark.as_str() == Some(cadre_protocol::lifecycle::INTERRUPTED_TURN_SUPERSEDED);
+            if superseded || session.interrupted_turn == crate::session::InterruptedTurn::Replaced {
+                return;
+            }
+        }
         // `now` stays the *observation* time, and the two readings are deliberately not merged.
         // `from_agent` ages the pending-author ledger, which is a fact about this daemon's own
         // clock — feeding it a stamp from a week-old transcript line would expire (or refuse to
         // expire) parked identities against a time that has nothing to do with when they were
         // parked.
-        let data = session.from_agent(event.kind, event.data, &now);
+        let mut data = session.from_agent(event.kind, event.data, &now);
+        // **A turn rebuilt from the vendor's transcript gets its attribution back (#1133).** The
+        // tail's `user_message` carries the words and nothing about who called CADRE's API; the row
+        // written when this daemon delivered the turn does. Only an event that names no author is
+        // filled in, so a live terminal's parked author (above) and anything an agent stamped itself
+        // are never rewritten.
+        if let Some((vendor, native)) = &attribution_key {
+            self.turn_attributions.recover(
+                vendor,
+                native,
+                &mut data,
+                event.occurred_at.as_deref(),
+                &mut session.attributed_rows,
+            );
+        }
         // **Issue #455.** The event's `ts` is when the thing happened, and for a replayed
         // transcript the vendor's own line says so — see `NormalizedEvent::occurred_at`. `now` is
         // the fallback and not the rule, because it is right for a live adapter (arrival *is*
@@ -1937,6 +2268,20 @@ impl State {
     ) -> Option<i64> {
         let now = self.now();
         let session = self.sessions.get_mut(session_id)?;
+        // A `user_message` this daemon writes opens a round, unless it is addressed to a colleague
+        // and reaches no agent. Once one opens after a confirmed interrupt, that turn's late
+        // `result` has nothing left to settle. See `InterruptedTurn`.
+        if kind == EventKind::UserMessage
+            && session.interrupted_turn == crate::session::InterruptedTurn::Stopped
+            && data
+                .get("mentions")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+            // A steer opens no round (#1443).
+            && data.get("steer").and_then(Value::as_bool) != Some(true)
+        {
+            session.interrupted_turn = crate::session::InterruptedTurn::Replaced;
+        }
         let emitted = session.emit_event(kind, data, &now);
         let seq = emitted.seq;
         self.on_emitted(session_id, emitted);
@@ -2117,13 +2462,14 @@ impl State {
         // question. From here it is indistinguishable from a click: the same ledger entry, the same
         // `approval_resolved` naming a real person, the same delivery to the agent.
         if let Some((request_id, by, local)) = auto_allow {
-            self.resolve_decision(
+            self.resolve_decision_as(
                 session_id,
                 &request_id,
                 Decision::Allow,
                 crate::adapter::ApprovalScope::Once,
                 by,
                 local,
+                true,
             );
         }
     }
@@ -2174,6 +2520,7 @@ impl State {
         if let Some(session) = self.stream_session_mut(session_id) {
             session.activity.send_replace(update.state.clone());
         }
+        self.arm_pending_model(session_id, update);
         self.arm_queue_flush(session_id, update);
         let data = serde_json::to_value(update).expect("StateUpdateData serializes");
         self.emit_in_stream(session_id, EventKind::StateUpdate, data);
@@ -2215,7 +2562,7 @@ impl State {
         // boundary of every session.
         if !self
             .stream_session_mut(session_id)
-            .is_some_and(|s| !s.interrupting && !s.queued().is_empty())
+            .is_some_and(|s| !s.interrupting && s.has_waiting())
         {
             return;
         }
@@ -2224,6 +2571,67 @@ impl State {
         if !self.flush_due.iter().any(|id| id == session_id) {
             self.flush_due.push(session_id.to_string());
         }
+    }
+
+    /// Note that this edge ended the turn a mid-turn model pick was waiting for (#1418).
+    ///
+    /// **Every reason, unlike [`Self::arm_queue_flush`].** The queue's exclusions are about not
+    /// starting work nobody asked for; a model switch starts nothing. A Stop is exactly the moment
+    /// the next turn is decided, and an exit leaves a resting conversation, where the same command
+    /// records the choice for the next start.
+    fn arm_pending_model(&mut self, session_id: &str, update: &StateUpdateData) {
+        if update.state != SessionActivityState::Idle
+            || !self.pending_models.contains_key(session_id)
+        {
+            return;
+        }
+        if !self.model_due.iter().any(|id| id == session_id) {
+            self.model_due.push(session_id.to_string());
+        }
+    }
+
+    /// Take the sessions armed since the last call. The pump's half of [`Self::model_due`].
+    pub fn take_model_due(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.model_due)
+    }
+
+    /// Hold `model` for the end of the running turn, replacing any earlier pick, and say so.
+    pub fn park_pending_model(&mut self, session_id: &str, model: String, ctx: &ReplyContext) {
+        if let Some(summary) = self.summaries.get_mut(session_id) {
+            summary.pending_model = Some(model.clone());
+        }
+        self.pending_model_generation += 1;
+        self.pending_models.insert(
+            session_id.to_string(),
+            PendingModel {
+                model,
+                ctx: ctx.clone(),
+                generation: self.pending_model_generation,
+            },
+        );
+        self.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
+    }
+
+    /// Drop whatever pick was waiting for this session. `true` when there was one, in which case
+    /// the summary has moved and the caller owes the roster a refresh.
+    pub fn clear_pending_model(&mut self, session_id: &str) -> bool {
+        if let Some(summary) = self.summaries.get_mut(session_id) {
+            summary.pending_model = None;
+        }
+        self.pending_models.remove(session_id).is_some()
+    }
+
+    /// Drop the pick for this session only if it is still the one stamped `generation`. `true` when
+    /// it was, in which case the caller owes the roster a refresh.
+    pub fn spend_pending_model(&mut self, session_id: &str, generation: u64) -> bool {
+        if self
+            .pending_models
+            .get(session_id)
+            .is_some_and(|p| p.generation == generation)
+        {
+            return self.clear_pending_model(session_id);
+        }
+        false
     }
 
     /// Take the sessions armed since the last call. The pump's half of [`Self::flush_due`].
@@ -2245,12 +2653,26 @@ impl State {
     /// send. Several events map onto one `send` here, which is new — every other producer is one to
     /// one — so the field is read as "what the model received *for this message*", which is the
     /// only reading under which each event stays a true statement about its own author.
-    pub fn emit_queued(&mut self, session_id: &str, queued: &[QueuedMessage]) -> String {
+    ///
+    /// `reminder` is a reply-language suffix (`reply_language::suffix`) to end the turn with, when
+    /// this batch *is* the whole turn: it is appended to the last message, which declares it in its
+    /// own `fullText`/`injected`, and to the returned text.
+    pub fn emit_queued(
+        &mut self,
+        session_id: &str,
+        queued: &[QueuedMessage],
+        reminder: Option<&str>,
+    ) -> String {
         if queued.is_empty() {
             return String::new();
         }
-        let (composed, joined) = crate::queue::compose(queued);
-        for (message, part) in queued.iter().zip(&composed) {
+        let (mut composed, mut joined) = crate::queue::compose(queued);
+        if let (Some(reminder), Some(last)) = (reminder, composed.last_mut()) {
+            last.sent.push_str(reminder);
+            joined.push_str(reminder);
+        }
+        let last = composed.len() - 1;
+        for (index, (message, part)) in queued.iter().zip(&composed).enumerate() {
             // **The attribution survives the queue**, which is the ordinary path for a plugin's
             // send: the GUI always asks the daemon to queue, so a message into a busy session waits
             // here before it is logged. Dropping it would attribute the turn to the person whose
@@ -2263,17 +2685,145 @@ impl State {
                 &message.name,
                 &part.text,
                 message.plugin_origin.as_ref(),
+                message.client_msg_id.as_deref(),
+                message.reply_command_run_id.as_deref(),
             );
             if let Some(chars) = part.injected_chars() {
+                let reminded = index == last && reminder.is_some();
+                let reminder_chars = reminder
+                    .filter(|_| reminded)
+                    .map_or(0, |reminder| reminder.chars().count());
+                let mut spans = Vec::new();
+                if chars > reminder_chars {
+                    spans.push(json!({
+                        "kind": InjectedSpanKind::QueuedAttribution.as_str(),
+                        "chars": chars - reminder_chars,
+                    }));
+                }
+                if reminder_chars > 0 {
+                    spans.push(json!({
+                        "kind": InjectedSpanKind::ReplyLanguage.as_str(),
+                        "chars": reminder_chars,
+                    }));
+                }
                 data["fullText"] = json!(part.sent);
-                data["injected"] = json!([{
-                    "kind": InjectedSpanKind::QueuedAttribution.as_str(),
-                    "chars": chars,
-                }]);
+                data["injected"] = Value::Array(spans);
             }
             self.emit_session_event(session_id, EventKind::UserMessage, data);
         }
         joined
+    }
+
+    /// Remember who composed a turn that was just delivered, in memory and on disk (#1133).
+    ///
+    /// `typed` is the words as the sender wrote them — the `text` of CADRE's `user_message`, and what
+    /// the tail's normalizer gives back once it has stripped CADRE's injections — and `sent` is the
+    /// whole string the agent was handed. `attribution` is the JSON object of the turn's attribution
+    /// keys. `sent_at` is when the daemon *began* the send, captured before the await, so the vendor's
+    /// own record of the turn is dated at or after it — see `turn_attribution::SKEW_BEFORE_MS`.
+    ///
+    /// Called once the send has succeeded: a refused send never reached the transcript, and a Codex
+    /// thread id the key needs is known only once the agent has accepted a turn. The write goes to
+    /// the one writer task in delivery order, so the table's insertion order — what its cap evicts
+    /// by — is the set's; [`crate::SessionManager::stop_all`] drains it.
+    pub(crate) fn remember_turn_attribution(
+        &mut self,
+        session_id: &str,
+        typed: &str,
+        sent: &str,
+        attribution: &str,
+        sent_at: &str,
+    ) {
+        use cadre_daemon_support::turn_attribution::{text_hash, TurnAttributionRecord};
+        let Some((vendor, native_session_id)) = self.attribution_key(session_id) else {
+            return;
+        };
+        let record = TurnAttributionRecord {
+            vendor,
+            native_session_id,
+            text_hash: text_hash(typed),
+            sent_hash: text_hash(sent),
+            sent_at: sent_at.to_string(),
+            attribution: attribution.to_string(),
+        };
+        self.turn_attributions.insert(record.clone());
+        if let Some(writer) = self.attribution_writer() {
+            let _ = writer.send(AttributionWrite::Put(record));
+        }
+    }
+
+    /// The one task that writes remembered attributions, started on first use. `None` when this
+    /// daemon has nowhere to keep them.
+    pub(crate) fn attribution_writer(
+        &mut self,
+    ) -> Option<tokio::sync::mpsc::UnboundedSender<AttributionWrite>> {
+        if let Some(writer) = &self.attribution_writes {
+            return Some(writer.clone());
+        }
+        let store = self.deps.turn_attribution_store.clone()?;
+        let cap = self.deps.turn_attribution_cap;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AttributionWrite>();
+        tokio::spawn(async move {
+            while let Some(write) = rx.recv().await {
+                match write {
+                    AttributionWrite::Put(record) => {
+                        if let Err(err) = store.put(&record, cap).await {
+                            eprintln!(
+                                "[cadre] who composed a turn could not be remembered ({err})"
+                            );
+                        }
+                    }
+                    AttributionWrite::Drained(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        self.attribution_writes = Some(tx.clone());
+        Some(tx)
+    }
+
+    /// The agent read the steer queued as `id`: take it out of the queue and log it (#1443).
+    ///
+    /// Logged with `steer: true`, which the lifecycle reads as starting nothing — the turn it
+    /// steered is still the one running, and its one `result` settles it. `started_turn` is the
+    /// agent telling us the turn had ended first and it took the message as the next turn's prompt;
+    /// that is an ordinary message, which opens a round like any other. Attribution travels as for
+    /// every turn this daemon writes (#1110). No-op for an id no longer queued.
+    pub fn deliver_steer(&mut self, session_id: &str, id: &str, started_turn: bool) {
+        let Some(message) = self
+            .sessions
+            .get_mut(session_id)
+            .and_then(|s| s.take_queued(id))
+        else {
+            return;
+        };
+        self.finish_input(message.input_delivery.as_ref(), true);
+        let mut data = crate::automation::user_message_author(
+            &message.user_id,
+            &message.name,
+            &message.text,
+            message.plugin_origin.as_ref(),
+            message.client_msg_id.as_deref(),
+            message.reply_command_run_id.as_deref(),
+        );
+        if !started_turn {
+            data["steer"] = json!(true);
+        }
+        // The agent has read it, so it is in the vendor's transcript as its own turn (#1133).
+        // Dated from when it was queued: a steer is handed to the agent the moment it is queued, so
+        // that is when the send began.
+        if let Some(attribution) = cadre_daemon_support::turn_attribution::attribution_of(&data) {
+            self.remember_turn_attribution(
+                session_id,
+                &message.text,
+                &message.text,
+                &attribution,
+                &message.at,
+            );
+        }
+        self.emit_session_event(session_id, EventKind::UserMessage, data);
+        self.emit_queue_state(session_id);
     }
 
     /// Publish this session's send queue. No-op when the session is gone.
@@ -2340,6 +2890,9 @@ impl State {
                     text: message.text.clone(),
                     at: message.at.clone(),
                     plugin_origin: message.plugin_origin.clone(),
+                    reply_command_run_id: message.reply_command_run_id.clone(),
+                    steering: message.steering.then_some(true),
+                    client_msg_id: message.client_msg_id.clone(),
                 })
                 .collect(),
         })
@@ -2438,6 +2991,7 @@ impl State {
                     prompts,
                     vendor,
                 ),
+                can_steer: Some(session.agent.can_steer()),
             },
             revision,
         ))
@@ -2528,6 +3082,7 @@ impl State {
         if known != Some(epoch) {
             return None;
         }
+        self.invalidate_input(session_id);
         // The CLI exited on its own — a human typing `/exit`, or a crash. Nothing else would retire
         // its terminal: `stop` is what disposes bridges, and a client that never calls it would be
         // left with a bridge holding subscribers for a process that is gone, and a spinner animating
@@ -2692,6 +3247,25 @@ impl State {
         by: Viewer,
         local: bool,
     ) -> bool {
+        self.resolve_decision_as(session_id, request_id, decision, scope, by, local, false)
+    }
+
+    /// [`Self::resolve_decision`], saying on the record whether anybody was asked.
+    ///
+    /// `automatic` is the gate answering in no-approval mode: `approval_resolved` carries
+    /// `automatic: true`, which a renderer files below the default log level with its request
+    /// (#1417). The ledger, the delivery and the name are exactly a click's.
+    #[allow(clippy::too_many_arguments)] // `resolve_decision`'s six, plus the one fact it records.
+    fn resolve_decision_as(
+        &mut self,
+        session_id: &str,
+        request_id: &str,
+        decision: Decision,
+        scope: crate::adapter::ApprovalScope,
+        by: Viewer,
+        local: bool,
+        automatic: bool,
+    ) -> bool {
         let Some(session) = self.sessions.get(session_id) else {
             return false;
         };
@@ -2739,6 +3313,7 @@ impl State {
                 crate::adapter::ApprovalScope::Once => ApprovalResolvedDataScope::Once,
                 crate::adapter::ApprovalScope::Session => ApprovalResolvedDataScope::Session,
             },
+            automatic: automatic.then_some(true),
         });
         self.emit_session_event(session_id, EventKind::ApprovalResolved, data);
         self.cancel_escalation(session_id, request_id);
@@ -3277,6 +3852,15 @@ pub(crate) fn state_key(state: SessionState, occupant: Option<&SessionOccupant>)
 /// boundary: it is broadcast in `session.lifecycle`, replied to in `session.list.result`, and read
 /// by the relay forwarder. Redacting at each of those is three places to forget; redacting where
 /// the value is written down is one.
+/// One entry of [`State::pending_models`].
+#[derive(Clone)]
+pub struct PendingModel {
+    pub model: String,
+    pub ctx: ReplyContext,
+    /// See [`State::pending_model_generation`].
+    pub generation: u64,
+}
+
 pub(crate) fn apply_binding(
     summary: &mut SessionSummary,
     conversation_id: &str,
@@ -3284,6 +3868,7 @@ pub(crate) fn apply_binding(
 ) {
     summary.conversation_id = Some(conversation_id.to_string());
     summary.mode = Some(binding.mode);
+    summary.profile_id.clone_from(&binding.profile_id);
     summary.model.clone_from(&binding.model);
     // The one field here whose flattening is a *security* requirement rather than a saved round
     // trip: this function runs on every spawn and every rebind, so it is what makes a session
@@ -3417,13 +4002,25 @@ pub const FS_WRITES_DISABLED_PHASE: &str = "fs_writes_disabled";
 /// a folder is too broad for both or for neither.
 #[must_use]
 pub fn fs_write_root_refusal(cwd: &str, home: &std::path::Path) -> Option<&'static str> {
+    fs_write_root_refusal_with(
+        cwd,
+        &cadre_daemon_support::projects::root_guard::RootGuard::new(home),
+    )
+}
+
+/// [`fs_write_root_refusal`] against a guard the caller built once, for judging many cwds in a row.
+#[must_use]
+pub fn fs_write_root_refusal_with(
+    cwd: &str,
+    guard: &cadre_daemon_support::projects::root_guard::RootGuard,
+) -> Option<&'static str> {
     let cwd = std::path::Path::new(cwd);
     // A relative cwd names no folder here, and the authorizer grants nothing for one either. Judged
     // as spelled it would collapse to the empty path, which `over_broad_root` reads as a root.
     if !cwd.is_absolute() {
         return None;
     }
-    cadre_daemon_support::projects::root_guard::over_broad_root(cwd, home)
+    guard.refusal(cwd)
 }
 
 /// How a self-asserted decider is written into the record: the claimed name with this after it.
@@ -3471,6 +4068,7 @@ pub(crate) fn discovered_summary(
         machine_id: machine_id.to_string(),
         vendor,
         cwd: cwd.to_string(),
+        profile_id: None,
         // **Supplied by the caller, and it used to be hardcoded `Running`.** Discovery knows the
         // transcript's mtime and the idle window, so it can answer this before the row is ever
         // published; hardcoding meant every discovered conversation went out live and was walked
@@ -3526,6 +4124,8 @@ pub(crate) fn discovered_summary(
         // no mode to report — which is what `mirror` was pretending to be.
         mode: None,
         model: None,
+        pending_model: None,
+        model_switch_defers: Some(true),
         endpoint: None,
         conversation_id: None,
         repo_root: repo_root(cwd),
@@ -3545,6 +4145,7 @@ pub(crate) fn discovered_summary(
         spawn_source_detail: None,
         automated: None,
         branched_from: None,
+        suspension: None,
     }
 }
 
@@ -3564,6 +4165,7 @@ pub(crate) fn spawned_summary(
         machine_id: machine_id.to_string(),
         vendor,
         cwd: cwd.to_string(),
+        profile_id: None,
         status: SessionStatus::Running,
         // Filled in by `apply_binding` a few lines after every call to this function, from the
         // binding the spawn actually produced. Left out here rather than taken as a ninth argument:
@@ -3591,6 +4193,8 @@ pub(crate) fn spawned_summary(
         title_pending: None,
         mode: Some(mode),
         model,
+        pending_model: None,
+        model_switch_defers: Some(true),
         endpoint: None,
         conversation_id: None,
         repo_root: repo_root(cwd),
@@ -3606,6 +4210,7 @@ pub(crate) fn spawned_summary(
         spawn_source_detail: None,
         automated: None,
         branched_from: None,
+        suspension: None,
     }
 }
 

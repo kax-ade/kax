@@ -6,6 +6,8 @@ import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import type { EnrolmentDeps } from "../relay/enrolment.js";
+import { PlatformProvider } from "../platform/context.js";
+import { tauriPlatform, webPlatform, type Platform } from "../platform/index.js";
 import { SignInDialog } from "./SignInDialog.js";
 
 /**
@@ -32,6 +34,8 @@ function enrolmentDeps(overrides: Partial<EnrolmentDeps> = {}): EnrolmentDeps {
     fetchDevices: vi.fn(async () => []),
     sealUskForDevice: vi.fn(() => ({ wrap: "sealed" })),
     postRecoveryWrap: vi.fn(async () => undefined),
+    adoptPasswordWrap: vi.fn(async () => undefined),
+    certifySelf: vi.fn(async () => undefined),
     ...overrides,
   } as EnrolmentDeps;
 }
@@ -54,22 +58,24 @@ function relayFetch(): typeof fetch {
   }) as unknown as typeof fetch;
 }
 
-function renderDialog(props: Partial<Parameters<typeof SignInDialog>[0]> = {}) {
+function renderDialog(props: Partial<Parameters<typeof SignInDialog>[0]> = {}, platform?: Platform) {
   const store = createSessionStore();
   const controller = { switchContext: vi.fn(async () => {}) } as unknown as Controller;
   const onSignedIn = vi.fn();
   const onPersist = vi.fn();
   render(
-    <AppProvider value={{ store, controller }}>
-      <SignInDialog
-        onClose={() => {}}
-        onSignedIn={onSignedIn}
-        onPersist={onPersist}
-        fetchImpl={relayFetch()}
-        enrolmentDeps={enrolmentDeps()}
-        {...props}
-      />
-    </AppProvider>,
+    <PlatformProvider value={platform}>
+      <AppProvider value={{ store, controller }}>
+        <SignInDialog
+          onClose={() => {}}
+          onSignedIn={onSignedIn}
+          onPersist={onPersist}
+          fetchImpl={relayFetch()}
+          enrolmentDeps={enrolmentDeps()}
+          {...props}
+        />
+      </AppProvider>
+    </PlatformProvider>,
   );
   return { onSignedIn, onPersist, store };
 }
@@ -99,6 +105,34 @@ async function signIn(): Promise<void> {
  * self-hosted build, which is exactly the path that is *not* changing.
  */
 const OFFICIAL = "https://official.test";
+
+it("carries the browser-approved key into enrollment and shows a passwordless recovery code", async () => {
+ let approvedKey = "";
+ const fetchImpl: typeof fetch = async (input, init) => {
+  const path = new URL(String(input)).pathname;
+  if (path === "/auth/device/start") approvedKey = JSON.parse(String(init?.body)).devicePublicKey;
+  const bodies: Record<string, unknown> = {
+   "/version": { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" },
+   "/auth/config": { emailVerificationRequired: false, localLoginEnabled: false, clerkEnabled: true },
+   "/auth/challenge": { challengeId: "proof", nonce: Buffer.alloc(32, 7).toString("base64") },
+   "/auth/device/start": { deviceCode: "device-secret", userCode: "ABCD1234", verificationUrl: OFFICIAL+"/device?user_code=ABCD1234", interval: 1, expiresAt: new Date(Date.now()+60000).toISOString() },
+   "/auth/device/poll": { status: "ok", token: "tok", refreshToken: "rt", userId: "u1", deviceId: "d1" },
+  };
+  if (!(path in bodies)) throw new Error("unexpected request: "+path);
+  return new Response(JSON.stringify(bodies[path]));
+ };
+ const deps = enrolmentDeps();
+ const openExternal = vi.fn(async () => {});
+ const { onPersist } = renderDialog({ officialRelayUrl: OFFICIAL, fetchImpl, enrolmentDeps: deps }, { ...webPlatform, openExternal });
+ fireEvent.click(await screen.findByRole("button", { name: "Continue with AlayaLab account" }));
+ await waitFor(() => expect(onPersist).toHaveBeenCalled(), { timeout: 3000 });
+ expect(openExternal).toHaveBeenCalledWith(OFFICIAL+"/device?user_code=ABCD1234");
+ expect(approvedKey).not.toBe("");
+ expect(vi.mocked(deps.registerDevice).mock.calls[0]?.[2].publicKey).toBe(approvedKey);
+ expect(onPersist.mock.calls[0]?.[0].publicKey).toBe(approvedKey);
+ expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeTruthy();
+ expect(deps.adoptPasswordWrap).not.toHaveBeenCalled();
+});
 
 describe("SignInDialog relay choice", () => {
   it("opens on the official relay's own sign-in, with no chooser in front of it", async () => {
@@ -337,7 +371,7 @@ describe("SignInDialog relay choice", () => {
      * a network round trip long, which is exactly long enough to click something.
      */
     let release: (() => void) | undefined;
-    renderDialog({
+    const { onSignedIn } = renderDialog({
       officialRelayUrl: OFFICIAL,
       enrolmentDeps: enrolmentDeps({
         registerDevice: vi.fn(async () => {
@@ -356,7 +390,7 @@ describe("SignInDialog relay choice", () => {
     expect(screen.queryByRole("button", { name: "Use a custom relay" })).toBeNull();
 
     release?.();
-    await waitFor(() => expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeDefined());
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalled());
     expect(screen.queryByRole("button", { name: "Use a custom relay" })).toBeNull();
   });
 });
@@ -369,21 +403,51 @@ describe("SignInDialog", () => {
    */
   beforeEach(() => localStorage.clear());
 
-  it("saves the server before showing the one-time recovery code", async () => {
+  it("finishes a first sign-in without showing a recovery code, keeping the root", async () => {
     /*
-     * The relay has already committed the provisioning by the time this screen appears. If the
-     * server is only written down after "I saved it", closing the dialog here loses the device
-     * key and the USK while the server still believes recovery is set up -- so the next sign-in
-     * asks for a code that was never recorded. A dismissed dialog must not be able to do that.
+     * #980: the root is still provisioned and persisted -- certificates and archive wraps need it
+     * -- but there is no "save your recovery code" screen. The server is persisted before the
+     * sign-in completes, for the reason the persist ordering has always had.
      */
     const { onPersist, onSignedIn } = renderDialog();
 
     await signIn();
 
-    await waitFor(() => expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeDefined());
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalled());
     expect(onPersist).toHaveBeenCalledTimes(1);
     expect(onPersist.mock.calls[0][0]).toMatchObject({ usk: "USK", recoverySecretKey: "RSK" });
-    // Not yet finished: the code is still on screen and unacknowledged.
+    // Persisted *before* the sign-in completes, so a dismissed dialog cannot lose the root.
+    expect(onPersist.mock.invocationCallOrder[0]).toBeLessThan(onSignedIn.mock.invocationCallOrder[0]!);
+    expect(screen.queryByText("ABCD-EFGH-JKLM-NPQR")).toBeNull();
+    expect(screen.queryByText("Save your recovery code")).toBeNull();
+  });
+
+  it.each([
+    { name: "the browser build", platform: webPlatform, kind: "web" },
+    { name: "the desktop app", platform: tauriPlatform, kind: "desktop" },
+  ] as const)("registers $name as a $kind device", async ({ platform, kind }) => {
+    // The device list shows `name || kind`, so a browser tab registered as "desktop" reads as a
+    // second desktop the user does not recognise. The kind comes from the page's platform.
+    const deps = enrolmentDeps();
+    const { onSignedIn } = renderDialog({ officialRelayUrl: "", enrolmentDeps: deps }, platform);
+
+    await signIn();
+
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalled());
+    expect(deps.registerDevice).toHaveBeenCalledWith(
+      "https://relay.test", "tok", expect.anything(), expect.anything(), kind,
+    );
+  });
+
+  it("shows the recovery code when the password could not be made to unlock the root", async () => {
+    const { onPersist, onSignedIn } = renderDialog({
+      enrolmentDeps: enrolmentDeps({
+        adoptPasswordWrap: vi.fn(async () => { throw new Error("no root-wrap route"); }),
+      }),
+    });
+    await signIn();
+    await waitFor(() => expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeDefined());
+    expect(onPersist).toHaveBeenCalledTimes(1);
     expect(onSignedIn).not.toHaveBeenCalled();
   });
 
@@ -559,12 +623,13 @@ describe("SignInDialog", () => {
     const deps = enrolmentDeps();
     const store = createSessionStore();
     const controller = { switchContext: vi.fn(async () => {}) } as unknown as Controller;
+    const onSignedIn = vi.fn();
     render(
       <React.StrictMode>
         <AppProvider value={{ store, controller }}>
           <SignInDialog
             onClose={() => {}}
-            onSignedIn={vi.fn()}
+            onSignedIn={onSignedIn}
             onPersist={vi.fn()}
             fetchImpl={relayFetch()}
             enrolmentDeps={deps}
@@ -576,6 +641,6 @@ describe("SignInDialog", () => {
     await signIn();
 
     await waitFor(() => expect(deps.registerDevice).toHaveBeenCalled());
-    await waitFor(() => expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeDefined());
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalled());
   });
 });

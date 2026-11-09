@@ -52,6 +52,9 @@ pub const USAGE: &str = r#"usage:
   cadre daemon logs [--lines <n>] [--follow] [--json]
     a daemon started this way outlives this command, and nothing supervises it: if it dies,
     it stays dead until someone starts another one — unless login auto-start is enabled.
+    --wait (default 15000) bounds how long start and restart wait for it to answer. One that
+    has not answered by then is still starting: the command exits 0 and reports `starting`,
+    and `cadre daemon status` tells you when it is up.
   cadre daemon mirror [on|off] [--json]
     read or set whether the daemon adopts Claude and Codex conversations you started in your
     own terminal, read-only. On by default. Written to config.json and read when a daemon
@@ -65,7 +68,7 @@ pub const USAGE: &str = r#"usage:
     logon and retries a failed start, but does not restart one that dies later.
   cadre login <relay-url> [--name <display-name>]
     sign in as a human: approve the device code in the browser this opens.
-  cadre login <relay-url> --key <auth-key> [--name <machine-name>] [--machine-only]
+  cadre login <relay-url> --key <auth-key> [--name <machine-name>] [--machine-only | --account <account-id>]
     enrol this machine into the workspace the auth key was minted for, and join that workspace
     yourself. Sign in with the line above first: redeeming the key is what makes you a member,
     and it is single-use. --machine-only skips the membership half, for a headless machine.
@@ -74,7 +77,7 @@ pub const USAGE: &str = r#"usage:
     keypair (archive grants are sealed to it), this machine's relay binding, and every running
     session. Name a relay to pick which account on a machine holding several.
   cadre bindings
-  cadre machine add [<relay-url>] [--workspace <id|name>] [--name <machine-name>] [--key-stdin] [--json]
+  cadre machine add [<relay-url>] [--workspace <id|name>] [--name <machine-name>] [--key-stdin] [--account <account-id>] [--json]
     add the machine you are on to a workspace, in one command: it mints the enrollment key and
     spends it here, so no key is ever printed or passed as an argument. Minting needs owner or
     admin; a member is handed a key by somebody who has it and pipes it in with --key-stdin,
@@ -84,15 +87,15 @@ pub const USAGE: &str = r#"usage:
   cadre accounts upsert
     the credential store the desktop app reads. `upsert` takes one account as JSON on stdin,
     never as an argument: a command line is readable by every process on the machine.
-  cadre invite [--workspace <id|name>] [--role admin|member|viewer] [--uses <n>] [--ttl <30m|2h|7d>] [--name <label>] [--url <relay-url>] [--json]
+  cadre invite [--workspace <id|name>] [--role admin|member|viewer] [--uses <n>] [--ttl <30m|2h|7d>] [--name <label>] [--url <relay-url>] [--account <account-id>] [--json]
     mint an enrollment key for a teammate's machine and print the `cadre login` line they run.
     Defaults to single-use and one hour, and the relay refuses any lifetime over 30d: the key
     is a bearer secret that travels over chat, so it expires whether or not anyone remembers.
-  cadre invite list [--workspace <id|name>] [--url <relay-url>] [--json]
-  cadre invite revoke <keyId> [--workspace <id|name>] [--url <relay-url>]
+  cadre invite list [--workspace <id|name>] [--url <relay-url>] [--account <account-id>] [--json]
+  cadre invite revoke <keyId> [--workspace <id|name>] [--url <relay-url>] [--account <account-id>]
     what to run when a key leaks. Revocation is immediate and applies to keys already handed out.
-  cadre workspaces [--url <relay-url>] [--json]
-  cadre workspaces create <name> [--url <relay-url>]
+  cadre workspaces [--url <relay-url>] [--account <account-id>] [--json]
+  cadre workspaces create <name> [--url <relay-url>] [--account <account-id>]
   cadre plugin pack <dir> [--out <file>]
     validate a package directory the way the daemon would and write it out as a .tgz, printing
     the path and the sha256 an install by URL will pin.
@@ -100,9 +103,14 @@ pub const USAGE: &str = r#"usage:
   cadre plugin list [--machine <machineId>] [--url <ws-url>]
     install a package on this machine, or list what it holds. --machine is refused for now:
     reaching another machine arrives with the plugin registry.
-  cadre ps [--url <relay-url>]
-  cadre attach <sessionId> [--url <relay-url>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]
-  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--machine <machineId>] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]
+  cadre ps [--url <relay-url>] [--account <account-id>]
+  cadre attach <sessionId> [--url <relay-url>] [--account <account-id>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]
+  cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--machine <machineId> [--account <account-id>]] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]
+    --account <account-id> acts as one of this machine's accounts (`cadre accounts list` prints
+    the ids) instead of the active one, which is the only way to choose between two accounts on
+    one relay. Every account failure exits 1 and names the account: none signed in, an active
+    account that was signed out or is ambiguous, an id this machine does not hold, and a device
+    the relay revoked.
   cadre run claude [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--name <display-name>] [-- <claude args>]
     launch the real CLI under a daemon-owned terminal and attach this one to it, so the session
     is shared from its first byte — no discovery, no take-over. Ctrl-] detaches and leaves it

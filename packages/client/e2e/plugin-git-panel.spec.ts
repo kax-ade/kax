@@ -1,5 +1,6 @@
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
+import { openSummaryCard } from "./_summary.js";
 
 const SECTION = "[data-cadre-plugin-section='cadre.git-panel:cadre.git-panel.summary']";
 
@@ -130,7 +131,8 @@ test.describe.serial("Git rows open the existing Review tab", () => {
     await page.setViewportSize({ width: 1500, height: 1000 });
     await gotoScenario(page, vendor === "codex" ? "plugin-git-panel-workbench-codex" : "plugin-git-panel-workbench");
     const summary = page.getByRole("button", { name: "Show the chat summary", exact: true });
-    if (await summary.isVisible()) await summary.click();
+    await expect(summary).toBeVisible();
+    await summary.click();
     const panel = page.locator("[data-cadre-native-panel]");
     await panel.locator(kind === "commit" ? "[data-panel-row^='session:']" : "[data-panel-row^='change:']").first().click();
     const review = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
@@ -138,4 +140,16 @@ test.describe.serial("Git rows open the existing Review tab", () => {
     await expect(review.locator("[data-review-git-scope]")).toHaveText(kind === "commit" ? /Commit/ : /Uncommitted changes/);
     await expect(review).toContainText(kind === "commit" ? "4f2a1c9" : "GitSections.tsx");
   });
+});
+
+/*
+  #1157: the card's git section is the Git plugin's alone (#1226), so an install whose plugins were
+  chosen before Git was a default must still get it -- through the settings loader's one-time add,
+  not through anybody opening the Store.
+*/
+test("an upgraded install has the Git section without opening the Store", async ({ page }) => {
+  const { panel } = await openPanel(page, "plugin-git-panel-upgraded-defaults");
+  await expect(panel.getByText("summary-git-width", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Commits by this chat", exact: true })).toBeVisible();
+  await page.screenshot({ path: "screenshots/plugin-git-panel-upgraded-defaults.png" });
 });

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 
 import { MachineCapabilitiesField, MachineModelsField } from "./binding.js";
 import { PathStyleField } from "./paths.js";
@@ -207,7 +207,7 @@ export const UplinkMentionState = z.object({
   type: z.literal("uplink.mention.state"),
   sessionId: SessionId,
   /** `userId` -> unanswered mentions, omitting anyone at zero. Keys are {@link UserId}s. */
-  pending: z.record(z.number().int().positive()),
+  pending: z.record(z.string(), z.number().int().positive()),
   /** Who sent the message that caused this change. Decoration for a future inbox view. */
   from: UserId.optional(),
 });
@@ -225,7 +225,7 @@ export const RegistryMentionState = z.object({
   type: z.literal("mention.state"),
   machineId: MachineId,
   sessionId: SessionId,
-  pending: z.record(z.number().int().positive()),
+  pending: z.record(z.string(), z.number().int().positive()),
 });
 export type RegistryMentionState = z.infer<typeof RegistryMentionState>;
 
@@ -592,6 +592,30 @@ export const MachineOwnerResponse = z.object({
    * recovery has no root at all.
    */
   upk: z.string().min(1).optional(),
+  /**
+   * The relay as one more grantee of this machine's keys (issue #980), present only when the relay
+   * holds a grant key **and** the machine's workspace is `trusted`.
+   *
+   * A daemon seals every machine and session key to it as well, so the relay can serve (re-seal) a
+   * key to any reader its own authorization admits. The daemon seals only when `workspaceId` equals
+   * the workspace its binding was enrolled into: a relay cannot volunteer itself for a machine by
+   * naming a workspace the operator never joined. Absent means "do not seal to the relay", and a
+   * daemon that held a relay grantee rotates its keys when it disappears.
+   *
+   * See `docs/superpowers/specs/2026-10-26-relay-held-keys-design.md`.
+   */
+  relayGrantee: z
+    .object({
+      /** Reserved, and never an account id: `cadre:relay`. */
+      userId: UserId,
+      /** `relay:<16 hex of sha256(publicKey)>`, so a rotated relay key writes new rows. */
+      deviceId: z.string().min(1),
+      /** The relay grant key's ed25519 public half (b64). */
+      publicKey: z.string().min(1),
+      /** The trusted workspace this machine belongs to, as the relay records it. */
+      workspaceId: z.string().min(1),
+    })
+    .optional(),
 });
 export type MachineOwnerResponse = z.infer<typeof MachineOwnerResponse>;
 
@@ -662,7 +686,7 @@ export const MachineShareRevoked = z.object({
 export type MachineShareRevoked = z.infer<typeof MachineShareRevoked>;
 
 // ---- accounts (U1) ----
-export const DeviceKind = z.enum(["cli", "desktop", "web"]);
+export const DeviceKind = z.enum(["cli", "desktop", "web", "mobile"]);
 export type DeviceKind = z.infer<typeof DeviceKind>;
 
 export const RegisterRequest = z.object({
@@ -686,6 +710,8 @@ export type RegisterResponse = z.infer<typeof RegisterResponse>;
  */
 export const AuthConfigResponse = z.object({
   emailVerificationRequired: z.boolean(),
+  localLoginEnabled: z.boolean().default(true),
+  clerkEnabled: z.boolean().default(false),
 });
 export type AuthConfigResponse = z.infer<typeof AuthConfigResponse>;
 
@@ -1122,6 +1148,12 @@ export const EnrollMachineWithKeyRequest = z.object({
   authKey: z.string().min(1),
   publicKey: z.string().min(1),
   name: z.string().min(1),
+  /**
+   * Proof that the caller holds `publicKey` (#995 §2): a challenge issued for it, signed over
+   * `cadre-key-binding:v1:enroll-machine:<publicKey>:<nonce>`. Always checked when sent; required
+   * only where the relay sets `CADRE_API_REQUIRE_ENROLL_PROOF`.
+   */
+  proof: KeyProof.optional(),
 });
 export type EnrollMachineWithKeyRequest = z.infer<typeof EnrollMachineWithKeyRequest>;
 
@@ -1640,7 +1672,12 @@ export const SessionRotateKeyEvent = z.object({
 });
 export type SessionRotateKeyEvent = z.infer<typeof SessionRotateKeyEvent>;
 
-export const ArchiveKeyWrapRecipientSchema = z.enum(["owner", "org"]);
+/**
+ * Who an archive key wrap is boxed for. `owner` and `org` are recovery keys; `relay` is the relay's
+ * grant key in a trusted workspace (#980, design note 2026-10-26 addendum A), which the relay
+ * re-seals to authorised readers on `GET /archives/{id}/contents` and never stores the re-seals.
+ */
+export const ArchiveKeyWrapRecipientSchema = z.enum(["owner", "org", "relay"]);
 export type ArchiveKeyWrapRecipient = z.infer<typeof ArchiveKeyWrapRecipientSchema>;
 
 export const ArchiveKeyWrapPostRequest = z.object({

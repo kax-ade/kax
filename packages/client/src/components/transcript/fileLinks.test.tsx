@@ -193,6 +193,116 @@ describe("FileLink", () => {
     expect(host.stat).toHaveBeenCalledTimes(1);
   });
 
+  /**
+   * A reference resolves against the cwd *and* every root, and the misses are the common case. Asked
+   * one at a time, a transcript of links is a transcript of round trips - 256 of them for the long
+   * conversation this was measured on, seconds of blank underlines on a busy daemon.
+   */
+  it("asks about every candidate at once rather than one round trip after another", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const host = hostWith({
+      scope: {
+        cwd: "/work/cadre",
+        roots: [
+          { kind: "worktree", path: "/work/a" },
+          { kind: "worktree", path: "/work/b" },
+          { kind: "project", path: "/work/c" },
+        ],
+        pathStyle: "posix",
+      },
+      stat: vi.fn(async (_machine: string, path: string) => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        inFlight -= 1;
+        return path === "/work/c/src/b.ts";
+      }),
+    });
+    const { container } = mount("src/b.ts", host);
+    await waitFor(() => expect(hasLink(container)).toBe(true));
+    // Four candidates, one answer - and they overlapped instead of queueing.
+    expect(host.stat).toHaveBeenCalledTimes(4);
+    expect(peak).toBeGreaterThan(1);
+    expect(link(container).getAttribute("data-cadre-file-link")).toBe("/work/c/src/b.ts");
+  });
+
+  it("never has more than a page's worth of stats in the air", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const names = Array.from({ length: 40 }, (_, i) => `src/f${i}.ts`);
+    const host = hostWith({
+      stat: vi.fn(async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        inFlight -= 1;
+        return true;
+      }),
+    });
+    const view = render(
+      <FileLinkProvider sessionId="s-1" host={host}>
+        {names.map((name) => (
+          <FileLink key={name} target={{ path: name }}>
+            {name}
+          </FileLink>
+        ))}
+      </FileLinkProvider>,
+    );
+    await waitFor(() => expect(view.container.querySelectorAll("[data-cadre-file-link]")).toHaveLength(names.length));
+    // Every link is answered, and the pool kept the burst bounded rather than firing all 40.
+    expect(host.stat).toHaveBeenCalledTimes(names.length);
+    expect(peak).toBeLessThanOrEqual(8);
+  });
+
+  /**
+   * The candidates are asked together, so they come back in whatever order they finish. The rule is
+   * still the sequential one - **the first candidate in resolve order that exists** - and this is
+   * the case that proves it: the later candidate answers first and is still not the answer.
+   */
+  it("keeps the earlier candidate when a later one answers first", async () => {
+    const host = hostWith({
+      scope: {
+        cwd: "/work/cadre",
+        roots: [
+          { kind: "worktree", path: "/work/near" },
+          { kind: "project", path: "/work/far" },
+        ],
+        pathStyle: "posix",
+      },
+      stat: vi.fn(async (_machine: string, path: string) => {
+        // The *later* candidate is the quick one, so answering in completion order would pick it.
+        if (path === "/work/cadre/src/b.ts") return false;
+        if (path === "/work/far/src/b.ts") return true;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return true;
+      }),
+    });
+    const { container } = mount("src/b.ts", host);
+    await waitFor(() => expect(hasLink(container)).toBe(true));
+    expect(link(container).getAttribute("data-cadre-file-link")).toBe("/work/near/src/b.ts");
+  });
+
+  it("reports unknown for the whole probe when one candidate could not be asked", async () => {
+    const host = hostWith({
+      scope: {
+        cwd: "/work/cadre",
+        roots: [{ kind: "worktree", path: "/work/a" }],
+        pathStyle: "posix",
+      },
+      stat: vi.fn(async (_machine: string, path: string) => {
+        if (path === "/work/a/src/b.ts") return undefined;
+        return false;
+      }),
+    });
+    const { container } = mount("src/b.ts", host);
+    // Neither linked (nothing confirmed) nor remembered as missing: the next reader asks again.
+    await waitFor(() => expect(host.stat).toHaveBeenCalledTimes(2));
+    expect(hasLink(container)).toBe(false);
+    mount("src/b.ts", host);
+    await waitFor(() => expect(host.stat).toHaveBeenCalledTimes(4));
+  });
+
   it("does not blame the file when the stat itself fails", async () => {
     const host = hostWith({
       stat: vi.fn(async () => {

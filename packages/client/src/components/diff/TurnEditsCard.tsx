@@ -1,11 +1,14 @@
-import { useState } from "react";
-import { ChevronDown, ChevronUp, FileDiff as FileDiffIcon } from "lucide-react";
+import { useMemo, useState } from "react";
+import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import { ChevronDown, ChevronRight, ChevronUp, FileDiff as FileDiffIcon } from "lucide-react";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { useOptionalSessionState } from "../../react/context.js";
 import { Button } from "../ui/button.js";
 import { FOCUS_RING_INSET } from "../ui/focus.js";
-import { displayPath, splitDisplayPath, type SessionEdits, type TurnEdits } from "../../diff/fileEdits.js";
+import { splitDisplayPath, type FileDiff, type SessionEdits, type TurnEdits } from "../../diff/fileEdits.js";
+import { scopeTurnFiles, type ScopedFile } from "../../diff/editScope.js";
+import { useIgnoredPaths } from "../../diff/useIgnoredPaths.js";
 import type { Round } from "../transcript/rounds.js";
 import type { TurnSummarySectionProps } from "../transcript/TurnSummary.js";
 import { openReview } from "../openReview.js";
@@ -18,6 +21,10 @@ const OPEN_UP_TO = 6;
 /**
  * "Edited N files +a −b" at the end of a turn that changed files: a Review button that opens the
  * turn's diff in the right panel, and one row per file that opens it scrolled to that file.
+ *
+ * The header and the open list are the **workspace** - the session's folder and its project's
+ * worktrees, each path relative to its own checkout - and a folded row under it holds the rest,
+ * temp files marked as such (see `diff/editScope.ts`). The Review still shows every file.
  *
  * The turn card section of `TurnSummary` (order 10). Waits for the round to end: a file list that
  * grows under the reader while the agent works is the tool rows' job, and a card saying "Edited 1
@@ -51,10 +58,45 @@ export function turnOfRound(edits: SessionEdits, round: Pick<Round, "promptEvent
 
 function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
   const t = useT();
-  const cwd = useOptionalSessionState((s) => s.sessions.get(sessionId)?.cwd, undefined);
-  const [open, setOpen] = useState(turn.files.length <= OPEN_UP_TO);
-  const scope = { kind: "turn", key: turn.key } as const;
-  const count = turn.files.length;
+  const session = useOptionalSessionState((s) => s.sessions.get(sessionId), undefined);
+  const projects = useOptionalSessionState((s) => s.projects, NO_PROJECTS);
+  const worktrees = useOptionalSessionState((s) => s.worktrees, NO_WORKTREES);
+  const context = useMemo(() => ({
+    ...(session?.cwd ? { cwd: session.cwd } : {}),
+    ...(session?.repoRoot ? { repoRoot: session.repoRoot } : {}),
+    ...(session?.projectId ? { projectId: session.projectId } : {}),
+    projects: [...projects.values()].filter((project) => project.machineId === session?.machineId),
+    worktrees,
+  }), [session?.cwd, session?.repoRoot, session?.projectId, session?.machineId, projects, worktrees]);
+  // Which checkouts the turn touched, then which of their files their VCS ignores: those fold into
+  // "Other files" with the ones outside the workspace (owner, 2026-10-21).
+  const touched = useMemo(() => scopeTurnFiles(turn.files, context).checkouts, [turn.files, context]);
+  const isIgnored = useIgnoredPaths(session?.machineId, touched);
+  const scope = useMemo(() => scopeTurnFiles(turn.files, { ...context, isIgnored }), [turn.files, context, isIgnored]);
+  /*
+    A turn that touched nothing in the workspace is still a turn that edited files - a scratch
+    script is all some turns write - so its outside files are the list rather than a folded row
+    under an "Edited 0 files" header.
+  */
+  const allOutside = scope.workspace.length === 0;
+  const listed = allOutside ? scope.outside : scope.workspace;
+  const folded = allOutside ? [] : scope.outside;
+  /*
+    Folded by default only while nobody has chosen: the project and worktree listings can land
+    after the card mounts and move files between the lists, and a default fixed at the first render
+    would be a decision about a list that no longer exists.
+  */
+  const [chosen, setOpen] = useState<boolean | undefined>(undefined);
+  const open = chosen ?? listed.length <= OPEN_UP_TO;
+  const [outsideOpen, setOutsideOpen] = useState(false);
+  const review = { kind: "turn", key: turn.key } as const;
+  const count = listed.length;
+  const totals = listed.reduce((sum, { file }) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
+  // Grouped by checkout when the turn spans more than one; named once when its one is not the session's own.
+  const grouped = !allOutside && scope.checkouts.length > 1;
+  const only = scope.checkouts.length === 1 ? scope.checkouts[0] : undefined;
+  const elsewhere = !allOutside && only !== undefined && only !== scope.home ? only : undefined;
+  const row = (entry: ScopedFile) => <FileRow key={entry.file.path} entry={entry} sessionId={sessionId} scope={review} />;
   return (
     <section
       data-turn-summary-section="edits"
@@ -65,47 +107,54 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
       <div className="flex items-center gap-3 px-3 py-2">
         <FileDiffIcon aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
-          <div className="font-medium">{t("session.review.card.title", { count })}</div>
-          <DiffCounts added={turn.added} removed={turn.removed} />
+          <div className="flex min-w-0 items-baseline gap-1.5">
+            <span className="shrink-0 font-medium">{t("session.review.card.title", { count })}</span>
+            {elsewhere && (
+              <span className="truncate text-xs text-muted-foreground" title={elsewhere.root} data-turn-edits-checkout={elsewhere.name}>
+                {t("session.review.card.checkout", { name: elsewhere.name })}
+              </span>
+            )}
+          </div>
+          <DiffCounts added={totals.added} removed={totals.removed} />
         </div>
-        <Button variant="outline" size="xs" onClick={() => void openReview(sessionId, scope)} data-turn-edits-review="">
+        <Button variant="outline" size="xs" onClick={() => void openReview(sessionId, review)} data-turn-edits-review="">
           {t("session.review.card.review")}
         </Button>
       </div>
       {open && (
         <ul className="border-t border-divider py-1">
-          {turn.files.map((file) => {
-            const { dir, name } = splitDisplayPath(displayPath(file.path, cwd));
-            return (
-              <li key={file.path}>
-                <button
-                  type="button"
-                  title={file.path}
-                  onClick={() => void openReview(sessionId, scope, file.path)}
-                  data-turn-edits-file={file.path}
-                  className={cn("flex w-full items-center gap-2 px-3 py-1 text-left text-xs hover:bg-accent", FOCUS_RING_INSET)}
-                >
-                  <span className="min-w-0 flex-1 truncate font-mono">
-                    <span className="text-muted-foreground">{dir}</span>
-                    <span>{name}</span>
-                  </span>
-                  {file.change === "added" && <span className="shrink-0 text-ok">{t("session.review.added")}</span>}
-                  {file.change === "deleted" && <span className="shrink-0 text-destructive">{t("session.review.deleted")}</span>}
-                  {file.binary ? (
-                    <span className="shrink-0 text-muted-foreground">{t("session.review.card.binary")}</span>
-                  ) : (
-                    <DiffCounts added={file.added} removed={file.removed} className="shrink-0" />
-                  )}
-                </button>
-              </li>
-            );
-          })}
+          {grouped
+            ? scope.checkouts.map((checkout) => (
+                <li key={checkout.root} data-turn-edits-group={checkout.name}>
+                  <div className="truncate px-3 pt-1 text-xs font-medium text-muted-foreground" title={checkout.root}>{checkout.name}</div>
+                  <ul>{scope.workspace.filter((entry) => entry.checkout === checkout).map(row)}</ul>
+                </li>
+              ))
+            : listed.map(row)}
         </ul>
+      )}
+      {open && folded.length > 0 && (
+        <div className="border-t border-divider" data-turn-edits-outside={folded.length}>
+          <button
+            type="button"
+            aria-expanded={outsideOpen}
+            onClick={() => setOutsideOpen((value) => !value)}
+            data-turn-edits-outside-toggle=""
+            className={cn(
+              "flex w-full items-center gap-1 px-3 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
+              FOCUS_RING_INSET,
+            )}
+          >
+            {outsideOpen ? <ChevronDown aria-hidden className="h-3.5 w-3.5" /> : <ChevronRight aria-hidden className="h-3.5 w-3.5" />}
+            {t("session.review.card.outside", { count: folded.length })}
+          </button>
+          {outsideOpen && <ul className="pb-1">{folded.map(row)}</ul>}
+        </div>
       )}
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => setOpen(!open)}
         data-turn-edits-toggle=""
         className={cn(
           "flex w-full items-center gap-1 border-t border-divider px-3 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -116,5 +165,50 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
         {open ? <ChevronUp aria-hidden className="h-3.5 w-3.5" /> : <ChevronDown aria-hidden className="h-3.5 w-3.5" />}
       </button>
     </section>
+  );
+}
+
+const NO_PROJECTS: ReadonlyMap<string, ProjectInfo> = new Map();
+const NO_WORKTREES: ReadonlyMap<string, WorktreeInfo[]> = new Map();
+
+/** A file name's colour by the turn's change: new green, edited yellow, deleted red. */
+const CHANGE_COLOR: Record<FileDiff["change"], string> = {
+  added: "text-ok",
+  modified: "text-warn",
+  renamed: "text-warn",
+  deleted: "text-destructive",
+};
+
+function FileRow({ entry, sessionId, scope }: { entry: ScopedFile; sessionId: string; scope: { kind: "turn"; key: string } }) {
+  const t = useT();
+  const { file } = entry;
+  const { dir, name } = splitDisplayPath(entry.display);
+  return (
+    <li>
+      <button
+        type="button"
+        title={file.path}
+        onClick={() => void openReview(sessionId, scope, file.path)}
+        data-turn-edits-file={file.path}
+        className={cn("flex w-full items-center gap-2 px-3 py-1 text-left text-xs hover:bg-accent", FOCUS_RING_INSET)}
+      >
+        <span className="min-w-0 flex-1 truncate font-mono">
+          <span className="text-muted-foreground">{dir}</span>
+          {/* Coloured by what **this turn** did to the file (owner, 2026-10-21), not by its VCS
+              state now: the card is a record of the turn, and a file committed since would read as
+              untouched. The words beside it still say added/deleted, so colour is never the only cue. */}
+          <span className={CHANGE_COLOR[file.change]} data-turn-edits-change={file.change}>{name}</span>
+        </span>
+        {entry.temp && <span className="shrink-0 text-muted-foreground" data-turn-edits-temp="">{t("session.review.card.temp")}</span>}
+        {entry.ignored && <span className="shrink-0 text-muted-foreground" data-turn-edits-ignored="">{t("session.review.card.ignored")}</span>}
+        {file.change === "added" && <span className="shrink-0 text-ok">{t("session.review.added")}</span>}
+        {file.change === "deleted" && <span className="shrink-0 text-destructive">{t("session.review.deleted")}</span>}
+        {file.binary ? (
+          <span className="shrink-0 text-muted-foreground">{t("session.review.card.binary")}</span>
+        ) : (
+          <DiffCounts added={file.added} removed={file.removed} className="shrink-0" />
+        )}
+      </button>
+    </li>
   );
 }

@@ -14,6 +14,7 @@ import { ThisMachineIcon, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineCollapse } from "./useMachineCollapse.js";
 import type { HostGroup } from "./session-list.js";
 import { SECTION_LABEL } from "./ui/typography.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * **Is this machine's session count still outstanding?**
@@ -111,7 +112,7 @@ export function useMachineSessionsPending(
  * right-click. It is gone (design 2026-08-30) and the *name* is a button now, because the two were
  * answering the same question badly: a machine's settings are a place, and a place is reached by
  * pressing the thing that names it, not by finding a glyph that appears on hover and choosing an
- * item from a list. `openMachineSettings` opens {@link MachineSettingsPage} on General, which carries the folders.
+ * item from a list. `openMachineSettings` opens the Machine settings dialog on General, which carries the folders.
  *
  * This is also what keeps the removal honest. The `⋯` came back once (#529) because right-click
  * alone left ordering, horizon and settings **unreachable** on touch and unannounced to a screen
@@ -318,7 +319,9 @@ export function MachineSection({
             *about*: this row describes a machine as it was, not as it is. The date is in its
             `title`; the reason is on the bar above the workbench. */}
         <CachedBadge seeded={host.seeded} takenAt={snapshotTakenAt} />
-        <button
+        <Tooltip label={t(collapsed ? "session.chatList.expandAria" : "session.chatList.collapseAria", {
+            machine: host.name,
+          })}><button
           ref={foldRef}
           type="button"
           aria-expanded={!collapsed}
@@ -333,7 +336,7 @@ export function MachineSection({
           ) : (
             <ChevronDown className="h-3 w-3" aria-hidden />
           )}
-        </button>
+        </button></Tooltip>
         {/* The gap that separates identity from state. `aria-hidden` and empty: it is layout, and a
             screen reader announcing a blank element between the name and the count would be reading
             out a margin. */}

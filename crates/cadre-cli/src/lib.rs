@@ -61,6 +61,7 @@
 
 pub mod approve;
 pub mod autostart;
+pub mod boot_watch;
 pub mod cli;
 pub mod control;
 pub mod error_file;
@@ -70,7 +71,9 @@ pub mod format;
 pub mod log_sink;
 pub mod mirror;
 pub mod panic_hook;
+pub mod plugin_job;
 pub mod probe;
+pub mod stall_watch;
 pub mod uninstall;
 pub mod up;
 pub mod usage;

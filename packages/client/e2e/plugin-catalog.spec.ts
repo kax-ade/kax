@@ -30,8 +30,8 @@ async function sent(page: import("@playwright/test").Page): Promise<string[]> {
 test.describe("the plugin registry's catalog", () => {
   test("lists published packages with their publisher and version, and offers Get", async ({ page }) => {
     await gotoScenario(page, "plugin-store-catalog");
-    const catalog = page.getByRole("list", { name: "From the registry" });
-    await expect(catalog.getByRole("listitem")).toHaveCount(3);
+    const catalog = page.getByRole("list", { name: "Plugin Store", exact: true });
+    await expect(catalog.getByRole("listitem")).toHaveCount(BUNDLED_PLUGIN_ROSTER.length + 3);
 
     const sprite = catalog.getByRole("listitem").filter({ hasText: "Sprite Tools" });
     await expect(sprite.getByText("by acme")).toBeVisible();
@@ -44,7 +44,7 @@ test.describe("the plugin registry's catalog", () => {
       as an absence as well as a presence, because a regression here is a rename.
     */
     await expect(sprite.getByRole("button", { name: "Get Sprite Tools 1.2.0 from the registry" })).toBeEnabled();
-    await expect(catalog.getByRole("button", { name: /^Install / })).toHaveCount(0);
+    await expect(sprite.getByRole("button", { name: /^Install / })).toHaveCount(0);
 
     // A release this daemon could not load says so instead of offering a button whose only outcome
     // would be the daemon's refusal.
@@ -55,7 +55,7 @@ test.describe("the plugin registry's catalog", () => {
 
   test("Get confirms the package by name and digest, then records it as installed", async ({ page }) => {
     await gotoScenario(page, "plugin-store-catalog");
-    const catalog = page.getByRole("list", { name: "From the registry" });
+    const catalog = page.getByRole("list", { name: "Plugin Store", exact: true });
     await catalog.getByRole("button", { name: "Get Sprite Tools 1.2.0 from the registry" }).click();
 
     /*
@@ -72,6 +72,9 @@ test.describe("the plugin registry's catalog", () => {
     await expect(details).toContainText("acme");
     await expect(details).toContainText("1.2.0");
     await expect(details).toContainText("9f2c4e1b7a5d8036c1e4b9a27f0d3c68e5a1b4d79c0e2f8a36b5d1c7e9048af2");
+    // And what its manifest declares, by the Store's own labels, before anything is fetched (#1103).
+    await expect(details.getByTestId("plugin-install-permissions").getByRole("listitem"))
+      .toHaveText(["Storage", "Network", "Session data"]);
     await expect(dialog.getByText("https://registry.example", { exact: true })).toBeVisible();
 
     await dialog.getByRole("button", { name: "Add", exact: true }).click();
@@ -96,7 +99,7 @@ test.describe("the plugin registry's catalog", () => {
   test("an unreachable registry costs one quiet line and nothing else", async ({ page }) => {
     await gotoScenario(page, "plugin-store-catalog-offline");
     await expect(page.getByTestId("plugin-catalog-unreachable")).toHaveText("The registry could not be reached.");
-    await expect(page.getByRole("list", { name: "From the registry" })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "From the registry" })).toHaveCount(0);
 
     /*
       And everything above it still works. Not "the page rendered": a thrown error inside an effect
@@ -115,14 +118,16 @@ test.describe("the plugin registry's catalog", () => {
       on the day somebody typed it.
     */
     await expect(machineCatalog.getByRole("listitem")).toHaveCount(BUNDLED_PLUGIN_ROSTER.length);
-    await machineCatalog.getByRole("button", { name: "Uninstall 2D Asset Studio" }).click();
-    await expect(machineCatalog.getByRole("button", { name: "Install 2D Asset Studio" })).toBeVisible();
+    await machineCatalog.getByRole("button", { name: "Disable 2D Asset Studio" }).click();
+    await expect(machineCatalog.getByRole("button", { name: "Enable 2D Asset Studio" })).toBeVisible();
   });
 
   test("an outdated registry package offers Update, through the same confirmation", async ({ page }) => {
     await gotoScenario(page, "plugin-store-update");
     const machineCatalog = page.getByRole("list", { name: "Plugin Store", exact: true });
     const row = machineCatalog.getByRole("listitem").filter({ hasText: "Sprite Tools" });
+    await expect(row).toHaveCount(1);
+    await expect(page.getByRole("button", { name: /^Get Sprite Tools/ })).toHaveCount(0);
     await row.getByRole("button", { name: "Update Sprite Tools to 1.2.0 from the registry" }).click();
 
     // Replacing running software is not a quieter operation than adding it, so it is the same dialog.
@@ -142,7 +147,37 @@ test.describe("the plugin registry's catalog", () => {
   /** Nothing installs on its own: opening the Store reads the catalog and stops there. */
   test("opening the Store installs nothing by itself", async ({ page }) => {
     await gotoScenario(page, "plugin-store-update");
-    await expect(page.getByRole("list", { name: "From the registry" })).toBeVisible();
+    await expect(page.getByRole("list", { name: "Plugin Store", exact: true })).toBeVisible();
     expect(await sent(page)).toEqual([]);
   });
+
+  for (const width of [390, 1280]) {
+    test(`combines Installed and Official with an exclusive type filter at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await gotoScenario(page, "plugin-store-catalog");
+      const list = page.getByRole("list", { name: "Plugin Store", exact: true });
+      await expect(list.getByText("Sprite Tools", { exact: true })).toBeVisible();
+      const filters = page.getByRole("group", { name: "Filter by contribution type" });
+      const official = filters.getByRole("button", { name: /^Official/ });
+      const installed = filters.getByRole("button", { name: /^Installed/ });
+      const editor = filters.getByRole("button", { name: "Editor", exact: true });
+      await official.click();
+      await installed.click();
+      await editor.click();
+      await expect(official).toHaveAttribute("aria-pressed", "true");
+      await expect(installed).toHaveAttribute("aria-pressed", "true");
+      await expect(editor).toHaveAttribute("aria-pressed", "true");
+      await expect(list.getByText("Sprite Tools", { exact: true })).toHaveCount(0);
+      await expect(list.getByText("2D Asset Studio", { exact: true })).toBeVisible();
+      await page.screenshot({ path: `screenshots/plugin-store-combined-filters-${width}.png`, fullPage: true });
+      await official.click();
+      await installed.click();
+      await expect(editor).toHaveAttribute("aria-pressed", "true");
+      await filters.getByRole("button", { name: "All", exact: true }).click();
+      await expect(list.getByText("Sprite Tools", { exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Official plugins" })).toHaveCount(0);
+      await page.screenshot({ path: `screenshots/plugin-store-unified-${width}.png`, fullPage: true });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    });
+  }
 });

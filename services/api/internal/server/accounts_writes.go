@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -208,20 +209,27 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 		return
 	}
 
-	mux.HandleFunc("POST /auth/register", handlers.register)
+	local := func(pattern string, handler http.HandlerFunc) {
+		if routes.ClerkOnly {
+			mux.HandleFunc(pattern, localLoginDisabled)
+		} else {
+			mux.HandleFunc(pattern, handler)
+		}
+	}
+	local("POST /auth/register", handlers.register)
 	// `GET /auth/verify`, which is a different route from the `POST /auth/verify` mounted in
 	// accounts.go: one confirms an email address and the other verifies a signed challenge. They
 	// share a path because the relay gave them one, and `http.ServeMux`'s method-prefixed
 	// patterns keep them apart without a dispatcher.
-	mux.HandleFunc("GET /auth/verify", handlers.verifyEmail)
-	mux.HandleFunc("POST /auth/login", handlers.login)
+	local("GET /auth/verify", handlers.verifyEmail)
+	local("POST /auth/login", handlers.login)
 	mux.HandleFunc("POST /auth/refresh", handlers.refresh)
 	mux.HandleFunc("POST /auth/logout", handlers.logout)
 	mux.HandleFunc("POST /auth/device/poll", handlers.devicePoll)
 	mux.HandleFunc("POST /auth/device/start", handlers.deviceStart)
 	// #880: taking an address back from an unconfirmed sign-up. See reclaim.go.
-	mux.HandleFunc("POST /auth/reclaim", handlers.requestReclaim)
-	mux.HandleFunc("POST /auth/reclaim/confirm", handlers.confirmReclaim)
+	local("POST /auth/reclaim", handlers.requestReclaim)
+	local("POST /auth/reclaim/confirm", handlers.confirmReclaim)
 	guarded("POST /auth/device/approve", handlers.deviceApprove)
 	// Guarded like approve: deciding a device request is an account action, so it needs the
 	// account. An unauthenticated deny would let anyone who learned a user code refuse a login
@@ -383,7 +391,7 @@ type deviceStartRequest struct {
 // caller-asserted, as it always was: the flow's authorization rests on the user code.
 func (r deviceStartRequest) valid() bool {
 	switch r.DeviceKind {
-	case "cli", "desktop", "web":
+	case "cli", "desktop", "web", "mobile":
 	default:
 		return false
 	}
@@ -422,11 +430,11 @@ type deviceRegisterRequest struct {
 }
 
 // valid is `DeviceRegisterRequest`, including that `kind` is the closed enum
-// `["cli","desktop","web"]` -- the column is a bare `text` with no CHECK, so this validation is
+// `["cli","desktop","web","mobile"]` -- the column is a bare `text` with no CHECK, so this validation is
 // the only thing keeping an invented kind out of the table.
 func (r deviceRegisterRequest) valid() bool {
 	switch r.Kind {
-	case "cli", "desktop", "web":
+	case "cli", "desktop", "web", "mobile":
 	default:
 		return false
 	}
@@ -486,16 +494,24 @@ func aliasedPublicKey(publicKey string) bool {
 // (so it is single-use, exactly as a sign-in's is) and must have been issued for `publicKey`. An
 // absent proof is refused only when the relay requires one -- see AccountRoutes.RequireKeyProof
 // for why that is a switch rather than the rule.
-func (h *accountWriteHandlers) checkKeyProof(publicKey string, proof *keyProof) error {
+//
+// The proof is over the key-binding transcript for `purpose` (#995 §2), so a sign-in signature
+// cannot be replayed as one. The bare-nonce form every older client sends is accepted while
+// AccountRoutes.RefuseLegacyKeyProof is false, and logged each time it is.
+func (h *accountWriteHandlers) checkKeyProof(purpose, publicKey string, proof *keyProof) error {
 	if proof == nil {
 		if h.routes.RequireKeyProof {
 			return errRouteKeyProofRequired
 		}
 		return nil
 	}
-	proven, ok := h.routes.Challenges.Consume(proof.ChallengeID, proof.Signature)
+	proven, legacy, ok := h.routes.Challenges.ConsumeFor(
+		proof.ChallengeID, proof.Signature, purpose, !h.routes.RefuseLegacyKeyProof)
 	if !ok || proven != publicKey {
 		return errRouteKeyProofInvalid
+	}
+	if legacy {
+		h.log.Warn("legacy key proof accepted", "route", purpose)
 	}
 	return nil
 }
@@ -1145,7 +1161,7 @@ func (h *accountWriteHandlers) deviceStart(w http.ResponseWriter, r *http.Reques
 			}
 			// #871: the key is bound to the approver's account at the poll, so it is proven here,
 			// where the device that holds it is the caller.
-			if err := h.checkKeyProof(publicKey, body.Proof); err != nil {
+			if err := h.checkKeyProof(challenge.PurposeDeviceStart, publicKey, body.Proof); err != nil {
 				return err
 			}
 		}
@@ -1454,7 +1470,7 @@ func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Req
 		if aliasedPublicKey(body.PublicKey) {
 			return errRouteBadRequest
 		}
-		if err := h.checkKeyProof(body.PublicKey, body.Proof); err != nil {
+		if err := h.checkKeyProof(challenge.PurposeDeviceRegister, body.PublicKey, body.Proof); err != nil {
 			return err
 		}
 		// #871: a machine's key is never a device's. Machine keys are not secret -- every grantee

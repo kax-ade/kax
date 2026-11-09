@@ -2,6 +2,7 @@ use cadre_adapter::history::{
     read_round_index_events, read_window, HistoryCursor, HistoryRequest, HISTORY_MAX_BYTES_MAX,
     HISTORY_MAX_LINES_MAX,
 };
+use cadre_daemon_support::turn_attribution::SessionAttributions;
 use cadre_protocol::generated::{
     EventKind, SessionHistoryEvent, SessionRoundSummary, SessionRoundSummaryOutcome,
     SessionRoundsCmd, SessionRoundsResult, Vendor,
@@ -9,6 +10,30 @@ use cadre_protocol::generated::{
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
+
+/// How many round summaries one `session.rounds` reply carries.
+///
+/// It was 32, which is a page size chosen for the *detail* read and never revisited for the index.
+/// The two are not the same cost: a detail page is up to 8 MiB of resolved transcript, while an
+/// index page is a summary per round — id, two 256-byte previews, a response capped at 32,000 bytes,
+/// and counters. At 32 the client walked the index with `ceil(rounds / 32)` **sequential** awaited
+/// round trips and nothing to overlap them, so a conversation of 1,894 rounds opened with 60 of
+/// them — free on a loopback socket, and seconds over a relay. Both figures are the ones the
+/// windowed-loading design records for this corpus
+/// (`docs/superpowers/specs/2026-08-28-long-session-windowed-loading-design.md`), which is also
+/// where the 1.3 KB median line and the 1,894-round session are measured.
+///
+/// **The summaries sent are the same either way — only the number of round trips through which they
+/// are sent changes.** Asking for them in fewer, larger replies removes the wait between them
+/// without adding work; what does differ is per-page overhead (a cursor and envelope per reply), so
+/// the total on the wire is not byte-identical, only dominated by the same payload.
+///
+/// The bound that does move is the size of a *single* frame, and the honest worst case is larger
+/// than it looks: [`preview`] truncates in bytes, and one round may carry a 32,000-byte `response`,
+/// a `responses` list summing to another 32,000, and four notices of 8,000 each — about 96 KB, so a
+/// pathological 256-round page approaches 25 MB. That is inside the transport's 64 MiB frame
+/// ceiling, and typical pages are far smaller, but it is a spike rather than a non-event.
+pub const ROUND_INDEX_PAGE: usize = 256;
 
 #[derive(Clone, Debug)]
 pub struct IndexedRound {
@@ -18,12 +43,25 @@ pub struct IndexedRound {
     pub event_seqs: HashSet<i64>,
 }
 
+#[cfg(test)]
 pub fn build_index(
     path: &Path,
     vendor: Vendor,
     session: &str,
 ) -> Result<Vec<IndexedRound>, String> {
+    build_index_attributed(path, vendor, session, &SessionAttributions::default())
+}
+
+/// [`build_index`], with each turn's remembered attribution filled back in before its preview is
+/// cut (#1133) — after, the prompt's text may be truncated and no longer match the row's hash.
+pub fn build_index_attributed(
+    path: &Path,
+    vendor: Vendor,
+    session: &str,
+    attributions: &SessionAttributions,
+) -> Result<Vec<IndexedRound>, String> {
     let events = read_round_index_events(path, vendor).map_err(|error| error.to_string())?;
+    let mut consumed = cadre_daemon_support::turn_attribution::Consumed::default();
     let mut rounds: Vec<IndexedRound> = Vec::new();
     for indexed in events {
         let mut event = indexed.event;
@@ -37,6 +75,7 @@ pub fn build_index(
                 data.insert("_historyUndated".into(), serde_json::json!(true));
             }
         }
+        crate::history::recover_attribution(attributions, &mut event, &[], &mut consumed);
         let notice = event.event.kind == EventKind::Status
             && event
                 .event
@@ -281,7 +320,13 @@ fn preview(
             data.retain(|key, _| {
                 matches!(
                     key.as_str(),
-                    "text" | "userId" | "name" | "automation" | "pluginOrigin" | "_historyUndated"
+                    "text"
+                        | "userId"
+                        | "name"
+                        | "automation"
+                        | "origin"
+                        | "pluginOrigin"
+                        | "_historyUndated"
                 )
             });
         }
@@ -396,7 +441,7 @@ pub fn reply(
         if start > index.len() {
             return failure(cmd, "round index changed; reload the index");
         }
-        let end = (start + 32).min(index.len());
+        let end = (start + ROUND_INDEX_PAGE).min(index.len());
         result.rounds = index[start..end]
             .iter()
             .map(|round| round.summary.clone())
@@ -730,8 +775,13 @@ mod tests {
 
     #[test]
     fn index_pages_and_detail_cursors_are_session_scoped() {
+        // One page plus a remainder, so the cursor is still exercised now that a page is 256 rounds
+        // rather than 32. 70 rounds was two pages at the old size and would be a single page here,
+        // which would have left the cursor assertions passing without ever taking the `has_more`
+        // branch.
+        const ROUNDS: usize = ROUND_INDEX_PAGE + 8;
         let mut records = vec![codex("session_meta", json!({"id":"s"}))];
-        for turn in 0..70 {
+        for turn in 0..ROUNDS {
             records.push(codex(
                 "event_msg",
                 json!({"type":"user_message","message":format!("prompt {turn}")}),
@@ -740,10 +790,19 @@ mod tests {
         let (_dir, path) = fixture(records);
         let index = build_index(&path, Vendor::Codex, "s").unwrap();
         let first = reply(&cmd(None, None), &path, Vendor::Codex, &index);
-        assert_eq!(first.count, 70);
-        assert_eq!(first.rounds.len(), 32);
+        assert_eq!(first.count, ROUNDS as i64);
+        assert_eq!(first.rounds.len(), ROUND_INDEX_PAGE);
+        // Asserted rather than implied by the second page answering: a page that returned a good
+        // cursor while claiming `has_more: false` would leave the client walking nothing, and the
+        // prompt assertion below would still pass.
+        assert!(first.has_more, "a full page with more behind it says so");
+        assert!(first.cursor.is_some(), "and carries the cursor to fetch it");
         let second = reply(&cmd(None, first.cursor), &path, Vendor::Codex, &index);
-        assert_eq!(text(second.rounds[0].prompt.as_ref().unwrap()), "prompt 32");
+        assert_eq!(
+            text(second.rounds[0].prompt.as_ref().unwrap()),
+            format!("prompt {ROUND_INDEX_PAGE}")
+        );
+        assert!(!second.has_more, "the remainder fits in one page");
         for command in [
             cmd(None, Some("32:other".into())),
             cmd(Some(index[0].summary.id.clone()), Some("1:other".into())),

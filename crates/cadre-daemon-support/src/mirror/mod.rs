@@ -32,7 +32,8 @@
 //!    conversation was named after its folder, which was invisible while adoption was capped at a
 //!    day of history and became the whole list once it was not. It runs behind adoption, never in
 //!    front of it, and never on the boot path at all — see [`MirrorDiscovery::adopt_recent`].
-//! 7. **`check_idle`** — a mirror flips to `ended` once nobody is working on it. Growth is the
+//! 7. **`check_idle`** — a mirror flips to `ended` once nobody is working on it. A live process
+//!    holding it keeps it `running` however quiet it is (#998 §4); otherwise growth is the
 //!    signal: no growth for `idleMs` ends it. But `lastActivityMs` only starts counting at
 //!    adoption, so a daemon that has *never* seen a given file grow would call every transcript it
 //!    just adopted active for a full idle window, however long it had really been sitting there —
@@ -401,6 +402,10 @@ pub struct DeferredMirror<Tail> {
 /// failure has two possible authors. Here it cannot.
 #[async_trait::async_trait]
 pub trait MirrorManager<Tail>: Send + Sync {
+    /// Whether the provider plugin permits transcript work right now.
+    fn vendor_enabled(&self, _vendor: Vendor) -> bool {
+        true
+    }
     /// True if a transcript with this id should NOT be discovered: CADRE spawned the process
     /// writing it, or it was awakened/taken over in place. An **origin** question, not a state
     /// one — a session CADRE spawned and which has since died still owns its transcript path.
@@ -409,6 +414,20 @@ pub trait MirrorManager<Tail>: Send + Sync {
     /// side, and deliberately silent: the value rides messages the daemon already sends.
     fn mark_modified(&self, session_id: &str, modified_at: &str);
     fn mark_status(&self, session_id: &str, status: MirrorStatus);
+    /// Whether a live process outside this daemon holds this conversation right now — the
+    /// session's derived state reads `occupied`.
+    ///
+    /// Owner decision on #998 §4 (2026-10-26): a mirrored conversation is `running` **for as long
+    /// as a live process holds it**, and only reads ended once nothing does. Growth alone used to
+    /// decide, so a terminal left open and quiet for five minutes went grey while it was still
+    /// open. [`MirrorDiscovery::check_idle`] asks this after the liveness refresh that precedes it.
+    ///
+    /// Synchronous, like the probe's own `occupant_of`: the answer is the probe's cached snapshot.
+    /// **Defaulted to `false`**, which is "no signal" and keeps growth as the only witness — the
+    /// behaviour before the decision, and the honest one for an embedder with no probe.
+    fn is_occupied(&self, _session_id: &str) -> bool {
+        false
+    }
     /// Record what a conversation is about. **Not silent, unlike [`Self::mark_modified`]**: a title
     /// arrives behind the roster, so a row that is not re-broadcast is a row that keeps its folder
     /// name on every screen until something else happens to it.
@@ -491,6 +510,25 @@ pub trait MirrorManager<Tail>: Send + Sync {
     /// outside that report and re-read the lot on the next boot.
     async fn forget_entries(&self, _paths: &[String]) {}
     fn register_deferred_mirror(&self, mirror: DeferredMirror<Tail>);
+    /// A transcript [`Self::is_claimed`] said belongs to one of this daemon's own chats: file the
+    /// row linking the chat to it, if the chat has none yet (#1476). Not listed either way.
+    ///
+    /// **Defaulted to a no-op**, the behaviour before the repair existed.
+    async fn attach_claimed(&self, _path: &Path, _location: &MirrorLocation, _machine_id: &str) {}
+    /// A transcript CADRE's own host started that nothing claims: attach it to the stored
+    /// conversation that ran it, when exactly one can have (#1476). It is listed afterwards either
+    /// way — after a restart it is the only row that conversation has. `created_ms` is the file's
+    /// creation time, which is part of the evidence.
+    ///
+    /// **Defaulted to a no-op**, the behaviour before the repair existed.
+    async fn attach_orphan(
+        &self,
+        _path: &Path,
+        _location: &MirrorLocation,
+        _created_ms: Option<i64>,
+        _machine_id: &str,
+    ) {
+    }
     /// Retire a mirror completely: emits `ended`, then drops the summary and any tailer.
     async fn drop_mirror(&self, session_id: &str);
     async fn refresh_liveness(&self);
@@ -594,6 +632,14 @@ pub struct MirrorDiscoveryOptions<Tail> {
     /// attached: an out-of-scope conversation is still discovered, still tailed, still listed on the
     /// local socket. Nothing about it is hidden from the person at the keyboard.
     pub publish_scope: Option<PublishScope>,
+    /// Which binding owns a publishable conversation, decided per directory (#203 SD).
+    ///
+    /// When set it replaces [`Self::binding_id`]: one daemon can carry several accounts' bindings,
+    /// and stamping every mirror with one of them -- the first, by file name -- filed a session a
+    /// human started in account B's folder under account A. [`Self::publish_scope`] still runs
+    /// first, so a directory outside every registered folder stays local whatever this answers.
+    /// `None` keeps the single-binding behaviour, for embedders with one binding or none.
+    pub route: Option<MirrorRoute>,
     pub tuning: MirrorTuning,
     pub now_ms: Option<Clock>,
 }
@@ -605,6 +651,11 @@ pub struct MirrorDiscoveryOptions<Tail> {
 /// registered after boot has to start publishing its conversations without a restart, and a folder
 /// removed has to stop.
 pub type PublishScope = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// Which binding a publishable conversation running in this directory belongs to (#203 SD).
+///
+/// `None` keeps it local. See [`MirrorDiscoveryOptions::route`].
+pub type MirrorRoute = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// One tracked transcript, as a reader outside this module sees it.
 ///
@@ -882,6 +933,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         for (path, session_id, size, _, cwd) in want {
             let Some(locate) = self
                 .source_for(&path)
+                .filter(|source| self.opts.manager.vendor_enabled(source.vendor))
                 .map(|source| Arc::clone(&source.locate))
             else {
                 continue;
@@ -984,6 +1036,11 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             let mut walk_ms = 0.0f64;
             let mut stat_ms = 0.0f64;
             for (index, source) in self.opts.sources.iter().enumerate() {
+                if !self.opts.manager.vendor_enabled(source.vendor) {
+                    // An unscanned root says nothing about whether its transcripts were deleted.
+                    complete = false;
+                    continue;
+                }
                 for root in &source.roots {
                     let mut paths = Vec::new();
                     let at = std::time::Instant::now();
@@ -1217,7 +1274,15 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         }
     }
 
-    /// Flip mirrors with no growth within `idle` to ended.
+    /// Flip mirrors with no growth within `idle` to ended — unless a live process holds them.
+    ///
+    /// **Occupancy outranks growth** (#998 §4, owner decision 2026-10-26). A conversation a live
+    /// `claude` or `codex` process holds is `running` however long it has been quiet, and one that
+    /// had already been ended by the idle window flips back to `running` when a process is found
+    /// holding it. Only once nothing holds it does the idle window decide, as before. The question
+    /// is [`MirrorManager::is_occupied`], asked of the snapshot the liveness refresh just before
+    /// every call of this left behind, so a process that exits ends its quiet mirror on the next
+    /// pass.
     ///
     /// Phase-2 tradeoff: flipping a mirror to ended deliberately does **not** stop its tailer, so
     /// if the file grows again `scan_once` flips it back to running seamlessly. A tailer only
@@ -1225,17 +1290,50 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     /// one when `maxLiveMirrors` is reached, so idle polling is bounded by that cap rather than by
     /// the freshness window.
     ///
-    /// **It no longer sees every stale mirror**, and that is the point rather than a gap: a
-    /// transcript that was already quiet when it was adopted is registered ended by
-    /// [`Self::initial_status`], and the loop below skips anything not currently running. What
-    /// reaches here is what this was always for — a mirror that was live and then stopped.
+    /// A transcript that was already quiet when it was adopted is registered ended by
+    /// [`Self::initial_status`], which runs before any liveness refresh and so cannot see an
+    /// occupant; if a process does hold it, the first pass of this after the refresh puts it right.
     pub fn check_idle(&self) {
         let now = (self.now_ms)();
         let idle_ms = self.idle_ms();
-        let mut ended = Vec::new();
+        let disabled_roots: Vec<&PathBuf> = self
+            .opts
+            .sources
+            .iter()
+            .filter(|source| !self.opts.manager.vendor_enabled(source.vendor))
+            .flat_map(|source| &source.roots)
+            .collect();
+        // Asked **outside** the mirror lock: the manager answers under its own state lock, and
+        // holding ours across a call into it would be the lock-order hazard the callbacks below
+        // already avoid. A mirror whose occupancy changes between the two reads is decided on the
+        // older answer and corrected on the next pass.
+        let listed: Vec<String> = {
+            let state = self.state.lock().expect("mirror state");
+            state
+                .tracked
+                .values()
+                .filter(|entry| entry.listed)
+                .map(|entry| entry.session_id.clone())
+                .collect()
+        };
+        let occupied: HashSet<String> = listed
+            .into_iter()
+            .filter(|session_id| self.opts.manager.is_occupied(session_id))
+            .collect();
+        let mut flips = Vec::new();
         {
             let mut state = self.state.lock().expect("mirror state");
-            for entry in state.tracked.values_mut() {
+            for (path, entry) in &mut state.tracked {
+                if disabled_roots.iter().any(|root| path.starts_with(root)) {
+                    continue;
+                }
+                if entry.listed && occupied.contains(&entry.session_id) {
+                    if entry.status == MirrorStatus::Ended {
+                        entry.status = MirrorStatus::Running;
+                        flips.push((entry.seq, entry.session_id.clone(), MirrorStatus::Running));
+                    }
+                    continue;
+                }
                 if entry.status != MirrorStatus::Running {
                     continue;
                 }
@@ -1253,7 +1351,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 let untouched = !entry.seen_growth && now - entry.modified_ms > idle_ms;
                 if unseen || untouched {
                     entry.status = MirrorStatus::Ended;
-                    ended.push((entry.seq, entry.session_id.clone()));
+                    flips.push((entry.seq, entry.session_id.clone(), MirrorStatus::Ended));
                 }
             }
         }
@@ -1261,11 +1359,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // and a roster whose `ended` events reorder between runs is a difference a client can see.
         // The status flips happen under the lock and the callbacks after it -- calling out to the
         // manager while holding it would invite a deadlock through any handler that reads back.
-        ended.sort_unstable_by_key(|(seq, _)| *seq);
-        for (_, session_id) in ended {
-            self.opts
-                .manager
-                .mark_status(&session_id, MirrorStatus::Ended);
+        flips.sort_unstable_by_key(|(seq, _, _)| *seq);
+        for (_, session_id, status) in flips {
+            self.opts.manager.mark_status(&session_id, status);
         }
     }
 
@@ -1274,6 +1370,16 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     ///
     /// Permissive when no scope was supplied, which is the previous behaviour and the right default
     /// for an embedder with no project registry to ask.
+    fn binding_for(&self, cwd: &str) -> Option<String> {
+        if !self.publishable(cwd) {
+            return None;
+        }
+        match &self.opts.route {
+            Some(route) => route(cwd),
+            None => self.opts.binding_id.clone(),
+        }
+    }
+
     fn publishable(&self, cwd: &str) -> bool {
         self.opts
             .publish_scope
@@ -1302,6 +1408,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     /// candidate's mtime *before* it can decide the order to visit them in, and stat'ing twice for
     /// 2,507 files to keep the signature tidy is not a trade worth making.
     async fn visit(&self, source: &MirrorSource<Tail>, path: &Path, info: &StatInfo, now: i64) {
+        if !self.opts.manager.vendor_enabled(source.vendor) {
+            return;
+        }
         if self
             .state
             .lock()
@@ -1541,6 +1650,23 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 .insert(path.to_path_buf(), (modified_ms, size));
             return;
         }
+        /*
+          #1476. A transcript this daemon's own chat wrote is not listed, but the row tying the chat
+          to it may still be missing; one CADRE's host started that nothing claims may belong to a
+          chat an older daemon lost track of. Both are asked here, before the lock below, because
+          both await the database — and the lock's re-checks then see whatever they changed.
+        */
+        if self.opts.manager.is_claimed(&loc.session_id) {
+            self.opts
+                .manager
+                .attach_claimed(path, &loc, &self.opts.machine_id)
+                .await;
+        } else if loc.spawn_source == Some(cadre_protocol::generated::SessionSpawnSource::Cadre) {
+            self.opts
+                .manager
+                .attach_orphan(path, &loc, created_ms, &self.opts.machine_id)
+                .await;
+        }
         {
             let mut state = self.state.lock().expect("mirror state");
             // Re-checked after the `await`, exactly as the TypeScript re-checks after `locate()`:
@@ -1667,10 +1793,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             // registered folder gets no binding, so `list_session_summaries_for` never returns it and
             // nothing about it crosses the relay. Local listing is unaffected — see
             // [`MirrorDiscoveryOptions::publish_scope`] for why that asymmetry is the whole point.
-            binding_id: self
-                .publishable(&loc.cwd)
-                .then(|| self.opts.binding_id.clone())
-                .flatten(),
+            binding_id: self.binding_for(&loc.cwd),
             modified_at: iso_8601(modified_ms),
             status,
             // Clamped to the mtime, because a creation time can legitimately be *later*: copying
@@ -1936,6 +2059,9 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             .into_iter()
             .filter_map(|(path, session_id, modified_ms, listed)| {
                 let vendor = self.source_for(&path)?.vendor;
+                if !self.opts.manager.vendor_enabled(vendor) {
+                    return None;
+                }
                 Some(TrackedTranscript {
                     path,
                     session_id,

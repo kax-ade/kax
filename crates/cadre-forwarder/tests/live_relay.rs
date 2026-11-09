@@ -58,7 +58,7 @@ use cadre_crypto::{generate_signing_key_pair, SigningKeyPairB64};
 use cadre_daemon::{AdapterRegistry, Deps, SessionManager};
 use cadre_forwarder::host::ForwarderHost;
 use cadre_forwarder::{MachineIdentity, RelayForwarder, RelayForwarderOptions};
-use cadre_protocol::generated::{FrameScope, KeyGrant, RelayFrame, SessionListResult};
+use cadre_protocol::generated::{DaemonEvent, FrameScope, KeyGrant, RelayFrame, SessionListResult};
 use cadre_relay_client::{RelayClient, RelayClientOptions, RelayEvent, RelayEvents, StaticToken};
 use ed25519_dalek::{Signer as _, SigningKey};
 use sha2::{Digest as _, Sha256};
@@ -195,6 +195,25 @@ fn token(key: &SigningKey, kid: &str, kind: &str, subject: &str) -> String {
 // The harness
 // ---------------------------------------------------------------------------------------------
 
+/// The port in the relay's `listening on 127.0.0.1:<port> path=...` startup line.
+fn announced_port(line: &str) -> Option<u16> {
+    let (_, rest) = line.split_once("listening on ")?;
+    let address = rest.split_whitespace().next()?;
+    address.rsplit_once(':')?.1.parse().ok()
+}
+
+#[test]
+fn the_startup_line_names_the_bound_port() {
+    assert_eq!(
+        announced_port(
+            "2026/10/27 07:49:31 listening on 127.0.0.1:60405 path=/relay/v1 health=/health"
+        ),
+        Some(60405)
+    );
+    assert_eq!(announced_port("listening on [::1]:0x"), None);
+    assert_eq!(announced_port("relay: starting"), None);
+}
+
 fn relay_binary() -> Option<PathBuf> {
     let path = PathBuf::from(std::env::var_os("CADRE_GO_RELAY_BIN")?);
     path.is_file().then_some(path)
@@ -251,69 +270,47 @@ impl Relay {
         std::fs::write(&fixture, fixture_json).expect("write the fixture");
         std::fs::write(&jwks_path, document).expect("write the jwks");
 
-        // **A fresh port per attempt, retried when the bind loses a race.** The port is claimed by
-        // binding and releasing it, and between that release and the relay's own bind any socket
-        // can take it: this file runs eleven relays concurrently, and every client they serve
-        // dials out from an ephemeral port in the same range. Seen on macOS as
-        // `bind: address already in use` (#754). Nothing here needs a *particular* port - no case
-        // restarts this relay - so a lost race is simply retried on another.
-        let mut attempt = 0;
-        let (port, child, mut lines, announced) = loop {
-            attempt += 1;
-            let port = std::net::TcpListener::bind("127.0.0.1:0")
-                .expect("bind an ephemeral port")
-                .local_addr()
-                .expect("its address")
-                .port();
-            let mut child = tokio::process::Command::new(binary)
-                .env("CADRE_RELAY_ADDR", format!("127.0.0.1:{port}"))
-                .env("CADRE_API_ISSUER", ISSUER)
-                .env("CADRE_API_JWKS_FILE", &jwks_path)
-                .env("CADRE_RELAY_FIXTURE", &fixture)
-                .env("RELAY_TOKEN_AUDIENCE", USER_AUDIENCE)
-                .env("RELAY_UPLINK_AUDIENCE", MACHINE_AUDIENCE)
-                // Not inherited: `DATABASE_URL` on this machine points at a live database, and the
-                // relay refuses to start with both a fixture and a DSN. Cleared rather than hoped
-                // about.
-                .env_remove("DATABASE_URL")
-                .env_remove("CADRE_RELAY_EPOCH_URL")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true)
-                .spawn()
-                .expect("spawn cadre-relay");
+        // **Port 0: the relay binds and reports its own port.** This used to claim a port by
+        // binding and releasing it, and between that release and the relay's bind any socket could
+        // take it - this file runs a dozen relays concurrently, and every client they serve dials
+        // out from an ephemeral port in the same range (`bind: address already in use` on macOS,
+        // #754; Go words it "Only one usage of each socket address" on Windows, #1512). Nothing
+        // here needs a *particular* port - no case restarts this relay - so the relay picks one
+        // and the race is gone rather than retried.
+        let mut child = cadre_process::tokio_command(binary)
+            .env("CADRE_RELAY_ADDR", "127.0.0.1:0")
+            .env("CADRE_API_ISSUER", ISSUER)
+            .env("CADRE_API_JWKS_FILE", &jwks_path)
+            .env("CADRE_RELAY_FIXTURE", &fixture)
+            .env("RELAY_TOKEN_AUDIENCE", USER_AUDIENCE)
+            .env("RELAY_UPLINK_AUDIENCE", MACHINE_AUDIENCE)
+            // Not inherited: `DATABASE_URL` on this machine points at a live database, and the
+            // relay refuses to start with both a fixture and a DSN. Cleared rather than hoped
+            // about.
+            .env_remove("DATABASE_URL")
+            .env_remove("CADRE_RELAY_EPOCH_URL")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn cadre-relay");
 
-            let stderr = child.stderr.take().expect("piped stderr");
-            let mut lines = BufReader::new(stderr).lines();
-            let mut in_use = false;
-            let announced = tokio::time::timeout(Duration::from_secs(15), async {
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if line.contains("listening on") {
-                        return Some(line);
-                    }
-                    if line.contains("address already in use") {
-                        in_use = true;
-                    }
-                    eprintln!("cadre-relay: {line}");
+        let stderr = child.stderr.take().expect("piped stderr");
+        let mut lines = BufReader::new(stderr).lines();
+        let announced = tokio::time::timeout(Duration::from_secs(15), async {
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.contains("listening on") {
+                    return Some(line);
                 }
-                None
-            })
-            .await
-            .expect("the relay printed its startup line within 15s");
-            match announced {
-                Some(line) => break (port, child, lines, line),
-                None if in_use && attempt < 5 => {
-                    eprintln!(
-                        "cadre-relay: port {port} was taken before the relay bound it; retrying"
-                    );
-                }
-                None => panic!("the relay printed a listening line"),
+                eprintln!("cadre-relay: {line}");
             }
-        };
-        assert!(
-            announced.contains(&format!("127.0.0.1:{port}")),
-            "the relay bound a different port: {announced}"
-        );
+            None
+        })
+        .await
+        .expect("the relay printed its startup line within 15s")
+        .expect("the relay printed a listening line");
+        let port = announced_port(&announced)
+            .unwrap_or_else(|| panic!("no port in the relay's startup line: {announced}"));
         // Everything after the startup line goes to the test's own stderr, so a relay-side warning
         // is visible when a test fails instead of being swallowed with the pipe.
         tokio::spawn(async move {
@@ -1346,6 +1343,11 @@ fn open_body(frame: &RelayFrame, key: &str) -> serde_json::Value {
 /// registry (`main.go`: "on a fixture relay it is the in-memory registry — so the machine plane
 /// serves ten routes in both deployments"), so this forwards it to the relay rather than answering
 /// it, and the keys this client unwraps are the rows the relay really stored.
+///
+/// **Nor is `GET /machines/:id/relay-key`** (issue #980): every grant fetch reads it beside the
+/// batch, and the real relay's machine plane serves it in both deployments. It is forwarded too,
+/// so the answer is the relay's own -- `{"held":false}` here, since the test relay is started
+/// without a grant key -- rather than one this fake would have to keep in step with `machines.go`.
 struct ClientRest {
     key: SigningKey,
     kid: String,
@@ -1425,13 +1427,19 @@ impl HttpTransport for ClientRest {
                 "token": token(&self.key, &self.kid, "user", self.user),
             }));
         }
-        if request.url.ends_with("/keys") {
+        // GET only: `loopback_get` sends a GET whatever it is handed, so a client that used another
+        // method on one of these routes would otherwise be answered as if the relay accepted it.
+        if request.method == "GET"
+            && (request.url.ends_with("/keys")
+                || request.url.ends_with("/relay-key")
+                || request.url.ends_with("/machines"))
+        {
             let bearer = request
                 .headers
                 .iter()
                 .find(|(name, _)| name == "authorization")
                 .map(|(_, value)| value.trim_start_matches("Bearer ").to_owned())
-                .expect("the grant fetch carries a bearer");
+                .expect("the read carries a bearer");
             let url = format!("{}{}", self.origin, &request.url[self.origin.len()..]);
             return loopback_get(&url, &bearer)
                 .await
@@ -1902,8 +1910,10 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
         user_id: OWNER.to_owned(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     }));
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -2081,8 +2091,10 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
             user_id: OWNER.to_owned(),
             mentions: vec![],
             queue_when_busy: false,
+            steer: false,
             plugin_origin: None,
             effort: None,
+            reply_language: None,
         }));
     }));
     client
@@ -2108,6 +2120,7 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
     }));
     client.send(&ClientCommand::SessionSpawn(SessionSpawn {
         args: SpawnArgs {
+            profile_id: None,
             permission_mode: None,
             adapter_id: None,
             cols: None,
@@ -2329,8 +2342,10 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
             user_id: OWNER.to_owned(),
             mentions: vec![],
             queue_when_busy: false,
+            steer: false,
             plugin_origin: None,
             effort: None,
+            reply_language: None,
         }));
         // **The precondition, asserted rather than hoped for.** `send(SessionAttach)` opens the gate
         // synchronously and the `session.input` above was put into it on this same stack, with no
@@ -2373,6 +2388,7 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
     }));
     client.send(&ClientCommand::SessionSpawn(SessionSpawn {
         args: SpawnArgs {
+            profile_id: None,
             permission_mode: None,
             adapter_id: None,
             cols: None,
@@ -2831,6 +2847,7 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
     // ---- 2. a spawn naming B lands on B, and nowhere else.
     let spawn_on_b = ClientCommand::SessionSpawn(SessionSpawn {
         args: SpawnArgs {
+            profile_id: None,
             permission_mode: None,
             adapter_id: None,
             cols: None,
@@ -2913,8 +2930,10 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         user_id: OWNER.to_owned(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     }));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let delivered = loop {
@@ -2986,8 +3005,10 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         user_id: OWNER.to_owned(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     }));
     // **Handed to nobody at all.** A receive-side check cannot tell "dropped" from "broadcast and
     // refused by the relay", so it would pass against a pool that kept a broadcast fallback for a
@@ -3546,6 +3567,7 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
     owner_client.send(&hello(OWNER));
     owner_client.send(&ClientCommand::SessionSpawn(SessionSpawn {
         args: SpawnArgs {
+            profile_id: None,
             permission_mode: None,
             adapter_id: None,
             cols: None,
@@ -3680,8 +3702,10 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
         user_id: FORGED.to_owned(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     }));
     wait_until("the collaborator's input at the agent", || {
         adapter.last_session().is_some_and(|session| {
@@ -3793,4 +3817,216 @@ async fn golden_path_two_humans_share_one_session_over_the_real_relay() {
     second_client.close().await;
     manager.stop_all().await;
     cadre_archive::revoke_writer_lease(GOLDEN_MACHINE);
+}
+
+// ------------------------------------------------------- peer calls (the farm's bridge, 5b deferred)
+
+/// A [`ForwarderHost`] that answers one `plugin.call`.
+///
+/// [`TestHost`] cannot: its `echo` replays a **fixed** event, so it would answer a peer call with a
+/// `session.list.result` and no `requestId` at all — which the bridge discards, leaving the call to
+/// time out. This host answers with the id the call carries, the way
+/// `asset_studio::router::reply` does, and records each call so the test can assert what arrived.
+/// `(machineId, method, workspacePath, sender the relay stamped)` for one call.
+type SeenCall = (String, String, Option<String>, Option<String>);
+
+struct PeerServiceHost {
+    /// Every call that arrived, in order.
+    seen: Mutex<Vec<SeenCall>>,
+    /// The answer body, or `None` to answer with `plugin.error` instead.
+    answer: Mutex<Option<serde_json::Value>>,
+}
+
+impl PeerServiceHost {
+    fn new(answer: serde_json::Value) -> Arc<Self> {
+        Arc::new(Self {
+            seen: Mutex::new(Vec::new()),
+            answer: Mutex::new(Some(answer)),
+        })
+    }
+}
+
+impl ForwarderHost for PeerServiceHost {
+    fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
+        Vec::new()
+    }
+
+    fn subscribe_events(
+        &self,
+        _handler: cadre_transport::host::EventHandler,
+    ) -> cadre_transport::host::Subscription {
+        cadre_transport::host::Subscription::noop()
+    }
+
+    fn handle<'a>(
+        &'a self,
+        command: cadre_protocol::generated::ClientCommand,
+        caller: &'a cadre_forwarder::Caller,
+    ) -> cadre_forwarder::host::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let cadre_protocol::generated::ClientCommand::PluginCall(call) = command else {
+                return;
+            };
+            self.seen.lock().expect("seen mutex").push((
+                call.context.machine_id.clone(),
+                call.method.clone(),
+                call.context.workspace_path.clone(),
+                // **The relay's stamp**, not what the payload claimed: this is the identity the peer
+                // would resolve a role for.
+                caller.identity().map(|id| id.user_id.clone()),
+            ));
+            match self.answer.lock().expect("answer mutex").clone() {
+                Some(value) => caller.reply(DaemonEvent::PluginResult(
+                    cadre_protocol::generated::PluginResult {
+                        r#type: cadre_protocol::generated::PluginResult::TYPE.to_owned(),
+                        request_id: call.request_id.clone(),
+                        context: call.context.clone(),
+                        plugin_id: call.plugin_id.clone(),
+                        contribution_id: call.contribution_id.clone(),
+                        instance_id: call.instance_id.clone(),
+                        result: Some(value),
+                    },
+                )),
+                None => caller.reply(DaemonEvent::PluginError(
+                    cadre_protocol::generated::PluginError {
+                        r#type: cadre_protocol::generated::PluginError::TYPE.to_owned(),
+                        request_id: call.request_id.clone(),
+                        context: call.context.clone(),
+                        plugin_id: call.plugin_id.clone(),
+                        contribution_id: call.contribution_id.clone(),
+                        instance_id: call.instance_id.clone(),
+                        message: "that machine has no such service".to_owned(),
+                    },
+                )),
+            }
+        })
+    }
+}
+
+/// **One machine's daemon calling a service on another, through the real relay.**
+///
+/// This is the whole of Phase 5b's deferred half, and every part of it is a claim only a real relay
+/// can settle:
+///
+/// ```text
+///   mm-b      --uplink.key.grant-->              relay     (a real machine publishes a grant)
+///   bridge    --hello(user token)-->             relay
+///   bridge    --room{machine.join mm-b}-->       relay     --CanRead(u-owner on mm-b)--> admitted
+///   bridge    --frame{sealed machine, plugin.call}-->relay --+senderUserId--> uplink:mm-b
+///   mm-b      --frame{sealed, targetUserId}-->   relay     --machineMayReach--> user:u-owner
+/// ```
+///
+/// The middle hops are what the farm rests on and what no fake can prove: that the relay admits a
+/// **user principal** to a machine room, forwards its frame to that machine's uplink, and delivers
+/// the machine's **targeted** reply back to the same connection rather than to the daemon's own
+/// uplink. A bridge that received nothing would have looked exactly like an offline machine.
+#[tokio::test]
+async fn a_machine_calls_a_service_on_another_through_the_real_relay() {
+    use cadre_forwarder::peer::{PeerBridge, PeerIdentity, PeerRequest};
+
+    let binary = relay_or_skip!("a_machine_calls_a_service_on_another_through_the_real_relay");
+    let relay = Relay::start_with_fixture(&binary, "live-peer", TWO_MACHINE_FIXTURE).await;
+    let owner = generate_signing_key_pair();
+
+    // ---- the answering machine: mm-b, owned by u-owner, up before the caller (the order a farm
+    // meets it in — the build box has been running all along).
+    let service = PeerServiceHost::new(serde_json::json!({
+        "ok": true,
+        "value": { "run": { "runId": "run-from-b", "state": "running" } },
+    }));
+    let machine_identity = generate_signing_key_pair();
+    let fence_dir = common::TempDir::new_public("live-peer-mm-b-fence");
+    let mut options = RelayForwarderOptions::new(
+        relay.http_url(),
+        "binding-live-peer-mm-b",
+        MachineIdentity {
+            machine_id: MM_B.to_owned(),
+            public_key: machine_identity.public_key.clone(),
+            secret_key: machine_identity.secret_key.clone(),
+        },
+        Arc::clone(&service) as Arc<dyn ForwarderHost>,
+        Arc::new(LiveRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            machine: MM_B.to_owned(),
+            machine_public_key: machine_identity.public_key.clone(),
+            owner: SigningKeyPairB64 {
+                public_key: owner.public_key.clone(),
+                secret_key: owner.secret_key.clone(),
+            },
+            second_device: None,
+        }) as Arc<dyn HttpTransport>,
+        Arc::new(SessionKeyStore::new()),
+    );
+    options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some("w-live-peer-mm-b".to_owned()),
+    });
+    options.log = Some(Arc::new(|line: &str| eprintln!("forwarder[mm-b]: {line}")));
+    let forwarder = RelayForwarder::new(options);
+    forwarder
+        .start()
+        .await
+        .expect("the build box's uplink starts against the real relay");
+
+    // ---- the calling machine, as the **user** its daemon is signed in as.
+    let bridge = PeerBridge::new(
+        PeerIdentity {
+            relay_url: relay.http_url(),
+            user_id: OWNER.to_owned(),
+            public_key: owner.public_key.clone(),
+            secret_key: owner.secret_key.clone(),
+        },
+        Arc::new(ClientRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            origin: relay.http_url(),
+            user: OWNER,
+        }) as Arc<dyn HttpTransport>,
+        None,
+    );
+
+    let workspace = "D:/build/Game";
+    let answer = bridge
+        .call(
+            PeerRequest::new(
+                MM_B,
+                "cadre.unreal-build",
+                "cadre.unreal-build.service",
+                "cook.start",
+                serde_json::json!({"projectId": "Game", "platform": "Linux"}),
+            )
+            .in_workspace(workspace),
+        )
+        .await
+        .expect("the build box answered");
+    assert_eq!(answer["run"]["runId"], serde_json::json!("run-from-b"));
+
+    // What arrived, as the answering side saw it — not as the caller believes it sent it.
+    let seen = service.seen.lock().expect("seen mutex").clone();
+    assert_eq!(
+        seen.len(),
+        1,
+        "exactly one call reached the build box: {seen:?}"
+    );
+    let (machine_id, method, workspace_path, sender) = &seen[0];
+    assert_eq!(machine_id, MM_B, "the context names the answering machine");
+    assert_eq!(method, "cook.start");
+    assert_eq!(workspace_path.as_deref(), Some(workspace));
+    assert_eq!(
+        sender.as_deref(),
+        Some(OWNER),
+        "the peer sees the relay's stamp, which is the identity it resolves a role for"
+    );
+
+    // ---- and the roster, off the real `GET /machines` the relay serves from its fixture.
+    let machines = bridge.machines().await.expect("the roster reads");
+    let mut ids: Vec<String> = machines
+        .into_iter()
+        .map(|machine| machine.machine_id)
+        .collect();
+    ids.sort();
+    assert_eq!(ids, vec![MM_A.to_owned(), MM_B.to_owned()]);
+
+    forwarder.stop().await;
 }

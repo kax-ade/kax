@@ -161,6 +161,7 @@ impl ArchiveClientLike for FakeRelay {
         let recipient = match body.recipient {
             ArchiveKeyWrapRecipientSchema::Owner => "owner",
             ArchiveKeyWrapRecipientSchema::Org => "org",
+            ArchiveKeyWrapRecipientSchema::Relay => "relay",
         };
         let mut state = self.state.lock().expect("relay state poisoned");
         // **Upsert** per `(keyId, recipient)` — the relay's real behaviour, and the reason the
@@ -277,6 +278,7 @@ async fn main() {
             // The interop fence is about the raw chunks a TypeScript reader reassembles; a
             // projection is a separate object it never sees.
             projection: None,
+            relay_grantee: None,
         },
     );
 

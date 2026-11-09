@@ -1,20 +1,20 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef } from "react";
 // `Bot` is the provider's mark in the new-chat card too, deliberately: the same idea gets the same
 // glyph, so the pane and the card that made it read as one control set.
-import { Cpu, ShieldQuestion } from "lucide-react";
+import { ShieldQuestion } from "lucide-react";
 import { ProviderForkPicker } from "../branch/ProviderForkPicker.js";
 import { vendorCanSetModel, type SessionEventMsg } from "@cadre/protocol";
+import { joinHistory } from "./joinHistory.js";
+import { DEFAULT_MODEL_ID } from "../modelIdentity.js";
+import { modelFamily, optionFamily } from "../modelFamily.js";
 import { mirrorMetadata } from "./mirrorMetadata.js";
 import { useT } from "../../i18n/index.js";
 import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
 import { useController, useSessionState } from "../../react/context.js";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { PermissionModePicker } from "../PermissionModePicker.js";
-import { longContextKeys, ModelRowAside } from "../ModelRowAside.js";
-import { modelOptionsFor, shownModelOptions, useAvailableModels, type ModelOption } from "../useAvailableModels.js";
+import { modelOptionsFor, shownModelOptions, useAvailableModels, withoutHiddenModels, type ModelOption } from "../useAvailableModels.js";
 import { useEndpointModels } from "../useEndpointModels.js";
-import { EffortPicker } from "../EffortPicker.js";
-import { cliEffortLevels } from "../effort.js";
+import { ModelEffortPicker } from "../ModelEffortPicker.js";
 
 /**
  * How long one pick suppresses an identical one, when nothing has answered it.
@@ -66,7 +66,10 @@ export function ComposerModelPicker({
   writable: boolean;
   /** Allows a separate provider fork even when this conversation's settings are read-only. */
   forkable?: boolean;
-  /** True while a turn is in flight, which is the state the daemon refuses a rebind in. */
+  /**
+   * True while a turn is in flight. A reason to refuse only against a daemon that would apply the
+   * switch to the running turn - see `SessionSummary.modelSwitchDefers` and #1418.
+   */
   busy: boolean;
   /** The vendor as a person writes it, for the refusal sentence. Owned by the caller, which has it. */
   vendorName: string;
@@ -77,10 +80,8 @@ export function ComposerModelPicker({
    * true would make the second open nothing — while a flag the parent had to reset would need a
    * second round trip through this component to do it.
    *
-   * This is the only state that moved out of Radix's hands, and the component is **no less
-   * truthful for it**: `open` is about whether a list is on screen, not about which model is
-   * running. Everything the comments above insist on staying non-optimistic — the trigger, the
-   * dedup window, the 1M switch — reads the daemon's word exactly as before.
+   * The combined popup opens its model-list view for this request. The trigger and 1M switch
+   * continue to read the daemon's reported model.
    */
   openRequest?: number;
   /** Native transcript metadata for an occupied session, which has no CADRE binding. */
@@ -96,8 +97,29 @@ export function ComposerModelPicker({
   const resting = useSessionState((s) => s.sessions.get(sessionId)?.state === "dead");
   const machineId = useSessionState((s) => s.sessions.get(sessionId)?.machineId);
   const bindingModel = useSessionState((s) => s.sessions.get(sessionId)?.model);
-  const recorded = useMemo(() => mirrorMetadata(mirrorEvents ?? []), [mirrorEvents]);
-  const current = mirrorEvents === undefined ? bindingModel : recorded.model ?? bindingModel;
+  /*
+    A model picked mid-turn that the daemon is holding for the end of the turn (#1418).
+
+    The picker draws it as the selection, because it *is* what the next message runs under, and
+    labels it "takes effect next turn" so nobody reads it as the model answering right now. Still
+    the daemon's word rather than the click's: it arrives on the summary, so every window agrees,
+    and a refused pick never shows here. Drawing it as the value also keeps "never mind"
+    expressible - re-picking the running model is a change Radix raises, and the daemon answers it
+    by withdrawing the waiting pick.
+  */
+  const pendingModel = useSessionState((s) => s.sessions.get(sessionId)?.pendingModel);
+  // Whether this session's daemon holds a mid-turn pick for the next turn. An older one applies it
+  // at once, into the reply in flight, so against it the picker still waits for the turn.
+  const defers = useSessionState((s) => s.sessions.get(sessionId)?.modelSwitchDefers === true);
+  const liveEvents = useSessionState((s) => s.transcripts.get(sessionId));
+  const historyEvents = useSessionState((s) => s.history.get(sessionId)?.events);
+  const recorded = useMemo(() => mirrorMetadata(mirrorEvents ?? joinHistory(historyEvents ?? [], liveEvents ?? [])), [mirrorEvents, historyEvents, liveEvents]);
+  // An unset/default binding names a configuration choice; the transcript names what this chat ran.
+  // Explicit bindings and a stopped session's saved next model stay authoritative after a switch.
+  const running = mirrorEvents !== undefined || bindingModel === undefined || (bindingModel === DEFAULT_MODEL_ID && !resting)
+    ? recorded.model ?? bindingModel : bindingModel;
+  // What the next message runs under: the waiting pick, else the running model.
+  const current = (mirrorEvents === undefined ? pendingModel : undefined) ?? running;
   /*
     The approval mode the *daemon* reports for this session, never a local preference.
 
@@ -130,14 +152,8 @@ export function ComposerModelPicker({
     third model is still the daemon having spoken, and the suppressed model is then an ordinary
     forward choice from what the trigger shows) and, failing that, on {@link SWITCH_PENDING_MS}.
 
-    **What this still does not fix, stated rather than implied.** Re-picking the model *currently
-    shown* while another switch is in flight cannot reach this code at all: Radix's controlled setter
-    drops a selection equal to the `value` prop, so no event is raised. So "pick B, change your mind,
-    pick A back" inside the round trip is not expressible, and B lands. The alternative is showing
-    the pending model in the trigger, which trades this narrow window for a durable one - a refusal
-    arrives with no model change behind it, so an optimistic trigger would sit on a model the session
-    is *not* running until something else moved it, which is the lie this component is arranged
-    around. The window here is one round trip, and one further click corrects it.
+    Re-picking the running model while another pick is in flight sends it too: the combined
+    popup raises every row pick, and comparing against the last sent model makes that a change.
   */
   const sent = useRef<string | undefined>(undefined);
   const sentTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -195,10 +211,8 @@ export function ComposerModelPicker({
   const option = selected ?? (current === undefined ? undefined : models[0]);
   // Running at 1M: the session's id is its row's 1M variant (a 1M-only row's own id included).
   const atLongContext = current !== undefined && option?.longContextId === current;
-  const chosenRow = option;
   /** Pick `row` with or without 1M, close the menu, and send it. */
   const pickRow = (row: ModelOption, on: boolean) => {
-    setOpen(false);
     switchTo(on ? (row.longContextId ?? row.id) : row.id);
   };
   // The chat's own pick, else what its vendor's new chats start at. See `effort.ts`.
@@ -240,13 +254,15 @@ export function ComposerModelPicker({
     ? t("session.transcript.modelVendorWhy", { vendor: vendorName })
     : !writable
       ? t("session.transcript.modelUnavailableWhy")
-      : busy && !resting
+      : busy && !resting && !defers
         ? t("session.transcript.modelBusyWhy")
         : undefined;
   // Not a reason of its own: a machine that has advertised nothing yet still offers the vendor's own
   // `default`, so an empty list here means the machine cannot run this vendor - which is a state
   // `writable` and the composer's own note already speak for.
-  const disabled = why !== undefined || models.length === 0;
+  const tracked = useSessionState((s) => s.sessions.get(sessionId)?.tracked === true);
+  const suspended = useSessionState((s) => s.sessions.get(sessionId)?.suspension !== undefined);
+  const disabled = why !== undefined || models.length === 0 || !tracked || suspended;
 
   /*
     What the endpoint this session's machine authenticates through says it serves (#453, #454).
@@ -259,133 +275,25 @@ export function ComposerModelPicker({
   const endpoint = useEndpointModels(machineId ?? "", vendor, !disabled);
   // The Models list's "Show" filter, honoured here. The running model always stays listed.
   const hiddenSources = useSessionState((s) => (vendor === undefined ? undefined : s.hiddenModelSources[vendor]));
+  // And the single models hidden there for this machine (#1373).
+  const hiddenModels = useSessionState((s) =>
+    vendor === undefined || machineId === undefined ? undefined : s.hiddenModels[machineId]?.[vendor]);
+  const providerModels = useMemo(() => models.filter((row) =>
+    row.id === option?.id || (vendor !== undefined && (optionFamily(row, vendor) === vendor
+      || (row.source === "custom" && modelFamily(row.id) === undefined)))), [models, option?.id, vendor]);
   const menu = useMemo(
-    () => shownModelOptions(models, hiddenSources, option?.id, endpoint.served, vendor),
-    [models, hiddenSources, option?.id, endpoint.served, vendor],
+    () => withoutHiddenModels(
+      shownModelOptions(providerModels, hiddenSources, option?.id, endpoint.served, vendor),
+      hiddenModels,
+      option?.id,
+      vendor,
+    ),
+    [providerModels, hiddenSources, hiddenModels, option?.id, endpoint.served, vendor],
   );
-
-  /*
-    `/model` with no id, answered by opening the control that already exists rather than by a second
-    one built for the command.
-
-    **Gated on `disabled`**, so the command cannot reach past a refusal the trigger is already
-    stating: opening a menu over a Codex session, or one mid-turn, would offer a choice the daemon
-    would refuse. The send seam has its own check for the vendor case (`refusal` on the
-    advertisement); this is the same answer at the other end, and the two agreeing is the point.
-
-    Skipping the initial `0` matters: without it every pane would open its model menu on mount.
-  */
-  const [open, setOpen] = useState(false);
-  const lastRequest = useRef(openRequest);
-  useEffect(() => {
-    if (openRequest === lastRequest.current) return;
-    lastRequest.current = openRequest;
-    if (!disabled) setOpen(true);
-  }, [openRequest, disabled]);
 
   return (
     <>
-      <ProviderForkPicker sessionId={sessionId} writable={forkable} />
-      <Select
-        dropUp
-        // The *option's* id rather than the running one, which differ by the modifier when the
-        // session is at 1M. See {@link selected}.
-        value={option?.id ?? ""}
-        open={open}
-        onOpenChange={setOpen}
-        disabled={disabled}
-        onValueChange={(next) => {
-          const picked = models.find((entry) => entry.id === next);
-          // The switch's state travels with the pick, because the two are halves of one id: leaving
-          // 1M behind when the model changes would be the composer altering a setting nobody touched.
-          switchTo(picked?.id ?? next);
-        }}
-      >
-        <SelectTrigger
-          data-testid="composer-model"
-          aria-label={t("session.transcript.modelAria")}
-          {...(why === undefined ? {} : { title: why })}
-          {...(why === undefined ? {} : { "aria-describedby": whyId })}
-          // The shared pill, so this trigger and the new-chat card's four cannot drift: they used to
-          // be the same declaration written out twice, each commented as having to match the other.
-          className={COMPOSER_PILL}
-        >
-          <Cpu className={COMPOSER_PILL_ICON} aria-hidden />
-          {/* A custom id is whatever the user typed into machine settings, so the pill's `max-w`
-              needs something to do when the name is longer than it. */}
-          <span className="truncate">
-            {option === undefined
-              ? <SelectValue placeholder={t("session.transcript.modelPlaceholder")} />
-              : atLongContext ? t("session.transcript.longContextPill", { model: option.label }) : option.label}
-          </span>
-        </SelectTrigger>
-        <SelectContent className="min-w-[max(22rem,var(--anchor-width))]">
-          {menu.map((option) => (
-            <SelectItem
-              key={option.id}
-              value={option.id}
-              /*
-                **The id, beside the vendor's name for it.** `Opus` alone does not say which Opus, and
-                the table that used to answer that is wrong on a proxied endpoint — see
-                `ModelIdLine`. The trigger is unaffected: the `aside` and `description` sit outside
-                `ItemText`, so the closed pill stays one short line.
-              */
-              // Two lines at most, as the draft's picker shows them: the name with its id, then the
-              // machine's own description when there is one ("Default" is only explained by it).
-              className="py-1.5 text-xs"
-              aside={vendor === undefined ? null : (
-                <ModelRowAside
-                  vendor={vendor}
-                  option={option}
-                  endpoint={endpoint}
-                  on={atLongContext && option.id === chosenRow?.id}
-                  onLongContext={(on) => pickRow(option, on)}
-                />
-              )}
-              onKeyDown={longContextKeys(option, (on) => pickRow(option, on))}
-              // Selecting the row that is already chosen raises no change, so a click on it is read
-              // here: picking the model's row means the model without 1M.
-              onClick={() => { if (atLongContext && option.id === chosenRow?.id && !option.longContextOnly) pickRow(option, false); }}
-              description={
-                option.description === undefined ? undefined : (
-                  <span className="line-clamp-1 text-2xs text-muted-foreground group-data-[highlighted]:text-accent-foreground/80" title={option.description}>
-                    {option.description}
-                  </span>
-                )
-              }
-            >
-              {option.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {/*
-        How hard the next message is thought about, immediately right of the model it applies to. Not
-        under `busy`: like a message typed mid-turn, the level waits with the message for the turn it
-        starts.
-      */}
-      {/* On every chat, a mirrored one included: sending to it resumes the agent under CADRE, and
-          the level rides that message like any other. */}
-      <EffortPicker
-        vendor={vendor}
-        model={option}
-        cliLevels={cliEffortLevels(models)}
-        value={effort}
-        disabled={!writable}
-        {...(writable ? {} : { disabledWhy: t("spawn.effort.unavailableWhy") })}
-        testId="composer-effort"
-        onChange={(next) => { if (vendor !== undefined) setEffort(vendor, sessionId, next); }}
-      />
-      {/*
-        **What this session asks about**, in the same pill the new-chat card offers, and in the same
-        place in the row: after the model, its effort and its 1M switch.
-
-        Live here, unlike the provider beside it: `session.setPermissionMode` is a T0 rebind, so the
-        gate can be moved on a running conversation. Disabled under `disabled`'s *writability* half
-        only — a reader who cannot write here cannot change it — and deliberately **not** under
-        `busy`: a turn in flight is the moment a person most wants to stop being asked (or to start),
-        and the daemon's own gate on this command is about roles rather than about turns.
-      */}
+      <div className="order-first mr-auto flex min-w-0 items-center">
       {mirrorEvents !== undefined && recorded.approvalPolicy !== undefined ? (
         <button type="button" disabled data-testid="composer-native-approval-policy"
           aria-label={`${t("session.permissions.aria")}: ${recorded.approvalPolicy}`}
@@ -401,6 +309,24 @@ export function ComposerModelPicker({
         {...(writable ? {} : { disabledWhy: t("session.transcript.modelUnavailableWhy") })}
         onChange={(next) => controller.setPermissionMode(sessionId, next)}
       />}
+      </div>
+      <ProviderForkPicker sessionId={sessionId} writable={forkable && tracked && !suspended}>{(providers) =>
+      <ModelEffortPicker providers={providers} machineId={machineId} vendor={vendor} model={option} models={models} menu={menu} endpoint={endpoint}
+        label={option === undefined ? t("session.transcript.modelPlaceholder") : atLongContext ? t("session.transcript.longContextPill", { model: option.label }) : option.label}
+        effort={effort} writable={writable} modelDisabled={disabled} why={why} whyId={whyId}
+        atLongContext={atLongContext} openRequest={openRequest} onModel={pickRow}
+        onEffort={(next) => { if (vendor !== undefined) setEffort(vendor, sessionId, next); }} />
+      }</ProviderForkPicker>
+      {pendingModel !== undefined && mirrorEvents === undefined && pendingModel !== running ? (
+        <span
+          data-testid="composer-model-next-turn"
+          title={t("session.transcript.modelNextTurnWhy", { model: option?.label ?? pendingModel })}
+          className="shrink-0 whitespace-nowrap rounded-full bg-warn/15 px-1.5 py-0.5 text-2xs text-warn"
+        >
+          {t("session.transcript.modelNextTurn")}
+        </span>
+      ) : null}
+
       {/*
         The refusal in the accessibility tree as well as in the tooltip. A disabled trigger is not
         focusable, so neither its name nor its description is ever announced *on it* - but the text is

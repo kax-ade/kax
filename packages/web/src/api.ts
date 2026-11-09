@@ -136,6 +136,10 @@ export async function approveDevice(userCode: string): Promise<{ ok: true }> {
   );
 }
 
+export async function confirmClerkDeletion(): Promise<{ url: string }> {
+  return ok(await apiFetch("/auth/clerk/confirm-deletion", { method: "POST", redirect: "error" }));
+}
+
 export async function verifyEmail(token: string): Promise<{ ok: true }> {
   return ok(await apiFetch(`/auth/verify?token=${encodeURIComponent(token)}`));
 }
@@ -187,4 +191,30 @@ export async function deleteAccount(password: string): Promise<DeleteAccountOutc
     }
   }
   throw new ApiError(await failureOf(response));
+}
+
+/**
+ * `GET /auth/account/export` (#992 §5): everything the relay holds about the signed-in account, as
+ * one JSON document. Returns the file's name and its bytes; saving it is the page's job. A refusal
+ * (401 for an expired token, 429 for too many exports) is an `ApiError` like every other call.
+ */
+export async function fetchAccountExport(): Promise<{ filename: string; blob: Blob }> {
+  const response = await apiFetch("/auth/account/export");
+  if (!response.ok) throw new ApiError(await failureOf(response));
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const named = /filename="([^"]+)"/.exec(disposition)?.[1];
+  return { filename: named ?? "cadre-account-export.json", blob: await response.blob() };
+}
+
+/** Hands a blob to the browser as a download. */
+export function saveBlob(filename: string, blob: Blob): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  // Revoked on the next task: some browsers start the download asynchronously after click().
+  setTimeout(() => URL.revokeObjectURL(url), 0);
 }

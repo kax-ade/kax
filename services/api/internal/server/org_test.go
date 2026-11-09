@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -106,9 +107,15 @@ type orgHarness struct {
 	ctx      context.Context
 	database *db.DB
 	events   *recordingEvents
+	// challenges is the store the enrolment proof redeems against (#995 §2).
+	challenges *challenge.Store
 }
 
 type orgHarnessOptions struct {
+	// requireEnrollProof refuses an enrolment that sends no proof (#995 §2).
+	requireEnrollProof bool
+	// noChallenges leaves OrgRoutes.Challenges nil: a deployment that wired no store.
+	noChallenges bool
 	// unconfigured leaves Writes nil -- a service with no write pool, whose mutating routes
 	// are registered and answer 501.
 	unconfigured      bool
@@ -208,6 +215,11 @@ func newOrgHarness(t *testing.T, name string, options orgHarnessOptions) *orgHar
 	}
 
 	events := &recordingEvents{}
+	challenges := challenge.New(challenge.Config{})
+	routeChallenges := challenges
+	if options.noChallenges {
+		routeChallenges = nil
+	}
 	inviteTTL := options.inviteTTL
 	if inviteTTL == 0 {
 		inviteTTL = time.Hour
@@ -229,6 +241,8 @@ func newOrgHarness(t *testing.T, name string, options orgHarnessOptions) *orgHar
 			ArchiveConfigured:     options.archiveConfigured,
 			MaxMachinesPerAccount: options.maxMachines,
 			Presence:              options.presence,
+			Challenges:            routeChallenges,
+			RequireEnrollProof:    options.requireEnrollProof,
 		},
 	})
 	// The account routes are mounted too, because `POST /auth/device/start` and
@@ -236,6 +250,7 @@ func newOrgHarness(t *testing.T, name string, options orgHarnessOptions) *orgHar
 	_ = identity.NewRepository(database.Reader)
 	return &orgHarness{
 		handler: handler, issuer: issuer, dsn: dsn, ctx: ctx, database: database, events: events,
+		challenges: challenges,
 	}
 }
 

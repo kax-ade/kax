@@ -46,17 +46,19 @@ test.describe("the composer is as wide as the chat, with classic scrollbars", ()
   }
 
   /*
-    **The bar arriving and leaving after mount**, which is what the observer is for: every case above
-    loads with the bar already there, so an initial measurement alone would pass them all. A window
-    tall enough to hold the whole conversation has no bar; shortening it makes one. The gutter has
-    to follow both ways, and the edges with it. (Raised by the independent review.)
+    Overflow changes after mount without changing the reserved gutter or the column edges.
+    A tall window holds the conversation; shortening it draws a scrollbar into the existing space.
   */
-  test("the dock follows the scrollbar as it appears and goes", async ({ page }) => {
+  test("the dock reserves the same gutter before and after overflow", async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 6000 });
     await gotoScenario(page, "session-summary-card-wide");
     const viewport = page.locator("[data-transcript-viewport]").first();
     const gutter = () => viewport.evaluate((node) => (node as HTMLElement).offsetWidth - (node as HTMLElement).clientWidth);
-    expect(await gutter(), "a window this tall holds the conversation without a bar").toBe(0);
+    const overflows = () => viewport.evaluate((node) => node.scrollHeight > node.clientHeight);
+    expect(await overflows(), "the tall window does not overflow").toBe(false);
+    const reserved = await gutter();
+    test.skip(process.platform === "darwin" && reserved === 0, MAC_OVERLAY);
+    expect(reserved, "a short transcript already reserves the scrollbar space").toBeGreaterThan(0);
     await assertEveryPane(page, { panes: 1, mode: "wide" });
 
     await page.setViewportSize({ width: 1600, height: 700 });
@@ -65,11 +67,13 @@ test.describe("the composer is as wide as the chat, with classic scrollbars", ()
       await page.waitForTimeout(500);
       test.skip((await gutter()) === 0, MAC_OVERLAY);
     }
-    await expect.poll(gutter, { message: "shortened, the transcript draws a bar" }).toBeGreaterThan(0);
+    await expect.poll(gutter, { message: "overflow uses the reserved space" }).toBe(reserved);
+    await expect.poll(overflows, { message: "shortening the window actually causes overflow" }).toBe(true);
     await assertEveryPane(page, { panes: 1, mode: "wide" });
 
     await page.setViewportSize({ width: 1600, height: 6000 });
-    await expect.poll(gutter, { message: "grown again, the bar goes" }).toBe(0);
+    await expect.poll(gutter, { message: "without overflow the gutter remains" }).toBe(reserved);
+    await expect.poll(overflows, { message: "the tall window no longer overflows" }).toBe(false);
     await assertEveryPane(page, { panes: 1, mode: "wide" });
   });
 });

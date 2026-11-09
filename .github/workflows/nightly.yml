@@ -60,6 +60,12 @@ concurrency:
 permissions:
   contents: read
 
+# Every job here fetches plugins/ with `checkout-plugins`, so a checkout without it is a broken
+# fetch, not an outside contributor's clone: fail loudly rather than build and test without the
+# bundled plugins (#740, scripts/check-plugins-submodule.mjs).
+env:
+  CADRE_REQUIRE_PLUGINS: '1'
+
 jobs:
   crates-macos:
     name: rust + client unit (macos arm64)
@@ -91,13 +97,15 @@ jobs:
         with:
           token: ${{ secrets.PLUGINS_READ_TOKEN }}
 
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: '1.96.0'
           components: clippy
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          # See ci.yml's first rust-cache step: on a self-hosted machine the bin cleanup deletes rustup.
+          cache-bin: false
           workspaces: crates
           prefix-key: crates-macos
 
@@ -106,7 +114,7 @@ jobs:
           # Self-hosted runners sharing a home must not replace each other's pnpm executable.
           dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -187,6 +195,17 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_TERM_COLOR: always
     steps:
+      # Git for Windows is installed, but its Bash directory need not be on a service's PATH.
+      - name: Add Git for Windows Bash to PATH
+        working-directory: ${{ github.workspace }}
+        shell: pwsh
+        run: |
+          $gitRoot = Split-Path (Split-Path (Get-Command git.exe -ErrorAction Stop).Source -Parent) -Parent
+          $candidates = @((Join-Path $gitRoot 'bin/bash.exe'), (Join-Path $gitRoot '../bin/bash.exe'))
+          $bash = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $bash) { throw 'Git for Windows Bash is required by this workflow' }
+          (Split-Path (Resolve-Path -LiteralPath $bash).Path -Parent) | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
       # Self-hosted, so the workspace may hold a sparse checkout an earlier job left: see `ci.yml`.
       - name: Undo a sparse checkout an earlier job left in this workspace
         working-directory: ${{ github.workspace }}
@@ -195,18 +214,44 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # This runner keeps its working copy, and its git has `core.autocrlf=true`. A line-ending
+      # pin added to `.gitattributes` does not reach a file that was already checked out: its blob
+      # is unchanged, so git sees nothing to rewrite and the CRLF copy stays - the pin is only
+      # honoured by a fresh clone. So every tracked file whose pinned ending disagrees with its
+      # working copy is checked out again, which is what makes such a pin (#1414) mean anything
+      # here. Nothing to do on a clean clone; `--eol` reports text files only.
+      - name: Re-apply .gitattributes line-ending pins to the reused working copy
+        working-directory: ${{ github.workspace }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          stale="$RUNNER_TEMP/stale-eol-${{ github.run_id }}.txt"
+          # `quotepath=off`, so a non-ASCII name is printed as itself rather than as a quoted escape
+          # that names no file.
+          git -c core.quotepath=off ls-files --eol \
+            | awk -F'\t' '$1 ~ /w\/crlf/ && $1 ~ /eol=lf/ { print $2 }' > "$stale"
+          if [ -s "$stale" ]; then
+            echo "Checking out $(wc -l < "$stale") file(s) again with LF endings:"
+            cat "$stale"
+            # Deleted first: an unchanged file is one `checkout` would otherwise leave alone.
+            while IFS= read -r file; do rm -f -- "$file"; done < "$stale"
+            git checkout --pathspec-from-file="$stale" --
+          fi
+
       # plugins/ is a private submodule the checkout above does not fetch; see the action.
       - uses: ./.github/actions/checkout-plugins
         with:
           token: ${{ secrets.PLUGINS_READ_TOKEN }}
 
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: '1.96.0'
           components: clippy
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          # See ci.yml's first rust-cache step: on a self-hosted machine the bin cleanup deletes rustup.
+          cache-bin: false
           workspaces: crates
 
       # The one Go step that keeps its cache: `windows-latest` is destroyed after the job, so
@@ -222,6 +267,11 @@ jobs:
       - name: Build the Go relay for the live interop suite
         working-directory: services/api
         run: go build -o "${{ runner.temp }}/cadre-relay.exe" ./cmd/cadre-relay
+
+      # Plugin service tests launch Node; a runner service need not inherit an interactive PATH.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
 
       # 30 on the step against 45 on the job, so a slow `rust-cache` save on a hosted Windows image
       # still has room and a hang fails the step (keeping its log) rather than cancelling the job.

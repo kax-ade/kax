@@ -54,6 +54,7 @@ pub mod binary_frame;
 pub mod client;
 pub mod frame;
 pub mod host;
+pub mod identity;
 pub mod origin;
 pub mod server;
 pub mod session_transport;
@@ -76,6 +77,11 @@ pub use frame::{
 pub use host::{
     BinaryFrameMessage, CallerIdentity, EventHandler, ReplyChannel, ReplyContext, SessionHost,
     Subscription,
+};
+pub use identity::{
+    identity_proof, identity_proof_matches, identity_transcript, loopback_port,
+    new_challenge_nonce, present_loopback_token, verify_daemon_identity, IdentityError,
+    IdentityVerdict, LoopbackCredentials, IDENTITY_TIMEOUT_MS, IDENTITY_TRANSCRIPT_PREFIX,
 };
 pub use origin::{tauri_origins, OriginPolicy, ALLOWED_ORIGINS_ENV, TAURI_ORIGINS};
 pub use server::{

@@ -43,6 +43,7 @@ path = "src/main.rs"
 fake-adapter = ["cadred/fake-adapter"]
 
 [dependencies]
+cadre-process = { path = "../cadre-process" }
 cadred = { path = "../cadred" }
 cadre-adapter = { path = "../cadre-adapter" }
 # For `HttpTransport`, not for the archive. `fanout.ts` takes `fetchImpl?: typeof fetch`; Rust has
@@ -61,6 +62,10 @@ cadre-transport = { path = "../cadre-transport" }
 # relay — `generateSigningKeyPair()` in `pair.ts`. Already a transitive dependency through
 # `cadre-forwarder`; this is the manifest edge, not a new build.
 cadre-crypto = { path = "../cadre-crypto" }
+# To *implement* `cadre_archive::HttpTransport`: `verbs::account_auth` wraps the relay transport to
+# read the body of a refused `/auth/verify`, and the tests fake a relay with it. The trait is
+# `#[async_trait]`, so an implementor needs the macro. Already in the lockfile.
+async-trait = { workspace = true }
 
 # One hash, in one function: `bindingIdFor` is
 # `sha256(`${relayUrl}|${machineId}`).hex.slice(0, 12)` and that value is the **file name** a
@@ -104,6 +109,11 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 libc = "0.2"
 
 [dev-dependencies]
+# Windows reply-command integration drives the real service and its shared PTY byte bridge.
+cadre-shell = { path = "../cadre-shell" }
+tempfile = "3"
+# A port nothing listens on, below the ephemeral range, for tests that cannot use port 0 (#1546).
+cadre-test-ports = { path = "../cadre-test-ports" }
 tokio = { workspace = true, features = ["test-util"] }
 # `tests/loopback_auth.rs` (#746) dials the real daemon with a hand-set `Origin` header, which the
 # crate's own `TransportClient` deliberately cannot send — a native client never does.
@@ -114,7 +124,3 @@ futures = { workspace = true }
 # only transitively. The dev-dependency is what makes the second copy an assertion rather than a
 # hope — two copies of a wire string is exactly how a binary path goes quietly dark.
 cadre-daemon = { path = "../cadre-daemon" }
-# Only to *implement* `cadre_archive::HttpTransport` in tests — the stand-in for `fanout.test.ts`'s
-# `fetchImpl` fake. The trait is `#[async_trait]`, so an implementor needs the macro; nothing in
-# `src/` declares an async trait of its own.
-async-trait = { workspace = true }

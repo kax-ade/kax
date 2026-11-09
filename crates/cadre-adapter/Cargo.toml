@@ -18,12 +18,8 @@
 # - `flate2`/`base64`. The TypeScript shim is a gzipped-base64 JavaScript program because it had to
 #   reach a `node -e`. This port dispatches to the daemon binary itself, so there is no program to
 #   encode; see `src/pty/approval_hook.rs`.
-# - `libc`/`nix`/`rustix`. Two calls would want one: `access(X_OK)` and `kill(-pid)`. Both are
-#   `unsafe` in `libc` and this crate is `#![forbid(unsafe_code)]`, so a safe wrapper crate would be
-#   the only route — a whole dependency for two syscalls. `path_search::is_executable_file`
-#   documents the (permissive, spawn-visible) deviation it takes instead, and
-#   `pty::shell::kill_process_tree` shells out to `/bin/kill` on POSIX exactly as it already shells
-#   out to `taskkill` on Windows, so the two platforms take one shape rather than two.
+# Reply-command PTYs additionally use rustix's safe waitid/killpg wrappers to keep a child
+# unreaped until its reader drains, and serialize reaping with group signals (PID reuse safety).
 [package]
 name = "cadre-adapter"
 version.workspace = true
@@ -33,6 +29,7 @@ publish.workspace = true
 description = "CADRE's agent adapters: the PTY binding and its PreToolUse approval gate, the Claude/Codex transcript mirrors, and the codex app-server driver."
 
 [dependencies]
+cadre-process = { path = "../cadre-process" }
 # `EventKind` (the normalized log's own vocabulary) and `PermissionWithdrawalCause`. Restating
 # either here would fork the artifact, which is the drift `cadre-protocol` exists to prevent.
 cadre-protocol = { path = "../cadre-protocol" }
@@ -76,9 +73,20 @@ regex = "1"
 # `CommandBuilder` environment block, and the resize ioctl. Nothing else in the ecosystem covers
 # Windows ConPTY and Unix in one API.
 portable-pty = "0.9"
+# The portable transcript's media (`media.rs`): images and attached files arrive base64-encoded in
+# the vendor transcript, and are addressed in the archive bundle by their SHA-256. Both are already
+# in the workspace graph through `cadre-archive` and `cadre-crypto`.
+base64 = { workspace = true }
+sha2 = { workspace = true }
+# The uuid each Claude message is sent under, which the CLI echoes on that turn's `result`: the one
+# way to tell an interrupted turn's late `result` from the next turn's (#1372).
+uuid = { workspace = true }
 
 [dev-dependencies]
 # `start_paused = true` for the deadline tests: `SessionApprovals` refuses after 600 s, and a test
 # that proved it by waiting 600 s would not be run.
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+rustix = { version = "1", features = ["process"] }

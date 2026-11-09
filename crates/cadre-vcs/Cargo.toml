@@ -28,6 +28,7 @@ publish.workspace = true
 description = "Git and Perforce providers for cadred: process execution, output parsing, and the provider conformance suite."
 
 [dependencies]
+cadre-process = { path = "../cadre-process" }
 async-trait = { workspace = true }
 # `VcsCapabilities`, `WorktreeStatus`, `FileStatusEntry`, `VcsHealth` and friends are protocol
 # types. Redefining them here would fork the wire contract into a second source of truth, which

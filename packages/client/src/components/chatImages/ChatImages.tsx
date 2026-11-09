@@ -10,15 +10,17 @@
  *
  * # No layout jump
  *
- * A tile's height is fixed by its size (`h-60` inline, `h-24` in the strip) before a byte has
- * arrived, and the image is contained inside it at its own aspect ratio, never upscaled. The loading,
- * error and drawn states are all the same box, so an image arriving never moves the transcript under
- * the reader.
+ * A tile's height is fixed by its size (`h-60` inline, `h-44` in an answer's row, `h-24` in the
+ * strip) before a byte has arrived, and the image is contained inside it at its own aspect ratio,
+ * never upscaled. The loading, error and drawn states are all the same box, so an image arriving
+ * never moves the transcript under the reader.
  */
 
+import { TileFileActions } from "./TileFileActions.js";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { ChevronLeft, ChevronRight, Download, Image as ImageIcon, ImageOff, Maximize2, Minimize2, PanelRight, X } from "lucide-react";
 import {
+  Fragment,
   forwardRef,
   useCallback,
   useEffect,
@@ -34,33 +36,60 @@ import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { Button } from "../ui/button.js";
 import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
-import { pinned, useImage, type GalleryImage, type ImageState, type LoadedImage } from "./source.js";
+import { pinned, useImage, type GalleryImage, type ImageFailure, type ImageState, type LoadedImage } from "./source.js";
 import { openImageInPanel } from "./openImageInPanel.js";
+import { GifPlayer, useAnimatedGif } from "./ChatGif.js";
+import { Tooltip } from "../ui/tooltip.js";
 
-type TileSize = "inline" | "thumb";
+export type TileSize = "inline" | "thumb" | "row";
 
-const FRAME: Record<TileSize, string> = {
+export const FRAME: Record<TileSize, string> = {
   inline: "h-60 min-w-40 max-w-full",
   thumb: "h-24 min-w-24 max-w-64",
+  /**
+   * A tile in an answer's image row (#1381). The tiles **share** the line (`flex-1 basis-0`) rather
+   * than taking their pictures' widths, so three screenshots fit across a chat column instead of
+   * wrapping one per line at the inline tile's height; 11rem is where a line gives up and wraps
+   * (or the whole width, in a column narrower than that), and `max-w-96` stops a last tile alone
+   * on its line stretching across the column.
+   */
+  row: "h-44 min-w-[min(11rem,100%)] max-w-96 flex-1 basis-0",
 };
 
-/** The words for a failure, with the machine named where it matters. */
-function useFailureText(): (state: Extract<ImageState, { status: "error" }>, machine: string) => string {
+/** What a tile shows, for the words of its failures: a missing MP4 is not a missing image. */
+export type TileMedia = "image" | "video";
+
+/** The words for a failure, with the machine named where it matters. Shared with `ChatVideo`. */
+export function useFailureText(): (
+  state: Extract<ImageState, { status: "error" }>,
+  machine: string,
+  media?: TileMedia,
+) => string {
   const t = useT();
-  return (state, machine) => {
+  return (state, machine, media = "image") => {
+    const video = media === "video";
     switch (state.reason) {
       case "denied":
-        return t("session.images.denied", { machine });
+        return video ? t("session.images.videoDenied", { machine }) : t("session.images.denied", { machine });
       case "missing":
-        return t("session.images.missing", { machine });
+        return video ? t("session.images.videoMissing", { machine }) : t("session.images.missing", { machine });
       case "tooLarge":
         return t("session.images.tooLarge");
       case "unavailable":
-        return t("session.images.unavailable");
+        return video ? t("session.images.videoUnavailable") : t("session.images.unavailable");
+      case "timedOut":
+        return t("session.images.timedOut", { machine });
+      case "unplayable":
+        return t("session.images.unplayable");
       case "failed":
-        return t("session.images.failed");
+        return video ? t("session.images.videoFailed") : t("session.images.failed");
     }
   };
+}
+
+/** The failures a second read may cure: the machine was away or slow, or the read went wrong. */
+export function retryable(reason: ImageFailure): boolean {
+  return reason === "unavailable" || reason === "timedOut" || reason === "failed";
 }
 
 /**
@@ -85,7 +114,6 @@ export function ChatImageTile({
   onLoaded?: (loaded: LoadedImage) => void;
 }) {
   const t = useT();
-  const failureText = useFailureText();
   const [attempt, setAttempt] = useState(0);
   const state = useImage(image.source, attempt);
   const ready = state.status === "ready" ? state.image : undefined;
@@ -96,6 +124,28 @@ export function ChatImageTile({
   }, [ready]);
   const label = image.alt || image.name;
   const machine = image.machineName ?? "";
+  const gif = useAnimatedGif(ready);
+  const picture =
+    state.status === "ready" ? (
+      <button
+        type="button"
+        onClick={onOpen}
+        aria-label={t("session.images.open", { name: label })}
+        title={image.name}
+        // The whole tile in a row, whose tiles are wider than their pictures: a click beside the
+        // picture is still a click on it.
+        className={cn("flex h-full max-w-full items-center justify-center", size === "row" && "w-full", FOCUS_RING_ALWAYS)}
+      >
+        <img
+          src={state.image.url}
+          alt={label}
+          draggable={false}
+          data-chat-image-img=""
+          onError={() => state.markBroken()}
+          className="block max-h-full max-w-full object-contain"
+        />
+      </button>
+    ) : null;
 
   return (
     <span
@@ -104,69 +154,123 @@ export function ChatImageTile({
       className={cn(
         "group relative inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-muted align-top",
         FRAME[size],
+        // Room for the GIF's control bar under a small picture: its seek bar needs a usable length.
+        gif !== undefined && size === "inline" && "min-w-60",
       )}
     >
       {state.status === "ready" ? (
         <>
-          <button
-            type="button"
-            onClick={onOpen}
-            aria-label={t("session.images.open", { name: label })}
-            title={image.name}
-            className={cn("flex h-full max-w-full items-center justify-center", FOCUS_RING_ALWAYS)}
-          >
-            <img
-              src={state.image.url}
-              alt={label}
-              draggable={false}
-              data-chat-image-img=""
-              onError={state.markBroken}
-              className="block max-h-full max-w-full object-contain"
+          {gif !== undefined && state.image.bytes !== undefined ? (
+            // An animated GIF gets a video's controls; anything the player cannot draw is `picture`.
+            <GifPlayer
+              bytes={state.image.bytes}
+              gif={gif}
+              label={label}
+              name={image.name}
+              size={size}
+              onOpen={onOpen}
+              fallback={picture}
             />
-          </button>
+          ) : (
+            picture
+          )}
+          <TileFileActions source={image.source} />
           {onOpenInPanel ? (
-            <Button
+            <Tooltip label={t("session.images.openInPanel")} anchorClassName="absolute right-1 top-1"><Button
               type="button"
               variant="secondary"
               size="xs"
               onClick={() => onOpenInPanel(pinned(image, ready))}
               aria-label={t("session.images.openInPanel")}
-              title={t("session.images.openInPanel")}
               data-chat-image-panel=""
               className={cn(
                 // Opaque and bordered: it sits on the picture, whose colours are anyone's.
-                "absolute right-1 top-1 w-7 border border-border bg-background px-0 text-foreground opacity-0 shadow-md transition-opacity hover:bg-background group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100",
+                "w-7 border border-border bg-background px-0 text-foreground opacity-0 shadow-md transition-opacity hover:bg-background group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100",
               )}
             >
               <PanelRight aria-hidden />
-            </Button>
+            </Button></Tooltip>
           ) : null}
         </>
-      ) : state.status === "loading" ? (
-        <span role="status" className="flex flex-col items-center gap-1 px-2 text-xs text-muted-foreground">
-          <ImageIcon aria-hidden className="h-4 w-4 animate-pulse motion-reduce:animate-none" />
-          <span className="sr-only">{t("session.images.loading")}</span>
-        </span>
       ) : (
-        <span
-          role="alert"
-          title={image.name + (state.detail ? ` - ${state.detail}` : "")}
-          className="flex max-w-full flex-col items-center gap-1 px-2 text-center text-xs text-destructive"
-        >
-          <ImageOff aria-hidden className="h-4 w-4 shrink-0" />
-          <span className={size === "thumb" ? "sr-only" : "line-clamp-3"}>{failureText(state, machine)}</span>
-          {size === "inline" ? <span className="max-w-full truncate font-mono text-2xs text-muted-foreground">{image.name}</span> : null}
-          {state.reason === "unavailable" || state.reason === "failed" ? (
-            <button
-              type="button"
-              onClick={() => setAttempt((n) => n + 1)}
-              className={cn("rounded-sm text-xs text-foreground underline underline-offset-2", FOCUS_RING)}
-            >
-              {t("session.images.retry")}
-            </button>
-          ) : null}
-        </span>
+        <TileStatus
+          state={state}
+          name={image.name}
+          path={image.source.kind === "file" ? image.source.path : undefined}
+          machine={machine}
+          size={size}
+          loading={t("session.images.loading")}
+          onRetry={() => setAttempt((n) => n + 1)}
+        />
       )}
+    </span>
+  );
+}
+
+/**
+ * A tile that is not drawing yet: loading, or the reason it cannot. Shared by the image and the
+ * video tile (`ChatVideo.tsx`), so both say the same things the same way in the same box.
+ */
+export function TileStatus({
+  state,
+  name,
+  path,
+  machine,
+  size,
+  loading,
+  media = "image",
+  onRetry,
+}: {
+  state: Exclude<ImageState, { status: "ready" }>;
+  name: string;
+  /** The full path a file source was looked for at, shown in place of the name (#1374). */
+  path?: string;
+  machine: string;
+  size: TileSize;
+  /** The words a screen reader hears while it loads: "Loading image", "Loading video". */
+  loading: string;
+  media?: TileMedia;
+  onRetry: () => void;
+}) {
+  const t = useT();
+  const failureText = useFailureText();
+  if (state.status === "loading") {
+    return (
+      <span role="status" className="flex flex-col items-center gap-1 px-2 text-xs text-muted-foreground">
+        <ImageIcon aria-hidden className="h-4 w-4 animate-pulse motion-reduce:animate-none" />
+        <span className="sr-only">{loading}</span>
+      </span>
+    );
+  }
+  return (
+    <span
+      role="alert"
+      title={name + (state.detail ? ` - ${state.detail}` : "")}
+      className="flex max-w-full flex-col items-center gap-1 px-2 text-center text-xs text-destructive"
+    >
+      <ImageOff aria-hidden className="h-4 w-4 shrink-0" />
+      {/* Capped, so a long reason wraps inside a tile-sized box instead of widening the tile. */}
+      <span className={size === "thumb" ? "sr-only" : "line-clamp-3 max-w-64"}>{failureText(state, machine, media)}</span>
+      {/* The full path a file was looked for at, not only its name (#1374): "cannot find this
+          image" is only actionable when it says where it looked. */}
+      {size !== "thumb" ? (
+        <span
+          data-chat-image-path=""
+          title={path ?? name}
+          className="line-clamp-2 max-w-full break-all font-mono text-2xs text-muted-foreground"
+        >
+          {path ?? name}
+        </span>
+      ) : null}
+      {retryable(state.reason) ? (
+        <button
+          type="button"
+          onClick={onRetry}
+          className={cn("rounded-sm text-xs text-foreground underline underline-offset-2", FOCUS_RING)}
+        >
+          {t("session.images.retry")}
+        </button>
+      ) : null}
     </span>
   );
 }
@@ -187,23 +291,73 @@ export function ImageStrip({
   label: string;
   className?: string;
 }) {
+  return (
+    <MediaRow
+      items={images.map((image) => ({ kind: "image", image }))}
+      size={size}
+      label={label}
+      className={className}
+    />
+  );
+}
+
+/** One thing in a {@link MediaRow}: an image the lightbox walks, or anything else drawn in its place. */
+export type MediaRowItem =
+  | { kind: "image"; image: GalleryImage }
+  /** A video with its own player, or an image this surface will not read (a remote one). */
+  | { kind: "other"; key: string; node: ReactNode };
+
+/**
+ * Tiles side by side, wrapping when the row runs out of width, with one lightbox for the images.
+ *
+ * The lightbox walks the **images only**, in row order: a video keeps its own player and its own
+ * full-screen control, and a remote image that has not been fetched has nothing to show larger.
+ * Both still sit in the row where the author put them.
+ */
+export function MediaRow({
+  items,
+  size = "row",
+  label,
+  className,
+}: {
+  items: readonly MediaRowItem[];
+  size?: TileSize;
+  label: string;
+  className?: string;
+}) {
   const [open, setOpen] = useState<number | undefined>(undefined);
-  // What each tile drew, so the lightbox walks the same versions the strip shows.
+  // What each tile drew, by tile, so the lightbox walks the same versions the row shows.
   const drawn = useRef(new Map<string, LoadedImage>());
-  if (images.length === 0) return null;
-  const shown = images.map((image) => pinned(image, drawn.current.get(image.key)));
+  if (items.length === 0) return null;
+  // The same file shown twice in one row is two tiles, each with its own drawn version. A tile is
+  // therefore named by its image's key *and* which occurrence of it it is - a pair, so no path can
+  // forge another tile's name. Occurrences count from the start, so a row that grows at the end
+  // keeps the names, and the tiles, it already drew.
+  const seen = new Map<string, number>();
+  const tiles = items.map((item) => {
+    if (item.kind === "other") return item;
+    const repeat = seen.get(item.image.key) ?? 0;
+    seen.set(item.image.key, repeat + 1);
+    return { ...item, tile: JSON.stringify([item.image.key, repeat]) };
+  });
+  const gallery = tiles.flatMap((tile) => (tile.kind === "image" ? [tile] : []));
+  const shown = gallery.map(({ image, tile }) => pinned(image, drawn.current.get(tile)));
   return (
     <div role="group" aria-label={label} data-image-strip="" className={cn("flex flex-wrap gap-2", className)}>
-      {images.map((image, index) => (
-        <ChatImageTile
-          key={image.key}
-          image={image}
-          size={size}
-          onOpen={() => setOpen(index)}
-          onOpenInPanel={(at) => void openImageInPanel(at)}
-          onLoaded={(loaded) => drawn.current.set(image.key, loaded)}
-        />
-      ))}
+      {tiles.map((item) => {
+        if (item.kind === "other") return <Fragment key={`other:${item.key}`}>{item.node}</Fragment>;
+        const index = gallery.indexOf(item);
+        return (
+          <ChatImageTile
+            key={item.tile}
+            image={item.image}
+            size={size}
+            onOpen={() => setOpen(index)}
+            onOpenInPanel={(at) => void openImageInPanel(at)}
+            onLoaded={(loaded) => drawn.current.set(item.tile, loaded)}
+          />
+        );
+      })}
       <ImageLightbox images={shown} index={open} onIndexChange={setOpen} />
     </div>
   );
@@ -364,7 +518,7 @@ export function ImageLightbox({
                 alt={label}
                 data-lightbox-image=""
                 data-lightbox-zoom={actual ? "actual" : "fit"}
-                onError={state.markBroken}
+                onError={() => state.markBroken()}
                 onClick={() => setActual((value) => !value)}
                 className={cn(
                   actual ? "m-auto block max-w-none cursor-zoom-out" : "max-h-full max-w-full cursor-zoom-in object-contain",

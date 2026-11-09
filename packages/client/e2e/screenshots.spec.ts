@@ -11,6 +11,27 @@ test.beforeAll(() => {
 });
 
 for (const width of [390, 1280]) {
+  for (const theme of ["light", "dark"]) {
+    test(`captures effort-panel-${theme}-${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await gotoScenario(page, "session-model-picker-endpoint", { query: { mode: theme } });
+      await page.keyboard.press("Escape");
+      await page.getByTestId("composer-model").click();
+      await page.getByRole("slider").press("End");
+      await page.screenshot({ path: `screenshots/effort-panel-${theme}-${width}.png`, animations: "disabled" });
+      await page.locator(".effort-panel").getByRole("button", { name: "Sonnet", exact: true }).click();
+      await expect(page.getByRole("option", { selected: true })).toHaveAccessibleName("Sonnet");
+      await expect(page.getByRole("option", { selected: true })).toBeFocused();
+      await page.screenshot({ path: `screenshots/model-list-${theme}-${width}.png`, animations: "disabled" });
+      const area = await page.locator(".model-provider-columns").boundingBox();
+      await page.mouse.move(area!.x + 15, area!.y + 15);
+      await page.screenshot({ path: `screenshots/model-provider-hover-${theme}-${width}.png`, animations: "disabled" });
+    });
+  }
+}
+
+for (const width of [390, 1280]) {
   test(`captures session-rounds-lazy-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "session-rounds-lazy");
@@ -21,9 +42,13 @@ for (const width of [390, 1280]) {
   test(`captures provider-fork-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "provider-fork-buddy");
-    await page.getByTestId("composer-provider").click();
-    await page.getByRole("option", { name: "codex", exact: true }).click();
-    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.getByTestId("composer-model").click();
+    if (await page.locator(".effort-panel").count()) await page.locator(".effort-panel").getByRole("button").last().click();
+    const area = await page.locator(".model-provider-columns").boundingBox();
+    await page.mouse.move(area!.x + 15, area!.y + 15);
+    await page.getByRole("navigation").getByRole("button", { name: "Codex", exact: true }).click();
+    await page.getByRole("option").first().click();
+    await expect(page.getByRole("dialog", { name: "Switch provider", exact: true })).toBeVisible();
     await page.screenshot({ path: `screenshots/provider-fork-confirm-${width}.png`, animations: "disabled" });
     await page.getByRole("button", { name: "Switch provider", exact: true }).click();
     await expect(page.getByTestId("provider-fork-draft")).toBeVisible();
@@ -123,10 +148,34 @@ for (const id of SCENARIO_IDS) {
       const frame = page.locator("[data-cadre-plugin-section='cadre.git-panel:cadre.git-panel.summary'] iframe");
       await frame.contentFrame().locator("[data-testid='git-panel']").waitFor();
     }
+    /*
+      The Perforce section draws **natively**: its frame is a hidden controller that publishes a
+      panel document, so the wait is on the rows the host draws from it, not on the frame's DOM --
+      which stays empty and hidden by design. Same width rule as the git workbench above.
+    */
+    if (id.startsWith("plugin-perforce")) {
+      await page.setViewportSize({ width: 1900, height: 1100 });
+      await page.locator("[data-cadre-plugin-section='cadre.perforce:cadre.perforce.summary'] [data-testid='plugin-panel-row']").first().waitFor();
+    }
     // The notices arrive as their own chunk after the scenario's click; photograph the text, not "Loading...".
     if (id === "settings-about-notices") await page.getByLabel("third-party notices").waitFor();
+    if (id.startsWith("coordinated-build-")) await expect(page.frameLocator('iframe[title="Run Game Build"]').getByRole("heading", { name: "Accept a coordinated build", exact: true })).toBeVisible();
+    if (id.startsWith("game-build-")) await expect(page.frameLocator('iframe[title="Game Build"]').getByRole("heading", { name: "Prepare game work", exact: true })).toBeVisible();
     // Chat images read asynchronously; photograph the images, not their loading tiles.
     await expect(page.locator("[data-chat-image=loading]")).toHaveCount(0);
+    await expect(page.locator("[data-chat-video=loading]")).toHaveCount(0);
+    // A video photographs its first frame, not the black box before it has decoded one.
+    await page.locator("[data-chat-video-element]").evaluateAll((videos) =>
+      Promise.all(videos.map((video) => {
+        const element = video as HTMLVideoElement;
+        if (element.readyState >= 2) return undefined;
+        // A decode failure replaces the element with its error tile, which is worth photographing too.
+        return new Promise((done) => {
+          element.addEventListener("loadeddata", done, { once: true });
+          element.addEventListener("error", done, { once: true });
+        });
+      })),
+    );
     await page.screenshot({ path: `screenshots/${id}.png`, fullPage: false });
     if (id === "machine-settings-providers-codex-file") {
       await page.getByRole("button", { name: "Restart Codex app-server daemon", exact: true }).click();
@@ -137,6 +186,52 @@ for (const id of SCENARIO_IDS) {
       await page.locator("[data-turn-summary-section=images] [data-chat-image=ready] button:not([data-chat-image-panel])").nth(1).click();
       await page.locator("[data-lightbox-image]").waitFor();
       await page.screenshot({ path: `screenshots/${id}-lightbox.png`, fullPage: false });
+    }
+    if (id === "chat-image-row") {
+      // The row's lightbox, opened on the middle image: "2 of 3", the arrows to walk the row.
+      await page.getByRole("button", { name: "Open Side larger" }).click();
+      await page.locator("[data-lightbox-image]").waitFor();
+      await page.screenshot({ path: `screenshots/${id}-lightbox.png`, fullPage: false });
+    }
+    if (id === "chat-media") {
+      // The loop toggle pressed, on a hovered video; then the two failure tiles of #1376.
+      const video = page.locator("[data-chat-video=ready]").filter({ has: page.getByLabel("Video: playtest") });
+      await video.hover();
+      await video.getByRole("button", { name: "Loop" }).click();
+      await page.screenshot({ path: `screenshots/${id}-loop.png`, fullPage: false });
+      await page.locator("[data-chat-video=error]").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `screenshots/${id}-failures.png`, fullPage: false });
+      // The GIF's own controls, paused on a frame with Loop on.
+      const gif = page.locator("[data-chat-image=ready]").filter({ has: page.locator("[data-chat-gif]") });
+      await gif.scrollIntoViewIfNeeded();
+      await gif.hover();
+      await gif.getByRole("button", { name: "Pause" }).click();
+      await page.screenshot({ path: `screenshots/${id}-gif.png`, fullPage: false });
+      // The second answer only names its recording; the player follows the paragraph.
+      const named = page.locator("[data-cadre-video-mentions] [data-chat-video=ready]");
+      await named.scrollIntoViewIfNeeded();
+      await named.locator("video").waitFor();
+      await page.screenshot({ path: `screenshots/${id}-named.png`, fullPage: false });
+    }
+    if (id === "session-file-actions" || id === "session-file-actions-remote") {
+      // The toolbar on a path (#1378), then on an image tile (#1379, #1386), then the "Run it?" ask.
+      const link = page.locator('[data-cadre-file-link="C:/work/cadre/games/rust-town/README.md"]');
+      await link.hover();
+      await page.locator('[data-cadre-file-actions="C:/work/cadre/games/rust-town/README.md"]').waitFor();
+      if (id === "session-file-actions-remote") {
+        await page.locator('[data-cadre-file-actions] [data-cadre-file-action="reveal"]').first().hover();
+        await page.getByRole("tooltip").waitFor();
+      }
+      await page.screenshot({ path: `screenshots/${id}-link.png`, fullPage: false });
+      if (id === "session-file-actions") {
+        await page.locator("[data-chat-image=ready]").first().hover();
+        await page.screenshot({ path: `screenshots/${id}-tile.png`, fullPage: false });
+        const script = page.locator('[data-cadre-file-link="C:/work/cadre/games/rust-town/run_demo.bat"]');
+        await script.hover();
+        await page.locator('[data-cadre-file-actions="C:/work/cadre/games/rust-town/run_demo.bat"] [data-cadre-file-action="open"]').click();
+        await page.getByRole("dialog").waitFor();
+        await page.screenshot({ path: `screenshots/${id}-run.png`, fullPage: false });
+      }
     }
     if (id === "buddy-chat-images") {
       const tile = page.locator("[data-turn-summary-section=images] [data-chat-image=ready]").nth(1);
@@ -263,26 +358,20 @@ for (const mode of ["light", "dark"]) for (const id of ["buddy-git-commit-review
 /**
  * The `cadre.core` section, in both themes and both languages.
  *
- * Four captures, one frame: light and dark in English, light and dark in Chinese. The scenario is a
+ * Four captures, one native panel: light and dark in English, light and dark in Chinese. The scenario is a
  * single id themed by the `mode` query (the `buddy-git-summary` shape) rather than four roster
  * entries, so nothing but the palette and the language can differ between them. Together they cover
- * what the theme and locale contract is for: **none of the frame's colour or text comes from the
- * host document**, so a frame that hard-coded a palette or an English string would look right in
- * exactly one of the four.
+ * the host's theme and locale contract for the native document published by Core.
  *
- * **The card is scrolled to the section first, and asserted inside the frame.** The section is
- * appended after every built-in, so at 1000px it is below the fold — and a top-level locator cannot
- * see into it at all, because the frame is an opaque origin. `frameLocator` is the only way to see
- * what the section actually drew; an assertion written against the page would pass on the chrome
- * while the frame showed nothing.
+ * Wait for Core's native goals, then scroll the card to its section before capturing it.
  */
 for (const mode of ["light", "dark"] as const) {
   test(`captures session-core-summary-${mode}`, async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
     await gotoScenario(page, "session-core-summary", { query: { mode } });
     await openSummaryCard(page);
-    const body = page.frameLocator("[data-cadre-plugin-section-body] iframe");
-    await expect(body.locator("[data-testid='core-plan-item']").first()).toBeVisible();
+    const body = page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary'] [data-cadre-native-panel]");
+    await expect(body.locator("li[aria-current='step']")).toBeVisible();
     await page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary']").scrollIntoViewIfNeeded();
     // **The card, not the page.** At 1600x1000 the section sits below the fold of a card that is
     // ~1368px of scroll, so a full-page shot photographs the chrome above it and nothing else. The
@@ -314,11 +403,8 @@ test.describe("the cadre.core section in Chinese", () => {
       await gotoScenario(page, "session-core-summary", { query: { mode } });
       await page.waitForFunction(() => document.documentElement.lang === "zh-CN", null, { timeout: 10_000 });
       await openSummaryCard(page);
-      // **The frame's own word, not the host's.** The host document being `zh-CN` says nothing about
-      // what the sandboxed frame drew: its strings are its own bundle, resolved from the tag the host
-      // pushed on `init`. Asserting the host's language would pass for a frame that never read it.
-      const body = page.frameLocator("[data-cadre-plugin-section-body] iframe");
-      await expect(body.locator("[data-testid='core-heading-subagents']")).toHaveText("子代理");
+      const body = page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary'] [data-cadre-native-panel]");
+      await expect(body.getByRole("heading", { name: "子代理", exact: true })).toBeVisible();
       await page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary']").scrollIntoViewIfNeeded();
       await page.locator("[data-testid='summary-card']").first().screenshot({ path: `screenshots/session-core-summary-zh-${mode}.png` });
     });
@@ -379,6 +465,9 @@ test.describe("the worktrees page in Chinese", () => {
     ["project-worktrees-list", "工作树"],
     ["project-worktree-create", "新建工作树"],
     ["project-worktree-remove-dirty", "移除工作树"],
+    // #1477: the update download's progress line and its buttons, in Chinese.
+    ["app-update-downloading", "手动下载安装包"],
+    ["app-update-download-failed", "重试"],
   ] as const) {
     test(`captures ${id}-zh`, async ({ page }) => {
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -469,3 +558,36 @@ test("captures message-actions-tooltip-zh", async ({ page }) => {
   await expect(page.getByRole("tooltip")).toBeVisible();
   await page.screenshot({ path: "screenshots/message-actions-tooltip-zh.png", fullPage: false });
 });
+for (const width of [390, 1280]) {
+  test(`captures provider-suspended-${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await gotoScenario(page, "provider-suspended");
+    await expect(page.getByTestId("suspended-composer")).toBeVisible();
+    await page.screenshot({ path: `screenshots/provider-suspended-${width}.png`, animations: "disabled" });
+    await page.getByTestId("suspended-composer").click();
+    await expect(page.getByRole("dialog", { name: "Resume chat", exact: true })).toBeVisible();
+    await page.screenshot({ path: `screenshots/provider-resume-${width}.png`, animations: "disabled" });
+  });
+}
+
+for (const theme of ["light", "dark"]) {
+  test(`captures reply-commands-${theme}`, async ({ page }) => {
+    await page.setViewportSize({width:1000,height:800});
+    await gotoScenario(page, "reply-commands", {query:{mode:theme}});
+    await page.getByRole("button",{name:"Run",exact:true}).first().click();
+    await page.getByText("Command output",{exact:true}).click();
+    await page.screenshot({path:`screenshots/reply-commands-${theme}.png`,animations:"disabled"});
+    await page.getByRole("button",{name:"Open terminal",exact:true}).click();
+    await expect(page.locator("[data-reply-command-terminal] .xterm")).toBeVisible();
+    await page.screenshot({path:`screenshots/reply-command-terminal-${theme}.png`,animations:"disabled"});
+  });
+}
+
+for (const width of [390, 1280]) {
+  test(`captures provider-accounts-${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1100 });
+    await gotoScenario(page, "machine-provider-accounts");
+    await expect(page.getByText("Work", { exact: true })).toBeVisible();
+    await page.screenshot({ path: `screenshots/provider-accounts-${width}.png`, fullPage: true, animations: "disabled" });
+  });
+}

@@ -6,6 +6,7 @@ import { Input } from "./ui/input.js";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { createPathTree, type PathNode, type PathTreeHandle } from "./pathTree.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 export interface PathPickerProps {
   machineId: string;
@@ -155,11 +156,11 @@ export function PathPicker({ machineId, machineName, select, initialPath, onSele
           onChange={(event) => { pathEdits.current += 1; setTyped(event.target.value); }}
           onFocus={() => { editing.current = true; }} onBlur={() => { editing.current = false; }}
           onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); void go(); } }} />
-        <Button variant="ghost" size="icon" className="size-8 shrink-0"
-          aria-label={t("project.pathPicker.go")} title={t("project.pathPicker.go")}
+        <Tooltip label={t("project.pathPicker.go")}><Button variant="ghost" size="icon" className="size-8 shrink-0"
+          aria-label={t("project.pathPicker.go")}
           disabled={!typed || going || loading} onClick={() => void go()}>
           {going ? <LoaderCircle className="size-3.5 animate-spin" /> : <ArrowRight className="size-3.5" />}
-        </Button>
+        </Button></Tooltip>
       </div>
       <div className="relative min-h-0">
         <div ref={setHost} data-testid="path-tree" className="cadre-path-tree scrollbar-monaco h-[40vh] min-h-48 overflow-y-auto overflow-x-hidden bg-background py-1" />

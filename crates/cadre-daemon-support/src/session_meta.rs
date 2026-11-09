@@ -157,6 +157,11 @@ pub struct SessionMetaRecord {
     pub branched_from: Option<String>,
     /// Deferred handover context and launch metadata, as JSON, until the adapter accepts input.
     pub pending_branch_seed: Option<String>,
+    /// Provider-switch suspension, encoded with the protocol summary schema.
+    pub suspension: Option<String>,
+    /// Bounded rewind operation ledger. Separate from suspension so explicit source resume never
+    /// discards recovery or makes a lost-reply apply retry mutate the source twice.
+    pub rewind_ledger: Option<String>,
     pub updated_at: String,
 }
 
@@ -170,6 +175,8 @@ impl SessionMetaRecord {
             && !self.kept
             && self.branched_from.is_none()
             && self.pending_branch_seed.is_none()
+            && self.suspension.is_none()
+            && self.rewind_ledger.is_none()
     }
 }
 
@@ -342,6 +349,26 @@ impl SessionMetaSet {
         })
     }
 
+    pub fn set_suspension(&mut self, session_id: &str, value: Option<&str>, now: &str) -> bool {
+        self.update(session_id, now, |record| {
+            if record.suspension.as_deref() == value {
+                return false;
+            }
+            record.suspension = value.map(str::to_owned);
+            true
+        })
+    }
+
+    pub fn set_rewind_ledger(&mut self, session_id: &str, value: Option<&str>, now: &str) -> bool {
+        self.update(session_id, now, |record| {
+            if record.rewind_ledger.as_deref() == value {
+                return false;
+            }
+            record.rewind_ledger = value.map(str::to_owned);
+            true
+        })
+    }
+
     pub fn set_pending_branch_seed(
         &mut self,
         session_id: &str,
@@ -454,6 +481,8 @@ impl SessionMetaSet {
                 kept: false,
                 branched_from: None,
                 pending_branch_seed: None,
+                suspension: None,
+                rewind_ledger: None,
                 updated_at: now.to_string(),
             },
         };
@@ -475,11 +504,11 @@ impl SessionMetaSet {
 
     fn evict(&mut self) {
         while self.order.len() > self.cap {
-            let Some(index) = self
-                .order
-                .iter()
-                .position(|row| row.pending_branch_seed.is_none())
-            else {
+            let Some(index) = self.order.iter().position(|row| {
+                row.pending_branch_seed.is_none()
+                    && row.suspension.is_none()
+                    && row.rewind_ledger.is_none()
+            }) else {
                 break;
             };
             self.order.remove(index);
@@ -595,6 +624,8 @@ pub async fn fold_legacy_done_file(
             kept: false,
             branched_from: None,
             pending_branch_seed: None,
+            suspension: None,
+            rewind_ledger: None,
         });
     }
     if carried.is_empty() {
@@ -635,6 +666,8 @@ mod tests {
             kept: false,
             branched_from: None,
             pending_branch_seed: None,
+            suspension: None,
+            rewind_ledger: None,
         }
     }
 
@@ -896,6 +929,8 @@ mod tests {
                 kept: false,
                 branched_from: None,
                 pending_branch_seed: None,
+                suspension: None,
+                rewind_ledger: None,
             }])
             .await
             .unwrap();
@@ -950,6 +985,8 @@ mod tests {
                 kept: false,
                 branched_from: None,
                 pending_branch_seed: None,
+                suspension: None,
+                rewind_ledger: None,
             }])
             .await
             .unwrap();
@@ -982,5 +1019,62 @@ mod tests {
         );
         assert_eq!(store.load().await.unwrap().len(), 1);
         store.close().await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod provider_switch_tests {
+    use super::*;
+    #[test]
+    fn suspensions_survive_capacity_pressure_and_release_only_on_resume() {
+        let mut set = SessionMetaSet::with_cap(1);
+        set.set_suspension("source", Some(r#"{"reason":"provider-switched"}"#), "T1");
+        set.set_name("other", "another session", "T2");
+        assert!(set.get("source").unwrap().suspension.is_some());
+        assert!(set.get("other").is_none());
+        let mut restored = SessionMetaSet::from_records(set.records().to_vec(), 1);
+        assert!(restored.get("source").unwrap().suspension.is_some());
+        restored.set_suspension("source", None, "T3");
+        assert!(restored.get("source").is_none());
+    }
+}
+
+#[cfg(test)]
+mod rewind_ledger_tests {
+    use super::*;
+
+    #[test]
+    fn resuming_the_source_never_clears_or_evicts_its_rewind_ledger() {
+        let mut set = SessionMetaSet::with_cap(1);
+        let ledger =
+            r#"{"generation":1,"operations":[{"requestId":"op","recovery":{"prompt":"unsent"}}]}"#;
+        set.set_rewind_ledger("source", Some(ledger), "T1");
+        set.set_suspension("source", Some(r#"{"reason":"rewound"}"#), "T1");
+        set.set_suspension("source", None, "T2");
+        set.set_name("other", "different session", "T3");
+        assert_eq!(
+            set.get("source").unwrap().rewind_ledger.as_deref(),
+            Some(ledger)
+        );
+        assert!(set.get("source").unwrap().suspension.is_none());
+        assert!(set.get("other").is_none());
+        let restored = SessionMetaSet::from_records(set.records().to_vec(), 1);
+        assert_eq!(
+            restored.get("source").unwrap().rewind_ledger.as_deref(),
+            Some(ledger)
+        );
+    }
+
+    #[test]
+    fn a_ledger_only_row_is_not_empty_and_idempotent_writes_keep_its_place() {
+        let mut set = SessionMetaSet::with_cap(2);
+        assert!(set.set_rewind_ledger("source", Some("ledger"), "T1"));
+        set.set_name("other", "named", "T2");
+        assert!(!set.get("source").unwrap().is_empty());
+        assert!(!set.set_rewind_ledger("source", Some("ledger"), "T3"));
+        assert_eq!(set.records()[0].session_id, "source");
+        assert_eq!(set.records()[0].updated_at, "T1");
+        assert!(set.set_rewind_ledger("source", None, "T4"));
+        assert!(set.get("source").is_none());
     }
 }

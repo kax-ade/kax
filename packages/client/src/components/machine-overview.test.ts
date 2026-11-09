@@ -294,3 +294,29 @@ describe("the seed id, after a machine has learned its real one", () => {
     expect(groups.find((g) => g.machine.machineId === "local")!.known).toBe(false);
   });
 });
+
+/**
+ * The sidebar groups every session against every project root, and on a machine with a thousand
+ * sessions it did that by re-normalizing every root for every session: ten seconds of main thread
+ * after a reconnect, during which nothing else in the window - opening a conversation included -
+ * could run. The roots are now normalized once per grouping, which this pins by counting how often
+ * a project's path is read.
+ */
+describe("grouping cost", () => {
+  it("reads each project path a bounded number of times, however many sessions there are", () => {
+    let reads = 0;
+    const project = (id: string, path: string): ProjectInfo => {
+      const info = { projectId: id, name: id, machineId: "m", vcs: "none" } as unknown as ProjectInfo;
+      Object.defineProperty(info, "path", { enumerable: true, get: () => { reads += 1; return path } });
+      return info;
+    };
+    const projects = Array.from({ length: 20 }, (_, i) => project(`p${i}`, `/work/p${i}`));
+    const sessions = Array.from({ length: 1_000 }, (_, i) => ({ ...session(`s${i}`, "m"), cwd: `/work/p${i % 20}/src` }));
+    const groups = groupSessionsByMachine([machine("m", true)], sessions, projects, new Map(), true);
+    // Every session still lands in its project.
+    expect(groups[0]!.projects.map((g) => g.sessions.length).reduce((a, b) => a + b, 0)).toBe(1_000);
+    expect(groups[0]!.projects.every((g) => g.projectId !== null)).toBe(true);
+    // Once per root for the whole grouping. Before the fix it was at least sessions x projects.
+    expect(reads).toBe(projects.length);
+  });
+});

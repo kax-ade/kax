@@ -15,7 +15,7 @@ const Switch = React.forwardRef<
     nativeButton
     render={(rootProps, state) => <button type="button" {...rootProps} data-state={state.checked ? "checked" : "unchecked"} />}
     className={cn(
-      `peer relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors ${HIT_TARGET_24_POSITIONED} ${FOCUS_RING} disabled:cursor-not-allowed disabled:opacity-50 data-[checked]:bg-primary data-[unchecked]:bg-input`,
+      `peer relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors ${HIT_TARGET_24_POSITIONED} ${FOCUS_RING} disabled:cursor-not-allowed disabled:opacity-50 data-[checked]:bg-primary-ink data-[unchecked]:bg-input`,
       className
     )}
     {...props}

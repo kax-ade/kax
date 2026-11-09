@@ -7,7 +7,10 @@
 //! against the fake host in `src/uninstall.rs`.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
+
+mod support;
+use support::free_port;
 
 struct Run {
     code: i32,
@@ -48,7 +51,7 @@ impl Drop for StateDir {
 }
 
 fn cadre(state_dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cadre"));
+    let mut command = cadre_process::command(env!("CARGO_BIN_EXE_cadre"));
     command
         .args(args)
         .args(["--state-dir", &state_dir.to_string_lossy()])
@@ -85,11 +88,6 @@ fn cadre(state_dir: &Path, args: &[&str], stdin: Option<&str>) -> Run {
     }
 }
 
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    listener.local_addr().expect("addr").port()
-}
-
 /// A daemon started detached against `dir` on its own port, stopped on drop if the test left it
 /// running. The port is this test's, so the fallback stop cannot reach anyone else's daemon.
 struct Daemon<'a> {
@@ -118,15 +116,31 @@ impl Drop for Daemon<'_> {
 
 fn start_daemon(dir: &Path) -> Daemon<'_> {
     let port = free_port();
+    // `--wait`, as `daemon_lifecycle.rs` passes: the default 15 s is not always enough on a loaded
+    // Windows runner, and `start` then exits 0 with `"starting"` while the daemon has not bound yet
+    // -- so `uninstall` found nothing listening and every case here failed at once (#1414).
     let started = cadre(
         dir,
-        &["daemon", "start", "--port", &port.to_string(), "--json"],
+        &[
+            "daemon",
+            "start",
+            "--port",
+            &port.to_string(),
+            "--wait",
+            "60000",
+            "--json",
+        ],
         None,
     );
     assert_eq!(
         started.code, 0,
         "daemon start failed: {} {}",
         started.stdout, started.stderr
+    );
+    assert!(
+        started.stdout.contains("\"running\""),
+        "the daemon did not come up: {}",
+        started.stdout
     );
     let lock = cadred::lock::read_lock_record(dir).expect("daemon.lock");
     assert_eq!(lock.port, port);

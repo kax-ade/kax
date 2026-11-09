@@ -1,5 +1,6 @@
 import type { Vendor } from "@cadre/protocol";
 import { NodeRuntimeSettings } from "../settings/NodeRuntimeSettings.js";
+import { ComputerUseSection } from "./ComputerUseSection.js";
 import { GeneralSection } from "./GeneralSection.js";
 import { LocalFoldersSection } from "./LocalFoldersSection.js";
 import { PermissionsSection } from "./PermissionsSection.js";
@@ -11,9 +12,9 @@ import { ViewSection } from "./ViewSection.js";
 /**
  * One machine settings section's content, for whichever rail is standing on it.
  *
- * The content half of `MachineSettingsPage`, moved here so that App Settings › This machine can
- * render the same sections for the local box (design 2026-09-07 §D1). The rail, the header and the
- * selection state stay with each host; what they share is this, and the rules below travel with it:
+ * The content half of `MachineSettingsPage`, kept apart from its rail (design 2026-09-07 §D1) so the
+ * section rules below live in one place. App settings used to draw these for the local box too; that
+ * is the Machine settings dialog's alone now (owner, 2026-10-20).
  *
  * - **General is always cheap to mount.** Both its halves read state this window already holds --
  *   the roster, the project list -- and the default-name field's one read is a sub-kilobyte answer
@@ -32,13 +33,16 @@ export function MachineSectionBody({
   machineName,
   section,
   vendor,
+  routeNonce,
   fetchImpl,
 }: {
   machineId: string;
   machineName: string;
   section: MachineSettingsSection;
-  /** Which agent's page is open under Providers. Meaningless for the other sections. */
-  vendor: Vendor;
+  /** An optional legacy deep link into one provider; the normal Providers route shows the list. */
+  vendor?: Vendor;
+  /** Reopen requests reset the nested provider destination to the list. */
+  routeNonce?: number;
   /** A test seam, forwarded to the one section that talks to the relay over REST. */
   fetchImpl?: typeof fetch;
 }) {
@@ -57,11 +61,12 @@ export function MachineSectionBody({
       ) : null}
       {section === "view" ? <ViewSection machineId={machineId} machineName={machineName} /> : null}
       {section === "providers" ? (
-        <ProvidersSection machineId={machineId} machineName={machineName} vendor={vendor} />
+        <ProvidersSection machineId={machineId} machineName={machineName} routeNonce={routeNonce} {...(vendor ? { vendor } : {})} />
       ) : null}
       {section === "promptEnhancement" ? (
         <PromptEnhancementSection machineId={machineId} machineName={machineName} />
       ) : null}
+      {section === "computerUse" ? <ComputerUseSection machineId={machineId} machineName={machineName} /> : null}
       {section === "node" ? <NodeRuntimeSettings machineId={machineId} standalone /> : null}
       {section === "permissions" ? (
         <PermissionsSection machineId={machineId} machineName={machineName} fetchImpl={fetchImpl} />

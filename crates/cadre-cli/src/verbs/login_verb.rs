@@ -44,10 +44,17 @@ An auth key is minted per workspace by someone who can manage it; ask for one fo
 workspace this machine should belong to.";
 
 const KEY_USAGE: &str =
-    "usage: cadre login <relay-url> --key <auth-key> [--name <machine-name>] [--machine-only]";
+    "usage: cadre login <relay-url> --key <auth-key> [--name <machine-name>] [--machine-only | --account <account-id>]";
 const DEVICE_USAGE: &str = "usage: cadre login <relay-url> [--name <display-name>]";
 const MACHINE_ONLY_MISPLACED: &str =
     "--machine-only only applies to `cadre login <relay-url> --key <auth-key>`";
+/// `--account` on the device flow, which *creates or re-enters* an account rather than acting as
+/// one that exists -- so there is nothing for it to select.
+const ACCOUNT_MISPLACED: &str =
+    "--account only applies to `cadre login <relay-url> --key <auth-key>`; signing in picks the account in the browser";
+/// `--account` with `--machine-only`: one says "enrol as this account", the other "as no account".
+const ACCOUNT_AND_MACHINE_ONLY: &str =
+    "--account and --machine-only contradict each other: --machine-only enrols the machine without any account";
 
 /// Two spellings of the same relay. A trailing slash is the one difference worth absorbing.
 fn same_relay(a: &str, b: &str) -> bool {
@@ -104,6 +111,8 @@ pub enum LoginCommand {
         auth_key: String,
         name: String,
         machine_only: bool,
+        /// `--account`: which account on `url` enrols. `None` is the one account there, if one.
+        account: Option<String>,
     },
     /// `cadre login <relay-url>`.
     Device { url: String, name: String },
@@ -138,15 +147,22 @@ pub fn parse_login_args(args: &LoginArgs, host_name: &str) -> Result<LoginComman
         if url.is_empty() || !code.is_empty() {
             return Err(KEY_USAGE.to_string());
         }
+        if args.machine_only && args.account.is_some() {
+            return Err(ACCOUNT_AND_MACHINE_ONLY.to_string());
+        }
         return Ok(LoginCommand::Key {
             url: url.to_string(),
             auth_key: auth_key.to_string(),
             name: name(),
             machine_only: args.machine_only,
+            account: args.account.clone(),
         });
     }
     if args.machine_only {
         return Err(MACHINE_ONLY_MISPLACED.to_string());
+    }
+    if args.account.is_some() {
+        return Err(ACCOUNT_MISPLACED.to_string());
     }
     if url.is_empty() {
         return Err(DEVICE_USAGE.to_string());
@@ -180,18 +196,46 @@ pub async fn run_login(args: &LoginArgs) -> u8 {
             auth_key,
             name,
             machine_only,
-        } => run_login_key(&url, &auth_key, &name, machine_only).await,
+            account,
+        } => run_login_key(&url, &auth_key, &name, machine_only, account.as_deref()).await,
         LoginCommand::Device { url, name } => run_login_device(&url, &name).await,
     }
 }
 
-async fn run_login_key(url: &str, auth_key: &str, name: &str, machine_only: bool) -> u8 {
+async fn run_login_key(
+    url: &str,
+    auth_key: &str,
+    name: &str,
+    machine_only: bool,
+    account: Option<&str>,
+) -> u8 {
     let config_dir = cadred::paths::default_config_dir();
+    // A named account answers "who enrols" outright -- and is held to the relay being enrolled
+    // into, since an account is bound to exactly one. Everything after `user` is unchanged, so a
+    // named account takes exactly the path the one account on the relay would have taken.
+    if let Some(account) = account {
+        let user = match cadred::paths::resolve_named_account(&config_dir, Some(account), Some(url))
+        {
+            Ok(user) => user,
+            Err(refusal) => {
+                eprintln!("{refusal}");
+                return 1;
+            }
+        };
+        return enrol_with_key(url, auth_key, name, false, Some(user), config_dir).await;
+    }
     // Any account on the relay being enrolled into, not "the one identity this machine had".
     // `read_user_config` could only ever answer about one relay, so enrolling into a second relay
     // you were signed in to still refused; with `accounts/` the question is answerable.
     cadred::paths::migrate_user_config(&config_dir);
-    let accounts = cadred::paths::read_accounts(&config_dir);
+    // Signed-in records only. A signed-out one keeps its key on disk to decrypt archives
+    // (#203 SF), and its refresh token was what sign-out revoked -- not that key -- so selecting it
+    // here would enrol the machine as an account the user had signed out of. (Raised by an
+    // independent review.)
+    let accounts: Vec<cadred::paths::Account> = cadred::paths::read_accounts(&config_dir)
+        .into_iter()
+        .filter(cadred::paths::Account::is_signed_in)
+        .collect();
     let on_this_relay: Vec<&cadred::paths::Account> = accounts
         .iter()
         .filter(|account| same_relay(&account.relay_url, url))
@@ -224,6 +268,20 @@ async fn run_login_key(url: &str, auth_key: &str, name: &str, machine_only: bool
         );
         return 1;
     }
+    enrol_with_key(url, auth_key, name, machine_only, user, config_dir).await
+}
+
+/// The enrolment half of `cadre login --key`, once the enrolling account (or none, for
+/// `--machine-only`) is decided.
+async fn enrol_with_key(
+    url: &str,
+    auth_key: &str,
+    name: &str,
+    machine_only: bool,
+    user: Option<cadred::paths::Account>,
+    config_dir: std::path::PathBuf,
+) -> u8 {
+    let signed_in_here = user.is_some();
 
     let http: Arc<dyn cadre_archive::HttpTransport> =
         Arc::new(cadred::http::DaemonHttpTransport::default());
@@ -243,19 +301,20 @@ async fn run_login_key(url: &str, auth_key: &str, name: &str, machine_only: bool
         let Some(user) = user else {
             return report_error("the account disappeared mid-login");
         };
-        match cadre_forwarder::rest::RelayRest::new(
-            // `parsed.url.replace(/\/$/, "")` — the enrolment call strips the slash itself, but
-            // the authentication that precedes it is given the stripped URL explicitly.
+        // `parsed.url.replace(/\/$/, "")` — the enrolment call strips the slash itself, but the
+        // authentication that precedes it is given the stripped URL explicitly.
+        match super::account_auth::authenticate_account(
+            &user,
             url.strip_suffix('/').unwrap_or(url),
-            user.user_id.clone(),
-            user.public_key.clone(),
-            user.secret_key.clone(),
             http.clone(),
         )
-        .authenticate()
         .await
         {
             Ok(token) => Some(token),
+            Err(err) if err.names_the_account() => {
+                eprintln!("{err}");
+                return 1;
+            }
             Err(err) => return report_error(&err.to_string()),
         }
     } else {
@@ -347,6 +406,7 @@ mod tests {
             name: None,
             key: None,
             machine_only: false,
+            account: None,
         }
     }
 
@@ -387,6 +447,7 @@ mod tests {
                 auth_key: "K1".into(),
                 name: "dev-box".into(),
                 machine_only: false,
+                account: None,
             }
         );
         let headless = LoginArgs {
@@ -422,8 +483,41 @@ mod tests {
         );
         assert_eq!(
             KEY_USAGE,
-            "usage: cadre login <relay-url> --key <auth-key> [--name <machine-name>] [--machine-only]"
+            "usage: cadre login <relay-url> --key <auth-key> [--name <machine-name>] [--machine-only | --account <account-id>]"
         );
+    }
+
+    /// `--account` (#203) selects which existing account enrols with a key. The device flow has no
+    /// existing account to select, and `--machine-only` enrols as none, so both are refused.
+    #[test]
+    fn account_applies_only_to_a_key_login_and_never_beside_machine_only() {
+        let device = LoginArgs {
+            account: Some("acc".into()),
+            ..login_args(&["http://relay.test"])
+        };
+        assert_eq!(
+            parse_login_args(&device, "dev-box").expect_err("device"),
+            ACCOUNT_MISPLACED
+        );
+        let both = LoginArgs {
+            key: Some("K1".into()),
+            machine_only: true,
+            account: Some("acc".into()),
+            ..login_args(&["http://relay.test"])
+        };
+        assert_eq!(
+            parse_login_args(&both, "dev-box").expect_err("both"),
+            ACCOUNT_AND_MACHINE_ONLY
+        );
+        let named = LoginArgs {
+            key: Some("K1".into()),
+            account: Some("acc".into()),
+            ..login_args(&["http://relay.test"])
+        };
+        assert!(matches!(
+            parse_login_args(&named, "dev-box").expect("named"),
+            LoginCommand::Key { account: Some(ref id), machine_only: false, .. } if id == "acc"
+        ));
     }
 
     /// `--machine-only` skips the membership half of an enrolment, so it means nothing without a

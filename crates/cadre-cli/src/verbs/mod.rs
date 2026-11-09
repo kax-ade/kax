@@ -10,6 +10,7 @@
 //! | [`pair`] | `pair.ts`'s two network flows — `cadre login`'s device and `--key` halves |
 //! | [`invite`] | `invite.ts` |
 //! | [`login_verb`] | `cli.ts`'s `login` and `pair` dispatch |
+//! | [`account_auth`] | nothing — `--account` and the revoked-device sentence every relay verb shares (#203) |
 //! | [`accounts_verb`] | nothing — the credential store the desktop app reads, added with #203 §F |
 //! | [`recovery_key_verb`] | nothing — `cadre accounts export-recovery-key`, the key file #649 asks for |
 //! | [`logout_verb`] | nothing — `cli.ts`'s `logout` was declined, and this is issue #203 §F's verb instead |
@@ -25,6 +26,7 @@
 //! port keeps returning to: a second copy of a user-visible string is a string that drifts, and
 //! both CLIs answer the same machine until PR 7.
 
+pub mod account_auth;
 pub mod accounts_verb;
 pub mod attach_verb;
 pub mod enroll_verb;
@@ -35,6 +37,7 @@ pub mod machine_verb;
 pub mod pair;
 pub mod plugin_publish;
 pub mod plugin_verb;
+pub mod provider_accounts_verb;
 pub mod ps;
 pub mod ps_verb;
 pub mod recovery_key_verb;

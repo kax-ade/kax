@@ -33,8 +33,10 @@ fn input(session_id: &str, text: &str) -> ClientCommand {
         client_msg_id: "m-1".to_string(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     })
 }
 
@@ -178,7 +180,8 @@ async fn stopping_confirmed_sessions_leaves_a_later_one_running() {
     let stopped = h
         .manager
         .stop_sessions(cadre_protocol::generated::Vendor::Claude, &confirmed)
-        .await;
+        .await
+        .unwrap();
     h.settle().await;
     assert_eq!(stopped, 1);
     let left = h
@@ -189,6 +192,272 @@ async fn stopping_confirmed_sessions_leaves_a_later_one_running() {
         !confirmed.contains(&left[0]),
         "the later chat is the one still running"
     );
+}
+
+/// **#1371.** A chat a CLI update ended is still a conversation: it stays on the roster, reads
+/// `dead`, and the next message resumes it at the same id under the new build.
+///
+/// The update used to retire each confirmed chat outright, which dropped its summary. The pane the
+/// reader still had open then answered every message with `unknown session <id>`, forever.
+#[tokio::test]
+async fn a_chat_a_cli_update_ended_resumes_on_the_next_message() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    h.settle().await;
+    let confirmed = h.manager.executing_for(Vendor::Claude);
+    assert_eq!(confirmed, vec!["s-1".to_string()]);
+
+    let stopped = h
+        .manager
+        .stop_sessions(Vendor::Claude, &confirmed)
+        .await
+        .unwrap();
+    h.settle().await;
+    assert_eq!(stopped, 1);
+    assert!(
+        h.manager.executing_for(Vendor::Claude).is_empty(),
+        "the update still ends the agent"
+    );
+    assert_eq!(
+        h.manager.list_sessions(),
+        vec!["s-1".to_string()],
+        "the conversation is still on the roster"
+    );
+    assert_eq!(h.manager.state_of("s-1"), SessionState::Dead);
+
+    let out = Sink::new();
+    h.manager
+        .handle(
+            input("s-1", "carry on"),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    h.settle().await;
+
+    assert!(
+        !h.out.error_text().contains("unknown session")
+            && !out.error_text().contains("unknown session"),
+        "the daemon forgot the conversation: {} {}",
+        h.out.error_text(),
+        out.error_text()
+    );
+    assert_eq!(h.manager.state_of("s-1"), SessionState::Alive);
+    assert_eq!(
+        h.adapter.starts().len(),
+        2,
+        "the conversation was started again"
+    );
+    let resumed = h.adapter.starts().pop().unwrap();
+    assert_eq!(
+        resumed.args.get("resume").and_then(|v| v.as_str()),
+        Some("s-1"),
+        "resumed, not started fresh: {:?}",
+        resumed.args
+    );
+    assert_eq!(
+        h.adapter.last_session().unwrap().sent(),
+        vec!["carry on".to_string()]
+    );
+    assert_eq!(
+        h.manager.list_sessions(),
+        vec!["s-1".to_string()],
+        "one entry, not a fork"
+    );
+}
+
+/// **#1371 review.** While the CLI is being replaced, a message into a chat the update ended is
+/// refused by name rather than resuming the old binary mid-update; once the update is over, the
+/// same message resumes it.
+#[tokio::test]
+async fn a_chat_is_not_resumed_while_its_cli_is_being_updated() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    h.settle().await;
+    let confirmed = h.manager.executing_for(Vendor::Claude);
+    h.manager.begin_vendor_update(Vendor::Claude);
+    h.manager
+        .stop_sessions(Vendor::Claude, &confirmed)
+        .await
+        .unwrap();
+    h.settle().await;
+
+    let out = Sink::new();
+    h.manager
+        .handle(
+            input("s-1", "too soon"),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(
+        h.adapter.starts().len(),
+        1,
+        "nothing was started mid-update"
+    );
+    assert_eq!(h.manager.state_of("s-1"), SessionState::Dead);
+    assert!(
+        out.error_text()
+            .contains("is being updated on this machine"),
+        "the refusal says why: {}",
+        out.error_text()
+    );
+
+    h.manager.end_vendor_update(Vendor::Claude);
+    h.manager
+        .handle(
+            input("s-1", "now"),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(h.manager.state_of("s-1"), SessionState::Alive);
+    assert_eq!(
+        h.adapter.last_session().unwrap().sent(),
+        vec!["now".to_string()]
+    );
+}
+
+/// **#1371 review, second route.** A switch to the terminal on a chat the update ended is a rebind,
+/// and for a conversation CADRE started it reaches a relaunch without passing through `awaken`. It
+/// is refused mid-update too.
+#[tokio::test]
+async fn a_chat_is_not_rebound_while_its_cli_is_being_updated() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    h.settle().await;
+    let confirmed = h.manager.executing_for(Vendor::Claude);
+    h.manager.begin_vendor_update(Vendor::Claude);
+    h.manager
+        .stop_sessions(Vendor::Claude, &confirmed)
+        .await
+        .unwrap();
+    h.settle().await;
+
+    let out = Sink::new();
+    h.manager
+        .handle(
+            ClientCommand::SessionRebind(cadre_protocol::generated::SessionRebind {
+                r#type: cadre_protocol::generated::SessionRebind::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                to: cadre_protocol::generated::RebindTarget {
+                    profile_id: None,
+                    mode: Some(SessionMode::Pty),
+                    permission_mode: None,
+                    vendor: None,
+                    model: None,
+                    endpoint: None,
+                    mcp_servers: None,
+                    cols: None,
+                    rows: None,
+                    restart: None,
+                },
+                accept_tier: cadre_protocol::generated::RebindTier::T1,
+                interrupt: false,
+            }),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(
+        h.adapter.starts().len(),
+        1,
+        "nothing was started mid-update"
+    );
+    assert!(
+        out.error_text()
+            .contains("is being updated on this machine"),
+        "the refusal says why: {}",
+        out.error_text()
+    );
+    h.manager.end_vendor_update(Vendor::Claude);
+}
+
+/// The Codex half of #1371, which is the vendor the report came from. A Codex rollout is named
+/// after a thread id the agent reports only once it is running, so resuming on CADRE's session id
+/// would resume nothing: the ended chat has to keep the thread id it learned and resume on that.
+#[tokio::test]
+async fn a_codex_chat_a_cli_update_ended_resumes_its_own_thread() {
+    let codex = FakeAdapter::new(FakeAdapterOptions {
+        id: "codex-app-server".into(),
+        vendor: Some(Vendor::Codex),
+        keep_open: true,
+        vendor_session_id: Some("t-native".into()),
+        ..FakeAdapterOptions::default()
+    });
+    let mut registry = cadre_daemon::AdapterRegistry::new();
+    registry.register(Arc::clone(&codex) as Arc<_>);
+    let mut deps = cadre_daemon::Deps::new(Arc::new(registry));
+    deps.new_id = cadre_daemon::testing::seq_ids(&["s-codex"]);
+    let manager = cadre_daemon::SessionManager::new(deps);
+    let out = Sink::new();
+    let sink = out.clone();
+    std::mem::forget(manager.on_event(move |event| sink.push(event)));
+    let mut spawn = spawn_command();
+    if let ClientCommand::SessionSpawn(cmd) = &mut spawn {
+        cmd.vendor = Vendor::Codex;
+        cmd.args.adapter_id = None;
+    }
+    manager
+        .handle(spawn, &ctx("c-1", Some(("u-1", "Alice")), &out))
+        .await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    let confirmed = manager.executing_for(Vendor::Codex);
+    assert_eq!(
+        confirmed,
+        vec!["s-codex".to_string()],
+        "{}",
+        out.error_text()
+    );
+
+    assert_eq!(
+        manager
+            .stop_sessions(Vendor::Codex, &confirmed)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(manager.state_of("s-codex"), SessionState::Dead);
+
+    manager
+        .handle(
+            input("s-codex", "carry on"),
+            &ctx("c-1", Some(("u-1", "Alice")), &out),
+        )
+        .await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !out.error_text().contains("unknown session"),
+        "the daemon forgot the conversation: {}",
+        out.error_text()
+    );
+    assert_eq!(
+        manager.state_of("s-codex"),
+        SessionState::Alive,
+        "{}",
+        out.error_text()
+    );
+    let resumed = codex.starts().pop().unwrap();
+    assert_eq!(
+        resumed.args.get("resumeThreadId").and_then(|v| v.as_str()),
+        Some("t-native"),
+        "resumed on the thread, not started fresh: {:?}",
+        resumed.args
+    );
+    assert_eq!(
+        codex.last_session().unwrap().sent(),
+        vec!["carry on".to_string()]
+    );
+    manager.stop_all().await;
 }
 
 #[tokio::test]
@@ -1713,6 +1982,7 @@ async fn take_over_of_an_occupied_conversation_refuses_an_unstoppable_process() 
                 user_id: "u-1".to_string(),
                 client_msg_id: "m".to_string(),
                 force: true,
+                kill: false,
             }),
             &ctx("c-1", Some(("u-1", "Alice")), &replies),
         )
@@ -1760,6 +2030,7 @@ async fn take_over_of_an_occupied_conversation_stops_the_process_then_awakens() 
                 user_id: "u-1".to_string(),
                 client_msg_id: "m".to_string(),
                 force: false,
+                kill: false,
             }),
             &quiet_ctx("c-1", Some(("u-1", "Alice"))),
         )
@@ -1767,6 +2038,154 @@ async fn take_over_of_an_occupied_conversation_stops_the_process_then_awakens() 
     h.settle().await;
     assert_eq!(h.manager.state_of("mirror-1"), SessionState::Alive);
     assert_eq!(h.manager.list_sessions(), vec!["mirror-1".to_string()]);
+}
+
+fn takeover_cmd(client_msg_id: &str, kill: bool) -> ClientCommand {
+    ClientCommand::SessionTakeover(SessionTakeover {
+        r#type: SessionTakeover::TYPE.to_string(),
+        session_id: "mirror-1".to_string(),
+        user_id: "u-1".to_string(),
+        client_msg_id: client_msg_id.to_string(),
+        force: false,
+        kill,
+    })
+}
+
+fn occupied_harness(probe: Arc<FixedProbe>) -> Harness {
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(probe),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        SessionStatus::Running,
+    );
+    h
+}
+
+/// The take-over refusals on `replies`, as `(takeover reason, requestId)`.
+fn takeover_refusals(replies: &Sink) -> Vec<(Option<String>, Option<String>)> {
+    replies
+        .session_events(EventKind::Error)
+        .into_iter()
+        .map(|e| {
+            let reason = e
+                .event
+                .data
+                .as_ref()
+                .and_then(|d| d.get("takeover"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            (reason, e.request_id)
+        })
+        .collect()
+}
+
+/// Windows: a graceful stop can never be delivered. The refusal says a forced stop could end the
+/// process (`stopFailed`) and answers the command that asked; a take-over with `kill` then stops it
+/// and awakens the conversation.
+#[tokio::test]
+async fn a_graceful_stop_that_fails_is_forceable_and_kill_takes_over() {
+    let probe = FixedProbe::refusing_gracefully(Some(process_occupant()), "cannot ask pid 4821");
+    let h = occupied_harness(probe.clone());
+    let replies = Sink::new();
+    h.manager
+        .handle(
+            takeover_cmd("m-1", false),
+            &ctx("c-1", Some(("u-1", "Alice")), &replies),
+        )
+        .await;
+    assert_eq!(
+        takeover_refusals(&replies),
+        vec![(Some("stopFailed".to_string()), Some("m-1".to_string()))]
+    );
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Occupied);
+
+    h.manager
+        .handle(
+            takeover_cmd("m-2", true),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
+    h.settle().await;
+    assert_eq!(probe.kills(), vec![false, true]);
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Alive);
+}
+
+/// A refusal a forced stop would only repeat carries no `takeover` reason, so no client offers one.
+#[tokio::test]
+async fn a_refusal_a_kill_would_repeat_is_not_offered_as_forceable() {
+    let probe = FixedProbe::refusing(Some(process_occupant()), "pid 4821 runs other threads");
+    let h = occupied_harness(probe.clone());
+    let replies = Sink::new();
+    h.manager
+        .handle(
+            takeover_cmd("m-1", true),
+            &ctx("c-1", Some(("u-1", "Alice")), &replies),
+        )
+        .await;
+    assert_eq!(
+        takeover_refusals(&replies),
+        vec![(None, Some("m-1".to_string()))]
+    );
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Occupied);
+}
+
+/// One stop per session at a time: a second take-over while the first is still waiting on the
+/// process is refused `stopInProgress` without signalling it again, and the first still finishes.
+#[tokio::test]
+async fn a_second_take_over_while_one_is_stopping_is_refused() {
+    let hold = Arc::new(tokio::sync::Semaphore::new(0));
+    let probe = FixedProbe::holding(Some(process_occupant()), Arc::clone(&hold));
+    let h = occupied_harness(probe.clone());
+    let first = Sink::new();
+    let second = Sink::new();
+    let first_ctx = ctx("c-1", Some(("u-1", "Alice")), &first);
+    let second_ctx = ctx("c-2", Some(("u-1", "Alice")), &second);
+    // Bounded: a second take-over that is *not* refused waits on `hold` like the first, and with
+    // nobody left to release it the defect would read as a hang rather than a failure.
+    let both = async {
+        tokio::join!(
+            h.manager.handle(takeover_cmd("m-1", false), &first_ctx),
+            async {
+                while probe.stopped().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                h.manager
+                    .handle(takeover_cmd("m-2", true), &second_ctx)
+                    .await;
+                hold.add_permits(1);
+            },
+        )
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), both)
+        .await
+        .expect("the second take-over waited on the first one's stop instead of being refused");
+    h.settle().await;
+    assert_eq!(
+        takeover_refusals(&second),
+        vec![(Some("stopInProgress".to_string()), Some("m-2".to_string()))]
+    );
+    assert_eq!(
+        probe.stopped().len(),
+        1,
+        "the second take-over signalled it again"
+    );
+    assert!(
+        takeover_refusals(&first).is_empty(),
+        "{}",
+        first.error_text()
+    );
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Alive);
 }
 
 // ------------------------------------------------------------ mark helpers
@@ -1840,4 +2259,101 @@ async fn mark_modified_is_silent_and_monotonic() {
         "2026-06-20T00:00:00.000Z",
         "a stat racing a newer one cannot walk it backwards"
     );
+}
+
+#[tokio::test]
+async fn checked_stop_reports_native_failure_and_never_relabels_it_as_settled() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        stop_error: Some("process still running".into()),
+        ..HarnessOptions::default()
+    });
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    assert!(h
+        .manager
+        .stop_checked("s-1")
+        .await
+        .unwrap_err()
+        .contains("process still running"));
+    assert_eq!(h.adapter.live_agents().now, 1);
+    // Even a later roster/pump cleanup cannot convert this uncertain native stop into success.
+    assert!(h.manager.stop_checked("s-1").await.is_err());
+}
+
+#[tokio::test]
+async fn update_stop_reports_native_failure_before_counting_or_replacing_a_session() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        stop_error: Some("process still running".into()),
+        ..HarnessOptions::default()
+    });
+    h.manager
+        .handle(spawn_command(), &quiet_ctx("test", None))
+        .await;
+    let result = h
+        .manager
+        .stop_sessions(Vendor::Claude, &["s-1".to_string()])
+        .await;
+    assert!(result.unwrap_err().contains("process still running"));
+    assert_eq!(h.adapter.live_agents().now, 1);
+    assert!(h
+        .manager
+        .stop_sessions(Vendor::Claude, &["s-1".to_string()])
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn correlated_spawn_uses_the_normal_gates_and_checked_stop_observes_exit() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
+    let ClientCommand::SessionSpawn(command) = spawn_command() else {
+        unreachable!()
+    };
+    let receipt = h
+        .manager
+        .spawn_correlated(command, &quiet_ctx("test", None))
+        .await
+        .unwrap();
+    assert_eq!(receipt, "s-1");
+    assert_eq!(h.adapter.live_agents().now, 1);
+    h.manager.stop_checked(&receipt).await.unwrap();
+    assert_eq!(h.adapter.live_agents().now, 0);
+    assert!(h.manager.list_session_summaries().is_empty());
+}
+
+#[tokio::test]
+async fn pre_recorded_native_identity_is_single_use_and_reaches_the_ordinary_adapter() {
+    let h = Harness::build(HarnessOptions {
+        keep_open: true,
+        ..HarnessOptions::default()
+    });
+    let ClientCommand::SessionSpawn(command) = spawn_command() else {
+        unreachable!()
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    assert_eq!(
+        h.manager
+            .spawn_correlated_reserved(command.clone(), &quiet_ctx("test", None), id.clone())
+            .await,
+        Some(id.clone())
+    );
+    assert_eq!(h.manager.list_session_summaries()[0].session_id, id);
+    assert!(h
+        .manager
+        .spawn_correlated_reserved(command.clone(), &quiet_ctx("test", None), id.clone())
+        .await
+        .is_none());
+    assert_eq!(h.adapter.starts().len(), 1);
+    h.manager.stop_checked(&id).await.unwrap();
+    assert!(h
+        .manager
+        .spawn_correlated_reserved(command, &quiet_ctx("test", None), id)
+        .await
+        .is_none());
+    assert_eq!(h.adapter.starts().len(), 1);
 }

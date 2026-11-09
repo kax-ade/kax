@@ -1,0 +1,1 @@
+None visible in the supplied files within the stated scope. The inline code shows no concrete cancellation/lifecycle, network isolation, permissions, or report-to-chat identity defect.

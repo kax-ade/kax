@@ -2,7 +2,7 @@
 
 > **Alpha, pre-release text. Not reviewed by a lawyer.** This is a plain-language description of
 > what the hosted CADRE relay stores while CADRE is in alpha. A full, lawyer-reviewed Privacy Policy
-> will replace it before sign-up opens to the general public. Last updated: 26 September 2026.
+> will replace it before sign-up opens to the general public. Last updated: 5 November 2026.
 
 This notice covers the **hosted relay** that the CADRE maintainers run at `cadre.tc-imba.com`: the
 server that the CADRE desktop app, the `cadre` command-line tool and the web pages at that address
@@ -27,10 +27,11 @@ knows that a session exists, on which machine, and when it last changed.
 
 In plain text, in its database:
 
-- **Your account:** email address, display name, avatar image (if you upload one), when the account
-  was created and when the email address was confirmed (while the relay does not confirm
-  addresses, this is recorded as the time the account was created), whether it is an administrator, a hash of
-  your password (never the password itself), and hashes of your sign-in and refresh tokens.
+- **Your account:** Clerk issuer and immutable user id, verified email address when available,
+  display name, avatar image (if you upload one), when the account was created and when its
+  verified address was recorded, whether it is an administrator, and hashes of CADRE refresh
+  tokens. The hosted relay uses AlayaLab/Clerk for new sign-ins and does not receive your Clerk
+  password. Historical local accounts may retain a relay password hash (never the password).
 - **Your devices and machines:** the name of each device and machine you enrol (the machine's
   hostname by default) and any name you give it instead, their public keys and device certificates,
   who owns them, and when they were enrolled, last seen or revoked.
@@ -89,11 +90,11 @@ first.
 
 The relay uses these third parties ("sub-processors"):
 
-- **An email provider,** which delivers the email-confirmation and address-reclaim messages we send
-  (your address and the message). **For now the hosted relay sends no email:** it has no email
-  provider, so no provider receives your address, and your address is not confirmed when you
-  register. When an email provider is added, this notice will name it, and new accounts will be
-  asked to confirm their address.
+- **Clerk, through AlayaLab account sign-in,** which handles authentication and any identity
+  verification in the browser. Clerk receives the identity and browser information used to sign
+  in. CADRE receives the provider user id, verified email when available and display name. Clerk
+  access tokens are used for the identity lookup and are not stored by CADRE. Clerk does not
+  receive CADRE session content or its encryption keys.
 - **A TURN server host,** which carries peer-to-peer traffic when a direct connection is not possible.
   That traffic is still end-to-end encrypted; the host sees IP addresses and the TURN user name.
 - **Tencent EdgeOne,** a content-delivery network that serves the download page and the update feed
@@ -103,8 +104,8 @@ The relay uses these third parties ("sub-processors"):
 - **GitHub,** which hosts the source code, the releases and the issue tracker. Anything you post
   there is covered by GitHub's own privacy terms.
 
-**Still to be stated, before sign-up opens to the public:** the names of the email provider and of
-the hosting provider, and the country the servers are in. During the alpha the relay and the TURN
+**Still to be stated, before sign-up opens to the public:** the name of
+the hosting provider and the country the servers are in. During the alpha the relay and the TURN
 server run on hardware operated by the CADRE maintainers.
 
 ## How long we keep it
@@ -127,6 +128,42 @@ server run on hardware operated by the CADRE maintainers.
   A backup contains everything held when it was taken, so data you delete can survive in backups
   for about a month.
 
+## Getting a copy of your data
+
+You can download everything the relay's database holds about your account yourself, at any time:
+
+- in the desktop app: **Settings › Account › Download my data**;
+- in a browser: **Download my data** on the `/account` page of the relay.
+
+You get one JSON file. It contains your profile (display name, email, whether it is confirmed, your
+profile picture), your devices and sign-ins, your workspaces and projects and your role in each,
+the machines you enrolled with their sessions' metadata, checkouts and role settings, the shares you
+gave and received, the invites and machine-enrolment keys you created and the invites you redeemed,
+your unread-mention counters, your session archives' metadata, your recovery material, any
+suspension of your account, and the log of account and permission changes about you, your devices
+and your machines, or made by you.
+
+Some of it is end-to-end encrypted: session metadata, recovery wraps and shares, and the keys
+sealed to you. The relay cannot read those values, so the file holds them exactly as stored, and
+only keys on your devices (or your recovery code or password) can open them.
+
+It deliberately leaves out:
+
+- secrets: your password hash, and the hashes of your sign-in, email-confirmation and
+  machine-enrolment tokens, device sign-in codes and invite codes. The file lists that these exist
+  and when, not their values;
+- address-reclaim links. They are recorded against an email address rather than an account, so a
+  record may predate your account holding that address and cannot be attributed to you;
+- other people's data. Other people appear only as opaque account ids where a row records your
+  relationship with them, such as who you shared a machine with. Their names, email addresses,
+  keys and memberships are not included;
+- encrypted archive contents in storage. The file lists your archives and their parts; open an
+  archive in the app to read it;
+- internal bookkeeping that holds nothing about you (revocation counters, deletion bookkeeping,
+  machine leases, spent sign-up puzzles), and server logs and backups.
+
+The file itself lists what it leaves out and why. You can download it a few times an hour.
+
 ## Deleting your account
 
 You can delete your account yourself, at any time:
@@ -134,7 +171,10 @@ You can delete your account yourself, at any time:
 - in the desktop app: **Settings › Account › Delete account**;
 - in a browser: the **Delete your account** page at `/account` on the relay.
 
-Deleting asks for your password again and cannot be undone. It deletes your account, devices and
+Deleting requires a recent Clerk sign-in in the relay's browser account page and cannot be undone.
+The desktop's deletion controls offer **Open account in browser**. This deletes the CADRE account
+and its Clerk binding; it does not delete your external AlayaLab/Clerk account.
+It deletes your account, devices and
 sign-ins, the machines you enrolled and their sessions, your archives, your recovery material, your
 shares and memberships, any suspension record, and any workspace that only you use. Deletion is
 refused, with nothing deleted, if it would orphan or destroy other people's data: when you are the
@@ -151,11 +191,10 @@ A few records are not deleted, and we want you to know which:
   removes the files automatically, so they stay until an operator deletes them;
 - server logs and backups, until they rotate out as described above.
 
-If you cannot sign in to delete your account, or want a copy of the data we hold about you, send
-the maintainers a private report through
+If you cannot sign in to download your data or delete your account, or want something the export
+above does not cover, send the maintainers a private report through
 [GitHub private vulnerability reporting](https://github.com/AlayaGear/gear-cadre/security/advisories/new)
-with "Privacy request" in its title. Please do not put personal data in a public issue. A
-self-service data export does not exist yet.
+with "Privacy request" in its title. Please do not put personal data in a public issue.
 
 ## Changes
 

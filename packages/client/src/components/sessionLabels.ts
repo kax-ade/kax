@@ -29,6 +29,23 @@ import { agentBoard, type AgentBoard } from "./transcript/board.js";
 /** Only the two halves of the store this needs, so a test can pass a real store. */
 type LabelStore = Pick<StoreApi<SessionState>, "getState" | "subscribe">;
 
+/**
+ * A draft's name: the tab's label, and in buddy mode the header that takes the tab's place.
+ *
+ * Named after the machine, because that is the only thing that tells two drafts apart - one per
+ * machine is the whole model (D5) - or after the vendor for a provider fork. One function for both
+ * readers, so the hidden tab and the visible header cannot come to say different things.
+ */
+export function draftLabel(
+  state: Pick<SessionState, "forkDrafts" | "machines">,
+  draftMachineId: string,
+): string {
+  const fork = state.forkDrafts[draftMachineId];
+  if (fork !== undefined) return t("session.providerFork.draftTitle", { vendor: fork.vendor });
+  const machine = state.machines.get(draftMachineId);
+  return t("spawn.draft.tabTitle", { machine: machine?.name ?? draftMachineId });
+}
+
 /** Boards by transcript array, for the shell label source. Weak, so a replaced array is forgotten. */
 const boards = new WeakMap<readonly SessionEventMsg[], AgentBoard>();
 
@@ -82,20 +99,12 @@ export function watchSessionLabels(
     // what forced a re-push - and therefore a full label refresh - per notification.
     const state = store.getState();
     /**
-     * A draft tab, which is not a session and has no title to derive.
-     *
-     * Named after the machine, because that is the only thing that tells two draft tabs apart - one
-     * per machine is the whole model (D5). The label is static, which is what makes it safe that
-     * `labelInputs` below does not watch `machines` or `drafts`: nothing about a draft can change
-     * what this string says.
+     * A draft tab, which is not a session and has no title to derive. See {@link draftLabel}. The
+     * label is static, which is what makes it safe that `labelInputs` below does not watch
+     * `machines` or `drafts`: nothing about a draft can change what this string says.
      */
     const draftMachineId = draftPaneMachineId(sessionId);
-    if (draftMachineId !== undefined) {
-      const fork = state.forkDrafts[draftMachineId];
-      if (fork !== undefined) return t("session.providerFork.draftTitle", { vendor: fork.vendor });
-      const machine = state.machines.get(draftMachineId);
-      return t("spawn.draft.tabTitle", { machine: machine?.name ?? draftMachineId });
-    }
+    if (draftMachineId !== undefined) return draftLabel(state, draftMachineId);
     const session = state.sessions.get(sessionId);
     return session ? sessionTitle(session, state.transcripts) : undefined;
   });

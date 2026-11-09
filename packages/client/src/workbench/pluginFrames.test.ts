@@ -2,8 +2,10 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { PluginManifest, type MachinePluginStateMsg } from "@cadre/protocol";
-import { bundledPluginManifest, bundledPluginManifests, declaresDataPermission, pluginFrameEntry, pluginFrameSandbox } from "./pluginFrames.js";
+import { PluginContribution, PluginEntry, PluginManifest, type MachinePluginStateMsg } from "@cadre/protocol";
+import { z } from "zod";
+import { PLUGIN_FRAME_CONTRIBUTION_KINDS, bundledPluginManifest, bundledPluginManifests, declaresDataPermission, pluginFrameEntry, pluginFrameSandbox } from "./pluginFrames.js";
+import { BUNDLED_PLUGINS_PRESENT } from "../test-support/bundledPlugins.js";
 
 const PLUGINS_DIR = resolve(fileURLToPath(import.meta.url), "../../../../../plugins");
 
@@ -98,7 +100,7 @@ describe("declaresDataPermission", () => {
 });
 
 describe("the bundled packages and the data family (#1113)", () => {
-  it("leaves the reference consumer, cadre.git-panel, with the family it was built against", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("leaves the reference consumer, cadre.git-panel, with the family it was built against", () => {
     /*
       The one plugin that reads through the family in production. Its frame calls
       `plugin.data.vcs.summary`, `.vcs.remote` and `.sessions.events`, and its manifest declares
@@ -111,7 +113,7 @@ describe("the bundled packages and the data family (#1113)", () => {
     expect(declaresDataPermission(manifest!.permissions)).toBe(true);
   });
 
-  it("refuses the family to every bundled package that does not declare one, by name", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("refuses the family to every bundled package that does not declare one, by name", () => {
     /*
       The other direction, over the whole roster rather than one plugin: a bundled package is not
       exempt from the rule, and any of these that later grows a `plugin.data.*` call would be
@@ -127,12 +129,28 @@ describe("the bundled packages and the data family (#1113)", () => {
       somebody decides which side it is on.
     */
     const refused = [
-      "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.gear-zero-assets",
+      "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.game-build", "cadre.game-design", "cadre.game-ideas", "cadre.game-library", "cadre.gear-zero-assets",
       "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme",
+      // Game Preview uses its scoped native service, never the data family.
+      "cadre.game-preview", "cadre.phone-check",
       // The forge plugins read nothing through the data family: the daemon's forge routers read the
       // checkout and the session's record themselves, and the frame contributes rows the broker
       // gathered. So they declare no `data:*` and are refused it like any other package.
       "cadre.github", "cadre.gitlab",
+      // Perforce reads its own service, never the data family: `plugin.data.vcs.*` is answered by
+      // running `git`, so there is nothing in the family a depot panel could use.
+      "cadre.perforce",
+      // Project Coordinator reads its native service and declares no data-family access.
+      "cadre.project-coordinator",
+      // The Unreal plugins read the project through their own Node services, fenced to the
+      // workspace the daemon hands over, because `data:files` is not served; their panel sections
+      // call only those services. Nothing in them asks the data family for anything.
+      "cadre.unreal-build", "cadre.unreal-project", "cadre.unreal-test",
+      "cadre.unreal-assets", "cadre.unreal-content-audit", "cadre.unreal-crash-triage", "cadre.unreal-datatable",
+      "cadre.unreal-insights", "cadre.unreal-live",
+      // The farm has no frame and no Node service: a daemon router forwards its calls to another
+      // machine's Unreal Build, and nothing it does reads through the data family.
+      "cadre.unreal-farm",
     ];
     const admitted = ["cadre.git-panel", "cadre.core"];
     for (const id of refused) {
@@ -150,7 +168,7 @@ describe("the bundled packages and the data family (#1113)", () => {
 });
 
 describe("bundledPluginManifest", () => {
-  it("answers for the seven packages this build ships and nothing else", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("answers for the seven packages this build ships and nothing else", () => {
     for (const id of ["cadre.asset-studio", "cadre.desktop-pet", "cadre.ui-studio", "cadre.3d-previewer", "cadre.godot-play", "cadre.zero-theme", "cadre.gear-zero-sync"]) {
       expect(bundledPluginManifest(id)?.id, id).toBe(id);
     }
@@ -158,15 +176,29 @@ describe("bundledPluginManifest", () => {
     expect(bundledPluginManifest("")).toBeUndefined();
   });
 
-  it("names a frame/ document for every editor and widget it ships", () => {
-    for (const id of ["cadre.asset-studio", "cadre.desktop-pet", "cadre.ui-studio", "cadre.3d-previewer", "cadre.godot-play", "cadre.gear-zero-sync"]) {
-      const manifest = bundledPluginManifest(id)!;
-      const frames = manifest.contributions.filter((c) => c.kind === "editor" || c.kind === "widget");
-      expect(frames.length, id).toBeGreaterThan(0);
-      for (const frame of frames) {
-        expect(pluginFrameEntry({ manifest, enabled: true }, frame.id)?.entry, `${id} ${frame.id}`).toMatch(/^frame\/[A-Za-z0-9._-]+\.html$/);
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("names a frame/ document for every frame-bearing contribution it ships", () => {
+    /*
+      Derived rather than listed (#1103): the packages are every manifest this build bundles, and the
+      kinds are the client's own frame-kind list, so a new plugin or a new frame-bearing kind is
+      covered without an edit here. The earlier version named six plugins and two kinds, and a
+      `panelSection` or an eleventh plugin walked straight past it.
+    */
+    const kinds: readonly string[] = PLUGIN_FRAME_CONTRIBUTION_KINDS;
+    // The fence on the derivation itself: the list must name exactly the arms whose `entry` is a frame
+    // document (`PluginEntry`) in the protocol, so a kind dropped from it, or a new frame arm nobody
+    // added, fails here rather than quietly shrinking what the loop below checks.
+    const frameArms = PluginContribution.options.flatMap((arm) =>
+      arm instanceof z.ZodObject && arm.shape.kind instanceof z.ZodLiteral && (arm.shape as Record<string, unknown>).entry === PluginEntry ? [String(arm.shape.kind.value)] : []);
+    expect([...kinds].sort(), "the client's frame kinds are the protocol's frame-entry arms").toEqual(frameArms.sort());
+    let checked = 0;
+    for (const manifest of bundledPluginManifests()) {
+      for (const contribution of manifest.contributions) {
+        if (!kinds.includes(contribution.kind)) continue;
+        expect(pluginFrameEntry({ manifest, enabled: true }, contribution.id)?.entry, `${manifest.id} ${contribution.id}`).toMatch(/^frame\/[A-Za-z0-9._-]+\.html$/);
+        checked += 1;
       }
     }
+    expect(checked, "the bundled roster ships at least one frame").toBeGreaterThan(0);
   });
 });
 
@@ -183,7 +215,7 @@ describe("bundled plugin registries agree", () => {
     .filter((entry) => entry.isDirectory() && readdirSync(resolve(PLUGINS_DIR, entry.name)).includes("manifest.json"))
     .map((entry) => entry.name);
 
-  it("every manifest on disk is bundled by the client, byte for byte, and parses", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("every manifest on disk is bundled by the client, byte for byte, and parses", () => {
     expect(manifestDirs.length).toBeGreaterThan(0);
     for (const dir of manifestDirs) {
       const onDisk = JSON.parse(readFileSync(resolve(PLUGINS_DIR, dir, "manifest.json"), "utf8"));
@@ -195,7 +227,7 @@ describe("bundled plugin registries agree", () => {
     );
   });
 
-  it("every frame-bearing contribution has a frame document built for it, and every built frame has a contribution", () => {
+  it.skipIf(!BUNDLED_PLUGINS_PRESENT)("every frame-bearing contribution has a frame document built for it, and every built frame has a contribution", () => {
     const declared = new Set<string>();
     for (const manifest of bundledPluginManifests()) {
       for (const contribution of manifest.contributions) {
@@ -204,10 +236,7 @@ describe("bundled plugin registries agree", () => {
         // `frameOutputs` already builds them — so a check that skipped them reported the first
         // `panelSection` to ship as an *orphan*: "a frame nothing declares", for a frame that is
         // declared. The two lists must name the same kinds or they disagree about what is real.
-        if (
-          contribution.kind !== "editor" && contribution.kind !== "widget"
-          && contribution.kind !== "panelSection" && contribution.kind !== "panelView"
-        ) continue;
+        if (!(PLUGIN_FRAME_CONTRIBUTION_KINDS as readonly string[]).includes(contribution.kind)) continue;
         const entry = pluginFrameEntry({ manifest, enabled: true }, contribution.id);
         expect(entry, `${manifest.id} ${contribution.id}: a frame document`).toBeDefined();
         // `build-plugin-packages.mjs` builds `frame/<name>.html` from the `plugin-frames.json` key

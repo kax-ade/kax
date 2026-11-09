@@ -72,7 +72,7 @@ pub struct ProcessProber;
 
 impl Prober for ProcessProber {
     fn probe(&self, path: &Path) -> Result<String, String> {
-        let mut command = std::process::Command::new(path);
+        let mut command = cadre_process::command(path);
         command
             .arg("--version")
             .stdin(std::process::Stdio::null())

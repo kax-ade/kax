@@ -31,17 +31,20 @@ import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 import { EYEBROW } from "./ui/typography.js";
 import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
 import { Tooltip } from "./ui/tooltip.js";
-import { CARD_EXEMPT, onCardExemptControl } from "./hoverCard.js";
+import { CARD_EXEMPT, onCardExemptControl, useCardClickPause, useSoleHoverCard } from "./hoverCard.js";
 import { truncateForTooltip } from "../lib/tooltip.js";
 import { useAutomatedFilter } from "./use-automated-filter.js";
 import { SessionProvenance } from "./SessionProvenance.js";
 import { isAutomatedSession, isListedRow, partitionAutomated } from "../store/automated.js";
+import { filedMachineId } from "./machine-overview.js";
+import { rowStatus } from "../store/sessionStatus.js";
 
 const STATUS: Record<string, string> = {
   running: "bg-ok",
   ended: "bg-muted-foreground",
   error: "bg-destructive",
 };
+
 
 /**
  * **The conversation list: one machine's sessions, under the projects or folders they belong to.**
@@ -92,7 +95,7 @@ export function ChatList({
   const now = useClock();
   const { machine, groups, pinnedSessions: pinnedRows, naming, heldCount, archivedCount } = useSidebarTree(now);
   // For the first-run advice below, which asks about *projects* rather than about this machine.
-  const { entries } = useChatListModel();
+  const { entries, unlistedSessions } = useChatListModel();
   const view = useMachineSessionView(machine?.machineId ?? "");
   const drafts = useSessionState((s) => s.drafts);
   const setDraft = useSessionState((s) => s.setDraft);
@@ -121,18 +124,24 @@ export function ChatList({
     Sessions scripts and agents started on this machine (#977): how many the list is leaving out, or
     - once shown - how many it is showing, so the foot can offer the other state. Counted here, per
     machine, because the list under it is one machine's; the model's own count spans every machine.
+    Only sessions in folders the list shows (`unlistedSessions`): one in a folder it does not list is
+    not a row either setting would draw, so counting it offers to reveal nothing.
   */
   const automated = useAutomatedFilter();
   const allSessions = useSessionState((s) => s.sessions);
+  const roster = useSessionState((s) => s.machines);
   const showAutomated = useSessionState((s) => s.showAutomatedSessions);
   const setShowAutomated = useSessionState((s) => s.setShowAutomatedSessions);
   const automatedCount = useMemo(() => {
     if (machine === undefined) return 0;
-    const mine = [...allSessions.values()].filter((s) => s.machineId === machine.machineId && s.done !== true);
+    const rosterList = [...roster.values()];
+    const mine = [...allSessions.values()].filter((s) =>
+      // Filed as the list files it, so a `local`-stamped session of this machine counts here.
+      filedMachineId(rosterList, s.machineId) === machine.machineId && s.done !== true && !unlistedSessions.has(s.sessionId));
     if (!showAutomated) return partitionAutomated(mine, automated).hidden;
     const byId = new Map(mine.map((s) => [s.sessionId, s]));
     return mine.filter((s) => isListedRow(s, byId) && isAutomatedSession(s)).length;
-  }, [allSessions, machine, automated, showAutomated]);
+  }, [allSessions, roster, machine, automated, showAutomated, unlistedSessions]);
 
   /*
     The editor area shows one thing, so the sidebar highlights one row. When that thing is a draft
@@ -486,7 +495,7 @@ function DraftRow({
     <li
       className={cn(
         "group relative rounded-md",
-        active ? "bg-foreground/[0.16]" : "hover:bg-foreground/[0.08]",
+        active ? "bg-row-selected" : "hover:bg-row-hover",
       )}
     >
       <button
@@ -802,7 +811,7 @@ export const SessionRow = memo(function SessionRow({
    * Hoisted to a `const` because the rename editor below is the same row and has to look like it -
    * two copies of this would be two chances for the edit to change the row's colour.
    */
-  const shell = cn("group relative rounded-md", active ? "bg-foreground/[0.16]" : "hover:bg-foreground/[0.08]");
+  const shell = cn("group relative rounded-md", active ? "bg-row-selected" : "hover:bg-row-hover");
 
   /*
     The two row actions, and the one refusal either of them can carry.
@@ -823,43 +832,42 @@ export const SessionRow = memo(function SessionRow({
     session. So the open state is driven from the pointer entering the row and from focus reaching
     it -- which is also what makes the card reachable without a pointer at all.
 
-    The delay is what stops a card chasing the pointer down a list of twenty rows: it opens only if
-    you stayed. Cancelled on the way out, and on unmount, or a row scrolled out from under a pending
-    timer would open a card belonging to nothing.
+    It opens the moment the pointer arrives. What stops a run down a list of twenty rows leaving a
+    trail of cards is that only one card is ever up (`useSoleHoverCard`): each row's card takes the
+    place of the last. A press on the row puts its card aside for `CARD_CLICK_PAUSE_MS`, so it is not
+    sitting over the chat the click just opened, and brings it back if the pointer is still there.
   */
   const cardId = useId();
   const [cardOpen, setCardOpen] = useState(false);
   const cardTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const rowRef = useRef<HTMLLIElement>(null);
+  const rowPointer = useRef<{ clientX: number; clientY: number } | undefined>(undefined);
   const cardRef = useRef<HTMLDivElement>(null);
   const cardHadFocus = useRef(false);
   const restoringCardFocus = useRef(false);
-  /** Whether the open countdown is running, so moving between the row's children does not restart it. */
-  const openPending = useRef(false);
-  const openCardSoon = () => {
-    if (cardOpen) {
-      clearTimeout(cardTimer.current);
-      return;
-    }
-    if (restoringCardFocus.current || openPending.current) return;
+  const cardPause = useCardClickPause(() => setCardOpen(true));
+  const openCard = () => {
+    // Back on a row whose card is up: what is pending, if anything, is a close -- cancel it.
     clearTimeout(cardTimer.current);
-    openPending.current = true;
-    cardTimer.current = setTimeout(() => {
-      openPending.current = false;
-      setCardOpen(true);
-    }, CARD_DELAY_MS);
+    cardTimer.current = undefined;
+    if (cardOpen || restoringCardFocus.current || cardPause.paused()) return;
+    setCardOpen(true);
   };
   const closeCard = () => {
     clearTimeout(cardTimer.current);
-    openPending.current = false;
+    cardTimer.current = undefined;
     setCardOpen(false);
   };
+  const soleCard = useSoleHoverCard(cardOpen, closeCard, cardRef, () => openCard());
   const focusLeftCardArea = (next: EventTarget | null): boolean =>
     !(next instanceof Node)
     || (rowRef.current?.contains(next) !== true && cardRef.current?.contains(next) !== true);
   const keepCard = () => {
     clearTimeout(cardTimer.current);
-    openPending.current = false;
+    cardTimer.current = undefined;
+  };
+  const closeUnfocusedCard = () => {
+    if (focusLeftCardArea(document.activeElement)) closeCard();
   };
   const closeCardSoon = () => {
     keepCard();
@@ -870,12 +878,27 @@ export const SessionRow = memo(function SessionRow({
   };
   // Crossing to the portalled card can pass over a row action before crossing the 8px gap.
   const onRowPointerOver = (event: React.PointerEvent) => {
+    rowPointer.current = { clientX: event.clientX, clientY: event.clientY };
     if (onCardExemptControl(event.target)) {
+      cardPause.pointer(false);
+      soleCard.offTitle();
       if (cardOpen) closeCardSoon();
       else closeCard();
-    } else openCardSoon();
+    } else {
+      cardPause.pointer(true);
+      if (soleCard.mayOpen(event)) openCard();
+    }
   };
   useEffect(() => () => clearTimeout(cardTimer.current), []);
+  useEffect(() => {
+    if (!cardOpen) return;
+    const onPointerMove = (event: PointerEvent) => {
+      if (cardTimer.current === undefined || !focusLeftCardArea(event.target)) return;
+      if (!soleCard.aimingAtCard(event) && focusLeftCardArea(document.activeElement)) closeCard();
+    };
+    document.addEventListener("pointermove", onPointerMove);
+    return () => document.removeEventListener("pointermove", onPointerMove);
+  });
 
   /*
     Renaming in place, inside the row's own shape rather than instead of it.
@@ -893,7 +916,7 @@ export const SessionRow = memo(function SessionRow({
     return (
       <li className={shell}>
         <div className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2">
-          <StatusDot status={session.status} />
+          <StatusDot status={rowStatus(session)} />
           {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}
           <input
             autoFocus
@@ -926,11 +949,28 @@ export const SessionRow = memo(function SessionRow({
       ref={rowRef}
       className={shell}
       onPointerOver={onRowPointerOver}
-      onPointerLeave={closeCardSoon}
+      onPointerMove={(event) => { rowPointer.current = { clientX: event.clientX, clientY: event.clientY }; }}
+      onPointerLeave={(event) => {
+        cardPause.pointer(false);
+        const from = rowPointer.current;
+        soleCard.pointerLeft(from ?? event);
+        if (!focusLeftCardArea(event.relatedTarget)) {
+          keepCard();
+          return;
+        }
+        const card = cardRef.current?.getBoundingClientRect();
+        // A diagonal path can leave through the row's bottom before crossing to the card.
+        const towardCard = from && card && card.width > 0
+          && (card.left >= from.clientX ? event.clientX > from.clientX : event.clientX < from.clientX)
+          && soleCard.aimingAtCard(event);
+        soleCard.pointerLeft(event);
+        if (towardCard) closeCardSoon();
+        else closeUnfocusedCard();
+      }}
       onFocusCapture={(event) => {
         // Only the arrival that came from outside the row: a move between its own controls is not a
-        // new visit, and restarting the timer on one is what made the card flash.
-        if (focusLeftCardArea(event.relatedTarget)) openCardSoon();
+        // new visit, and reopening on one is what made the card flash.
+        if (focusLeftCardArea(event.relatedTarget)) openCard();
       }}
       onBlurCapture={(event) => {
         if (focusLeftCardArea(event.relatedTarget)) closeCard();
@@ -951,7 +991,7 @@ export const SessionRow = memo(function SessionRow({
           .filter(Boolean).join(" ") || undefined}
         /*
           Which conversation the editor is showing, **said** rather than only painted.
-          `bg-foreground/[0.16]` was the whole of the claim, so a reader who cannot see the wash had
+          `bg-row-selected` was the whole of the claim, so a reader who cannot see the wash had
           no way to tell the open row from its neighbours -- in a list whose entire job is to say
           where you are. `aria-current="page"` is the same word `SessionViewSwitch` uses for the
           view you are on, and it is not `disabled`: the open row must stay clickable, because
@@ -976,12 +1016,18 @@ export const SessionRow = memo(function SessionRow({
            urgent of the two facts. */
         aria-label={badge !== undefined
           ? t("session.chatList.openSessionMentionsAria", {
-              title, count: mentions, status: session.status, when,
+              title, count: mentions, status: rowStatus(session), when,
             })
           : session.done === true
-            ? t("session.chatList.openDoneSessionAria", { title, status: session.status, when })
-            : t("session.chatList.openSessionAria", { title, status: session.status, when })}
+            ? t("session.chatList.openDoneSessionAria", { title, status: rowStatus(session), when })
+            : t("session.chatList.openSessionAria", { title, status: rowStatus(session), when })}
         className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left ${FOCUS_RING_ROW}`}
+        onPointerDown={(event) => {
+          // On the press, not the click: the press focuses the row, and focus arriving opens the card.
+          if (event.button !== 0) return;
+          cardPause.pause();
+          closeCard();
+        }}
         onClick={() => onOpenSession(session.sessionId)}
         onKeyDown={(event) => {
           if (event.key === "ArrowRight" && cardOpen) {
@@ -991,7 +1037,7 @@ export const SessionRow = memo(function SessionRow({
         }}
       >
         <span data-session-provider title={VENDOR_LABELS[session.vendor]} className="grid size-3.5 shrink-0 place-items-center text-muted-foreground">
-          <span data-session-status-dot className="col-start-1 row-start-1 flex group-hover:invisible"><StatusDot status={session.status} /></span>
+          <span data-session-status-dot className="col-start-1 row-start-1 flex group-hover:invisible"><StatusDot status={rowStatus(session)} /></span>
           <span className="invisible col-start-1 row-start-1 flex group-hover:visible"><SessionProviderIcon sessionId={session.sessionId} vendor={session.vendor} /></span>
         </span>
         {pinned && <Pin className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden />}
@@ -1134,8 +1180,13 @@ export const SessionRow = memo(function SessionRow({
             queueMicrotask(() => { restoringCardFocus.current = false; });
           }
         }}
-        onPointerEnter={keepCard}
-        onPointerLeave={closeCardSoon}
+        onPointerEnter={() => {
+          soleCard.pointerInCard();
+          keepCard();
+        }}
+        onPointerLeave={(event) => {
+          if (focusLeftCardArea(event.relatedTarget)) closeUnfocusedCard();
+        }}
         onBlurCapture={(event) => {
           if (focusLeftCardArea(event.relatedTarget)) closeCard();
         }}
@@ -1146,14 +1197,6 @@ export const SessionRow = memo(function SessionRow({
   );
 });
 
-/**
- * How long a pointer must rest on a row before its card opens.
- *
- * Long enough that running down a list of twenty rows opens nothing, short enough that stopping on
- * one feels like an answer rather than a wait. Matched to the delay Radix's own `HoverCard` defaults
- * to, so this behaves like the primitive it stands in for.
- */
-const CARD_DELAY_MS = 700;
 const CARD_CLOSE_GRACE_MS = 200;
 
 /**

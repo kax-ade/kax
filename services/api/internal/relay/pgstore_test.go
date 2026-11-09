@@ -481,3 +481,30 @@ func TestTheShareWritesLandOnTheCompositeKey(t *testing.T) {
 		t.Errorf("the share survived the delete: %v", err)
 	}
 }
+
+// Relay-held keys (issue #980) hinge on one column read through a join: the machine's workspace
+// trust mode. A trusted workspace reads as trusted; a machine in no workspace does not; and a
+// workspace that is not `trusted` does not either. The last needs the trusted-only constraint
+// dropped in this throwaway database, because no real row can hold `private` yet (#981) -- which is
+// exactly why it must be tested here rather than assumed.
+func TestFindMachineReadsWhetherItsWorkspaceIsTrusted(t *testing.T) {
+	store, _, dsn, ctx := newTestPostgresStores(t, "workspace_trust")
+	dbtest.SeedUser(t, dsn, "u-owner", "Owner", "")
+	dbtest.SeedWorkspace(t, dsn, "ws-trusted", "Trusted")
+	dbtest.SeedWorkspace(t, dsn, "ws-private", "Private")
+	dbtest.SeedMachine(t, dsn, "m-trusted", "pk-trusted", "a", "u-owner", "ws-trusted")
+	dbtest.SeedMachine(t, dsn, "m-private", "pk-private", "b", "u-owner", "ws-private")
+	dbtest.SeedMachine(t, dsn, "m-none", "pk-none", "c", "u-owner", "")
+	dbtest.Exec(t, dsn, `ALTER TABLE public."Workspace" DROP CONSTRAINT "Workspace_trustMode_trusted_only"`)
+	dbtest.Exec(t, dsn, `UPDATE public."Workspace" SET "trustMode" = 'private' WHERE "id" = 'ws-private'`)
+
+	for id, want := range map[string]bool{"m-trusted": true, "m-private": false, "m-none": false} {
+		machine, err := store.FindMachine(ctx, id)
+		if err != nil {
+			t.Fatalf("FindMachine(%s): %v", id, err)
+		}
+		if machine.WorkspaceTrusted != want {
+			t.Errorf("%s: WorkspaceTrusted = %v, want %v", id, machine.WorkspaceTrusted, want)
+		}
+	}
+}

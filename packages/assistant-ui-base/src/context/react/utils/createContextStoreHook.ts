@@ -22,6 +22,9 @@ export function createContextStoreHook<T, K extends keyof T & string>(
   }): ReadonlyStore<StateType> | null;
   function useStoreStoreHook(options?: {
     optional?: boolean;
+  }): ReadonlyStore<StateType> | null;
+  function useStoreStoreHook(options?: {
+    optional?: boolean;
   }): ReadonlyStore<StateType> | null {
     const context = contextHook(options);
     if (!context) return null;
@@ -56,9 +59,7 @@ export function createContextStoreHook<T, K extends keyof T & string>(
       selector = param.selector;
     }
 
-    const store = useStoreStoreHook({
-      optional,
-    } as any);
+    const store = useStoreStoreHook({ optional });
     const select = (state: StateType | null): TSelected | StateType | null => state === null ? null : selector ? selector(state) : state;
     return useSyncExternalStoreWithSelector(
       store?.subscribe ?? (() => () => {}),

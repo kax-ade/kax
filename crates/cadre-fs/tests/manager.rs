@@ -1647,7 +1647,7 @@ fn link_dir(target: &str, link: &str) -> bool {
         use std::os::windows::process::CommandExt;
         // `raw_arg`: normal escaping would nest quotes inside the ones the paths need.
         let line = format!(r#"mklink /J "{link}" "{target}""#);
-        std::process::Command::new("cmd")
+        cadre_process::command("cmd")
             .arg("/c")
             .raw_arg(&line)
             .output()

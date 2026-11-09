@@ -136,12 +136,16 @@ pub enum RunSessionError {
         info: TransportCloseInfo,
         message: String,
     },
+    /// The listener on the daemon's port could not prove it is the daemon, so the loopback token
+    /// was not sent (#995 §1).
+    Identity(cadre_transport::IdentityError),
 }
 
 impl std::fmt::Display for RunSessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(err) => write!(f, "{err}"),
+            Self::Identity(err) => write!(f, "{err}"),
             Self::Spawn(message) | Self::Attach(message) | Self::Closed { message, .. } => {
                 write!(f, "{message}")
             }
@@ -153,6 +157,7 @@ impl std::error::Error for RunSessionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transport(err) => Some(err),
+            Self::Identity(err) => Some(err),
             Self::Spawn(_) | Self::Attach(_) | Self::Closed { .. } => None,
         }
     }
@@ -190,9 +195,10 @@ pub struct RunSessionOptions {
     pub permissions: PermissionPolicy,
     pub user_id: String,
     pub name: String,
-    /// The loopback capability token for `client.hello` (#746). `Some` only for a direct dial of
-    /// this machine's daemon; a relay transport has its identity stamped by the relay.
-    pub token: Option<String>,
+    /// The loopback capability token for `client.hello` (#746), with what is needed to check the
+    /// listener before it is sent (#995 §1). `Some` only for a direct dial of this machine's
+    /// daemon; a relay transport has its identity stamped by the relay.
+    pub loopback: Option<crate::probe::LoopbackDial>,
     pub lock: bool,
     pub stdout: LineSink,
     pub stderr: LineSink,
@@ -318,8 +324,10 @@ impl Session {
             user_id: self.user_id.clone(),
             mentions: vec![],
             queue_when_busy: false,
+            steer: false,
             plugin_origin: None,
             effort: None,
+            reply_language: None,
         }));
     }
 
@@ -630,7 +638,7 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
         permissions,
         user_id,
         name,
-        token,
+        loopback,
         lock,
         stdout,
         stderr,
@@ -648,7 +656,7 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
         lock,
         spawning,
         spawn_request_id: spawning.then(mint_request_id),
-        token_sent: token.is_some(),
+        token_sent: loopback.is_some(),
         failed: tokio::sync::Notify::new(),
         settled: tokio::sync::Notify::new(),
         stdout,
@@ -675,7 +683,13 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
     }));
 
     let outcome = drive(
-        &session, &client, &start, &user_id, &name, token, &mut input,
+        &session,
+        &client,
+        &start,
+        &user_id,
+        &name,
+        loopback.as_ref(),
+        &mut input,
     )
     .await;
 
@@ -704,17 +718,32 @@ async fn drive(
     start: &RunSessionStart,
     user_id: &str,
     name: &str,
-    token: Option<String>,
+    loopback: Option<&crate::probe::LoopbackDial>,
     input: &mut UnboundedReceiver<String>,
 ) -> Result<(), RunSessionError> {
     client.connect().await?;
-    client.send(&ClientCommand::ClientHello(ClientHello {
+    let hello = ClientHello {
         name: name.to_string(),
         protocol_version: None,
-        token,
+        token: None,
         r#type: ClientHello::TYPE.to_string(),
         user_id: user_id.to_string(),
-    }));
+    };
+    match loopback {
+        // The token only after the listener proved it is the daemon that minted it (#995 §1).
+        Some(dial) => {
+            cadre_transport::present_loopback_token(
+                client.as_ref(),
+                &dial.url,
+                &dial.credentials,
+                hello,
+                cadre_transport::IDENTITY_TIMEOUT_MS,
+            )
+            .await
+            .map_err(RunSessionError::Identity)?;
+        }
+        None => client.send(&ClientCommand::ClientHello(hello)),
+    }
     match start {
         RunSessionStart::Spawn {
             vendor,
@@ -739,6 +768,7 @@ async fn drive(
                     // and a session started here asks about everything -- which is the default and
                     // the safe reading of a spawn that says nothing.
                     permission_mode: None,
+                    profile_id: None,
                     rows: None,
                     extra: std::collections::BTreeMap::new(),
                 },
@@ -1084,6 +1114,44 @@ mod tests {
     use serde_json::{json, Value};
     use tokio::sync::mpsc;
 
+    /// The dial every loopback test uses: this fake answers the challenge for it (#995 §1).
+    fn test_dial() -> crate::probe::LoopbackDial {
+        crate::probe::LoopbackDial {
+            url: "ws://127.0.0.1:7878".to_string(),
+            credentials: cadre_transport::LoopbackCredentials {
+                token: "t-0746".to_string(),
+                boot_nonce: Some("n".to_string()),
+            },
+        }
+    }
+
+    /// What a current daemon answers to the two pre-auth frames, or `None` for any other command.
+    fn handshake_reply(command: &ClientCommand, key: &str) -> Option<DaemonEvent> {
+        match command {
+            ClientCommand::DaemonChallengeCmd(challenge) => {
+                Some(DaemonEvent::DaemonChallengeResult(
+                    cadre_protocol::generated::DaemonChallengeResult {
+                        r#type: "daemon.challenge.result".to_string(),
+                        nonce: challenge.nonce.clone(),
+                        proof: cadre_transport::identity_proof(key, 7878, &challenge.nonce),
+                    },
+                ))
+            }
+            ClientCommand::DaemonInfoCmd(_) => Some(
+                serde_json::from_value(json!({
+                    "type": "daemon.info.result", "pid": 1, "port": 7878,
+                    "url": "ws://127.0.0.1:7878", "stateDir": cadre_protocol::DAEMON_INFO_REDACTED,
+                    "logFile": cadre_protocol::DAEMON_INFO_REDACTED,
+                    "nonce": cadre_protocol::DAEMON_INFO_REDACTED, "cadreVersion": "0.0.0",
+                    "protocolVersion": "0.1.1", "nodeVersion": "none", "startedBy": "foreground",
+                    "startedAt": "2026-08-16T00:00:00.000Z", "capabilities": [], "bindings": []
+                }))
+                .expect("a daemon.info.result"),
+            ),
+            _ => None,
+        }
+    }
+
     /// `session-client.test.ts`'s `fakeClient`: a record of what was sent, and one handler slot.
     #[derive(Default)]
     struct FakeTransport {
@@ -1104,6 +1172,11 @@ mod tests {
         no_session_key: Mutex<bool>,
         /// `on_close` subscribers. Keyed for the same reason as [`Self::handlers`].
         close_handlers: Arc<Mutex<Vec<(u64, CloseHandler)>>>,
+        /// The daemon-identity handshake frames (#995 §1), kept apart from `sent` so every ordering
+        /// assertion below still starts at the hello.
+        handshake: Mutex<Vec<Value>>,
+        /// Answer the identity challenge under this key instead of the dial's token: an impostor.
+        impostor_key: Option<String>,
     }
 
     impl FakeTransport {
@@ -1194,6 +1267,16 @@ mod tests {
             // Compared as JSON rather than as a Rust value on purpose: the TypeScript tests assert
             // *object equality* against a literal, so an extra key — a `requestId` this port sent
             // and the original did not — has to be able to fail the assertion.
+            let key = self.impostor_key.as_deref().unwrap_or("t-0746");
+            if let Some(reply) = handshake_reply(command, key) {
+                self.handshake
+                    .lock()
+                    .expect("handshake")
+                    .push(serde_json::to_value(command).expect("a command serializes"));
+                // Answered at once, as the daemon's in-order replies would be.
+                self.emit(&reply);
+                return;
+            }
             self.sent
                 .lock()
                 .expect("sent")
@@ -1322,6 +1405,9 @@ mod tests {
             machine_id: "m-1".to_string(),
             mode: None,
             model: None,
+            profile_id: None,
+            pending_model: None,
+            model_switch_defers: None,
             modified_at: None,
             name: "s".to_string(),
             occupant: None,
@@ -1335,6 +1421,7 @@ mod tests {
             worktree_id: None,
             automated: None,
             branched_from: None,
+            suspension: None,
             spawn_source: None,
             spawn_source_detail: None,
         }
@@ -1437,7 +1524,7 @@ mod tests {
                 permissions,
                 user_id: "u".to_string(),
                 name: "cli".to_string(),
-                token: Some("t-0746".to_string()),
+                loopback: Some(test_dial()),
                 lock,
                 stdout: Arc::new(move |line: &str| {
                     out_sink.lock().expect("out").push(line.to_string());
@@ -1542,7 +1629,7 @@ mod tests {
                 permissions: PermissionPolicy::Allow,
                 user_id: "u".to_string(),
                 name: "cli".to_string(),
-                token: None,
+                loopback: None,
                 lock: false,
                 stdout: Arc::new(|_: &str| {}),
                 stderr: Arc::new(|_: &str| {}),
@@ -1757,7 +1844,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-1", "userId": "u",
-                "text": "hello", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
+                "text": "hello", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false, "steer": false,
             }))
         );
 
@@ -1812,7 +1899,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-9", "userId": "u",
-                "text": "early", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
+                "text": "early", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false, "steer": false,
             }))
         );
         harness.end().await;
@@ -1848,7 +1935,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-existing", "userId": "u",
-                "text": "hello", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
+                "text": "hello", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false, "steer": false,
             }))
         );
 
@@ -2391,6 +2478,42 @@ mod tests {
         );
     }
 
+    /// #995 §1: a listener that cannot prove it holds the token gets neither the token nor any
+    /// command, and the run fails with the identity error rather than spawning.
+    #[tokio::test]
+    async fn an_impostor_on_the_daemon_port_never_receives_the_token() {
+        let client = Arc::new(FakeTransport {
+            impostor_key: Some("a-guess".to_string()),
+            ..FakeTransport::default()
+        });
+        let mut harness = start(
+            Arc::clone(&client),
+            spawn_start(),
+            PermissionPolicy::Allow,
+            false,
+        );
+        let err = harness.end_with_error().await;
+        assert!(
+            err.to_string()
+                .contains("could not prove it is the CADRE daemon"),
+            "{err}"
+        );
+        assert!(client.sent().is_empty(), "{:?}", client.sent());
+        let handshake = client.handshake.lock().expect("handshake").clone();
+        assert!(
+            handshake
+                .iter()
+                .all(|frame| !frame.to_string().contains("t-0746")),
+            "{handshake:?}"
+        );
+        assert!(
+            handshake
+                .iter()
+                .any(|frame| frame["type"] == json!("daemon.challenge")),
+            "{handshake:?}"
+        );
+    }
+
     /// `session-client.test.ts`: "sends client.hello with the provided name before spawning".
     #[tokio::test(start_paused = true)]
     async fn the_hello_carries_the_display_name_and_precedes_the_spawn() {
@@ -2706,7 +2829,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-remote", "userId": "u",
-                "text": "the first thing the user types", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
+                "text": "the first thing the user types", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false, "steer": false,
             })),
             "and the line it buffered must reach the session"
         );
@@ -3165,7 +3288,7 @@ mod tests {
             client.find("session.input"),
             Some(json!({
                 "type": "session.input", "sessionId": "s-remote", "userId": "u",
-                "text": "the only thing the user piped in", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false,
+                "text": "the only thing the user piped in", "clientMsgId": "u-0", "mentions": [], "queueWhenBusy": false, "steer": false,
             })),
             "the piped line must reach the session the spawn created"
         );

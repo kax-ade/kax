@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineInfo, SessionSummary, SessionEventMsg } from "@cadre/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller, MachineProvidersSnapshot } from "../../store/controller.js";
@@ -99,7 +99,7 @@ function setup(options: {
     summary: {
       sessionId: "s-1", machineId: "local", vendor: "claude", cwd: "/x", name: "x",
       status: "running", startedAt: "2026-06-09T10:00:00Z", lastSeq: 0, state: "alive",
-      model: "claude-opus-5",
+      model: "claude-opus-5", tracked: true,
       ...options.summary,
     },
   });
@@ -140,8 +140,17 @@ function setup(options: {
   return { controller, store };
 }
 
+beforeEach(() => { vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} })); });
+afterEach(() => { vi.unstubAllGlobals(); });
+
 const PICKER = /Model for the next message/;
 const APPROVALS = /Approvals for this conversation/;
+
+async function openModels(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByLabelText(PICKER));
+  const panel = document.querySelector(".effort-panel");
+  await user.click(panel!.querySelector<HTMLButtonElement>("button[title]")!);
+}
 
 /**
  * The approval pill, in a *live* session — the half `PermissionModePicker.test.tsx` cannot cover.
@@ -157,7 +166,7 @@ describe("composer approval mode pill", () => {
     const { controller } = setup({ machine: MACHINE });
 
     await user.click(screen.getByLabelText(APPROVALS));
-    await user.click(await screen.findByRole("option", { name: "No approvals" }));
+    await user.click(await screen.findByRole("option", { name: "Full access" }));
 
     expect(controller.setPermissionMode).toHaveBeenCalledWith("s-1", "bypass");
   });
@@ -168,25 +177,37 @@ describe("composer approval mode pill", () => {
 
     // Already off, from the summary: another window switched it, or this one did and the daemon
     // agreed. Either way the pill is the daemon's word.
-    expect(screen.getByLabelText(APPROVALS).textContent).toContain("No approvals");
+    expect(screen.getByLabelText(APPROVALS).textContent).toContain("Full access");
 
     // And a click that the daemon has not answered does **not** move it. This is the property that
     // makes a refusal legible: the pill still says what the session really is.
     await user.click(screen.getByLabelText(APPROVALS));
-    await user.click(await screen.findByRole("option", { name: "Ask me" }));
-    expect(screen.getByLabelText(APPROVALS).textContent).toContain("No approvals");
+    await user.click(await screen.findByRole("option", { name: "Ask for approval" }));
+    expect(screen.getByLabelText(APPROVALS).textContent).toContain("Full access");
   });
 });
 
 describe("composer model picker", () => {
-  it("allows provider forks while keeping occupied-session settings read-only", async () => {
-    setup({ machine: MACHINE, summary: { state: "occupied", permissionMode: "bypass",
+  it("keeps occupied mirrors' model and provider switching unavailable", () => {
+    setup({ machine: MACHINE, summary: { state: "occupied", tracked: false, permissionMode: "bypass",
       occupant: { kind: "process", pid: 4821, processName: "2.1.280" } } });
-    expect(screen.getByTestId("composer-provider")).toHaveProperty("disabled", false);
-    expect(screen.getByTestId("composer-model").getAttribute("disabled")).not.toBeNull();
+    expect(screen.getByTestId("composer-model")).toHaveProperty("disabled", true);
     expect(screen.getByTestId("composer-permission-mode").getAttribute("disabled")).not.toBeNull();
-    expect(screen.getByTestId("composer-model").textContent).toContain("Opus 5");
-    expect(await screen.findByRole("button", { name: /Claude 2\.1\.280, process 4821/ })).toBeDefined();
+  });
+
+  it("keeps a dead mirror's model unavailable", () => {
+    setup({ machine: MACHINE, summary: { state: "dead", tracked: false } });
+    expect(screen.getByTestId("composer-model")).toHaveProperty("disabled", true);
+  });
+
+  it("locks a suspended chat and explains the explicit resume action", async () => {
+    const { controller } = setup({ machine: MACHINE, summary: { state: "dead", suspension: {
+      reason: "provider-switched", requestId: "switch-1", targetVendor: "codex", at: new Date().toISOString(), targetSessionId: "fork-1" } } });
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveProperty("disabled", true);
+    await userEvent.setup().click(screen.getByTestId("suspended-composer"));
+    expect(screen.getByRole("dialog").textContent).toContain("provider restarts when you send");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Resume chat" }));
+    expect(controller.resumeSession).toHaveBeenCalledWith("s-1");
   });
 
   it("shows Codex's recorded approval policy without treating it as a CADRE mode", async () => {
@@ -199,13 +220,13 @@ describe("composer model picker", () => {
 
   it("keeps provider forking disabled for an observer of an occupied session", () => {
     setup({ machine: MACHINE, observer: true, summary: { state: "occupied", permissionMode: "bypass" } });
-    expect(screen.getByTestId("composer-provider")).toHaveProperty("disabled", true);
+    expect(screen.queryByTestId("composer-provider")).toBeNull();
   });
 
   it("does not claim an unreported native approval mode is Ask me", async () => {
     setup({ machine: MACHINE, summary: { state: "occupied", permissionMode: undefined,
       occupant: { kind: "process", pid: 4821 } } });
-    await screen.findByTestId("composer-provider");
+    await screen.findByTestId("composer-model");
     expect(screen.queryByTestId("composer-permission-mode")).toBeNull();
   });
   /**
@@ -220,9 +241,129 @@ describe("composer model picker", () => {
       model.id === "default" ? { ...model, description: "Whatever the CLI is configured for" } : model);
     setup({ machine: { ...MACHINE, models } });
 
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     const option = await screen.findByRole("option", { name: /Default/ });
     expect(option.textContent).toContain("Whatever the CLI is configured for");
+  });
+
+  /** The session composer stays scoped to its provider, even on an aggregating endpoint. */
+  it("lists only the current provider's models from a mixed upstream catalog", async () => {
+    const user = userEvent.setup();
+    const models = [
+      ...MACHINE.models!,
+      { vendor: "claude" as const, id: "gpt-6.1-sol", label: "gpt-6.1-sol", source: "vendor" as const, origin: "endpoint" as const },
+      { vendor: "claude" as const, id: "gemini-3", label: "Gemini 3", source: "vendor" as const, origin: "endpoint" as const },
+      { vendor: "claude" as const, id: "deepseek-v3.2", label: "DeepSeek", source: "vendor" as const, origin: "endpoint" as const },
+    ];
+    setup({ machine: { ...MACHINE, models } });
+await openModels(user);
+    const listbox = await screen.findByRole("listbox");
+    expect(within(listbox).getAllByRole("option").map((row) => row.getAttribute("data-value")))
+      .toEqual(["default", "claude-opus-5", "claude-sonnet-5"]);
+    expect(within(listbox).getByRole("option", { selected: true }).getAttribute("data-value")).toBe("claude-opus-5");
+    expect(document.activeElement).toBe(within(listbox).getByRole("option", { selected: true }));
+  });
+
+  it("keeps Codex's menu scoped to OpenAI models", async () => {
+    const user = userEvent.setup();
+    const models = [...MACHINE.models!,
+      { vendor: "codex" as const, id: "claude-opus-5", label: "Opus", source: "vendor" as const, origin: "endpoint" as const },
+      { vendor: "codex" as const, id: "gemini-3", label: "Gemini", source: "vendor" as const, origin: "endpoint" as const },
+    ];
+    setup({ machine: { ...MACHINE, models }, summary: { vendor: "codex", model: "gpt-5-mini", state: "dead" } });
+await openModels(user);
+    const listbox = await screen.findByRole("listbox");
+    expect(within(listbox).getAllByRole("option").map((row) => row.getAttribute("data-value"))).toEqual(["gpt-5", "gpt-5-mini"]);
+    expect(within(listbox).getByRole("option", { selected: true }).getAttribute("data-value")).toBe("gpt-5-mini");
+  });
+
+  it("keeps a proxied current model selected while hiding other providers' models", async () => {
+    const user = userEvent.setup();
+    const models = [...MACHINE.models!,
+      { vendor: "claude" as const, id: "gpt-6.1-sol", label: "gpt-6.1-sol", source: "vendor" as const, origin: "endpoint" as const },
+      { vendor: "claude" as const, id: "gpt-6-sol", label: "gpt-6-sol", source: "vendor" as const, origin: "endpoint" as const },
+    ];
+    setup({ machine: { ...MACHINE, models }, summary: { model: "gpt-6.1-sol" } });
+await openModels(user);
+    const selected = await screen.findByRole("option", { selected: true });
+    expect(selected.getAttribute("data-value")).toBe("gpt-6.1-sol");
+    expect(screen.queryByRole("option", { name: "gpt-6-sol" })).toBeNull();
+    expect(document.activeElement).toBe(selected);
+  });
+
+  it.each([undefined, "default"])("selects the recorded session model when the binding is %s", async (model) => {
+    const user = userEvent.setup();
+    const { controller } = setup({ machine: MACHINE, summary: { model }, metadata: { model: "claude-sonnet-5" } });
+    expect(screen.getByTestId("composer-model").textContent).toContain("Sonnet 5");
+await openModels(user);
+    const selected = await screen.findByRole("option", { selected: true });
+    expect(selected.getAttribute("data-value")).toBe("claude-sonnet-5");
+    expect(document.activeElement).toBe(selected);
+    expect(controller.setModel).not.toHaveBeenCalled();
+  });
+
+  it("honors a newer Default binding and can switch back to the previous model", async () => {
+    const user = userEvent.setup();
+    const { store, controller } = setup({ machine: MACHINE, summary: { model: "claude-sonnet-5" }, metadata: { model: "claude-sonnet-5" } });
+await openModels(user);
+    await user.click(await screen.findByRole("option", { name: "Default" }));
+    act(() => {
+      store.getState().applyEvent({ type: "session.event", sessionId: "s-1", seq: 3, ts: "2026-06-09T10:00:03Z",
+        event: { kind: "binding_changed", data: { from: { model: "claude-sonnet-5" }, to: { model: "default" } } } });
+      store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created",
+        summary: { ...store.getState().sessions.get("s-1")!, model: "default" } });
+    });
+    expect(screen.getByTestId("composer-model").textContent).toBe("Default");
+await openModels(user);
+    expect((await screen.findByRole("option", { selected: true })).getAttribute("data-value")).toBe("default");
+    await user.click(screen.getByRole("option", { name: "Sonnet 5" }));
+    expect(controller.setModel).toHaveBeenLastCalledWith("s-1", "claude-sonnet-5");
+  });
+
+  it("honors a stopped session's lifecycle-only Default selection", async () => {
+    const user = userEvent.setup();
+    const { store, controller } = setup({ machine: MACHINE, summary: { state: "dead", model: "claude-sonnet-5" }, metadata: { model: "claude-sonnet-5" } });
+await openModels(user);
+    await user.click(await screen.findByRole("option", { name: "Default" }));
+    act(() => {
+      store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created",
+        summary: { ...store.getState().sessions.get("s-1")!, model: "default" } });
+    });
+    expect(screen.getByTestId("composer-model").textContent).toBe("Default");
+await openModels(user);
+    expect((await screen.findByRole("option", { selected: true })).getAttribute("data-value")).toBe("default");
+    await user.click(screen.getByRole("option", { name: "Sonnet 5" }));
+    expect(controller.setModel).toHaveBeenLastCalledWith("s-1", "claude-sonnet-5");
+  });
+
+  it("keeps an explicit session binding ahead of older recorded metadata", async () => {
+    const user = userEvent.setup();
+    setup({ machine: MACHINE, summary: { model: "claude-opus-5" }, metadata: { model: "claude-sonnet-5" } });
+await openModels(user);
+    expect((await screen.findByRole("option", { selected: true })).getAttribute("data-value")).toBe("claude-opus-5");
+  });
+
+  it("restores one tab stop and focus when the highlighted model is hidden", async () => {
+    const user = userEvent.setup();
+    const { store } = setup({ machine: MACHINE });
+await openModels(user);
+    const sonnet = await screen.findByRole("option", { name: "Sonnet 5" });
+    act(() => { sonnet.focus(); });
+    act(() => { store.getState().setHiddenModels("local", "claude", ["claude-sonnet-5"]); });
+    expect(screen.queryByRole("option", { name: "Sonnet 5" })).toBeNull();
+    const opus = screen.getByRole("option", { name: "Opus 5" });
+    expect(document.activeElement).toBe(opus);
+    expect(screen.getAllByRole("option").filter((row) => row.tabIndex === 0)).toEqual([opus]);
+    act(() => { store.getState().setHiddenModels("local", "claude", []); });
+  });
+
+  it("draws a menu of only Claude's own models flat, with no headings", async () => {
+    const user = userEvent.setup();
+    setup({ machine: MACHINE });
+await openModels(user);
+    const listbox = await screen.findByRole("listbox");
+    expect(listbox.querySelectorAll("[data-model-family]")).toHaveLength(0);
+    expect(within(listbox).queryByText("Claude models")).toBeNull();
   });
 
   // A row is at most two lines: the name with its id beside it, then a description only if one exists.
@@ -232,7 +373,7 @@ describe("composer model picker", () => {
       model.id === "claude-sonnet-5" ? { ...model, description: "Fast and capable" } : model);
     setup({ machine: { ...MACHINE, models } });
 
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     const opus = await screen.findByRole("option", { name: /Opus 5/ });
     const id = within(opus).getByTestId("model-id");
     expect(id.textContent).toBe("claude-opus-5");
@@ -260,7 +401,7 @@ describe("composer model picker", () => {
     const user = userEvent.setup();
     const { controller } = setup({ machine: MACHINE });
 
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     await user.click(await screen.findByRole("option", { name: "Default" }));
 
     expect(controller.setModel).toHaveBeenCalledWith("s-1", "default");
@@ -276,7 +417,7 @@ describe("composer model picker", () => {
     const user = userEvent.setup();
     const { store } = setup({ machine: MACHINE });
 
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     await user.click(await screen.findByRole("option", { name: "Default" }));
     expect(screen.getByLabelText(PICKER).textContent).toContain("Opus 5");
 
@@ -303,9 +444,9 @@ describe("composer model picker", () => {
     const user = userEvent.setup();
     const { controller } = setup({ machine: MACHINE });
 
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     await user.click(await screen.findByRole("option", { name: "Default" }));
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     await user.click(await screen.findByRole("option", { name: "Default" }));
 
     expect(controller.setModel).toHaveBeenCalledTimes(1);
@@ -330,13 +471,13 @@ describe("composer model picker", () => {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
       const { controller } = setup({ machine: MACHINE });
 
-      await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
       await user.click(await screen.findByRole("option", { name: "Default" }));
       expect(controller.setModel).toHaveBeenCalledTimes(1);
 
       // Nothing has answered, and the daemon's word never moved. Past any plausible round trip.
       await act(async () => { await vi.advanceTimersByTimeAsync(SWITCH_PENDING_MS + 1); });
-      await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
       await user.click(await screen.findByRole("option", { name: "Default" }));
 
       expect(controller.setModel).toHaveBeenCalledTimes(2);
@@ -356,7 +497,7 @@ describe("composer model picker", () => {
     const user = userEvent.setup();
     const { controller, store } = setup({ machine: MACHINE });
 
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     await user.click(await screen.findByRole("option", { name: "Default" }));
 
     act(() => {
@@ -366,7 +507,7 @@ describe("composer model picker", () => {
       });
     });
 
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     await user.click(await screen.findByRole("option", { name: "Default" }));
 
     expect(controller.setModel).toHaveBeenNthCalledWith(2, "s-1", "default");
@@ -377,9 +518,9 @@ describe("composer model picker", () => {
     const user = userEvent.setup();
     const { controller } = setup({ machine: MACHINE });
 
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     await user.click(await screen.findByRole("option", { name: "Default" }));
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     await user.click(await screen.findByRole("option", { name: "Sonnet 5" }));
 
     expect(controller.setModel).toHaveBeenNthCalledWith(1, "s-1", "default");
@@ -395,7 +536,7 @@ describe("composer model picker", () => {
     const user = userEvent.setup();
     setup({ machine: MACHINE });
 
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     // The whole list, not `{ name: "Opus 5" }`: a duplicate arrives labelled with the raw id rather
     // than the advertisement's label, so a query by name would find one of the two and agree.
     const labels = (await screen.findAllByRole("option")).map((o) => o.textContent);
@@ -414,23 +555,96 @@ describe("composer model picker", () => {
   });
 
   /**
-   * §4.2 makes a rebind require an idle conversation, so a switch attempted mid-turn is refused with
-   * "rebind requires an idle conversation". Refusing it here is the difference between a control that
-   * does nothing and a refusal in the tab the reader has just left.
+   * #1418: a turn in flight no longer kills the picker. The daemon holds a pick made now for the end
+   * of the turn, so the menu opens and the pick goes out as the ordinary `session.setModel`.
    */
-  it("will not switch while a turn is in flight", () => {
+  it("switches while a turn is in flight, for the next turn", async () => {
+    const user = userEvent.setup();
+    const { controller } = setup({ machine: MACHINE, working: true, summary: { modelSwitchDefers: true } });
+    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", false);
+
+await openModels(user);
+    await user.click(await screen.findByRole("option", { name: "Sonnet 5" }));
+
+    expect(controller.setModel).toHaveBeenCalledWith("s-1", "claude-sonnet-5");
+    // Nothing is claimed until the daemon says it is holding the pick.
+    expect(screen.queryByTestId("composer-model-next-turn")).toBeNull();
+  });
+
+  /**
+   * The hint is the daemon's word: `pendingModel` on the summary. The trigger shows the waiting pick
+   * - it is what the next message runs under - and the hint says it is not the one answering now.
+   */
+  it("says a model held for the next turn takes effect next turn", () => {
+    setup({ machine: MACHINE, working: true, summary: { pendingModel: "claude-sonnet-5", modelSwitchDefers: true } });
+    expect(screen.getByLabelText(PICKER).textContent).toContain("Sonnet 5");
+    const hint = screen.getByTestId("composer-model-next-turn");
+    expect(hint.textContent).toBe("Takes effect next turn");
+    expect(hint.getAttribute("title")).toContain("Sonnet 5");
+  });
+
+  /**
+   * Re-picking the running model is "never mind", and it has to be expressible: the trigger shows the
+   * waiting pick, so the running model is a *change* Radix raises and the daemon answers by
+   * withdrawing the waiting one.
+   */
+  it("can take a waiting pick back by choosing the running model", async () => {
+    const user = userEvent.setup();
+    const { controller, store } = setup({ machine: MACHINE, working: true, summary: { pendingModel: "claude-sonnet-5", modelSwitchDefers: true } });
+
+await openModels(user);
+    await user.click(await screen.findByRole("option", { name: "Opus 5" }));
+    expect(controller.setModel).toHaveBeenCalledWith("s-1", "claude-opus-5");
+
+    act(() => {
+      store.getState().applyEvent({
+        type: "session.lifecycle", sessionId: "s-1", change: "created",
+        summary: { ...store.getState().sessions.get("s-1")!, pendingModel: undefined },
+      });
+    });
+    expect(screen.queryByTestId("composer-model-next-turn")).toBeNull();
+    expect(screen.getByLabelText(PICKER).textContent).toContain("Opus 5");
+  });
+
+  /**
+   * An older daemon applies a mid-turn `session.setModel` at once, into the reply in flight. Against
+   * one (no `modelSwitchDefers` on its summaries) the picker still waits for the turn.
+   */
+  it("explains the in-place wait while allowing a managed provider fork", () => {
     setup({ machine: MACHINE, working: true });
-    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", true);
+    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", false);
     expect(screen.getByText("Wait for the current turn to finish before changing the model.")).toBeDefined();
+  });
+
+  /** The engine stays idle-only (#1418 keeps it so): forking to another vendor mid-turn is refused. */
+  it("keeps the engine picker closed while a turn is in flight", () => {
+    setup({ machine: MACHINE, working: true });
+    expect(screen.queryByTestId("composer-provider")).toBeNull();
   });
 
   /**
    * The effort pill is on every chat, and on one the reader cannot write to it is shown but dead, so
    * no level can be chosen there.
    */
-  it("shows an observer the effort pill, disabled", () => {
+  it("allows effort mid-turn while model switching is unavailable", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    const user = userEvent.setup();
+    const { store, controller } = setup({ machine: { ...MACHINE, models: MACHINE.models!.map((m) => ({ ...m, efforts: ["low", "high"] })) }, working: true });
+    await user.click(screen.getByTestId("composer-model"));
+    const dial = await screen.findByRole("slider");
+    fireEvent.keyDown(dial, { key: "End" });
+    expect(store.getState().sessionEfforts["s-1"]).toBe("high");
+    await user.click(screen.getByRole("button", { name: "Opus 5" }));
+    const option = await screen.findByRole("option", { name: "Sonnet 5" });
+    expect(option.getAttribute("aria-disabled")).toBe("true");
+    await user.click(option);
+    expect(controller.setModel).not.toHaveBeenCalled();
+    act(() => { store.getState().setEffort("claude", "s-1", "default"); });
+  });
+
+  it("shows an observer the combined model and effort button, disabled", () => {
     setup({ machine: { ...MACHINE, models: MACHINE.models!.map((m) => ({ ...m, efforts: ["low", "high"] })) }, observer: true });
-    expect(screen.getByTestId("composer-effort")).toHaveProperty("disabled", true);
+    expect(screen.getByTestId("composer-model")).toHaveProperty("disabled", true);
   });
 
   /** A session running a CLI `[1m]` id is on its model's row, with 1M on. */
@@ -454,7 +668,7 @@ describe("composer model picker", () => {
   it("switches to a model's 1M form from the chip on its row", async () => {
     const user = userEvent.setup();
     const { controller } = setup({ machine: { ...MACHINE, models: SONNET_BOTH } });
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     const sonnet = await screen.findByRole("option", { name: /^Sonnet$/ });
     await user.click(within(sonnet).getByTestId("model-1m-switch"));
     expect(controller.setModel).toHaveBeenCalledTimes(1);
@@ -465,7 +679,7 @@ describe("composer model picker", () => {
   it("turns 1M off when the chosen model's row is clicked", async () => {
     const user = userEvent.setup();
     const { controller } = setup({ machine: { ...MACHINE, models: SONNET_BOTH }, summary: { model: "sonnet[1m]" } });
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     await user.click(await screen.findByRole("option", { name: /^Sonnet$/ }));
     expect(controller.setModel).toHaveBeenCalledTimes(1);
     expect(controller.setModel).toHaveBeenCalledWith("s-1", "sonnet");
@@ -475,7 +689,7 @@ describe("composer model picker", () => {
   it("picks a model at 1M with Right arrow on its row", async () => {
     const user = userEvent.setup();
     const { controller } = setup({ machine: { ...MACHINE, models: SONNET_BOTH } });
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     const sonnet = await screen.findByRole("option", { name: /^Sonnet$/ });
     fireEvent.keyDown(sonnet, { key: "ArrowRight" });
     expect(controller.setModel).toHaveBeenCalledTimes(1);
@@ -516,7 +730,7 @@ describe("composer model picker", () => {
       summary: { vendor, model: vendor === "claude" ? "claude-opus-5" : "gpt-5", status: "ended", state: "dead" } });
 
     expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", false);
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     await user.click(await screen.findByRole("option", { name: label }));
     expect(controller.setModel).toHaveBeenCalledWith("s-1", model);
     expect(controller.sendInput).not.toHaveBeenCalled();
@@ -539,7 +753,7 @@ describe("composer model picker", () => {
    */
   it("reports that Codex cannot change model in place rather than dropping the control", () => {
     setup({ machine: MACHINE, summary: { vendor: "codex", model: "gpt-5" } });
-    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", true);
+    expect(screen.getByLabelText(PICKER)).toHaveProperty("disabled", false);
     expect(screen.getByText("Codex cannot change model without restarting the agent.")).toBeDefined();
   });
 });
@@ -578,7 +792,7 @@ describe("what the picker calls a model", () => {
   };
 
   async function open(user: ReturnType<typeof userEvent.setup>) {
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     return (await screen.findAllByRole("option")).map((option) => option.textContent ?? "");
   }
 
@@ -711,6 +925,20 @@ describe("what the picker calls a model", () => {
     expect(rows).not.toContain("listed by");
   });
 
+  it("does not offer a Quick Setup placeholder as a live provider profile", async () => {
+    const user = userEvent.setup();
+    const providers = servingProfile(["claude-opus-5"]);
+    providers.providers[0]!.profiles = [
+      { id: "default-claude", name: "Claude", baseUrl: "", hasToken: false, models: [] },
+      { id: "proxy", name: "Proxy", baseUrl: "https://api.example.ai/v1", hasToken: true, models: [] },
+    ];
+    setup({ machine: ALIASES, summary: { model: "opus" }, providers });
+    await openModels(user);
+
+    expect(await screen.findByRole("button", { name: "Proxy" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Claude" })).toHaveLength(1);
+  });
+
   /**
    * **A newer reading reaches a menu that is already on screen.**
    *
@@ -723,7 +951,7 @@ describe("what the picker calls a model", () => {
   it("re-names its rows when the providers page hands over a newer reading", async () => {
     const user = userEvent.setup();
     setup({ machine: ALIASES, summary: { model: "opus" } });
-    await user.click(screen.getByLabelText(PICKER));
+await openModels(user);
     const before = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "").join("|");
     expect(before).toContain("Opusopus · opus → claude-opus-5-5");
     expect(before).not.toContain("listed by");
@@ -761,14 +989,14 @@ describe("what the picker calls a model", () => {
     const { store } = setup({ machine: MACHINE });
     act(() => store.getState().applyEvent({ type: "session.event", sessionId: "s-1", seq: 1,
       ts: new Date().toISOString(), event: { kind: "state_update", data: { state: "idle" } } }));
-    const provider = screen.getByLabelText(/Provider running this session/);
-    expect(provider.textContent).toContain("claude");
-    expect(provider.getAttribute("data-disabled")).toBeNull();
+    const provider = screen.getByTestId("composer-model").querySelector('[data-provider-icon="claude"]');
+    expect(provider).not.toBeNull();
+    expect(screen.queryByTestId("composer-provider")).toBeNull();
     expect(screen.getByLabelText(PICKER).getAttribute("data-disabled")).toBeNull();
   });
 
   it("shows the provider of a codex session as codex", () => {
     setup({ machine: MACHINE, summary: { vendor: "codex", model: "gpt-5" } });
-    expect(screen.getByLabelText(/Provider running this session/).textContent).toContain("codex");
+    expect(screen.getByTestId("composer-model").querySelector('[data-provider-icon="codex"]')).not.toBeNull();
   });
 });

@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { startWebOrigin } from "./origin.js";
 
 export type StackOptions = {
+  clerk?: { issuer: string; mode: "clerk" | "mixed" };
   /** Sets `ALTCHA_HMAC_KEY`, which is the whole subject of #745. */
   altcha: boolean;
   /** `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true`, with console mail so the link can be read back. */
@@ -56,15 +57,44 @@ export type Stack = {
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const DIST = resolve(HERE, "..", "dist");
 
+/**
+ * A port nothing listens on, from below every ephemeral range (Linux starts at 32768, macOS and
+ * Windows at 49152) - the same allocator as the Rust tests' `cadre-test-ports` crate. Not a
+ * released `listen(0)`: that is an ephemeral port, which every outgoing connection on the runner
+ * also draws its local port from, so it is the port most likely to be taken before `cadre-api`
+ * binds it (#1546). Each process walks from its own offset so concurrent runs rarely meet.
+ */
+const PORTS = { start: 20_000, end: 32_000 };
+let nextPort = Math.floor(Math.random() * (PORTS.end - PORTS.start));
+
 async function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const probe = createServer();
-    probe.once("error", fail);
-    probe.listen(0, "127.0.0.1", () => {
-      const address = probe.address();
-      const port = typeof address === "object" && address ? address.port : 0;
-      probe.close(() => done(port));
+  const span = PORTS.end - PORTS.start;
+  for (let tried = 0; tried < span; tried += 1) {
+    const port = PORTS.start + (nextPort++ % span);
+    if (await nothingHolds(port)) return port;
+  }
+  throw new Error(`every port in ${PORTS.start}..${PORTS.end} is taken`);
+}
+
+/**
+ * On macOS, asked by connecting: a probe listener can leak into a child spawned meanwhile (no
+ * `SOCK_CLOEXEC` there) and keep the port listening. Elsewhere by binding, which is safe and fast
+ * - a connect to a closed port on Windows takes seconds of SYN retries.
+ */
+function nothingHolds(port: number): Promise<boolean> {
+  if (process.platform === "darwin") {
+    return new Promise((done) => {
+      const socket = connect(port, "127.0.0.1");
+      socket.setTimeout(1_000);
+      socket.once("connect", () => (socket.destroy(), done(false)));
+      socket.once("timeout", () => (socket.destroy(), done(false)));
+      socket.once("error", (err: NodeJS.ErrnoException) => done(err.code === "ECONNREFUSED"));
     });
+  }
+  return new Promise((done) => {
+    const probe = createServer();
+    probe.once("error", () => done(false));
+    probe.listen(port, "127.0.0.1", () => probe.close(() => done(true)));
   });
 }
 
@@ -81,8 +111,8 @@ export async function startStack(options: StackOptions): Promise<Stack> {
 
   /*
    * `cadre-api` logs the address it was *configured* with, not the one it bound, so it cannot be
-   * given port 0 and read back. A probed port can be taken between the probe and the bind on a busy
-   * runner; that shows up as a bind failure at boot, so it is retried on a fresh port rather than
+   * given port 0 and read back. A probed port can still be taken between the probe and the bind -
+   * below the ephemeral range only by another listener that chose it - and that shows up as a bind failure at boot, so it is retried on a fresh port rather than
    * reported as a failure of the product.
    */
   let lastError: unknown;
@@ -157,6 +187,13 @@ async function startApi(
     env.EMAIL_TRANSPORT = "console";
     env.WEB_BASE_URL = webOrigin;
   }
+  if (options.clerk) Object.assign(env, {
+    CADRE_API_AUTH_MODE: options.clerk.mode,
+    CADRE_CLERK_ISSUER: options.clerk.issuer,
+    CADRE_CLERK_CLIENT_ID: "cadre-web-e2e",
+    CADRE_CLERK_CLIENT_SECRET: "e2e-client-secret",
+    WEB_BASE_URL: webOrigin,
+  });
 
   const child: ChildProcess = spawn(required("CADRE_WEB_E2E_API_BIN"), [], {
     env,

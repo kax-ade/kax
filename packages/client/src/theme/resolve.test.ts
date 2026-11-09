@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
-import { resolveSurface, resolveTheme, type Mode } from "./resolve.js";
+import { resolveSurface, resolveTheme, resolveWeights, type Mode } from "./resolve.js";
 import { BUILTIN_THEMES } from "./builtins/index.js";
 import {
+  BUTTON_HOVER_DARKEN,
   MIN_ACCENT_CONTRAST,
   MIN_RAISED_SURFACE_CONTRAST,
   composite,
@@ -232,6 +233,7 @@ describe("resolveTheme", () => {
       loudly with the new set in the message is the behaviour wanted, not a maintenance cost to
       engineer away.
     */
+    // `alaya-lab light` left the set on 2026-10-28, when it took Gear Zero's darker muted ink.
     expect(failing).toEqual([
       "quiet-editorial light",
       "quiet-editorial dark",
@@ -315,10 +317,85 @@ describe("the surface tokens", () => {
     expect(resolveSurface({})["--surface-style"]).toBe("flat");
   });
 
-  it("match the first-paint defaults styles.css hard-codes", () => {
+  it("outline without popping when a border asks to keep the soft shadows, and pop beside an offset regardless", () => {
+    const outline = resolveSurface({ surface: { borderWidth: "1px", keepShadows: true } });
+    expect(outline["--surface-style"]).toBe("flat");
+    expect(outline["--surface-border-width"]).toBe("1px");
+    expect(outline["--shadow-pop"]).toBe("0 0 #0000");
+    expect(resolveSurface({ surface: { borderWidth: "2px", popShadow: "4px", keepShadows: true } })["--surface-style"]).toBe("pop");
+  });
+
+  it("match the first-paint defaults styles.css hard-codes, which are the default theme's", () => {
     const tokens = firstPaintTokens("light");
-    const flat = resolveSurface({});
-    expect(tokens["--surface-border-width"]).toBe(flat["--surface-border-width"]);
-    expect(tokens["--shadow-pop"]).toBe(flat["--shadow-pop"]);
+    const surface = resolveSurface(BUILTIN_THEMES.find((theme) => theme.id === "alaya-lab")!);
+    expect(tokens["--surface-border-width"]).toBe(surface["--surface-border-width"]);
+    expect(tokens["--shadow-pop"]).toBe(surface["--shadow-pop"]);
+  });
+});
+
+describe("the optional palette roles", () => {
+  it("fall back to the field they split from, so a palette without them resolves as before", () => {
+    const vars = resolveTheme(THEME, "light");
+    expect(vars["--input"]).toBe(THEME.light.border);
+    expect(vars["--primary-ink"]).toBe(THEME.light.accent);
+  });
+
+  it("give --input and --primary-ink their own colours when a palette names them", () => {
+    const vars = resolveTheme({ ...THEME, light: { ...THEME.light, input: "#888", accentInk: "#06c" } }, "light");
+    expect(vars["--input"]).toBe("#888");
+    expect(vars["--border"]).toBe(THEME.light.border);
+    expect(vars["--primary-ink"]).toBe("#06c");
+    expect(vars["--primary"]).toBe(THEME.light.accent);
+  });
+
+  it("keep accentFg as the destructive label, unless a named ink says accentFg is only for a pale fill", () => {
+    expect(resolveTheme(THEME, "light")["--destructive-foreground"]).toBe(THEME.light.accentFg);
+    // Alaya Lab light: its ink `#06323d` on `#c0392b` was 2.52:1 on Delete Account and its kin.
+    const alaya = BUILTIN_THEMES.find((theme) => theme.id === "alaya-lab")!;
+    const v = resolveTheme(alaya, "light");
+    expect(v["--destructive-foreground"]).toBe("#ffffff");
+    const label = parseColor(v["--destructive-foreground"]!)!;
+    const fill = parseColor(v["--destructive"]!)!;
+    expect(contrastRatio(label, fill)).toBeGreaterThanOrEqual(4.5);
+    // And hovered, where `ui/button.tsx` mixes the fill 12% towards black.
+    expect(contrastRatio(label, composite({ r: 0, g: 0, b: 0 }, 1 - BUTTON_HOVER_DARKEN, fill))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("pick the destructive label on the worse of rest and hover, and leave a translucent red alone", () => {
+    const inked = { ...THEME.light, accentInk: "#06c", accentFg: "#06323d" };
+    // Black reads better at rest (4.68) but falls to 3.80 on the darkened hover; white's worst is higher.
+    expect(resolveTheme({ ...THEME, light: { ...inked, err: "#bf5656" } }, "light")["--destructive-foreground"]).toBe("#ffffff");
+    // What a 20%-opaque red composites to depends on what is under the button: not measurable here.
+    expect(resolveTheme({ ...THEME, light: { ...inked, err: "#c0392b33" } }, "light")["--destructive-foreground"]).toBe("#06323d");
+  });
+
+  it("paint list rows with the foreground washes they always had, until a palette names a wash", () => {
+    // Exactly what Tailwind compiled `hover:bg-foreground/[0.08]` and `bg-foreground/[0.16]` to.
+    const plain = resolveTheme(THEME, "light");
+    expect(plain["--row-hover"]).toBe("color-mix(in oklab, var(--foreground) 8%, transparent)");
+    expect(plain["--row-selected"]).toBe("color-mix(in oklab, var(--foreground) 16%, transparent)");
+    // With one: the measured hover, and the current row at twice its strength.
+    // Alaya Lab's wash until it took Gear Zero's neutral rows (2026-10-28), on its old page colours.
+    const tinted = resolveTheme({ ...THEME, light: { ...THEME.light, bg: "#f5f9fa", surface: "#ffffff", wash: "#27a6c0" } }, "light");
+    expect(tinted["--row-hover"]).toBe("#27a6c01f");
+    expect(tinted["--row-selected"]).toBe("#27a6c03e");
+  });
+});
+
+describe("the font weight tokens", () => {
+  it("are Tailwind's own for a theme that sets none, so switching away from one resets them", () => {
+    expect(resolveWeights({})).toEqual({
+      "--font-weight-normal": "400",
+      "--font-weight-medium": "500",
+      "--font-weight-semibold": "600",
+      "--font-weight-bold": "700",
+    });
+  });
+
+  it("take a theme's weights, leaving the ones it does not name at the default", () => {
+    const vars = resolveTheme({ ...THEME, weights: { normal: 250, medium: 400 } }, "dark");
+    expect(vars["--font-weight-normal"]).toBe("250");
+    expect(vars["--font-weight-medium"]).toBe("400");
+    expect(vars["--font-weight-semibold"]).toBe("600");
   });
 });

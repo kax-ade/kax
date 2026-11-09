@@ -1,6 +1,9 @@
 import { test, expect } from "@playwright/test";
 import { createRequire } from "node:module";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import type { AddressInfo } from "node:net";
 import { runCapture } from "../../../plugins/gear-zero-shared/capture.mjs";
 import { captureGamePage, observeGame, validateFrame } from "../../../plugins/gear-zero-shared/capture-page.mjs";
 
@@ -68,6 +71,31 @@ for (const variant of ["native-en", "multilingual-root", "rendition", "missing-s
     if (!result.ready) expect(result.error).toMatch(/HTTP 404|Navigation|navigation|timeout|Timeout|ERR_/);
   });
 }
+
+// Chromium acknowledges closing a page that is still navigating and then leaves it open, so a
+// capture that stopped a redirect loop used to hang in page.close() until the outer deadline. One
+// capture alone almost never loses that race (1 in 300 under CPU load locally); sixteen sharing a
+// browser lost it on all nine runs measured without the fix (one worker and eight), and won it on
+// every run with it. A capture is given 8 s, not the test's 30: a hang must read as a wrong outcome
+// here, not as a timeout that names nothing.
+test("redirect loops end promptly even with captures running side by side", async ({ browser }, info) => {
+  const server = createServer((_, res) => { res.writeHead(200, { "Content-Type": "text/html" }); res.end("<script>location.replace(location.href)</script>"); });
+  const contexts: Awaited<ReturnType<typeof browser.newContext>>[] = [];
+  try {
+    await new Promise<void>(ok => server.listen(0, "127.0.0.1", ok));
+    for (let i = 0; i < 16; i++) contexts.push(await browser.newContext());
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    const outcomes = await Promise.all(contexts.map(async (context, i) => Promise.race([
+      captureGamePage(await context.newPage(), url, join(info.outputPath(), `loop-${i}.png`), PNG, { timeoutMs: 20000 }).then(() => "captured", (error: Error) => error.message),
+      new Promise(resolve => { setTimeout(() => resolve("still capturing after 8 s"), 8000).unref(); }),
+    ])));
+    expect(outcomes).toEqual(Array(16).fill("Game navigation loop: more than 8 document loads"));
+  } finally {
+    server.closeAllConnections(); server.close();
+    // A context that did hang may not close either; the worker's browser takes it down.
+    await Promise.race([Promise.all(contexts.map(c => c.close().catch(() => {}))), new Promise(resolve => { setTimeout(resolve, 5000).unref(); })]);
+  }
+});
 
 test("Godot WebGL2 framebuffer copies count only when presented on the canvas", async ({ page }) => {
   await page.setContent(canvas);

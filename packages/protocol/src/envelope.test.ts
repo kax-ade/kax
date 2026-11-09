@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { CLOSED_ENUM_SITES_FOR_TEST, decodeClientCommand, decodeDaemonEvent, decodeDaemonEventTolerant } from "./envelope.js";
 import { DaemonEvent } from "./events.js";
 import { MACHINE_PLUGINS_BROKEN_MAX, MACHINE_PLUGINS_UNREADABLE_MAX } from "./plugins.js";
@@ -366,6 +366,53 @@ describe("decodeDaemonEventTolerant", () => {
 
     expect(idsOf(event)).toEqual(["cadre.flood", "cadre.asset-studio"]);
     expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.flood", name: "Asset Studio", reason: "malformed-manifest" }]);
+  });
+
+  it("repairs a refused container when its parser exceeds the argument limit", () => {
+    const parse = vi.spyOn(DaemonEvent, "safeParse").mockImplementationOnce(() => { throw new RangeError("Maximum call stack size exceeded"); });
+    try {
+      expect(idsOf(decodeDaemonEventTolerant(roster([{ manifest: manifest(), enabled: true }])))).toEqual(["cadre.asset-studio"]);
+    } finally { parse.mockRestore(); }
+  });
+
+  it("does not conceal a container parser exception of another type", () => {
+    const failure = new TypeError("Unexpected parser failure");
+    const parse = vi.spyOn(DaemonEvent, "safeParse").mockImplementationOnce(() => { throw failure; });
+    try {
+      expect(() => decodeDaemonEventTolerant(roster([{ manifest: manifest(), enabled: true }]))).toThrow(failure);
+    } finally { parse.mockRestore(); }
+  });
+
+  it("names an entirely unreadable flooded manifest while keeping its readable neighbour", () => {
+    const event = decodeDaemonEventTolerant(roster([
+      { manifest: manifest({ id: "cadre.flood", contributions: Array.from({ length: 200_000 }, () => null) }), enabled: true },
+      { manifest: manifest(), enabled: true },
+    ]));
+
+    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.flood", name: "Asset Studio", reason: "malformed-manifest" }]);
+  });
+
+  it("still refuses a malformed envelope after repairing flooded contributions", () => {
+    const event = roster([
+      { manifest: manifest({ contributions: [...Array.from({ length: 200_000 }, () => null), manifest().contributions[0]] }), enabled: true },
+    ]);
+    event.machineId = 42;
+
+    expect(decodeDaemonEventTolerant(event)).toBeNull();
+  });
+
+  it("repairs a contribution with a flooded nested methods list without losing its sibling", () => {
+    const event = decodeDaemonEventTolerant(roster([
+      { manifest: manifest({ contributions: [
+        { kind: "service", id: "a.service", name: "A", methods: Array.from({ length: 200_000 }, () => null), scope: { min: "app", max: "app" } },
+        manifest().contributions[0],
+      ] }), enabled: true },
+    ]));
+
+    expect(idsOf(event)).toEqual(["cadre.asset-studio"]);
+    expect(event).toMatchObject({plugins:[{manifest:{contributions:[manifest().contributions[0]]}}]});
+    expect(unreadableOf(event)).toEqual([{ pluginId: "cadre.asset-studio", name: "Asset Studio", reason: "malformed-manifest" }]);
   });
 
   /**

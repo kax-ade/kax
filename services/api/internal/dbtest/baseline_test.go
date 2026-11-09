@@ -92,6 +92,7 @@ var intentionallyDropped = map[string]string{
 // A table here that the migrations do **not** create is a failure too, for intentionallyDropped's
 // reason: then the list is lying.
 var addedAfterBaseline = map[string]string{
+	"ClerkIdentity": "migration 00023; stable Clerk issuer and subject bindings",
 	// Migration 00005. Makes an altcha proof of work single-use; nothing in the relay's Prisma
 	// schema corresponds to it because the proof of work did not exist there.
 	"AltchaSolution": "migration 00005; single-use record for the register proof of work",

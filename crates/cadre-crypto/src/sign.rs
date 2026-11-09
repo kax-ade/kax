@@ -106,6 +106,14 @@ pub fn sign_detached(message_b64: &str, secret_key_b64: &str) -> Result<String> 
     Ok(b64_encode(&signing.sign(&message).to_bytes()))
 }
 
+/// Whether `nonce` is a relay challenge nonce: the canonical base64 of exactly 32 bytes, which is
+/// all the relay issues. Callers check it before signing one, because a bare-nonce signature signs
+/// whatever bytes it is handed (#995 §2). `packages/transport`'s `relayChallengeNonce` is the twin.
+#[must_use]
+pub fn is_challenge_nonce(nonce: &str) -> bool {
+    b64_decode(nonce).is_ok_and(|raw| raw.len() == 32 && b64_encode(&raw) == nonce)
+}
+
 /// `verifyDetached(messageB64, signatureB64, publicKeyB64)`.
 ///
 /// Returns `false` — never an error — for malformed input, mirroring the TypeScript's
@@ -246,5 +254,20 @@ mod tests {
     #[test]
     fn returns_false_rather_than_erroring_on_garbage() {
         assert!(!verify_detached("!!!", "???", "@@@"));
+    }
+
+    #[test]
+    fn a_challenge_nonce_is_exactly_32_bytes_of_canonical_base64() {
+        assert!(is_challenge_nonce(&b64_encode(&[7u8; 32])));
+        let transcript = b64_encode(b"cadre-key-binding:v1:device-start:key:nonce");
+        for bad in [
+            b64_encode(&[7u8; 31]),
+            b64_encode(&[7u8; 33]),
+            transcript,
+            "not base64".to_string(),
+            String::new(),
+        ] {
+            assert!(!is_challenge_nonce(&bad), "{bad}");
+        }
     }
 }

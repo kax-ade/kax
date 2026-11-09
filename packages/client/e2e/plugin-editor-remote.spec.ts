@@ -16,6 +16,10 @@ import { test, expect } from "./_fixtures.js";
 import { openAssetStudio } from "./_plugin-menu.js";
 import { gotoScenario } from "./_ready";
 
+// Wide enough that buddy mode splits the two groups side by side, which is what these cases assert:
+// below a 1448px editor area the right group stacks above the chat (`BUDDY_STACK_BELOW_PX`).
+test.use({ viewport: { width: 1920, height: 800 } });
+
 function pluginFrames(page: Page): Locator {
   return page.locator("[data-cadre-plugin-pane] iframe");
 }

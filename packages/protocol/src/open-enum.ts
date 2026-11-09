@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 
 /**
  * # Open enums: preserve any unknown wire string
@@ -72,7 +72,7 @@ const MEMBERS = new WeakMap<object, readonly string[]>();
  */
 export function openEnum<const T extends readonly [string, ...string[]]>(
   members: T,
-): z.ZodType<OpenEnum<T[number]>, z.ZodTypeDef, OpenEnum<T[number]>> {
+): z.ZodType<OpenEnum<T[number]>, OpenEnum<T[number]>> {
   if (members.length === 0) {
     throw new Error("an open enum needs at least one known member; it is the list a reader renders");
   }
@@ -88,7 +88,7 @@ export function openEnum<const T extends readonly [string, ...string[]]>(
   }
   const schema = z.string().min(1);
   MEMBERS.set(schema, [...members]);
-  return schema as unknown as z.ZodType<OpenEnum<T[number]>, z.ZodTypeDef, OpenEnum<T[number]>>;
+  return schema as unknown as z.ZodType<OpenEnum<T[number]>, OpenEnum<T[number]>>;
 }
 
 /**
@@ -114,7 +114,19 @@ export const OPEN_ENUM_EXPORTS = [
   "AgentQuestionKind",
   "AutomationOrigin",
   "AutomationSource",
+  // What a vendor-file edit does and where (#1380). Open so a newer daemon's edit reaches an older
+  // Home as an issue it cannot fix from here, rather than a result that fails to parse.
+  "ConfigEditAction",
+  "ConfigEditTarget",
+  // What the environment check found (#1380); an unknown kind reads as "a problem".
+  "EnvironmentIssueKind",
+  // Why a folder is not offered, or not ticked, on the import page (#1382). Open so a newer
+  // daemon's reason reaches an older page as "refused" / "not ticked" rather than as a result
+  // that fails to parse and leaves the list unvetted.
+  "FolderCaution",
+  "FolderRefusal",
   "FsDenialReason",
+  "FsNativeAction",
   "GoalStatus",
   "InjectedSpanKind",
   "LoopStatus",

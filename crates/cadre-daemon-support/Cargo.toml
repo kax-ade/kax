@@ -43,6 +43,7 @@ publish.workspace = true
 description = "Liveness probes, mirror discovery, the project registry and the conversation store for cadred."
 
 [dependencies]
+cadre-process = { path = "../cadre-process" }
 cadre-protocol = { path = "../cadre-protocol" }
 # `VcsProvider`, `VcsRegistry`, `ProviderWorktree`, `MergeResult`. Redefining them would fork the
 # provider contract, and `ProjectManager` is nothing but a driver of it.
@@ -53,6 +54,8 @@ chrono = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# `turn_attribution` keys a turn by a stable digest of its text (#1133). Already in the lockfile.
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
@@ -87,6 +90,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Authorization",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_ProcessStatus",
+    "Win32_System_Power",
     "Win32_System_RestartManager",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
@@ -95,7 +99,13 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Load libsystemd.so.0 at runtime: no linker/development package or helper process is needed.
+libloading = "0.8.9"
+
 [dev-dependencies]
+# The logind FD/FFI custody regression also runs on macOS against a tiny test library.
+libloading = "0.8.9"
 tokio = { workspace = true, features = ["test-util"] }
 # `loopback_peer`'s Linux fixtures build a fake `/proc` tree. Already in the lockfile.
 tempfile = "3"

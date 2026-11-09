@@ -51,6 +51,7 @@ import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import type { ReactNode } from "react";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { DraftPanel } from "../components/draft/DraftPanel.js";
+import { DraftPaneBody } from "../components/draft/DraftPaneBody.js";
 import { ForkDraftPanel } from "../components/branch/ForkDraftPanel.js";
 import { FORK_DRAFT_PREFIX } from "../store/forkDrafts.js";
 import { draftPaneMachineId } from "./draftPane.js";
@@ -300,14 +301,24 @@ function body(
    * second editor type - see `draftPane.ts` for why. The `kind` is ignored deliberately: a draft has
    * one view, and the switch that would offer the others is `SessionPanel`'s.
    *
-   * A draft has no `SessionHeader` to hoist -- there is no session yet to name, rename or file - so
-   * the strip above it keeps the tabs it always had, and {@link DRAFT_PANE_ATTR} is how the strip is
-   * told which of the two it is holding. Passing the slot anyway would be worse than useless:
-   * `DraftPanel` would have to grow a prop it can only ignore.
+   * In buddy mode a draft takes the window the way a session does: {@link DraftTitleBar} goes into
+   * the strip its tab used to fill, naming it and carrying the close button that is an unsent chat's
+   * only discard. Without it the strip kept a tab, and a new chat read as a tab opened beside the
+   * conversation rather than as the page that replaced it.
    */
   const draftMachineId = draftPaneMachineId(sessionId);
-  if (draftMachineId?.startsWith(FORK_DRAFT_PREFIX)) return <ForkDraftPanel id={draftMachineId} />;
-  if (draftMachineId !== undefined) return <DraftPanel machineId={draftMachineId} />;
+  if (draftMachineId !== undefined) {
+    return (
+      <DraftPaneBody
+        draftMachineId={draftMachineId}
+        headerSlot={headerSlot}
+        onClose={() => closeFromHeader(sessionId)}
+        panel={draftMachineId.startsWith(FORK_DRAFT_PREFIX)
+          ? <ForkDraftPanel id={draftMachineId} />
+          : <DraftPanel machineId={draftMachineId} />}
+      />
+    );
+  }
   return (
     <SessionPanel
       sessionId={sessionId}
@@ -343,16 +354,11 @@ export const SESSION_TITLEBAR_CLASS = "cadre-session-titlebar";
 /**
  * On the pane host while it is showing an unsent chat rather than a conversation.
  *
- * **The tab strip is the draft's only discard.** Buddy mode hides the session group's tabs
- * (`styles.css`), because a one-tab strip above a header naming the same session said nothing twice.
- * A draft hoists no header - there is nothing yet to name - so that argument does not reach it, and
- * hiding the tabs there took away the close button that is now *the* way to be rid of an unsent chat
- * ("an unsent chat lasts as long as the pane showing it"). Two changes that were right on their own
- * met and left a draft with no discard at all, which is what this attribute exists to prevent: it is
- * the hook both `styles.css` and {@link titleBarSlot} read to leave a draft's tabs where they are.
- *
- * An attribute on the host rather than a class, so `:has()` can ask the question from the group
- * without competing with the styling `cadre-session-pane` already carries.
+ * It once kept a draft's tab on screen in buddy mode, because a draft hoisted no header and the tab
+ * was its only discard ("an unsent chat lasts as long as the pane showing it"). That made a new chat
+ * look like a tab beside the conversation instead of the page that replaced it, so a draft now
+ * hoists {@link DraftTitleBar} - its name and the close button - and loses its tab like a session.
+ * The attribute stays as the hook tests and styles use to tell the two kinds of pane apart.
  */
 export const DRAFT_PANE_ATTR = "data-cadre-draft";
 
@@ -416,17 +422,8 @@ function titleBarSlot(pane: HTMLElement, existing: HTMLElement | undefined): HTM
   */
   const buddy = pane.closest("[data-layout-mode]")?.getAttribute("data-layout-mode") === "buddy";
   const group = pane.closest(".editor-group-container");
-  /*
-    **And not while the pane is holding a draft.** The strip is only free because the tabs in it were
-    redundant, and a draft's are not - they are its close button (see {@link DRAFT_PANE_ATTR}). There
-    is nothing to hoist into the space either, so claiming it would put an empty `flex: 1` node beside
-    the tabs and squeeze them into half a strip, which is the same misshapen bar this rule's own
-    comment above describes in workbench mode.
-  */
-  const draft = pane.hasAttribute(DRAFT_PANE_ATTR);
-  const row = buddy && !draft
-    ? group?.querySelector(":scope > .title .tabs-and-actions-container")
-    : undefined;
+  // A draft claims the strip too: it hoists `DraftTitleBar`, which carries its close button.
+  const row = buddy ? group?.querySelector(":scope > .title .tabs-and-actions-container") : undefined;
   if (!row) {
     // Detached, not dropped. The node is this pane's, and leaving mode returns the header to the pane
     // rather than orphaning it - `headerSlot` reads connectivity, so a detached slot is no slot.

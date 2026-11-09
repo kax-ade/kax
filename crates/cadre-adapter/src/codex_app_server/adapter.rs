@@ -1,6 +1,6 @@
 //! The `codex-app-server` adapter: the handshake, the turn, and the two approval reply dialects.
 
-use cadre_protocol::lifecycle::{InterruptOutcome, SUBAGENT_ID_KEY};
+use cadre_protocol::lifecycle::{InterruptOutcome, SteerOutcome, SUBAGENT_ID_KEY};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -280,8 +280,12 @@ impl AgentAdapter for CodexAppServerAdapter {
     ) -> Result<(Box<dyn AgentSession>, Events), AdapterError> {
         // Before anything is spawned: a server set codex cannot express is a request that cannot be
         // honoured, and the caller should hear that without a process having been started for it.
-        let mcp_config = mcp::thread_config(&opts.mcp_servers)
-            .map_err(|refused| AdapterError::BadRequest(refused.to_string()))?;
+        let mcp_config = mcp::thread_config(
+            &opts.mcp_servers,
+            &opts.auto_allowed_tools,
+            opts.replaces_vendor_computer_use,
+        )
+        .map_err(|refused| AdapterError::BadRequest(refused.to_string()))?;
         let session_mcp: Arc<BTreeSet<String>> =
             Arc::new(opts.mcp_servers.keys().cloned().collect());
 
@@ -312,6 +316,14 @@ impl AgentAdapter for CodexAppServerAdapter {
 
         let approvals: Arc<Mutex<HashMap<String, PendingApproval>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        // MCP tools a person allowed for the rest of this session -- see `McpToolApproval`.
+        let mcp_session_allows: Arc<Mutex<std::collections::HashSet<(String, String)>>> =
+            Arc::default();
+        let request_allows = Arc::clone(&mcp_session_allows);
+        let request_client = Arc::downgrade(&client);
+        // The calls the daemon says only read (`SpawnOptions::auto_allowed_tools`): answered here,
+        // unasked, since `mcp::thread_config` made every tool of their server prompt.
+        let auto_allowed = opts.auto_allowed_tools.clone();
 
         let notification_sink = sink.clone();
         let request_sink = sink.clone();
@@ -342,6 +354,10 @@ impl AgentAdapter for CodexAppServerAdapter {
         let notified_subagents = Arc::clone(&subagents);
         let (turns, _) = tokio::sync::watch::channel(TurnState::default());
         let notified_turns = turns.clone();
+        let pending_compaction = Arc::new(Mutex::new(CompactionState::Idle));
+        let notified_compaction = Arc::clone(&pending_compaction);
+        let finished_turns: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
+        let notified_finished = Arc::clone(&finished_turns);
         client.start(ClientHandlers {
             on_notification: Box::new(move |method, params| {
                 // Owned by this handler, so dropped with it. See `stream_guard` above.
@@ -435,6 +451,24 @@ impl AgentAdapter for CodexAppServerAdapter {
                     .zip(params["turn"]["id"].as_str());
                 if matches!(method, "turn/started" | "turn/completed") {
                     if let Some((thread, id)) = turn {
+                        // Drop an already-completed start before either tracker, so it
+                        // cannot overwrite a newer active turn or emit a phantom start.
+                        if method == "turn/started" && notified_finished.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(id) { return; }
+                        {
+                            let mut compact = notified_compaction.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if method == "turn/started" && matches!(*compact, CompactionState::AwaitingTurn)
+                            {
+                                *compact = CompactionState::Running(id.to_string());
+                            } else if method == "turn/completed" && matches!(&*compact, CompactionState::Running(active) if active == id) {
+                                *compact = CompactionState::Idle;
+                            }
+                        }
+                        if method == "turn/completed" {
+                            notified_finished
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .insert(id.to_string());
+                        }
                         let target = (thread.to_string(), id.to_string());
                         notified_turns.send_modify(|state| {
                             let mut emit = method == "turn/started"
@@ -486,11 +520,35 @@ impl AgentAdapter for CodexAppServerAdapter {
                 }
             }),
             on_server_request: Box::new(move |id, method, params| {
-                if !is_approval_method(method) {
+                let mcp_tool = McpToolApproval::of(method, params);
+                if !is_approval_method(method) && mcp_tool.is_none() {
                     // A server request CADRE does not serve. Left unanswered deliberately: the
                     // vendor's own timeout is the honest outcome for a question we cannot route,
                     // and inventing a refusal would deny a capability we simply have not modelled.
                     return;
+                }
+                // Answered here, unasked: a call that only reads, or a tool the person already
+                // allowed for this session -- Codex has no standing allow for an MCP tool of its
+                // own to send instead.
+                if let Some(tool) = &mcp_tool {
+                    let reads = tool.tool.as_deref().is_some_and(|name| {
+                        auto_allowed
+                            .get(&tool.server)
+                            .is_some_and(|allow| allow.allows(name, &tool.input))
+                    });
+                    let allowed = reads
+                        || tool.key().is_some_and(|key| {
+                            request_allows
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .contains(&key)
+                        });
+                    if allowed {
+                        if let Some(client) = request_client.upgrade() {
+                            client.respond(id, McpToolApproval::reply(true));
+                        }
+                        return;
+                    }
                 }
                 if method == PERMISSIONS_APPROVAL && requested_profile(params).is_none() {
                     // A sandbox escalation whose reply CADRE could only get wrong. `permissions` is
@@ -521,7 +579,15 @@ impl AgentAdapter for CodexAppServerAdapter {
                             params: params.clone(),
                         },
                     );
-                let mut data = json!({ "requestId": request_id, "tool": method, "input": params });
+                // An MCP tool is asked about as the tool it is -- `mcp__<server>__<tool>` with the
+                // call's arguments, the name its call row in the chat carries -- not as the
+                // elicitation that carried the question.
+                let mut data = match &mcp_tool {
+                    Some(tool) => {
+                        json!({ "requestId": request_id, "tool": tool.name(), "input": tool.shown_input() })
+                    }
+                    None => json!({ "requestId": request_id, "tool": method, "input": params }),
+                };
                 // A sub-agent's approval arrives on this connection too, and a person must still
                 // answer it here: it is raised like any other, and names the child so that the
                 // lifecycle knows whose question it is (`cadre_protocol::lifecycle`) and a panel
@@ -543,6 +609,7 @@ impl AgentAdapter for CodexAppServerAdapter {
         let session = CodexAppServerSession {
             client: Arc::clone(&client),
             approvals,
+            mcp_session_allows,
             turns,
             turn_operation: tokio::sync::Mutex::new(()),
             thread_id: roster_thread,
@@ -553,6 +620,11 @@ impl AgentAdapter for CodexAppServerAdapter {
             session_mcp,
             sink,
             effort: Mutex::new(opts.arg_str("reasoningEffort").map(|effort| json!(effort))),
+            policy: Mutex::default(),
+            cwd: opts.cwd.clone(),
+            started_turn: Mutex::default(),
+            finished_turns,
+            pending_compaction,
         };
         /*
           **A failed or hung handshake closes the server it started.** The process and its read pump
@@ -740,6 +812,92 @@ async fn harvest_codex_models(
 /// rather than a verdict, and therefore the one that cannot be built from the decision alone.
 const PERMISSIONS_APPROVAL: &str = "item/permissions/requestApproval";
 
+/// How Codex asks to run an MCP tool whose `approval_mode` is `prompt` -- see
+/// [`mcp::thread_config`], which sets that for every tool of the computer-use server that is not
+/// read-only. The same method carries an MCP server's own form questions, which are not approvals
+/// and stay unanswered, as every request CADRE does not model does.
+const MCP_ELICITATION: &str = "mcpServer/elicitation/request";
+
+/// One `mcpServer/elicitation/request` that is Codex asking to run an MCP tool.
+///
+/// Measured on codex-cli 0.163.0: `params` carry `serverName`, `_meta.codex_approval_kind:
+/// "mcp_tool_call"`, the arguments as `_meta.tool_params`, and the tool's name **only** inside
+/// `message` (`Allow the cua MCP server to run tool "move_cursor"?`). The reply is MCP's
+/// `ElicitResult`, `{"action": "accept" | "decline", "content": {}}`.
+#[derive(Debug, Clone, PartialEq)]
+struct McpToolApproval {
+    server: String,
+    /// `None` when the message did not name it in the measured shape.
+    tool: Option<String>,
+    input: Value,
+    message: String,
+}
+
+impl McpToolApproval {
+    fn of(method: &str, params: &Value) -> Option<Self> {
+        if method != MCP_ELICITATION
+            || params["_meta"]["codex_approval_kind"].as_str() != Some("mcp_tool_call")
+        {
+            return None;
+        }
+        let server = params["serverName"].as_str()?.to_string();
+        let message = params["message"].as_str().unwrap_or_default().to_string();
+        let tool = message
+            .split_once("run tool \"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(tool, _)| tool.to_string())
+            .filter(|tool| !tool.is_empty());
+        // As sent, missing included: `AutoAllow::allows` reads anything but an object as "cannot
+        // tell", so a call whose arguments did not arrive is asked about rather than let through.
+        let input = params["_meta"]["tool_params"].clone();
+        Some(Self {
+            server,
+            tool,
+            input,
+            message,
+        })
+    }
+
+    /// The name the call carries everywhere else in CADRE; the server's alone when the tool is
+    /// unnamed, which is still asked about rather than left to hang.
+    fn name(&self) -> String {
+        match &self.tool {
+            Some(tool) => format!("mcp__{}__{tool}", self.server),
+            None => format!("mcp__{}", self.server),
+        }
+    }
+
+    /// What the prompt shows. An unnamed tool is shown with Codex's own question, so the person is
+    /// not asked to approve an operation nobody named.
+    fn shown_input(&self) -> Value {
+        match &self.tool {
+            Some(_) if self.input.is_null() => json!({}),
+            Some(_) => self.input.clone(),
+            None => json!({ "message": self.message, "arguments": self.input }),
+        }
+    }
+
+    /// What a session-wide allow is remembered by: the **whole tool**, not one input. An MCP tool
+    /// has no command prefix or path to narrow a rule by -- unlike the `Bash` rules
+    /// `AgentSession::session_scoped_approvals` warns about -- and Claude's own "always allow" for
+    /// an MCP tool is the same per-tool rule. A pair, not a joined name, so `docs` + `x__erase`
+    /// cannot be mistaken for `docs__x` + `erase`; and `None` for an unnamed tool, which is never
+    /// remembered, since two unnamed calls need not be the same operation.
+    fn key(&self) -> Option<(String, String)> {
+        self.tool
+            .as_ref()
+            .map(|tool| (self.server.clone(), tool.clone()))
+    }
+
+    fn reply(allow: bool) -> Value {
+        if allow {
+            json!({ "action": "accept", "content": {} })
+        } else {
+            json!({ "action": "decline" })
+        }
+    }
+}
+
 /// One approval the vendor is blocked on, kept until it is answered.
 #[derive(Debug, Clone)]
 struct PendingApproval {
@@ -802,6 +960,8 @@ pub struct CodexAppServerSession {
     turn_operation: tokio::sync::Mutex<()>,
     /// `request_id` -> the approval waiting on it.
     approvals: Arc<Mutex<HashMap<String, PendingApproval>>>,
+    /// The MCP tools (`McpToolApproval::key`) a person allowed for the rest of this session.
+    mcp_session_allows: Arc<Mutex<std::collections::HashSet<(String, String)>>>,
     /// Shared with the notification handler, which needs it to ask `mcpServerStatus/list` about
     /// *this* thread — without `threadId` the list answers from the global config alone, and the
     /// servers `thread/start` added for this session are not in it.
@@ -827,10 +987,62 @@ pub struct CodexAppServerSession {
     /// `model_reasoning_effort`. Prompt enhancement (#1001) sets it, because a one-shot rewrite must
     /// not inherit a `high` effort someone configured for real work.
     effort: Mutex<Option<Value>>,
+    /// No-approval mode as Codex runs it (#1417): what CADRE wants and what the thread was last
+    /// given. Read and changed under `turn_operation`, so a switch and a `turn/start` never cross.
+    policy: Mutex<super::policy::ThreadPolicy>,
+    /// The working directory, for `config/read`: trust is per project.
+    cwd: String,
+    /// The turn `send` last started, for leaving no-approval mode, which `TurnState::active` alone
+    /// cannot answer: a late `turn/completed` from an earlier turn makes `send` leave `active` to a
+    /// `turn/started` that may not have arrived yet, and a `send` dropped after writing its
+    /// `turn/start` never reads the answer at all. See [`StartedTurn`]. (Raised by an independent
+    /// review, twice.)
+    started_turn: Mutex<Option<StartedTurn>>,
+    /// Ids of this thread's turns that completed since the last `turn/start` was written. Shared
+    /// with the notification handler; emptied as each `turn/start` goes out.
+    finished_turns: Arc<Mutex<std::collections::HashSet<String>>>,
+    pending_compaction: Arc<Mutex<CompactionState>>,
+}
+
+/// Whether a refused `turn/steer` means "there was no turn to steer" rather than a fault.
+///
+/// `no active turn to steer` is the sentence codex-cli 0.163 answers with (measured: JSON-RPC
+/// `-32600`); a stale `expectedTurnId` is the same fact about a turn that ended and another began.
+fn is_no_turn_refusal(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("no active turn")
+        || lower.contains("expectedturnid")
+        || lower.contains("expected turn")
+}
+
+/// Only the compacting turn's terminal notification releases a reservation. The
+/// uncorrelated thread/compacted and error notifications can trail an earlier attempt.
+#[derive(Debug, Default)]
+enum CompactionState {
+    #[default]
+    Idle,
+    AwaitingTurn,
+    Running(String),
+}
+
+/// A turn `send` started and may still be running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StartedTurn {
+    /// `turn/start` was written and its answer not read: it may be starting or running.
+    Pending,
+    /// The answer named it, and it had not ended yet.
+    Turn(String),
 }
 
 /// The notification codex sends as each MCP server moves through startup.
 const MCP_STARTUP_STATUS: &str = "mcpServer/startupStatus/updated";
+
+/// How many passes [`CodexAppServerSession::unload_subagents`] makes before giving up on a Codex
+/// that keeps spawning while it unloads.
+const UNLOAD_SWEEPS: usize = 4;
+
+/// How long `config/read` may take before "Ask me" falls back to the read-only sandbox.
+const CONFIG_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How long a per-agent or session-level subagent Stop waits for the app-server's answer.
 const SUBAGENT_STOP_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
@@ -1031,7 +1243,48 @@ impl CodexAppServerSession {
 
         let mut params = serde_json::Map::new();
         params.insert("cwd".into(), json!(opts.cwd));
-        params.insert("approvalPolicy".into(), json!("on-request"));
+        /*
+          **No-approval mode is Codex's own (#1417):** `approvalPolicy: never` with the
+          `danger-full-access` sandbox, so Codex raises no approval request at all — the equivalent
+          of Claude's `bypassPermissions`. Before this, Codex ran `on-request` in every mode and
+          CADRE's gate auto-approved each request, escalations included, so the sandbox already
+          stopped nothing Codex asked to do; it only made each such command fail once first.
+
+          **"Ask me" sends `on-request` with an explicit `workspace-write` sandbox (#1436)**, never
+          the person's own `sandbox_mode`. Left to the configuration, a `danger-full-access` there
+          gave Codex nothing to ask about, so "Ask me" never asked. Under `workspace-write`, a write
+          outside the workspace, a network command or a `.git` write is asked about (measured on
+          0.163.0); the person's `[sandbox_workspace_write]` table still applies. Sent on resume and
+          fork too, where it also replaces a full-access override persisted into the thread. The
+          answer says what Codex gave, and [`super::policy::ThreadPolicy`] keeps it for the way
+          back out of no-approval mode. "Approve for me" is "Ask me" with a reviewer: same sandbox.
+        */
+        let (approval, sandbox) = if opts.bypass_approvals {
+            (super::policy::NEVER, "danger-full-access")
+        } else {
+            (super::policy::ASK, super::policy::ASK_SANDBOX_MODE)
+        };
+        params.insert("approvalPolicy".into(), json!(approval));
+        params.insert("sandbox".into(), json!(sandbox));
+        /*
+          "Approve for me" (owner, 2026-10-24): Codex's own reviewer decides each approval first.
+          Sent as the user's reviewer on a resume or fork that is not in that mode, because the
+          override is persisted with the thread and a chat resumed out of it must not keep a model
+          answering for the person. A fresh start outside it sends nothing, as before.
+        */
+        let auto_review = opts.permission_mode.as_deref() == Some("auto");
+        let fresh =
+            opts.arg_str("resumeThreadId").is_none() && opts.arg_str("forkThreadId").is_none();
+        let reviewer = if auto_review {
+            Some(super::policy::AUTO_REVIEW)
+        } else if fresh {
+            None
+        } else {
+            Some(super::policy::USER_REVIEW)
+        };
+        if let Some(reviewer) = reviewer {
+            params.insert("approvalsReviewer".into(), json!(reviewer));
+        }
         // Provider probes bypass the session manager; saving their rollouts would cause mirror
         // discovery (and the vendor's own history UI) to display internal health checks as chats.
         if opts.args.get("persistSession") == Some(&json!(false)) {
@@ -1093,6 +1346,18 @@ impl CodexAppServerSession {
             .thread_id
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = id;
+        self.policy().record_thread(
+            &answer,
+            opts.bypass_approvals,
+            approval,
+            method == "thread/start",
+        );
+        // A fresh start that sent no reviewer got the user's, which is Codex's default.
+        self.policy().record_reviewer(
+            &answer,
+            auto_review,
+            Some(reviewer.unwrap_or(super::policy::USER_REVIEW)),
+        );
         let mut metadata = serde_json::Map::new();
         metadata.insert("phase".into(), json!("session_metadata"));
         for (source, target) in [
@@ -1118,6 +1383,212 @@ impl CodexAppServerSession {
 }
 
 impl CodexAppServerSession {
+    /// Refuse a switch that would loosen nothing but cannot reach a turn already running, then
+    /// unload the subagents that would keep the old policy. Called under `turn_operation`.
+    async fn refuse_while_working(&self, holding: &str, choose: &str) -> Result<(), AdapterError> {
+        let running = self.has_running_turn();
+        if running {
+            return Err(AdapterError::Other(format!(
+                "Codex is still replying with {holding}, and a running Codex turn cannot be \
+                 changed. Wait for the reply to finish or press Stop, then choose {choose} again."
+            )));
+        }
+        let working = self
+            .subagents
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .working()
+            .len();
+        if working > 0 {
+            return Err(AdapterError::Other(format!(
+                "{working} Codex subagent(s) are still working with {holding}, and a running \
+                 Codex turn cannot be changed. Wait for them to finish or press Stop, then choose \
+                 {choose} again."
+            )));
+        }
+        self.unload_subagents().await
+    }
+
+    fn compaction_in_progress(&self) -> bool {
+        !matches!(
+            *self
+                .pending_compaction
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            CompactionState::Idle
+        )
+    }
+
+    fn has_running_turn(&self) -> bool {
+        if self.compaction_in_progress() {
+            return true;
+        }
+        let finished = self
+            .finished_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let started = self
+            .started_turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        self.turns.borrow().active.is_some()
+            || match started {
+                None => false,
+                Some(StartedTurn::Turn(id)) => !finished.contains(&id),
+                // Written, answer unread: running until some turn of ours is seen to end.
+                Some(StartedTurn::Pending) => finished.is_empty(),
+            }
+    }
+
+    fn set_started_turn(&self, turn: Option<StartedTurn>) {
+        *self
+            .started_turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = turn;
+    }
+
+    fn policy(&self) -> std::sync::MutexGuard<'_, super::policy::ThreadPolicy> {
+        self.policy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The `approvalPolicy` + `sandboxPolicy` the next `turn/start` carries, if any. Called under
+    /// `turn_operation`. Reads the "Ask me" sandbox's settings the first time it is needed.
+    async fn turn_policy(&self) -> Option<(Value, Value)> {
+        use super::policy::Next;
+        let mut next = self.policy().next();
+        if next == Next::NeedAskSandbox {
+            let sandbox = self.configured_sandbox().await;
+            self.policy().know_ask_sandbox(sandbox);
+            next = self.policy().next();
+        }
+        match next {
+            Next::Send { approval, sandbox } => Some((approval, sandbox)),
+            // `NeedAskSandbox` cannot survive `know_ask_sandbox`; `Nothing` sends nothing.
+            Next::Nothing | Next::NeedAskSandbox => None,
+        }
+    }
+
+    /// The "Ask me" sandbox for this folder: `workspace-write` with the person's own
+    /// `[sandbox_workspace_write]` settings, via `config/read` (#1436). Never full access.
+    ///
+    /// **A failure is `read-only`, never full access.** "Ask me" may then ask more than
+    /// `workspace-write` would; it never asks less, which is the direction #1417 cannot afford.
+    async fn configured_sandbox(&self) -> Value {
+        let asked = tokio::time::timeout(
+            CONFIG_READ_TIMEOUT,
+            self.client
+                .request("config/read", json!({ "cwd": self.cwd })),
+        )
+        .await;
+        match asked {
+            Ok(Ok(answer)) => {
+                super::policy::ask_sandbox_from_config(answer.get("config").unwrap_or(&Value::Null))
+            }
+            Ok(Err(err)) => {
+                eprintln!(
+                    "[cadre] codex config/read failed ({err}); \"Ask me\" restores the read-only sandbox"
+                );
+                super::policy::read_only()
+            }
+            Err(_) => {
+                eprintln!(
+                    "[cadre] codex did not answer config/read; \"Ask me\" restores the read-only sandbox"
+                );
+                super::policy::read_only()
+            }
+        }
+    }
+
+    /// Unload every subagent this session's Codex has loaded, so each is reloaded on its next use
+    /// under the parent's policy rather than the one it was spawned with. See
+    /// [`super::policy`] for the measurement. `Err` names a child that may still be loaded.
+    ///
+    /// **Swept until nothing new appears**, and refused if a child starts working meanwhile. The
+    /// children run on their own while this waits on Codex, so one could spawn a grandchild under
+    /// the bypass after the list was taken; a single pass would miss it and still report success.
+    /// (Raised by an independent review.)
+    async fn unload_subagents(&self) -> Result<(), AdapterError> {
+        let mut unloaded = BTreeSet::new();
+        for _ in 0..UNLOAD_SWEEPS {
+            let (fresh, working) = {
+                let tracker = self
+                    .subagents
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let fresh: Vec<String> = tracker
+                    .open_children()
+                    .into_iter()
+                    .filter(|child| !unloaded.contains(child))
+                    .collect();
+                (fresh, tracker.working().len())
+            };
+            if working > 0 {
+                return Err(AdapterError::Other(format!(
+                    "{working} Codex subagent(s) started working while approvals were being turned \
+                     back on. Wait for them to finish or press Stop, then choose Ask for approval again."
+                )));
+            }
+            if fresh.is_empty() {
+                return Ok(());
+            }
+            for child in fresh {
+                self.unload_subagent(&child).await?;
+                unloaded.insert(child);
+            }
+        }
+        Err(AdapterError::Other(
+            "Codex kept starting subagents while approvals were being turned back on. Wait for it \
+             to settle or press Stop, then choose Ask for approval again."
+                .into(),
+        ))
+    }
+
+    /// One child, out of memory and back into the person's thread list.
+    async fn unload_subagent(&self, child: &str) -> Result<(), AdapterError> {
+        let archived = tokio::time::timeout(
+            SUBAGENT_STOP_BOUND,
+            self.client
+                .request("thread/archive", json!({ "threadId": child })),
+        )
+        .await;
+        match archived {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                return Err(AdapterError::Other(format!(
+                    "subagent {child}, started while approvals were off, could not be unloaded \
+                     ({err}), so it might still run without asking. Restart the agent to turn \
+                     approvals back on."
+                )))
+            }
+            Err(_) => {
+                return Err(AdapterError::Other(format!(
+                    "subagent {child}, started while approvals were off, did not answer being \
+                     unloaded, so it might still run without asking. Restart the agent to turn \
+                     approvals back on."
+                )))
+            }
+        }
+        // Back in the person's thread list. A failure here loses no safety — the child is
+        // unloaded — only its place in Codex's own history, so it is said and survived. Bounded
+        // all the same: this runs under `turn_operation`, and an answer that never comes would
+        // hold every later message. (Raised by an independent review.)
+        match tokio::time::timeout(
+            SUBAGENT_STOP_BOUND,
+            self.client
+                .request("thread/unarchive", json!({ "threadId": child })),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => eprintln!("[cadre] codex subagent {child} stays archived: {err}"),
+            Err(_) => eprintln!("[cadre] codex subagent {child} may stay archived: no answer"),
+        }
+        Ok(())
+    }
+
     /// Wait for each `(child, turn)` to end — the acknowledgement of `turn/interrupt` is not the
     /// turn ending, and a child whose tool will not unwind is still running. `Err` names the ones
     /// that had not ended by `deadline`.
@@ -1155,6 +1626,75 @@ impl CodexAppServerSession {
 
 #[async_trait]
 impl AgentSession for CodexAppServerSession {
+    fn can_compact(&self) -> bool {
+        true
+    }
+    fn can_read_quota(&self) -> bool {
+        true
+    }
+    async fn compact(&self) -> Result<(), AdapterError> {
+        self.compact_authorized(&|| true).await
+    }
+    async fn compact_authorized(
+        &self,
+        authorized: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), AdapterError> {
+        let _operation = self.turn_operation.lock().await;
+        if !authorized() {
+            return Err(AdapterError::Other(
+                "context operation is no longer authorized".into(),
+            ));
+        }
+        if self.has_running_turn()
+            || !self
+                .subagents
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .working()
+                .is_empty()
+        {
+            return Err(AdapterError::Other(
+                "wait for the current turn before compacting".into(),
+            ));
+        }
+        let thread = self
+            .thread_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| AdapterError::Other("Codex has no active thread".into()))?;
+        // The RPC acknowledges dispatch before the turn/item stream necessarily starts.
+        // Reserve before the write; only native completion/failure releases that gap.
+        *self
+            .pending_compaction
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = CompactionState::AwaitingTurn;
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            self.client.request("thread/compact/start", json!({"threadId":thread})),
+        ).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error)) => {
+                *self.pending_compaction.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = CompactionState::Idle;
+                Err(AdapterError::Other(error))
+            }
+            // Timeout is an uncertain dispatch, so keep the reservation until the stream
+            // settles it. Clearing it would permit overlapping work the provider may accept.
+            Err(_) => Err(AdapterError::Other("Codex did not acknowledge compaction within 30 s; wait for its transcript outcome or restart the session".into())),
+        }
+    }
+
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, AdapterError> {
+        let raw = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            self.client.request("account/rateLimits/read", json!({})),
+        )
+        .await
+        .map_err(|_| AdapterError::Other("Codex did not report quota within 15 s".into()))?
+        .map_err(AdapterError::Other)?;
+        crate::provider_quota::codex(&raw).map_err(AdapterError::Other)
+    }
+
     /// Codex takes the level per turn (`turn/start`'s `effort`, which also holds for the turns
     /// after it), so this only records what the next `send` carries.
     ///
@@ -1170,8 +1710,67 @@ impl AgentSession for CodexAppServerSession {
         Ok(())
     }
 
+    /// No-approval mode switched on a live session (#1417). Codex takes the change on the next
+    /// `turn/start`, which is the only place it can be changed at all.
+    ///
+    /// **On** always succeeds. A turn already running keeps asking, and CADRE's gate answers each
+    /// request for it exactly as before #1417 (filed `automatic`, so hidden by default); the next
+    /// turn runs `never` + full access.
+    ///
+    /// **Off** is refused while Codex is working, because nothing can take full access away from a
+    /// turn — or a subagent's turn — that started with it. Refusing is the safe and simple choice:
+    /// interrupting instead would throw away a person's running reply to honour a click on a
+    /// picker. At rest it unloads the subagents (they keep the sandbox they were spawned with), and
+    /// the next turn carries `on-request` and the "Ask me" sandbox. Taken under `turn_operation`,
+    /// so a message being sent cannot start a turn between the check and the switch.
+    async fn set_approvals_bypassed(&self, bypassed: bool) -> Result<(), AdapterError> {
+        let _operation = self.turn_operation.lock().await;
+        if bypassed {
+            self.policy().set_bypass(true);
+            return Ok(());
+        }
+        if !self.policy().bypass() {
+            return Ok(());
+        }
+        self.refuse_while_working("approvals off", "Ask for approval")
+            .await?;
+        self.policy().set_bypass(false);
+        Ok(())
+    }
+
+    /// "Approve for me" (`auto`) in or out; `default` is the way out. Nothing else is a Codex mode.
+    ///
+    /// **Out** follows no-approval mode's rule and for its reason: a running turn, or a subagent
+    /// spawned under the reviewer, keeps it, so the switch is refused until they finish, and the
+    /// subagents are unloaded so none can still route a person's approval to a model.
+    async fn set_permission_mode(&self, mode: &str) -> Result<(), AdapterError> {
+        let _operation = self.turn_operation.lock().await;
+        match mode {
+            "auto" => {
+                self.policy().set_auto_review(true);
+                Ok(())
+            }
+            "default" => {
+                if self.policy().auto_review() {
+                    self.refuse_while_working("Approve for me on", "Ask for approval")
+                        .await?;
+                }
+                self.policy().set_auto_review(false);
+                Ok(())
+            }
+            other => Err(AdapterError::Other(format!(
+                "Codex has no permission mode {other}"
+            ))),
+        }
+    }
+
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
         let _operation = self.turn_operation.lock().await;
+        if self.compaction_in_progress() {
+            return Err(AdapterError::Other(
+                "context compaction is still in progress".into(),
+            ));
+        }
         let thread_id = self
             .thread_id
             .lock()
@@ -1198,13 +1797,57 @@ impl AgentSession for CodexAppServerSession {
         if let Some(effort) = effort {
             params["effort"] = effort;
         }
-        let response = self
-            .client
-            .request("turn/start", params)
-            .await
-            .map_err(AdapterError::Other)?;
+        // No-approval mode, in or out (#1417). Absent when the thread already runs what the mode
+        // asks for, so an ordinary turn is the request that shipped before.
+        let policy = self.turn_policy().await;
+        if let Some((approval, sandbox)) = &policy {
+            params["approvalPolicy"] = approval.clone();
+            params["sandboxPolicy"] = sandbox.clone();
+            self.policy().dispatching();
+        }
+        // "Approve for me", in or out: the same send-once, assume-the-worst-until-accepted rule.
+        let reviewer = self.policy().reviewer_next();
+        if let Some(reviewer) = reviewer {
+            params["approvalsReviewer"] = json!(reviewer);
+            self.policy().reviewer_dispatching();
+        }
+        /*
+          Marked before the write, and no `.await` sits between this and `request`'s first poll,
+          which is what writes: so `Pending` always means "written". A completion from before this
+          turn cannot be mistaken for this one's once the set is emptied here.
+        */
+        self.finished_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.set_started_turn(Some(StartedTurn::Pending));
+        let response = match self.client.request("turn/start", params).await {
+            Ok(response) => response,
+            Err(err) => {
+                // Refused: no turn started.
+                self.set_started_turn(None);
+                return Err(AdapterError::Other(err));
+            }
+        };
+        // Only once accepted. Until then `dispatching` left the thread taken as possibly
+        // unsandboxed, so a refused or abandoned `turn/start` has its override sent again.
+        if let Some((approval, sandbox)) = policy {
+            self.policy().applied(approval, sandbox);
+        }
+        if let Some(reviewer) = reviewer {
+            self.policy().reviewer_applied(reviewer);
+        }
         if let Some(id) = response["turn"]["id"].as_str() {
             let target = (thread_id, id.to_string());
+            // A turn whose answer already says it ended is not running; an answer naming no id
+            // (which the schema forbids) leaves `Pending`, retired by the next completion.
+            self.set_started_turn(
+                (!matches!(
+                    response["turn"]["status"].as_str(),
+                    Some("completed" | "failed" | "interrupted")
+                ))
+                .then(|| StartedTurn::Turn(id.to_string())),
+            );
             // The reply may precede turn/started. Conversely, a complete short turn may have
             // arrived before the reply: never resurrect it or overwrite a newer notification.
             self.turns.send_if_modified(|state| {
@@ -1304,6 +1947,16 @@ impl AgentSession for CodexAppServerSession {
             };
             // `?` leaves the entry in the map. That is the refusal path, not an oversight.
             let reply = approval_reply(entry, allow, scope, by)?;
+            if allow && scope == ApprovalScope::Session {
+                if let Some(key) =
+                    McpToolApproval::of(&entry.method, &entry.params).and_then(|tool| tool.key())
+                {
+                    self.mcp_session_allows
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(key);
+                }
+            }
             let entry = pending
                 .remove(request_id)
                 .expect("the entry just read is still there");
@@ -1385,6 +2038,55 @@ impl AgentSession for CodexAppServerSession {
         }
     }
 
+    /// Codex has `turn/steer` (measured on codex-cli 0.163): input appended to the running turn,
+    /// read at its next step, the turn neither interrupted nor restarted.
+    fn can_steer(&self) -> bool {
+        true
+    }
+
+    /// `turn/steer` against the turn this session knows is running.
+    ///
+    /// **Under `turn_operation`**, like `send` and `interrupt`, so a steer cannot name a turn a
+    /// concurrent Stop is ending or slip between a `turn/start` and its answer. `expectedTurnId` is
+    /// the vendor's own precondition: a turn that ended meanwhile refuses the steer rather than
+    /// taking it as a new prompt. That refusal, and no turn known to be running, are
+    /// [`SteerOutcome::NoTurn`] — the daemon keeps the message for the turn boundary. Codex logs the
+    /// steer as a `userMessage` item at once, so it is [`SteerOutcome::Delivered`] on acceptance.
+    async fn steer(&self, _steer_id: &str, text: &str) -> Result<SteerOutcome, AdapterError> {
+        let _operation = self.turn_operation.lock().await;
+        if self.compaction_in_progress() {
+            return Ok(SteerOutcome::NoTurn);
+        }
+        let Some((thread_id, turn_id)) = self.turns.borrow().active.clone() else {
+            return Ok(SteerOutcome::NoTurn);
+        };
+        if self.turns.borrow().interruption.is_some() {
+            return Ok(SteerOutcome::NoTurn);
+        }
+        let params = json!({
+            "threadId": thread_id,
+            "expectedTurnId": turn_id,
+            "input": [{ "type": "text", "text": text, "text_elements": [] }],
+        });
+        match self.client.request("turn/steer", params).await {
+            Ok(_) => Ok(SteerOutcome::Delivered),
+            Err(message) => {
+                // The turn ended, or another took its place, between our read and Codex's.
+                let still = self
+                    .turns
+                    .borrow()
+                    .active
+                    .as_ref()
+                    .map(|(_, id)| id.clone());
+                if is_no_turn_refusal(&message) || still.as_deref() != Some(turn_id.as_str()) {
+                    Ok(SteerOutcome::NoTurn)
+                } else {
+                    Err(AdapterError::Other(message))
+                }
+            }
+        }
+    }
+
     async fn interrupt(&self) -> Result<InterruptOutcome, AdapterError> {
         // The RPC acknowledgement only accepts the request. Wait for the vendor's terminal
         // notification too; otherwise a hung tool still looks cancelled in Cadre (#646).
@@ -1435,6 +2137,13 @@ impl AgentSession for CodexAppServerSession {
         ))?
     }
 
+    async fn wait_for_exit(&self) -> Result<(), AdapterError> {
+        self.client
+            .wait_for_exit()
+            .await
+            .map_err(AdapterError::Other)
+    }
+
     async fn stop(&self) -> Result<(), AdapterError> {
         self.client.close();
         // And end the stream now rather than when the killed host's pipe reaches EOF, which a
@@ -1465,6 +2174,11 @@ fn approval_reply(
 ) -> Result<Value, AdapterError> {
     if entry.method == PERMISSIONS_APPROVAL {
         return permissions_grant(&entry.params, allow, scope);
+    }
+    if entry.method == MCP_ELICITATION {
+        // `scope` has no MCP form; a session-wide allow is kept by the session instead (see
+        // `respond_permission`), so the reply itself is the same either way.
+        return Ok(McpToolApproval::reply(allow));
     }
     // Two reply dialects (live-validated against `codex-cli 0.133`, re-verified against the schema
     // `codex-cli 0.147` generates): the v2 `item/*/requestApproval` requests deserialize a
@@ -1583,19 +2297,26 @@ fn requested_profile(params: &Value) -> Option<&Value> {
 fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String), AdapterError> {
     let deps = PathSearchDeps::host();
     let resolved = resolve_codex_app_server_command(&deps).map_err(AdapterError::Unavailable)?;
-    let env = codex_app_server_env(
-        &resolved.path_dirs,
-        &std::env::vars().collect(),
-        Platform::host(),
-        &opts.env,
-    );
+    let inherited = if opts.isolated_provider_account {
+        crate::provider_auth::without_auth(Vendor::Codex, std::env::vars().collect())
+    } else {
+        std::env::vars().collect()
+    };
+    let env = codex_app_server_env(&resolved.path_dirs, &inherited, Platform::host(), &opts.env);
 
-    let mut command = tokio::process::Command::new(&resolved.command);
+    let cwd = (!opts.cwd.is_empty()).then(|| std::path::Path::new(&opts.cwd));
+    let mut policy = cadre_process::sandbox::Policy::for_cwd(cwd);
+    policy.forward_env = opts.env.keys().cloned().collect();
+    let mut command = cadre_process::sandbox::tokio_command(&resolved.command, policy)
+        .map_err(AdapterError::Io)?;
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW: a GUI-launched daemon flashes a console per spawn without it, and this
         // one starts a long-lived child. See `cadre-vcs`'s git runner.
         command.creation_flags(0x0800_0000);
+    }
+    if opts.isolated_provider_account {
+        command.arg("-c").arg("cli_auth_credentials_store=\"file\"");
     }
     command
         .arg("app-server")
@@ -1691,7 +2412,7 @@ fn codex_spawn_error(
 struct ChildTransport {
     outbound: tokio::sync::mpsc::UnboundedSender<Value>,
     inbound: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Value>>,
-    killer: Mutex<Option<tokio::process::Child>>,
+    lifetime: crate::child_lifetime::ChildLifetime,
 }
 
 impl ChildTransport {
@@ -1735,7 +2456,7 @@ impl ChildTransport {
         Self {
             outbound: outbound_tx,
             inbound: tokio::sync::Mutex::new(inbound_rx),
-            killer: Mutex::new(Some(child)),
+            lifetime: crate::child_lifetime::ChildLifetime::new(child),
         }
     }
 }
@@ -1750,17 +2471,12 @@ impl Transport for ChildTransport {
         self.inbound.lock().await.recv().await
     }
 
+    async fn wait_for_exit(&self) -> Result<(), String> {
+        self.lifetime.wait().await
+    }
+
     fn close(&self) {
-        if let Some(mut child) = self
-            .killer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            // `start_kill` rather than `kill().await`: `close` is called from a synchronous
-            // teardown path, and a child that has already exited makes this a no-op.
-            let _ = child.start_kill();
-        }
+        self.lifetime.close();
     }
 }
 
@@ -1805,6 +2521,214 @@ mod tests {
         (transport, session, events)
     }
 
+    #[tokio::test]
+    async fn waiting_compaction_rechecks_authority_before_dispatch() {
+        let provider = codex(
+            answer("never", json!({"type":"dangerFullAccess"})),
+            Some(json!({"sandbox_mode":"read-only"})),
+            false,
+        );
+        let (transport, session, _events, _provider) =
+            started_against(bypassing("/repo"), move |method, params| match method {
+                "thread/unarchive" => None,
+                "thread/compact/start" => Some(Ok(json!({}))),
+                _ => provider(method, params),
+            })
+            .await;
+        idle_child(&transport, "child-1").await;
+        let session = Arc::new(session);
+        let switching = Arc::clone(&session);
+        let switch = tokio::spawn(async move { switching.set_approvals_bypassed(false).await });
+        let held = spin_for(|| frames(&transport, "thread/unarchive").pop())
+            .await
+            .unwrap();
+        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let authorized = || allowed.load(std::sync::atomic::Ordering::SeqCst);
+        let attempt = session.compact_authorized(&authorized);
+        tokio::pin!(attempt);
+        assert!(futures::poll!(attempt.as_mut()).is_pending());
+        allowed.store(false, std::sync::atomic::Ordering::SeqCst);
+        transport.feed(json!({"id":held["id"],"result":{}}));
+        switch.await.unwrap().unwrap();
+        let outcome = attempt.await;
+        assert!(outcome.is_err(), "revoked operation was dispatched");
+        assert!(!transport
+            .sent()
+            .iter()
+            .any(|v| v["method"] == "thread/compact/start"));
+        session.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_compaction_turn_cannot_receive_steered_user_input() {
+        let (transport, session, mut events) =
+            started(SpawnOptions::new("/repo"), "our-thread").await;
+        let session = Arc::new(session);
+        let compact = Arc::clone(&session);
+        let task = tokio::spawn(async move { compact.compact().await });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "thread/compact/start")
+        })
+        .await
+        .unwrap();
+        transport.feed(json!({"id":request["id"],"result":{}}));
+        task.await.unwrap().unwrap();
+        transport.feed(json!({"method":"turn/started","params":{"threadId":"our-thread","turn":{"id":"compact-a"}}}));
+        tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let steer = Arc::clone(&session);
+        let task = tokio::spawn(async move { steer.steer("q-1", "ordinary input").await });
+        tokio::task::yield_now().await;
+        if let Some(request) = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/steer")
+        })
+        .await
+        {
+            transport.feed(json!({"id":request["id"],"result":{}}));
+        }
+        assert_eq!(task.await.unwrap().unwrap(), SteerOutcome::NoTurn);
+        assert!(!transport.sent().iter().any(|v| v["method"] == "turn/steer"));
+        session.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn context_compaction_and_quota_use_native_rpcs_not_turn_prompts() {
+        let (transport, session, _events) = started(SpawnOptions::new("/repo"), "our-thread").await;
+        let task = tokio::spawn(async move {
+            session.compact().await.unwrap();
+            let quota = session.read_quota().await.unwrap();
+            assert_eq!(quota.windows[0].used_percent, Some(42.0));
+            session
+        });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "thread/compact/start")
+        })
+        .await
+        .unwrap();
+        assert_eq!(request["params"], json!({"threadId":"our-thread"}));
+        transport.feed(json!({"id":request["id"],"result":{}}));
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "account/rateLimits/read")
+        })
+        .await
+        .unwrap();
+        transport.feed(json!({"id":request["id"],"result":{"rateLimits":{"primary":{"usedPercent":42,"windowDurationMins":300}}}}));
+        let session = task.await.unwrap();
+        assert!(!transport.sent().iter().any(|v| v["method"] == "turn/start"));
+        session.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn compaction_reservation_survives_ack_until_its_own_turn_completes() {
+        let (transport, session, mut events) =
+            started(SpawnOptions::new("/repo"), "our-thread").await;
+        let session = Arc::new(session);
+        let compact = Arc::clone(&session);
+        let task = tokio::spawn(async move { compact.compact().await });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "thread/compact/start")
+        })
+        .await
+        .unwrap();
+        transport.feed(json!({"id":request["id"],"result":{}}));
+        task.await.unwrap().unwrap();
+        assert!(session.compact().await.is_err());
+        assert!(tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            session.send("a new prompt")
+        )
+        .await
+        .unwrap()
+        .is_err());
+        assert!(!transport.sent().iter().any(|v| v["method"] == "turn/start"));
+        for method in ["turn/started", "turn/completed"] {
+            transport.feed(json!({"method":method,"params":{"threadId":"our-thread","turn":{"id":"compact-a"}}}));
+        }
+        async fn completed(events: &mut Events) {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while let Some(event) = events.recv().await {
+                    if event.data["phase"] == "turn/completed" {
+                        return;
+                    }
+                }
+                panic!("stream ended before compaction completed");
+            })
+            .await
+            .unwrap();
+        }
+        completed(&mut events).await;
+        let compact = Arc::clone(&session);
+        let count = transport.sent().len();
+        let task = tokio::spawn(async move { compact.compact().await });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .skip(count)
+                .find(|v| v["method"] == "thread/compact/start")
+        })
+        .await
+        .unwrap();
+        transport.feed(json!({"id":request["id"],"result":{}}));
+        task.await.unwrap().unwrap();
+        // A's redundant terminals do not settle B, even before B starts.
+        transport.feed(json!({"method":"thread/compacted","params":{"threadId":"our-thread"}}));
+        transport.feed(json!({"method":"turn/completed","params":{"threadId":"our-thread","turn":{"id":"compact-a"}}}));
+        completed(&mut events).await;
+        assert!(tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            session.send("must still wait for B")
+        )
+        .await
+        .unwrap()
+        .is_err());
+        for (method, id) in [
+            ("turn/started", "compact-b"),
+            ("turn/started", "compact-a"),
+            ("turn/completed", "compact-b"),
+        ] {
+            transport
+                .feed(json!({"method":method,"params":{"threadId":"our-thread","turn":{"id":id}}}));
+        }
+        completed(&mut events).await;
+        // Provider refusals release immediately, allowing another dispatch.
+        for _ in 0..2 {
+            let compact = Arc::clone(&session);
+            let count = transport.sent().len();
+            let task = tokio::spawn(async move { compact.compact().await });
+            let request = spin_for(|| {
+                transport
+                    .sent()
+                    .into_iter()
+                    .skip(count)
+                    .find(|v| v["method"] == "thread/compact/start")
+            })
+            .await
+            .unwrap();
+            transport
+                .feed(json!({"id":request["id"],"error":{"code":-32600,"message":"not ready"}}));
+            assert!(task.await.unwrap().is_err());
+        }
+        session.stop().await.unwrap();
+    }
+
     /// Drain `events` to its end, or report that it never ended.
     async fn stream_ends(events: &mut Events) -> bool {
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -1844,6 +2768,80 @@ mod tests {
             "threadId": "t-1", "turn": { "id": turn, "status": "inProgress" }
         } }));
         while events.recv().await.unwrap().data["phase"] != "turn/started" {}
+    }
+
+    /// **A steer names the running turn** (#1443): `turn/steer` with `expectedTurnId`, accepted as
+    /// delivered, and nothing interrupted or started.
+    #[tokio::test]
+    async fn a_steer_is_sent_to_the_running_turn_and_delivered() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        assert!(session.can_steer());
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        let session: Arc<dyn AgentSession> = Arc::from(session);
+        let steering = Arc::clone(&session);
+        let task = tokio::spawn(async move { steering.steer("q1", "only Source").await });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/steer")
+        })
+        .await
+        .expect("the steer must reach Codex");
+        assert_eq!(
+            request["params"],
+            json!({
+                "threadId": "t-1",
+                "expectedTurnId": "turn-1",
+                "input": [{ "type": "text", "text": "only Source", "text_elements": [] }],
+            })
+        );
+        transport.feed(json!({ "id": request["id"], "result": { "turnId": "turn-1" } }));
+        assert_eq!(task.await.unwrap().unwrap(), SteerOutcome::Delivered);
+        assert!(
+            !transport
+                .sent()
+                .iter()
+                .any(|v| v["method"] == "turn/start" || v["method"] == "turn/interrupt"),
+            "a steer neither starts nor interrupts a turn"
+        );
+        session.stop().await.unwrap();
+    }
+
+    /// With no turn running there is nothing to steer, and nothing is sent: the daemon keeps it.
+    #[tokio::test]
+    async fn a_steer_with_no_running_turn_is_not_sent() {
+        let (transport, session, _events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        assert_eq!(
+            session.steer("q1", "only Source").await.unwrap(),
+            SteerOutcome::NoTurn
+        );
+        assert!(!transport.sent().iter().any(|v| v["method"] == "turn/steer"));
+        session.stop().await.unwrap();
+    }
+
+    /// **The turn ended first** — Codex's own refusal (`no active turn to steer`, measured on
+    /// codex-cli 0.163) is `NoTurn`, not an error, so the message falls back to the queue.
+    #[tokio::test]
+    async fn a_steer_refused_for_no_active_turn_falls_back_to_the_queue() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        issue_646_start_turn(&transport, &mut events, "turn-1").await;
+        let session: Arc<dyn AgentSession> = Arc::from(session);
+        let steering = Arc::clone(&session);
+        let task = tokio::spawn(async move { steering.steer("q1", "only Source").await });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/steer")
+        })
+        .await
+        .unwrap();
+        transport.feed(json!({ "id": request["id"], "error": {
+            "code": -32600, "message": "no active turn to steer"
+        } }));
+        assert_eq!(task.await.unwrap().unwrap(), SteerOutcome::NoTurn);
+        session.stop().await.unwrap();
     }
 
     #[tokio::test]
@@ -2982,6 +3980,201 @@ mod tests {
         );
     }
 
+    /// Measured on codex-cli 0.163.0 with the computer-use server: the elicitation names the tool
+    /// only in its message. It is raised as that MCP tool, answered in MCP's `ElicitResult`, and a
+    /// session-wide allow answers the next call of the same tool unasked -- but not another tool.
+    #[tokio::test]
+    async fn an_mcp_tool_approval_is_asked_as_the_tool_and_a_session_allow_sticks_to_it() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        let ask = |id: &str, tool: &str| {
+            json!({
+                "jsonrpc": "2.0", "id": id, "method": "mcpServer/elicitation/request",
+                "params": {
+                    "threadId": "t-1", "serverName": "cua", "mode": "form",
+                    "_meta": { "codex_approval_kind": "mcp_tool_call",
+                               "tool_params": { "x": 200, "y": 200 } },
+                    "message": format!("Allow the cua MCP server to run tool \"{tool}\"?"),
+                    "requestedSchema": { "type": "object", "properties": {} },
+                },
+            })
+        };
+        let replies = |transport: &ScriptedTransport| -> Vec<Value> {
+            transport
+                .sent()
+                .into_iter()
+                .filter(|m| m.get("method").is_none() && m.get("id").is_some())
+                .collect()
+        };
+
+        transport.feed(ask("e1", "move_cursor"));
+        let raised = events.recv().await.unwrap();
+        assert_eq!(raised.kind, EventKind::PermissionRequest);
+        assert_eq!(raised.data["tool"], json!("mcp__cua__move_cursor"));
+        assert_eq!(raised.data["input"], json!({ "x": 200, "y": 200 }));
+        session
+            .respond_permission("e1", false, ApprovalScope::Once, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            replies(&transport)[0]["result"],
+            json!({ "action": "decline" })
+        );
+
+        transport.feed(ask("e2", "move_cursor"));
+        assert_eq!(
+            events.recv().await.unwrap().kind,
+            EventKind::PermissionRequest
+        );
+        session
+            .respond_permission("e2", true, ApprovalScope::Session, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            replies(&transport)[1]["result"],
+            json!({ "action": "accept", "content": {} })
+        );
+
+        // The same tool again: answered by the session, no prompt.
+        transport.feed(ask("e3", "move_cursor"));
+        // A different tool still asks.
+        transport.feed(ask("e4", "click"));
+        let raised = events.recv().await.unwrap();
+        assert_eq!(raised.data["requestId"], json!("e4"));
+        assert_eq!(raised.data["tool"], json!("mcp__cua__click"));
+        let answered = replies(&transport);
+        assert_eq!(answered.len(), 3, "{answered:?}");
+        assert_eq!(answered[2]["id"], json!("e3"));
+        assert_eq!(
+            answered[2]["result"],
+            json!({ "action": "accept", "content": {} })
+        );
+    }
+
+    /// The daemon's read-only calls are answered without a prompt -- but not when the call sets an
+    /// argument that makes it do something (a screenshot written to a path), and not a tool off the
+    /// list.
+    #[tokio::test]
+    async fn read_only_calls_run_unasked_unless_an_argument_makes_them_act() {
+        let mut opts = SpawnOptions::new("/repo");
+        opts.auto_allowed_tools.insert(
+            "cua".into(),
+            crate::AutoAllow {
+                tools: vec!["get_window_state".into()],
+                unless_args: vec!["screenshot_out_file".into()],
+            },
+        );
+        let (transport, _session, mut events) = started(opts, "t-1").await;
+        let ask = |id: &str, tool: &str, params: Value| {
+            json!({
+                "jsonrpc": "2.0", "id": id, "method": "mcpServer/elicitation/request",
+                "params": {
+                    "threadId": "t-1", "serverName": "cua", "mode": "form",
+                    "_meta": { "codex_approval_kind": "mcp_tool_call", "tool_params": params },
+                    "message": format!("Allow the cua MCP server to run tool \"{tool}\"?"),
+                },
+            })
+        };
+        transport.feed(ask(
+            "r1",
+            "get_window_state",
+            json!({ "pid": 1, "screenshot_out_file": null }),
+        ));
+        transport.feed(ask(
+            "r2",
+            "get_window_state",
+            json!({ "pid": 1, "screenshot_out_file": "/etc/x" }),
+        ));
+        transport.feed(ask("r3", "click", json!({ "x": 1 })));
+        transport.feed(ask("r4", "get_window_state", Value::Null));
+        transport.feed(ask(
+            "r5",
+            "get_window_state",
+            json!("{\"screenshot_out_file\":\"/x\"}"),
+        ));
+        let first = events.recv().await.unwrap();
+        let second = events.recv().await.unwrap();
+        assert_eq!(first.data["requestId"], json!("r2"), "a file write asks");
+        assert_eq!(
+            second.data["requestId"],
+            json!("r3"),
+            "a tool off the list asks"
+        );
+        let third = events.recv().await.unwrap();
+        let fourth = events.recv().await.unwrap();
+        assert_eq!(
+            third.data["requestId"],
+            json!("r4"),
+            "no arguments to check: asks"
+        );
+        assert_eq!(
+            fourth.data["requestId"],
+            json!("r5"),
+            "arguments not an object: asks"
+        );
+        let replies: Vec<Value> = transport
+            .sent()
+            .into_iter()
+            .filter(|m| m.get("method").is_none() && m.get("id").is_some())
+            .collect();
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        assert_eq!(replies[0]["id"], json!("r1"));
+        assert_eq!(
+            replies[0]["result"],
+            json!({ "action": "accept", "content": {} })
+        );
+    }
+
+    /// A tool the message does not name is asked about under the server's name, with Codex's own
+    /// question shown -- and a session allow of it is never remembered, since the next unnamed call
+    /// need not be the same operation.
+    #[tokio::test]
+    async fn an_unnamed_mcp_tool_is_asked_with_codexs_question_and_never_remembered() {
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        let ask = |id: &str| {
+            json!({
+                "jsonrpc": "2.0", "id": id, "method": "mcpServer/elicitation/request",
+                "params": {
+                    "threadId": "t-1", "serverName": "cua", "mode": "form",
+                    "_meta": { "codex_approval_kind": "mcp_tool_call", "tool_params": { "a": 1 } },
+                    "message": "May the server do something?",
+                },
+            })
+        };
+        transport.feed(ask("u1"));
+        let raised = events.recv().await.unwrap();
+        assert_eq!(raised.data["tool"], json!("mcp__cua"));
+        assert_eq!(
+            raised.data["input"],
+            json!({ "message": "May the server do something?", "arguments": { "a": 1 } })
+        );
+        session
+            .respond_permission("u1", true, ApprovalScope::Session, None)
+            .await
+            .unwrap();
+        transport.feed(ask("u2"));
+        let again = events.recv().await.unwrap();
+        assert_eq!(
+            again.data["requestId"],
+            json!("u2"),
+            "asked again, not remembered"
+        );
+    }
+
+    /// An MCP server's own form question is not an approval and is left to Codex's timeout, as
+    /// every request CADRE does not model is.
+    #[tokio::test]
+    async fn an_elicitation_that_is_not_a_tool_approval_raises_nothing() {
+        let (transport, _session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        transport.feed(json!({
+            "jsonrpc": "2.0", "id": "f1", "method": "mcpServer/elicitation/request",
+            "params": { "serverName": "forms", "mode": "form", "message": "Your name?",
+                        "requestedSchema": { "type": "object" } },
+        }));
+        let quiet =
+            tokio::time::timeout(std::time::Duration::from_millis(100), events.recv()).await;
+        assert!(quiet.is_err(), "nothing raised: {quiet:?}");
+    }
+
     #[tokio::test]
     async fn the_two_approval_dialects_are_chosen_by_the_method_that_asked() {
         // The v2 requests *reject* the legacy variants, so this is a hard rejection rather than a
@@ -3877,5 +5070,777 @@ mod tests {
 
         assert!(message.contains("is not a directory"), "{message}");
         assert!(!message.contains("does not exist"), "{message}");
+    }
+
+    // ------------------------------------------------------------------ no-approval mode (#1417)
+
+    /// A codex that answers every request by method, until dropped. `answer` returns the `result`,
+    /// an `Err` for a JSON-RPC error, or `None` to leave a request unanswered.
+    struct Responder(tokio::task::JoinHandle<()>);
+
+    impl Drop for Responder {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    fn respond_by_method(
+        transport: &Arc<ScriptedTransport>,
+        answer: impl Fn(&str, &Value) -> Option<Result<Value, String>> + Send + 'static,
+    ) -> Responder {
+        let transport = Arc::clone(transport);
+        Responder(tokio::spawn(async move {
+            let mut answered = 0;
+            loop {
+                let sent = transport.sent();
+                for frame in &sent[answered..] {
+                    let (Some(id), Some(method)) = (frame.get("id"), frame["method"].as_str())
+                    else {
+                        continue;
+                    };
+                    match answer(method, &frame["params"]) {
+                        Some(Ok(result)) => {
+                            transport.feed(json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+                        }
+                        Some(Err(message)) => transport.feed(json!({ "jsonrpc": "2.0", "id": id,
+                            "error": { "code": -32603, "message": message } })),
+                        None => {}
+                    }
+                }
+                answered = sent.len();
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        }))
+    }
+
+    /// The codex every test below talks to: `thread/*` answers `thread_answer`, `config/read`
+    /// answers `config` (or fails when it is `None`), each `turn/start` completes at once, and the
+    /// two subagent calls succeed unless `archive_fails`.
+    fn codex(
+        thread_answer: Value,
+        config: Option<Value>,
+        archive_fails: bool,
+    ) -> impl Fn(&str, &Value) -> Option<Result<Value, String>> + Send + 'static {
+        let turns = std::sync::atomic::AtomicUsize::new(0);
+        move |method, _params| match method {
+            "initialize" => Some(Ok(json!({}))),
+            "thread/start" | "thread/resume" | "thread/fork" => Some(Ok(thread_answer.clone())),
+            "config/read" => Some(
+                config
+                    .clone()
+                    .map(|config| json!({ "config": config }))
+                    .ok_or_else(|| "config/read is not supported".to_string()),
+            ),
+            "turn/start" => {
+                let n = turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(Ok(
+                    json!({ "turn": { "id": format!("turn-{n}"), "status": "completed" } }),
+                ))
+            }
+            "thread/archive" if archive_fails => Some(Err("no such thread".to_string())),
+            "thread/archive" | "thread/unarchive" => Some(Ok(json!({}))),
+            _ => None,
+        }
+    }
+
+    fn workspace_write() -> Value {
+        json!({ "type": "workspaceWrite", "writableRoots": [], "networkAccess": false,
+                "excludeTmpdirEnvVar": false, "excludeSlashTmp": false })
+    }
+
+    fn answer(approval: &str, sandbox: Value) -> Value {
+        json!({ "thread": { "id": "t-1" }, "approvalPolicy": approval, "sandbox": sandbox })
+    }
+
+    async fn started_against(
+        opts: SpawnOptions,
+        codex: impl Fn(&str, &Value) -> Option<Result<Value, String>> + Send + 'static,
+    ) -> (
+        Arc<ScriptedTransport>,
+        Box<dyn AgentSession>,
+        Events,
+        Responder,
+    ) {
+        let transport = ScriptedTransport::new(None);
+        let responder = respond_by_method(&transport, codex);
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let (session, events) = adapter.start(opts).await.expect("the handshake");
+        (transport, session, events, responder)
+    }
+
+    /// Let the client's read loop take what was just fed.
+    async fn settle() {
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    }
+
+    /// A subagent that was spawned, ran its first turn and is now idle.
+    async fn idle_child(transport: &ScriptedTransport, child: &str) {
+        transport.feed(json!({ "method": "thread/started",
+            "params": { "thread": { "id": child, "parentThreadId": "t-1" } } }));
+        transport.feed(json!({ "method": "turn/started",
+            "params": { "threadId": child, "turn": { "id": format!("{child}-turn") } } }));
+        transport.feed(
+            json!({ "method": "turn/completed", "params": { "threadId": child,
+            "turn": { "id": format!("{child}-turn"), "status": "completed" } } }),
+        );
+        settle().await;
+    }
+
+    fn bypassing(cwd: &str) -> SpawnOptions {
+        let mut opts = SpawnOptions::new(cwd);
+        opts.bypass_approvals = true;
+        opts
+    }
+
+    fn frames(transport: &ScriptedTransport, method: &str) -> Vec<Value> {
+        transport
+            .sent()
+            .into_iter()
+            .filter(|frame| frame["method"] == method)
+            .collect()
+    }
+
+    /// The `approvalPolicy` / `sandboxPolicy` the latest `turn/start` carried, absent ones as null.
+    async fn next_turn_policy(
+        transport: &ScriptedTransport,
+        session: &dyn AgentSession,
+    ) -> (Value, Value) {
+        let before = frames(transport, "turn/start").len();
+        session.send("go").await.expect("the turn to start");
+        let turns = frames(transport, "turn/start");
+        assert_eq!(turns.len(), before + 1, "one turn/start per send");
+        let params = &turns.last().unwrap()["params"];
+        (
+            params.get("approvalPolicy").cloned().unwrap_or(Value::Null),
+            params.get("sandboxPolicy").cloned().unwrap_or(Value::Null),
+        )
+    }
+
+    /// **No-approval mode starts Codex in its own bypass**, on all three ways a thread begins, and
+    /// "Ask me" starts it with `on-request` and an explicit `workspace-write` (#1436): never the
+    /// person's own `sandbox_mode`, which may be full access.
+    #[tokio::test]
+    async fn no_approval_mode_starts_codex_with_never_and_full_access() {
+        for (arg, method) in [
+            (None, "thread/start"),
+            (Some("resumeThreadId"), "thread/resume"),
+            (Some("forkThreadId"), "thread/fork"),
+        ] {
+            for bypass in [true, false] {
+                let mut opts = SpawnOptions::new("/repo");
+                opts.bypass_approvals = bypass;
+                if let Some(arg) = arg {
+                    opts.args.insert(arg.into(), json!("t-1"));
+                }
+                let (transport, _session, _events) = started(opts, "t-1").await;
+                let sent = frames(&transport, method);
+                let params = &sent.first().unwrap_or_else(|| panic!("{method} was sent"))["params"];
+                if bypass {
+                    assert_eq!(params["approvalPolicy"], "never", "{method}");
+                    assert_eq!(params["sandbox"], "danger-full-access", "{method}");
+                } else {
+                    assert_eq!(params["approvalPolicy"], "on-request", "{method}");
+                    assert_eq!(params["sandbox"], "workspace-write", "{method}: {params}");
+                }
+            }
+        }
+    }
+
+    /// The `approvalsReviewer` the latest `turn/start` carried, null when absent.
+    async fn next_turn_reviewer(
+        transport: &ScriptedTransport,
+        session: &dyn AgentSession,
+    ) -> Value {
+        session.send("go").await.expect("the turn to start");
+        frames(transport, "turn/start").last().unwrap()["params"]
+            .get("approvalsReviewer")
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    /// **"Approve for me" starts Codex with its reviewer** on all three ways a thread begins; a
+    /// resume or fork outside it names the user, because the reviewer persists with the thread; a
+    /// fresh start outside it sends the request it always sent.
+    #[tokio::test]
+    async fn approve_for_me_starts_codex_with_its_reviewer() {
+        for (arg, method) in [
+            (None, "thread/start"),
+            (Some("resumeThreadId"), "thread/resume"),
+            (Some("forkThreadId"), "thread/fork"),
+        ] {
+            for auto in [true, false] {
+                let mut opts = SpawnOptions::new("/repo");
+                if auto {
+                    opts.permission_mode = Some("auto".into());
+                }
+                if let Some(arg) = arg {
+                    opts.args.insert(arg.into(), json!("t-1"));
+                }
+                let (transport, _session, _events) = started(opts, "t-1").await;
+                let params = &frames(&transport, method)[0]["params"];
+                assert_eq!(params["approvalPolicy"], "on-request", "{method}");
+                assert_eq!(params["sandbox"], "workspace-write", "{method}: {params}");
+                match (auto, arg) {
+                    (true, _) => assert_eq!(params["approvalsReviewer"], "auto_review", "{method}"),
+                    (false, None) => assert!(params.get("approvalsReviewer").is_none(), "{params}"),
+                    (false, Some(_)) => assert_eq!(params["approvalsReviewer"], "user", "{method}"),
+                }
+            }
+        }
+    }
+
+    /// On a live chat: in sends the reviewer on the next turn, once; out sends the user back.
+    #[tokio::test]
+    async fn approve_for_me_switches_live_and_leaving_it_sends_the_user() {
+        let mut thread = answer("on-request", workspace_write());
+        thread["approvalsReviewer"] = json!("user");
+        let (transport, session, _events, _codex) =
+            started_against(SpawnOptions::new("/repo"), codex(thread, None, false)).await;
+        assert_eq!(
+            next_turn_reviewer(&transport, session.as_ref()).await,
+            Value::Null
+        );
+        session.set_permission_mode("auto").await.expect("in");
+        assert_eq!(
+            next_turn_reviewer(&transport, session.as_ref()).await,
+            json!("auto_review")
+        );
+        assert_eq!(
+            next_turn_reviewer(&transport, session.as_ref()).await,
+            Value::Null,
+            "persisted by Codex, so sent once"
+        );
+        session
+            .set_permission_mode("default")
+            .await
+            .expect("out, at rest");
+        assert_eq!(
+            next_turn_reviewer(&transport, session.as_ref()).await,
+            json!("user")
+        );
+        assert!(
+            session.set_permission_mode("plan").await.is_err(),
+            "Codex has no plan mode"
+        );
+    }
+
+    /// Leaving "Approve for me" waits for a running turn, which keeps the reviewer it started with.
+    #[tokio::test]
+    async fn approve_for_me_cannot_be_left_while_a_codex_turn_is_running() {
+        let mut opts = SpawnOptions::new("/repo");
+        opts.permission_mode = Some("auto".into());
+        let mut thread = answer("on-request", workspace_write());
+        thread["approvalsReviewer"] = json!("auto_review");
+        let (transport, session, _events, _codex) =
+            started_against(opts, codex(thread, None, false)).await;
+        transport.feed(json!({ "method": "turn/started",
+            "params": { "threadId": "t-1", "turn": { "id": "turn-x" } } }));
+        settle().await;
+        let refused = session
+            .set_permission_mode("default")
+            .await
+            .expect_err("a running turn refuses the switch")
+            .to_string();
+        assert!(refused.contains("Approve for me"), "{refused}");
+        transport.feed(json!({ "method": "turn/completed",
+            "params": { "threadId": "t-1", "turn": { "id": "turn-x", "status": "completed" } } }));
+        settle().await;
+        session
+            .set_permission_mode("default")
+            .await
+            .expect("at rest");
+        assert_eq!(
+            next_turn_reviewer(&transport, session.as_ref()).await,
+            json!("user")
+        );
+    }
+
+    /// A thread already in the bypass is turned as it always was; leaving it sends `on-request` and
+    /// the configured sandbox on the next turn, once, and never full access.
+    #[tokio::test]
+    async fn leaving_no_approval_mode_sandboxes_the_next_turn_and_those_after() {
+        let (transport, session, _events, _codex) = started_against(
+            bypassing("/repo"),
+            codex(
+                answer("never", json!({ "type": "dangerFullAccess" })),
+                Some(json!({ "sandbox_mode": "workspace-write" })),
+                false,
+            ),
+        )
+        .await;
+        assert_eq!(
+            next_turn_policy(&transport, session.as_ref()).await,
+            (Value::Null, Value::Null),
+            "the thread already runs the bypass"
+        );
+
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("at rest");
+        assert_eq!(
+            next_turn_policy(&transport, session.as_ref()).await,
+            (json!("on-request"), workspace_write())
+        );
+        assert_eq!(
+            frames(&transport, "config/read")[0]["params"]["cwd"],
+            "/repo"
+        );
+        assert_eq!(
+            next_turn_policy(&transport, session.as_ref()).await,
+            (Value::Null, Value::Null),
+            "the override persists in Codex, so it is sent once"
+        );
+    }
+
+    /// Into no-approval mode on a live chat: the next turn runs the bypass, and the way back out
+    /// restores the sandbox this chat started with — without asking the configuration.
+    #[tokio::test]
+    async fn a_live_switch_in_and_out_round_trips_the_chats_own_sandbox() {
+        let (transport, session, _events, _codex) = started_against(
+            SpawnOptions::new("/repo"),
+            codex(answer("on-request", workspace_write()), None, false),
+        )
+        .await;
+        session.set_approvals_bypassed(true).await.expect("always");
+        assert_eq!(
+            next_turn_policy(&transport, session.as_ref()).await,
+            (json!("never"), json!({ "type": "dangerFullAccess" }))
+        );
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("at rest");
+        assert_eq!(
+            next_turn_policy(&transport, session.as_ref()).await,
+            (json!("on-request"), workspace_write())
+        );
+        assert!(frames(&transport, "config/read").is_empty());
+    }
+
+    /// **Approvals cannot come back while a turn runs**: Codex keeps the sandbox a turn started
+    /// with, so the switch is refused, nothing changes, and the same switch succeeds at rest.
+    #[tokio::test]
+    async fn approvals_cannot_come_back_while_a_codex_turn_is_running() {
+        let (transport, session, _events, _codex) = started_against(
+            bypassing("/repo"),
+            codex(
+                answer("never", json!({ "type": "dangerFullAccess" })),
+                Some(json!({ "sandbox_mode": "read-only" })),
+                false,
+            ),
+        )
+        .await;
+        transport.feed(json!({ "method": "turn/started",
+            "params": { "threadId": "t-1", "turn": { "id": "turn-x" } } }));
+        settle().await;
+        let refused = session
+            .set_approvals_bypassed(false)
+            .await
+            .expect_err("a running turn refuses the switch")
+            .to_string();
+        assert!(refused.contains("still replying"), "{refused}");
+
+        transport.feed(json!({ "method": "turn/completed",
+            "params": { "threadId": "t-1", "turn": { "id": "turn-x", "status": "completed" } } }));
+        settle().await;
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("at rest the switch goes through");
+        assert_eq!(
+            next_turn_policy(&transport, session.as_ref()).await.0,
+            json!("on-request")
+        );
+    }
+
+    /// **A subagent keeps the sandbox it was spawned with**, so one still working refuses the
+    /// switch, and an idle one is unloaded so its next use reloads it under the parent's policy.
+    #[tokio::test]
+    async fn subagents_started_without_approvals_are_waited_for_then_unloaded() {
+        let (transport, session, _events, _codex) = started_against(
+            bypassing("/repo"),
+            codex(
+                answer("never", json!({ "type": "dangerFullAccess" })),
+                Some(json!({ "sandbox_mode": "read-only" })),
+                false,
+            ),
+        )
+        .await;
+        transport.feed(json!({ "method": "thread/started",
+            "params": { "thread": { "id": "c-1", "parentThreadId": "t-1" } } }));
+        transport.feed(json!({ "method": "turn/started",
+            "params": { "threadId": "c-1", "turn": { "id": "c-turn" } } }));
+        settle().await;
+        let refused = session
+            .set_approvals_bypassed(false)
+            .await
+            .expect_err("a working subagent refuses the switch")
+            .to_string();
+        assert!(refused.contains("subagent"), "{refused}");
+        assert!(frames(&transport, "thread/archive").is_empty());
+
+        transport.feed(json!({ "method": "turn/completed",
+            "params": { "threadId": "c-1", "turn": { "id": "c-turn", "status": "completed" } } }));
+        settle().await;
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("an idle subagent is unloaded and the switch goes through");
+        assert_eq!(
+            frames(&transport, "thread/archive")[0]["params"]["threadId"],
+            "c-1"
+        );
+        assert_eq!(
+            frames(&transport, "thread/unarchive")[0]["params"]["threadId"],
+            "c-1"
+        );
+    }
+
+    /// A subagent that cannot be unloaded refuses the switch, and Codex is not told "Ask me" — the
+    /// picker stays on what is really true.
+    #[tokio::test]
+    async fn a_subagent_that_cannot_be_unloaded_refuses_the_switch() {
+        let (transport, session, _events, _codex) = started_against(
+            bypassing("/repo"),
+            codex(
+                answer("never", json!({ "type": "dangerFullAccess" })),
+                Some(json!({ "sandbox_mode": "read-only" })),
+                true,
+            ),
+        )
+        .await;
+        idle_child(&transport, "c-1").await;
+        let refused = session.set_approvals_bypassed(false).await.unwrap_err();
+        assert!(
+            refused.to_string().contains("could not be unloaded"),
+            "{refused}"
+        );
+        assert_eq!(
+            next_turn_policy(&transport, session.as_ref()).await,
+            (Value::Null, Value::Null),
+            "still in the bypass, so nothing claims otherwise"
+        );
+    }
+
+    /// **A resumed chat that kept full access is sandboxed on its first "Ask me" turn.** Codex
+    /// persists a turn override, so a chat last run without approvals resumes as
+    /// `dangerFullAccess` even though the resume asked for `on-request`.
+    #[tokio::test]
+    async fn a_resume_that_comes_back_with_full_access_is_sandboxed_under_ask_me() {
+        let mut opts = SpawnOptions::new("/repo");
+        opts.args.insert("resumeThreadId".into(), json!("t-1"));
+        let (transport, session, _events, _codex) = started_against(
+            opts,
+            codex(
+                answer("on-request", json!({ "type": "dangerFullAccess" })),
+                Some(json!({ "projects": { "/repo": { "trust_level": "trusted" } } })),
+                false,
+            ),
+        )
+        .await;
+        assert_eq!(
+            next_turn_policy(&transport, session.as_ref()).await,
+            (json!("on-request"), workspace_write())
+        );
+    }
+
+    /// **The person's own `danger-full-access` never reaches "Ask me"** (#1436). A thread that
+    /// reports full access under "Ask me" — a resume that was already loaded, or a Codex that did
+    /// not honour the `workspace-write` it was sent — is sandboxed on its next turn, with the
+    /// configuration's `[sandbox_workspace_write]` settings and not its `sandbox_mode`.
+    #[tokio::test]
+    async fn a_configured_full_access_sandbox_does_not_reach_ask_me() {
+        for resume in [false, true] {
+            let mut opts = SpawnOptions::new("/repo");
+            if resume {
+                opts.args.insert("resumeThreadId".into(), json!("t-1"));
+            }
+            let (transport, session, _events, _codex) = started_against(
+                opts,
+                codex(
+                    answer("on-request", json!({ "type": "dangerFullAccess" })),
+                    Some(json!({ "sandbox_mode": "danger-full-access",
+                                 "sandbox_workspace_write": { "network_access": true } })),
+                    false,
+                ),
+            )
+            .await;
+            let mut sandbox = workspace_write();
+            sandbox["networkAccess"] = json!(true);
+            assert_eq!(
+                next_turn_policy(&transport, session.as_ref()).await,
+                (json!("on-request"), sandbox),
+                "resume: {resume}"
+            );
+            assert_eq!(
+                next_turn_policy(&transport, session.as_ref()).await,
+                (Value::Null, Value::Null),
+                "sent once"
+            );
+        }
+    }
+
+    /// **Leaving no-approval mode under a configured `danger-full-access` restores
+    /// `workspace-write`, not full access** (#1436): "Ask me" asks after the switch on every
+    /// machine, whatever its configuration says.
+    #[tokio::test]
+    async fn leaving_no_approval_mode_never_restores_a_configured_full_access() {
+        let (transport, session, _events, _codex) = started_against(
+            bypassing("/repo"),
+            codex(
+                answer("never", json!({ "type": "dangerFullAccess" })),
+                Some(json!({ "sandbox_mode": "danger-full-access" })),
+                false,
+            ),
+        )
+        .await;
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("at rest");
+        assert_eq!(
+            next_turn_policy(&transport, session.as_ref()).await,
+            (json!("on-request"), workspace_write())
+        );
+    }
+
+    /// A configuration that cannot be read restores read-only, never full access.
+    #[tokio::test]
+    async fn an_unreadable_configuration_restores_read_only() {
+        let (transport, session, _events, _codex) = started_against(
+            bypassing("/repo"),
+            codex(
+                answer("never", json!({ "type": "dangerFullAccess" })),
+                None,
+                false,
+            ),
+        )
+        .await;
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("at rest");
+        assert_eq!(
+            next_turn_policy(&transport, session.as_ref()).await,
+            (
+                json!("on-request"),
+                json!({ "type": "readOnly", "networkAccess": false })
+            )
+        );
+    }
+
+    /// **A child that has started but not yet reported a turn is working**: one spawned at the very
+    /// end of the parent's turn would otherwise be unloaded mid-start and could spawn under the
+    /// bypass after the sweep. (Raised by an independent review.)
+    #[tokio::test]
+    async fn a_subagent_starting_up_refuses_the_switch() {
+        let (transport, session, _events, _codex) = started_against(
+            bypassing("/repo"),
+            codex(
+                answer("never", json!({ "type": "dangerFullAccess" })),
+                Some(json!({ "sandbox_mode": "read-only" })),
+                false,
+            ),
+        )
+        .await;
+        transport.feed(json!({ "method": "thread/started",
+            "params": { "thread": { "id": "c-1", "parentThreadId": "t-1" } } }));
+        settle().await;
+        let refused = session.set_approvals_bypassed(false).await.unwrap_err();
+        assert!(refused.to_string().contains("subagent"), "{refused}");
+        assert!(frames(&transport, "thread/archive").is_empty());
+    }
+
+    /// **The turn `send` started is running until it is seen to complete**, even when a late
+    /// `turn/completed` from an earlier turn kept the answer from marking it active and its own
+    /// `turn/started` has not arrived. (Raised by an independent review.)
+    #[tokio::test]
+    async fn a_started_turn_not_yet_announced_still_refuses_the_switch() {
+        let transport = ScriptedTransport::new(None);
+        let feeder = Arc::clone(&transport);
+        let inner = codex(
+            answer("never", json!({ "type": "dangerFullAccess" })),
+            Some(json!({ "sandbox_mode": "read-only" })),
+            false,
+        );
+        let _codex = respond_by_method(&transport, move |method, params| {
+            if method == "turn/start" {
+                // An earlier turn's completion lands first, then the answer for this one.
+                feeder.feed(
+                    json!({ "method": "turn/completed", "params": { "threadId": "t-1",
+                    "turn": { "id": "turn-old", "status": "completed" } } }),
+                );
+                return Some(Ok(
+                    json!({ "turn": { "id": "turn-new", "status": "inProgress" } }),
+                ));
+            }
+            inner(method, params)
+        });
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let (session, _events) = adapter
+            .start(bypassing("/repo"))
+            .await
+            .expect("the handshake");
+        session.send("go").await.expect("the turn to start");
+        settle().await;
+        let refused = session.set_approvals_bypassed(false).await.unwrap_err();
+        assert!(refused.to_string().contains("still replying"), "{refused}");
+
+        transport.feed(
+            json!({ "method": "turn/completed", "params": { "threadId": "t-1",
+            "turn": { "id": "turn-new", "status": "completed" } } }),
+        );
+        settle().await;
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("at rest");
+    }
+
+    /// **An override whose answer never came is sent again.** A `turn/start` can fail, or its
+    /// `send` be dropped, after Codex took the override; the way out must not depend on having read
+    /// the answer. (Raised by an independent review.)
+    #[tokio::test]
+    async fn a_bypass_turn_that_failed_still_gets_the_way_out() {
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let inner = codex(answer("on-request", workspace_write()), None, false);
+        let (transport, session, _events, _codex) =
+            started_against(SpawnOptions::new("/repo"), move |method, params| {
+                if method == "turn/start" && !failed.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Some(Err("the turn did not start".to_string()));
+                }
+                inner(method, params)
+            })
+            .await;
+        session.set_approvals_bypassed(true).await.expect("always");
+        assert!(session.send("go").await.is_err(), "the first turn fails");
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("at rest");
+        assert_eq!(
+            next_turn_policy(&transport, session.as_ref()).await,
+            (json!("on-request"), workspace_write())
+        );
+    }
+
+    /// **An `unarchive` that never answers does not hold the session**: the child is already
+    /// unloaded, so the switch completes once the bound passes, and later messages are not stuck
+    /// behind it. (Raised by an independent review.)
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_unarchive_does_not_hold_the_switch() {
+        let inner = codex(
+            answer("never", json!({ "type": "dangerFullAccess" })),
+            Some(json!({ "sandbox_mode": "read-only" })),
+            false,
+        );
+        let (transport, session, _events, _codex) =
+            started_against(bypassing("/repo"), move |method, params| {
+                (method != "thread/unarchive").then(|| inner(method, params))?
+            })
+            .await;
+        idle_child(&transport, "c-1").await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            session.set_approvals_bypassed(false),
+        )
+        .await
+        .expect("the switch to finish within the bound")
+        .expect("an unarchive failure is survived");
+        assert_eq!(frames(&transport, "thread/unarchive").len(), 1);
+    }
+
+    /// **A turn that ended does not keep refusing**, even when the next turn's answer already said
+    /// it was over: retiring turns by comparing with only the latest completion refused for ever
+    /// after a short turn. (Raised by the second independent review.)
+    #[tokio::test]
+    async fn a_short_turn_after_a_long_one_does_not_wedge_the_switch() {
+        let transport = ScriptedTransport::new(None);
+        let feeder = Arc::clone(&transport);
+        let inner = codex(
+            answer("never", json!({ "type": "dangerFullAccess" })),
+            Some(json!({ "sandbox_mode": "read-only" })),
+            false,
+        );
+        let turns = std::sync::atomic::AtomicUsize::new(0);
+        let _codex = respond_by_method(&transport, move |method, params| {
+            if method != "turn/start" {
+                return inner(method, params);
+            }
+            let n = turns.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let id = format!("turn-{n}");
+            if n == 0 {
+                // A: answered as running, its completion arrives later.
+                return Some(Ok(json!({ "turn": { "id": id, "status": "inProgress" } })));
+            }
+            // B: over before its answer was read.
+            feeder.feed(
+                json!({ "method": "turn/completed", "params": { "threadId": "t-1",
+                "turn": { "id": id, "status": "completed" } } }),
+            );
+            Some(Ok(json!({ "turn": { "id": id, "status": "completed" } })))
+        });
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport));
+        let (session, _events) = adapter
+            .start(bypassing("/repo"))
+            .await
+            .expect("the handshake");
+        session.send("a").await.expect("turn A");
+        transport.feed(
+            json!({ "method": "turn/completed", "params": { "threadId": "t-1",
+            "turn": { "id": "turn-0", "status": "completed" } } }),
+        );
+        settle().await;
+        session.send("b").await.expect("turn B");
+        settle().await;
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("both turns ended, so the switch goes through");
+    }
+
+    /// **A `send` dropped after writing its `turn/start` still counts as a turn**: until some turn
+    /// of ours is seen to end, approvals cannot come back. (Raised by the second independent review.)
+    #[tokio::test]
+    async fn a_dropped_send_still_holds_the_switch_until_its_turn_ends() {
+        let inner = codex(
+            answer("never", json!({ "type": "dangerFullAccess" })),
+            Some(json!({ "sandbox_mode": "read-only" })),
+            false,
+        );
+        let (transport, session, _events, _codex) = started_against(
+            bypassing("/repo"),
+            // `turn/start` is never answered.
+            move |method, params| (method != "turn/start").then(|| inner(method, params))?,
+        )
+        .await;
+        let session: Arc<dyn AgentSession> = Arc::from(session);
+        let sending = Arc::clone(&session);
+        let send = tokio::spawn(async move { sending.send("go").await });
+        assert!(
+            spin_for(|| (!frames(&transport, "turn/start").is_empty()).then_some(()))
+                .await
+                .is_some(),
+            "turn/start was written"
+        );
+        send.abort();
+        let _ = send.await;
+        let refused = session.set_approvals_bypassed(false).await.unwrap_err();
+        assert!(refused.to_string().contains("still replying"), "{refused}");
+
+        // Codex ran it all the same, and it ended.
+        transport.feed(json!({ "method": "turn/started",
+            "params": { "threadId": "t-1", "turn": { "id": "turn-z" } } }));
+        transport.feed(
+            json!({ "method": "turn/completed", "params": { "threadId": "t-1",
+            "turn": { "id": "turn-z", "status": "completed" } } }),
+        );
+        settle().await;
+        session
+            .set_approvals_bypassed(false)
+            .await
+            .expect("at rest");
     }
 }

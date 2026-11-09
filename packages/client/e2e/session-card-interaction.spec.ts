@@ -37,7 +37,7 @@ test("the session hover panel accepts keyboard focus and returns it on Escape", 
   await page.keyboard.press("Escape");
   await expect(card).toHaveCount(0);
   await expect(row).toBeFocused();
-  // Restoring focus must not start another 700ms opening countdown.
+  // Restoring focus must not open the card again.
   await page.waitForTimeout(800);
   await expect(card).toHaveCount(0);
 });

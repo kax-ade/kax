@@ -123,15 +123,17 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: '1.96.0'
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
+          # See ci.yml's first rust-cache step: on a self-hosted machine the bin cleanup deletes rustup.
+          cache-bin: false
           workspaces: crates
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
 
@@ -372,7 +374,21 @@ jobs:
           # The lockfile, if one is committed, is deliberately bypassed: a pinned tree is the thing
           # this job exists to look past.
           npm install --omit=optional --no-audit --no-fund
-          npm install --omit=optional --no-audit --no-fund --no-save "@anthropic-ai/claude-agent-sdk@latest"
+          # `--omit=optional` keeps the SDK's bundled ~220 MB `claude` out
+          # (`test/no-bundled-binary.test.mjs`), but it also drops rollup's native binding, which
+          # rollup ships the same way - and vitest then cannot start ("Cannot find module
+          # @rollup/rollup-linux-x64-gnu", runs 37130056539 and 37307898211: this step had never
+          # passed). So the binding for this platform is named explicitly, at the version the
+          # installed rollup asks for, in the same command as the SDK: a second install command
+          # would prune the other's `--no-save` package.
+          rollup_native=$(node -e '
+            const deps = require("./node_modules/rollup/package.json").optionalDependencies ?? {};
+            const stem = `@rollup/rollup-${process.platform}-${process.arch}`;
+            const name = [`${stem}-gnu`, `${stem}-msvc`, stem].find((n) => n in deps);
+            if (!name) { console.error(`rollup lists no native package for ${stem}`); process.exit(1); }
+            console.log(`${name}@${deps[name]}`);
+          ') || exit 1
+          npm install --omit=optional --no-audit --no-fund --no-save "@anthropic-ai/claude-agent-sdk@latest" "$rollup_native"
           sdk=$(node -p "require('./node_modules/@anthropic-ai/claude-agent-sdk/package.json').version")
           cli=$("${CADRE_CLAUDE_PATH:-claude}" --version 2>&1 | tr -d '\r')
           echo "SDK $sdk against $cli against $CADRE_CLAUDE_PATH"

@@ -6,6 +6,7 @@ import { AppProvider } from "../react/context.js";
 import { claudeSession, seedSession } from "../scenarios/seed.js";
 import { PluginWidgetLayer } from "./PluginWidgetLayer.js";
 import { resetPluginRegistry, setMachinePlugins } from "../workbench/pluginRegistry.js";
+import { BUNDLED_PLUGINS_PRESENT } from "../test-support/bundledPlugins.js";
 
 const targets = vi.hoisted(() => [] as { pluginId: string; machineId?: string; sessionId?: string }[]);
 vi.mock("../workbench/pluginPane.js", () => ({
@@ -18,7 +19,7 @@ vi.mock("../workbench/pluginPane.js", () => ({
 
 afterEach(() => { targets.length = 0; resetPluginRegistry(); });
 
-it("mounts an app-level widget once and keeps its host through a chat switch", () => {
+it.skipIf(!BUNDLED_PLUGINS_PRESENT)("mounts an app-level widget once and keeps its host through a chat switch", () => {
   const store = createSessionStore();
   store.getState().setMachines([{ machineId: "m1", name: "Mac", online: true, capabilities: [], lastSeenAt: "" }]);
   store.getState().setPluginInstalled("cadre.desktop-pet", true);
@@ -47,7 +48,7 @@ it("mounts an app-level widget once and keeps its host through a chat switch", (
   whose roster has the package is somewhere to read it from; the active session's machine still
   wins when it has the package too.
 */
-it("reads a widget's document from a machine that has its package when no chat names one", () => {
+it.skipIf(!BUNDLED_PLUGINS_PRESENT)("reads a widget's document from a machine that has its package when no chat names one", () => {
   const pet = { manifest: { id: "cadre.desktop-pet" }, enabled: true } as never;
   const store = createSessionStore();
   store.getState().setPluginInstalled("cadre.desktop-pet", true);
@@ -65,7 +66,7 @@ it("reads a widget's document from a machine that has its package when no chat n
   expect((targets.at(-1) as { rosterMachineId?: string }).rosterMachineId).toBe("m2");
 });
 
-it("hides a disabled app widget without uninstalling it and restores it on Enable", () => {
+it.skipIf(!BUNDLED_PLUGINS_PRESENT)("hides a disabled app widget without uninstalling it and restores it on Enable", () => {
   const store = createSessionStore();
   store.getState().setPluginInstalled("cadre.desktop-pet", true);
   const { container } = render(<AppProvider value={{ store, controller: {} as Controller }}><PluginWidgetLayer /></AppProvider>);

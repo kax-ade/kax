@@ -23,9 +23,9 @@
  * implementations, so callers pass nothing.
  */
 
-import type { RecoveryStatusResponse } from "@cadre/protocol";
+import type { DeviceKind, RecoveryStatusResponse } from "@cadre/protocol";
 import { openRootWithPassword, sealRootWithPassword, signingKeyMatchesPublicKey, type RecoveryCodeWrap } from "@cadre/crypto";
-import { relayAuthenticate, relayKeyProof } from "@cadre/transport/client";
+import { relayAuthenticate, withKeyBindingProof } from "@cadre/transport/client";
 import { issueDeviceCert } from "../crypto/device-cert.js";
 import {
   buildProvisioning as realBuildProvisioning,
@@ -107,6 +107,7 @@ export interface EnrolmentDeps {
    */
   registerDevice: (
     relayUrl: string, token: string, keys: { publicKey: string; secretKey: string }, fetchImpl: typeof fetch,
+    kind?: DeviceKind,
   ) => Promise<DeviceInfoResponse>;
   fetchDevices: (relayUrl: string, token: string, fetchImpl: typeof fetch) => Promise<DeviceInfoResponse[]>;
   getRecoveryStatus: typeof realGetRecoveryStatus;
@@ -116,8 +117,21 @@ export interface EnrolmentDeps {
   postRecoveryWrap: typeof realPostRecoveryWrap;
 }
 
+/**
+ * The `DeviceKind` a GUI target registers as. Read from the runtime platform, not from the
+ * `CADRE_TARGET` define: the phone entry is built in every mode and picks its platform itself, so
+ * the define does not say whether this page is a desktop window, a browser tab or the phone app.
+ */
+export function deviceKindFor(platformKind: string): DeviceKind {
+  if (platformKind === "web") return "web";
+  if (platformKind === "capacitor") return "mobile";
+  return "desktop";
+}
+
 export interface EnrolmentInput {
   relayUrl: string;
+  /** What this device registers as; `"desktop"` when absent. See {@link deviceKindFor}. */
+  deviceKind?: DeviceKind;
   token: string;
   userId: string;
   displayName: string;
@@ -139,11 +153,12 @@ export interface EnrolmentInput {
 /**
  * Where the chain stopped, and what the UI owes the user as a result.
  *
- * Three outcomes rather than a boolean because each needs a different screen: a code to write
- * down once, a code to type in, or nothing at all.
+ * Three outcomes because each needs a different screen: a code to type in, nothing at all, or --
+ * only when the password could not be made to unlock the root -- a code to write down.
  */
 export type Enrolment =
   | { kind: "complete"; server: JoinedServer }
+  /** Only when the root could not be sealed to the password: see `enrolDevice`. */
   | { kind: "show-recovery-code"; server: JoinedServer; recoveryCode: string }
   | { kind: "needs-recovery-code"; server: JoinedServer; token: string; status: RecoveryStatusResponse };
 
@@ -154,13 +169,16 @@ async function readError(response: Response, fallback: string): Promise<string> 
 
 export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
   return {
-    registerDevice: async (relayUrl, token, keys) => {
-      const proof = await relayKeyProof(relayUrl, keys.publicKey, keys.secretKey, fetchImpl);
-      const res = await fetchImpl(`${relayUrl}/auth/devices`, {
+    registerDevice: async (relayUrl, token, keys, _fetch, kind = "desktop") => {
+      // #995 §2: the proof is over the `device-register` transcript, with one bare-nonce retry for
+      // a relay that predates it.
+      const res = await withKeyBindingProof(relayUrl, keys, "device-register", fetchImpl, (proof) => fetchImpl(`${relayUrl}/auth/devices`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({ publicKey: keys.publicKey, kind: "desktop", name: "desktop", proof }),
-      });
+        // The name doubles as the label `DeviceApprovals` shows (`name || kind`), so it says what
+        // kind of device this is rather than staying "desktop" for a browser tab or a phone.
+        body: JSON.stringify({ publicKey: keys.publicKey, kind, name: kind, proof }),
+      }));
       // Translated inside the call, never at module scope: this is the sentence the sign-in dialog
       // shows when the relay sends no `error` field of its own.
       if (!res.ok) {
@@ -380,7 +398,7 @@ export async function enrolDevice(
   deps: EnrolmentDeps = defaultDeps(),
   fetchImpl: typeof fetch = fetch,
 ): Promise<Enrolment> {
-  const device = await deps.registerDevice(input.relayUrl, input.token, input.keys, fetchImpl);
+  const device = await deps.registerDevice(input.relayUrl, input.token, input.keys, fetchImpl, input.deviceKind);
   if (!device.deviceId) throw new Error("device registration did not return a device id");
 
   const server: JoinedServer = {
@@ -410,8 +428,14 @@ export async function enrolDevice(
      * relay's answer is not proof the old root is worthless, so this refuses rather than choosing.
      */
     if (server.usk || server.recoverySecretKey) throw new Error(ROOT_ALREADY_HELD);
-    // First join of this server anywhere. Mint the material and hand back the code, which
-    // exists in memory exactly once and is never retrievable again.
+    /*
+     * First join of this server anywhere. The root is still minted and provisioned -- device
+     * certificates and archive wraps verify against it -- but the recovery code is **not shown**
+     * (#980). Every workspace is trusted, so a device that loses the root still reads live sessions
+     * through relay-held keys, and the root is sealed to the account password right here so the
+     * next machine unlocks with the password alone. A user who wants a code can still make one in
+     * Account settings (Regenerate recovery code), which re-wraps this same root.
+     */
     const material = await deps.buildProvisioning({
       deviceId: server.deviceId ?? "",
       devicePublicKey: server.publicKey,
@@ -433,8 +457,26 @@ export async function enrolDevice(
       recoverySecretKey: material.recoverySecretKey,
       recoveryPublicKey: material.recoveryPublicKey,
     };
+    /*
+     * The code is skipped **only** once the password wrap is stored. Without it this device would
+     * be the root's sole holder, and losing it would leave no way back: the code is the only other
+     * copy, and it exists in memory once. So a missing password, or a relay that refused the wrap,
+     * falls back to showing the code (Codex review of #980 PR 3).
+     */
+    let wrapped = false;
+    if (input.password) {
+      try {
+        await deps.adoptPasswordWrap(provisioned, input.password, fetchImpl);
+        wrapped = true;
+      } catch {
+        wrapped = false;
+      }
+    }
     await certify(provisioned, input.token, deps, fetchImpl);
-    return { kind: "show-recovery-code", recoveryCode: material.recoveryCode, server: provisioned };
+    if (!wrapped) {
+      return { kind: "show-recovery-code", recoveryCode: material.recoveryCode, server: provisioned };
+    }
+    return { kind: "complete", server: provisioned };
   }
 
   const withPublicKey: JoinedServer = dropAStaleInheritedRoot(

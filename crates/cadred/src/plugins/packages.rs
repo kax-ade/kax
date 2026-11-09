@@ -2346,7 +2346,11 @@ mod tests {
 
     #[test]
     fn the_real_bundled_manifests_load_through_the_generated_type() {
-        let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        let Some(plugins) = crate::plugins::test_support::plugins_checkout(
+            "the_real_bundled_manifests_load_through_the_generated_type",
+        ) else {
+            return;
+        };
         let mut ids = Vec::new();
         for entry in std::fs::read_dir(&plugins).unwrap().flatten() {
             let manifest = entry.path().join("manifest.json");
@@ -2368,6 +2372,11 @@ mod tests {
                 // it — the assertion is what caught the pin, which is the job it is here for.
                 "cadre.core",
                 "cadre.desktop-pet",
+                "cadre.game-build",
+                "cadre.game-design",
+                "cadre.game-ideas",
+                "cadre.game-library",
+                "cadre.game-preview",
                 "cadre.gear-zero-assets",
                 "cadre.gear-zero-help",
                 "cadre.gear-zero-sync",
@@ -2376,7 +2385,22 @@ mod tests {
                 "cadre.github",
                 "cadre.gitlab",
                 "cadre.godot-play",
+                // **Fourteen since the Perforce plugin**, the git panel's sibling for a depot.
+                "cadre.perforce",
+                "cadre.phone-check",
+                "cadre.project-coordinator",
                 "cadre.ui-studio",
+                // **Twenty-four since the Unreal family** (AlayaGear/gear-cadre-plugins#15).
+                "cadre.unreal-assets",
+                "cadre.unreal-build",
+                "cadre.unreal-content-audit",
+                "cadre.unreal-crash-triage",
+                "cadre.unreal-datatable",
+                "cadre.unreal-farm",
+                "cadre.unreal-insights",
+                "cadre.unreal-live",
+                "cadre.unreal-project",
+                "cadre.unreal-test",
                 "cadre.zero-theme"
             ]
         );

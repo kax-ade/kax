@@ -16,7 +16,7 @@
 //! owned [`EventStream`] that is moved into exactly one pump task. Nothing observable changes; what
 //! it buys is that "who drains the events" is answered by the type rather than by convention.
 
-use cadre_protocol::lifecycle::InterruptOutcome;
+use cadre_protocol::lifecycle::{InterruptOutcome, SteerOutcome};
 use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -178,6 +178,8 @@ pub struct SpawnOptions {
     /// `cadre_adapter::SpawnOptions::permission_mode`; `None` means pass no flag, which is what
     /// every mode CADRE answers itself resolves to.
     pub permission_mode: Option<String>,
+    /// CADRE's no-approval mode. See `cadre_adapter::SpawnOptions::bypass_approvals` (#1417).
+    pub bypass_approvals: bool,
     pub env: BTreeMap<String, String>,
     pub mcp_servers: BTreeMap<String, McpServerConfig>,
     pub cols: Option<i64>,
@@ -185,9 +187,16 @@ pub struct SpawnOptions {
     /// The CADRE session this launch is for. `None` where a launch has no session (a probe, a
     /// harvest) or the caller predates the field.
     pub session_id: Option<String>,
+    /// Same-machine continuation account custody, supplied by the daemon rather than vendor args.
+    pub provider_account_source: Option<String>,
     /// The session was started over the local socket, so by this machine's owner. What decides
     /// whether the agent is offered plugin tools, which run with owner authority (spec 2026-10-16).
     pub owner_local: bool,
+    /// Trusted internal owner action may use a native login without receiving session tools.
+    /// Never populated from vendor arguments or unverified client input.
+    pub native_account_authorized: bool,
+    /// Daemon-created plan/idea turn with the fixed no-tools CLI fence; never supplied by wire args.
+    pub tool_free_planning: bool,
 }
 
 /// The event stream half of a started agent. Drained by exactly one pump task.
@@ -202,6 +211,15 @@ pub struct StartedAgent {
 #[async_trait::async_trait]
 pub trait AgentSession: Send + Sync {
     async fn send(&self, text: &str) -> Result<(), AgentError>;
+
+    /// Internal vision input. The default refuses instead of substituting text paths/captions.
+    /// Kept vendor-neutral: the daemon has no dependency on cadre-adapter.
+    async fn send_pngs(&self, text: &str, images: &[&[u8]]) -> Result<(), AgentError> {
+        let _ = (text, images);
+        Err(AgentError::new(
+            "this adapter cannot submit inline PNG image inputs",
+        ))
+    }
 
     async fn respond_permission(
         &self,
@@ -229,6 +247,36 @@ pub trait AgentSession: Send + Sync {
         ))
     }
 
+    /// A restart would reuse a protected coding-provider account. It requires the machine owner
+    /// even when a collaborator owns or controls this particular session.
+    fn requires_native_account_owner(&self) -> bool {
+        false
+    }
+
+    /// Explicit context operations default to a refusal on unsupported adapters.
+    fn can_compact(&self) -> bool {
+        false
+    }
+    fn can_read_quota(&self) -> bool {
+        false
+    }
+    async fn compact(&self) -> Result<(), AgentError> {
+        Err(AgentError::new("this agent cannot compact context"))
+    }
+    /// Adapters with an operation gate recheck this after acquiring it.
+    async fn compact_authorized(
+        &self,
+        authorized: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), AgentError> {
+        if !authorized() {
+            return Err(AgentError::new("context operation is no longer authorized"));
+        }
+        self.compact().await
+    }
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, AgentError> {
+        Err(AgentError::new("this agent cannot report provider quota"))
+    }
+
     /// Ask the vendor for this session's MCP roster again, republishing it as an `mcp_status`.
     ///
     /// **Defaults to a refusal**, which is also the capability advertisement — the same shape
@@ -250,6 +298,14 @@ pub trait AgentSession: Send + Sync {
     }
 
     async fn stop(&self) -> Result<(), AgentError>;
+
+    /// Wait for an observed operating-system child exit. A kill request or event EOF is not
+    /// evidence. Drivers without a reaper fail closed.
+    async fn wait_for_exit(&self) -> Result<(), AgentError> {
+        Err(AgentError::new(
+            "the adapter cannot confirm native process exit",
+        ))
+    }
 
     /// The vendor's own session/thread id, once the agent knows it. Names the transcript to resume,
     /// and is what discovery deduplicates on.
@@ -330,6 +386,13 @@ pub trait AgentSession: Send + Sync {
         ))
     }
 
+    /// No-approval mode switched on or off for this live session. The default succeeds and does
+    /// nothing, because the gate in `state.rs` answers for every agent. See
+    /// `cadre_adapter::AgentSession::set_approvals_bypassed`, which this seam mirrors (#1417).
+    async fn set_approvals_bypassed(&self, _bypassed: bool) -> Result<(), AgentError> {
+        Ok(())
+    }
+
     /// Set the reasoning effort for the next turn and those after it. See
     /// `cadre_adapter::AgentSession::set_effort`, which this seam mirrors.
     async fn set_effort(&self, _effort: &str) -> Result<(), AgentError> {
@@ -343,6 +406,21 @@ pub trait AgentSession: Send + Sync {
         Err(AgentError::new(
             "this session cannot interrupt a running turn",
         ))
+    }
+
+    /// See `cadre_adapter::AgentSession::can_steer`. `false` keeps today's queue.
+    fn can_steer(&self) -> bool {
+        false
+    }
+
+    /// See `cadre_adapter::AgentSession::steer`. `NoTurn` keeps the message queued.
+    async fn steer(&self, _steer_id: &str, _text: &str) -> Result<SteerOutcome, AgentError> {
+        Ok(SteerOutcome::NoTurn)
+    }
+
+    /// See `cadre_adapter::AgentSession::unsteer`. `Ok(true)` when withdrawn unread.
+    async fn unsteer(&self, _steer_id: &str) -> Result<bool, AgentError> {
+        Ok(false)
     }
 
     /// Stop every subagent and workflow, background ones included. The session-level Stop calls

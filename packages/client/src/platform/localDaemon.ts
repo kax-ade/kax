@@ -9,6 +9,7 @@
  * `null` on the web platform: there is no local process to manage, and callers must handle that
  * rather than assume a desktop host.
  */
+import type { LoopbackCredentials } from "@cadre/transport/client";
 
 /** Mirrors the engine's `DaemonErrorKind`. Kept as a string union so an unknown kind still renders. */
 export type DaemonStatusState = "running" | "stopped" | "starting" | "failed";
@@ -35,6 +36,11 @@ export interface DaemonStatus {
   state: DaemonStatusState;
   url: string;
   canStart?: boolean;
+  /**
+   * On a `stopped` status: the last daemon here left its lock behind, so it died rather than being
+   * stopped (#1368). The app restarts an engine only on this. Absent from an older CLI.
+   */
+  uncleanExit?: boolean;
   /**
    * False for a daemon this app session did not start — notably one a contributor launched with
    * `cadre up`. The UI must not offer Stop for those; it shows where to stop it instead.
@@ -151,6 +157,14 @@ export interface MirrorSetting {
   changed?: boolean;
 }
 
+export interface SandboxStatus {
+  enabled: boolean;
+  ready: boolean;
+  runtime?: string | null;
+  reason?: string | null;
+  windowsSetupRequired?: boolean;
+}
+
 /**
  * What `cadre machine add --json` answers: this machine's new relay identity.
  *
@@ -201,12 +215,21 @@ export interface LocalDaemon {
    * that lock records, so an arbitrary `daemonUrl` - a user setting - is never handed this user's
    * capability. `null` covers "no daemon", "no lock" and "not that daemon" alike, and every one of
    * them dials without a token and is refused by a daemon that wants one.
+   *
+   * The lock's boot nonce comes with it (#995 §1): the transport hands the token only to a listener
+   * that proves it holds it, and the nonce is how a daemon that predates that proof is recognised.
    */
-  loopbackToken(url: string): Promise<string | null>;
+  loopbackToken(url: string): Promise<LoopbackCredentials | null>;
   /** Read the mirror switch. Works with no daemon running - it is a file, not a process. */
   mirror(): Promise<MirrorSetting>;
   /** Write it. Rejects rather than reporting success when the engine refuses the write. */
   setMirror(enabled: boolean): Promise<MirrorSetting>;
+  /** Read whether the agent process sandbox is available on this machine. */
+  sandbox?(): Promise<SandboxStatus>;
+  /** Run the one-time elevated Windows sandbox setup. */
+  setupSandbox?(): Promise<void>;
+  /** Remove the shared Windows sandbox account and network filters through UAC. */
+  uninstallSandbox?(): Promise<void>;
   /**
    * Enrol this machine on a relay so the user's own hardware appears in the workspace roster (#51).
    *
@@ -264,6 +287,15 @@ export function createTauriLocalDaemon(): LocalDaemon {
   const exec = async (args: string[], timeoutMs?: number): Promise<ExecResult> =>
     invoke<ExecResult>("cadre_exec", { args, timeoutMs });
 
+  const successful = async (args: string[], what: string, timeoutMs?: number): Promise<ExecResult> => {
+    const result = await exec(args, timeoutMs);
+    if (result.timedOut) throw new Error(`${what} timed out`);
+    if (result.code !== 0) {
+      throw new Error(result.stderr.trim() || result.stdout.trim() || `${what} failed`);
+    }
+    return result;
+  };
+
   const portArgs = (port?: number) => (port === undefined ? [] : ["--port", String(port)]);
 
   // Every verb is asked for --json; the human-readable form exists for the terminal, not for us.
@@ -306,13 +338,22 @@ export function createTauriLocalDaemon(): LocalDaemon {
     async loopbackToken(url) {
       // Deliberately not routed through `parseJson`: a missing lock is `Ok(None)` on the Rust side,
       // and that is a normal answer here, not a failure to render.
-      return invoke<string | null>("cadre_loopback_token", { url });
+      return invoke<LoopbackCredentials | null>("cadre_loopback_token", { url });
     },
     mirror() {
       return readMirror([]);
     },
     setMirror(enabled) {
       return readMirror([enabled ? "on" : "off"]);
+    },
+    async sandbox() {
+      return parseJson<SandboxStatus>(await exec(["sandbox", "status", "--json"]), "sandbox status");
+    },
+    async setupSandbox() {
+      await successful(["sandbox", "setup"], "sandbox setup", 180_000);
+    },
+    async uninstallSandbox() {
+      await successful(["sandbox", "uninstall"], "sandbox uninstall", 180_000);
     },
     async machineAdd(input) {
       // `invoke` rejects with the command's `Err` string, which is the CLI's own stderr sentence -- so

@@ -431,6 +431,48 @@ export type CadreSentPayload = { fullText: string; injected: { kind: string; cha
  */
 export type CadreMentions = MentionRef[];
 
+/**
+ * An image or file a turn or a tool result carried that its event did not: what an archive's
+ * portable transcript adds (`crypto/portable-transcript.ts`, `PortableAttachment`) — a pasted
+ * image, a tool's screenshot, a generated picture. Exactly one of `base64` and `missing` is set:
+ * the bytes, or why the archive does not hold them.
+ *
+ * A named shape like the rest of this file's, read through {@link attachmentsOf}, so a malformed
+ * entry is dropped here rather than reaching a renderer.
+ */
+export type CadreAttachment = {
+  /** The bytes' SHA-256 when the archive saw them: stable, so it is what a renderer keys on. */
+  readonly id?: string;
+  readonly mediaType: string;
+  readonly name?: string;
+  readonly size?: number;
+  readonly base64?: string;
+  readonly missing?: string;
+};
+
+/** `data.attachments`, keeping only well-formed entries; `undefined` when none are. */
+export function attachmentsOf(d: Record<string, unknown>): readonly CadreAttachment[] | undefined {
+  const raw = d["attachments"];
+  if (!Array.isArray(raw)) return undefined;
+  const out: CadreAttachment[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const a = entry as Record<string, unknown>;
+    if (typeof a["mediaType"] !== "string" || a["mediaType"].length === 0) continue;
+    const base64 = typeof a["base64"] === "string" ? a["base64"] : undefined;
+    const missing = typeof a["missing"] === "string" && a["missing"].length > 0 ? a["missing"].slice(0, 32) : undefined;
+    if ((base64 === undefined) === (missing === undefined)) continue;
+    out.push({
+      ...(typeof a["id"] === "string" && /^[0-9a-f]{64}$/.test(a["id"]) ? { id: a["id"] } : {}),
+      mediaType: a["mediaType"].slice(0, 100),
+      ...(typeof a["name"] === "string" && a["name"].length > 0 ? { name: a["name"].slice(0, 200) } : {}),
+      ...(typeof a["size"] === "number" && Number.isFinite(a["size"]) && a["size"] >= 0 ? { size: a["size"] } : {}),
+      ...(base64 === undefined ? { missing: missing as string } : { base64 }),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /** `toolName` for a tool result whose `tool_call` never arrived - the name is genuinely unknown. */
 export const UNKNOWN_TOOL_NAME = "unknown";
 
@@ -444,7 +486,9 @@ type ToolCallPartDraft = {
   argsText: string;
   result?: unknown;
   isError?: boolean;
-  providerMetadata?: { readonly [provider: string]: { readonly [key: string]: boolean | number | readonly CodexCommand[] } };
+  providerMetadata?: {
+    readonly [provider: string]: { readonly [key: string]: boolean | number | readonly CodexCommand[] | readonly CadreAttachment[] };
+  };
 };
 
 /**
@@ -456,8 +500,13 @@ type ToolCallPartDraft = {
  * negative — a result inserted ahead of its call — is not a duration and is dropped.
  */
 function stampOutcome(part: ToolCallPartDraft, d: Record<string, unknown>, callTs: string | undefined, resultTs: string): void {
-  const meta: Record<string, boolean | number | readonly CodexCommand[]> = { ...(part.providerMetadata?.["cadre"] ?? {}) };
+  const meta: Record<string, boolean | number | readonly CodexCommand[] | readonly CadreAttachment[]> = {
+    ...(part.providerMetadata?.["cadre"] ?? {}),
+  };
   if (typeof d["exitCode"] === "number" && Number.isInteger(d["exitCode"])) meta["exitCode"] = d["exitCode"];
+  // A screenshot or generated picture an archive carried beside the result; `turnImages` draws it.
+  const attachments = attachmentsOf(d);
+  if (attachments !== undefined) meta["attachments"] = attachments;
   const wire = d["durationMs"];
   if (typeof wire === "number" && Number.isFinite(wire) && wire >= 0) meta["durationMs"] = wire;
   // The stamp gap is kept apart from the vendor's own figure: it is an estimate (it includes delivery),
@@ -1156,7 +1205,8 @@ function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, RoundCl
     const event = events[index]!;
     // No position in the conversation, so it can neither open a round nor close one. See below.
     if (event.seq === OUT_OF_BAND_SEQ) continue;
-    if (event.event.kind === "user_message") {
+    // A steer (#1443) was read inside the running round: it extends that round, it does not open one.
+    if (event.event.kind === "user_message" && dataOf(event).steer !== true) {
       if (open !== undefined && last !== undefined) ends.set(open, { endedAt: last, outcome: verdict });
       open = index;
       last = event.ts;
@@ -1176,6 +1226,33 @@ function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, RoundCl
   return ends;
 }
 
+/**
+ * The level of a request nobody was asked about, and of its answer (#1417).
+ *
+ * In no-approval mode CADRE's gate allows each request itself, and drawing the pair at `info` put
+ * two rows in the chat for every tool call — 670 rows over one session's 335 calls, burying the
+ * tool rows they were about. `debug` keeps them a level away rather than gone: the record still
+ * names whoever switched approvals off, and a reader who raises the level sees every one.
+ */
+const AUTOMATIC_LEVEL: LogLevel = "debug";
+
+/**
+ * The request ids the gate answered by itself, read off `approval_resolved`'s `automatic` flag.
+ *
+ * A pass of its own because the request comes *before* its answer, so the request's row cannot
+ * know it was automatic from what precedes it. Only `automatic: true` counts: a click, a stored
+ * rule, or an answer from a daemon that predates the flag all stay at `info`.
+ */
+function automaticallyApproved(events: readonly SessionEventMsg[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const event of events) {
+    if (event.event.kind !== "approval_resolved") continue;
+    const d = dataOf(event);
+    if (d.automatic === true && typeof d.requestId === "string") ids.add(d.requestId);
+  }
+  return ids;
+}
+
 /** What {@link roundEndStamps} knows about a round, keyed on the prompt's event index. */
 type RoundClose = { endedAt: string; outcome: CadreRoundOutcome | undefined };
 
@@ -1188,6 +1265,7 @@ export function eventsToMessages(
   // pass, so tool pairing and orphan detection see the same set the rows are built from.
   const events = allEvents.filter((event) => !isSubagentEvent(event));
   const nativeCommands = linkCodexCommands(events);
+  const automatic = automaticallyApproved(events);
   const out: ConverterMessage[] = [];
   const usedIds = new Set<string>();
   const usedToolCallIds = new Set<string>();
@@ -1347,8 +1425,14 @@ export function eventsToMessages(
       // A transcript delivered out of order can put a lower `ts` after a higher one; `at - previous`
       // is then negative and no gap divider is drawn, which is the right answer. A *day* divider
       // still is, because the day genuinely differs and saying so beats silence.
+      const dividerId = `cadre-time:${sessionId}:${event.seq}`;
+      // Two `seq` spaces can meet in one array (history pages, a cached copy, the live ring), and a
+      // second divider under an id already used would be a duplicate message key. Skipping it costs
+      // one separator; the id has to stay as it is, because `parseMessageId` reads the seq back out.
+      if (usedIds.has(dividerId)) return;
+      usedIds.add(dividerId);
       out.push(
-        dataMessage(`cadre-time:${sessionId}:${event.seq}`, DATA_PART.timeDivider, {
+        dataMessage(dividerId, DATA_PART.timeDivider, {
           at: event.ts,
           dayChanged,
         } satisfies CadreTimeDividerData),
@@ -1489,6 +1573,18 @@ export function eventsToMessages(
       }
 
       case "user_message": {
+        /*
+          **A steer is part of the turn it steered (#1443)**, logged where the agent read it — between
+          the tool calls it fell between. A user bubble would open a new round and split the turn in
+          two, so it is a labelled row inside the running one. Pushed past the level filter: these are
+          a person's words, not machinery a reader may choose to hide.
+        */
+        if (d.steer === true) {
+          out.push(dataMessage(id(), DATA_PART.log, logRow("info", "user_message", [
+            { key: "session.transcript.log.steer", values: { name: str(d.name) } },
+          ], { note: str(d.text) })));
+          break;
+        }
         separate(str(d.text));
         const author: CadreAuthor = { userId: str(d.userId), name: str(d.name) };
         const custom: Record<string, unknown> = { author };
@@ -1522,6 +1618,9 @@ export function eventsToMessages(
         if (Array.isArray(d.mentions) && d.mentions.length > 0) {
           custom["mentions"] = d.mentions as CadreMentions;
         }
+        // What the person pasted or attached, when an archive carried it (live turns have none).
+        const attachments = attachmentsOf(d);
+        if (attachments !== undefined) custom["attachments"] = attachments;
         /*
           **Who composed this turn, when nobody typed it.**
 
@@ -1637,8 +1736,11 @@ export function eventsToMessages(
         // Inert and informational. Approvals do not route through the runtime at all (§8.2): the
         // pinned `PermissionPrompt` bar owns them, so no `approval`/`interrupt` part is emitted -
         // that would create a second, inline approval channel we explicitly do not want.
+        //
+        // A request the gate answered by itself is filed at `debug` with its answer: see
+        // `automaticallyApproved`.
         emitLog(
-          logRow(levelOf(kind, d), kind, [
+          logRow(automatic.has(str(d.requestId)) ? AUTOMATIC_LEVEL : levelOf(kind, d), kind, [
             line("session.transcript.log.permissionRequest", { tool: str(d.tool, "tool") }),
           ], { body: bodyText(d.input) }),
         );
@@ -1651,7 +1753,7 @@ export function eventsToMessages(
         // attached is a real state (an auto-allow from a stored rule) and must not read as a bug.
         const who = str(d.name) || str(d.userId) || "?";
         emitLog(
-          logRow(levelOf(kind, d), kind, [
+          logRow(d.automatic === true ? AUTOMATIC_LEVEL : levelOf(kind, d), kind, [
             line(
               d.decision === "allow"
                 ? "session.transcript.log.approvalAllowed"

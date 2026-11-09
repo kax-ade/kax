@@ -1,6 +1,7 @@
 //! `plugin.call` for the Asset Studio: settle the identity, authorise, forward to the service.
 //!
-//! The daemon knows no Asset Studio domain. A call's `params` and the service's answer are
+//! Native subscription image methods run in Rust; other methods forward to the plugin service.
+//! A forwarded call's `params` and the service's answer are
 //! `serde_json::Value` and travel untouched, wrapped as `{ ok: true, value }` or
 //! `{ ok: false, error }` in `plugin.result` — the shape the upstream package's own client
 //! expects. Three methods are special because bytes are involved: `getProject` mints a preview
@@ -42,6 +43,16 @@ pub const CONTRIBUTIONS: [&str; 2] = [
 
 /// The verbs the service implements, and which of them spend disk, credit or history.
 pub const METHODS: &[&str] = &[
+    "sprite.targets",
+    "sprite.import",
+    "nativeImages.readiness",
+    "nativeImages.start",
+    "nativeImages.list",
+    "nativeImages.get",
+    "nativeImages.cancel",
+    "nativeImages.discard",
+    "nativeImages.read",
+    "nativeImages.place",
     "transfer.assemble",
     "resource.list",
     "resource.inspect",
@@ -52,6 +63,8 @@ pub const METHODS: &[&str] = &[
     "document.download",
     "document.save",
     "readiness",
+    "providerModels",
+    "estimate",
     "listProjects",
     "createProject",
     "getProject",
@@ -71,7 +84,15 @@ pub const METHODS: &[&str] = &[
     "download",
 ];
 const WRITE_METHODS: &[&str] = &[
+    "sprite.import",
+    "nativeImages.readiness",
+    "nativeImages.start",
+    "nativeImages.cancel",
+    "nativeImages.discard",
+    "nativeImages.place",
     "transfer.assemble",
+    // Spends nothing, but sends the owner's key to the provider: not for a read-only viewer.
+    "providerModels",
     "resource.save",
     "document.save",
     "createProject",
@@ -87,8 +108,21 @@ const WRITE_METHODS: &[&str] = &[
     "export",
     "exportPack",
 ];
-/// The three verbs that call a paid provider, and so the only ones handed a credential.
-const CREDENTIAL_METHODS: &[&str] = &["createAsset", "editAsset", "startOperation"];
+/// The verbs handed a credential: the three that call a paid provider, and the key check
+/// (`providerModels`), which asks the provider which models that key can call. Every one is a
+/// write, so a read-only caller never makes the daemon use the key.
+const CREDENTIAL_METHODS: &[&str] = &[
+    "createAsset",
+    "editAsset",
+    "startOperation",
+    "providerModels",
+];
+
+/// Whether `op` is handed the provider credential. Everything else sees only its presence.
+#[must_use]
+fn hands_credential(op: &str) -> bool {
+    CREDENTIAL_METHODS.contains(&op)
+}
 
 #[must_use]
 pub fn access_of(method: &str) -> FsAccess {
@@ -110,6 +144,10 @@ pub struct StudioConfig {
     pub credential_profile: String,
     pub max_bytes: u64,
     pub max_concurrent: u32,
+    /// The plugin's "ask above" setting, in USD, as the settings form stored it: a string, which
+    /// the service parses (and reads as 0, always ask, when it is not a number). Typed as a string
+    /// so a malformed value cannot fail this whole file's parse and reset every other setting.
+    pub confirm_above_usd: Option<String>,
 }
 
 impl Default for StudioConfig {
@@ -121,6 +159,7 @@ impl Default for StudioConfig {
             credential_profile: "OPENAI_API_KEY".into(),
             max_bytes: 20 * 1024 * 1024,
             max_concurrent: 2,
+            confirm_above_usd: None,
         }
     }
 }
@@ -158,6 +197,7 @@ pub struct Router {
 }
 
 struct Inner {
+    native_images: Arc<super::native_images::NativeImages>,
     authorizer: StudioAuthorizer,
     supervisor: Arc<Supervisor>,
     credentials: StudioCredentials,
@@ -202,6 +242,7 @@ impl Router {
         let state_dir = state_dir.into();
         Self {
             inner: Arc::new(Inner {
+                native_images: super::native_images::NativeImages::new(state_dir.clone()),
                 authorizer,
                 supervisor,
                 credentials: StudioCredentials::new(state_dir.clone()),
@@ -256,6 +297,7 @@ impl Router {
     /// The plugin was turned off: revoke every capability and stop the child. Files stay.
     pub fn disable(&self) {
         self.inner.supervisor.disable();
+        self.inner.native_images.disable();
         self.inner.tokens.revoke_all();
     }
 
@@ -356,6 +398,19 @@ impl Router {
             ));
         }
         let params = call.params.clone().unwrap_or(serde_json::Value::Null);
+        if method.starts_with("nativeImages.") {
+            return self
+                .inner
+                .native_images
+                .call(
+                    &caller.workspace.root,
+                    method,
+                    params,
+                    Arc::clone(&self.inner.supervisor),
+                    caller.generation,
+                )
+                .await;
+        }
         match method {
             "getProject" => self.get_project(caller, call, params).await,
             "resource.download" | "document.download" | "export" | "exportPack"
@@ -380,18 +435,29 @@ impl Router {
         params: serde_json::Value,
         blob: Vec<u8>,
     ) -> StudioResult<ServiceReply> {
+        crate::toolbox_custody::check(Path::new(&caller.workspace.root), &params)?;
         let config = StudioConfig::read(&self.inner.state_dir);
-        let secret = CREDENTIAL_METHODS
-            .contains(&op)
-            .then(|| self.inner.credentials.resolve(&config.credential_profile))
-            .flatten();
-        let present = secret.is_some()
-            || self
-                .inner
-                .credentials
-                .resolve(&config.credential_profile)
-                .is_some();
-        let body = serde_json::json!({ "config": config.for_service(present), "params": params });
+        let configured_secret = self.inner.credentials.resolve(&config.credential_profile);
+        let secret = if hands_credential(op) {
+            configured_secret.clone()
+        } else {
+            None
+        };
+        let mut service_config = config.for_service(configured_secret.is_some());
+        let revision = crate::gear_zero_api::digest(
+            &serde_json::to_vec(&(config, configured_secret.as_deref().map(str::trim))).unwrap(),
+        );
+        if params
+            .get("expectedProviderRevision")
+            .is_some_and(|expected| expected.as_str() != Some(revision.as_str()))
+        {
+            return Err(StudioError::recoverable(
+                "PROVIDER_CHANGED",
+                "The configured image provider or credential changed. Review the request again.",
+            ));
+        }
+        service_config["providerRevision"] = serde_json::json!(revision);
+        let body = serde_json::json!({"config":service_config,"params":params});
         self.inner
             .supervisor
             .call(
@@ -701,13 +767,47 @@ mod tests {
             .iter()
             .filter(|m| access_of(m) == FsAccess::Write)
             .count();
-        assert_eq!(writes, 15);
+        assert_eq!(writes, 22);
+        assert_eq!(access_of("sprite.targets"), FsAccess::Read);
+        assert_eq!(access_of("sprite.import"), FsAccess::Write);
+        assert!(!hands_credential("sprite.import"));
+        assert_eq!(access_of("nativeImages.start"), FsAccess::Write);
+        assert_eq!(access_of("nativeImages.read"), FsAccess::Read);
+        assert_eq!(access_of("nativeImages.place"), FsAccess::Write);
         assert_eq!(access_of("resource.list"), FsAccess::Read);
         assert_eq!(access_of("resource.save"), FsAccess::Write);
         assert_eq!(access_of("document.save"), FsAccess::Write);
         assert_eq!(access_of("download"), FsAccess::Read);
         assert_eq!(access_of("export"), FsAccess::Write);
         assert!(CREDENTIAL_METHODS.iter().all(|m| WRITE_METHODS.contains(m)));
+    }
+
+    #[test]
+    fn the_key_check_is_handed_the_key_as_a_write_and_the_estimate_is_not() {
+        assert!(METHODS.contains(&"providerModels"));
+        assert!(hands_credential("providerModels"));
+        assert_eq!(access_of("providerModels"), FsAccess::Write);
+        assert!(METHODS.contains(&"estimate"));
+        assert!(!hands_credential("estimate"));
+        assert_eq!(access_of("estimate"), FsAccess::Read);
+        assert!(!hands_credential("readiness"));
+    }
+
+    #[test]
+    fn the_ask_above_setting_reaches_the_service_and_a_bad_one_does_not_reset_the_rest() {
+        let dir =
+            std::env::temp_dir().join(format!("cadre-studio-threshold-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("cadre.asset-studio.json"),
+            r#"{"model":"gpt-image-2","confirmAboveUsd":"lots"}"#,
+        )
+        .unwrap();
+        let config = StudioConfig::read(&dir);
+        assert_eq!(config.model.as_deref(), Some("gpt-image-2"));
+        let wire = config.for_service(false);
+        assert_eq!(wire["confirmAboveUsd"], "lots");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

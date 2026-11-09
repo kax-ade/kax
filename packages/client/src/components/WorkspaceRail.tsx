@@ -1,30 +1,43 @@
 import { useState, type ReactNode } from "react";
-import { Monitor, Plus, Settings } from "lucide-react";
+import { Monitor, Pin, PinOff, Plus, Settings } from "lucide-react";
 import { usePlatform } from "../platform/context.js";
-import { useController, useSessionState } from "../react/context.js";
+import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import { initials } from "../lib/initials.js";
 import { useT } from "../i18n/index.js";
 import { selectRailServer, type ContextId, type PinnedWorkspace, type RelayContext } from "../store/context.js";
+import { NotificationInbox } from "./NotificationInbox.js";
 import { ServerMenu } from "./ServerMenu.js";
 import { WorkspaceDialog } from "./WorkspaceDialog.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
 import { useRemoteFeatures } from "./use-remote-features.js";
+import { Tooltip } from "./ui/tooltip.js";
+import { describeCombo } from "./SessionHeader.js";
+import { useRailHold } from "./chrome/RailHost.js";
+import { toggleRailAutoHide } from "./sessionSidebarToggle.js";
+import { onRailMouseDown } from "./chrome/DragSpacer.js";
+import { useWindowChrome } from "../platform/windowChrome.js";
 
 /**
  * Required, not optional: the settings button is rendered unconditionally, so a rail mounted
  * without a handler would be an enabled control that silently does nothing.
  */
-export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }) {
+export function WorkspaceRail({ onOpenSettings, openNotificationEditor }: { onOpenSettings: () => void; openNotificationEditor?: (sessionId: string) => Promise<unknown> }) {
   const t = useT();
   const platform = usePlatform();
   const controller = useController();
   const pinnedWorkspaces = useSessionState((s) => s.pinnedWorkspaces);
   const contexts = useSessionState((s) => s.contexts);
   const active = useSessionState((s) => s.active);
+  const railAutoHide = useSessionState((s) => s.workspaceRailAutoHide);
+  const railChord = useSessionState((s) => s.keybindings.toggleRailAutoHide);
+  const chrome = useWindowChrome();
+  const store = useStoreApi();
   const [addOpen, setAddOpen] = useState(false);
+  // An auto-hidden rail stays out while the workspace dialog it opened is up (`RailHost`).
+  useRailHold(addOpen);
   /*
-    Off (Settings › Experiments, the desktop default) leaves the rail as Local and Settings: no
+    Off (Settings › Experiments, the desktop default) keeps the rail local: no
     server corner, no `+`, no workspaces. Everything below the Local icon is a way to a server, and
     the first public release is local-only.
   */
@@ -68,7 +81,13 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
     you have (`org.workspaces`). Pins survive as the offline fallback only - see `workspacesOn`.
   */
   return (
-    <nav aria-label={t("project.workspaceRail.navAria")} className="flex w-[60px] shrink-0 flex-col items-center bg-card py-2 text-xs">
+    <nav
+      aria-label={t("project.workspaceRail.navAria")}
+      className="flex w-[60px] shrink-0 flex-col items-center bg-transparent py-2 text-xs"
+      // Its empty space moves the window (owner, 2026-10-28); a press on any control is left alone.
+      data-rail-drag={chrome.active ? "" : undefined}
+      onMouseDown={chrome.active ? (event) => onRailMouseDown(event, chrome.doubleClick) : undefined}
+    >
       {/* D6: desktop only - there is no direct-daemon mode to switch to in the web build. */}
       {platform.hasLocalDaemon ? (
         <>
@@ -122,10 +141,9 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
         create one there. Joining a *server* is the corner's job, below.
       */}
       {remote ? <div className="flex w-full shrink-0 flex-col items-center pt-3">
-        <button
+        <Tooltip label={t("project.workspaceRail.addWorkspaceTitle")} side="right"><button
           type="button"
           aria-label={t("project.workspaceRail.addWorkspaceAria")}
-          title={t("project.workspaceRail.addWorkspaceTitle")}
           // The dashed circle became a filled one, so the hover has to go *past* the resting fill:
           // `hover:bg-accent` on top of `bg-accent` is the same colour twice and the button would
           // stop acknowledging the pointer. Same 14% step the outline button variant takes.
@@ -133,7 +151,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           onClick={() => setAddOpen((open) => !open)}
         >
           <Plus className="h-4 w-4" aria-hidden />
-        </button>
+        </button></Tooltip>
       </div> : null}
       {remote && addOpen ? <WorkspaceDialog onClose={() => setAddOpen(false)} /> : null}
 
@@ -145,21 +163,47 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           which hid the one way in from every user who had not - a local-only user had no way to
           reach a server and no hint that servers existed. */}
       <div className="mt-auto flex w-full flex-col items-center pt-2">
+        <NotificationInbox openEditor={openNotificationEditor} />
         {remote ? (
           <>
             <ServerMenu />
             <div className="my-1.5 h-px w-8 bg-accent" />
           </>
         ) : null}
-        <button
-          type="button"
-          aria-label={t("project.workspaceRail.settingsAria")}
-          title={t("project.workspaceRail.settingsTitle")}
-          className={`flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
-          onClick={onOpenSettings}
+        {/*
+          The rail's own pin (frameless design, 2026-10-27, §6.1): auto-hide this column, or keep it
+          open once it has slid in over the chat list. A pin rather than a panel icon on purpose -
+          it is about how the rail *behaves*, and the panel icon now belongs to the chat-list toggle
+          beside the machine selector, so the two never look like the same control. The chat-list
+          toggle used to live here; it moved because a toggle parked on a column that can itself
+          auto-hide is a toggle nobody finds. `aria-pressed` is not used: the label already changes
+          with the state, and both together would announce it twice.
+        */}
+        <Tooltip
+          label={`${t(railAutoHide ? "project.workspaceRail.keepRailOpenTitle" : "project.workspaceRail.autoHideRailTitle")} (${describeCombo(railChord)})`}
+          side="right"
         >
-          <Settings className="h-4 w-4" aria-hidden />
-        </button>
+          <button
+            type="button"
+            aria-label={t(railAutoHide ? "project.workspaceRail.keepRailOpenAria" : "project.workspaceRail.autoHideRailAria")}
+            data-rail-pin
+            className={`mb-1 flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
+            // Through the chord's path, which moves focus out before this button is replaced.
+            onClick={() => toggleRailAutoHide(store)}
+          >
+            {railAutoHide ? <Pin className="h-4 w-4" aria-hidden /> : <PinOff className="h-4 w-4" aria-hidden />}
+          </button>
+        </Tooltip>
+        <Tooltip label={t("project.workspaceRail.settingsTitle")} side="right">
+          <button
+            type="button"
+            aria-label={t("project.workspaceRail.settingsAria")}
+            className={`flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground ${FOCUS_RING}`}
+            onClick={onOpenSettings}
+          >
+            <Settings className="h-4 w-4" aria-hidden />
+          </button>
+        </Tooltip>
       </div>
     </nav>
   );
@@ -207,7 +251,7 @@ function RailButton({
 }) {
   return (
     <div className="relative flex w-full justify-center">
-      {active ? <span className="absolute left-0 top-1/2 h-7 w-0.5 -translate-y-1/2 rounded-r bg-primary" aria-hidden /> : null}
+      {active ? <span className="absolute left-0 top-1/2 h-7 w-0.5 -translate-y-1/2 rounded-r bg-primary-ink" aria-hidden /> : null}
       <button
         type="button"
         aria-label={ariaLabel}

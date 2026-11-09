@@ -39,6 +39,9 @@ function scrollToTop(container: HTMLElement): void {
   Object.defineProperty(viewport, "scrollHeight", { value: 4000, configurable: true });
   Object.defineProperty(viewport, "clientHeight", { value: 400, configurable: true });
   Object.defineProperty(viewport, "scrollTop", { value: 0, configurable: true, writable: true });
+  // The reader's gesture, as a real scroll-up has one: a move away from the end with none behind it
+  // is a layout clamp, and the transcript puts it back (`readerIsScrolling` in `Transcript.tsx`).
+  fireEvent.wheel(viewport);
   fireEvent.scroll(viewport);
 }
 

@@ -10,6 +10,7 @@ import { MachinePermissionIcon } from "./MachinePermissionIcon.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "./relayOffline.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * **Whether this machine is on offer to anybody else** — one glyph on your own machine's row.
@@ -136,14 +137,10 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
   const hover = t(shared ? "machine.sharing.stopTitle" : "machine.sharing.startTitle");
   const Icon = shared ? Users : Lock;
   return (
-    <button
+    <Tooltip label={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : hover}><button
       type="button"
       aria-pressed={shared}
       aria-label={label}
-      // The outage explains itself where it is met. Kept as a `title` rather than replacing the
-      // label, because the label is what a screen reader reads and "start sharing" is still what
-      // this control is *for* - it is unavailable, not something else.
-      title={relayOffline ? t(RELAY_OFFLINE_TOOLTIP) : hover}
       // Folded in, never replacing: a switch the relay would refuse anyway must stay refused when
       // the relay comes back.
       disabled={busy || server === undefined || relayOffline}
@@ -155,7 +152,7 @@ export function MachineSharingToggle({ machineId, className }: { machineId: stri
       )}
     >
       <Icon className="h-3 w-3" aria-hidden />
-    </button>
+    </button></Tooltip>
   );
 }
 

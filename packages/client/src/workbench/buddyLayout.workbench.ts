@@ -14,8 +14,10 @@
 import type { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import {
   BUDDY_UNDIRECTED,
+  buddyStacked,
   createBuddyLayout,
   directBuddyOpens,
+  logicalGroupOrder,
   type BuddyEditor,
   type BuddyLayoutHandle,
   type BuddyMemoryStore,
@@ -34,6 +36,8 @@ import { MCP_PANE_TYPE_ID } from "./mcpColumn.js";
 import { PREVIEW_PLACEHOLDER_TYPE_ID, planPreviewToggle } from "./previewColumn.js";
 import { registerPreviewPane } from "./previewPane.js";
 import { installPreviewSplit } from "./splitGuard.js";
+import { installSessionTitleMenu } from "./sessionTitleMenu.js";
+import { t } from "../i18n/index.js";
 import { shellRefFromResource } from "./shellPane.js";
 import { subagentRefFromResource } from "./subagentPane.js";
 
@@ -124,8 +128,10 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   if (!isWorkbenchStarted()) {
     return { settled: async () => {}, enforcing: () => false, dispose: () => {} };
   }
-  const { getService, IEditorGroupsService, IEditorService, IFileService, GroupDirection, GroupsOrder } =
-    await import("@codingame/monaco-vscode-api");
+  const {
+    getService, IEditorGroupsService, IEditorService, IFileService, IContextKeyService, IConfigurationService,
+    GroupDirection, GroupOrientation, GroupsOrder,
+  } = await import("@codingame/monaco-vscode-api");
   const { URI: Uri } = await import("@codingame/monaco-vscode-api/vscode/vs/base/common/uri");
   const { CommandsRegistry } = await import(
     "@codingame/monaco-vscode-api/vscode/vs/platform/commands/common/commands"
@@ -137,6 +143,18 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   const groupsService = await getService(IEditorGroupsService);
   const editorService = await getService(IEditorService);
   const fileService = await getService(IFileService);
+  const contextKeys = await getService(IContextKeyService);
+  const configuration = await getService(IConfigurationService);
+  /*
+    **The Split Editor button's icon, and its menu's "Split Right/Down", follow this key** (VS Code
+    binds it to `workbench.editor.openSideBySideDirection`). Stacked, the previewer that button opens
+    goes *above* the chat, so a side-by-side icon would describe the wrong thing (owner,
+    2026-10-24). Buddy mode owns the layout, so it owns the key while it runs, and hands it back to
+    the setting when it stops.
+  */
+  const configuredVertically = (): boolean =>
+    configuration.getValue("workbench.editor.openSideBySideDirection") === "down";
+  const splitVertically = contextKeys.createKey<boolean>("splitEditorsVertically", configuredVertically());
   // The editor part restores its persisted layout during `initialize`; arranging
   // before that lands would move tabs the restore is about to bring back.
   await groupsService.mainPart.whenRestored;
@@ -150,8 +168,72 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
    */
   const byKey = new Map<string, { group: GroupLike; editor: EditorLike }>();
 
+  /** The editor area's width, `0` until it has been laid out. */
+  function editorWidth(): number {
+    return groupsService.mainPart.contentDimension.width;
+  }
+
+  /** Whether the editor area is narrow enough that the reference group goes on top of the chat. */
+  function wantStacked(): boolean {
+    return buddyStacked(editorWidth());
+  }
+
+  const holdsSession = (group: GroupLike): boolean =>
+    group.editors.some((editor) => sessionIdOf(editor) !== undefined);
+
+  /** A pair laid out top-to-bottom - buddy mode's stacking, or a pair the user arranged that way. */
+  function vertical(): boolean {
+    return groupsService.count === 2 && groupsService.orientation === GroupOrientation.VERTICAL;
+  }
+
+  /** Session first, reference second, however they are drawn - see {@link logicalGroupOrder}. */
   function orderedGroups(): GroupLike[] {
-    return groupsService.getGroups(GroupsOrder.GRID_APPEARANCE) as unknown as GroupLike[];
+    return logicalGroupOrder(groupsService.getGroups(GroupsOrder.GRID_APPEARANCE) as unknown as GroupLike[], vertical(), holdsSession);
+  }
+
+  /** Where a new reference group goes from the session group: above it when stacked, else beside it. */
+  function referenceDirection() {
+    return wantStacked() ? GroupDirection.UP : GroupDirection.RIGHT;
+  }
+
+  /**
+   * Put the two groups where the editor area's width says: the reference group above the chat on a
+   * narrow area, beside it on a wide one. A move, never a close - both groups keep every editor.
+   * Idempotent, so the layout events it causes come back here and stop.
+   */
+  function arrange(): void {
+    const groups = groupsService.getGroups(GroupsOrder.GRID_APPEARANCE) as unknown as GroupLike[];
+    if (groups.length !== 2) return;
+    // A maximized pane is the reader's choice of view; moving groups under it would undo it. The
+    // restore lays the part out again, which brings this back.
+    if (groupsService.mainPart.hasMaximizedGroup()) return;
+    // Not laid out yet: no width is not "wide". The first layout event brings this back.
+    if (editorWidth() <= 0) return;
+    const stacked = wantStacked();
+    const isVertical = groupsService.orientation === GroupOrientation.VERTICAL;
+    // The chat's group is the one holding a session; before the loop has placed one, the planner's.
+    const session = groups.find(holdsSession) ?? logicalGroupOrder(groups, isVertical, holdsSession)[0]!;
+    const reference = groups.find((group) => group !== session)!;
+    if (stacked && isVertical && groups[0] === reference) return;
+    if (!stacked && !isVertical && groups[0] === session) return;
+    groupsService.moveGroup(reference as never, session as never, stacked ? GroupDirection.UP : GroupDirection.RIGHT);
+  }
+  /*
+    On a fresh task, never inside the event: a layout pass or a group being added is not a moment to
+    move groups in, and the enforcement loop defers its own corrections for the same reason.
+  */
+  let arrangeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Set when buddy mode stops: a move queued before then is the user's layout now, not ours. */
+  let arrangeStopped = false;
+  function arrangeSoon(): void {
+    if (arrangeStopped || arrangeTimer !== undefined) return;
+    arrangeTimer = setTimeout(() => {
+      arrangeTimer = undefined;
+      if (arrangeStopped) return;
+      // With one group as well as two: the button is what opens the second one.
+      if (editorWidth() > 0) splitVertically.set(wantStacked());
+      arrange();
+    }, 0);
   }
 
   /**
@@ -213,7 +295,7 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     addReferenceGroup() {
       const [first] = orderedGroups();
       if (!first) return;
-      groupsService.addGroup(first as never, GroupDirection.RIGHT);
+      groupsService.addGroup(first as never, referenceDirection());
     },
     removeGroup(groupKey) {
       groupsService.removeGroup(Number(groupKey));
@@ -316,9 +398,20 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   }
 
   live?.dispose();
+  const unarrange = [
+    groupsService.mainPart.onDidLayout(arrangeSoon),
+    // VS Code re-sets the split key from this setting when it changes; a fresh task puts ours back.
+    configuration.onDidChangeConfiguration((event: { affectsConfiguration(key: string): boolean }) => {
+      if (event.affectsConfiguration("workbench.editor.openSideBySideDirection")) arrangeSoon();
+    }),
+    (groupsService as unknown as { onDidAddGroup(listener: () => void): Disposable }).onDidAddGroup(arrangeSoon),
+  ];
+  arrangeSoon();
   let undirect: (() => void) | undefined;
   let unguard: (() => void) | undefined;
   let maximizeEntry: Disposable | undefined;
+  let maximizeStackedEntry: Disposable | undefined;
+  let sessionMenu: Disposable | undefined;
   const handle = createBuddyLayout({
     workbench,
     memory: deps.memory,
@@ -326,12 +419,23 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     watchActiveSession: deps.watchActiveSession,
     report: deps.report,
     onStopped() {
+      // The layout is the user's again: no more stacking on their behalf.
+      arrangeStopped = true;
+      clearTimeout(arrangeTimer);
+      arrangeTimer = undefined;
+      splitVertically.set(configuredVertically());
+      for (const disposable of unarrange.splice(0)) disposable.dispose();
       undirect?.();
       undirect = undefined;
       unguard?.();
       unguard = undefined;
       maximizeEntry?.dispose();
       maximizeEntry = undefined;
+      maximizeStackedEntry?.dispose();
+      maximizeStackedEntry = undefined;
+      // A hoisted header that outlives this (a degraded layout keeps buddy mode) draws its own "…" again.
+      sessionMenu?.dispose();
+      sessionMenu = undefined;
       // The layout is the user's again, so a feature that needs a column of its own may offer
       // itself again. Here rather than in `AppShell`'s cleanup because **degrading** stops
       // enforcement too (§5), and a Side by side left hidden by an enforcer that gave up would be
@@ -349,6 +453,23 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   // Same edge, and for the same reason - but a command rather than a context key, because VS Code's
   // own Split Editor button carries a `when` we do not own. See `splitGuard.ts`.
   unguard = installPreviewSplit(CommandsRegistry, { togglePreview });
+  // The hoisted session header's "…" items, moved into the group's own "More Actions…" so the strip
+  // has one menu, right of Split Editor. See `sessionTitleMenu.ts`.
+  sessionMenu = installSessionTitleMenu({
+    MenuRegistry,
+    EditorTitle: MenuId.EditorTitle,
+    CommandsRegistry,
+    ContextKeyExpr,
+    contextKeys,
+    sessionEditorTypeId: SESSION_EDITOR_TYPE_ID,
+    titles: {
+      merge: t("session.sessionHeader.merge"),
+      discard: t("session.sessionHeader.discard"),
+      "open-review": t("session.sessionHeader.openReview"),
+      branch: t("session.branch.headerFromHere"),
+      close: t("session.sessionHeader.closeInMenu"),
+    },
+  });
   // VS Code already contributes the restore button while a group is maximized. Add only
   // the entry button in the layout toolbar, which stays visible when the chat has focus.
   // activeEditor is scoped to each group's title. The native command hides the chat without
@@ -365,6 +486,23 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
       ContextKeyExpr.has("editorPartMultipleEditorGroups"),
       ContextKeyExpr.not("editorPartMaximizedEditorGroup"),
       ContextKeyExpr.notEquals("activeEditor", SESSION_EDITOR_TYPE_ID),
+      ContextKeyExpr.not("splitEditorsVertically"),
+    ),
+  });
+  // The same button over a stacked pair, where the reference pane is the top one.
+  maximizeStackedEntry = MenuRegistry.appendMenuItem(MenuId.EditorTitleLayout, {
+    group: "navigation",
+    order: -1e4,
+    command: {
+      id: "workbench.action.toggleMaximizeEditorGroup",
+      title: "Maximize Top Pane",
+      icon: { id: "screen-full" },
+    },
+    when: ContextKeyExpr.and(
+      ContextKeyExpr.has("editorPartMultipleEditorGroups"),
+      ContextKeyExpr.not("editorPartMaximizedEditorGroup"),
+      ContextKeyExpr.notEquals("activeEditor", SESSION_EDITOR_TYPE_ID),
+      ContextKeyExpr.has("splitEditorsVertically"),
     ),
   });
 
@@ -396,7 +534,7 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
       if (!first) return undefined;
       // The same split the loop would have made a task later (`addReferenceGroup`),
       // made now so the editor can be opened into it rather than moved into it.
-      const added = groupsService.addGroup(first as never, GroupDirection.RIGHT) as unknown as
+      const added = groupsService.addGroup(first as never, referenceDirection()) as unknown as
         | GroupLike
         | undefined;
       return added === undefined ? undefined : String(added.id);

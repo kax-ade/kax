@@ -111,9 +111,9 @@ test.describe("round chrome", () => {
         739px short of the column). That is the very property under test here, so using it as the
         ruler would have made the assertion compare two things that are wrong together.
       */
-      const view = document.querySelector("[data-transcript-viewport]")!;
+      const view = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
       const padding = Number.parseFloat(getComputedStyle(view).paddingRight);
-      const column = Math.round(view.getBoundingClientRect().right - padding);
+      const column = Math.round(view.getBoundingClientRect().right - (view.offsetWidth - view.clientWidth) - padding);
       return { runs: read("[data-tool-run] > button"), calls: read("[data-tool-call]"), column };
     });
 

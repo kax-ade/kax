@@ -62,3 +62,25 @@ it("masks old readiness on disconnect and ignores the old connection's reply", a
   await act(async () => settle({ providers: [] }));
   expect(result.current.providers).toBeUndefined();
 });
+
+/** The environment check's Check again waits on this, so it must resolve only once the answer is in. */
+it("resolves a re-read only after its answer is adopted, and never hangs on a disconnect", async () => {
+  let settle!: (value: unknown) => void;
+  const read = vi.fn().mockResolvedValueOnce({ providers: [] }).mockImplementationOnce(() => new Promise((resolve) => { settle = resolve; }));
+  const { store, result } = observer({ readMachineProviders: read });
+  await waitFor(() => expect(result.current.settled).toBe(true));
+  let done = false;
+  act(() => { void result.current.reread().then(() => { done = true; }); });
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  await act(async () => { await Promise.resolve(); });
+  expect(done).toBe(false);
+  await act(async () => settle({ providers: [{ vendor: "claude", mode: "cli", profiles: [] }] }));
+  await waitFor(() => expect(done).toBe(true));
+  expect(result.current.providers).toHaveLength(1);
+
+  read.mockImplementationOnce(() => new Promise(() => {}));
+  let abandoned = false;
+  act(() => { void result.current.reread().then(() => { abandoned = true; }); });
+  act(() => store.getState().setConnection("disconnected"));
+  await waitFor(() => expect(abandoned).toBe(true));
+});

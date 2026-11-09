@@ -300,6 +300,7 @@ async fn starts_an_archiver_under_the_same_id_when_a_discovered_conversation_is_
                 user_id: "u-owner".to_string(),
                 client_msg_id: "c-1".to_string(),
                 force: false,
+                kill: false,
             }),
             &quiet_ctx("c-1", Some(("u-owner", "Owner"))),
         )
@@ -575,5 +576,101 @@ async fn finalizing_seals_the_portable_transcript_under_the_session_key() {
             cadre_protocol::generated::ArchiveStatusSchema::Complete
         )]
     );
+    b.manager.stop_all().await;
+}
+
+// ─────────────────────────────────────────── relay-held archive keys (#980)
+
+type HeldOffer = Arc<std::sync::Mutex<Option<cadre_archive::RelayArchiveGrantee>>>;
+
+fn grantee(relay: &cadre_crypto::SigningKeyPairB64) -> cadre_archive::RelayArchiveGrantee {
+    cadre_archive::RelayArchiveGrantee {
+        public_key: relay.public_key.clone(),
+        workspace_id: "w-1".to_string(),
+    }
+}
+
+/// A relay grantee the test can withdraw or offer while archivers run.
+fn relay_offer(
+    initial: Option<cadre_archive::RelayArchiveGrantee>,
+) -> (HeldOffer, cadre_archive::RelayGranteeSource) {
+    let held: HeldOffer = Arc::new(std::sync::Mutex::new(initial));
+    let read = Arc::clone(&held);
+    (held, Arc::new(move || read.lock().unwrap().clone()))
+}
+
+fn relay_wrap_epochs(client: &RecordingArchiveClient) -> Vec<i64> {
+    client
+        .key_wraps()
+        .into_iter()
+        .filter(|(_, wrap)| wrap.recipient == ArchiveKeyWrapRecipientSchema::Relay)
+        .map(|(_, wrap)| wrap.key_id)
+        .collect()
+}
+
+/// Spawn `s-1` on binding `b-1`, with the environment answering `source` for the relay grantee.
+async fn spawn_on_binding(b: &Built, source: cadre_archive::RelayGranteeSource) {
+    b.env.as_ref().expect("archive env").offer_relay(source);
+    let mut on_binding = quiet_ctx("c-1", Some(("u-owner", "Owner")));
+    on_binding.binding_id = Some("b-1".to_string());
+    b.manager.handle(spawn("m-1"), &on_binding).await;
+    b.manager.await_archiver_start("s-1").await;
+}
+
+/// The environment's relay grantee reaches the archiver, and a withdrawal on the binding rotates
+/// that binding's archives — leaving the new epoch with no relay wrap. Another binding's withdrawal
+/// touches nothing here.
+#[tokio::test]
+async fn a_withdrawn_relay_key_rotates_the_bindings_archives() {
+    let b = build(true, true, true);
+    let relay = cadre_crypto::generate_signing_key_pair();
+    let (held, source) = relay_offer(Some(grantee(&relay)));
+    spawn_on_binding(&b, source).await;
+    assert_eq!(
+        relay_wrap_epochs(&b.client),
+        vec![0],
+        "sealed to the relay at start"
+    );
+    let old_key = b.keys.get("s-1").expect("keyed");
+
+    b.manager.refresh_archive_relay_wraps("b-2", true).await;
+    assert!(
+        b.client.rotations().is_empty(),
+        "another binding's relay changed"
+    );
+
+    *held.lock().unwrap() = None;
+    b.manager.refresh_archive_relay_wraps("b-1", true).await;
+
+    assert_eq!(b.client.rotations(), vec!["s-1".to_string()]);
+    assert_eq!(b.keys.key_id_of("s-1"), 1);
+    assert_ne!(b.keys.get("s-1").expect("keyed"), old_key);
+    assert_eq!(
+        relay_wrap_epochs(&b.client),
+        vec![0],
+        "nothing sealed to a withdrawn relay key"
+    );
+    let last = b.client.key_wraps().last().cloned().expect("a wrap");
+    assert_eq!(
+        (last.1.key_id, last.1.recipient),
+        (1, ArchiveKeyWrapRecipientSchema::Owner)
+    );
+    b.manager.stop_all().await;
+}
+
+/// A relay grantee offered after the archive started gets the current epoch, with no rotation.
+#[tokio::test]
+async fn a_newly_offered_relay_key_wraps_the_current_epoch() {
+    let b = build(true, true, true);
+    let relay = cadre_crypto::generate_signing_key_pair();
+    let (held, source) = relay_offer(None);
+    spawn_on_binding(&b, source).await;
+    assert!(relay_wrap_epochs(&b.client).is_empty());
+
+    *held.lock().unwrap() = Some(grantee(&relay));
+    b.manager.refresh_archive_relay_wraps("b-1", false).await;
+
+    assert!(b.client.rotations().is_empty(), "nothing rotates");
+    assert_eq!(relay_wrap_epochs(&b.client), vec![0]);
     b.manager.stop_all().await;
 }

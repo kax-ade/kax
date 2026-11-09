@@ -1,3 +1,6 @@
+import { FOCUS_RING } from "../ui/focus.js";
+import { ReplyCommandProvider } from "./replyCommands.js";
+import { useRoundState } from "./Round.js";
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { useAuiState } from "@cadre/assistant-ui-base";
 import { Bug, ChevronDown, CircleAlert, FileText, Info, ScrollText, TriangleAlert, type LucideIcon } from "lucide-react";
@@ -15,11 +18,13 @@ import { CappedBlock, TranscriptToolCall } from "./ToolCall.js";
 import { useFileLinkHost } from "./fileLinks.js";
 import { ImageStrip } from "../chatImages/ChatImages.js";
 import { useGalleryImages } from "./TurnSummary.js";
-import { baseName, splitAttachmentImages, type TurnImage } from "./turnImages.js";
+import { attachmentImages, baseName, isDrawnImage, splitAttachmentImages, type TurnImage } from "./turnImages.js";
+import { AttachedFiles } from "../chatImages/AttachedFiles.js";
 import { useViewer, isLocalInstallId, type ViewerIdentity } from "./viewer.js";
 import {
   DATA_PART,
   UNKNOWN_TOOL_NAME,
+  type CadreAttachment,
   type CadreAuthor,
   type CadrePluginOrigin,
   type CadreLogData,
@@ -309,14 +314,15 @@ function Disclosure({
  * elements would otherwise paint as blank lines. The box was setting a property its only child
  * un-set.
  */
-export const TranscriptText: TextMessagePartComponent = ({ text }) => (
-  <div data-turn="assistant" className={cn(MEASURE, "min-w-0 break-words px-1 text-sm leading-relaxed text-foreground")}>
-    {/* No `BUBBLE_PROSE` here, and that is not an omission: the agent's text sits on the pane in the
-        page's own foreground, which is exactly the colour prose would pick for itself. The override
-        belongs to the one box that departs from it — a filled human bubble. */}
-    <MarkdownContent text={text} />
-  </div>
-);
+export function TranscriptText({ text, partIndex }: { text: string; partIndex?: number | undefined }) {
+  const messageId = useAuiState((state) => state.message.id);
+  const { running, settled } = useRoundState();
+  return <div data-turn="assistant" className={cn(MEASURE, "min-w-0 break-words px-1 text-sm leading-relaxed text-foreground")}>
+    <ReplyCommandProvider messageId={messageId} part={partIndex ?? -1} settled={partIndex !== undefined && settled === true && !running}>
+      <MarkdownContent text={text} />
+    </ReplyCommandProvider>
+  </div>;
+};
 
 type MessageLike = { role?: string; metadata?: { custom?: Record<string, unknown> } };
 
@@ -522,6 +528,45 @@ const selectMentionsJson = (state: TurnState): string => {
   return Array.isArray(mentions) && mentions.length > 0 ? JSON.stringify(mentions) : "";
 };
 
+/*
+  The attachments on this turn, by a **key** rather than as the array, for the reason above
+  `selectMentionsJson` — but not by serialising them, which for an image is megabytes of base64 on
+  every tick. Each attachment's key is its SHA-256 (or, for one never seen, what it is and why it is
+  missing), and the arrays are kept in a small table under that key for the bubble to look up.
+  Bounded, so a long archive scrolled end to end does not keep every image it ever showed.
+*/
+const ATTACHMENTS_BY_KEY = new Map<string, readonly CadreAttachment[]>();
+const ATTACHMENTS_KEPT = 256;
+
+const selectAttachmentsKey = (state: TurnState): string => {
+  const raw = (state.message as MessageLike | undefined)?.metadata?.custom?.["attachments"];
+  if (!Array.isArray(raw) || raw.length === 0) return "";
+  const attachments = raw as readonly CadreAttachment[];
+  // Everything that changes what is drawn is in the key, not only the bytes' address: the same image
+  // can be kept by one archive and over the budget of another, and must not be shown as the first.
+  // Bytes without an address are told apart by their length and both ends.
+  const key = attachments
+    .map((a) =>
+      [
+        a.id ?? "",
+        a.mediaType,
+        a.name ?? "",
+        a.size ?? "",
+        a.missing ?? "",
+        a.base64 === undefined ? "" : `${a.base64.length}:${a.base64.slice(0, 24)}:${a.base64.slice(-24)}`,
+      ].join("|"),
+    )
+    .join(",");
+  // Re-set on every read, so the entry is the newest and survives eviction while it is on screen.
+  ATTACHMENTS_BY_KEY.delete(key);
+  ATTACHMENTS_BY_KEY.set(key, attachments);
+  if (ATTACHMENTS_BY_KEY.size > ATTACHMENTS_KEPT) {
+    const oldest = ATTACHMENTS_BY_KEY.keys().next().value;
+    if (oldest !== undefined) ATTACHMENTS_BY_KEY.delete(oldest);
+  }
+  return key;
+};
+
 const selectSentFullText = (state: TurnState): string => sentOf(state.message)?.fullText ?? "";
 const selectSentInjectedChars = (state: TurnState): number =>
   (sentOf(state.message)?.injected ?? []).reduce((n, span) => n + span.chars, 0);
@@ -565,6 +610,7 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
   const fullText = useAuiState(selectSentFullText);
   const injectedChars = useAuiState(selectSentInjectedChars);
   const mentionsJson = useAuiState(selectMentionsJson);
+  const automationOrigin = useAuiState(selectAutomationOrigin);
   /*
     Non-empty means this turn was addressed to a colleague and **withheld from the agent**. Parsed
     from the serialised selector above; the `catch` is not defensive dressing, it is what keeps a
@@ -591,14 +637,30 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
     [host, held, sent],
   );
   const text = split.text;
+  /*
+    What an archive carried of the turn: a pasted image is drawn with the staged ones, and
+    everything else — a document, or anything the archive did not keep — is listed under them, so a
+    turn that had something attached never reads as one that had nothing.
+  */
+  const attachmentsKey = useAuiState(selectAttachmentsKey);
+  const carried = useMemo(() => (attachmentsKey === "" ? [] : (ATTACHMENTS_BY_KEY.get(attachmentsKey) ?? [])), [attachmentsKey]);
+  const carriedImages = useMemo(() => attachmentImages(carried, `carried:${attachmentsKey}`, t("session.images.attachments")), [carried, attachmentsKey, t]);
+  const carriedFiles = useMemo(() => carried.filter((attachment) => !isDrawnImage(attachment)), [carried]);
   const attached = useMemo<TurnImage[]>(
-    () => split.paths.map((path) => ({ kind: "file", key: `attachment:${path}`, path, name: baseName(path) })),
-    [split.paths],
+    () => [
+      ...split.paths.map((path): TurnImage => ({ kind: "file", key: `attachment:${path}`, path, name: baseName(path) })),
+      ...carriedImages,
+    ],
+    [split.paths, carriedImages],
   );
   const attachedImages = useGalleryImages(attached);
+  if (automationOrigin === "reply_command") return <details className="max-w-full rounded border border-border p-2 text-xs text-muted-foreground" data-command-result>
+    <summary className={`cursor-pointer rounded ${FOCUS_RING}`}>{t("misc.replyCommand.result")}</summary>
+    <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words" tabIndex={0}>{sent}</pre>
+  </details>;
   return (
     <>
-    {text.length > 0 || attachedImages.length === 0 ? (
+    {text.length > 0 || (attachedImages.length === 0 && carriedFiles.length === 0) ? (
     <div
       data-turn="user"
       /*
@@ -650,6 +712,7 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
           className={cn(MEASURE, "justify-end")}
         />
       ) : null}
+      {carriedFiles.length > 0 ? <AttachedFiles attachments={carriedFiles} className={cn(MEASURE, "justify-end")} /> : null}
       {/* The fact that matters is not "this mentions somebody" - the `@` says so - but "the model
           has not been told this", which is invisible and changes how the rest of the conversation
           should be read. */}
@@ -1235,7 +1298,7 @@ const DataFallback: DataMessagePartComponent = ({ name }) => (
   is a different type to React, which would remount every row of the transcript on every commit — and
   with it every open/closed tool call.
 */
-const TextPart = TranscriptText as unknown as (props: { text: string }) => ReactNode;
+const TextPart = TranscriptText;
 const ToolCallPart = TranscriptToolCall as unknown as (props: {
   toolName: string;
   toolCallId?: string;
@@ -1273,10 +1336,10 @@ type RawPart = {
  * switch that knew only the converter's spelling drew nothing at all. That function is the one place
  * both shapes are understood.
  */
-export function AssistantPart({ part }: { part: unknown }): ReactNode {
+export function AssistantPart({ part, partIndex }: { part: unknown; partIndex?: number | undefined }): ReactNode {
   const raw = (part ?? {}) as RawPart;
   const type = typeof raw.type === "string" ? raw.type : "";
-  if (type === "text") return <TextPart text={typeof raw.text === "string" ? raw.text : ""} />;
+  if (type === "text") return <TextPart text={typeof raw.text === "string" ? raw.text : ""} partIndex={partIndex} />;
   if (type === "tool-call") {
     return (
       <ToolCallPart

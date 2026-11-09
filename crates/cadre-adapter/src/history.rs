@@ -291,10 +291,10 @@ pub fn read_window(
 
 /// One line of a transcript and where it sits in the file.
 #[derive(Clone, Debug)]
-struct WindowLine {
+pub(crate) struct WindowLine {
     /// Absolute byte offset of this line's first byte.
-    offset: u64,
-    text: String,
+    pub(crate) offset: u64,
+    pub(crate) text: String,
 }
 
 /// `buf` split on newlines, each piece carrying its absolute offset.
@@ -694,6 +694,94 @@ pub struct FullTranscript {
 /// [`HistoryError`] as [`read_window`], and [`HistoryError::Unreadable`] past
 /// [`FULL_READ_MAX_BYTES`].
 pub fn read_full(path: &Path, vendor: Vendor) -> Result<FullTranscript, HistoryError> {
+    read_full_lines(path, vendor).map(|(full, _, _)| full)
+}
+
+/// A whole transcript as the portable transcript reads it: the history, and what the vendor
+/// recorded beside it that its events do not carry.
+#[derive(Clone, Debug)]
+pub struct PortableSource {
+    pub full: FullTranscript,
+    /// Images and files. See [`crate::media`].
+    pub media: Vec<crate::media::RecordMedia>,
+    /// The CLI's version, each call's token usage, the subagents spawned. See [`crate::facts`].
+    pub facts: crate::facts::Facts,
+}
+
+/// [`read_full`], and everything the portable transcript carries beyond the events, collected
+/// from the same lines in the same read and keyed to the records the events came from.
+///
+/// The normalizers drop a pasted image, replace a tool's image output with a marker, forward a
+/// generated image's path rather than its bytes, and ignore usage and subagent bookkeeping — all
+/// correctly, for a live transcript. The portable transcript is the one reader that wants them.
+///
+/// # Errors
+///
+/// As [`read_full`].
+pub fn read_portable_source(path: &Path, vendor: Vendor) -> Result<PortableSource, HistoryError> {
+    read_portable_source_inner(path, vendor, None)
+}
+
+/// Read local media only after the caller authorizes each resolved path. Missing/refused user
+/// media remains explicit and makes rewind recovery fail rather than silently omitting it.
+///
+/// # Errors
+///
+/// As [`read_portable_source`].
+pub fn read_portable_source_authorized(
+    path: &Path,
+    vendor: Vendor,
+    authorize: &dyn Fn(&Path) -> bool,
+) -> Result<PortableSource, HistoryError> {
+    read_portable_source_inner(path, vendor, Some(authorize))
+}
+
+fn read_portable_source_inner(
+    path: &Path,
+    vendor: Vendor,
+    authorize: Option<&dyn Fn(&Path) -> bool>,
+) -> Result<PortableSource, HistoryError> {
+    let (full, lines, meta) = read_full_lines(path, vendor)?;
+    let base = path.parent();
+    let (media, facts) = match vendor {
+        Vendor::Claude => (
+            crate::media::claude(&lines),
+            crate::facts::claude(&lines, path),
+        ),
+        Vendor::Codex => (
+            match authorize {
+                Some(authorize) => crate::media::codex_authorized(&lines, base, Some(authorize)),
+                None => crate::media::codex(&lines, base),
+            },
+            crate::facts::codex(&lines, meta.as_ref(), path),
+        ),
+        Vendor::Gemini => (Vec::new(), crate::facts::Facts::default()),
+    };
+    Ok(PortableSource { full, media, facts })
+}
+
+fn read_full_bytes(
+    reader: impl std::io::Read,
+    limit: u64,
+    expected_size: u64,
+) -> Result<Vec<u8>, HistoryError> {
+    let mut buf = Vec::with_capacity(usize::try_from(expected_size.min(limit)).unwrap_or(0));
+    reader
+        .take(limit + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| HistoryError::Unreadable)?;
+    if buf.len() as u64 > limit {
+        return Err(HistoryError::Unreadable);
+    }
+    Ok(buf)
+}
+
+/// The whole file, resolved, with the lines it was resolved from — and, for Codex, the
+/// `session_meta` record those lines no longer include.
+fn read_full_lines(
+    path: &Path,
+    vendor: Vendor,
+) -> Result<(FullTranscript, Vec<WindowLine>, Option<Value>), HistoryError> {
     if vendor == Vendor::Gemini {
         return Err(HistoryError::UnsupportedVendor(vendor));
     }
@@ -710,16 +798,15 @@ pub fn read_full(path: &Path, vendor: Vendor) -> Result<FullTranscript, HistoryE
         .map_or(0, |since| {
             i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
         });
-    let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
     file.seek(SeekFrom::Start(0))
         .map_err(|_| HistoryError::Unreadable)?;
-    file.read_to_end(&mut buf)
-        .map_err(|_| HistoryError::Unreadable)?;
+    let buf = read_full_bytes(file, FULL_READ_MAX_BYTES, size)?;
     let mut lines = split_lines(&buf, 0);
     if buf.last() != Some(&b'\n') && !lines.is_empty() {
         lines.pop();
     }
     let mut thread_id = None;
+    let mut session_meta = None;
     if vendor == Vendor::Codex {
         let meta = lines
             .first()
@@ -731,6 +818,7 @@ pub fn read_full(path: &Path, vendor: Vendor) -> Result<FullTranscript, HistoryE
             .and_then(|p| p.get("id"))
             .and_then(Value::as_str)
             .map(str::to_owned);
+        session_meta = Some(meta);
         // `read_window` never resolves line 0 (its floor), so neither does this.
         lines.remove(0);
     }
@@ -753,7 +841,7 @@ pub fn read_full(path: &Path, vendor: Vendor) -> Result<FullTranscript, HistoryE
             .collect(),
         Vendor::Gemini => Vec::new(),
     };
-    Ok(FullTranscript { entries, thread_id })
+    Ok((FullTranscript { entries, thread_id }, lines, session_meta))
 }
 
 /// A normalized event as it goes on the wire.
@@ -829,6 +917,15 @@ fn first_line(file: &mut std::fs::File) -> Result<(String, u64), HistoryError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn transcript_growth_cannot_bypass_the_full_read_limit() {
+        let mut reader = std::io::Cursor::new(vec![b'x'; 128]);
+        assert!(super::read_full_bytes(&mut reader, 32, 0).is_err());
+        assert_eq!(reader.position(), 33, "stop after a single overflow byte");
+        let bytes = super::read_full_bytes(std::io::Cursor::new(b"short"), 32, 0).unwrap();
+        assert_eq!(bytes, b"short");
+    }
+
     use super::*;
     use cadre_protocol::generated::EventKind;
     use std::io::Write as _;

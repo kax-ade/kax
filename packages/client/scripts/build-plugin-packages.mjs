@@ -24,9 +24,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnPnpmSync } from "./pnpm-command.mjs";
 import { acquirePluginPackagesLock, pluginPackagesLockPath } from "./plugin-package-lock.mjs";
-import { pluginsSubmoduleProblem } from "../../../scripts/check-plugins-submodule.mjs";
+import { absentPluginsNotice, bundledPluginsMode, FETCH_COMMAND } from "../../../scripts/check-plugins-submodule.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const CORE_PLUGIN_PACKAGE_IDS = JSON.parse(readFileSync(join(PACKAGE_DIR, "core-plugin-packages.json"), "utf8"));
 export const PLUGINS_ROOT = resolve(PACKAGE_DIR, "../../plugins");
 /** The app's own frame output: the loader. */
 export const LOADER_DIST = resolve(PACKAGE_DIR, "dist-plugin");
@@ -48,6 +49,38 @@ const IPC_HELPER_NAME = "cadre-ipc.mjs";
 const GEAR_ZERO_SHARED = { dir: "gear-zero-shared", files: ["capture.mjs", "capture-page.mjs"] };
 
 /**
+ * The code the Unreal services share, imported as `../unreal-shared/<file>` from
+ * `service/` and copied to `<package>/unreal-shared/` for the same reason as Gear Zero's.
+ *
+ * **Every `.mjs` there except the tests**, read off the directory rather than listed: the services
+ * import each other's helpers freely and `runs.mjs` spawns `runner.mjs` by its path beside itself, so
+ * a list here is one more place a new file has to be named -- and the first time it was not, the
+ * package built clean and its service died on `ERR_MODULE_NOT_FOUND` at its first call. The frame
+ * sources (`.ts`, `.css`) are bundled into the frames instead, and fixtures are test data.
+ */
+const UNREAL_SHARED = {
+  dir: "unreal-shared",
+  // Listed when a package is built, not when this script is imported: a checkout without the
+  // submodule still imports it (for `FRAMES` and the tests), and must not fail there.
+  files: () => sharedModules(join(PLUGINS_ROOT, "unreal-shared")),
+};
+
+/**
+ * The `.mjs` modules in a shared source directory, tests and test support left out.
+ *
+ * **Throws when there are none.** An empty list used to build a package clean whose service then
+ * died on `ERR_MODULE_NOT_FOUND` for `../unreal-shared/...` at its first call -- the failure this
+ * directory read exists to prevent, moved from a forgotten list entry to a missing directory.
+ */
+export function sharedModules(dir) {
+  const files = existsSync(dir)
+    ? readdirSync(dir).filter((name) => name.endsWith(".mjs") && !name.endsWith(".test.mjs") && name !== "test-support.mjs").sort()
+    : [];
+  if (files.length === 0) throw new Error(`the shared service source ${dir} is missing or holds no modules; the services that import it would not run`);
+  return files;
+}
+
+/**
  * Every service's files beyond its entry, and what its node_modules must hold to run. `required`
  * are paths relative to `service/` whose absence means the package would not run on the target --
  * checked after the install rather than trusted to it. `files` must not name `cadre-ipc.mjs`: the
@@ -55,8 +88,11 @@ const GEAR_ZERO_SHARED = { dir: "gear-zero-shared", files: ["capture.mjs", "capt
  * directory under `plugins/` whose files are copied to the same name at the package root.
  */
 const SERVICES = {
+  "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "catalogue.mjs", "toolbox.mjs", "toolbox-operations.mjs"], required: () => [] },
+  "cadre.phone-check": { files: ["browser-dependencies.mjs"], required: () => [join("node_modules", "playwright-core", "package.json")] },
   "cadre.asset-studio": {
     files: ["service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
+    shared: { dir: "game-design", files: ["catalogue.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs"] },
     // `sharp` is native and per-platform: the *target's* binary, or the build fails.
     required: (arch) => [join("node_modules", "@img", arch.sharp), join("node_modules", "saxes", "saxes.js")],
   },
@@ -72,6 +108,19 @@ const SERVICES = {
     // Pure JS: `playwright-core` drives the Chrome already on the machine, and downloads no browser.
     required: () => [join("node_modules", "playwright-core", "package.json"), join("node_modules", "pngjs", "package.json")],
   },
+  // The Unreal services are plain Node with no dependencies: they read the project as text and run
+  // the engine's own tools. Nothing to install, so nothing platform-specific to require.
+  "cadre.unreal-build": { files: ["service.mjs", "handlers.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-project": { files: ["service.mjs", "handlers.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-test": { files: ["service.mjs", "handlers.mjs", "results.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  // The Python under `editor/` is not run by Node: the service hands it to the Unreal editor, by
+  // its path beside the service, so it ships at that path.
+  "cadre.unreal-crash-triage": { files: ["service.mjs", "handlers.mjs", "crashes.mjs", "minidump.mjs", "symbolize.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-content-audit": { files: ["service.mjs", "handlers.mjs", "editor/audit.py"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-datatable": { files: ["service.mjs", "handlers.mjs", "schema.mjs", "table.mjs", "editor/reimport.py"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-insights": { files: ["service.mjs", "handlers.mjs", "analysis.mjs"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-assets": { files: ["service.mjs", "handlers.mjs", "editor/export.py"], shared: UNREAL_SHARED, required: () => [] },
+  "cadre.unreal-live": { files: ["service.mjs", "handlers.mjs", "remote.mjs", "editor/cadre_live.py"], shared: UNREAL_SHARED, required: () => [] },
   "cadre.ui-studio": {
     files: ["service.mjs"],
     // Pure JS (`pngjs`), plus the GDScript worker the service launches inside Godot and the script
@@ -81,6 +130,19 @@ const SERVICES = {
       join("node_modules", "ui-studio", "godot", "capture.gd"),
       join("node_modules", "pngjs", "package.json"),
     ],
+  },
+  // No dependencies: the Perforce service shells out to `p4`, which is on the machine (or is not,
+  // and says so). Keeping it dependency-free is deliberate -- a packaged `node_modules` here would
+  // buy nothing and would have to be installed per target.
+  "cadre.perforce": {
+    files: ["service.mjs", "p4.mjs", "bindings.mjs"],
+    required: () => [],
+  },
+  // The Git plugin's file-status service (`cadre.vcsStatusProvider@1`): dependency-free, it shells
+  // out to `git`, as the Perforce one does to `p4`.
+  "cadre.git-panel": {
+    files: ["service.mjs", "status.mjs"],
+    required: () => [],
   },
 };
 
@@ -93,6 +155,42 @@ export function listPackages(root = PLUGINS_ROOT) {
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     return [{ id: manifest.id, dir, manifest }];
   });
+}
+
+/** Providers are embedded in the daemon; these core packages must accompany every desktop app. */
+export function requireCorePluginPackages(packages) {
+  const missing = CORE_PLUGIN_PACKAGE_IDS.filter((id) => !packages.some((pkg) => pkg.id === id));
+  if (missing.length > 0) {
+    throw new Error(`missing core plugin packages: ${missing.join(", ")}. Every desktop app must bundle them. Run: ${FETCH_COMMAND}`);
+  }
+  for (const id of CORE_PLUGIN_PACKAGE_IDS) {
+    if (packages.filter((pkg) => pkg.id === id).length > 1) throw new Error(`duplicate core plugin package: ${id}`);
+  }
+  return packages;
+}
+
+/** Check the built manifest and its files, which are what packaging and the daemon actually use. */
+export function verifyBuiltPackage({ id, dir }, triple) {
+  return verifyPackageFiles(id, join(dir, "dist"), triple);
+}
+
+function verifyPackageFiles(id, dist, triple) {
+  const path = join(dist, "manifest.json");
+  if (!existsSync(path)) throw new Error(`${id} is not built; run scripts/build-plugin-packages.mjs --target ${triple}`);
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  if (manifest.id !== id) throw new Error(`${id}: built manifest has a different plugin id: ${manifest.id}`);
+  const missing = missingFrameOutputs(manifest, dist);
+  if (missing.length > 0) throw new Error(`${id}: ${missing.join(", ")} was not built; run scripts/build-plugin-packages.mjs --target ${triple}`);
+  verifyServiceFiles(manifest, triple, join(dist, "service"));
+  return dist;
+}
+
+/** Runs at bundling time too, so a debug installer cannot ship the dev resource placeholders. */
+export function verifyCorePluginBundles(root = join(PACKAGE_DIR, "src-tauri", "plugin-bundles"), triple = process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple()) {
+  const packages = requireCorePluginPackages(existsSync(root) ? listPackages(root) : []);
+  for (const pkg of packages.filter((pkg) => CORE_PLUGIN_PACKAGE_IDS.includes(pkg.id))) {
+    verifyPackageFiles(pkg.id, pkg.dir, triple);
+  }
 }
 
 /**
@@ -148,8 +246,9 @@ export function buildLoaderFrame() {
  * sentence it would have failed with here.
  */
 export function requiredServiceFiles(manifest, triple) {
-  const service = manifest.contributions.find((c) => c.kind === "service" && c.entry !== undefined);
+  const service = manifest.contributions.find((c) => c.kind === "service" && (c.entry !== undefined || (c.runtime ?? "node") === "node"));
   if (service === undefined) return [];
+  if (typeof service.entry !== "string" || service.entry.length === 0) throw new Error(`${manifest.id} needs a service entry`);
   const table = SERVICES[manifest.id];
   if (table === undefined) throw new Error(`${manifest.id} declares a service entry but scripts/build-plugin-packages.mjs lists no files for it`);
   if (table.files.includes(IPC_HELPER_NAME)) throw new Error(`${manifest.id}'s files list names ${IPC_HELPER_NAME}; the build writes the shared helper there itself`);
@@ -187,8 +286,11 @@ export function packageIconFile(dir) {
  * to serve. `pack-sidecar.mjs` refuses the same shape before it copies.
  */
 export function missingFrameOutputs(manifest, dist) {
-  return manifest.contributions
-    .filter((c) => c.entry !== undefined && (c.kind === "editor" || c.kind === "widget" || c.kind === "panelSection" || c.kind === "panelView"))
+  const frames = manifest.contributions.filter((c) => c.kind === "editor" || c.kind === "widget" || c.kind === "panelSection" || c.kind === "panelView");
+  for (const frame of frames) {
+    if (typeof frame.entry !== "string" || frame.entry.length === 0) throw new Error(`${manifest.id} needs a frame entry for ${frame.kind}`);
+  }
+  return frames
     .map((c) => c.entry)
     .filter((entry) => !existsSync(join(dist, entry)))
     .concat(agentFiles(manifest).filter((path) => !existsSync(join(dist, path))));
@@ -231,6 +333,7 @@ export function pluginPackageReuseProblems(root = PLUGINS_ROOT, distPluginDir = 
       continue;
     }
     let manifest;
+    let missing;
     try {
       manifest = JSON.parse(readFileSync(builtManifest, "utf8"));
       // `missingFrameOutputs` reads `manifest.contributions`, so a *shape* the daemon would refuse
@@ -242,11 +345,11 @@ export function pluginPackageReuseProblems(root = PLUGINS_ROOT, distPluginDir = 
       if (!Array.isArray(manifest?.contributions)) {
         throw new Error("it has no `contributions` array");
       }
+      missing = missingFrameOutputs(manifest, dist);
     } catch (error) {
       problems.push(`${id} has an unreadable manifest: ${error.message}`);
       continue;
     }
-    const missing = missingFrameOutputs(manifest, dist);
     if (missing.length > 0) problems.push(`${id} names a frame it did not build: ${missing.join(", ")}`);
   }
   // Every `loader: true` entry, not just the first: `find` would hide a second one whose document
@@ -310,7 +413,8 @@ function buildService(dir, dist, manifest, triple) {
     cpSync(join(dir, file), join(out, file));
   }
   if (table.shared !== undefined) {
-    for (const file of table.shared.files) {
+    const sharedFiles = typeof table.shared.files === "function" ? table.shared.files() : table.shared.files;
+    for (const file of sharedFiles) {
       mkdirSync(join(dist, table.shared.dir), { recursive: true });
       cpSync(join(PLUGINS_ROOT, table.shared.dir, file), join(dist, table.shared.dir, file));
     }
@@ -392,17 +496,23 @@ export function hostTriple() {
  * `tauri build` or the test global setup, is enough. The second waits for the first.
  */
 export function buildPluginPackages(triple = process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple()) {
-  // An unfetched submodule lists no packages, and this would build an app that ships none.
-  const problem = pluginsSubmoduleProblem(resolve(PACKAGE_DIR, "../.."));
-  if (problem) throw new Error(problem);
+  // An unfetched submodule lists no packages. That is an outside contributor's checkout, and the
+  // loader is still built so the app runs with no bundled plugins (#740) -- unless this build is
+  // one that must ship them (CI, an official build), where `bundledPluginsMode` throws instead.
+  if (bundledPluginsMode(resolve(PACKAGE_DIR, "../..")) === "absent") {
+    console.log(absentPluginsNotice("only the frame loader is built and no plugin package is"));
+    buildLoaderFrame();
+    return;
+  }
   const release = acquirePluginPackagesLock(pluginPackagesLockPath(PLUGINS_ROOT), {
     onWait: (holder) => console.log(
       `[cadre] another plugin-package build holds the lock (pid ${holder?.pid ?? "?"}, since ${holder?.startedAt ?? "?"}); waiting`,
     ),
   });
   try {
+    const packages = requireCorePluginPackages(listPackages());
     buildLoaderFrame();
-    for (const pkg of listPackages()) buildPackage(pkg, triple);
+    for (const pkg of packages) buildPackage(pkg, triple);
   } finally {
     release();
   }

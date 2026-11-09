@@ -67,6 +67,9 @@ pub struct DaemonOptions {
     /// Where a refused upgrade is reported. See [`DaemonLogHook`].
     pub log: Option<DaemonLogHook>,
     pub started_by: DaemonInfoResultStartedBy,
+    /// Where [`start_daemon`] records which step it is in, for `cadre up` to report a slow boot
+    /// from outside the runtime (#1546). See [`crate::boot`].
+    pub boot: Option<crate::boot::BootProgress>,
 }
 
 /// [`cadre_transport::OriginPolicy::from_env`], re-exported so `cadre up` can read the allowlist
@@ -105,6 +108,7 @@ impl Default for DaemonOptions {
             origin_policy: cadre_transport::OriginPolicy::default(),
             log: None,
             started_by: DaemonInfoResultStartedBy::Foreground,
+            boot: None,
         }
     }
 }
@@ -122,6 +126,7 @@ pub struct DaemonHandle {
     projects: Option<Arc<ProjectManager>>,
     shells: Arc<ShellManager>,
     discovery: Option<Arc<MirrorDiscovery<crate::mirror::Tail>>>,
+    provider_watch: tokio::task::JoinHandle<()>,
     /// The relay uplinks, and the reconcile loop that keeps adding to them. `None` for a daemon
     /// started with `relay: false`, which is every test that does not want a relay.
     uplinks: Option<Arc<crate::bindings::BindingUplinks>>,
@@ -130,6 +135,7 @@ pub struct DaemonHandle {
     /// What the start-time hardening changed (#755), for the caller's log. See
     /// [`DaemonHandle::hardening_log`].
     hardening_log: Vec<crate::harden::HardenLogLine>,
+    power: Option<crate::power::Monitor>,
 }
 
 impl std::fmt::Debug for DaemonHandle {
@@ -149,6 +155,18 @@ impl DaemonHandle {
     #[must_use]
     pub fn hardening_log(&self) -> &[crate::harden::HardenLogLine] {
         &self.hardening_log
+    }
+
+    /// What became of the daemon before this one, when it ended without shutting down (#1369).
+    ///
+    /// `Some` only when this daemon had to reap a lock that was still on disk — see
+    /// [`crate::lock::Predecessor`]. Handed back for the same reason as [`Self::hardening_log`].
+    #[must_use]
+    pub fn predecessor_log(&self) -> Option<String> {
+        self.lock
+            .as_ref()
+            .and_then(crate::lock::DaemonLock::predecessor)
+            .map(crate::lock::Predecessor::log_line)
     }
 
     /// The `daemon.info` payload (§7.3), as a client would receive it.
@@ -176,6 +194,7 @@ impl DaemonHandle {
 
     /// Stop everything, in the reverse of the order it came up.
     pub async fn stop(&self) {
+        self.provider_watch.abort();
         // The watch first, and that ordering matters: a sweep or a filesystem event landing between
         // the two loops below would start a *new* uplink into a daemon that is shutting down, and
         // nothing after this point would stop it again.
@@ -207,6 +226,9 @@ impl DaemonHandle {
         // `Future` here would only add a way for a shutdown path to forget to poll it.
         self.shells.stop_all();
         self.manager.stop_all().await;
+        if let Some(power) = &self.power {
+            power.stop();
+        }
         let _ = self.server.stop().await;
         if let Some(lock) = &self.lock {
             lock.release();
@@ -239,6 +261,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .state_dir
         .clone()
         .unwrap_or_else(|| config_dir.clone());
+    let boot = options.boot.as_ref();
+    crate::boot::enter(boot, "creating the state directory");
     crate::paths::ensure_state_dir(&state_dir).map_err(|source| StartError::StateDir {
         path: state_dir.clone(),
         source,
@@ -253,6 +277,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // pointed at `/srv/cadre` leaves every key where it was, in `~/.cadre`, and hardening only the
     // former would tighten the directory holding nothing secret. Deduped for the ordinary case,
     // where both are `~/.cadre` and a second walk would double the log lines.
+    crate::boot::enter(boot, "hardening the state directory");
     let mut hardening_log = Vec::new();
     if config_dir != state_dir {
         hardening_log.extend(crate::harden::harden_state_dir(&config_dir).log_lines(&config_dir));
@@ -263,6 +288,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // `cadre accounts export-recovery-key` exists is there a formal replacement for the copies #649
     // calls the best informal recovery route -- see the module for why the newest survives and why
     // an empty one is not a survivor. Never fatal, like the hardening above.
+    crate::boot::enter(boot, "pruning old account backups");
     hardening_log.extend(crate::account_backups::log_lines(
         &crate::account_backups::prune_old_account_backups(&config_dir),
     ));
@@ -320,6 +346,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .map_or_else(|| "local".to_string(), |b| b.machine_id.clone());
 
     // (1) Before the bind, so the operator gets the lock's error rather than EADDRINUSE.
+    crate::boot::enter(boot, "taking the daemon lock");
     let lock = if options.lock {
         Some(
             crate::lock::acquire(&crate::lock::AcquireOptions {
@@ -340,6 +367,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // `create_adapter_registry` call in this workspace is a test with no state directory, so the
     // store is a parameter of the *daemon's* registry rather than of the constructor everything
     // shares. See `adapters::create_adapter_registry_with` and `providers::ProvidersStore::session_env`.
+    crate::boot::enter(boot, "building the adapter registry");
     let providers = Arc::new(crate::providers::ProvidersStore::new(state_dir.clone()));
     // **Before any adapter resolves anything**: the owner's choice of executable is what every
     // resolver consults, and an availability probe that ran first would memoise a program the owner
@@ -363,6 +391,26 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         &state_dir,
         Arc::clone(&http),
     ));
+    cadre_process::sandbox::set_node_resolver({
+        let node_runtime = Arc::clone(&node_runtime);
+        Arc::new(move || {
+            node_runtime
+                .resolve()
+                .node
+                .map(|located| located.path)
+                .ok_or_else(|| {
+                    "no Node.js is available to run CADRE's process sandbox; install Node 22 or newer, or download one in Settings".to_string()
+                })
+        })
+    });
+    // Computer use (`crate::computer_use`): one store for the adapters, which give each session the
+    // owner starts its `computer-use` server, and for the `machine.computerUse.*` commands, so what
+    // Settings shows is what a session gets. Built here for the Node store's reason: the registry
+    // needs it.
+    let computer_use = Arc::new(crate::computer_use::ComputerUseStore::new(
+        &state_dir,
+        Arc::clone(&http) as Arc<dyn crate::node_runtime::Downloader>,
+    ));
     // Built before the registry and the plugins both, because it joins them: the plugins decide
     // which providers are turned off and the registry's adapters refuse to run those.
     let provider_gate = Arc::new(crate::provider_gate::ProviderGate::new());
@@ -385,9 +433,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Some(Arc::clone(&node_runtime)),
         Some(Arc::clone(&provider_gate)),
         Some(Arc::clone(&agent_tools)),
+        Some(Arc::clone(&computer_use)),
     ));
+    // One registry, shared with `vcs.status` below so a root is detected the way a project is.
+    let vcs_registry = Arc::new(create_vcs_registry());
     let projects = Arc::new(ProjectManager::new(ProjectManagerDeps {
-        vcs: Arc::new(create_vcs_registry()),
+        vcs: Arc::clone(&vcs_registry),
         store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
             state_dir.join("state.json"),
         )),
@@ -412,11 +463,14 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // predates this call, and a daemon that refuses to start because it could not read `state.json`
     // would be a worse answer than one that starts with no projects and picks them up on the first
     // command.
+    crate::boot::enter(boot, "reading the project registry");
     if let Err(err) = projects.hydrate().await {
         eprintln!("[cadred] the project registry could not be read at boot ({err})");
     }
 
     let mut deps = Deps::new(Arc::clone(&registry));
+    let gear_zero_inputs = crate::gear_zero_input::Controller::new(&state_dir);
+    deps.input_observer = Some(gear_zero_inputs.clone());
     deps.plugin_prompts = Some(Arc::clone(&agent_prompts) as Arc<dyn cadre_daemon::PluginPrompts>);
     /*
         A session's cwd becomes an `fs.*` grant, so one started in the state directory used to hand
@@ -477,8 +531,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     deps.vault = Some(Arc::new(
         cadre_daemon_support::conversation::TranscriptVault::new(state_dir.join("transcripts")),
     ));
-    deps.locate_transcript = Some(Arc::new(crate::transcripts::VendorTranscripts));
-    deps.vendor_transcript_path = Some(Arc::new(crate::transcripts::VendorTranscripts));
+    deps.locate_transcript = Some(Arc::new(crate::transcripts::VendorTranscripts::new(
+        &state_dir,
+    )));
+    deps.vendor_transcript_path = Some(Arc::new(crate::transcripts::VendorTranscripts::new(
+        &state_dir,
+    )));
     // The portable CADRE transcript every archive seals beside the raw one at finalize. Wired
     // whether or not `archive` is (it is not, below): it is consulted only by an archiver, so it
     // costs nothing until archiving is turned on, and turning it on then needs no second plumbing.
@@ -506,6 +564,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // The fourth facet of the same `cadre.db`: what `locate` read out of each transcript, so the boot
     // sweep stats the vendor roots instead of re-reading every file under them.
     deps.mirror_entry_store = Some(Arc::clone(&conversations) as Arc<_>);
+    // The fifth: who composed each turn this daemon delivered, so a conversation rebuilt from the
+    // vendor's transcript -- after a restart, or paged in past the replay ring -- still says (#1133).
+    deps.turn_attribution_store = Some(Arc::clone(&conversations) as Arc<_>);
     let session_meta_cap = deps.session_meta_cap;
     // Taken **out of `Deps`** rather than constructed beside it, so a shell's coalescing window and
     // a session's terminal run on one clock. Two `TokioTimers` would work and would also be two
@@ -523,6 +584,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // silent loss is still a silent loss and the read is cheap. The file itself is left on disk; a
     // marker row in `daemon_meta` is what stops this running twice. A failure here costs the carried
     // flags and not the boot, for the same reason a malformed store does.
+    crate::boot::enter(boot, "reading cadre.db");
     if let Err(err) = cadre_daemon_support::session_meta::fold_legacy_done_file(
         &state_dir.join("done.json"),
         &conversations,
@@ -546,6 +608,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // decide which transcripts it has to open at all, so a hydrate landing after it would re-read the
     // whole corpus — the exact cost the table exists to remove.
     manager.hydrate_mirror_entries().await;
+    // Before discovery too: a mirror attached the moment it is registered has its tail rebuild the
+    // conversation from the transcript, and every turn it reads asks this set who composed it.
+    manager.hydrate_turn_attributions().await;
     // **Nothing is purged from it.** Issue #485 used to delete every hydrated title whose folder was
     // not registered; that pass is gone, because the table is now written for every conversation on
     // the machine rather than only the publishable ones. See `MirrorDiscovery::derive_titles` for
@@ -556,6 +621,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // The two subsystems `lib.rs` used to name as absent. Both are constructed unconditionally: an
     // `fs.*` or `shell.*` command reaching a daemon that has neither is not refused, it is
     // *unanswered*, and a client waits forever for a reply nothing will send.
+    crate::boot::enter(boot, "loading plugins and wiring the services");
     let fs = crate::fs::create_fs_manager(&projects, &manager, &state_dir);
     // The Asset Studio's session -> workspace -> role chain is the filesystem's, shared rather than
     // rebuilt: `create_fs_authorizer` is the one policy object and the studio only puts the session
@@ -583,6 +649,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             .with_provider_gate(Arc::clone(&provider_gate)),
     );
     agent_tools.set_plugins(&plugins_shared);
+    plugins_shared.set_computer_use(Arc::clone(&computer_use));
     agent_prompts.set_plugins(&plugins_shared);
     let asset_studio = crate::asset_studio::Router::new(
         crate::asset_studio::StudioAuthorizer::new(
@@ -628,6 +695,22 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         ),
         state_dir.clone(),
     );
+    // Unreal Farm. The one router whose work crosses machines, so it is the one handed the peer
+    // bridge: `config_dir` rather than `state_dir`, because the account it signs peer calls as
+    // lives in `accounts/`, which `--state-dir` deliberately does not move. Its own machine id is
+    // passed so a call naming this machine is answered with "use the local tools" instead of being
+    // sent over the relay to arrive back here.
+    let unreal_farm = crate::unreal_farm::Router::new(
+        crate::asset_studio::StudioAuthorizer::new(
+            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+        ),
+        Arc::new(crate::peer::PeerCaller::new(
+            config_dir.clone(),
+            Arc::clone(&http) as Arc<dyn cadre_archive::HttpTransport>,
+        )),
+        stamped_machine_id.clone(),
+    );
     // Every daemon-runtime service's router, attached under its id. One router per plugin, attached
     // once; `set_service` keeps the first, so nothing below can swap one out from under a live call.
     plugins_shared.set_service(
@@ -635,10 +718,72 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::new(asset_studio.clone()),
     );
     plugins_shared.set_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play));
+    #[cfg(target_os = "macos")]
+    let hidden_store = crate::web_preview::hidden_playtest::Store::new(&config_dir);
+    #[cfg(target_os = "macos")]
+    let hidden_playtests = crate::web_preview::hidden_playtest::Router::new(
+        crate::asset_studio::StudioAuthorizer::new(
+            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+        ),
+        hidden_store.clone(),
+        node_runtime.clone(),
+        {
+            let weak = Arc::downgrade(&plugins_shared);
+            Arc::new(move || weak.upgrade()?.service_entry("cadre.phone-check"))
+        },
+        stamped_machine_id.clone(),
+    );
+    #[cfg(target_os = "macos")]
+    plugins_shared.set_service("cadre.phone-check", Arc::new(hidden_playtests.clone()));
+    #[cfg(target_os = "macos")]
+    plugins_shared.set_service(
+        crate::web_preview::PLUGIN_ID,
+        Arc::new(
+            crate::web_preview::Router::new(crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            ))
+            .with_writer_manager(manager.clone())
+            .with_hidden_playtests(hidden_playtests.clone()),
+        ),
+    );
+    #[cfg(unix)]
+    let build_execution = {
+        let builds = crate::build_execution::router::Router::new(
+            crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            ),
+            manager.clone(),
+            config_dir.clone(),
+        );
+        #[cfg(target_os = "macos")]
+        let builds = builds.with_proofs(hidden_store.clone(), registry.clone(), providers.clone());
+        plugins_shared.set_service(
+            crate::build_execution::router::PLUGIN_ID,
+            Arc::new(builds.clone()),
+        );
+        builds
+    };
+    plugins_shared.set_service(
+        crate::coordinator::router::PLUGIN_ID,
+        Arc::new(crate::coordinator::router::Router::new(
+            crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            ),
+            manager.clone(),
+            config_dir.clone(),
+        )),
+    );
     // Gear Zero Help and the Gear Zero asset library share Gear Zero Sync's credentials and
     // directory locks, so they are views of its router rather than routers of their own.
     let gear_zero_help = gear_zero_sync.help_router();
     let gear_zero_assets = gear_zero_sync.assets_router();
+    #[cfg(unix)]
+    let gear_zero_assets = gear_zero_assets.with_builds(build_execution);
+    let gear_zero_assets = gear_zero_assets.with_inputs(gear_zero_inputs, manager.clone());
     plugins_shared.set_service(crate::gear_zero_sync::PLUGIN_ID, Arc::new(gear_zero_sync));
     plugins_shared.set_service(
         crate::gear_zero_sync::HELP_PLUGIN_ID,
@@ -649,6 +794,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::new(gear_zero_assets),
     );
     plugins_shared.set_service(crate::scene_assets::PLUGIN_ID, Arc::new(scene_assets));
+    plugins_shared.set_service(crate::unreal_farm::PLUGIN_ID, Arc::new(unreal_farm));
     // The forge plugins (GitHub, GitLab) extend the Git panel through these routers. They read a
     // session's own record through the history service, which is built further down; the cell is
     // filled there, and a call that lands before it answers without session provenance.
@@ -763,6 +909,31 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     if let Some(first) = bindings.first() {
         default_binding.claim_if_unset(&first.binding_id);
     }
+    // Which binding a session belongs to, by the folder it runs in (#203 SD). The default binding
+    // above is now only the answer when every enrolled binding is one account's; see
+    // `crate::attribution`. Bindings are read from disk on each question, so a binding enrolled
+    // while the daemon runs is routed to from then on. The owner index lives in the state dir,
+    // beside `state.json`, which is the registry it annotates.
+    let project_owners = Arc::new(crate::attribution::ProjectOwners::load(&state_dir));
+    let attribution = Arc::new(crate::attribution::Attribution::new(
+        Arc::clone(&project_owners),
+        if options.relay {
+            crate::attribution::bindings_on_disk(config_dir.clone())
+        } else {
+            Arc::new(Vec::new)
+        },
+        default_binding.clone(),
+    ));
+    // Folders registered before the owner index existed are recorded as the one account's, once
+    // (decision 7). After `projects.hydrate()` above, so the registry is the real one.
+    crate::attribution::migrate_legacy_owners(
+        &attribution,
+        &projects
+            .list_projects()
+            .into_iter()
+            .map(|project| project.path)
+            .collect::<Vec<_>>(),
+    );
     // The user-added half of the model advertisement. Built here, shared by all three readers --
     // `daemon.info`, every binding's `uplink.hello`, and the `machine.models.*` commands -- because
     // a machine that described its models differently on two channels is the defect
@@ -806,18 +977,39 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let mirror_index = crate::search::MirrorIndex::new();
     let search = crate::search::SearchService::new(
         manager.clone(),
-        Arc::new(crate::transcripts::VendorTranscripts),
+        Arc::new(crate::transcripts::VendorTranscripts::new(&state_dir)),
         Arc::clone(&mirror_index),
     );
     // The same index, and for the same reason it is shared with `search`: a scroll-up over a
     // binding must reach the transcripts a local one reaches. See [`crate::history`].
     let history = crate::history::HistoryService::new(
         manager.clone(),
-        Arc::new(crate::transcripts::VendorTranscripts),
+        Arc::new(crate::transcripts::VendorTranscripts::new(&state_dir)),
         Arc::clone(&mirror_index),
     );
+    history.set_rewind_media_authorizer(crate::fs::create_fs_authorizer(
+        &projects, &manager, &state_dir,
+    ));
+    manager.set_file_checkpoints(crate::rewind_files::Checkpoints::new(
+        state_dir.join("rewind-files"),
+        crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+    ));
     // `session.branch` reads its source through the same lookup (#1027).
     manager.set_branch_source(Arc::clone(&history) as Arc<dyn cadre_daemon::branch::BranchSource>);
+
+    /*
+      Per-file VCS status comes from the VCS plugins (owner, 2026-10-21): every worktree watcher asks
+      the plugin that claims its project's kind first, and `vcs.status` answers from the same source.
+      The daemon's built-in providers answer only for a kind no enabled plugin claims.
+    */
+    projects.on_file_status(Arc::new(crate::plugins::vcs_status::PluginVcsStatus::new(
+        Arc::clone(&plugins_shared),
+        stamped_machine_id.clone(),
+    )));
+    history.set_vcs_status(Arc::new(crate::vcs_status::VcsStatusReader::new(
+        Arc::clone(&vcs_registry),
+        Arc::clone(&projects),
+    )));
     let _ = forge_history.set(Arc::clone(&history));
 
     // Prompt enhancement (#1001): **one** service for the machine, held by the local socket's host
@@ -884,6 +1076,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 plugins: Arc::clone(&plugins_shared),
                 default_binding: default_binding.clone(),
                 prompt_enhancer: Some(Arc::clone(&prompt_enhancer)),
+                project_owners: Some(Arc::clone(&project_owners)),
             },
         ))
     });
@@ -1059,11 +1252,17 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         .with_model_refresh({
             let registry = Arc::clone(&registry);
             let providers = Arc::clone(&providers);
+            let gate = Arc::clone(&provider_gate);
             Arc::new(move |vendor| {
                 let registry = Arc::clone(&registry);
                 let providers = Arc::clone(&providers);
+                let gate = Arc::clone(&gate);
                 Box::pin(async move {
-                    let asked = registry.harvesters(vendor);
+                    let asked: Vec<_> = registry
+                        .harvesters(vendor)
+                        .into_iter()
+                        .filter(|adapter| gate.turned_off(adapter.vendor()).is_none())
+                        .collect();
                     // **The version probe is refreshed here too**, and this is the deterministic
                     // half of `read_executables`' lazy arrangement: the memo is keyed on the
                     // binary's size and mtime, so a `claude` that upgraded itself in place turns
@@ -1107,7 +1306,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // the same reason: a session no uplink owns is a session no relay ever hears about (#184).
         // The **cell**, not a value: a daemon that gains its first binding at runtime has to start
         // attributing local spawns to it from the next command, and the reconcile is what fills it.
-        .with_default_binding_cell(default_binding.clone()),
+        .with_default_binding_cell(default_binding.clone())
+        .with_attribution(Arc::clone(&attribution)),
     );
 
     // **Before `server.start()`**, and that ordering is the point: this reads §2.2's `live_session`
@@ -1121,6 +1321,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // reaped inside — or one somehow still running, which this daemon cannot adopt (a PTY master is
     // not inheritable). Non-fatal by construction: `reconcile_live_sessions` never returns an error,
     // because a metadata read must not stop a daemon from serving.
+    crate::boot::enter(
+        boot,
+        "reconciling the sessions and terminals an earlier daemon left",
+    );
     for row in manager.reconcile_live_sessions().await {
         eprintln!(
             "[cadre] {} is still running as pid {} in {}, from a terminal an earlier daemon owned. \
@@ -1161,9 +1365,14 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     */
     {
         let registry = Arc::clone(&registry);
+        let gate = Arc::clone(&provider_gate);
         tokio::spawn(async move {
             crate::providers::warm_executables(
-                &registry.harvesters(None),
+                &registry
+                    .harvesters(None)
+                    .into_iter()
+                    .filter(|adapter| gate.turned_off(adapter.vendor()).is_none())
+                    .collect::<Vec<_>>(),
                 cadre_adapter::version::version_probe(),
             )
             .await;
@@ -1182,12 +1391,17 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
       replaces it, and a failed one leaves it standing. The reads are detached and run one vendor at
       a time, as the button does, so starting the daemon never waits on a vendor.
     */
+    crate::boot::enter(boot, "restoring the providers' model lists");
     crate::models::restore_endpoint_models(&providers, &cadre_adapter::models::model_catalog());
     {
         let providers = Arc::clone(&providers);
         let registry = Arc::clone(&registry);
+        let gate = Arc::clone(&provider_gate);
         tokio::spawn(async move {
             for adapter in registry.harvesters(None) {
+                if gate.turned_off(adapter.vendor()).is_some() {
+                    continue;
+                }
                 crate::models::harvest_with_endpoint(
                     &providers,
                     crate::discovery::shared_transport(),
@@ -1205,6 +1419,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         TransportServerOptions {
             port: options.port,
             require_token: options.require_token.then(|| token.clone()),
+            // Always: even with `CADRE_REQUIRE_TOKEN=0` a client must be able to tell this daemon
+            // from an impostor before it sends the token (#995 §1).
+            identity_key: Some(token.clone()),
             origin_policy: options.origin_policy.clone(),
             // Two refusals are worth a line: the Origin refusal, which means a web page tried to
             // reach this daemon and a user asking "why can't X connect" needs to see it (#746); and
@@ -1230,7 +1447,21 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             ..Default::default()
         },
     ));
+    crate::boot::enter(boot, "binding the loopback port");
     server.start().await?;
+    let provider_watch = {
+        let manager = manager.clone();
+        let mut changes = provider_gate.subscribe();
+        tokio::spawn(async move {
+            loop {
+                manager.settle_provider_plugins().await;
+                if changes.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+    };
+    crate::boot::enter(boot, "starting mirror discovery and relay uplinks");
     bound_port.store(server.port(), Ordering::SeqCst);
     // (2) Only now: a client must never dial a bound-but-not-serving port (§7.4).
     if let Some(lock) = &lock {
@@ -1251,6 +1482,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             // unchanged.
             Some(Arc::clone(&projects)),
             mirror_config.tuning(),
+            // Per folder rather than `bindings.first()` for all (#203 SD). The static binding above
+            // is still passed, and is what an embedder without a route would use.
+            Some(attribution.mirror_route()),
         );
         discovery.start().await;
         // **Here rather than at construction**, because this is the first line at which the index
@@ -1303,6 +1537,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         }
     }
 
+    let power = crate::power::Monitor::start(
+        manager.clone(),
+        Arc::clone(&plugins_shared),
+        options.log.clone(),
+    );
     Ok(DaemonHandle {
         port: server.port(),
         token,
@@ -1313,10 +1552,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         projects: Some(projects),
         shells,
         discovery,
+        provider_watch,
         uplinks,
         watch,
         lock,
         hardening_log,
+        power,
     })
 }
 
@@ -1396,6 +1637,10 @@ pub(crate) fn forwarder_options(
     // place instead of at every reader.
     options.pinned_owner_root =
         Some(binding.owner_recovery_public_key.clone()).filter(|root| !root.is_empty());
+    // The workspace the operator enrolled this machine into. The relay may hold this machine's
+    // keys only for that workspace, and only when it is trusted (issue #980); empty means a binding
+    // written before the field, which never seals to the relay.
+    options.workspace_id = Some(binding.workspace_id.clone()).filter(|id| !id.is_empty());
     options
 }
 
@@ -1410,13 +1655,18 @@ pub(crate) fn forwarder_options(
 /// can only ever *lower* what `machine_role_for` reports, never raise it to what a terminal needs.
 /// An `if role != owner` here would read as though `owner` were a share the relay can issue.
 pub(crate) struct SharedMachineHost {
-    inner: cadre_forwarder::ManagerHost,
+    /// `ManagerHost` in production. Held as a trait object, like every other wrapper's inner host,
+    /// so the forwarding of each `ForwarderHost` method is testable with a recording host beneath.
+    inner: Arc<dyn cadre_forwarder::ForwarderHost>,
     shells: Arc<ShellManager>,
 }
 
 impl SharedMachineHost {
     /// Built by [`crate::bindings::BindingUplinks`], the only place an uplink is composed.
-    pub(crate) fn new(inner: cadre_forwarder::ManagerHost, shells: Arc<ShellManager>) -> Self {
+    pub(crate) fn new(
+        inner: Arc<dyn cadre_forwarder::ForwarderHost>,
+        shells: Arc<ShellManager>,
+    ) -> Self {
         Self { inner, shells }
     }
 }
@@ -1424,6 +1674,10 @@ impl SharedMachineHost {
 impl cadre_forwarder::ForwarderHost for SharedMachineHost {
     fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
         self.inner.list_sessions()
+    }
+
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.inner.owns_session(session_id)
     }
 
     fn handle<'a>(
@@ -1475,6 +1729,45 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
 
     fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
         self.inner.release_relay_viewer(connection_id, session_id);
+    }
+
+    fn refresh_archive_relay_wraps(&self, rotate: bool) {
+        self.inner.refresh_archive_relay_wraps(rotate);
+    }
+
+    // Every defaulted method below is **forwarded**, not inherited (issue #1530): the default body
+    // is a no-op, so a wrapper that leaves one out compiles and drops that relay event in silence.
+    // `crate::relay_forwarding`'s test fails for any method a wrapper in this crate does not pass down.
+    fn handles_binary(&self) -> bool {
+        self.inner.handles_binary()
+    }
+
+    fn handle_binary<'a>(
+        &'a self,
+        frame: cadre_transport::BinaryFrameMessage,
+        caller: &'a cadre_forwarder::Caller,
+    ) -> cadre_forwarder::host::BoxFuture<'a, ()> {
+        self.inner.handle_binary(frame, caller)
+    }
+
+    fn default_machine_name(&self) -> Option<String> {
+        self.inner.default_machine_name()
+    }
+
+    fn seed_mentions(&self, session_id: &str, pending: std::collections::BTreeMap<String, i64>) {
+        self.inner.seed_mentions(session_id, pending);
+    }
+
+    fn handle_session_fork(&self, event: cadre_protocol::generated::SessionForkEvent) {
+        self.inner.handle_session_fork(event);
+    }
+
+    fn handle_session_rotate_key(&self, event: cadre_protocol::generated::SessionRotateKeyEvent) {
+        self.inner.handle_session_rotate_key(event);
+    }
+
+    fn handle_signal(&self, signal: cadre_protocol::generated::SignalMessage) {
+        self.inner.handle_signal(signal);
     }
 }
 
@@ -1603,6 +1896,9 @@ pub(crate) fn binding_host(
     // answers with. Per binding rather than per daemon: two bindings can carry different ids, which
     // `BindingUplinks` warns about in so many words. See `crate::search::SearchService`.
     machine_id: &str,
+    // This binding's base64 ed25519 machine secret key -- the one its forwarder authenticates with.
+    // A relay `session.fork`'s key grants are sealed to it (issue #1530).
+    machine_secret_key: &str,
     manager: &SessionManager,
     registry: Arc<cadre_daemon::AdapterRegistry>,
     shells: Arc<ShellManager>,
@@ -1615,15 +1911,22 @@ pub(crate) fn binding_host(
     plugins: Arc<crate::plugins::PluginsShared>,
     // The machine's one prompt-enhancement service (#1001); `None` leaves its commands unanswered.
     prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
+    // Records folders added over this binding as its own (#203 SD); `None` records nothing.
+    project_owners: Option<Arc<crate::attribution::ProjectOwners>>,
 ) -> Arc<dyn cadre_forwarder::ForwarderHost> {
     let advertising_models = Arc::clone(&models);
     let advertising_store = Arc::clone(&models);
     let advertising_registry = Arc::clone(&registry);
     let host = SharedMachineHost::new(
-        cadre_forwarder::ManagerHost::new(manager.clone(), binding_id.to_owned())
-            .with_advertisement(move || {
-                advertisement_with_custom(&advertising_registry, &advertising_models)
-            }),
+        Arc::new(
+            cadre_forwarder::ManagerHost::new(manager.clone(), binding_id.to_owned())
+                .with_advertisement(move || {
+                    advertisement_with_custom(&advertising_registry, &advertising_models)
+                })
+                // The pair this binding authenticates with, so a relay `session.fork` can open the
+                // key grants sealed to this machine (issue #1530).
+                .with_machine_identity(machine_id, machine_secret_key),
+        ),
         shells,
     );
     // `RelayProjectHost` wraps rather than replaces, and answers the nine `project.*` and
@@ -1636,6 +1939,10 @@ pub(crate) fn binding_host(
         crate::projects::machine_role_resolver(manager),
         cadre_daemon_support::projects::iso_clock(),
     );
+    let host = match project_owners {
+        Some(owners) => host.with_owners(owners),
+        None => host,
+    };
     // `RelayFsHost` the same, one subsystem over: it answers the eight `fs.*` commands,
     // `request.cancel` and `fs.writeFile.chunk` frames, and passes everything else through.
     // Without it a relay collaborator's `fs.readFile` reaches a host that cannot answer it,
@@ -1684,6 +1991,7 @@ pub(crate) fn binding_host(
     // The same question the local socket answers, from the same registry.
     .with_provider_executables(provider_executables(&registry))
     .with_provider_cli(provider_cli(manager, &registry))
+    .with_provider_accounts(manager.clone())
     // And the same *verification*, from the same builder — so a machine cannot verify a vendor for
     // the person at its keyboard and refuse to for its owner over a relay. The role rule is applied
     // by the host, not here; see `RelayModelsHost::with_provider_probe`.
@@ -1751,11 +2059,12 @@ impl cadre_daemon::LivenessProbe for BridgedLiveness {
         vendor: cadre_protocol::generated::Vendor,
         native_id: &str,
         occupant: cadre_protocol::generated::SessionOccupant,
-    ) -> Option<String> {
+        kill: bool,
+    ) -> Option<cadre_daemon::StopRefusal> {
         // The one place the two traits are *not* identical: the support crate borrows the occupant
         // and the manager's trait takes it by value. Borrowing here is free; the reverse would have
         // needed a clone.
-        self.0.stop(vendor, native_id, &occupant).await
+        self.0.stop(vendor, native_id, &occupant, kill).await
     }
 }
 
@@ -1858,6 +2167,36 @@ mod tests {
         assert_eq!(options.session_key_store.key_id_of("s1"), 7);
     }
 
+    /// The uplink learns the workspace its binding was enrolled into (issue #980): the forwarder
+    /// seals to the relay only when the relay's offer names that workspace, so an uplink that is not
+    /// told it can never take part, and one told the wrong thing would trust the relay's word.
+    #[test]
+    fn an_uplink_is_told_its_bindings_workspace_and_an_empty_one_is_none() {
+        let deps = Deps::new(Arc::new(create_adapter_registry()));
+        let keys = Arc::clone(&deps.session_key_store);
+        let manager = SessionManager::new(deps);
+        let host = Arc::new(cadre_forwarder::ManagerHost::new(manager, "b1"))
+            as Arc<dyn cadre_forwarder::ForwarderHost>;
+        let http = Arc::new(crate::http::DaemonHttpTransport::new());
+        let options = forwarder_options(
+            &binding(),
+            Arc::clone(&host),
+            http.clone(),
+            Arc::clone(&keys),
+        );
+        assert_eq!(options.workspace_id.as_deref(), Some("w1"));
+
+        let legacy = Binding {
+            workspace_id: String::new(),
+            ..binding()
+        };
+        let options = forwarder_options(&legacy, host, http, keys);
+        assert_eq!(
+            options.workspace_id, None,
+            "an empty workspace must not read as a workspace"
+        );
+    }
+
     /// The host this daemon actually hands an uplink carries the manager's **broadcast**, through
     /// every wrapper.
     ///
@@ -1886,6 +2225,7 @@ mod tests {
         let host = binding_host(
             "b1",
             "m1",
+            "machine-secret",
             &manager,
             Arc::new(create_adapter_registry()),
             test_shells(),
@@ -1899,6 +2239,7 @@ mod tests {
                 std::env::temp_dir(),
                 manager.clone(),
             )),
+            None,
             None,
         );
 
@@ -1955,6 +2296,7 @@ mod tests {
         let host = binding_host(
             "b1",
             "m1",
+            "machine-secret",
             &manager,
             Arc::new(create_adapter_registry()),
             test_shells(),
@@ -1968,6 +2310,7 @@ mod tests {
                 std::env::temp_dir(),
                 manager.clone(),
             )),
+            None,
             None,
         );
 
@@ -2006,7 +2349,7 @@ mod tests {
     fn test_search(manager: &SessionManager) -> Arc<crate::search::SearchService> {
         crate::search::SearchService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             crate::search::MirrorIndex::new(),
         )
     }
@@ -2015,7 +2358,7 @@ mod tests {
     fn test_history(manager: &SessionManager) -> Arc<crate::history::HistoryService> {
         crate::history::HistoryService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             crate::search::MirrorIndex::new(),
         )
     }
@@ -2049,6 +2392,7 @@ mod tests {
         let host = binding_host(
             "b1",
             "m1",
+            "machine-secret",
             &manager,
             Arc::new(create_adapter_registry()),
             test_shells(),
@@ -2062,6 +2406,7 @@ mod tests {
                 std::env::temp_dir(),
                 manager.clone(),
             )),
+            None,
             None,
         );
 

@@ -5,7 +5,6 @@
 //! that it reads the store `CADRE_CONFIG_DIR` points at, and that the file lands owner-only.
 
 use std::path::PathBuf;
-use std::process::Command;
 
 struct TempDir(PathBuf);
 impl TempDir {
@@ -42,7 +41,7 @@ fn the_binary_exports_the_active_accounts_root_owner_only() {
         "recoveryPublicKey": root.public_key,
     });
     // Seeded through `accounts upsert`, the same door the desktop app writes by.
-    let mut upsert = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let mut upsert = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args(["accounts", "upsert"])
         .env("CADRE_CONFIG_DIR", &config.0)
         .stdin(std::process::Stdio::piped())
@@ -58,7 +57,7 @@ fn the_binary_exports_the_active_accounts_root_owner_only() {
     assert!(upsert.wait().unwrap().success());
 
     let out = out_dir.0.join("cadre-recovery-key.txt");
-    let run = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let run = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args(["account", "export-recovery-key", "--out"])
         .arg(&out)
         .env("CADRE_CONFIG_DIR", &config.0)
@@ -95,7 +94,7 @@ fn the_binary_exports_the_active_accounts_root_owner_only() {
     }
 
     // A second run without --force refuses and leaves the file alone.
-    let again = Command::new(env!("CARGO_BIN_EXE_cadre"))
+    let again = cadre_process::command(env!("CARGO_BIN_EXE_cadre"))
         .args(["account", "export-recovery-key", "--out"])
         .arg(&out)
         .env("CADRE_CONFIG_DIR", &config.0)

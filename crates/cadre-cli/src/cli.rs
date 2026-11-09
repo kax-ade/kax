@@ -28,6 +28,7 @@
 //! turns a flag with no meaning into an error rather than a no-op.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 
@@ -146,11 +147,75 @@ pub enum Command {
     /// verb reads in prose and the docs that name it.
     #[command(visible_alias = "account")]
     Accounts(AccountsArgs),
+    /// Isolated Claude/Codex logins for future new chats. Separate from relay accounts.
+    ProviderAccounts(ProviderAccountsArgs),
     /// Remove CADRE from this machine: stop the daemon, remove login auto-start, optionally delete
     /// the state directory and its keys.
     Uninstall(UninstallArgs),
     /// Pack a plugin package, publish one to a registry, install one, or list what is installed.
     Plugin(PluginArgs),
+    /// Inspect or provision the process sandbox used for agent children.
+    Sandbox(SandboxArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SandboxArgs {
+    #[command(subcommand)]
+    pub verb: SandboxVerb,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum SandboxVerb {
+    /// Print sandbox readiness as JSON.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Provision the Windows sandbox account and network fence through one UAC prompt.
+    Setup,
+    /// Remove the shared Windows sandbox account and network fence through one UAC prompt.
+    Uninstall,
+}
+
+#[derive(Debug, Args)]
+pub struct ProviderAccountsArgs {
+    #[arg(long)]
+    pub state_dir: Option<PathBuf>,
+    #[command(subcommand)]
+    pub verb: ProviderAccountsVerb,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProviderAccountsVerb {
+    /// Create an empty private account home; login and selection are separate actions.
+    Create {
+        #[arg(value_parser = ["claude", "codex"])]
+        vendor: String,
+        name: String,
+    },
+    /// List account labels and selection; never prints credentials.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Select an account UUID, or `ambient`, for future new CLI-auth chats only.
+    Select {
+        #[arg(value_parser = ["claude", "codex"])]
+        vendor: String,
+        id: String,
+    },
+    /// Run the vendor's own interactive login in an unused account home.
+    Login {
+        #[arg(value_parser = ["claude", "codex"])]
+        vendor: String,
+        id: String,
+    },
+    /// Hide an account from future selection. Keeps credentials/history for existing sessions.
+    Retire {
+        #[arg(value_parser = ["claude", "codex"])]
+        vendor: String,
+        id: String,
+    },
 }
 
 /// `cadre plugin <verb>` — see [`crate::verbs::plugin_verb`] and
@@ -263,6 +328,10 @@ pub struct LoginArgs {
     /// Enrol the machine without joining the workspace yourself — for a headless box.
     #[arg(long = "machine-only")]
     pub machine_only: bool,
+    /// With `--key`: which of this machine's accounts on that relay joins the workspace and owns
+    /// the binding. Needed only when the machine holds several accounts on that relay.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Option<String>,
 }
 
 /// `cadre logout [relay-url]`.
@@ -365,6 +434,9 @@ pub struct InviteArgs {
     /// Override the relay recorded in `user.json`.
     #[arg(long)]
     pub url: Vec<String>,
+    /// Act as this account -- an id from `cadre accounts list`. Defaults to the active account.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Vec<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -406,6 +478,10 @@ pub struct MachineAddArgs {
     /// for somebody who is only a member, since minting needs owner or admin.
     #[arg(long = "key-stdin")]
     pub key_stdin: bool,
+    /// Enrol as this account -- an id from `cadre accounts list`. Defaults to the active account,
+    /// or the one account on the named relay.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -417,6 +493,9 @@ pub struct WorkspacesArgs {
     pub positionals: Vec<String>,
     #[arg(long)]
     pub url: Vec<String>,
+    /// Act as this account -- an id from `cadre accounts list`. Defaults to the active account.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Vec<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -438,6 +517,11 @@ pub struct SpawnArgs {
     /// Spawn on another machine, through the relay.
     #[arg(long)]
     pub machine: Option<String>,
+    /// With `--machine`: which of this machine's accounts to spawn as -- an id from
+    /// `cadre accounts list`. Defaults to the active account. Refused without `--machine`, where
+    /// no relay is involved.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Option<String>,
     #[arg(long)]
     pub permissions: Option<String>,
     #[arg(long)]
@@ -471,6 +555,9 @@ pub struct AttachArgs {
     pub name: Option<String>,
     #[arg(long = "relay-only")]
     pub relay_only: bool,
+    /// Act as this account -- an id from `cadre accounts list`. Defaults to the active account.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Option<String>,
 }
 
 /// `cadre run claude [flags] [-- <claude args>]`.
@@ -515,6 +602,9 @@ pub struct PsArgs {
     /// Override the relay recorded in `user.json`.
     #[arg(long)]
     pub url: Option<String>,
+    /// Act as this account -- an id from `cadre accounts list`. Defaults to the active account.
+    #[arg(long, value_name = "ACCOUNT_ID")]
+    pub account: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -634,6 +724,7 @@ impl Command {
     pub fn state_dir(&self) -> Option<&PathBuf> {
         match self {
             Self::Up(args) => args.state_dir.as_ref(),
+            Self::ProviderAccounts(args) => args.state_dir.as_ref(),
             // These read the relay or a daemon socket, never a state dir: there is nothing local
             // for them to point at. `login` writes into one, but through `CADRE_CONFIG_DIR` alone
             // — `cli.ts:1088` sets the variable for `up` and `daemon` only.
@@ -658,7 +749,8 @@ impl Command {
             // `pack` touches no state dir at all, and `install`/`list` reach a daemon by socket
             // (`--url`) rather than by state directory — the same reason the relay verbs above take
             // none. `CADRE_CONFIG_DIR` remains the channel for anything that has to move.
-            | Self::Plugin(_) => None,
+            | Self::Plugin(_)
+            | Self::Sandbox(_) => None,
             Self::Stop(args) => args.state_dir.as_ref(),
             Self::Uninstall(args) => args.state_dir.as_ref(),
             Self::Restart(args) => args.state_dir.as_ref(),
@@ -717,7 +809,10 @@ pub async fn run(command: Command) -> u8 {
             DaemonVerb::Enable(args) => crate::autostart::run_enable(&args).await,
             DaemonVerb::Disable(args) => crate::autostart::run_disable(&args).await,
         },
-        Command::Ps(args) => crate::verbs::ps_verb::run_ps(args.url.as_deref(), args.json).await,
+        Command::Ps(args) => {
+            crate::verbs::ps_verb::run_ps(args.url.as_deref(), args.account.as_deref(), args.json)
+                .await
+        }
         Command::Spawn(args) => crate::verbs::spawn_verb::run_spawn(&args).await,
         Command::Attach(args) => crate::verbs::attach_verb::run_attach(&args).await,
         Command::Run(args) => crate::verbs::run_verb::run_run(&args).await,
@@ -739,6 +834,7 @@ pub async fn run(command: Command) -> u8 {
             MachineVerb::Add(add) => crate::verbs::machine_verb::run_machine_add(add).await,
         },
         Command::Accounts(args) => crate::verbs::accounts_verb::run_accounts(&args.verb),
+        Command::ProviderAccounts(args) => crate::verbs::provider_accounts_verb::run(&args),
         Command::Plugin(args) => match &args.verb {
             PluginVerb::Pack(pack) => crate::verbs::plugin_verb::run_pack(pack),
             PluginVerb::Publish(publish) => {
@@ -747,7 +843,69 @@ pub async fn run(command: Command) -> u8 {
             PluginVerb::Install(install) => crate::verbs::plugin_verb::run_install(install).await,
             PluginVerb::List(list) => crate::verbs::plugin_verb::run_list(list).await,
         },
+        Command::Sandbox(args) => run_sandbox(&args),
         Command::Uninstall(args) => crate::uninstall::run_uninstall(&args).await,
+    }
+}
+
+fn run_sandbox(args: &SandboxArgs) -> u8 {
+    configure_sandbox_node();
+    match &args.verb {
+        SandboxVerb::Status { json } => {
+            let status = cadre_process::sandbox::status();
+            if *json {
+                println!("{}", status.as_json());
+            } else {
+                println!(
+                    "sandbox: {} ({})",
+                    if status.ready {
+                        "ready"
+                    } else {
+                        "setup required"
+                    },
+                    if status.enabled {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                );
+                if let Some(reason) = status.reason {
+                    println!("{reason}");
+                }
+            }
+            EXIT_OK
+        }
+        SandboxVerb::Setup => match cadre_process::sandbox::install_windows() {
+            Ok(()) => EXIT_OK,
+            Err(reason) => {
+                eprintln!("error: {reason}");
+                crate::errors::EXIT_OTHER
+            }
+        },
+        SandboxVerb::Uninstall => match cadre_process::sandbox::uninstall_windows() {
+            Ok(()) => EXIT_OK,
+            Err(reason) => {
+                eprintln!("error: {reason}");
+                crate::errors::EXIT_OTHER
+            }
+        },
+    }
+}
+
+/// The daemon keeps its Node selection in memory, but sandbox setup/status runs in a fresh CLI
+/// process. Resolve the same configured/system/managed runtime before calling the sandbox helper so
+/// a desktop install that selected a non-PATH Node does not fall back to an unrelated `node.exe`.
+fn configure_sandbox_node() {
+    if std::env::var_os(cadre_process::sandbox::NODE_ENV).is_some() {
+        return;
+    }
+    let state_dir = cadred::paths::default_config_dir();
+    let store = cadred::node_runtime::NodeRuntimeStore::new(
+        &state_dir,
+        Arc::new(cadred::http::DaemonHttpTransport::new()),
+    );
+    if let Some(node) = store.resolve().node {
+        std::env::set_var(cadre_process::sandbox::NODE_ENV, node.path);
     }
 }
 
@@ -1001,6 +1159,19 @@ mod tests {
         // both takes a value and is a flag. They are debug-only, so without this they fire on a
         // user's first run instead of here.
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn sandbox_uninstall_parses_and_rejects_extra_arguments() {
+        let Command::Sandbox(SandboxArgs {
+            verb: SandboxVerb::Uninstall,
+        }) = parse(&["sandbox", "uninstall"]).expect("uninstall").command
+        else {
+            panic!("not sandbox uninstall");
+        };
+        for arg in ["--force", "--json", "C:\\evil.exe", "; whoami"] {
+            assert!(parse(&["sandbox", "uninstall", arg]).is_err());
+        }
     }
 
     #[test]

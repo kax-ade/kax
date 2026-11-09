@@ -31,7 +31,7 @@ use cadre_daemon_support::mirror::{
     CachedLocate, DeferredMirror, MirrorAdapter, MirrorDiscovery, MirrorDiscoveryOptions,
     MirrorLocation, MirrorLocator, MirrorManager, MirrorSource, MirrorStartOptions, MirrorStatus,
 };
-use cadre_protocol::generated::{SessionStatus, Vendor};
+use cadre_protocol::generated::{SessionState, SessionStatus, Vendor};
 
 /// The tail this composition root deals in: the manager's own started-agent handle.
 pub type Tail = cadre_daemon::StartedAgent;
@@ -39,16 +39,71 @@ pub type Tail = cadre_daemon::StartedAgent;
 /// `~/.claude/projects`.
 #[must_use]
 pub fn claude_projects_root() -> std::path::PathBuf {
-    cadre_daemon_support::home::home_dir()
-        .join(".claude")
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map_or_else(
+            || cadre_daemon_support::home::home_dir().join(".claude"),
+            std::path::PathBuf::from,
+        )
         .join("projects")
+}
+
+/// Remove the project directory Claude creates for an internal turn's scratch cwd, **if it holds
+/// no file**. Shared by prompt enhancement and the provider probe, the two internal turns that run
+/// Claude in a scratch directory.
+///
+/// Measured with Claude Code 2.1.280: `--no-session-persistence` writes no transcript, but the CLI
+/// still creates `~/.claude/projects/<sanitized cwd>/memory/`, empty. Nothing lists it as a chat
+/// (there is no `.jsonl`), but one empty directory per internal turn is litter in the user's Claude
+/// folder. Matched by the scratch directory's name, which ends in six random characters, and only
+/// removed when the whole tree is directories: a file in it would be the vendor's, and not ours to
+/// delete. Best effort; a failure here costs nothing but the litter.
+pub fn remove_empty_project_dirs(projects_root: &Path, scratch_name: &str) {
+    /// Whether anything under `dir` is not a directory. Whatever cannot be read counts as a file.
+    fn holds_a_file(dir: &Path) -> bool {
+        std::fs::read_dir(dir).map_or(true, |entries| {
+            entries.into_iter().any(|entry| {
+                entry.map_or(true, |entry| match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => holds_a_file(&entry.path()),
+                    _ => true,
+                })
+            })
+        })
+    }
+    /// Bottom-up with `remove_dir`, which refuses a directory that is not empty, so a file written
+    /// after `holds_a_file` looked is still never deleted.
+    fn remove_bottom_up(dir: &Path) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    remove_bottom_up(&entry.path());
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(dir);
+    }
+    let Ok(entries) = std::fs::read_dir(projects_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let ours = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.ends_with(scratch_name));
+        if ours && entry.file_type().is_ok_and(|kind| kind.is_dir()) && !holds_a_file(&path) {
+            remove_bottom_up(&path);
+        }
+    }
 }
 
 /// `~/.codex/sessions`.
 #[must_use]
 pub fn codex_sessions_root() -> std::path::PathBuf {
-    cadre_daemon_support::home::home_dir()
-        .join(".codex")
+    std::env::var_os("CODEX_HOME")
+        .map_or_else(
+            || cadre_daemon_support::home::home_dir().join(".codex"),
+            std::path::PathBuf::from,
+        )
         .join("sessions")
 }
 
@@ -62,6 +117,9 @@ struct ManagerMirrors(SessionManager);
 
 #[async_trait::async_trait]
 impl MirrorManager<Tail> for ManagerMirrors {
+    fn vendor_enabled(&self, vendor: Vendor) -> bool {
+        self.0.provider_refusal(vendor).is_none()
+    }
     fn is_claimed(&self, id: &str) -> bool {
         self.0.is_claimed(id)
     }
@@ -80,6 +138,13 @@ impl MirrorManager<Tail> for ManagerMirrors {
                 MirrorStatus::Ended => SessionStatus::Ended,
             },
         );
+    }
+
+    /// `occupied` is the manager's derived state for a conversation this daemon does not execute
+    /// and a live process outside it does — the same answer `session.list` publishes, for both
+    /// vendors, read off the probe snapshot the preceding `refresh_liveness` left.
+    fn is_occupied(&self, session_id: &str) -> bool {
+        self.0.state_of(session_id) == SessionState::Occupied
     }
 
     fn mark_title(&self, session_id: &str, title: Option<&str>) {
@@ -188,6 +253,29 @@ impl MirrorManager<Tail> for ManagerMirrors {
         );
     }
 
+    async fn attach_claimed(
+        &self,
+        path: &std::path::Path,
+        location: &MirrorLocation,
+        machine_id: &str,
+    ) {
+        self.0
+            .attach_claimed_transcript(found(path, location, None, machine_id))
+            .await;
+    }
+
+    async fn attach_orphan(
+        &self,
+        path: &std::path::Path,
+        location: &MirrorLocation,
+        created_ms: Option<i64>,
+        machine_id: &str,
+    ) {
+        self.0
+            .attach_orphan_transcript(found(path, location, created_ms, machine_id))
+            .await;
+    }
+
     async fn drop_mirror(&self, session_id: &str) {
         self.0.drop_mirror(session_id).await;
     }
@@ -202,6 +290,23 @@ impl MirrorManager<Tail> for ManagerMirrors {
 
     async fn remirror(&self, session_id: &str) {
         self.0.remirror(session_id).await;
+    }
+}
+
+/// What the #1476 repair is told about one transcript discovery located.
+fn found<'a>(
+    path: &'a std::path::Path,
+    location: &'a MirrorLocation,
+    created_ms: Option<i64>,
+    machine_id: &'a str,
+) -> cadre_daemon::reattach::FoundTranscript<'a> {
+    cadre_daemon::reattach::FoundTranscript {
+        vendor: location.vendor,
+        native_id: &location.session_id,
+        cwd: &location.cwd,
+        path,
+        created_ms,
+        machine_id,
     }
 }
 
@@ -317,6 +422,8 @@ pub fn create_discovery(
     binding_id: Option<String>,
     projects: Option<Arc<cadre_daemon_support::projects::ProjectManager>>,
     tuning: cadre_daemon_support::mirror::MirrorTuning,
+    // Per-folder attribution (#203 SD); `None` stamps every publishable mirror with `binding_id`.
+    route: Option<cadre_daemon_support::mirror::MirrorRoute>,
 ) -> Arc<MirrorDiscovery<Tail>> {
     Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
         manager: Arc::new(ManagerMirrors(manager.clone())),
@@ -327,6 +434,7 @@ pub fn create_discovery(
         machine_id,
         binding_id,
         publish_scope: publish_scope(projects),
+        route,
         tuning,
         now_ms: None,
     }))
@@ -370,7 +478,7 @@ pub fn publish_scope(
 /// reason: `C:/work/cadre-old` starts with `C:/work/cadre` as a string and is a different folder.
 /// Case-insensitively, because Windows paths are and a registered `C:/Work/Cadre` has to claim a
 /// session the vendor recorded as `c:/work/cadre`.
-fn within(root: &str, cwd: &str) -> bool {
+pub(crate) fn within(root: &str, cwd: &str) -> bool {
     let split = |p: &str| {
         p.replace('\\', "/")
             .split('/')
@@ -389,6 +497,119 @@ mod tests {
     use super::*;
     use cadre_daemon_support::mirror::MirrorTuning;
     use cadre_protocol::generated::SessionSpawnSource;
+
+    #[tokio::test]
+    async fn disabled_provider_pauses_live_mirrors_without_losing_replay() {
+        use cadre_protocol::generated::ClientCommand;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("mirror.jsonl");
+        let id = "11111111-2222-3333-4444-888888888888";
+        std::fs::write(&path, "{\"uuid\":\"u1\",\"parentUuid\":null,\"cwd\":\"C:/repo\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"BEFORE-DISABLE\"}}\n").unwrap();
+        let gate = Arc::new(crate::provider_gate::ProviderGate::new());
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        let read = gate.clone();
+        deps.provider_refusal = Some(Arc::new(move |vendor| read.turned_off(vendor)));
+        let manager = SessionManager::new(deps);
+        manager.register_deferred_mirror(
+            id,
+            "local",
+            Vendor::Claude,
+            "C:/repo",
+            {
+                let path = path.clone();
+                Arc::new(move |offset| {
+                    let path = path.clone();
+                    Box::pin(async move {
+                        TailStarter {
+                            adapter: Arc::new(crate::adapters::BridgedAdapter::new(
+                                crate::adapters::tail_adapter(Vendor::Claude).unwrap(),
+                                false,
+                            )),
+                        }
+                        .start(MirrorStartOptions {
+                            cwd: "C:/repo".into(),
+                            transcript_path: path,
+                            poll: std::time::Duration::from_millis(20),
+                            backfill_bytes: None,
+                            start_offset: offset,
+                        })
+                        .await
+                        .map_err(cadre_daemon::AgentError::new)
+                    })
+                })
+            },
+            Some(id.into()),
+            None,
+            None,
+            None,
+            None,
+            SessionStatus::Ended,
+        );
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = seen.clone();
+        let _subscription = manager.on_event(move |event| {
+            sink.lock()
+                .unwrap()
+                .push(serde_json::to_string(&event).unwrap())
+        });
+        let sink = seen.clone();
+        let ctx = cadre_daemon::ReplyContext {
+            connection_id: "reader".into(),
+            reply: Arc::new(move |event| {
+                sink.lock()
+                    .unwrap()
+                    .push(serde_json::to_string(&event).unwrap())
+            }),
+            ..cadre_daemon::ReplyContext::direct()
+        };
+        let attach = || {
+            serde_json::from_value::<ClientCommand>(
+                serde_json::json!({"type":"session.attach", "sessionId":id, "fromSeq":0}),
+            )
+            .unwrap()
+        };
+        manager.handle(attach(), &ctx).await;
+        assert!(
+            wait_until(&seen, |events| events
+                .iter()
+                .any(|e| e.contains("BEFORE-DISABLE")))
+            .await
+        );
+        gate.set(vec![(Vendor::Claude, "off".into())]);
+        manager.settle_provider_plugins().await;
+        assert!(manager.is_deferred_mirror(id));
+        seen.lock().unwrap().clear();
+        manager.handle(attach(), &ctx).await;
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.contains("BEFORE-DISABLE")),
+            "cached CADRE replay was lost"
+        );
+        assert!(
+            manager.is_deferred_mirror(id),
+            "attaching restarted a disabled tailer"
+        );
+        {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            writeln!(file, "{{\"uuid\":\"u2\",\"parentUuid\":\"u1\",\"cwd\":\"C:/repo\",\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"AFTER-ENABLE\"}}}}").unwrap();
+        }
+        gate.set(vec![]);
+        manager.settle_provider_plugins().await;
+        assert!(
+            wait_until(&seen, |events| events
+                .iter()
+                .any(|e| e.contains("AFTER-ENABLE")))
+            .await
+        );
+        manager.stop_all().await;
+    }
 
     /// Poll a captured event log until `done`, or give up after ten seconds.
     ///
@@ -447,6 +668,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -597,6 +819,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -736,6 +959,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -826,6 +1050,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -842,6 +1067,91 @@ mod tests {
         assert!(
             manager.is_deferred_mirror(session_id),
             "the tailer was materialised at discovery time -- design D1 has regressed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #203 SD: with two accounts enrolled, discovery files each mirror under the binding that owns
+    /// its folder -- through `Attribution`, as the daemon wires it -- not under one static binding;
+    /// a folder no account claimed stays local; and the publish scope still runs first.
+    #[tokio::test]
+    async fn discovery_routes_each_mirror_to_the_binding_owning_its_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "cadred-mirror-route-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let root = dir.join("projects");
+        let transcripts = [
+            ("11111111-0000-0000-0000-00000000000a", "C:/work/alice-repo"),
+            (
+                "11111111-0000-0000-0000-00000000000b",
+                "C:/work/bob-repo/src",
+            ),
+            ("11111111-0000-0000-0000-00000000000c", "C:/work/nobodys"),
+            ("11111111-0000-0000-0000-00000000000d", "C:/unregistered"),
+        ];
+        for (index, (session_id, cwd)) in transcripts.iter().enumerate() {
+            let folder = root.join(format!("C--slug-{index}"));
+            std::fs::create_dir_all(&folder).expect("root");
+            std::fs::write(
+                folder.join(format!("{session_id}.jsonl")),
+                format!("{{\"cwd\":\"{cwd}\",\"type\":\"user\"}}\n"),
+            )
+            .expect("transcript");
+        }
+
+        let owners = Arc::new(crate::attribution::ProjectOwners::load(&dir));
+        owners.record("C:/work/alice-repo", "b-alice");
+        owners.record("C:/work/bob-repo", "b-bob");
+        // Owned, but outside every registered folder: the publish scope runs first and keeps it
+        // local, which is what proves the scope still precedes the route.
+        owners.record("C:/unregistered", "b-bob");
+        let default_binding = crate::host::DefaultBinding::unset();
+        default_binding.claim_if_unset("b-alice");
+        let attribution = Arc::new(crate::attribution::Attribution::new(
+            owners,
+            Arc::new(|| {
+                vec![
+                    ("b-alice".to_owned(), "acc-alice".to_owned()),
+                    ("b-bob".to_owned(), "acc-bob".to_owned()),
+                ]
+            }),
+            default_binding,
+        ));
+
+        let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+            crate::adapters::create_adapter_registry(),
+        )));
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![source(Vendor::Claude, root)],
+            machine_id: "local".into(),
+            // What `bindings.first()` used to hand every mirror.
+            binding_id: Some("b-alice".into()),
+            // Three folders are registered; `C:/unregistered` is not.
+            publish_scope: Some(Arc::new(|cwd: &str| cwd.starts_with("C:/work"))),
+            route: Some(attribution.mirror_route()),
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        discovery.scan_once().await;
+        assert_eq!(manager.list_session_summaries().len(), 4);
+
+        let on = |binding: &str| -> Vec<String> {
+            let mut ids: Vec<String> = manager
+                .list_session_summaries_for(binding)
+                .into_iter()
+                .map(|s| s.session_id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(on("b-alice"), vec![transcripts[0].0.to_owned()]);
+        assert_eq!(
+            on("b-bob"),
+            vec![transcripts[1].0.to_owned()],
+            "bob's folder lands on bob's binding, not the first one"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -865,6 +1175,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -920,6 +1231,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -1009,6 +1321,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));
@@ -1063,6 +1376,7 @@ mod tests {
                         user_id: "u-1".to_string(),
                         client_msg_id: "m-1".to_string(),
                         force: false,
+                        kill: false,
                     },
                 ),
                 &ctx,
@@ -1082,6 +1396,112 @@ mod tests {
         let stopped =
             tokio::time::timeout(std::time::Duration::from_secs(20), manager.stop_all()).await;
         assert!(stopped.is_ok(), "stop_all did not return");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #998 §4 through the real manager: a mirror is `running` while a live process holds it and
+    /// ends once nothing does, for a Claude transcript and a Codex rollout alike. Both are adopted
+    /// quiet (mtime two hours back), so growth alone would call them ended throughout.
+    #[tokio::test]
+    async fn a_mirror_is_running_while_a_live_process_holds_it_for_both_vendors() {
+        let dir = std::env::temp_dir().join(format!("cadred-mirror-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let claude_id = "11111111-2222-3333-4444-099800000001";
+        let codex_id = "11111111-2222-3333-4444-099800000002";
+        let projects = dir.join("projects").join("C--work");
+        std::fs::create_dir_all(&projects).expect("claude root");
+        let claude_path = projects.join(format!("{claude_id}.jsonl"));
+        std::fs::write(
+            &claude_path,
+            "{\"uuid\":\"u-1\",\"parentUuid\":null,\"cwd\":\"C:/work\",\"type\":\"user\",\"message\":{\"content\":\"started outside cadre\"}}\n",
+        )
+        .expect("transcript");
+        let day = dir.join("sessions").join("2026").join("10").join("26");
+        std::fs::create_dir_all(&day).expect("codex root");
+        let codex_path = day.join(format!("rollout-2026-10-26T10-00-00-{codex_id}.jsonl"));
+        std::fs::write(
+            &codex_path,
+            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{codex_id}\",\"cwd\":\"C:/work\",\"source\":\"cli\"}}}}\n"),
+        )
+        .expect("rollout");
+        let quiet = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 60 * 60);
+        for path in [&claude_path, &codex_path] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .and_then(|file| file.set_modified(quiet))
+                .expect("mtime");
+        }
+
+        let probe = cadre_daemon::testing::MutableProbe::new(None);
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        deps.liveness = Some(probe.clone());
+        let manager = SessionManager::new(deps);
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![
+                source(Vendor::Claude, dir.join("projects")),
+                source(Vendor::Codex, dir.join("sessions")),
+            ],
+            machine_id: "local".into(),
+            binding_id: None,
+            publish_scope: None,
+            route: None,
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        let statuses = |manager: &SessionManager| {
+            let mut rows: Vec<(String, SessionStatus)> = manager
+                .list_session_summaries()
+                .into_iter()
+                .map(|s| (s.session_id, s.status))
+                .collect();
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            rows
+        };
+        discovery.scan_once().await;
+        assert_eq!(
+            statuses(&manager),
+            vec![
+                (claude_id.to_string(), SessionStatus::Ended),
+                (codex_id.to_string(), SessionStatus::Ended),
+            ],
+            "precondition: both quiet transcripts are adopted ended"
+        );
+
+        // A live process holds both: running, with no growth at all.
+        probe.set(Some(cadre_protocol::generated::SessionOccupant {
+            kind: cadre_protocol::generated::SessionOccupantKind::Process,
+            pid: Some(4821),
+            cwd: Some("C:/work".to_string()),
+            detail: None,
+            proc_start: None,
+            process_name: None,
+        }));
+        manager.refresh_liveness().await;
+        discovery.check_idle();
+        assert_eq!(
+            statuses(&manager),
+            vec![
+                (claude_id.to_string(), SessionStatus::Running),
+                (codex_id.to_string(), SessionStatus::Running),
+            ],
+            "a held mirror is running however quiet its transcript"
+        );
+
+        // The process exits: both end on the next pass.
+        probe.set(None);
+        manager.refresh_liveness().await;
+        discovery.check_idle();
+        assert_eq!(
+            statuses(&manager),
+            vec![
+                (claude_id.to_string(), SessionStatus::Ended),
+                (codex_id.to_string(), SessionStatus::Ended),
+            ],
+            "a mirror nothing holds ends once it is quiet"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1116,6 +1536,7 @@ mod tests {
             machine_id: "local".into(),
             binding_id: None,
             publish_scope: None,
+            route: None,
             tuning: MirrorTuning::default(),
             now_ms: None,
         }));

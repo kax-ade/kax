@@ -76,6 +76,7 @@ use crate::task_output;
 /// `cmd.machine_id`, which is what lets one instance serve every relay binding and the local socket
 /// at once.
 pub struct HistoryService {
+    rewind_media_authorizer: std::sync::RwLock<Option<Arc<cadre_fs::FsAuthorizer>>>,
     round_indexes: Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, RoundIndexCache>>>,
     manager: SessionManager,
     locate: Arc<dyn LocateTranscript>,
@@ -86,6 +87,9 @@ pub struct HistoryService {
     /// The git reader behind `vcs.summary` / `vcs.diff` / `vcs.remote`. Held rather than built per
     /// call so a test can drive it with a scripted runner; see [`crate::git_view`].
     git: GitView,
+    /// The reader behind `vcs.status`, set late by the composition root once the project manager and
+    /// the plugin host exist. Unset answers "unavailable", never a guess. See [`crate::vcs_status`].
+    vcs_status: std::sync::OnceLock<Arc<crate::vcs_status::VcsStatusReader>>,
 }
 
 struct RoundIndexCache {
@@ -94,7 +98,79 @@ struct RoundIndexCache {
     vendor: Vendor,
     size: u64,
     modified: Option<std::time::SystemTime>,
+    /// Which remembered attribution rows the index was built with. See `rounds`.
+    attributions: (usize, Option<(String, String, String)>),
+    /// A recency stamp set on every hit and on every insert, so eviction can drop the entry nobody
+    /// has asked for rather than the whole cache. See [`next_stamp`] and [`evict_round_index`].
+    used: u64,
     rounds: Arc<Vec<crate::round_history::IndexedRound>>,
+}
+
+/// Bytes of built round indexes this daemon keeps before it starts dropping entries.
+const ROUND_INDEX_CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
+/// How many conversations' round indexes are remembered at once.
+const ROUND_INDEX_CACHE_MAX_ENTRIES: usize = 8;
+
+/// The next recency stamp: one past the highest in the cache.
+///
+/// **Derived from the entries rather than held in a counter on the service, and that is safe only
+/// because a stamp is only ever compared against other stamps in the same map.** Restarting at 1
+/// when the cache empties is harmless for the same reason — an empty map has nothing to compare
+/// against. Saturating rather than wrapping, so a stamp can never go *backwards* and turn the most
+/// recently used entry into the coldest one.
+fn next_stamp(cache: &std::collections::HashMap<PathBuf, RoundIndexCache>) -> u64 {
+    cache
+        .values()
+        .map(|entry| entry.used)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
+}
+
+/// Make room for an entry of `incoming` bytes by dropping the **least recently used** ones.
+///
+/// This used to be `cache.clear()` the moment the map held [`ROUND_INDEX_CACHE_MAX_ENTRIES`] entries
+/// or [`ROUND_INDEX_CACHE_MAX_BYTES`], which threw away seven good indexes to insert the eighth — and
+/// because a live session's file grows, so its entry misses on every append anyway, a reader cycling
+/// between a handful of long conversations paid a whole-transcript rebuild on nearly every open.
+///
+/// `used` orders the entries. A *hit* stamps the entry it was answered from, so an entry somebody
+/// keeps reopening stays; a stamp only on insert would make this insertion-order eviction wearing an
+/// LRU's name. A miss does not stamp: the entry it found is about to be replaced.
+fn evict_round_index(
+    cache: &mut std::collections::HashMap<PathBuf, RoundIndexCache>,
+    incoming: usize,
+) {
+    while cache.len() >= ROUND_INDEX_CACHE_MAX_ENTRIES
+        || cache.values().map(|entry| entry.bytes).sum::<usize>() + incoming
+            > ROUND_INDEX_CACHE_MAX_BYTES
+    {
+        let Some(coldest) = cache
+            .iter()
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        cache.remove(&coldest);
+    }
+}
+
+/// Put a freshly built index for `path` into the cache, making room for it first.
+///
+/// **The entry this replaces goes before eviction runs, or eviction counts it twice.** `insert`
+/// overwrites a key rather than growing the map, so with the stale entry still present a rebuild of
+/// an already-cached conversation evicted an unrelated one — and, with the stale bytes still summed
+/// into the total, could evict more than one.
+fn admit_round_index(
+    cache: &mut std::collections::HashMap<PathBuf, RoundIndexCache>,
+    path: PathBuf,
+    mut entry: RoundIndexCache,
+) {
+    cache.remove(&path);
+    evict_round_index(cache, entry.bytes);
+    entry.used = next_stamp(cache);
+    cache.insert(path, entry);
 }
 
 impl std::fmt::Debug for HistoryService {
@@ -104,6 +180,13 @@ impl std::fmt::Debug for HistoryService {
 }
 
 impl HistoryService {
+    pub fn set_rewind_media_authorizer(&self, authorizer: Arc<cadre_fs::FsAuthorizer>) {
+        *self
+            .rewind_media_authorizer
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(authorizer);
+    }
+
     #[must_use]
     pub fn new(
         manager: SessionManager,
@@ -123,13 +206,63 @@ impl HistoryService {
         task_output_root: PathBuf,
     ) -> Arc<Self> {
         Arc::new(Self {
+            rewind_media_authorizer: std::sync::RwLock::new(None),
             round_indexes: Arc::default(),
             git: GitView::new(),
             index,
             locate,
             manager,
             task_output_root,
+            vcs_status: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Install the `vcs.status` reader. A second call is ignored: there is one per daemon.
+    pub fn set_vcs_status(&self, reader: Arc<crate::vcs_status::VcsStatusReader>) {
+        let _ = self.vcs_status.set(reader);
+    }
+
+    /// `vcs.status` for a caller already allowed to ask about this root.
+    pub async fn vcs_status(
+        &self,
+        request: &cadre_protocol::generated::VcsStatusRequest,
+    ) -> cadre_protocol::generated::VcsStatusResult {
+        match self.vcs_status.get() {
+            Some(reader) => reader.status(request).await,
+            None => crate::vcs_status::VcsStatusReader::refusal(
+                request,
+                "This machine cannot read VCS status.",
+            ),
+        }
+    }
+
+    /// `root` canonicalized, when a relay principal may ask `vcs.status` about it: inside a
+    /// registered project or worktree, or a live session's folder. See [`crate::vcs_status`].
+    #[must_use]
+    pub fn vcs_status_contained(&self, root: &str) -> Option<String> {
+        self.vcs_status_contained_within(root, None)
+    }
+
+    /// [`Self::vcs_status_contained`], counting only the session folders in `scope` when there is
+    /// one (#203): a relay binding may ask about its own sessions' folders, not another account's.
+    /// Projects and worktrees still count machine-wide -- the project list is not per account yet
+    /// (the remaining #203 SB work).
+    pub fn vcs_status_contained_within(
+        &self,
+        root: &str,
+        scope: Option<&std::collections::HashSet<String>>,
+    ) -> Option<String> {
+        let reader = self.vcs_status.get()?;
+        let sessions: Vec<String> = self
+            .manager
+            .list_session_summaries()
+            .into_iter()
+            .filter(|session| scope.is_none_or(|scope| scope.contains(&session.session_id)))
+            .map(|session| session.cwd)
+            .collect();
+        reader
+            .contained(root, &sessions)
+            .map(|path| path.to_string_lossy().into_owned())
     }
 
     /// [`Self::with_task_output_root`], with the git reader supplied.
@@ -147,12 +280,14 @@ impl HistoryService {
         git: GitView,
     ) -> Arc<Self> {
         Arc::new(Self {
+            rewind_media_authorizer: std::sync::RwLock::new(None),
             round_indexes: Arc::default(),
             git,
             index,
             locate,
             manager,
             task_output_root,
+            vcs_status: std::sync::OnceLock::new(),
         })
     }
 
@@ -257,10 +392,18 @@ impl HistoryService {
         session_id: &str,
     ) -> Option<(Vec<cadre_protocol::generated::SessionHistoryEvent>, bool)> {
         let (path, vendor) = self.target(session_id).await?;
-        tokio::task::spawn_blocking(move || crate::session_commits::read_events(&path, vendor))
-            .await
-            .ok()
-            .flatten()
+        let attributions = self.manager.turn_attributions_for(session_id, vendor);
+        let (mut events, complete, undated) = tokio::task::spawn_blocking(move || {
+            let before = mtime_stamp(&path);
+            let read = crate::session_commits::read_events(&path, vendor);
+            let undated: Vec<String> = before.into_iter().chain(mtime_stamp(&path)).collect();
+            read.map(|(events, complete)| (events, complete, undated))
+        })
+        .await
+        .ok()
+        .flatten()?;
+        recover_attributions(&attributions, &mut events, &undated);
+        Some((events, complete))
     }
 
     /// One diff (`vcs.diff`). See [`Self::vcs_summary`] for why the cwd comes from here.
@@ -305,43 +448,60 @@ impl HistoryService {
         };
         let caches = Arc::clone(&self.round_indexes);
         let request = cmd.clone();
+        let attributions = self.manager.turn_attributions_for(&cmd.session_id, vendor);
         let outcome = tokio::task::spawn_blocking(move || {
             let metadata = match std::fs::metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) => return crate::round_history::failure(&request, &error.to_string()),
             };
-            let cache = caches
+            let mut cache = caches
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Stamp **after** validation, not before: a lookup that misses on size or mtime is
+            // about to throw this entry away, and heating it up first would protect an entry that
+            // no longer describes any file while eviction reached for a live one instead. Only a
+            // hit — an entry this request can actually be answered from — counts as a use.
             let previous = cache
                 .get(&path)
                 .filter(|entry| entry.session == request.session_id && entry.vendor == vendor);
+            // The remembered attributions are part of what the previews were built from: a turn
+            // delivered after the index was cut must not keep its unattributed prompt (#1133).
             let current = previous.filter(|entry| {
                 entry.size == metadata.len()
+                    && entry.attributions == attributions.revision()
                     && entry.modified == metadata.modified().ok()
                     && entry.session == request.session_id
                     && entry.vendor == vendor
             });
             let current = current.map(|entry| Arc::clone(&entry.rounds));
             let previous = previous.map(|entry| Arc::clone(&entry.rounds));
+            if current.is_some() {
+                let stamp = next_stamp(&cache);
+                if let Some(entry) = cache.get_mut(&path) {
+                    entry.used = stamp;
+                }
+            }
             drop(cache);
             let rounds = match current {
                 Some(rounds) => rounds,
                 None => {
-                    let rounds =
-                        match crate::round_history::build_index(&path, vendor, &request.session_id)
-                        {
-                            Ok(mut rounds) => {
-                                if let Some(previous) = &previous {
-                                    crate::round_history::carry_forward_revisions(
-                                        previous,
-                                        &mut rounds,
-                                    );
-                                }
-                                Arc::new(rounds)
+                    let rounds = match crate::round_history::build_index_attributed(
+                        &path,
+                        vendor,
+                        &request.session_id,
+                        &attributions,
+                    ) {
+                        Ok(mut rounds) => {
+                            if let Some(previous) = &previous {
+                                crate::round_history::carry_forward_revisions(
+                                    previous,
+                                    &mut rounds,
+                                );
                             }
-                            Err(error) => return crate::round_history::failure(&request, &error),
-                        };
+                            Arc::new(rounds)
+                        }
+                        Err(error) => return crate::round_history::failure(&request, &error),
+                    };
                     let bytes: usize = rounds
                         .iter()
                         .map(|round| {
@@ -349,7 +509,7 @@ impl HistoryService {
                                 + round.event_seqs.capacity() * 24
                         })
                         .sum();
-                    const CACHE_MAX_BYTES: usize = 128 * 1024 * 1024;
+                    const CACHE_MAX_BYTES: usize = ROUND_INDEX_CACHE_MAX_BYTES;
                     if bytes > CACHE_MAX_BYTES {
                         return crate::round_history::failure(
                             &request,
@@ -359,13 +519,11 @@ impl HistoryService {
                     let mut cache = caches
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if cache.len() >= 8
-                        || cache.values().map(|entry| entry.bytes).sum::<usize>() + bytes
-                            > CACHE_MAX_BYTES
-                    {
-                        cache.clear();
-                    }
-                    cache.insert(
+                    // Evict one entry, not all of them, and never the one being replaced: see
+                    // [`admit_round_index`]. This used to `clear()` the whole map the moment it held
+                    // eight entries, so opening a ninth conversation threw away eight good indexes.
+                    admit_round_index(
+                        &mut cache,
                         path.clone(),
                         RoundIndexCache {
                             bytes,
@@ -373,13 +531,19 @@ impl HistoryService {
                             vendor,
                             size: metadata.len(),
                             modified: metadata.modified().ok(),
+                            attributions: attributions.revision(),
+                            used: 0,
                             rounds: Arc::clone(&rounds),
                         },
                     );
                     rounds
                 }
             };
-            crate::round_history::reply(&request, &path, vendor, &rounds)
+            let before = mtime_stamp(&path);
+            let mut reply = crate::round_history::reply(&request, &path, vendor, &rounds);
+            let undated: Vec<String> = before.into_iter().chain(mtime_stamp(&path)).collect();
+            recover_attributions(&attributions, &mut reply.events, &undated);
+            reply
         })
         .await;
         outcome.unwrap_or_else(|error| crate::round_history::failure(cmd, &error.to_string()))
@@ -420,9 +584,22 @@ impl HistoryService {
             ),
         };
 
-        let outcome = tokio::task::spawn_blocking(move || read_window(&path, vendor, &req)).await;
+        // Read before the blocking hop, and detached from the lock: the window is resolved on its
+        // own thread, and every turn in it that this daemon delivered gets its attribution back.
+        let attributions = self.manager.turn_attributions_for(&cmd.session_id, vendor);
+        let outcome = tokio::task::spawn_blocking(move || {
+            let before = mtime_stamp(&path);
+            let window = read_window(&path, vendor, &req);
+            let undated: Vec<String> = before.into_iter().chain(mtime_stamp(&path)).collect();
+            window.map(|window| (window, undated))
+        })
+        .await;
         match outcome {
-            Ok(Ok(window)) => into_result(cmd, &window),
+            Ok(Ok((window, undated))) => {
+                let mut result = into_result(cmd, &window);
+                recover_attributions(&attributions, &mut result.events, &undated);
+                result
+            }
             Ok(Err(err)) => failed(cmd, &err.to_string()),
             Err(err) => {
                 // A panicking read is answered rather than dropped, for the reason every refusal on
@@ -519,10 +696,64 @@ impl cadre_daemon::branch::BranchSource for HistoryService {
                 request.target_model.as_deref(),
             ),
         };
+        let attributions = request.recover_inputs.then(|| {
+            self.manager
+                .turn_attributions_for(&request.session_id, vendor)
+        });
+        let media_authorizer = self
+            .rewind_media_authorizer
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let runtime = tokio::runtime::Handle::current();
         let outcome = tokio::task::spawn_blocking(move || {
-            let full =
-                cadre_adapter::history::read_full(&path, vendor).map_err(|err| err.to_string())?;
-            let at = cut::cut(&full.entries, &anchor)?;
+            let (full, at, recovered_inputs) = if request.recover_inputs {
+                let before = mtime_stamp(&path);
+                let authorize = |path: &std::path::Path| {
+                    let (Some(authorizer), Some(caller), Some(path)) = (&media_authorizer, &request.recovery_caller, path.to_str()) else { return false; };
+                    let requester = cadre_fs::FsRequester { connection_id: caller.connection_id.clone(),
+                        identity: caller.identity.as_ref().map(|identity| cadre_fs::CallerIdentity { user_id: identity.user_id.clone(), name: identity.name.clone() }) };
+                    matches!(runtime.block_on(authorizer.authorize(&requester, path, cadre_fs::FsAccess::Read)), cadre_fs::FsDecision::Allowed { .. })
+                };
+                let mut source = cadre_adapter::history::read_portable_source_authorized(&path, vendor, &authorize).map_err(|err| err.to_string())?;
+                let undated = before.into_iter().chain(mtime_stamp(&path)).collect::<Vec<_>>();
+                if let Some(attributions) = &attributions {
+                    let mut consumed = cadre_daemon_support::turn_attribution::Consumed::default();
+                    for entry in &mut source.full.entries {
+                        recover_attribution(attributions, &mut entry.event, &undated, &mut consumed);
+                    }
+                }
+                let (at, recovered) = cadre_adapter::rewind::recover_inputs(&source, &anchor)?;
+                let selected_seq = recovered.inputs[0].event.seq;
+                // The native cut helper predates image-only synthetic turns. Refuse an earlier
+                // such turn until its native identity can be represented, rather than seed away
+                // original context or claim an empty cut while earlier user media exists.
+                for record in &source.media {
+                    if !record.echo && i64::try_from(record.offset).is_ok_and(|offset| offset < selected_seq)
+                        && record.items.iter().any(|item| item.role == cadre_adapter::media::MediaRole::User)
+                        && !source.full.entries.iter().any(|entry| record.holds(entry.event.seq)
+                            && entry.event.event.kind == cadre_protocol::generated::EventKind::UserMessage) {
+                        return Err("an earlier image-only input has no native cut identity; nothing was rewound".to_owned());
+                    }
+                }
+                let inputs = recovered.inputs.into_iter().map(|input| {
+                    let data = input.event.event.data.as_ref().and_then(serde_json::Value::as_object);
+                    let string = |key: &str| data.and_then(|data| data.get(key)).and_then(serde_json::Value::as_str).map(str::to_owned);
+                    cadre_protocol::generated::RewindInput {
+                        text: string("text").unwrap_or_default(), name: string("name"), user_id: string("userId"),
+                        queued_id: None, effort: string("effort"), reply_language: string("replyLanguage"),
+                        metadata: data.map(|data| data.iter().map(|(key, value)| (key.clone(), value.clone())).collect()),
+                        attachments: input.attachments.into_iter().map(|attachment| cadre_protocol::generated::RewindAttachment {
+                            media_type: attachment.media_type, name: attachment.name, base64: attachment.base64,
+                        }).collect(),
+                    }
+                }).collect();
+                (source.full, at, Some((selected_seq, inputs)))
+            } else {
+                let full = cadre_adapter::history::read_full(&path, vendor).map_err(|err| err.to_string())?;
+                let at = cut::cut(&full.entries, &anchor)?;
+                (full, at, None)
+            };
             let seed = cut::render_seed(&full.entries[..at.keep], &options);
             let native_id = match vendor {
                 Vendor::Claude => path
@@ -532,6 +763,7 @@ impl cadre_daemon::branch::BranchSource for HistoryService {
                 _ => full.thread_id.clone(),
             };
             Ok(BranchRead {
+                recovered_inputs,
                 vendor,
                 native_id,
                 turns: at.turns,
@@ -568,6 +800,59 @@ fn clamp_usize(value: Option<i64>, max: usize, fallback: usize) -> usize {
     value
         .and_then(|v| usize::try_from(v).ok())
         .map_or(fallback, |v| v.clamp(1, max))
+}
+
+/// Give a turn read back out of the vendor's transcript the attribution it was delivered with
+/// (#1133). The page past the replay ring is the case a user reaches without doing anything unusual —
+/// scrolling far enough back — so a plugin's turn there must not come back drawn as the person's.
+///
+/// The vendor's own timestamp is what tells two sends of the same words apart. A line that had none
+/// is matched only when every candidate agrees, and there are two ways to know it had none: the
+/// round index marks it `_historyUndated`, and a history window stamps it with the file's mtime —
+/// `undated_ts` is that stamp, so a turn wearing it is not read as dated. `consumed` spans one reply:
+/// one delivery attributes one turn. See `cadre_daemon_support::turn_attribution` for the rule.
+pub(crate) fn recover_attribution(
+    attributions: &cadre_daemon_support::turn_attribution::SessionAttributions,
+    event: &mut cadre_protocol::generated::SessionHistoryEvent,
+    undated_ts: &[String],
+    consumed: &mut cadre_daemon_support::turn_attribution::Consumed,
+) {
+    if attributions.is_empty()
+        || event.event.kind != cadre_protocol::generated::EventKind::UserMessage
+    {
+        return;
+    }
+    let Some(data) = event.event.data.as_mut() else {
+        return;
+    };
+    let undated = data.get("_historyUndated") == Some(&serde_json::Value::Bool(true))
+        || undated_ts.contains(&event.ts);
+    let ts = (!undated).then_some(event.ts.as_str());
+    attributions.recover(data, ts, consumed);
+}
+
+fn recover_attributions(
+    attributions: &cadre_daemon_support::turn_attribution::SessionAttributions,
+    events: &mut [cadre_protocol::generated::SessionHistoryEvent],
+    undated_ts: &[String],
+) {
+    let mut consumed = cadre_daemon_support::turn_attribution::Consumed::default();
+    for event in events {
+        recover_attribution(attributions, event, undated_ts, &mut consumed);
+    }
+}
+
+/// The stamp a history window gives a record that carries none: the file's mtime, in the reader's
+/// own format (`cadre_adapter::history`'s `iso_of`). Read on both sides of the read, so a file that
+/// grew meanwhile yields both instants.
+fn mtime_stamp(path: &std::path::Path) -> Option<String> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let ms = modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())?;
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 fn into_result(cmd: &SessionHistoryCmd, window: &HistoryWindow) -> SessionHistoryResult {
@@ -717,9 +1002,72 @@ impl RelayHistoryHost {
     }
 }
 
+/// Whether `caller` is this machine's own loopback user, exempt from binding scope (#203 SB).
+///
+/// Both halves, so it fails closed: the context must say it is local **and** the connection must
+/// not be a relay one. `RelayForwarder::caller_for` always produces a `relay:` id with
+/// `local: false`, so no relay caller can satisfy either half.
+pub(crate) fn is_loopback(caller: &Caller) -> bool {
+    caller.ctx().local && !cadre_fs::is_relay_connection(caller.connection_id())
+}
+
+impl RelayHistoryHost {
+    /// Whether `caller` may read `session_id` over this binding: a machine role, **and** a session
+    /// this binding owns (#203).
+    ///
+    /// The role half is #867's contract and unchanged. The ownership half is what keeps one
+    /// account's binding from reading another's transcripts on a shared machine: the set is the one
+    /// this binding's `session.list` answers with, so a relay caller can read exactly the sessions it
+    /// can list. Both failures get the same refusal, so a caller cannot use it to learn whether a
+    /// session exists under another account.
+    fn admits(&self, caller: &Caller, session_id: &str) -> bool {
+        // A loopback caller reaching this decorator is this machine's own OS user, for whom the
+        // accounts are not a boundary (#203 SB); only a relay caller is held to its binding.
+        (self.role_for)(caller).is_some()
+            && (is_loopback(caller)
+                || self
+                    .inner
+                    .list_sessions()
+                    .iter()
+                    .any(|summary| summary.session_id == session_id))
+    }
+
+    /// The sessions this caller may read over this binding, or `None` for a loopback caller.
+    fn scope(&self, caller: &Caller) -> Option<std::collections::HashSet<String>> {
+        (!is_loopback(caller)).then(|| {
+            self.inner
+                .list_sessions()
+                .into_iter()
+                .map(|summary| summary.session_id)
+                .collect()
+        })
+    }
+
+    /// [`Self::admits`] for `session.taskOutput`, which also needs the **parent**: a subagent's
+    /// task output lives in its root session's directory (`task_output::session_directory`), so a
+    /// child this binding owns must not open a parent it does not. (Raised by an independent
+    /// review.)
+    fn admits_task_output(&self, caller: &Caller, session_id: &str) -> bool {
+        if !self.admits(caller, session_id) {
+            return false;
+        }
+        let parent = self
+            .inner
+            .list_sessions()
+            .into_iter()
+            .find(|summary| summary.session_id == session_id)
+            .and_then(|summary| summary.parent_session_id);
+        parent.is_none_or(|parent| self.admits(caller, &parent))
+    }
+}
+
 impl ForwarderHost for RelayHistoryHost {
     fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
         self.inner.list_sessions()
+    }
+
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.inner.owns_session(session_id)
     }
 
     fn subscribe_events(&self, handler: EventHandler) -> Subscription {
@@ -729,7 +1077,7 @@ impl ForwarderHost for RelayHistoryHost {
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if let ClientCommand::SessionRoundsCmd(cmd) = &command {
-                let result = if (self.role_for)(caller).is_none() {
+                let result = if !self.admits(caller, &cmd.session_id) {
                     crate::round_history::failure(cmd, "this machine is not shared with you")
                 } else {
                     self.history.rounds(cmd).await
@@ -747,7 +1095,7 @@ impl ForwarderHost for RelayHistoryHost {
             // session: `(self.role_for)(caller).is_none()` is the gate, and a refused caller must
             // not be able to tell a session that exists from one that does not.
             if let Some(cmd) = vcs_summary_command(&command) {
-                if (self.role_for)(caller).is_none() {
+                if !self.admits(caller, &cmd.session_id) {
                     caller.reply(DaemonEvent::VcsSummaryResult(
                         crate::git_view::summary_refusal(cmd),
                     ));
@@ -758,7 +1106,7 @@ impl ForwarderHost for RelayHistoryHost {
                 return;
             }
             if let Some(cmd) = vcs_diff_command(&command) {
-                if (self.role_for)(caller).is_none() {
+                if !self.admits(caller, &cmd.session_id) {
                     caller.reply(DaemonEvent::VcsDiffResult(crate::git_view::diff_refusal(
                         cmd,
                     )));
@@ -772,6 +1120,12 @@ impl ForwarderHost for RelayHistoryHost {
                 // `vcs.remote` asks GitHub with the owner's `gh` sign-in, so -- like the GitHub
                 // plugin, which can share read-only review data deliberately -- it answers the
                 // owner alone. Any other role would read private forge data on borrowed credentials.
+                if !self.admits(caller, &cmd.session_id) {
+                    caller.reply(DaemonEvent::VcsRemoteResult(
+                        crate::git_view::remote_refusal(cmd),
+                    ));
+                    return;
+                }
                 match (self.role_for)(caller) {
                     None => {
                         caller.reply(DaemonEvent::VcsRemoteResult(
@@ -791,9 +1145,37 @@ impl ForwarderHost for RelayHistoryHost {
                 caller.reply(DaemonEvent::VcsRemoteResult(result));
                 return;
             }
+            // `vcs.status` (owner, 2026-10-21): any machine role, and for **every** relay caller --
+            // the owner on another device too, as `fs` contains it -- only a root inside a project,
+            // a worktree or a live session's folder, checked and then read canonically.
+            if let Some(request) = crate::vcs_status::command(&command) {
+                let reply = if (self.role_for)(caller).is_none() {
+                    crate::vcs_status::VcsStatusReader::refusal(
+                        request,
+                        "You have no access to this machine.",
+                    )
+                } else if let Some(root) = self
+                    .history
+                    .vcs_status_contained_within(&request.root, self.scope(caller).as_ref())
+                {
+                    let mut contained = request.clone();
+                    contained.root = root;
+                    let mut result = self.history.vcs_status(&contained).await;
+                    // Answered under the root the caller named, so it can match the reply.
+                    result.root.clone_from(&request.root);
+                    result
+                } else {
+                    crate::vcs_status::VcsStatusReader::refusal(
+                        request,
+                        "Only a project, a worktree or a chat's folder on this machine can be asked about.",
+                    )
+                };
+                caller.reply(DaemonEvent::VcsStatusResult(reply));
+                return;
+            }
             // `session.taskOutput` rides the same decorator: same transcript, same gate.
             if let Some(cmd) = task_output_command(&command) {
-                if (self.role_for)(caller).is_none() {
+                if !self.admits_task_output(caller, &cmd.session_id) {
                     caller.reply(DaemonEvent::SessionTaskOutputResult(task_output_refusal(
                         cmd,
                     )));
@@ -807,7 +1189,7 @@ impl ForwarderHost for RelayHistoryHost {
                 self.inner.handle(command, caller).await;
                 return;
             };
-            if (self.role_for)(caller).is_none() {
+            if !self.admits(caller, &cmd.session_id) {
                 caller.reply(DaemonEvent::SessionHistoryResult(history_refusal(cmd)));
                 return;
             }
@@ -864,6 +1246,18 @@ impl ForwarderHost for RelayHistoryHost {
         self.inner.handle_session_rotate_key(event);
     }
 
+    fn refresh_archive_relay_wraps(&self, rotate: bool) {
+        self.inner.refresh_archive_relay_wraps(rotate);
+    }
+
+    fn seed_mentions(&self, session_id: &str, pending: std::collections::BTreeMap<String, i64>) {
+        self.inner.seed_mentions(session_id, pending);
+    }
+
+    fn default_machine_name(&self) -> Option<String> {
+        self.inner.default_machine_name()
+    }
+
     fn handle_signal(&self, signal: cadre_protocol::generated::SignalMessage) {
         self.inner.handle_signal(signal);
     }
@@ -876,6 +1270,30 @@ mod tests {
     use cadre_protocol::generated::{BinaryFrameHeader, EventKind, Role};
     use std::sync::Mutex;
     use std::time::Duration;
+
+    /// Register `session_id` as a mirror bound to `binding` (or to none), the way discovery does.
+    fn register(manager: &SessionManager, session_id: &str, binding: Option<&str>) {
+        let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
+            Box::pin(async {
+                Err(cadre_daemon::adapter::AgentError::new(
+                    "not materialised here",
+                ))
+            })
+        });
+        manager.register_deferred_mirror(
+            session_id,
+            "m1",
+            Vendor::Claude,
+            "C:/work",
+            factory,
+            None,
+            binding.map(str::to_owned),
+            None,
+            None,
+            None,
+            cadre_protocol::generated::SessionStatus::Running,
+        );
+    }
 
     fn manager() -> SessionManager {
         SessionManager::new(cadre_daemon::Deps::new(Arc::new(
@@ -932,7 +1350,7 @@ mod tests {
         }));
         HistoryService::new(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             index,
         )
     }
@@ -1040,6 +1458,8 @@ mod tests {
                 },
                 source_title: Some("Five".into()),
                 source_model: None,
+                recover_inputs: false,
+                recovery_caller: None,
                 target_vendor: Vendor::Codex,
                 target_model: None,
             })
@@ -1065,11 +1485,300 @@ mod tests {
                 },
                 source_title: None,
                 source_model: None,
+                recover_inputs: false,
+                recovery_caller: None,
                 target_vendor: Vendor::Claude,
                 target_model: None,
             })
             .await;
         assert!(missing.is_err());
+    }
+
+    #[tokio::test]
+    async fn rewind_media_uses_the_callers_existing_grants_and_protected_root_policy() {
+        use cadre_daemon::branch::{
+            Anchor, BranchReadRequest, BranchRecoveryCaller, BranchSource as _, Side,
+        };
+        use cadre_fs::{FsAuthorizer, FsProtectedRoot, FsRootGrant, FsRootKind};
+        let dir = tempdir("rewind-media-policy");
+        let image = dir.join("image.png");
+        let protected = dir.join("state");
+        std::fs::create_dir(&protected).unwrap();
+        let secret = protected.join("secret.png");
+        let png = b"\x89PNG\r\n\x1a\nfixture";
+        std::fs::write(&image, png).unwrap();
+        std::fs::write(&secret, png).unwrap();
+        let transcript = dir.join("rollout.jsonl");
+        let write = |image: &std::path::Path| {
+            let rows = [
+                serde_json::json!({"type":"session_meta","payload":{"id":"native-rewind","cwd":dir}}),
+                serde_json::json!({"type":"event_msg","payload":{"type":"user_message","message":"look","local_images":[image]}}),
+            ];
+            std::fs::write(
+                &transcript,
+                rows.iter()
+                    .map(|row| format!("{row}\n"))
+                    .collect::<String>(),
+            )
+            .unwrap();
+        };
+        write(&image);
+        let index = MirrorIndex::new();
+        let indexed = transcript.clone();
+        index.set(Arc::new(move || {
+            vec![TrackedTranscript {
+                listed: true,
+                modified_ms: 1,
+                path: indexed.clone(),
+                session_id: "rewind-media".into(),
+                vendor: Vendor::Codex,
+            }]
+        }));
+        let service = HistoryService::new(
+            manager(),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
+            index,
+        );
+        let request = |caller: &str| BranchReadRequest {
+            session_id: "rewind-media".into(),
+            anchor: Anchor::Prompt {
+                text: "look".into(),
+                later_matches: 0,
+                turns_after: Some(0),
+                side: Side::User,
+            },
+            source_title: None,
+            source_model: None,
+            target_vendor: Vendor::Codex,
+            target_model: None,
+            recover_inputs: true,
+            recovery_caller: Some(BranchRecoveryCaller {
+                connection_id: "viewer".into(),
+                identity: Some(cadre_protocol::generated::Viewer {
+                    user_id: caller.into(),
+                    name: caller.into(),
+                    avatar: None,
+                }),
+            }),
+        };
+        assert!(
+            service.read(request("allowed")).await.is_err(),
+            "missing filesystem authority fails closed"
+        );
+        let grant = dir.to_string_lossy().into_owned();
+        service.set_rewind_media_authorizer(Arc::new(
+            FsAuthorizer::new(
+                Arc::new(move || {
+                    vec![FsRootGrant::new(
+                        "project",
+                        FsRootKind::Project,
+                        grant.clone(),
+                    )]
+                }),
+                Arc::new(|request| {
+                    request
+                        .identity
+                        .as_ref()
+                        .filter(|identity| identity.user_id == "allowed")
+                        .map(|_| Role::Collaborator)
+                }),
+            )
+            .with_protected_roots(vec![FsProtectedRoot::new(
+                protected.to_string_lossy().into_owned(),
+            )]),
+        ));
+        let read = service
+            .read(request("allowed"))
+            .await
+            .expect("granted image is recoverable");
+        assert_eq!(read.recovered_inputs.unwrap().1[0].attachments.len(), 1);
+        assert!(
+            service.read(request("stranger")).await.is_err(),
+            "caller identity reaches the existing policy"
+        );
+        let mut no_caller = request("allowed");
+        no_caller.recovery_caller = None;
+        assert!(service.read(no_caller).await.is_err());
+        write(&secret);
+        assert!(
+            service.read(request("allowed")).await.is_err(),
+            "protected subtree beats the encompassing project grant"
+        );
+        #[cfg(unix)]
+        {
+            let alias = dir.join("alias");
+            std::os::unix::fs::symlink(&protected, &alias).unwrap();
+            write(&alias.join("secret.png"));
+            assert!(
+                service.read(request("allowed")).await.is_err(),
+                "an ancestor symlink cannot bypass the protected floor"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /* -------------------------------------------------------------- *
+     * #1476: a CADRE chat finds its own transcript
+     * -------------------------------------------------------------- */
+
+    /// The real Claude driver over a scripted host, so the id reaches the daemon the way it does in
+    /// production: on the CLI's `system/init`, through `ClaudeHostSession`, across the bridge.
+    #[derive(Debug, Default)]
+    struct ScriptedClaude {
+        host: Mutex<Option<Arc<cadre_adapter::jsonrpc::ScriptedTransport>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cadre_adapter::AgentAdapter for ScriptedClaude {
+        fn id(&self) -> &'static str {
+            "claude"
+        }
+        fn vendor(&self) -> Vendor {
+            Vendor::Claude
+        }
+        fn capabilities(&self) -> cadre_adapter::AdapterCapabilities {
+            cadre_adapter::AdapterCapabilities {
+                interactive_approvals: true,
+                mode: None,
+            }
+        }
+        async fn start(
+            &self,
+            _opts: cadre_adapter::SpawnOptions,
+        ) -> Result<
+            (Box<dyn cadre_adapter::AgentSession>, cadre_adapter::Events),
+            cadre_adapter::AdapterError,
+        > {
+            let host = cadre_adapter::jsonrpc::ScriptedTransport::new(None);
+            let client = cadre_adapter::jsonrpc::JsonRpcClient::new(
+                Arc::clone(&host) as Arc<dyn cadre_adapter::jsonrpc::Transport>
+            );
+            let (sink, events) = cadre_adapter::queue::channel();
+            let (session, handlers) = cadre_adapter::claude_host::session::ClaudeHostSession::new(
+                Arc::clone(&client),
+                sink,
+                "claude".into(),
+                Arc::default(),
+            );
+            client.start(handlers);
+            *self.host.lock().unwrap() = Some(host);
+            Ok((Box::new(session), events))
+        }
+    }
+
+    /// Finds `<dir>/<id>.jsonl` by the vendor's rule — the agent's id, else the session's — and
+    /// nothing else, so a transcript filed under an id the daemon never learned is not found.
+    struct ById(PathBuf);
+
+    #[async_trait::async_trait]
+    impl LocateTranscript for ById {
+        async fn locate(
+            &self,
+            _vendor: Vendor,
+            session_id: &str,
+            vendor_session_id: Option<&str>,
+        ) -> Option<PathBuf> {
+            let path = self
+                .0
+                .join(format!("{}.jsonl", vendor_session_id.unwrap_or(session_id)));
+            path.exists().then_some(path)
+        }
+    }
+
+    /// **The two errors of the report, gone.** A chat whose CLI chose its own transcript id: its
+    /// older messages load, and the read a provider switch makes finds the transcript — where both
+    /// used to answer "no transcript on this machine".
+    #[tokio::test]
+    async fn a_chat_reads_the_transcript_its_cli_named_for_history_and_a_provider_switch() {
+        use cadre_daemon::branch::{Anchor, BranchReadRequest, BranchSource as _};
+        let dir = tempdir("issue-1476");
+        let driver = Arc::new(ScriptedClaude::default());
+        let mut registry = cadre_daemon::AdapterRegistry::new();
+        registry.register(Arc::new(crate::adapters::BridgedAdapter::new(
+            Arc::clone(&driver) as Arc<dyn cadre_adapter::AgentAdapter>,
+            true,
+        )));
+        let mut deps = cadre_daemon::Deps::new(Arc::new(registry));
+        deps.new_id = cadre_daemon::testing::seq_ids(&["s-chat"]);
+        let manager = SessionManager::new(deps);
+        manager
+            .handle(
+                ClientCommand::SessionSpawn(cadre_protocol::generated::SessionSpawn {
+                    args: cadre_protocol::generated::SpawnArgs {
+                        permission_mode: None,
+                        adapter_id: None,
+                        cols: None,
+                        endpoint: None,
+                        env: None,
+                        extra: std::collections::BTreeMap::new(),
+                        mcp_servers: None,
+                        mode: None,
+                        model: None,
+                        profile_id: None,
+                        rows: None,
+                    },
+                    conversation_id: None,
+                    cwd: Some(r"C:\Users\ada\GameDesinger\.cadre\worktrees\fd187b79".to_owned()),
+                    machine_id: "m1".to_owned(),
+                    request_id: None,
+                    r#type: cadre_protocol::generated::SessionSpawn::TYPE.to_owned(),
+                    target: None,
+                    vendor: Vendor::Claude,
+                }),
+                &cadre_daemon::ReplyContext {
+                    binding_id: None,
+                    local: false,
+                    connection_id: "c1".to_owned(),
+                    identity: None,
+                    reply: Arc::new(|_| {}),
+                },
+            )
+            .await;
+        let host = driver
+            .host
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("the chat started");
+        let transcript = dir.join("8d2344a8-cli-minted.jsonl");
+        std::fs::copy(claude_transcript(&dir, 5), &transcript).expect("fixture");
+        host.feed(serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "event",
+            "params": { "message": {
+                "type": "system", "subtype": "init", "session_id": "8d2344a8-cli-minted",
+            } },
+        }));
+        let service = HistoryService::new(manager.clone(), Arc::new(ById(dir)), MirrorIndex::new());
+
+        let mut result = service.history(&cmd("s-chat")).await;
+        for _ in 0..100 {
+            if result.error.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            result = service.history(&cmd("s-chat")).await;
+        }
+        assert!(result.error.is_none(), "{result:?}");
+        assert!(
+            texts(&result).contains(&"message 4".to_owned()),
+            "{result:?}"
+        );
+
+        let read = service
+            .read(BranchReadRequest {
+                session_id: "s-chat".into(),
+                anchor: Anchor::Latest,
+                source_title: None,
+                source_model: None,
+                recover_inputs: false,
+                recovery_caller: None,
+                target_vendor: Vendor::Codex,
+                target_model: None,
+            })
+            .await
+            .expect("switching provider reads the chat's transcript");
+        assert_eq!(read.native_id.as_deref(), Some("8d2344a8-cli-minted"));
     }
 
     /// A session the machine has no transcript for is a reply with a reason, not a silence.
@@ -1189,7 +1898,7 @@ mod tests {
         }));
         HistoryService::with_task_output_root(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             index,
             root,
         )
@@ -1335,7 +2044,7 @@ mod tests {
             Caller::new(
                 cadre_daemon::ReplyContext {
                     binding_id: None,
-                    local: false,
+                    local: true,
                     connection_id: "local-1".to_owned(),
                     identity: None,
                     reply: Arc::new(move |event| wire.events.lock().unwrap().push(event)),
@@ -1396,6 +2105,8 @@ mod tests {
         let dir = tempdir("round-read-gate");
         let manager = manager();
         manager.set_default_role("guest", Role::Observer);
+        // Owned by this binding: a relay read reaches only what its binding lists (#203).
+        register(&manager, "s-mirrored", Some("b1"));
         let host = RelayHistoryHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, 4)),
@@ -1457,6 +2168,8 @@ mod tests {
         let dir = tempdir("task-relay");
         let manager = manager();
         manager.set_default_role("guest", Role::Observer);
+        // Owned by this binding: a relay read reaches only what its binding lists (#203).
+        register(&manager, "s-mirrored", Some("b1"));
         let (transcript, root) = claude_layout(&dir, Some("hi\n"));
         let host = RelayHistoryHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
@@ -1527,7 +2240,9 @@ mod tests {
             &repo.display().to_string(),
             factory,
             None,
-            None,
+            // Bound to `b1`, the binding every relay fixture below is built on, because a relay read
+            // reaches only the sessions its binding owns (#203). Loopback callers are unscoped.
+            Some("b1".to_owned()),
             None,
             None,
             None,
@@ -1536,7 +2251,7 @@ mod tests {
         let _ = &dir;
         HistoryService::with_task_output_root(
             manager.clone(),
-            Arc::new(crate::transcripts::VendorTranscripts),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
             index,
             dir,
         )
@@ -2025,6 +2740,8 @@ mod tests {
         let dir = tempdir("sharee");
         let manager = manager();
         manager.set_default_role("guest", Role::Observer);
+        // Owned by this binding: a relay read reaches only what its binding lists (#203).
+        register(&manager, "s-mirrored", Some("b1"));
         let host = RelayHistoryHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             service(&manager, claude_transcript(&dir, 4)),
@@ -2048,6 +2765,211 @@ mod tests {
         for result in &results {
             assert!(result.error.is_none(), "an observer reads: {result:?}");
             assert!(!result.events.is_empty());
+        }
+    }
+
+    /// #203: two accounts on one machine are two bindings. A relay caller on `b1` holding a machine
+    /// role must still be refused the transcript of a session another binding owns, or that no
+    /// binding owns -- in the same words a stranger gets, so the refusal reveals nothing -- while the
+    /// loopback user reads it.
+    #[tokio::test]
+    async fn a_relay_history_read_is_refused_for_another_bindings_session() {
+        for (owner, label) in [(Some("b2"), "another account's binding"), (None, "unbound")] {
+            let dir = tempdir("cross-binding-history");
+            let manager = manager();
+            manager.set_default_role("guest", Role::Observer);
+            register(&manager, "s-mirrored", owner);
+            let host = RelayHistoryHost::new(
+                Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+                service(&manager, claude_transcript(&dir, 4)),
+                &manager,
+            );
+            let wire = Arc::new(Wire::default());
+            host.handle(
+                ClientCommand::SessionHistoryCmd(cmd("s-mirrored")),
+                &wire.relay_caller("guest"),
+            )
+            .await;
+            host.handle(
+                ClientCommand::SessionHistoryCmd(cmd("s-mirrored")),
+                &wire.local_caller(),
+            )
+            .await;
+            let results = wire.results();
+            assert_eq!(results.len(), 2, "{label}: {results:?}");
+            assert_eq!(
+                results[0].error,
+                history_refusal(&cmd("s-mirrored")).error,
+                "{label}: the relay caller is refused as a stranger would be"
+            );
+            assert!(results[0].events.is_empty(), "{label}");
+            assert!(results[1].error.is_none(), "{label}: loopback reads it");
+            assert!(!results[1].events.is_empty(), "{label}");
+        }
+    }
+
+    /// Register a mirror with an explicit cwd and parent, for the cross-binding fixtures below.
+    fn register_with(
+        manager: &SessionManager,
+        session_id: &str,
+        cwd: &str,
+        binding: Option<&str>,
+        parent: Option<&str>,
+    ) {
+        let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
+            Box::pin(async {
+                Err(cadre_daemon::adapter::AgentError::new(
+                    "not materialised here",
+                ))
+            })
+        });
+        manager.register_deferred_mirror(
+            session_id,
+            "m1",
+            Vendor::Claude,
+            cwd,
+            factory,
+            None,
+            binding.map(str::to_owned),
+            None,
+            None,
+            parent.map(|native| cadre_daemon::MirrorParent {
+                native_id: native.to_owned(),
+                tool_call_id: None,
+            }),
+            cadre_protocol::generated::SessionStatus::Running,
+        );
+    }
+
+    /// Raised by the independent review (#203): `vcs.status` counted every session's folder as a
+    /// grantable root, so a relay caller on `b1` could read the changed files of a checkout only a
+    /// session on `b2` had open. Only the caller's own binding's session folders count now; the
+    /// loopback user still reads it.
+    #[tokio::test]
+    async fn vcs_status_over_a_relay_does_not_reach_another_bindings_session_folder() {
+        let repo = crate::git_view::tests_support::repo("relay-vcs-status-cross-binding");
+        let root = repo.path().display().to_string();
+        let manager = manager();
+        manager.set_default_role("guest", Role::Observer);
+        register_with(&manager, "s-other", &root, Some("b2"), None);
+        let service = service(&manager, PathBuf::from("unused.jsonl"));
+        let vcs = Arc::new(cadre_vcs::VcsRegistry::new());
+        let projects = Arc::new(cadre_daemon_support::projects::ProjectManager::new(
+            cadre_daemon_support::projects::ProjectManagerDeps {
+                vcs: Arc::clone(&vcs),
+                store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
+                    tempdir("vcs-status-projects").join("state.json"),
+                )),
+                worktree_root: None,
+                new_id: cadre_daemon_support::projects::uuid_ids(),
+                create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+                shell_cwds: Arc::new(Vec::new),
+            },
+        ));
+        service.set_vcs_status(Arc::new(crate::vcs_status::VcsStatusReader::new(
+            vcs, projects,
+        )));
+
+        // The containment answer itself, both ways.
+        let elsewhere: std::collections::HashSet<String> =
+            ["s-mine".to_owned()].into_iter().collect();
+        assert_eq!(
+            service.vcs_status_contained_within(&root, Some(&elsewhere)),
+            None
+        );
+        assert!(
+            service.vcs_status_contained(&root).is_some(),
+            "loopback is unscoped"
+        );
+
+        // And through the relay host, which is where a caller on b1 meets it.
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            Arc::clone(&service),
+            &manager,
+        );
+        let wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::VcsStatusRequest(cadre_protocol::generated::VcsStatusRequest {
+                ignored: None,
+                machine_id: "m1".to_owned(),
+                request_id: "r-status".to_owned(),
+                root: root.clone(),
+                r#type: cadre_protocol::generated::VcsStatusRequest::TYPE.to_owned(),
+            }),
+            &wire.relay_caller("guest"),
+        )
+        .await;
+        let statuses: Vec<cadre_protocol::generated::VcsStatusResult> = wire
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::VcsStatusResult(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses.len(), 1, "{statuses:?}");
+        assert!(
+            statuses[0].error.is_some() && statuses[0].files.is_empty(),
+            "a caller on b1 is refused b2's checkout: {:?}",
+            statuses[0]
+        );
+    }
+
+    /// Raised by the independent review (#203): a subagent's task output is read from its
+    /// **parent's** directory. A child on `b1` whose parent is on `b2` must not open it; the same
+    /// child with its parent on `b1` reads it.
+    #[tokio::test]
+    async fn a_subagents_task_output_needs_its_parent_on_the_same_binding() {
+        for (parent_binding, readable) in [(Some("b2"), false), (Some("b1"), true)] {
+            let dir = tempdir("task-parent-binding");
+            let manager = manager();
+            manager.set_default_role("guest", Role::Observer);
+            register_with(&manager, "s-parent", "C:/repo", parent_binding, None);
+            register_with(
+                &manager,
+                "s-mirrored",
+                "C:/repo",
+                Some("b1"),
+                Some("s-parent"),
+            );
+            let (transcript, root) = claude_layout(&dir, Some("hi\n"));
+            let host = RelayHistoryHost::new(
+                Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+                task_service(&manager, transcript, Vendor::Claude, root),
+                &manager,
+            );
+            let wire = Arc::new(Wire::default());
+            host.handle(
+                ClientCommand::SessionTaskOutputCmd(task_cmd("s-mirrored", "bn0zrmlgx", None)),
+                &wire.relay_caller("guest"),
+            )
+            .await;
+            let results: Vec<SessionTaskOutputResult> = wire
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|event| match event {
+                    DaemonEvent::SessionTaskOutputResult(result) => Some(result.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(results.len(), 1, "{results:?}");
+            if readable {
+                assert_eq!(results[0].error, None, "parent on b1: {:?}", results[0]);
+                assert_eq!(results[0].text, "hi\n");
+            } else {
+                assert_eq!(
+                    results[0].error.as_deref(),
+                    Some("this machine is not shared with you"),
+                    "parent on b2: {:?}",
+                    results[0]
+                );
+                assert!(results[0].text.is_empty());
+            }
         }
     }
 
@@ -2206,5 +3128,339 @@ mod tests {
         assert_eq!(reply.request_id, "r1");
         assert_eq!(reply.error, None, "{reply:?}");
         assert_eq!(reply.text, "from the socket\n");
+    }
+
+    /* -------------------------------------------------------------- *
+     * Attribution past the replay ring (#1133)
+     * -------------------------------------------------------------- */
+
+    struct SeededAttributions(Vec<cadre_daemon_support::turn_attribution::TurnAttributionRecord>);
+
+    /// Rows a test can add to between two hydrations.
+    #[derive(Default)]
+    struct GrowingAttributions(
+        Mutex<Vec<cadre_daemon_support::turn_attribution::TurnAttributionRecord>>,
+    );
+
+    #[async_trait::async_trait]
+    impl cadre_daemon_support::turn_attribution::TurnAttributionStore for GrowingAttributions {
+        async fn load(
+            &self,
+        ) -> Result<
+            Vec<cadre_daemon_support::turn_attribution::TurnAttributionRecord>,
+            cadre_daemon_support::turn_attribution::TurnAttributionStoreError,
+        > {
+            Ok(self.0.lock().unwrap().clone())
+        }
+
+        async fn put(
+            &self,
+            _record: &cadre_daemon_support::turn_attribution::TurnAttributionRecord,
+            _cap: usize,
+        ) -> Result<(), cadre_daemon_support::turn_attribution::TurnAttributionStoreError> {
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl cadre_daemon_support::turn_attribution::TurnAttributionStore for SeededAttributions {
+        async fn load(
+            &self,
+        ) -> Result<
+            Vec<cadre_daemon_support::turn_attribution::TurnAttributionRecord>,
+            cadre_daemon_support::turn_attribution::TurnAttributionStoreError,
+        > {
+            Ok(self.0.clone())
+        }
+
+        async fn put(
+            &self,
+            _record: &cadre_daemon_support::turn_attribution::TurnAttributionRecord,
+            _cap: usize,
+        ) -> Result<(), cadre_daemon_support::turn_attribution::TurnAttributionStoreError> {
+            Ok(())
+        }
+    }
+
+    /// **The case a user reaches without doing anything unusual**: scrolling back past the ring,
+    /// with the daemon still running. Turn 3 of the transcript was a plugin's; the page that reads it
+    /// back from the vendor's file — and the round index's prompt preview — must say so, and the
+    /// person's turns around it must not gain the label.
+    #[tokio::test]
+    async fn a_paged_in_plugin_turn_is_still_the_plugins() {
+        use cadre_daemon_support::turn_attribution::{text_hash, TurnAttributionRecord};
+        let dir = tempdir("attribution");
+        let path = claude_transcript(&dir, 6);
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        deps.turn_attribution_store =
+            Some(Arc::new(SeededAttributions(vec![TurnAttributionRecord {
+                vendor: "claude".into(),
+                native_session_id: "s-mirrored".into(),
+                text_hash: text_hash("message 3"),
+                sent_hash: text_hash("message 3"),
+                sent_at: "2026-08-20T10:00:01.000Z".into(),
+                attribution: serde_json::json!({
+                    "userId": "u-1", "name": "Ann", "origin": "plugin",
+                    "pluginOrigin": { "pluginId": "cadre.example", "name": "Example Plugin" },
+                })
+                .to_string(),
+            }])));
+        let manager = SessionManager::new(deps);
+        manager.hydrate_turn_attributions().await;
+        let service = service(&manager, path);
+
+        let mut command = cmd("s-mirrored");
+        command.max_bytes = Some(1_000_000);
+        let result = service.history(&command).await;
+        assert!(result.error.is_none(), "{result:?}");
+        let turns: Vec<&serde_json::Value> = result
+            .events
+            .iter()
+            .filter(|e| e.event.kind == EventKind::UserMessage)
+            .filter_map(|e| e.event.data.as_ref())
+            .collect();
+        assert_eq!(turns.len(), 6);
+        for (i, data) in turns.iter().enumerate() {
+            if i == 3 {
+                assert_eq!(data["origin"], serde_json::json!("plugin"), "{data}");
+                assert_eq!(
+                    data["pluginOrigin"]["pluginId"],
+                    serde_json::json!("cadre.example")
+                );
+            } else {
+                assert!(
+                    data.get("origin").is_none(),
+                    "turn {i} gained a label: {data}"
+                );
+            }
+        }
+
+        let rounds = service
+            .rounds(&cadre_protocol::generated::SessionRoundsCmd {
+                cursor: None,
+                machine_id: "m1".into(),
+                request_id: "r2".into(),
+                round_id: None,
+                session_id: "s-mirrored".into(),
+                r#type: cadre_protocol::generated::SessionRoundsCmd::TYPE.into(),
+            })
+            .await;
+        assert!(rounds.error.is_none(), "{rounds:?}");
+        let prompt = rounds.rounds[3]
+            .prompt
+            .as_ref()
+            .and_then(|p| p.event.data.clone())
+            .expect("round 3's prompt");
+        assert_eq!(prompt["origin"], serde_json::json!("plugin"), "{prompt}");
+        assert_eq!(
+            prompt["pluginOrigin"]["pluginId"],
+            serde_json::json!("cadre.example")
+        );
+    }
+
+    /// A record with no timestamp is stamped with the file's mtime on the way out, and that stamp is
+    /// not evidence of when anybody sent anything: with two rows that disagree, an undated turn is
+    /// left as the transcript has it rather than handed to whichever row was sent nearest the mtime.
+    #[tokio::test]
+    async fn an_undated_turn_is_not_dated_by_the_files_mtime() {
+        use cadre_daemon_support::turn_attribution::{text_hash, TurnAttributionRecord};
+        let dir = tempdir("attribution-undated");
+        let path = dir.join("session.jsonl");
+        let line = serde_json::json!({
+            "type": "user", "uuid": "u-0", "parentUuid": null,
+            "message": { "role": "user", "content": "go" },
+        });
+        std::fs::write(&path, format!("{line}\n")).expect("fixture");
+        let mtime = mtime_stamp(&path).expect("an mtime");
+        let ms = chrono::DateTime::parse_from_rfc3339(&mtime)
+            .unwrap()
+            .timestamp_millis();
+        let earlier = chrono::DateTime::from_timestamp_millis(ms - 9 * 60 * 1000)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let row = |sent_at: &str, attribution: serde_json::Value| TurnAttributionRecord {
+            vendor: "claude".into(),
+            native_session_id: "s-mirrored".into(),
+            text_hash: text_hash("go"),
+            sent_hash: text_hash("go"),
+            sent_at: sent_at.into(),
+            attribution: attribution.to_string(),
+        };
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        deps.turn_attribution_store = Some(Arc::new(SeededAttributions(vec![
+            row(
+                &earlier,
+                serde_json::json!({ "userId": "u-1", "name": "Ann" }),
+            ),
+            row(
+                &mtime,
+                serde_json::json!({ "userId": "u-1", "origin": "plugin",
+                    "pluginOrigin": { "pluginId": "cadre.example" } }),
+            ),
+        ])));
+        let manager = SessionManager::new(deps);
+        manager.hydrate_turn_attributions().await;
+        let service = service(&manager, path);
+        let result = service.history(&cmd("s-mirrored")).await;
+        let turn = result
+            .events
+            .iter()
+            .find(|e| e.event.kind == EventKind::UserMessage)
+            .and_then(|e| e.event.data.clone())
+            .expect("the turn");
+        assert_eq!(turn, serde_json::json!({ "text": "go" }), "{result:?}");
+    }
+
+    /// The round index is cached against the transcript, and a turn's row can land after the index
+    /// was cut from a file that has not changed since. The cache must not keep the unattributed
+    /// prompt for ever.
+    #[tokio::test]
+    async fn a_cached_round_index_picks_up_a_row_written_after_it() {
+        use cadre_daemon_support::turn_attribution::{text_hash, TurnAttributionRecord};
+        let dir = tempdir("attribution-cache");
+        let path = claude_transcript(&dir, 3);
+        let store = Arc::new(GrowingAttributions::default());
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        deps.turn_attribution_store = Some(Arc::clone(&store) as Arc<_>);
+        let manager = SessionManager::new(deps);
+        let service = service(&manager, path);
+        let rounds = || cadre_protocol::generated::SessionRoundsCmd {
+            cursor: None,
+            machine_id: "m1".into(),
+            request_id: "r".into(),
+            round_id: None,
+            session_id: "s-mirrored".into(),
+            r#type: cadre_protocol::generated::SessionRoundsCmd::TYPE.into(),
+        };
+        let origin_of = |result: &cadre_protocol::generated::SessionRoundsResult| {
+            result.rounds[1]
+                .prompt
+                .as_ref()
+                .and_then(|p| p.event.data.as_ref())
+                .and_then(|d| d.get("origin").cloned())
+        };
+        assert_eq!(origin_of(&service.rounds(&rounds()).await), None);
+
+        store.0.lock().unwrap().push(TurnAttributionRecord {
+            vendor: "claude".into(),
+            native_session_id: "s-mirrored".into(),
+            text_hash: text_hash("message 1"),
+            sent_hash: text_hash("message 1"),
+            sent_at: "2026-08-20T10:00:00.000Z".into(),
+            attribution: serde_json::json!({ "origin": "plugin" }).to_string(),
+        });
+        manager.hydrate_turn_attributions().await;
+        assert_eq!(
+            origin_of(&service.rounds(&rounds()).await),
+            Some(serde_json::json!("plugin"))
+        );
+    }
+
+    /// Opening one conversation too many must not throw away the ones already built.
+    ///
+    /// This fails against the `cache.clear()` this replaced, and it fails in the way the defect
+    /// actually hurt a reader: cycling through a handful of long conversations, every ninth open
+    /// (and, before this fix, every open after the cache was full) re-read the whole transcript.
+    #[test]
+    fn filling_the_round_index_cache_evicts_the_least_recently_used_entry() {
+        let mut cache = std::collections::HashMap::new();
+        let key = |n: usize| PathBuf::from(format!("transcript-{n}.jsonl"));
+        let entry = |used: u64| RoundIndexCache {
+            bytes: 1024,
+            session: "s".into(),
+            vendor: Vendor::Claude,
+            size: 0,
+            modified: None,
+            attributions: (0, None),
+            used,
+            rounds: Arc::new(Vec::new()),
+        };
+        for n in 0..ROUND_INDEX_CACHE_MAX_ENTRIES {
+            cache.insert(key(n), entry(n as u64 + 1));
+        }
+        // The reader keeps coming back to the first conversation, so it is not the coldest even
+        // though it is the oldest.
+        cache.get_mut(&key(0)).unwrap().used = 100;
+
+        evict_round_index(&mut cache, 1024);
+
+        assert_eq!(cache.len(), ROUND_INDEX_CACHE_MAX_ENTRIES - 1);
+        assert!(
+            cache.contains_key(&key(0)),
+            "the entry that was just read stays"
+        );
+        assert!(!cache.contains_key(&key(1)), "the coldest entry goes");
+        assert!(
+            cache.contains_key(&key(2)),
+            "and the rest of the cache survives"
+        );
+    }
+
+    /// The byte ceiling evicts too, and it keeps evicting until the incoming entry fits.
+    #[test]
+    fn a_large_entry_evicts_until_it_fits_rather_than_emptying_the_cache() {
+        let mut cache = std::collections::HashMap::new();
+        let key = |n: usize| PathBuf::from(format!("transcript-{n}.jsonl"));
+        let entry = |used: u64, bytes: usize| RoundIndexCache {
+            bytes,
+            session: "s".into(),
+            vendor: Vendor::Claude,
+            size: 0,
+            modified: None,
+            attributions: (0, None),
+            used,
+            rounds: Arc::new(Vec::new()),
+        };
+        // Two entries of 40 MiB each against a 128 MiB ceiling, then a 60 MiB one: one eviction is
+        // enough, and it must be the colder of the two.
+        cache.insert(key(0), entry(1, 40 * 1024 * 1024));
+        cache.insert(key(1), entry(2, 40 * 1024 * 1024));
+
+        evict_round_index(&mut cache, 60 * 1024 * 1024);
+
+        assert_eq!(cache.len(), 1);
+        assert!(cache.contains_key(&key(1)), "the warmer entry survives");
+    }
+
+    /// Rebuilding a conversation that is already cached replaces its own entry and evicts nothing
+    /// else. Evicting before the stale entry was removed took an unrelated conversation's index
+    /// with it, leaving a full cache one entry short.
+    #[test]
+    fn rebuilding_a_cached_conversation_evicts_no_other_entry() {
+        let mut cache = std::collections::HashMap::new();
+        let key = |n: usize| PathBuf::from(format!("transcript-{n}.jsonl"));
+        let entry = |used: u64| RoundIndexCache {
+            bytes: 1024,
+            session: "s".into(),
+            vendor: Vendor::Claude,
+            size: 0,
+            modified: None,
+            attributions: (0, None),
+            used,
+            rounds: Arc::new(Vec::new()),
+        };
+        for n in 0..ROUND_INDEX_CACHE_MAX_ENTRIES {
+            cache.insert(key(n), entry(n as u64 + 1));
+        }
+        // The newest entry's file grew, so its index is rebuilt.
+        let rebuilt = key(ROUND_INDEX_CACHE_MAX_ENTRIES - 1);
+        admit_round_index(&mut cache, rebuilt.clone(), entry(0));
+
+        assert_eq!(
+            cache.len(),
+            ROUND_INDEX_CACHE_MAX_ENTRIES,
+            "nothing else was evicted"
+        );
+        assert!(
+            cache.contains_key(&key(0)),
+            "the coldest unrelated entry survives"
+        );
+        assert_eq!(
+            cache[&rebuilt].used, ROUND_INDEX_CACHE_MAX_ENTRIES as u64,
+            "and the rebuilt entry is the warmest"
+        );
     }
 }

@@ -354,6 +354,9 @@ mod tests {
             machine_id: machine_id.into(),
             mode: None,
             model: None,
+            profile_id: None,
+            pending_model: None,
+            model_switch_defers: None,
             modified_at: None,
             name: String::new(),
             occupant: None,
@@ -367,6 +370,7 @@ mod tests {
             worktree_id: None,
             automated: None,
             branched_from: None,
+            suspension: None,
             spawn_source: None,
             spawn_source_detail: None,
         }

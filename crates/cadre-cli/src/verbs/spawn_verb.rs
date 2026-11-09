@@ -33,7 +33,6 @@ use cadre_transport::session_transport::SessionTransport;
 use cadre_transport::{TransportClient, TransportClientOptions};
 
 use super::session_client::{run_session, PermissionPolicy, RunSessionOptions, RunSessionStart};
-use super::NOT_LOGGED_IN;
 use crate::cli::SpawnArgs;
 use crate::errors::EXIT_USAGE;
 
@@ -83,6 +82,9 @@ pub(crate) fn resolve_cwd(cwd: Option<&str>) -> String {
     }
 }
 
+/// `cadre spawn --account` without `--machine`.
+pub(crate) const ACCOUNT_WITHOUT_MACHINE: &str = "--account selects the relay identity of a --machine spawn; without --machine the session starts on this machine's daemon, which no account signs for";
+
 /// The `catch` every client verb ends in: `error: ${err.message}`, exit 1.
 pub(crate) fn report_error(message: &str) -> u8 {
     eprintln!("error: {message}");
@@ -98,24 +100,36 @@ pub async fn run_spawn(args: &SpawnArgs) -> u8 {
         Ok(permissions) => permissions,
         Err(message) => return usage_refusal(message),
     };
+    // Refused rather than ignored: a local spawn talks to this machine's daemon over loopback and
+    // signs nothing, so accepting the flag would tell the caller they had chosen an identity when
+    // nothing was chosen.
+    if args.account.is_some() && args.machine.is_none() {
+        return usage_refusal(ACCOUNT_WITHOUT_MACHINE);
+    }
 
     let client: Arc<dyn SessionTransport> = match args.machine.as_deref() {
         Some(machine_id) => {
-            let config_dir = cadred::paths::default_config_dir();
-            // `None`, not `args.url`: `--url` is the *daemon* socket here, not a relay, so it
-            // must not be read as an account selector. A machine with several accounts therefore
-            // spawns as the active one.
-            let user = match cadred::paths::resolve_account(&config_dir, None) {
+            // `None` for the relay, not `args.url`: `--url` is the *daemon* socket here, not a
+            // relay, so it must not be read as an account selector. `--account` is the selector.
+            let user = match super::account_auth::resolve_for_verb(args.account.as_deref(), None) {
                 Ok(account) => account,
-                Err(cadred::paths::AccountRefusal::NotSignedIn) => {
-                    eprintln!("{NOT_LOGGED_IN}");
-                    return 1;
-                }
-                Err(refusal) => {
-                    eprintln!("{refusal}");
-                    return 1;
-                }
+                Err(code) => return code,
             };
+            let http: Arc<dyn cadre_archive::HttpTransport> =
+                Arc::new(cadred::http::DaemonHttpTransport::default());
+            // One sign-in up front, before the transport's own. The dial below authenticates too,
+            // but a refusal there surfaces as a connect error with the bare status in it; asking
+            // first is what lets a revoked device be *said* (#203 SF). Only the refusals that name
+            // the account stop here: anything else is left to the dial, which words it as before.
+            if let Err(err) =
+                super::account_auth::authenticate_account(&user, &user.relay_url, http.clone())
+                    .await
+            {
+                if err.names_the_account() {
+                    eprintln!("{err}");
+                    return 1;
+                }
+            }
             // The relay recorded on the account, never `--url`: `--url` is the *daemon* socket and
             // a `--machine` spawn does not dial one. `cli.ts:1319` reads `user.relayUrl` for the
             // same reason.
@@ -130,7 +144,7 @@ pub async fn run_spawn(args: &SpawnArgs) -> u8 {
                         public_key: user.public_key.clone(),
                         secret_key: user.secret_key.clone(),
                     },
-                    Arc::new(cadred::http::DaemonHttpTransport::default()),
+                    http,
                 )
             }) as Arc<dyn SessionTransport>
         }
@@ -141,9 +155,9 @@ pub async fn run_spawn(args: &SpawnArgs) -> u8 {
     };
     // Only a direct dial carries the loopback token (#746); a `--machine` spawn goes through the
     // relay, which stamps the identity and has no business seeing this machine's capability.
-    let token = match args.machine {
+    let loopback = match args.machine {
         Some(_) => None,
-        None => crate::probe::loopback_token_for(
+        None => crate::probe::loopback_dial_for(
             &cadred::paths::default_config_dir(),
             args.url.as_deref().unwrap_or(DEFAULT_DAEMON_URL),
         ),
@@ -162,7 +176,7 @@ pub async fn run_spawn(args: &SpawnArgs) -> u8 {
         permissions,
         user_id: identity.clone(),
         name: args.name.clone().unwrap_or(identity),
-        token,
+        loopback,
         lock: args.lock,
         stdout: Arc::new(|line: &str| println!("{line}")),
         stderr: Arc::new(|line: &str| eprintln!("{line}")),

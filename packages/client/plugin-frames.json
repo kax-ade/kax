@@ -1,4 +1,14 @@
 {
+  "cadre.game-build.editor": {
+    "plugin": "cadre.game-build",
+    "entry": "game-build.html",
+    "package": "@cadre/game-build-plugin"
+  },
+  "cadre.game-ideas.editor": {
+    "plugin": "cadre.game-ideas",
+    "entry": "game-ideas.html",
+    "package": "@cadre/game-ideas-plugin"
+  },
   "plugin-frame-loader": {
     "entry": "plugin-frame-loader.html",
     "loader": true
@@ -57,9 +67,69 @@
     "entry": "git-panel.html",
     "package": "@cadre/git-panel-plugin"
   },
+  "cadre.perforce.summary": {
+    "plugin": "cadre.perforce",
+    "entry": "perforce.html",
+    "package": "@cadre/perforce-plugin"
+  },
   "cadre.core.summary": {
     "plugin": "cadre.core",
     "entry": "core.html",
     "package": "@cadre/core-plugin"
+  },
+  "cadre.unreal-project.summary": {
+    "plugin": "cadre.unreal-project",
+    "entry": "unreal-project.html",
+    "package": "@cadre/unreal-project-plugin"
+  },
+  "cadre.unreal-build.summary": {
+    "plugin": "cadre.unreal-build",
+    "entry": "unreal-build.html",
+    "package": "@cadre/unreal-build-plugin"
+  },
+  "cadre.unreal-datatable.editor": {
+    "plugin": "cadre.unreal-datatable",
+    "entry": "unreal-datatable.html",
+    "package": "@cadre/unreal-datatable-plugin"
+  },
+  "cadre.game-library.editor": {
+    "plugin": "cadre.game-library",
+    "entry": "game-library.html",
+    "package": "@cadre/game-library-plugin"
+  },
+  "cadre.game-design.editor": {
+    "plugin": "cadre.game-design",
+    "entry": "game-design.html",
+    "package": "@cadre/game-design-plugin"
+  },
+  "cadre.game-design.assets": {
+    "plugin": "cadre.game-design",
+    "entry": "game-assets.html",
+    "package": "@cadre/game-design-plugin"
+  },
+  "cadre.game-design.toolbox": {
+    "plugin": "cadre.game-design",
+    "entry": "toolbox.html",
+    "package": "@cadre/game-design-plugin"
+  },
+  "cadre.game-preview.editor": {
+    "plugin": "cadre.game-preview",
+    "entry": "game-preview.html",
+    "package": "@cadre/game-preview-plugin"
+  },
+  "cadre.project-coordinator.editor": {
+    "plugin": "cadre.project-coordinator",
+    "entry": "project-coordinator.html",
+    "package": "@cadre/project-coordinator-plugin"
+  },
+  "cadre.game-build.execution-editor": {
+    "plugin": "cadre.game-build",
+    "entry": "game-build-execution.html",
+    "package": "@cadre/game-build-plugin"
+  },
+  "cadre.phone-check.editor": {
+    "plugin": "cadre.phone-check",
+    "entry": "phone-check.html",
+    "package": "@cadre/phone-check-plugin"
   }
 }

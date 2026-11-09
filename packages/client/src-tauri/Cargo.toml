@@ -3,7 +3,7 @@ name = "cadre-desktop"
 # Kept equal to `tauri.conf.json`'s `version` (the bundler prefers that one, and `getVersion()` in
 # the webview reports it). The drift test that used to hold the two together lived in the deleted
 # `packages/cli`; keeping them in step is a manual step until it is replaced. See CONTRIBUTING.md.
-version = "0.2.22"
+version = "0.2.25"
 edition = "2021"
 # Never published to crates.io. Saying so is what lets `cargo deny` (#740, `crates/deny.toml`)
 # treat this as a private crate: its path dependencies are then not "wildcards", and its own
@@ -13,10 +13,20 @@ publish = false
 [features]
 # Opt-in AppKit input fixtures for isolated developer probes.
 godot-embed-probe = []
+game-preview-probe = []
+ipc-isolation-probe = ["tauri/unstable"]
 
 [[example]]
 name = "godot_embed_probe"
 required-features = ["godot-embed-probe"]
+
+[[example]]
+name = "game_preview_probe"
+required-features = ["game-preview-probe"]
+
+[[example]]
+name = "ipc_isolation_probe"
+required-features = ["ipc-isolation-probe"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -28,6 +38,7 @@ cc = "1"
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+base64 = "0.22"
 # Studio export sessions use random identifiers on every desktop platform.
 uuid = { version = "1", features = ["v4"] }
 # The supported way to reach the user's default browser (#47). Used as a **library**, not registered
@@ -46,20 +57,25 @@ tauri-plugin-dialog = "2"
 # `plugin:updater|check` or `|download_and_install` itself. The page gets two app commands
 # (`cadre_update_check`, `cadre_update_install`) and nothing else. See `update.rs`.
 tauri-plugin-updater = "2"
+# Cancelling an update download (#1477): a oneshot the cancel command fires, raced against the
+# download with `select!`. Already in the tree as tauri's async runtime; macOS pulls `full` below.
+tokio = { version = "1", features = ["sync", "macros"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+tauri = { version = "2", features = ["unstable"] }
 cadre-transport = { path = "../../../crates/cadre-transport" }
 cadre-protocol = { path = "../../../crates/cadre-protocol" }
 tokio = { version = "1", features = ["full"] }
 # `menu.rs` sends Close Window to AppKit's key window (`performClose:`), as the predefined item it
 # replaces did. Both are already in the tree through tauri's window layer.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow", "NSImage", "NSImageRep", "NSBitmapImageRep"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration"] }
 # System notifications whose click routes back to the page (`notify.rs`). `UNUserNotificationCenter`
 # rather than `notify-rust`'s macOS backend, which is the deprecated `NSUserNotificationCenter` and
 # holds a thread per notification until it leaves Notification Center. All three are already in the
 # tree through tauri's window layer.
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSError", "NSGeometry", "NSString", "NSUserDefaults", "NSData", "NSDictionary", "NSValue"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 block2 = "0.6"
 
@@ -71,8 +87,14 @@ tauri-winrt-notification = "0.8"
 # And on Linux: a freedesktop notification over D-Bus, which reports the click. See `notify.rs`.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 notify-rust = "4"
+# Reads and watches the desktop's `gtk-decoration-layout`, which says which window buttons the
+# frameless window draws on which side (`window_chrome.rs`). Already in the tree through tauri's
+# window layer, at this version.
+gtk = "0.18"
 
 [dev-dependencies]
+# Decode actual WebKit snapshots in the isolated game-player fixture.
+png = "0.18"
 # `menu.rs`'s tests parse accelerators with the same `FromStr` tauri uses, and compare them as values.
 # Already in the tree as tauri's menu backend; no features of its own.
 muda = { version = "0.19", default-features = false }

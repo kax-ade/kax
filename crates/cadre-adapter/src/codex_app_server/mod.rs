@@ -23,6 +23,7 @@ pub mod adapter;
 pub mod contract;
 pub mod mcp;
 pub mod normalize;
+pub mod policy;
 pub mod subagents;
 
 pub use adapter::CodexAppServerAdapter;

@@ -9,6 +9,44 @@ use serde_json::{json, Value};
 use crate::plan::{plan_entries, snake_case_status};
 use crate::types::NormalizedEvent;
 
+/// The `terminal_reason`s the vendor stamps on a turn that was **aborted** rather than one that
+/// broke.
+///
+/// An interrupt — Stop, or "send now" on a queued message, which interrupts and then flushes —
+/// ends the running turn with `subtype: error_during_execution`, `is_error: true` and one of these.
+/// Recorded against the CLI in `docs/superpowers/spikes/2026-08-08-rust-claude-driver-spike.md`
+/// (run 5: `terminal_reason=aborted_streaming`) and listed in the pinned Agent SDK's
+/// `TerminalReason` union, where `aborted_tools` is the same abort landing while a tool ran. Every
+/// other terminal reason (`api_error`, `model_error`, `max_turns`, …) is a real failure and stays
+/// an `error` (#1372).
+const INTERRUPTED_TERMINAL_REASONS: &[&str] = &["aborted_streaming", "aborted_tools"];
+
+fn is_interrupted_terminal_reason(reason: Option<&Value>) -> bool {
+    reason
+        .and_then(Value::as_str)
+        .is_some_and(|reason| INTERRUPTED_TERMINAL_REASONS.contains(&reason))
+}
+
+/// Whether `raw` is the `result` of a turn somebody interrupted (#1372).
+///
+/// Such a turn did not fail: a person stopped it. Reporting it as an `error` put
+/// "failed / error_during_execution" on screen.
+#[must_use]
+pub fn is_interrupted_result(raw: &Value) -> bool {
+    raw.get("type").and_then(Value::as_str) == Some("result")
+        && is_interrupted_terminal_reason(raw.get("terminal_reason"))
+}
+
+/// What an interrupted turn's `result` normalizes to: the end of a turn, marked `interrupted`, which
+/// the session lifecycle settles as `cancelled` rather than `_error`. No `detail`: whatever `result`
+/// text the frame carries is the vendor's diagnostic for the abort, not an answer.
+fn interrupted_result_status() -> NormalizedEvent {
+    NormalizedEvent::new(
+        EventKind::Status,
+        json!({ "phase": "result", "interrupted": true }),
+    )
+}
+
 /// Map one SDK message. Anything unrecognised produces nothing — the live stream's unknown
 /// messages are control-channel traffic, not conversation, and the ones that matter are answered
 /// upstream of this function — by the vendor's Agent SDK inside `packages/claude-host`.
@@ -47,6 +85,27 @@ pub fn normalize_claude(raw: &Value) -> Vec<NormalizedEvent> {
                 .get("subtype")
                 .and_then(Value::as_str)
                 .unwrap_or("system");
+            // A compact dispatch is only an acknowledgement. Surface the vendor's actual
+            // completion/failure instead of dropping the status frame's outcome fields.
+            if phase == "status" {
+                match msg.get("compact_result").and_then(Value::as_str) {
+                    Some("failed") => {
+                        return vec![NormalizedEvent::new(
+                            EventKind::Error,
+                            json!({
+                                "message": msg.get("compact_error").and_then(Value::as_str).unwrap_or("context compaction failed"),
+                            }),
+                        )]
+                    }
+                    Some("success") => {
+                        return vec![NormalizedEvent::new(
+                            EventKind::Status,
+                            json!({ "phase": "compacted" }),
+                        )]
+                    }
+                    _ => {}
+                }
+            }
             let mut data = json!({ "phase": phase });
             if phase == "init" {
                 for key in ["model", "reasoningEffort"] {
@@ -66,7 +125,9 @@ pub fn normalize_claude(raw: &Value) -> Vec<NormalizedEvent> {
             out
         }
         Some("result") => {
-            if msg
+            if is_interrupted_result(raw) {
+                vec![interrupted_result_status()]
+            } else if msg
                 .get("is_error")
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
@@ -507,7 +568,9 @@ pub fn normalize_sdk_message(msg: &crate::claude::wire::Message) -> Vec<Normaliz
             out
         }
         Message::Result(m) => {
-            if m.is_error {
+            if is_interrupted_terminal_reason(m.extra.get("terminal_reason")) {
+                vec![interrupted_result_status()]
+            } else if m.is_error {
                 let message = m.result.clone().unwrap_or_else(|| m.subtype.clone());
                 vec![NormalizedEvent::new(
                     EventKind::Error,
@@ -530,6 +593,19 @@ pub fn normalize_sdk_message(msg: &crate::claude::wire::Message) -> Vec<Normaliz
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_compaction_preserves_provider_completion_and_failure() {
+        let success = super::normalize_claude(
+            &serde_json::json!({"type":"system","subtype":"status","status":null,"compact_result":"success"}),
+        );
+        assert_eq!(success[0].data["phase"], "compacted");
+        let failure = super::normalize_claude(
+            &serde_json::json!({"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"not enough context"}),
+        );
+        assert_eq!(failure[0].kind, cadre_protocol::generated::EventKind::Error);
+        assert_eq!(failure[0].data["message"], "not enough context");
+    }
+
     use super::*;
 
     fn edit_patch_frame(tool_use_result: Value, blocks: usize) -> Value {
@@ -983,6 +1059,55 @@ mod tests {
             serde_json::from_str::<serde_json::Value>(rendered).expect("valid JSON"),
             json!([{ "type": "text", "text": "x" }])
         );
+    }
+
+    /// #1372: an interrupted turn is the end of a turn, not an error. The frame is the one the CLI
+    /// writes for an interrupt (spike run 5), so `is_error` is `true` and the subtype says
+    /// `error_during_execution`, which is exactly what used to become a failure.
+    #[test]
+    fn an_interrupted_result_is_an_interrupted_end_of_turn_not_an_error() {
+        for reason in ["aborted_streaming", "aborted_tools"] {
+            let frame = json!({
+                "type": "result", "subtype": "error_during_execution", "is_error": true,
+                "terminal_reason": reason,
+                "errors": ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"],
+            });
+            assert!(is_interrupted_result(&frame), "{reason}");
+            let events = normalize_claude(&frame);
+            assert_eq!(events.len(), 1, "{reason}");
+            assert_eq!(events[0].kind, EventKind::Status, "{reason}");
+            assert_eq!(
+                events[0].data,
+                json!({ "phase": "result", "interrupted": true }),
+                "{reason}"
+            );
+
+            let crate::claude::wire::Inbound::Message(typed) =
+                crate::claude::wire::Inbound::from_value(frame)
+            else {
+                panic!("a result frame is a message");
+            };
+            let events = normalize_sdk_message(&typed);
+            assert_eq!(events.len(), 1, "typed {reason}");
+            assert_eq!(events[0].kind, EventKind::Status, "typed {reason}");
+            assert_eq!(events[0].data["interrupted"], json!(true), "typed {reason}");
+        }
+    }
+
+    /// The other half of #1372: only an abort is spared. A turn that really broke, with the same
+    /// subtype, is still a failure.
+    #[test]
+    fn a_result_that_broke_for_another_reason_is_still_an_error() {
+        for reason in [json!("api_error"), json!("model_error"), Value::Null] {
+            let frame = json!({
+                "type": "result", "subtype": "error_during_execution", "is_error": true,
+                "terminal_reason": reason,
+            });
+            assert!(!is_interrupted_result(&frame), "{reason}");
+            let events = normalize_claude(&frame);
+            assert_eq!(events[0].kind, EventKind::Error, "{reason}");
+            assert_eq!(events[0].data["message"], json!("error_during_execution"));
+        }
     }
 
     #[test]

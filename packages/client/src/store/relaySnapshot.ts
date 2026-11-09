@@ -39,7 +39,7 @@
  * this machine, not a hypothetical one.
  */
 
-import type { OrgTree, ProjectInfo, SessionEventMsg, SessionSummary } from "@cadre/protocol";
+import type { OrgTree, ProjectInfo, SessionEventMsg, SessionRoundSummaryMsg, SessionSummary } from "@cadre/protocol";
 import type { MachineRow } from "./context.js";
 import type { ConfigStore } from "./configStore.js";
 
@@ -127,6 +127,8 @@ export interface RelaySnapshot {
 export interface CachedTranscript {
   takenAt: number;
   events: SessionEventMsg[];
+  /** The same previews and header metadata the indexed view drew, rather than its replay ring. */
+  rounds?: SessionRoundSummaryMsg[];
 }
 
 /** The stored form: the triple is carried so a digest collision cannot serve the wrong events. */
@@ -144,6 +146,15 @@ export interface RelaySnapshotStore {
   saveTranscript(serverId: string, machineId: string, sessionId: string, transcript: CachedTranscript): Promise<void>;
   /** Drop every cached transcript for this relay outside `keep`. */
   prune(serverId: string, keep: readonly (readonly [string, string])[]): Promise<void>;
+  /**
+   * Keep only this server's `max` most recently written transcripts.
+   *
+   * For a context with no roster to prune against - the local daemon, whose sessions are every
+   * transcript on the disk - recency of *opening* is the thing worth keeping: a three-month-old
+   * conversation the user opened this morning is the one they will open again. Opening one writes
+   * it (the attach replay schedules a write), so the newest `takenAt` is the most recently opened.
+   */
+  pruneOldest(serverId: string, max: number): Promise<void>;
   clear(serverId: string): Promise<void>;
 }
 
@@ -225,6 +236,35 @@ export function trimSnapshot(snapshot: RelaySnapshot): RelaySnapshot {
 }
 
 export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStore {
+  // One write in flight and one newest replacement per document. Queue only the bounded JSON,
+  // so closing panes quickly neither reorders their saved previews nor retains raw transcripts.
+  const transcriptWrites = new Map<string, { next?: string; done: Promise<void> }>();
+  function writeTranscriptBody(name: string, body: string): Promise<void> {
+    const pending = transcriptWrites.get(name);
+    if (pending !== undefined) {
+      pending.next = body;
+      return pending.done;
+    }
+    const job = { next: body as string | undefined, done: Promise.resolve() };
+    transcriptWrites.set(name, job);
+    job.done = (async () => {
+      try {
+        while (job.next !== undefined) {
+          const latest = job.next;
+          job.next = undefined;
+          try {
+            await config.write(name, latest);
+          } catch {
+            // A failed cache write must still let the newest replacement run.
+          }
+        }
+      } finally {
+        transcriptWrites.delete(name);
+      }
+    })();
+    return job.done;
+  }
+
   const snapshotDoc = (serverId: string) => `${SNAPSHOT_PREFIX}/${segment(serverId)}`;
 
   async function readJson<T>(name: string): Promise<T | undefined> {
@@ -297,12 +337,12 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
         return undefined;
       }
       if (!Array.isArray(held.events)) return undefined;
-      return { takenAt: held.takenAt, events: held.events };
+      return { takenAt: held.takenAt, events: held.events, ...(Array.isArray(held.rounds) ? { rounds: held.rounds } : {}) };
     },
 
-    async saveTranscript(serverId, machineId, sessionId, transcript) {
+    saveTranscript(serverId, machineId, sessionId, transcript) {
       // Browser mode caches metadata only. See the header.
-      if (!config.external) return;
+      if (!config.external) return Promise.resolve();
       let events = transcript.events.length > TRANSCRIPT_MAX_EVENTS
         ? transcript.events.slice(-TRANSCRIPT_MAX_EVENTS)
         : transcript.events;
@@ -313,6 +353,7 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
         machineId,
         sessionId,
         events,
+        ...(events === transcript.events && transcript.rounds !== undefined ? { rounds: transcript.rounds } : {}),
       });
       /*
         Trim to the byte ceiling by halving, oldest first.
@@ -329,12 +370,8 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
       }
       // A single event that is still too large is dropped rather than written: the shell would
       // refuse it anyway, and a `saveTranscript` that always fails is worth not attempting.
-      if (byteLength(body) > TRANSCRIPT_MAX_BYTES) return;
-      try {
-        await config.write(transcriptKey(serverId, machineId, sessionId), body);
-      } catch {
-        // As above.
-      }
+      if (byteLength(body) > TRANSCRIPT_MAX_BYTES) return Promise.resolve();
+      return writeTranscriptBody(transcriptKey(serverId, machineId, sessionId), body);
     },
 
     async prune(serverId, keep) {
@@ -350,7 +387,45 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
       }
     },
 
+    async pruneOldest(serverId, max) {
+      if (!config.external) return;
+      const mine = `${TRANSCRIPT_PREFIX}/${digest(serverId)}-`;
+      let listed: { name: string; contents: string }[];
+      try {
+        listed = (await config.list(TRANSCRIPT_PREFIX)).filter(({ name }) => name.startsWith(mine));
+      } catch {
+        return;
+      }
+      if (listed.length <= max) return;
+      /*
+        Only the stamp is wanted, and it is the second key `saveTranscript` writes - so it is read off
+        the front of the document rather than by parsing up to 384 KiB of events per document. One
+        whose stamp is not where it should be is the first to go.
+      */
+      const takenAt = ({ contents }: { contents: string }): number => {
+        const match = /^\{"version":\d+,"takenAt":(\d+)/.exec(contents.slice(0, 64));
+        return match === null ? 0 : Number(match[1]);
+      };
+      const oldestFirst = listed.map((doc) => ({ name: doc.name, at: takenAt(doc) })).sort((a, b) => a.at - b.at);
+      for (const { name } of oldestFirst.slice(0, oldestFirst.length - max)) {
+        try {
+          await config.remove(name);
+        } catch {
+          // An unpruned document costs disk, not correctness.
+        }
+      }
+    },
+
     async clear(serverId) {
+      const prefix = `${TRANSCRIPT_PREFIX}/${digest(serverId)}-`;
+      const pending: Promise<void>[] = [];
+      for (const [name, job] of transcriptWrites) {
+        if (!name.startsWith(prefix)) continue;
+        job.next = undefined;
+        pending.push(job.done);
+      }
+      // A sign-out must not leave an older in-flight write able to recreate the deleted preview.
+      await Promise.all(pending);
       const names = [snapshotDoc(serverId), ...await ownTranscripts(serverId)];
       for (const name of names) {
         try {

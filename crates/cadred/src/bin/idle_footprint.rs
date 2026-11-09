@@ -100,7 +100,7 @@ fn main() {
     println!("sessions : 0");
     println!();
 
-    let mut child = std::process::Command::new(&exe)
+    let mut child = cadre_process::command(&exe)
         // Port 0: never contend with a daemon the developer is already running.
         .args(["up", "--port", "0"])
         .env("CADRE_CONFIG_DIR", &state_dir)
@@ -284,19 +284,38 @@ fn count_sessions(url: &str, state_dir: &std::path::Path) -> Option<usize> {
             },
         ));
         client.connect().await.ok()?;
-        // `session.list` needs the loopback token, which the daemon requires by default (#746).
-        let token = cadred::lock::read_lock_record(state_dir)
-            .map(|record| record.token)
-            .filter(|token| !token.is_empty());
-        client.send(&cadre_protocol::generated::ClientCommand::ClientHello(
-            cadre_protocol::generated::ClientHello {
-                r#type: cadre_protocol::generated::ClientHello::TYPE.to_string(),
-                user_id: "footprint".to_string(),
-                name: "footprint".to_string(),
-                protocol_version: None,
-                token,
-            },
-        ));
+        // `session.list` needs the loopback token, which the daemon requires by default (#746), and
+        // the token goes only to a listener that proves it is the daemon (#995 §1): this samples a
+        // child daemon that can die between samples, leaving its port to whatever binds it next.
+        let hello = cadre_protocol::generated::ClientHello {
+            r#type: cadre_protocol::generated::ClientHello::TYPE.to_string(),
+            user_id: "footprint".to_string(),
+            name: "footprint".to_string(),
+            protocol_version: None,
+            token: None,
+        };
+        let credentials = cadred::lock::read_lock_record(state_dir)
+            .filter(|record| !record.token.is_empty())
+            .map(|record| cadre_transport::LoopbackCredentials {
+                token: record.token,
+                boot_nonce: Some(record.nonce),
+            });
+        match credentials {
+            Some(credentials) => {
+                cadre_transport::present_loopback_token(
+                    &client,
+                    url,
+                    &credentials,
+                    hello,
+                    cadre_transport::IDENTITY_TIMEOUT_MS,
+                )
+                .await
+                .ok()?;
+            }
+            None => client.send(&cadre_protocol::generated::ClientCommand::ClientHello(
+                hello,
+            )),
+        }
         client.send(&cadre_protocol::generated::ClientCommand::SessionList(
             cadre_protocol::generated::SessionList {
                 r#type: cadre_protocol::generated::SessionList::TYPE.to_string(),

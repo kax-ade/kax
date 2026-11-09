@@ -35,6 +35,7 @@ import { FOCUS_RING } from "../ui/focus.js";
  * never persisted -- the wrap it opens is what gets stored.
  */
 export type Credentials = {
+  keys?: {publicKey: string; secretKey: string};
   token: string;
   refreshToken: string;
   userId: string;
@@ -596,7 +597,7 @@ function AltchaNotice({
       </div>
       <div className="h-1 overflow-hidden rounded-full bg-muted">
         <div
-          className={`h-full ${state.status === "ready" ? "bg-ok" : "bg-primary"}`}
+          className={`h-full ${state.status === "ready" ? "bg-ok" : "bg-primary-ink"}`}
           style={{ width: `${Math.max(2, progress * 100)}%` }}
         />
       </div>

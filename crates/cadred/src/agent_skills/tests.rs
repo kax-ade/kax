@@ -616,3 +616,171 @@ fn the_sweep_removes_only_what_no_session_has_used_for_a_month() {
     );
     assert!(!dir.exists());
 }
+
+/// Every skill the official plugins in this checkout's `plugins/` declare passes the daemon's rules
+/// and is copied for a session, under the name the agent sees. A skill the daemon would refuse is
+/// otherwise only a line in a session's stderr ("was left out of this session"), and the plugin
+/// ships without the know-how it was bumped to carry.
+#[test]
+fn every_skill_the_official_plugins_ship_reaches_an_agent() {
+    let Some(source) = crate::plugins::test_support::plugins_checkout(
+        "every_skill_the_official_plugins_ship_reaches_an_agent",
+    ) else {
+        return;
+    };
+    let mut packages = Vec::new();
+    // Named from the manifests rather than by the catalog under test: `cadre.` dropped, `.` made `-`.
+    let mut expected = BTreeSet::new();
+    for entry in std::fs::read_dir(&source)
+        .expect("the checkout's plugins/ directory")
+        .flatten()
+    {
+        let manifest_path = entry.path().join("manifest.json");
+        if !manifest_path.is_file() {
+            continue;
+        }
+        let manifest = crate::plugins::packages::read_manifest(&manifest_path)
+            .unwrap_or_else(|err| panic!("{}: {err}", manifest_path.display()));
+        for skill in manifest.skills.iter().flatten() {
+            let plugin = manifest.id.strip_prefix("cadre.").unwrap_or(&manifest.id);
+            expected.insert(format!("{}-{}", plugin.replace('.', "-"), skill.name));
+            if let Err(refusal) = read_skill(&entry.path(), &skill.name) {
+                panic!("{}'s skill {}: {}", manifest.id, skill.name, refusal.reason);
+            }
+        }
+        packages.push(LoadedPackage::for_tests(manifest, entry.path()));
+    }
+    let roster = roster(packages);
+    let catalog: BTreeSet<String> = skill_catalog(&roster, &all_enabled(&roster), &BTreeMap::new())
+        .into_iter()
+        .map(|skill| skill.qualified)
+        .collect();
+    assert_eq!(catalog, expected);
+    // The gameplay brief (#1391): Godot Play has the agent agree a design before building a game.
+    assert!(
+        expected.contains("godot-play-gameplay-brief"),
+        "{expected:?}"
+    );
+    let state = tempfile::tempdir().unwrap();
+    let dir = materialized(state.path(), &roster).expect("a directory");
+    let copied: BTreeSet<String> = std::fs::read_dir(dir.join("skills"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(copied, expected);
+    let brief =
+        std::fs::read_to_string(dir.join("skills/godot-play-gameplay-brief/SKILL.md")).unwrap();
+    assert!(
+        brief.starts_with("---\nname: godot-play-gameplay-brief\n"),
+        "{brief}"
+    );
+}
+
+#[test]
+fn individual_preferences_remove_only_one_future_skill_and_keep_frozen_copies() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let roster = roster(vec![package(
+        root.path(),
+        "acme.demo",
+        &["art", "camera"],
+        &[],
+    )]);
+    let skills = skill_catalog(&roster, &all_enabled(&roster), &BTreeMap::new());
+    let frozen = materialize(state.path(), &skills).unwrap();
+    crate::paths::set_skill_enabled(state.path(), "acme.demo", "art", false).unwrap();
+    let mut future = skills.clone();
+    apply_preferences(state.path(), &mut future);
+    assert_eq!(
+        future
+            .iter()
+            .map(|skill| skill.name.as_str())
+            .collect::<Vec<_>>(),
+        ["camera"]
+    );
+    assert!(frozen.join("skills/acme-demo-art/SKILL.md").exists());
+    let next = materialize(state.path(), &future).unwrap();
+    assert!(!next.join("skills/acme-demo-art/SKILL.md").exists());
+    assert!(next.join("skills/acme-demo-camera/SKILL.md").exists());
+    crate::paths::set_skill_enabled(state.path(), "acme.demo", "art", true).unwrap();
+    let mut restored = skills;
+    apply_preferences(state.path(), &mut restored);
+    assert_eq!(restored.len(), 2);
+}
+
+#[test]
+fn the_native_session_loader_obeys_skill_and_package_controls() {
+    let plugins = plugins();
+    let tools = crate::agent_tools::AgentTools::new("machine");
+    tools.set_plugins(&plugins.shared);
+    let frozen = tools.skills_dir().expect("enabled skill offered");
+    assert!(frozen.join("skills/acme-demo-art/SKILL.md").exists());
+    crate::paths::set_skill_enabled(&plugins.state, "acme.demo", "art", false).unwrap();
+    assert!(
+        tools.skills_dir().is_none(),
+        "disabled skill reached native loader"
+    );
+    assert!(frozen.join("skills/acme-demo-art/SKILL.md").exists());
+    crate::paths::set_skill_enabled(&plugins.state, "acme.demo", "art", true).unwrap();
+    assert!(tools.skills_dir().is_some());
+    crate::paths::set_plugin_enabled(&plugins.state, "acme.demo", false).unwrap();
+    assert!(
+        tools.skills_dir().is_none(),
+        "disabled package reached native loader"
+    );
+}
+
+#[test]
+fn damaged_preferences_fail_closed_and_are_not_overwritten() {
+    let root = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let roster = roster(vec![package(root.path(), "acme.demo", &["art"], &[])]);
+    std::fs::write(state.path().join("agent-skills.json"), "broken user state").unwrap();
+    let mut skills = skill_catalog(&roster, &all_enabled(&roster), &BTreeMap::new());
+    apply_preferences(state.path(), &mut skills);
+    assert!(skills.is_empty());
+    assert!(crate::paths::set_skill_enabled(state.path(), "acme.demo", "art", true).is_err());
+    assert_eq!(
+        std::fs::read_to_string(state.path().join("agent-skills.json")).unwrap(),
+        "broken user state"
+    );
+}
+
+#[test]
+fn the_browser_reads_declared_checked_markdown_without_serving_scripts_or_arbitrary_files() {
+    let root = tempfile::tempdir().unwrap();
+    let package = package(root.path(), "acme.demo", &["art"], &[]);
+    let skill = package.dir.join("skills/art");
+    std::fs::create_dir_all(skill.join("references")).unwrap();
+    std::fs::write(skill.join("references/readme.md"), "A reference").unwrap();
+    assert_eq!(
+        read_asset(&package, "skills/art/SKILL.md").unwrap(),
+        SKILL.as_bytes()
+    );
+    assert_eq!(
+        read_asset(&package, "skills/art/references/readme.md").unwrap(),
+        b"A reference"
+    );
+    for path in [
+        "skills/other/SKILL.md",
+        "skills/art/scripts/run.sh",
+        "skills/art/../../manifest.json",
+        "manifest.json",
+    ] {
+        assert!(read_asset(&package, path).is_err(), "{path}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_skills_parent_is_not_read_through() {
+    let root = tempfile::tempdir().unwrap();
+    let foreign = tempfile::tempdir().unwrap();
+    std::fs::create_dir(foreign.path().join("art")).unwrap();
+    std::fs::write(foreign.path().join("art/SKILL.md"), SKILL).unwrap();
+    std::os::unix::fs::symlink(foreign.path(), root.path().join("skills")).unwrap();
+    assert!(read_skill(root.path(), "art")
+        .unwrap_err()
+        .reason
+        .contains("not a link"));
+}

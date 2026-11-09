@@ -3,6 +3,20 @@ import os from "node:os";
 import { defineConfig } from "@playwright/test";
 
 import { e2eWorkerCount } from "./src/test-support/e2e-workers";
+// @ts-expect-error plain ESM build helper: with or without plugins/ (#740).
+import { absentPluginsNotice, pluginsMode } from "./scripts/bundled-plugins.mjs";
+
+/*
+  Every spec drives the scenario harness, which is built on the bundled plugins' fixtures, so a
+  checkout without plugins/ (#740) runs no e2e at all -- and says so, rather than starting a dev
+  server whose scenario page cannot resolve its imports and timing out spec by spec. Where the
+  plugins are required (CADRE_REQUIRE_PLUGINS=1 in CI, or an official build) `pluginsMode` throws
+  instead, so CI can never reach this exit.
+*/
+if (pluginsMode() === "absent") {
+  console.log(absentPluginsNotice("the e2e suite is not run: every spec drives the plugin-built scenario harness"));
+  process.exit(0);
+}
 
 /**
  * The dev-server port, overridable with `CADRE_E2E_PORT`.
@@ -189,10 +203,36 @@ export default defineConfig({
    * its report before an outer timeout discards the evidence.
    */
   globalTimeout: 25 * 60_000,
+  /**
+   * **`timing` runs alone, after everything else.** It holds the one spec that asserts a wall-clock
+   * budget (`chat-list-roster-size`, 30ms per title frame), and a wall-clock budget measured beside
+   * every other worker measures the neighbours. Measured 2026-10-18: alone (`--workers=1`) the frame
+   * costs 7.2-8.0ms on every commit from 583728d9 to today's main, the same as when the budget was set
+   * on 2026-08-29 - while inside the parallel suite CI read it climbing from 8ms to 22ms on
+   * hnd-runner-01 and 30-37ms on liu-linux-01, which failed it. The code had not slowed; the suite
+   * around it had grown.
+   *
+   * It *depends on* `chromium` rather than the other way round, so a focused run of any other spec
+   * (`pnpm test:e2e e2e/x.spec.ts`) does not drag the timing spec in. The costs: when `chromium` fails
+   * this project is reported as not run, and running the roster spec on its own pulls in the whole
+   * suite unless you pass `--no-deps`.
+   */
   projects: [
     {
       name: "chromium",
       use: { browserName: "chromium" },
+      testIgnore: [
+        /[\\/]packaged\.spec\.ts$/,
+        /[\\/]screenshots\.spec\.ts$/,
+        /[\\/]pty-live-sync\.spec\.ts$/,
+        /[\\/]chat-list-roster-size\.spec\.ts$/,
+      ],
+    },
+    {
+      name: "timing",
+      use: { browserName: "chromium" },
+      testMatch: /[\\/]chat-list-roster-size\.spec\.ts$/,
+      dependencies: ["chromium"],
     },
   ],
   use: {

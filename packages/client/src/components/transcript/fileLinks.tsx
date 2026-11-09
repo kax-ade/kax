@@ -43,6 +43,9 @@ import {
   type ScopeRoot,
 } from "./pathScope.js";
 import { FOCUS_RING } from "../ui/focus.js";
+import { isTauri } from "../../theme/tauriThemes.js";
+import { selectLocalMachineId } from "../../store/context.js";
+import { FileActionsToolbar, hasNativeShell, nativeAvailability, type NativeFileActions } from "./fileActions.js";
 
 /** Everything a link needs that a transcript can answer once. */
 export interface FileLinkHost {
@@ -53,6 +56,11 @@ export interface FileLinkHost {
   /** Injected so a jsdom test needs no workbench - the seam `PreviewEmpty` already uses. */
   open(machineId: string, absolute: string, position?: FilePosition): Promise<void>;
   stat(machineId: string, absolute: string): Promise<boolean | undefined>;
+  /**
+   * Show in folder / open with the default program (#1378). Absent hides both: a browser tab has no
+   * desktop of the machine's to open anything on. See `fileActions.tsx`.
+   */
+  readonly native?: NativeFileActions | undefined;
 }
 
 const FileLinkContext = createContext<FileLinkHost | undefined>(undefined);
@@ -135,6 +143,44 @@ export function FileLinkProvider({
     "",
   );
   const home = useMachineHome(machineId);
+  const controller = useOptionalController();
+  const availability = useOptionalSessionState(
+    (state) =>
+      nativeAvailability({
+        tauri: hasNativeShell(isTauri),
+        activeContextId: state.active.contextId,
+        localMachineId: selectLocalMachineId(state),
+        machineId,
+      }),
+    "hidden",
+  );
+  const t = useT();
+
+  /*
+    The native pair, when the shell can offer it. Through the controller rather than a module
+    import: it owns the daemon client, and a fixture controller without `openNative` simply has no
+    native actions — the same tolerance `useMachineHome` extends to `browseRoots`.
+  */
+  const native = useMemo<NativeFileActions | undefined>(() => {
+    if (availability === "hidden" || machineId === "") return undefined;
+    if (controller === undefined || typeof controller.openNative !== "function") return undefined;
+    const named = machineName === "" ? machineId : machineName;
+    return {
+      unavailable:
+        availability === "available"
+          ? undefined
+          : availability === "relay"
+            ? t("session.transcript.fileActionViaServer")
+            : t("session.transcript.fileActionNotLocal", { machine: named }),
+      reveal: (path) => controller.openNative(machineId, path, { action: "reveal", sessionId }),
+      open: (path, allowExecutable) =>
+        controller.openNative(machineId, path, {
+          action: "open",
+          sessionId,
+          ...(allowExecutable ? { allowExecutable: true } : {}),
+        }),
+    };
+  }, [availability, controller, machineId, machineName, sessionId, t]);
 
   const derived = useMemo<FileLinkHost | undefined>(() => {
     if (machineId === "") return undefined;
@@ -149,8 +195,9 @@ export function FileLinkProvider({
       },
       open: openFilePath_,
       stat: fileExists_,
+      ...(native === undefined ? {} : { native }),
     };
-  }, [machineId, machineName, cwd, pathStyle, rootsKey, home]);
+  }, [machineId, machineName, cwd, pathStyle, rootsKey, home, native]);
 
   return (
     <FileLinkContext.Provider value={host ?? derived}>{children}</FileLinkContext.Provider>
@@ -356,26 +403,82 @@ export function resetVerifiedFiles(): void {
 }
 
 /**
+ * How many `fs.stat` questions this module may have in the air at once, **across every link on the
+ * page**.
+ *
+ * A reference resolves against the session cwd and then every project and worktree root, so one
+ * link is a **chain** of round trips, and it used to be walked strictly one after another: the
+ * common case, a file in the cwd, still paid for nothing, but a file two roots away waited for each
+ * miss in front of it. Links did overlap with each other, but every long chain is that much longer,
+ * and a transcript of them keeps a page's worth of half-answered links on screen at once.
+ *
+ * Asking a chain's candidates together removes the queueing inside it. The pool is what keeps that
+ * from becoming a stampede: a page of links mounts in one commit, and unbounded they become however
+ * many candidates there are all at once, which a daemon serving one request at a time absorbs no
+ * faster and a relay queues in front of everything else. Eight is enough to keep a local socket
+ * busy — the cost per request is the daemon's, not the wire's.
+ *
+ * **The queue is not cancellable, and does not need to be.** Its length is bounded by the
+ * candidates of the links currently rendered, each of which settles on its own (the daemon client's
+ * timers close a request at 10s idle, five minutes whole-life), so the worst a page can do is delay
+ * a later page's links by one burst. It is FIFO with no eviction, deliberately: a dropped entry
+ * would leave the probe waiting on an answer nobody was going to ask for.
+ */
+const PROBE_CONCURRENCY = 8;
+
+let probeSlots = PROBE_CONCURRENCY;
+const probeQueue: (() => void)[] = [];
+
+async function withProbeSlot<T>(run: () => Promise<T>): Promise<T> {
+  if (probeSlots > 0) probeSlots -= 1;
+  else await new Promise<void>((resolve) => probeQueue.push(resolve));
+  try {
+    return await run();
+  } finally {
+    const next = probeQueue.shift();
+    // Hand the slot straight over rather than releasing and re-taking it: a wake-up that has to wait
+    // for a microtask would let a later arrival jump the queue.
+    if (next === undefined) probeSlots += 1;
+    else next();
+  }
+}
+
+/**
  * Did any of the candidates exist?
  *
  * **A miss is only reported when every candidate reported a miss.** A missing filesystem seam, an
  * unreachable machine, a refusal — anything that leaves the answer *unknown* — makes the whole
  * result unknown rather than missing, because the candidate that came back unknown may have been
  * the file. That distinction is what keeps a relay sharee's confirmed files linked.
+ *
+ * The candidates are asked **concurrently**, but answered in their own order: the result is the
+ * first that exists, exactly as a sequential walk would have said, so "nearest root wins" is still
+ * the rule. Running them together is worth it because a reference resolves against the cwd *and*
+ * every root, and the roots that do not hold the file are the common case — those misses used to be
+ * paid for one round trip at a time before the hit could even be asked about.
  */
 async function probe(host: FileLinkHost, candidates: readonly string[]): Promise<ProbeResult> {
+  // Every candidate goes out together; the answers are then read **in candidate order**, and the
+  // walk stops at the first hit. So a link whose cwd holds the file settles as soon as that one
+  // answer lands - a slower later candidate is never waited for - while a reference that is nowhere
+  // still needs every answer before it can say so.
+  const answers = candidates.map((candidate) =>
+    withProbeSlot(async () => {
+      try {
+        return await host.stat(host.machineId, candidate);
+      } catch {
+        // A stat that *threw* says nothing about the file - only that the seam failed.
+        return undefined;
+      }
+    }),
+  );
   let unknown = false;
   const missing: string[] = [];
-  for (const candidate of candidates) {
-    try {
-      const exists = await host.stat(host.machineId, candidate);
-      if (exists === true) return { kind: "found", path: candidate };
-      if (exists === undefined) unknown = true;
-      else missing.push(candidate);
-    } catch {
-      // A stat that *threw* says nothing about the file - only that the seam failed.
-      unknown = true;
-    }
+  for (let i = 0; i < candidates.length; i += 1) {
+    const exists = await answers[i]!;
+    if (exists === true) return { kind: "found", path: candidates[i]! };
+    if (exists === undefined) unknown = true;
+    else missing.push(candidates[i]!);
   }
   return unknown ? { kind: "unknown", missing } : { kind: "missing" };
 }
@@ -402,6 +505,26 @@ function verify(host: FileLinkHost, key: string, candidates: readonly string[]):
   PENDING.set(key, run);
   return run;
 }
+
+/**
+ * Where a path is, asked the way {@link FileLink} asks - same key, same caches, same in-flight
+ * probe - so a surface that needs the answer without drawing a link (a video an answer names,
+ * `MentionedVideos.tsx`) never stats a file the link beside it is already asking about.
+ *
+ * The confirmed absolute path, `null` when the machine said nothing is there, or `undefined` when
+ * it could not say.
+ */
+export async function confirmFile(host: FileLinkHost, candidates: readonly string[]): Promise<string | null | undefined> {
+  if (candidates.length === 0) return undefined;
+  const key = `${host.machineId}\u0000${candidates.join("\u0000")}`;
+  const seen = answerFor(key);
+  if (seen !== undefined) return seen.path;
+  const result = await verify(host, key, candidates);
+  return result.kind === "found" ? result.path : result.kind === "missing" ? null : undefined;
+}
+
+/** How long a "not there" is believed - the interval a surface re-asks on. */
+export const MISSING_RECHECK_MS = MISSING_TTL_MS;
 
 /**
  * One path, as a link - or as plain text when this machine does not have it.
@@ -463,6 +586,13 @@ export function FileLink({
     return seen === undefined ? undefined : { key, path: seen.path };
   });
   const [failure, setFailure] = useState<string | undefined>();
+  /*
+    The toolbar is mounted the first time the link is hovered or focused, and then kept: a
+    transcript names hundreds of paths, and four buttons each that nobody pointed at would be most
+    of its DOM. Kept rather than unmounted on leave, because the "run it?" dialog belongs to the
+    toolbar and must outlive the pointer leaving the words.
+  */
+  const [armed, setArmed] = useState(false);
 
   useEffect(() => {
     if (unverified || host === undefined || key === undefined || candidates.length === 0) return;
@@ -589,7 +719,22 @@ export function FileLink({
     });
   };
 
+  /*
+    **The link and its toolbar share one inline wrapper**, and the toolbar is a sibling of the
+    button, never inside it: a button inside a button is invalid, and a reader's click on "Show in
+    folder" must not also open the editor. It floats above the words (`bottom-full`) and is drawn
+    only while the wrapper is hovered or holds focus, so keyboard users reach it by tabbing on from
+    the link, and a transcript with a hundred paths adds no tab stops until one is focused. The
+    `pb-1` is transparent padding that bridges the gap, so the pointer can travel from the words to
+    the buttons without leaving the hover.
+  */
   return (
+    <span
+      data-cadre-file-link-wrap=""
+      className="group/file relative inline"
+      onPointerEnter={() => setArmed(true)}
+      onFocus={() => setArmed(true)}
+    >
     <button
       type="button"
       data-cadre-file-link={absolute}
@@ -616,6 +761,18 @@ export function FileLink({
         </span>
       ) : null}
     </button>
+      {armed ? (
+        <span className="absolute bottom-full left-0 z-30 hidden pb-1 group-focus-within/file:block group-hover/file:block">
+          <FileActionsToolbar
+            path={absolute}
+            native={host.native}
+            openInCadre={click}
+            onFailure={setFailure}
+            className="flex w-max"
+          />
+        </span>
+      ) : null}
+    </span>
   );
 }
 

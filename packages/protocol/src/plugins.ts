@@ -1,8 +1,9 @@
-import { z } from "zod";
+import { z } from "./zod.js";
 import { PLUGIN_SCOPE_LEVELS } from "./plugin-anchors.js";
 import { openEnum } from "./open-enum.js";
 import { MachineId, RequestId, SessionId, Timestamp } from "./primitives.js";
 import { ProviderDescriptor } from "./providers.js";
+import { FileStatusEntry } from "./vcs.js";
 
 /**
  * # Plugins
@@ -386,7 +387,7 @@ export const PluginAgentTool = z.object({
   /** What the tool does and when to use it, written for the model. */
   description: z.string().min(1).max(2000),
   /** A JSON Schema object for the arguments: `{ "type": "object", ... }`. */
-  inputSchema: z.record(z.unknown()),
+  inputSchema: z.record(z.string(), z.unknown()),
 });
 export type PluginAgentToolMsg = z.infer<typeof PluginAgentTool>;
 
@@ -405,6 +406,13 @@ export const PluginContributionService = z.object({
    * with a kind it does not know, so a plugin that adds tools still loads, without them, there.
    */
   tools: z.array(PluginAgentTool).max(32).optional(),
+  /**
+   * This service's IPC helper understands a **cancel frame** (`{ cancel: <id> }`), so the daemon
+   * may stop a call it gave up on -- a timeout -- and the service kills whatever that call started.
+   * Absent: the daemon never sends one, because an older helper answers an unknown frame with a
+   * stray reply that would put the request/answer pairing out of step.
+   */
+  cancellable: z.boolean().optional(),
 });
 export type PluginContributionServiceMsg = z.infer<typeof PluginContributionService>;
 
@@ -511,16 +519,16 @@ export const PluginSettingOption = z.object({
   value: z.string().min(1).max(200),
   label: z.string().min(1).max(200),
   /** Translations of `label`, keyed by BCP 47 tag (`zh-CN`). */
-  labels: z.record(z.string().min(1).max(200)).optional(),
+  labels: z.record(z.string(), z.string().min(1).max(200)).optional(),
 });
 export type PluginSettingOptionMsg = z.infer<typeof PluginSettingOption>;
 export const PluginSettingField = z.object({
   key: PluginSettingKey,
   kind: z.enum(["text", "secret", "select"]),
   label: z.string().min(1).max(200),
-  labels: z.record(z.string().min(1).max(200)).optional(),
+  labels: z.record(z.string(), z.string().min(1).max(200)).optional(),
   description: z.string().min(1).max(500).optional(),
-  descriptions: z.record(z.string().min(1).max(500)).optional(),
+  descriptions: z.record(z.string(), z.string().min(1).max(500)).optional(),
   placeholder: z.string().min(1).max(200).optional(),
   /** `select` only: the choices, in display order. */
   options: z.array(PluginSettingOption).optional(),
@@ -561,6 +569,40 @@ export const PluginAgentPrompt = z.object({
 export type PluginAgentPromptMsg = z.infer<typeof PluginAgentPrompt>;
 
 
+/**
+ * The host-owned contract a VCS plugin answers per-file status through (owner, 2026-10-21: VCS
+ * status is the VCS plugins' job). The method it names is called by the **daemon**, not a frame,
+ * with params `{ root, kind, ignored }`, and answers {@link VcsStatusAnswer}.
+ */
+export const VCS_STATUS_CONTRACT = { name: "cadre.vcsStatusProvider", version: "1.0.0" } as const;
+
+/**
+ * Which VCS kinds this package reports file status for, and through which of its own service's
+ * methods. A top-level field rather than a contribution kind, for `skills`' reason: an older daemon
+ * refuses a kind it does not know but drops a field, so a VCS plugin still loads there, without this.
+ */
+export const PluginVcsStatus = z.object({
+  /** `ProjectInfo.vcs.kind` values: `git`, `perforce`, ... */
+  kinds: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,31}$/)).min(1).max(8),
+  /** A `read` method of this package's own `service`. */
+  method: z.string().min(1).max(128),
+  /** The semver range of {@link VCS_STATUS_CONTRACT} it speaks. */
+  version: z.string().min(1).max(64),
+});
+export type PluginVcsStatusMsg = z.infer<typeof PluginVcsStatus>;
+
+/**
+ * A VCS plugin's answer. `applies: false` is "this root is not mine" (not a checkout of my kind, or
+ * my tool is not configured), which lets the next provider -- or the daemon's built-in one -- answer;
+ * an `error` is "it is mine and I could not read it". Paths are relative to `root`.
+ */
+export const VcsStatusAnswer = z.object({
+  applies: z.boolean(),
+  files: z.array(FileStatusEntry).optional(),
+  error: z.string().max(2000).optional(),
+});
+export type VcsStatusAnswerMsg = z.infer<typeof VcsStatusAnswer>;
+
 export const PluginManifest = z.object({
   id: PluginId,
   name: z.string().min(1).max(200),
@@ -589,6 +631,8 @@ export const PluginManifest = z.object({
    */
   skills: z.array(PluginAgentSkill).max(16).optional(),
   prompts: z.array(PluginAgentPrompt).max(32).optional(),
+  /** File status for the VCS kinds this package handles. See {@link PluginVcsStatus}. */
+  vcsStatus: PluginVcsStatus.optional(),
 });
 export type PluginManifestMsg = z.infer<typeof PluginManifest>;
 
@@ -754,8 +798,12 @@ export type PluginInstalledMsg = z.infer<typeof PluginInstalled>;
 /** A bundled copy hidden by a user-installed one of the same id. */
 export const PluginShadowed = z.object({ version: PluginVersion });
 
+/** One packaged skill preference. Actual availability also requires its enabled, unblocked plugin. */
+export const PluginAgentSkillState = z.object({ name: PluginAgentName, enabled: z.boolean() });
 /** One plugin as a machine reports it: its manifest, whether it is enabled, and where it came from. */
 export const MachinePluginState = z.object({
+  /** Present only when individual packaged-skill control is supported. Future chats only. */
+  agentSkills: z.array(PluginAgentSkillState).max(16).optional(),
   manifest: PluginManifest,
 
   enabled: z.boolean(),
@@ -1009,6 +1057,8 @@ export const MachinePluginsSetEnabledCmd = z.object({
    * file or is refused as stale.
    */
   answering: z.string().min(1).max(64).optional(),
+  /** Requires agentSkills support in the roster. Changes only this skill, never its plugin. */
+  skill: PluginAgentName.optional(),
   enabled: z.boolean(),
   requestId: RequestId.optional(),
 });
@@ -1039,8 +1089,8 @@ export const MachinePluginsConfigWriteCmd = z.object({
   type: z.literal("machine.plugins.config.write"),
   machineId: MachineId,
   pluginId: PluginId,
-  values: z.record(z.string().max(2000)),
-  secrets: z.record(z.string().max(4000).nullable()).optional(),
+  values: z.record(z.string(), z.string().max(2000)),
+  secrets: z.record(z.string(), z.string().max(4000).nullable()).optional(),
   requestId: RequestId.optional(),
 });
 export type MachinePluginsConfigWriteCmdMsg = z.infer<typeof MachinePluginsConfigWriteCmd>;
@@ -1051,8 +1101,15 @@ export const MachinePluginsConfigResult = z.object({
   machineId: MachineId,
   pluginId: PluginId,
   requestId: RequestId.optional(),
-  values: z.record(z.string()),
+  values: z.record(z.string(), z.string()),
   secretsSet: z.array(PluginSettingKey),
+  /**
+   * Values the daemon found on its machine for a declared text setting, keyed by setting, in the
+   * order it would try them -- the choices the form offers beside the box. Today that is
+   * `godotPath`: the Godot programs installed by WinGet, Scoop, Steam, Homebrew, an app bundle or on
+   * `PATH` (#1384). Absent from an older daemon, and for a setting with nothing found.
+   */
+  detected: z.record(z.string(), z.array(z.string().min(1))).optional(),
 });
 export type MachinePluginsConfigResultMsg = z.infer<typeof MachinePluginsConfigResult>;
 
@@ -1222,12 +1279,12 @@ export const MachinePluginsResult = z.object({
 export type MachinePluginsResultMsg = z.infer<typeof MachinePluginsResult>;
 
 /**
- * Read one file of an installed or bundled package: a frame document or the icon. The daemon
- * refuses any `path` the manifest does not name (an entry or the icon) — a package directory is not
- * a file server — and answers with `plugin.asset.chunk` binary frames, 256 KiB each, `seq`-numbered,
+ * Read a frame document, icon or checked Markdown file of a declared packaged skill. The daemon
+ * refuses paths outside those assets — a package directory is not a file server — and answers
+ * with `plugin.asset.chunk` binary frames, 256 KiB each, `seq`-numbered,
  * the last marked `final`, as `fs.readFile` does. A refusal is the out-of-band error event.
  */
-export const PluginAssetPath = z.string().regex(/^(?:frame\/[A-Za-z0-9._-]+\.html|icon\.png|icon\.svg)$/);
+export const PluginAssetPath = z.string().regex(/^(?:frame\/[A-Za-z0-9._-]+\.html|icon\.png|icon\.svg|skills\/[a-z0-9]+(?:-[a-z0-9]+)*\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9._-]+\.md)$/);
 export const MachinePluginsAssetReadCmd = z.object({
   type: z.literal("machine.plugins.asset.read"),
   machineId: MachineId,

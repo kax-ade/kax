@@ -18,9 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AlayaGear/gear-cadre/services/api/internal/accountexport"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
@@ -135,6 +137,8 @@ func (h *accountHarness) assertTokenNotLogged(t *testing.T, rawToken string) {
 }
 
 type harnessOptions struct {
+	clerk     *clerk.Client
+	clerkOnly bool
 	// writesUnconfigured leaves Writes nil, which is the deployment shape whose six mutating
 	// routes are registered and answer 501 -- a service with no write pool at all.
 	writesUnconfigured       bool
@@ -145,6 +149,8 @@ type harnessOptions struct {
 	altchaKey string
 	// requireKeyProof turns on #871's mandatory device-key proof.
 	requireKeyProof bool
+	// refuseLegacyKeyProof closes #995 §2's compatibility window for bare-nonce binding proofs.
+	refuseLegacyKeyProof bool
 }
 
 // recordingMailer is the mail transport the verifying harness sends through.
@@ -267,6 +273,8 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 	logs := &logCapture{}
 	events := &recordingEvents{}
 	accountRoutes := &AccountRoutes{
+		Clerk:                    options.clerk,
+		ClerkOnly:                options.clerkOnly,
 		Verifier:                 verifier,
 		Identity:                 identity.NewRepository(database.Reader),
 		Issuer:                   issuer,
@@ -275,10 +283,12 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 		Challenges:               challenge.New(challenge.Config{}),
 		Writes:                   writes,
 		Erase:                    erase,
+		Export:                   accountexport.New(database.Reader, apiSchema),
 		Events:                   events,
 		RefreshTokenTTL:          30 * 24 * time.Hour,
 		RequireEmailVerification: options.requireEmailVerification,
 		RequireKeyProof:          options.requireKeyProof,
+		RefuseLegacyKeyProof:     options.refuseLegacyKeyProof,
 		Email:                    mailer,
 		WebBaseURL:               testWebBaseURL,
 		AltchaHMACKey:            []byte(options.altchaKey),

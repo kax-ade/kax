@@ -234,3 +234,33 @@ export async function deleteAccount(
   }
   throw await relayFailure(t("connection.relayErrors.operation.deleteAccount"), res);
 }
+
+/** What `GET /auth/account/export` can come to. Anything else is thrown through `relayFailure`. */
+export type AccountExportOutcome =
+  | { kind: "exported"; filename: string; bytes: Uint8Array }
+  /** 401: this membership's token is no longer accepted -- it has to sign in again first. */
+  | { kind: "signed-out" };
+
+/**
+ * `GET /auth/account/export` (#992 §5): everything the relay stores about the signed-in account, as
+ * one JSON document. The bytes come back unparsed -- the file the person saves is the relay's own,
+ * byte for byte -- under the file name the relay suggests.
+ */
+export async function exportAccount(
+  relayUrl: string,
+  token: string,
+  rawFetch: typeof fetch = fetch,
+): Promise<AccountExportOutcome> {
+  const fetchImpl = reachable(rawFetch);
+  const res = await fetchImpl(`${relayUrl.replace(/\/+$/, "")}/auth/account/export`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  if (res.status === 401) return { kind: "signed-out" };
+  if (!res.ok) throw await relayFailure(t("connection.relayErrors.operation.exportAccount"), res);
+  const named = /filename="([^"/\\:]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1];
+  return {
+    kind: "exported",
+    filename: named ?? "cadre-account-export.json",
+    bytes: new Uint8Array(await res.arrayBuffer()),
+  };
+}

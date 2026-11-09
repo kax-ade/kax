@@ -9,7 +9,10 @@ for (const width of [390, 1100, 1600]) {
   test(`history loading preserves the chat and composer width at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "session-rounds-lazy", { query: { deferHistory: "1" } });
-    await expect(page.locator("[data-round-dot]")).toHaveCount(0);
+    // Keep the cold replay hidden until the indexed presentation is ready.
+    await expect(page.locator('[data-transcript-first-paint="loading"]')).toBeVisible();
+    await expect(page.getByText("/repo/large.txt").first()).toHaveCount(0);
+    expect(await page.locator("[data-round-dot]").count()).toBeLessThan(40);
     const geometry = () => page.evaluate(() => {
       const box = (selector: string) => {
         const rect = document.querySelector(selector)!.getBoundingClientRect();
@@ -46,6 +49,8 @@ test("all dots load from the index, with no detail requests and folded conversat
 test("the first dot mounts a bounded group and expansion fetches only that round", async ({ page }) => {
   await gotoScenario(page, "session-rounds-lazy");
   await expect(page.locator("[data-round-dot]")).toHaveCount(40);
+  // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
+  await page.locator("[data-round-dot]").first().focus();
   await page.locator("[data-round-dot]").first().click();
   const round = page.locator('[data-round="indexed-0"]');
   await expect(round).toBeVisible();
@@ -69,10 +74,16 @@ test("the first dot mounts a bounded group and expansion fetches only that round
 test("retargeted round elements continue to participate in the dot scroll spy", async ({ page }) => {
   await gotoScenario(page, "session-rounds-lazy");
   await expect(page.locator("[data-round-dot]")).toHaveCount(40);
+  // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
+  await page.locator("[data-round-dot]").first().focus();
   await page.locator("[data-round-dot]").first().click();
   await expect(page.locator('[data-round-dot-active=""][data-round-dot="indexed-0"]')).toBeVisible();
+  // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
+  await page.locator('[data-round-dot="indexed-4"]').focus();
   await page.locator('[data-round-dot="indexed-4"]').click();
   await expect(page.locator('[data-round-dot-active=""][data-round-dot="indexed-4"]')).toBeVisible();
+  // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
+  await page.locator('[data-round-dot="indexed-39"]').focus();
   await page.locator('[data-round-dot="indexed-39"]').click();
   await expect(page.locator('[data-round="indexed-39"]')).toBeVisible();
   await expect(page.locator('[data-round-dot-active=""][data-round-dot="indexed-39"]')).toBeVisible();

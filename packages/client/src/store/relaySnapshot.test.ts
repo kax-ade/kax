@@ -33,6 +33,29 @@ function fakeConfig(external = true): ConfigStore & { docs: Map<string, string> 
   };
 }
 
+it.each([false, true])("coalesces overlapping transcript saves after a pending write (failure=%s)", async (failFirst) => {
+  const config = fakeConfig();
+  const writes: { name: string; body: string; finish(): void }[] = [];
+  config.write = (name, body) => new Promise<void>((resolve, reject) => {
+    const index = writes.length;
+    writes.push({ name, body, finish() {
+      if (failFirst && index === 0) reject(new Error("disk busy"));
+      else { config.docs.set(name, body); resolve(); }
+    } });
+  });
+  const store = createRelaySnapshotStore(config);
+  const saves = [1, 2, 3].map((takenAt) => store.saveTranscript("s", "m", "chat", { takenAt, events: [] }));
+  expect(writes).toHaveLength(1);
+  writes[0]!.finish();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(writes).toHaveLength(2);
+  expect(JSON.parse(writes[1]!.body).takenAt).toBe(3);
+  writes[1]!.finish();
+  await Promise.all(saves);
+  expect((await store.loadTranscript("s", "m", "chat"))?.takenAt).toBe(3);
+});
+
 const snapshot: RelaySnapshot = {
   version: SNAPSHOT_VERSION,
   takenAt: 1_000,
@@ -40,6 +63,24 @@ const snapshot: RelaySnapshot = {
   sessions: {},
   projects: {},
 };
+
+it("clearing a relay also clears a preview whose write was still pending", async () => {
+  const config = fakeConfig();
+  const writes: (() => void)[] = [];
+  config.write = (name, body) => new Promise<void>((resolve) => {
+    writes.push(() => { config.docs.set(name, body); resolve(); });
+  });
+  const store = createRelaySnapshotStore(config);
+  const first = store.saveTranscript("s", "m", "chat", { takenAt: 1, events: [] });
+  const next = store.saveTranscript("s", "m", "chat", { takenAt: 2, events: [] });
+  const cleared = store.clear("s");
+  writes[0]!();
+  await Promise.resolve();
+  await Promise.resolve();
+  writes[1]?.();
+  await Promise.all([first, next, cleared]);
+  expect(config.docs.size).toBe(0);
+});
 
 /** An event of a stated serialised size, so the byte cap can be exercised deterministically. */
 function fatEvent(seq: number, bytes: number): SessionEventMsg {
@@ -166,6 +207,20 @@ describe("relay snapshot store", () => {
     expect(held!.events.length).toBeGreaterThan(0);
   });
 
+  it("keeps round metadata only when the complete preview fits", async () => {
+    const store = createRelaySnapshotStore(fakeConfig());
+    const preview = { seq: 1, ts: "2026-10-01T10:00:00Z", event: { kind: "assistant_text" as const, data: { text: "answer" } } };
+    const rounds = [{ id: "r", head: preview, tail: preview, response: preview, startedAt: preview.ts,
+      endedAt: preview.ts, complete: true, toolCalls: 0, truncated: false }];
+    await store.saveTranscript("srv1", "m1", "s1", { takenAt: 1, events: [fatEvent(1, 4)], rounds });
+    expect((await store.loadTranscript("srv1", "m1", "s1"))?.rounds).toEqual(rounds);
+    await store.saveTranscript("srv1", "m1", "s1", { takenAt: 2,
+      events: Array.from({ length: 8 }, (_, i) => fatEvent(i, TRANSCRIPT_MAX_BYTES / 4)), rounds });
+    const trimmed = await store.loadTranscript("srv1", "m1", "s1");
+    expect(trimmed!.events.length).toBeLessThan(8);
+    expect(trimmed?.rounds).toBeUndefined();
+  });
+
   it("writes nothing when even one event is over the ceiling", async () => {
     const config = fakeConfig();
     const store = createRelaySnapshotStore(config);
@@ -191,6 +246,29 @@ describe("relay snapshot store", () => {
     expect(await store.loadTranscript("srv1", "m1", "keep")).toBeDefined();
     expect(await store.loadTranscript("srv1", "m1", "drop")).toBeUndefined();
     expect(await store.loadTranscript("srv2", "m1", "theirs")).toBeDefined();
+  });
+
+  it("prunes a server down to its most recently written transcripts, and no other server's", async () => {
+    const store = createRelaySnapshotStore(fakeConfig());
+    // Written out of name order, so a prune that kept by name rather than by stamp would fail.
+    await store.saveTranscript("local", "m1", "newest", { takenAt: 30, events: [fatEvent(1, 4)] });
+    await store.saveTranscript("local", "m1", "oldest", { takenAt: 10, events: [fatEvent(2, 4)] });
+    await store.saveTranscript("local", "m1", "middle", { takenAt: 20, events: [fatEvent(3, 4)] });
+    await store.saveTranscript("srv2", "m1", "theirs", { takenAt: 1, events: [fatEvent(4, 4)] });
+    await store.pruneOldest("local", 2);
+    expect(await store.loadTranscript("local", "m1", "newest")).toBeDefined();
+    expect(await store.loadTranscript("local", "m1", "middle")).toBeDefined();
+    expect(await store.loadTranscript("local", "m1", "oldest")).toBeUndefined();
+    expect(await store.loadTranscript("srv2", "m1", "theirs")).toBeDefined();
+  });
+
+  it("prunes nothing while a server is within its bound", async () => {
+    const config = fakeConfig();
+    const store = createRelaySnapshotStore(config);
+    await store.saveTranscript("local", "m1", "a", { takenAt: 1, events: [fatEvent(1, 4)] });
+    await store.saveTranscript("local", "m1", "b", { takenAt: 2, events: [fatEvent(2, 4)] });
+    await store.pruneOldest("local", 2);
+    expect(config.docs.size).toBe(2);
   });
 
   it("clears one server's snapshot and transcripts, and only that server's", async () => {

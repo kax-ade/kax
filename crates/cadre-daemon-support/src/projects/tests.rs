@@ -205,6 +205,8 @@ fn watcher_fixture(caps: &'static VcsCapabilities) -> (ProjectInfo, WorktreeInfo
             },
             last_activity_at: Some("t".into()),
             missing: None,
+            idle: None,
+            disk_bytes: None,
         },
     )
 }
@@ -418,6 +420,7 @@ async fn refresh_emits_a_worktree_status_event_with_file_statuses() {
         worktree,
         on_status: Arc::new(move |event| sink.lock().unwrap().push(event)),
         debounce: WorktreeWatcherOptions::DEFAULT_DEBOUNCE,
+        file_status: super::FileStatusSlot::default(),
     });
     watcher.refresh().await.unwrap();
 
@@ -448,9 +451,81 @@ async fn omits_files_when_the_provider_does_not_support_file_status() {
         worktree,
         on_status: Arc::new(move |event| sink.lock().unwrap().push(event)),
         debounce: WorktreeWatcherOptions::DEFAULT_DEBOUNCE,
+        file_status: super::FileStatusSlot::default(),
     });
     watcher.refresh().await.unwrap();
     assert_eq!(events.lock().unwrap()[0].files, None);
+}
+
+/// A plugin's answer for this project's VCS kind, or none: a stand-in `cadre.vcsStatusProvider`.
+struct FakeSource(Option<Result<Vec<FileStatusEntry>, String>>);
+
+#[async_trait::async_trait]
+impl super::FileStatusSource for FakeSource {
+    async fn file_statuses(
+        &self,
+        _kind: &str,
+        _root: &std::path::Path,
+        _ignored: bool,
+    ) -> Option<Result<Vec<FileStatusEntry>, String>> {
+        self.0.clone()
+    }
+}
+
+/// Refresh once with `source` in the slot; the provider is the built-in fake.
+async fn refresh_with(source: Option<FakeSource>) -> Option<Vec<FileStatusEntry>> {
+    let (project, worktree) = watcher_fixture(&CAPS);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    let slot = super::FileStatusSlot::default();
+    if let Some(source) = source {
+        slot.set(Arc::new(source));
+    }
+    let watcher = WorktreeWatcher::new(WorktreeWatcherOptions {
+        provider: Arc::new(FakeProvider { caps: &CAPS }),
+        project,
+        worktree,
+        on_status: Arc::new(move |event| sink.lock().unwrap().push(event)),
+        debounce: WorktreeWatcherOptions::DEFAULT_DEBOUNCE,
+        file_status: slot,
+    });
+    watcher.refresh().await.unwrap();
+    let files = events.lock().unwrap()[0].files.clone();
+    files
+}
+
+/// VCS status is the VCS plugins' job (owner, 2026-10-21): a plugin that claims the kind answers.
+#[tokio::test]
+async fn a_plugin_that_claims_the_kind_answers_instead_of_the_built_in_provider() {
+    let from_plugin = vec![FileStatusEntry {
+        path: "b.ts".into(),
+        status: FileEntryStatus::Added,
+    }];
+    assert_eq!(
+        refresh_with(Some(FakeSource(Some(Ok(from_plugin.clone()))))).await,
+        Some(from_plugin)
+    );
+}
+
+/// No plugin for the kind: the built-in provider answers, as before.
+#[tokio::test]
+async fn no_plugin_for_the_kind_falls_back_to_the_built_in_provider() {
+    let built_in = Some(vec![FileStatusEntry {
+        path: "a.ts".into(),
+        status: FileEntryStatus::Modified,
+    }]);
+    assert_eq!(refresh_with(Some(FakeSource(None))).await, built_in);
+    assert_eq!(refresh_with(None).await, built_in);
+}
+
+/// A plugin that claims the kind and fails leaves the list out: substituting the built-in answer
+/// would show one provider's view under another's name.
+#[tokio::test]
+async fn a_plugin_that_fails_reports_no_file_list_rather_than_the_built_in_one() {
+    assert_eq!(
+        refresh_with(Some(FakeSource(Some(Err("p4 not found".into()))))).await,
+        None
+    );
 }
 
 /// A recursive watch costs one handle per directory on Linux, so acting on `node_modules` is the
@@ -494,7 +569,7 @@ fn does_not_exclude_source_that_merely_contains_an_excluded_name() {
 // those two is where every bug this layer has had actually lived.
 
 async fn git(cwd: &Path, args: &[&str]) {
-    let output = tokio::process::Command::new("git")
+    let output = cadre_process::tokio_command("git")
         .args(args)
         .current_dir(cwd)
         .output()
@@ -689,6 +764,7 @@ async fn add_project_list_create_worktree_list_worktrees_merge() {
         .handle(
             ProjectCommand::WorktreeList {
                 project_id: project_id.clone(),
+                sizes: false,
             },
             &reply,
         )
@@ -781,6 +857,7 @@ async fn starts_and_stops_worktree_watchers_for_worktree_lifecycle() {
                 worktree_id: created.worktree_id.clone(),
                 delete_ref: false,
                 force: false,
+                only_if_idle: false,
                 request_id: None,
             },
             &Reply::discarding(),
@@ -828,7 +905,10 @@ async fn knows_the_worktrees_it_has_seen_and_forgets_one_that_disappeared() {
     .await;
     h.manager
         .handle(
-            ProjectCommand::WorktreeList { project_id },
+            ProjectCommand::WorktreeList {
+                project_id,
+                sizes: false,
+            },
             &Reply::discarding(),
         )
         .await;
@@ -877,6 +957,7 @@ async fn an_unknown_project_is_answered_to_the_caller_that_asked() {
         .handle(
             ProjectCommand::WorktreeList {
                 project_id: "nope".into(),
+                sizes: false,
             },
             &reply,
         )
@@ -923,7 +1004,7 @@ async fn refuses_to_remove_the_primary_worktree() {
     let all = manager.list(&project).await.unwrap();
     let primary = all.iter().find(|w| w.is_primary).expect("a primary");
     let err = manager
-        .remove(&project, &primary.worktree_id, false, false)
+        .remove(&project, &primary.worktree_id, false, false, false)
         .await
         .expect_err("removing the primary worktree");
     assert!(
@@ -1302,6 +1383,7 @@ async fn a_roster_installed_after_the_first_listing_still_reaches_the_worktree_m
         .handle(
             ProjectCommand::WorktreeList {
                 project_id: project_id.clone(),
+                sizes: false,
             },
             &reply,
         )
@@ -1318,7 +1400,13 @@ async fn a_roster_installed_after_the_first_listing_still_reaches_the_worktree_m
         }]
     }));
     h.manager
-        .handle(ProjectCommand::WorktreeList { project_id }, &reply)
+        .handle(
+            ProjectCommand::WorktreeList {
+                project_id,
+                sizes: false,
+            },
+            &reply,
+        )
         .await;
     assert_eq!(
         seen.lock().unwrap()[1][0].last_activity_at.as_deref(),
@@ -1786,6 +1874,27 @@ async fn adding_a_linked_worktree_registers_its_repository() {
     assert_eq!(registry.list().len(), 1);
 }
 
+#[tokio::test]
+async fn inspecting_a_linked_worktree_previews_add_root_without_registration() {
+    let base = TempDir::new("cadre-inspect-linked");
+    let repo = base.join("cadre");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let outside = base.join("cadre-sidebar");
+    linked_worktree(&repo, &outside, "cadre-sidebar");
+    let registry = filing_registry();
+    let preview = registry
+        .inspect_root(&outside.display().to_string())
+        .await
+        .unwrap();
+    assert_eq!(preview.detect.root, repo);
+    assert!(registry.list().is_empty());
+    let added = registry
+        .add("m1", &outside.display().to_string())
+        .await
+        .unwrap();
+    assert_eq!(added.path, preview.detect.root.display().to_string());
+}
+
 fn stored(id: &str, path: &Path, parent: Option<&str>) -> ProjectInfo {
     ProjectInfo {
         project_id: id.into(),
@@ -2071,17 +2180,46 @@ impl Harness {
                     worktree_id: worktree_id.to_string(),
                     delete_ref,
                     force,
+                    only_if_idle: false,
                     request_id: Some("req-rm".into()),
                 },
                 &answers.reply(),
             )
             .await;
     }
+    /// What the cleanup sends (#1385): `onlyIfIdle`, and a `force` it must ignore.
+    async fn remove_if_idle(&self, worktree_id: &str, delete_ref: bool, answers: &Arc<Answers>) {
+        self.manager
+            .handle(
+                ProjectCommand::WorktreeRemove {
+                    worktree_id: worktree_id.to_string(),
+                    delete_ref,
+                    force: true,
+                    only_if_idle: true,
+                    request_id: Some("req-idle".into()),
+                },
+                &answers.reply(),
+            )
+            .await;
+    }
+    async fn list_sized(&self, project_id: &str, answers: &Arc<Answers>) -> Vec<WorktreeInfo> {
+        self.manager
+            .handle(
+                ProjectCommand::WorktreeList {
+                    project_id: project_id.to_string(),
+                    sizes: true,
+                },
+                &answers.reply(),
+            )
+            .await;
+        answers.last_list()
+    }
     async fn list(&self, project_id: &str, answers: &Arc<Answers>) -> Vec<WorktreeInfo> {
         self.manager
             .handle(
                 ProjectCommand::WorktreeList {
                     project_id: project_id.to_string(),
+                    sizes: false,
                 },
                 &answers.reply(),
             )
@@ -2104,7 +2242,7 @@ impl Harness {
 }
 
 async fn branch_exists(repo: &Path, name: &str) -> bool {
-    tokio::process::Command::new("git")
+    cadre_process::tokio_command("git")
         .args([
             "show-ref",
             "--verify",
@@ -2613,4 +2751,421 @@ async fn a_session_through_a_symlink_alias_still_pins_the_checkout() {
         errors[0].0
     );
     assert!(Path::new(&created.path).exists());
+}
+
+// ── #1385: idle worktrees, and a cleanup that removes only those ──────────────────────────────
+
+fn idle_of(rows: &[WorktreeInfo], worktree_id: &str) -> Option<bool> {
+    rows.iter()
+        .find(|row| row.worktree_id == worktree_id)
+        .unwrap_or_else(|| panic!("{worktree_id} missing from {rows:?}"))
+        .idle
+}
+
+/// **Idle means ended and clean**: a fresh checkout nobody is in is idle, the main checkout never is,
+/// a live session or an untracked file takes it away, and ending the session gives it back.
+#[tokio::test]
+async fn a_clean_worktree_nobody_is_in_is_idle_and_a_busy_or_dirty_one_is_not() {
+    let root = TempDir::new("cadre-wt-idle");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/idle", &answers).await;
+    let created = h.created_worktree();
+
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(idle_of(&rows, &created.worktree_id), Some(true));
+    let primary = rows.iter().find(|row| row.is_primary).expect("main");
+    assert_eq!(
+        primary.idle, None,
+        "the main checkout was offered for removal"
+    );
+    assert!(
+        rows.iter().all(|row| row.disk_bytes.is_none()),
+        "a plain listing measured a directory"
+    );
+
+    let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (cwd, flag) = (created.path.clone(), Arc::clone(&live));
+    h.manager.on_session_activity(Arc::new(move || {
+        vec![SessionActivity {
+            worktree_id: None,
+            cwd: cwd.clone(),
+            at: "2026-10-01T00:00:00.000Z".into(),
+            live: flag.load(Ordering::SeqCst),
+        }]
+    }));
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "a worktree with a conversation still running was idle"
+    );
+    live.store(false, Ordering::SeqCst);
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(idle_of(&rows, &created.worktree_id), Some(true));
+
+    std::fs::write(Path::new(&created.path).join("notes.txt"), "draft\n").unwrap();
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "a worktree with an untracked file was idle"
+    );
+}
+
+/// **A commit only this checkout has is work**: not idle until the base or a remote has it too.
+#[tokio::test]
+async fn an_unpushed_commit_keeps_a_worktree_from_being_idle_until_main_or_a_remote_has_it() {
+    let root = TempDir::new("cadre-wt-unpushed");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/commit", &answers).await;
+    let created = h.created_worktree();
+    let wt = Path::new(&created.path);
+
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(wt, &["add", "b.txt"]).await;
+    git(wt, &["commit", "-m", "b"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "a worktree with an unpushed commit was idle"
+    );
+
+    // Pushed to a remote: the commit is kept elsewhere, so the checkout is idle.
+    let remote = TempDir::new("cadre-wt-remote");
+    git(remote.path(), &["init", "--bare", "-b", "main"]).await;
+    let url = remote.path().display().to_string();
+    git(root.path(), &["remote", "add", "origin", &url]).await;
+    git(wt, &["push", "origin", "feat/commit"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(idle_of(&rows, &created.worktree_id), Some(true));
+
+    // A second commit, and the base (not a remote) is what then holds it.
+    std::fs::write(wt.join("c.txt"), "c\n").unwrap();
+    git(wt, &["add", "c.txt"]).await;
+    git(wt, &["commit", "-m", "c"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(idle_of(&rows, &created.worktree_id), None);
+    git(root.path(), &["merge", "--ff-only", "feat/commit"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(idle_of(&rows, &created.worktree_id), Some(true));
+}
+
+/// `sizes` measures the idle rows, and only those.
+#[tokio::test]
+async fn sizes_are_measured_for_idle_rows_only() {
+    let root = TempDir::new("cadre-wt-size");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/size", &answers).await;
+    let created = h.created_worktree();
+    // Ignored output is part of what removing the checkout frees, so it is part of the size.
+    let wt = Path::new(&created.path);
+    std::fs::write(wt.join(".gitignore"), "target/\n").unwrap();
+    git(wt, &["add", ".gitignore"]).await;
+    git(wt, &["commit", "-m", "ignore"]).await;
+    git(root.path(), &["merge", "--ff-only", "feat/size"]).await;
+    std::fs::create_dir_all(wt.join("target")).unwrap();
+    std::fs::write(wt.join("target/blob"), vec![0u8; 100_000]).unwrap();
+
+    let rows = h.list_sized(&project_id, &answers).await;
+    let row = rows
+        .iter()
+        .find(|row| row.worktree_id == created.worktree_id)
+        .unwrap();
+    assert_eq!(row.idle, Some(true), "{row:?}");
+    assert!(
+        row.disk_bytes.is_some_and(|bytes| bytes >= 100_000),
+        "{:?}",
+        row.disk_bytes
+    );
+    let primary = rows.iter().find(|row| row.is_primary).unwrap();
+    assert_eq!(primary.disk_bytes, None, "the main checkout was measured");
+}
+
+/// **The cleanup's removal refuses anything that is not idle now, and its `force` means nothing**: an
+/// untracked file and an unpushed commit both survive a `worktree.remove{onlyIfIdle, force}`, and
+/// the refusal says what would have been lost.
+#[tokio::test]
+async fn only_if_idle_refuses_a_dirty_or_unpushed_worktree_even_when_forced() {
+    let root = TempDir::new("cadre-wt-onlyidle");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/keep", &answers).await;
+    let created = h.created_worktree();
+    let wt = Path::new(&created.path);
+
+    let scratch = wt.join("unsaved.txt");
+    std::fs::write(&scratch, "work in progress\n").unwrap();
+    h.remove_if_idle(&created.worktree_id, true, &answers).await;
+    let errors = answers.errors();
+    assert_eq!(
+        errors.len(),
+        1,
+        "a dirty worktree was removed by the cleanup"
+    );
+    assert_eq!(errors[0].1.as_deref(), Some("req-idle"));
+    assert!(
+        errors[0].0.contains("no longer idle") && errors[0].0.contains("uncommitted"),
+        "{}",
+        errors[0].0
+    );
+    assert!(scratch.exists(), "the uncommitted file was lost");
+
+    git(wt, &["add", "unsaved.txt"]).await;
+    git(wt, &["commit", "-m", "wip"]).await;
+    h.remove_if_idle(&created.worktree_id, true, &answers).await;
+    let errors = answers.errors();
+    assert_eq!(
+        errors.len(),
+        2,
+        "an unpushed worktree was removed by the cleanup"
+    );
+    assert!(errors[1].0.contains("1 commit"), "{}", errors[1].0);
+    assert!(wt.exists());
+    assert!(branch_exists(root.path(), "feat/keep").await);
+
+    // Once main has the commit nothing is lost, and the cleanup removes it and its branch.
+    git(root.path(), &["merge", "--ff-only", "feat/keep"]).await;
+    h.remove_if_idle(&created.worktree_id, true, &answers).await;
+    assert_eq!(answers.errors().len(), 2, "{:?}", answers.errors());
+    assert!(!wt.exists());
+    assert!(!branch_exists(root.path(), "feat/keep").await);
+}
+
+/// **Submodules count**: a worktree with an initialised submodule (this repository's `plugins/`
+/// layout) is idle only while the submodule is clean and holds nothing its remote lacks — and once
+/// it is, the cleanup removes it, which git refuses without `--force` for any worktree with
+/// submodules.
+#[tokio::test]
+async fn a_dirty_or_unpushed_submodule_keeps_a_worktree_and_a_clean_one_is_removed() {
+    let root = TempDir::new("cadre-wt-sub");
+    let upstream = TempDir::new("cadre-wt-subsrc");
+    init_repo(upstream.path()).await;
+    init_repo(root.path()).await;
+    let url = upstream.path().display().to_string();
+    git(
+        root.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            &url,
+            "plugins",
+        ],
+    )
+    .await;
+    git(root.path(), &["commit", "-m", "plugins"]).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/sub", &answers).await;
+    let created = h.created_worktree();
+    let wt = Path::new(&created.path);
+    git(
+        wt,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+        ],
+    )
+    .await;
+    let plugins = wt.join("plugins");
+    git(&plugins, &["config", "user.email", "t@t.t"]).await;
+    git(&plugins, &["config", "user.name", "t"]).await;
+
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(idle_of(&rows, &created.worktree_id), Some(true));
+
+    // Untracked in the submodule.
+    let stray = plugins.join("stray.txt");
+    std::fs::write(&stray, "x\n").unwrap();
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "a dirty plugins/ checkout was idle"
+    );
+    h.remove_if_idle(&created.worktree_id, false, &answers)
+        .await;
+    let errors = answers.errors();
+    assert_eq!(errors.len(), 1, "a dirty submodule was removed");
+    assert!(errors[0].0.contains("plugins"), "{}", errors[0].0);
+    assert!(stray.exists());
+
+    // Committed in the submodule, but not pushed: the commit lives only in this worktree's private
+    // `modules/plugins` git dir, and removing the checkout would delete it.
+    git(&plugins, &["add", "stray.txt"]).await;
+    git(&plugins, &["checkout", "-b", "local-work"]).await;
+    git(&plugins, &["commit", "-m", "local"]).await;
+    git(&plugins, &["checkout", "--detach", "HEAD~1"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "an unpushed submodule commit was idle"
+    );
+    h.remove_if_idle(&created.worktree_id, false, &answers)
+        .await;
+    assert_eq!(
+        answers.errors().len(),
+        2,
+        "an unpushed submodule was removed"
+    );
+    assert!(wt.exists());
+
+    // Gone from the submodule: nothing is at risk, and the cleanup removes the checkout.
+    git(&plugins, &["branch", "-D", "local-work"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(idle_of(&rows, &created.worktree_id), Some(true));
+    h.remove_if_idle(&created.worktree_id, false, &answers)
+        .await;
+    assert_eq!(answers.errors().len(), 2, "{:?}", answers.errors());
+    assert!(
+        !wt.exists(),
+        "a clean worktree with a submodule was not removed"
+    );
+}
+
+/// **What `status` and `HEAD` cannot see** (#1385, raised by an independent review): an edit to a
+/// file marked `assume-unchanged`, and a commit held only by a worktree-private ref. Either keeps the
+/// worktree, and the cleanup refuses it.
+#[tokio::test]
+async fn a_hidden_edit_or_a_worktree_private_ref_keeps_a_worktree() {
+    let root = TempDir::new("cadre-wt-hidden");
+    init_repo(root.path()).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/hidden", &answers).await;
+    let created = h.created_worktree();
+    let wt = Path::new(&created.path);
+
+    git(wt, &["update-index", "--assume-unchanged", "a.txt"]).await;
+    std::fs::write(wt.join("a.txt"), "edited but hidden\n").unwrap();
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "an edit hidden by assume-unchanged was idle"
+    );
+    h.remove_if_idle(&created.worktree_id, false, &answers)
+        .await;
+    assert_eq!(answers.errors().len(), 1, "a hidden edit was removed");
+    assert!(answers.errors()[0].0.contains("assume-unchanged"));
+    assert!(wt.exists());
+    git(wt, &["checkout", "--", "a.txt"]).await;
+    git(wt, &["update-index", "--no-assume-unchanged", "a.txt"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(idle_of(&rows, &created.worktree_id), Some(true));
+
+    // A commit only `refs/worktree/saved` holds: HEAD is back on main, the ref goes with the worktree.
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(wt, &["add", "b.txt"]).await;
+    git(wt, &["commit", "-m", "saved"]).await;
+    git(wt, &["update-ref", "refs/worktree/saved", "HEAD"]).await;
+    git(wt, &["reset", "--hard", "HEAD~1"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "a commit held by a worktree-private ref was idle"
+    );
+
+    // The same commit held only by `refs/rewritten/*`, which `rebase -r` leaves per worktree.
+    git(
+        wt,
+        &["update-ref", "refs/rewritten/onto", "refs/worktree/saved"],
+    )
+    .await;
+    git(wt, &["update-ref", "-d", "refs/worktree/saved"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "a commit held by refs/rewritten was idle"
+    );
+    git(wt, &["update-ref", "-d", "refs/rewritten/onto"]).await;
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(idle_of(&rows, &created.worktree_id), Some(true));
+}
+
+/// **A deinitialised submodule still has a repository**, under the worktree's private `modules/`,
+/// with whatever branches it had. Its directory is empty, so the walk cannot inspect it — and it
+/// must refuse rather than delete it with the worktree.
+#[tokio::test]
+async fn a_deinitialised_submodule_with_its_repository_left_keeps_a_worktree() {
+    let root = TempDir::new("cadre-wt-deinit");
+    let upstream = TempDir::new("cadre-wt-deinitsrc");
+    init_repo(upstream.path()).await;
+    init_repo(root.path()).await;
+    let url = upstream.path().display().to_string();
+    git(
+        root.path(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            &url,
+            "plugins",
+        ],
+    )
+    .await;
+    git(root.path(), &["commit", "-m", "plugins"]).await;
+    let h = Harness::new(&root, inert_watchers());
+    let project_id = h.add_project(&root, None).await.project_id;
+    let answers = Arc::new(Answers::default());
+    h.create(&project_id, "feat/deinit", &answers).await;
+    let created = h.created_worktree();
+    let wt = Path::new(&created.path);
+    git(
+        wt,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+        ],
+    )
+    .await;
+    let plugins = wt.join("plugins");
+    git(&plugins, &["config", "user.email", "t@t.t"]).await;
+    git(&plugins, &["config", "user.name", "t"]).await;
+    git(&plugins, &["checkout", "-b", "local-work"]).await;
+    git(&plugins, &["commit", "--allow-empty", "-m", "only here"]).await;
+    git(&plugins, &["checkout", "--detach", "HEAD~1"]).await;
+    git(wt, &["submodule", "deinit", "plugins"]).await;
+
+    let rows = h.list(&project_id, &answers).await;
+    assert_eq!(
+        idle_of(&rows, &created.worktree_id),
+        None,
+        "a worktree holding a deinitialised submodule's repository was idle"
+    );
+    h.remove_if_idle(&created.worktree_id, false, &answers)
+        .await;
+    let errors = answers.errors();
+    assert_eq!(
+        errors.len(),
+        1,
+        "a deinitialised submodule's repository was deleted"
+    );
+    assert!(errors[0].0.contains("not checked out"), "{}", errors[0].0);
+    assert!(wt.exists());
 }

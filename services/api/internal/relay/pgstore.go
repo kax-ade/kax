@@ -72,12 +72,17 @@ func newPostgresStore(reader IdentityReader) *PostgresStore {
 func (s *PostgresStore) FindMachine(ctx context.Context, machineID string) (Machine, error) {
 	var machine Machine
 	var workspaceID, nameOverride sql.NullString
+	// The trust mode comes from a LEFT JOIN, so a machine with no workspace (or one whose row is
+	// gone) reads as *not* trusted -- the relay holds keys only where a workspace says it may.
 	err := s.reader.queryRow(ctx,
-		`SELECT "id", "ownerUserId", "workspaceId", "name", "nameOverride", "lastSeenAt", "shared"
-		   FROM public."Machine" WHERE "id" = $1`,
+		`SELECT m."id", m."ownerUserId", m."workspaceId", m."name", m."nameOverride", m."lastSeenAt",
+		        m."shared", COALESCE(w."trustMode" = 'trusted', false), m."publicKey"
+		   FROM public."Machine" m
+		   LEFT JOIN public."Workspace" w ON w."id" = m."workspaceId"
+		  WHERE m."id" = $1`,
 		machineID,
 	).Scan(&machine.ID, &machine.OwnerUserID, &workspaceID, &machine.Name, &nameOverride,
-		&machine.LastSeenAt, &machine.Shared)
+		&machine.LastSeenAt, &machine.Shared, &machine.WorkspaceTrusted, &machine.PublicKey)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, fmt.Errorf("%w: machine %q", ErrNotFound, machineID)
 	}

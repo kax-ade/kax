@@ -4,13 +4,15 @@ import { cn } from "../lib/utils.js";
 import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 
+/** The tab badges' letters (`workbench/fileDecorations.ts`), so a file reads the same in both. */
 const STATUS_LETTER: Record<FileEntryStatus, string> = {
   modified: "M",
   added: "A",
-  untracked: "?",
+  untracked: "U",
   deleted: "D",
   renamed: "R",
-  conflicted: "U",
+  conflicted: "!",
+  ignored: "I",
   clean: " ",
 };
 
@@ -21,6 +23,7 @@ const STATUS_CLASS: Record<FileEntryStatus, string> = {
   deleted: "text-destructive",
   renamed: "text-ok",
   conflicted: "text-destructive",
+  ignored: "text-muted-foreground",
   clean: "",
 };
 

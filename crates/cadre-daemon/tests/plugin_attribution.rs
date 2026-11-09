@@ -40,12 +40,14 @@ fn plugin_input(text: &str, plugin_id: &str, name: Option<&str>) -> ClientComman
         client_msg_id: "m-plugin".to_string(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         plugin_origin: Some(PluginTurnOrigin {
             plugin_id: plugin_id.to_string(),
             contribution_id: Some("cadre.example.view".to_string()),
             name: name.map(str::to_string),
         }),
         effort: None,
+        reply_language: None,
     })
 }
 
@@ -69,8 +71,10 @@ fn human_input(text: &str) -> ClientCommand {
         client_msg_id: "m-human".to_string(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     })
 }
 
@@ -562,8 +566,10 @@ async fn a_held_mention_turn_keeps_its_attribution() {
                     len: 4,
                 }],
                 queue_when_busy: false,
+                steer: false,
                 plugin_origin: None,
                 effort: None,
+                reply_language: None,
             }),
             &quiet_ctx("c-1", Some(("u-1", "Ann"))),
         )

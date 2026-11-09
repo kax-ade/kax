@@ -416,6 +416,57 @@ const EXITED_PHASE: &str = "exited";
 /// answered.
 pub const SUBAGENT_ID_KEY: &str = "subagentId";
 
+/// The `data` key an adapter puts on every event made from the `result` of a turn it was asked to
+/// interrupt (#1372). Its value is [`INTERRUPTED_TURN_SUPERSEDED`] or [`INTERRUPTED_TURN_STOPPED`].
+///
+/// The CLI writes that `result` after it acknowledges the interrupt, sometimes seconds later, and by
+/// then the daemon may have opened the next round. The adapter says which turn a `result` belongs
+/// to, and as much as it knows about what came after; the daemon decides the rest, because it logs
+/// the next `user_message` before it hands the text to the adapter, and may change the reasoning
+/// effort in between.
+///
+/// It never reaches the wire: the daemon removes it before the event is numbered.
+pub const INTERRUPTED_TURN_KEY: &str = "interruptedTurn";
+
+/// A later message has reached the agent since the interrupt. The daemon logs a message before it
+/// sends one, so it has opened that message's round, and the event is dropped.
+pub const INTERRUPTED_TURN_SUPERSEDED: &str = "superseded";
+
+/// No later message has reached the agent. The daemon drops the event only if it has opened a round
+/// since it confirmed the interrupt (a delivery between its `user_message` and its `send`). It keeps
+/// it otherwise: after a plain Stop, a killed tool's late `tool_result` can have put the session
+/// back to `running`, and this `result` is what settles it again; after a refused interrupt, it is
+/// what ends the turn.
+pub const INTERRUPTED_TURN_STOPPED: &str = "stopped";
+
+/// What became of a message handed to a running turn as a **steer** (#1443).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteerOutcome {
+    /// The agent has it in its running turn already (Codex `turn/steer`): log it now.
+    Delivered,
+    /// The agent accepted it and will read it at its next tool-call gap (Claude). The adapter says
+    /// when with a [`STEER_DELIVERED_PHASE`] status; until then it can still be withdrawn.
+    Pending,
+    /// There was no turn to steer — it ended first, or this agent cannot. The message waits for the
+    /// turn boundary exactly as an ordinary queued message does.
+    NoTurn,
+}
+
+/// The `status` phase an adapter emits when the agent **reads** a [`SteerOutcome::Pending`] steer.
+///
+/// Never reaches the wire: the daemon consumes it in stream order and logs the steer's
+/// `user_message` in its place, which is what puts the message where it actually landed — between
+/// the tool calls it fell between.
+pub const STEER_DELIVERED_PHASE: &str = "steer_delivered";
+
+/// The id the daemon handed `steer`, on a [`STEER_DELIVERED_PHASE`] status.
+pub const STEER_ID_KEY: &str = "steerId";
+
+/// `true` on a [`STEER_DELIVERED_PHASE`] status when the turn the steer was meant for had already
+/// ended, so the agent read it as the **next** turn's prompt. The daemon then logs an ordinary
+/// message, which opens a round, rather than a steer.
+pub const STEER_STARTED_TURN_KEY: &str = "startedTurn";
+
 /// The most characters of a subagent's brief a `subagent` event carries — `SUBAGENT_PROMPT_LIMIT`
 /// in `packages/protocol/src/events.ts`, which is the source; the full brief is the spawning
 /// `tool_call`'s `input.prompt`.
@@ -487,6 +538,13 @@ impl Lifecycle {
     #[must_use]
     pub fn state(&self) -> &SessionActivityState {
         &self.state
+    }
+
+    /// Why the session last settled, while it is idle. What decides whether a message a failed steer
+    /// put back may be flushed: only after a clean `end_turn`, as the queue's own rule says.
+    #[must_use]
+    pub fn idle_reason(&self) -> Option<&StopReason> {
+        self.idle_reason.as_ref()
     }
 
     /// How many outstanding questions there are. Zero is what `Unblock` needs to reach.
@@ -642,6 +700,11 @@ impl Lifecycle {
             {
                 (Trigger::Ignore, None)
             }
+            // **A steer is read inside a turn that is already running** (#1443): it starts nothing,
+            // and must not be mistaken for the next turn's prompt.
+            EventKind::UserMessage if data.get("steer").and_then(Value::as_bool) == Some(true) => {
+                (Trigger::Ignore, None)
+            }
             // Everything the agent produced. `user_message` is here too, and it earns its place on
             // the `pty` path: the transcript tail is the *only* witness that a typed turn was
             // submitted, so without it a human-driven turn would never start the machine.
@@ -740,6 +803,11 @@ impl Lifecycle {
                             Some("failed") => StopReason::Error,
                             _ => StopReason::EndTurn,
                         }
+                    } else if data.get("interrupted").and_then(Value::as_bool) == Some(true) {
+                        // Claude's spelling of Codex's `status: interrupted` above: the adapter
+                        // marks a `result` whose `terminal_reason` says the turn was aborted
+                        // (#1372). Cancelled, not `_error` — somebody stopped it.
+                        StopReason::Cancelled
                     } else {
                         StopReason::EndTurn
                     };
@@ -773,6 +841,17 @@ impl Lifecycle {
             // §4.2: the process executing this conversation was replaced. Whatever it was doing is
             // not being done any more; the conversation continues under a new binding, whose first
             // output resumes `running`.
+            //
+            // **Not a T0** (`restarted: false`), which replaced nothing: the model or the approval
+            // mode moved in place and the same process carries on with the same turn. Settling on
+            // one reported a running turn as finished the moment somebody changed the approval
+            // mode mid-reply - and with a model held for the next turn (#1418), that false edge
+            // would release it into the turn it was held back from.
+            EventKind::BindingChanged
+                if data.get("restarted").and_then(Value::as_bool) == Some(false) =>
+            {
+                (Trigger::Ignore, None)
+            }
             EventKind::BindingChanged => (Trigger::Settle, Some(StopReason::Rebound)),
             // Raw vendor material that precedes the vocabulary. Whatever it says arrives again
             // normalized, so reading it here would count one fact twice.
@@ -848,6 +927,26 @@ mod tests {
 
     fn operation(operation: Operation<'_>) -> LifecycleInput<'_> {
         LifecycleInput::Operation(operation)
+    }
+
+    /// **A steer starts nothing** (#1443). It is read inside a turn already running, so from idle —
+    /// the steered turn ended just as it landed — it must not put the session back to `running`
+    /// for a turn nobody started, while an ordinary `user_message` still does.
+    #[test]
+    fn a_steer_user_message_does_not_start_a_turn() {
+        let mut machine = Lifecycle::new();
+        assert_eq!(
+            machine.apply(observed(
+                EventKind::UserMessage,
+                &json!({ "text": "only Source", "steer": true }),
+            )),
+            None
+        );
+        assert_eq!(machine.state(), &SessionActivityState::Idle);
+        assert!(machine
+            .apply(observed(EventKind::UserMessage, &json!({ "text": "go" })))
+            .is_some());
+        assert_eq!(machine.state(), &SessionActivityState::Running);
     }
 
     /// Drive a machine into `state`, using inputs the table itself sanctions.
@@ -1602,6 +1701,23 @@ mod tests {
         }
     }
 
+    /// #1372: Claude's interrupted `result` settles as `cancelled`, the way Codex's
+    /// `turn/completed { status: interrupted }` does — never as `_error`.
+    #[test]
+    fn an_interrupted_claude_result_settles_as_cancelled() {
+        let mut machine = at(&SessionActivityState::Running);
+        assert_eq!(
+            machine.apply(observed(
+                EventKind::Status,
+                &json!({ "phase": "result", "interrupted": true }),
+            )),
+            Some(StateUpdateData {
+                state: SessionActivityState::Idle,
+                stop_reason: Some(StopReason::Cancelled),
+            })
+        );
+    }
+
     /// A `status` this machine does not recognise is an aside, **including** the ones that look
     /// like activity. `spawned` is the case that decides it: the daemon emits it at registration,
     /// before anything has run.
@@ -1824,5 +1940,19 @@ mod tests {
             serde_json::to_value(&resumed).unwrap(),
             json!({ "state": "running" })
         );
+    }
+
+    /// A T0 rebind changes the model or the approval mode in place: the turn goes on (#1418).
+    #[test]
+    fn an_in_place_rebind_does_not_settle_the_turn() {
+        let mut machine = at(&SessionActivityState::Running);
+        assert_eq!(
+            machine.apply(observed(
+                EventKind::BindingChanged,
+                &json!({ "tier": "T0", "restarted": false }),
+            )),
+            None
+        );
+        assert_eq!(*machine.state(), SessionActivityState::Running);
     }
 }

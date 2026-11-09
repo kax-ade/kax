@@ -4,7 +4,7 @@ import { eventToCombo, isBindableCombo, isTypingTarget, useKeybindings } from ".
 import { navigateBack, navigateForward } from "../workbench/history.js";
 import { closeActiveSessionView } from "../components/closeSession.js";
 import { onSearchIntent, resetSearchIntent, type SearchIntent } from "../search/intent.js";
-import { resetWorkspacePage, useWorkspacePage } from "../components/workspacePages/route.js";
+import { resetWorkspacePage, useWorkspaceDialog } from "../components/workspacePages/route.js";
 
 vi.mock("../workbench/history.js", () => ({
   navigateBack: vi.fn(async () => {}),
@@ -101,15 +101,15 @@ describe("useKeybindings", () => {
     resetWorkspacePage();
   });
 
-  /** The route read back the way the host reads it, so a passing case implies a page would render. */
-  const openPage = () => renderHook(() => useWorkspacePage()).result.current;
+  /** The dialog slot read back the way the host reads it, so a passing case implies Search would render. */
+  const openPage = () => renderHook(() => useWorkspaceDialog()?.page).result.current;
 
   function press(target: EventTarget, init: KeyboardEventInit): void {
     target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, ...init }));
   }
 
   it("fires on the bound combo outside a text field", () => {
-    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }));
+    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", toggleRailAutoHide: "Ctrl+Alt+b", enhancePrompt: "Ctrl+Shift+E" }));
     const button = document.body.appendChild(document.createElement("button"));
 
     press(button, { key: "[", ctrlKey: true });
@@ -126,7 +126,7 @@ describe("useKeybindings", () => {
    * it is used in most - one silent loss of function traded for another.
    */
   it("still fires a modified combo inside a text field", () => {
-    renderHook(() => useKeybindings({ navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }));
+    renderHook(() => useKeybindings({ navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", toggleRailAutoHide: "Ctrl+Alt+b", enhancePrompt: "Ctrl+Shift+E" }));
     const input = document.body.appendChild(document.createElement("textarea"));
 
     press(input, { key: "ArrowLeft", altKey: true });
@@ -139,7 +139,7 @@ describe("useKeybindings", () => {
 
   it("does not fire while the user is typing", () => {
     // The binding a broken settings pane could leave behind: a bare printable key.
-    renderHook(() => useKeybindings({ navBack: "a", navForward: "b", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }));
+    renderHook(() => useKeybindings({ navBack: "a", navForward: "b", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", toggleRailAutoHide: "Ctrl+Alt+b", enhancePrompt: "Ctrl+Shift+E" }));
     const input = document.body.appendChild(document.createElement("textarea"));
 
     press(input, { key: "a" });
@@ -165,7 +165,7 @@ describe("useKeybindings", () => {
     const seen: SearchIntent[] = [];
     const stop = onSearchIntent((intent) => seen.push(intent));
     renderHook(() =>
-      useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }),
+      useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", toggleRailAutoHide: "Ctrl+Alt+b", enhancePrompt: "Ctrl+Shift+E" }),
     );
     const button = document.body.appendChild(document.createElement("button"));
 
@@ -194,7 +194,7 @@ describe("useKeybindings", () => {
   });
 
   it("still lets an already-handled keystroke through untouched", () => {
-    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" }));
+    renderHook(() => useKeybindings({ navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", toggleRailAutoHide: "Ctrl+Alt+b", enhancePrompt: "Ctrl+Shift+E" }));
     const button = document.body.appendChild(document.createElement("button"));
 
     const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "[", ctrlKey: true });
@@ -212,7 +212,7 @@ describe("useKeybindings", () => {
  * on the window and ignores `defaultPrevented` - the reason the chord is claimed in the capture phase.
  */
 describe("useKeybindings close chord", () => {
-  const bindings = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w" };
+  const bindings = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", toggleRailAutoHide: "Ctrl+Alt+b", enhancePrompt: "Ctrl+Shift+E" };
   const vscode = vi.fn();
   beforeEach(() => {
     vi.mocked(closeActiveSessionView).mockClear();
@@ -313,5 +313,114 @@ describe("useKeybindings close chord", () => {
     expect(vscode).not.toHaveBeenCalled();
     button.remove();
     textarea.remove();
+  });
+});
+
+/**
+ * The sidebar chord: hide or show the session column. `vscode` stands in for VS Code's keybinding
+ * service again, whose own Cmd/Ctrl+B hides the part inside the column and would leave an empty card.
+ */
+describe("useKeybindings sidebar chord", () => {
+  const bindings = { navBack: "Ctrl+[", navForward: "Ctrl+]", openSearch: "Ctrl+Shift+F", closeSession: "Ctrl+w", toggleSidebar: "Ctrl+b", toggleRailAutoHide: "Ctrl+Alt+b", enhancePrompt: "Ctrl+Shift+E" };
+  const vscode = vi.fn();
+  const toggle = vi.fn();
+  beforeEach(() => {
+    vscode.mockClear();
+    toggle.mockClear();
+    window.addEventListener("keydown", vscode);
+  });
+  afterEach(() => window.removeEventListener("keydown", vscode));
+  function press(target: EventTarget, init: KeyboardEventInit): KeyboardEvent {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(event);
+    return event;
+  }
+
+  it("toggles once, before the workbench's own sidebar toggle hears it", () => {
+    renderHook(() => useKeybindings(bindings, undefined, toggle));
+    const button = document.body.appendChild(document.createElement("button"));
+    const event = press(button, { key: "b", ctrlKey: true });
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(event.defaultPrevented).toBe(true);
+    expect(vscode).not.toHaveBeenCalled();
+    button.remove();
+  });
+
+  it("fires from the composer, since the chord types nothing", () => {
+    renderHook(() => useKeybindings(bindings, undefined, toggle));
+    const textarea = document.body.appendChild(document.createElement("textarea"));
+    press(textarea, { key: "b", ctrlKey: true });
+    expect(toggle).toHaveBeenCalledTimes(1);
+    textarea.remove();
+  });
+
+  it("leaves Ctrl+B to a terminal's shell", () => {
+    renderHook(() => useKeybindings(bindings, undefined, toggle));
+    const terminal = document.body.appendChild(document.createElement("div"));
+    terminal.className = "xterm";
+    const input = terminal.appendChild(document.createElement("textarea"));
+    expect(press(input, { key: "b", ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(toggle).not.toHaveBeenCalled();
+    terminal.remove();
+  });
+
+  it("leaves the key to an open menu or dialog", () => {
+    renderHook(() => useKeybindings(bindings, undefined, toggle));
+    for (const role of ["menu", "dialog", "listbox"]) {
+      const overlay = document.body.appendChild(document.createElement("div"));
+      overlay.setAttribute("role", role);
+      press(overlay.appendChild(document.createElement("button")), { key: "b", ctrlKey: true });
+      overlay.remove();
+    }
+    expect(toggle).not.toHaveBeenCalled();
+  });
+
+  it("leaves the key to a Settings › Keybindings row that is listening for one", () => {
+    renderHook(() => useKeybindings(bindings, undefined, toggle));
+    const row = document.body.appendChild(document.createElement("button"));
+    row.setAttribute("data-keybinding-capture", "");
+    const heard = vi.fn();
+    row.addEventListener("keydown", heard);
+    press(row, { key: "b", ctrlKey: true });
+    expect(toggle).not.toHaveBeenCalled();
+    expect(heard).toHaveBeenCalledTimes(1);
+    row.remove();
+  });
+
+  it("follows a rebinding, and claims nothing without a handler", () => {
+    const { unmount } = renderHook(() => useKeybindings({ ...bindings, toggleSidebar: "Alt+s" }, undefined, toggle));
+    const button = document.body.appendChild(document.createElement("button"));
+    press(button, { key: "b", ctrlKey: true });
+    expect(toggle).not.toHaveBeenCalled();
+    press(button, { key: "s", altKey: true });
+    expect(toggle).toHaveBeenCalledTimes(1);
+    unmount();
+    renderHook(() => useKeybindings(bindings));
+    expect(press(button, { key: "b", ctrlKey: true }).defaultPrevented).toBe(false);
+    button.remove();
+  });
+
+  it("leaves a rail chord rebound onto the chat-list chord to the chat list", () => {
+    const rail = vi.fn();
+    renderHook(() => useKeybindings({ ...bindings, toggleRailAutoHide: "Ctrl+b" }, undefined, toggle, rail));
+    const button = document.body.appendChild(document.createElement("button"));
+    press(button, { key: "b", ctrlKey: true });
+    expect(toggle).toHaveBeenCalledTimes(1);
+    expect(rail).not.toHaveBeenCalled();
+    button.remove();
+  });
+
+  it("answers the rail chord separately from the chat-list chord", () => {
+    const rail = vi.fn();
+    renderHook(() => useKeybindings(bindings, undefined, toggle, rail));
+    const button = document.body.appendChild(document.createElement("button"));
+    const event = press(button, { key: "b", ctrlKey: true, altKey: true });
+    expect(rail).toHaveBeenCalledTimes(1);
+    expect(toggle).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(true);
+    press(button, { key: "b", ctrlKey: true });
+    expect(rail).toHaveBeenCalledTimes(1);
+    expect(toggle).toHaveBeenCalledTimes(1);
+    button.remove();
   });
 });

@@ -103,6 +103,37 @@ describe("PluginInstallDialog", () => {
 });
 
 /**
+ * A **registry** install's details, which can name what the package declares before it is fetched
+ * (#1103): the version document carries the manifest, so its `permissions` are known here.
+ */
+describe("PluginInstallDialog, for a registry package", () => {
+  function mountRegistry(permissions: readonly PluginPermission[]) {
+    render(
+      <PluginInstallDialog
+        source={{ kind: "registry", registry: "https://registry.test", pluginId: "acme.sprite-tools", version: "1.2.0" }}
+        machineName="Studio"
+        details={{ name: "Sprite Tools", publisher: "acme", version: "1.2.0", permissions }}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    return within(screen.getByRole("dialog")).getByTestId("plugin-install-permissions");
+  }
+
+  it("lists the declared permissions by the Store's own labels, as the registry's claim", () => {
+    const list = mountRegistry(["network", "data:sessions"]);
+    expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Network", "Session data"]);
+    expect(list.textContent).toContain("As the registry lists them.");
+  });
+
+  it("says a package declaring none asks for none, rather than drawing an empty row", () => {
+    const list = mountRegistry([]);
+    expect(within(list).queryAllByRole("listitem")).toHaveLength(0);
+    expect(list.textContent).toContain("This plugin asks for no permissions.");
+  });
+});
+
+/**
  * The **re-raised** screen (spec 2026-09-30 §5.3): the same dialog in its `change` mode.
  *
  * A separate `describe` because the two modes are different screens that share a component, and

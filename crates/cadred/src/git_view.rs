@@ -2207,7 +2207,7 @@ async fn gh(
 ) -> Result<RunResult, String> {
     use std::process::Stdio;
 
-    let mut command = tokio::process::Command::new(program);
+    let mut command = cadre_process::tokio_command(program);
     command.args(args);
     command.stdin(Stdio::null());
     command.env("GH_PROMPT_DISABLED", "1");
@@ -2300,7 +2300,6 @@ fn web_url(raw: &str) -> Option<String> {
 #[cfg(test)]
 pub(crate) mod tests_support {
     use std::path::{Path, PathBuf};
-    use std::process::Command;
 
     /// A directory that removes itself on drop.
     pub struct TempDir(PathBuf);
@@ -2342,7 +2341,7 @@ pub(crate) mod tests_support {
     /// machine with no git loses the integration half and nothing else; CI has git, and a developer
     /// without it should still be able to run the suite.
     pub fn git_available() -> bool {
-        Command::new("git")
+        cadre_process::command("git")
             .arg("--version")
             .output()
             .is_ok_and(|output| output.status.success())
@@ -2353,7 +2352,7 @@ pub(crate) mod tests_support {
         // Git on Windows does not understand extended-length paths with `\\?\` prefix.
         // Strip it before passing to git. See `cadre-shell/src/cwd.rs` for the full reasoning.
         let cwd_str = cadre_fs::paths::strip_verbatim(&cwd.display().to_string());
-        let output = Command::new("git")
+        let output = cadre_process::command("git")
             .arg("-C")
             .arg(&cwd_str)
             .args(args)

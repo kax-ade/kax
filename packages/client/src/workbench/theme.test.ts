@@ -12,7 +12,7 @@ function reader(palette: Record<string, string>): (token: string) => string {
 describe("buildThemeColors", () => {
   const PALETTE = {
     "--background": "#101014", "--foreground": "#e8e8ea", "--muted-foreground": "#8a8a94",
-    "--card": "#16161c", "--accent": "#2a2a35", "--primary": "#7aa2f7", "--popover": "#16161c",
+    "--card": "#16161c", "--accent": "#2a2a35", "--primary": "#7aa2f7", "--primary-ink": "#4f7fe0", "--popover": "#16161c",
     "--border": "#2a2a35",
   };
   const read = reader(PALETTE);
@@ -22,7 +22,8 @@ describe("buildThemeColors", () => {
       "editor.background": "#101014",
       "editor.foreground": "#e8e8ea",
       "editorLineNumber.foreground": "#8a8a94",
-      "editorCursor.foreground": "#7aa2f7",
+      "editorCursor.foreground": "#4f7fe0", // the ink: a pale fill accent would be lost as a caret
+      "focusBorder": "#4f7fe0",
     });
   });
 

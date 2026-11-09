@@ -119,12 +119,25 @@ No workflow in this repository triggers on tags, so pushing one starts nothing.
 
 In this order. Each step depends on the one before it.
 
-1. **Bump the version, for a tag release.** Change the three version files (CONTRIBUTING.md,
-   "Bumping it"), and write the `CHANGELOG.md` entry in the same PR. Otherwise the tag and
-   `tauri.conf.json` disagree, and the `version` job refuses the run.
+1. **Write the `CHANGELOG.md` entry, and bump the version for a tag release.** Every release
+   needs an entry headed exactly `## [x.y.z] — YYYY-MM-DD` (an em dash, the publish date). **No
+   entry, no release:** the `version` job runs `changelog-cli.mjs check <version>` against the
+   source and fails in seconds when the entry is missing. For a tag release, change the three
+   version files (CONTRIBUTING.md, "Bumping it") in the same PR as the entry; otherwise the tag
+   and `tauri.conf.json` disagree, and the `version` job refuses the run.
 
-   A patch dispatch needs no bump. Its changelog entry can land before or after the build,
-   because the number is not known until the run starts: it is the next `run_number`.
+   A patch dispatch needs no bump, but its entry must name the version the run will produce:
+   `<major>.<minor>.<next run number>`. Read the last number with
+   `gh run list -R AlayaGear/gear-cadre-releases --workflow release.yml --limit 1 --json number`
+   and add one. Check the entry before dispatching:
+
+   ```sh
+   node packages/client/scripts/changelog-cli.mjs check <version>
+   ```
+
+   The same entry becomes the GitHub release notes, `latest.json`'s `notes`, the download site's
+   front page and changelog page, and the app's "What's new" dialog, so write it for users and
+   keep repo-relative links out of it.
 
    Draft the entry with:
 
@@ -193,18 +206,19 @@ Watch it with `gh run watch -R AlayaGear/gear-cadre-releases <run id>`. It takes
 
 ### Release notes
 
-The `Publish` step writes a fixed one-liner as the notes. After the run, replace the notes on
-**both** releases with the changelog entry. Both matter, because the alias is what the `latest`
-tag page shows:
+Nothing to do after the run. The workflow fills the notes of **both** releases (`v<version>` and
+the `latest` alias), `latest.json`'s `notes`, and the download site from the `CHANGELOG.md` entry
+(`changelog-cli.mjs notes <version>`), with the unsigned-build notice appended as a footer.
+
+A re-run of the same version rewrites them from the same entry, so a hand edit on the GitHub page
+does not survive one. To correct published notes, fix the entry and re-run, or for a typo apply the
+same text to both releases by hand:
 
 ```sh
+node packages/client/scripts/changelog-cli.mjs notes <version> > notes.md
 gh release edit v<version> -R AlayaGear/gear-cadre-releases --notes-file notes.md
 gh release edit latest     -R AlayaGear/gear-cadre-releases --notes-file notes.md
 ```
-
-The next publish overwrites the alias's notes. So does re-running or re-dispatching **the same
-version**, which rewrites the archive's notes too (`publish_to` edits an existing release), so
-redo this step after any re-run.
 
 Keep exploit detail out of security notes. Say that a fix is included, and name any mitigation for
 older builds.
@@ -269,11 +283,67 @@ older builds at sign-in.
 Raises that are decided but wait for a release. The release agent does them in after-step 5 of
 the checklist.
 
-None pending. The last one, 0.2.18 for device-key proof (#871, #903), moved in-tree after the
+- **0.3.0: key-binding proofs and the daemon identity challenge (#995 §1, §2).** 0.3.0 is the first
+  build that signs key-binding proofs over the `cadre-key-binding:v1:` transcript and challenges
+  the local daemon before sending its loopback token. Once 0.3.0 is published and both feeds serve
+  it, raise `MinClientVersion` in `services/api/internal/server/version.go` to `0.3.0`. That one
+  edit also makes `LegacyKeyProofRefused()` true, so the relay refuses the bare-nonce binding proof
+  (`KeyBindingProofSince`). In the same change, remove the client-side fallbacks that end with
+  that window: the bare-nonce retry in `withKeyBindingProof`
+  (`packages/transport/src/relay-client.ts`) and in `run_device_login`
+  (`crates/cadre-cli/src/verbs/pair.rs`), and the identity check's legacy boot-nonce path
+  (`judgeIdentity` in `packages/transport/src/identity.ts`, `verify_daemon_identity` in
+  `crates/cadre-transport/src/identity.rs`). Before you raise the floor, grep the relay's logs for
+  `legacy key proof accepted`: whatever still sends that line is what the raise will lock out.
+
+The last raise, 0.2.18 for device-key proof (#871, #903), moved in-tree after the
 0.2.18 release, and the hosted relay is redeployed from that tree with
 `CADRE_API_REQUIRE_KEY_PROOF=true` in the same deploy (recorded on #748). The switch and the floor move together,
 never the switch alone. Otherwise older desktop builds get a failed sign-in instead of an
 "update" message.
+
+## Release order for plugin schema changes
+
+A change to the plugin manifest schema (a new contribution kind such as `panelSection` or
+`panelView`, a new permission, any new manifest field) ships in three places on three schedules:
+the desktop client, the daemon, and the hosted plugin registry. Two orders matter.
+
+### The registry before any plugin that uses the new schema
+
+Deploy the hosted registry first. Publish a plugin that relies on the new schema only after that.
+(#1103)
+
+The registry validates every published manifest against the schema embedded in its own binary
+(`services/api/internal/registry/manifest.schema.json`, loaded by `manifest_schema.go`). There is
+no runtime override, so the registry accepts a new kind or permission only once it is **rebuilt and
+redeployed** from a `main` that has the change. Like the relay, it is deployed by hand.
+
+Skip this step and the refusal surfaces in the wrong place. `cadre plugin pack`, the daemon's
+loader, the embedded schema on `main` and the plugin repository's own CI all accept the package.
+The only failure is the publish step in the plugin repository's CI, which reports
+`manifest is invalid at /contributions/0/kind: ...` under a generic exit code. That is how
+`cadre.git-panel@0.1.0` was refused on 2026-10-01. Nothing reports which commit a deployed registry
+was built from, so check the deploy record before you publish, not the job status after.
+
+### A new contribution kind waits until no supported pair can differ
+
+The daemon does **not** filter its roster by what the requesting client understands: option 1 of
+#1122, a daemon-side "present but unloadable" report, is not implemented. So the rule is a
+scheduling one, as the plugin panel design's §3.2 states it (option 2; #1122):
+
+- A new contribution kind must not ship in a release while any supported client/daemon pair can
+  differ. It lands only once the relay fleet and the desktop release have no older peer in the
+  support window.
+- The pair that actually breaks is a newer daemon's roster reaching an older client. An older daemon
+  has no new kind to send, so a newer client reading it parses as before. The rule is stated over
+  both directions anyway, and this page keeps the spec's wording.
+- The local daemon ships inside the desktop app, so a local pair always matches. The pairs that can
+  differ are a client driving a **remote** machine over the relay, and a self-hosted relay's users
+  on older builds.
+- What breaking the rule costs depends on the client. Desktop 0.2.19 and later (#1101) read a roster
+  per entry: an unknown kind drops that contribution, and an entry it cannot read is listed under
+  *Not loaded* in the Store. A client older than 0.2.19 fails to parse the whole roster, and its
+  Store goes empty with no message.
 
 ## Rollback
 

@@ -320,7 +320,93 @@ fn bounded_detail(text: String) -> String {
     format!("{}{ELLIPSIS}", &text[..end])
 }
 
+/// The model family an id names, as far as its spelling says.
+///
+/// An aggregating proxy answers `GET /v1/models` with **every** model it routes — Claude, GPT,
+/// DeepSeek, Gemini, Kimi — on one endpoint that both engines are pointed at (#1373). Such a proxy
+/// can also *translate*: the reporter's cliproxyapi runs a GPT id through Claude Code and a Claude id
+/// through Codex, so the spelling is no verdict on whether an id works for an engine and nothing is
+/// dropped by it. It only decides **which ids a cap keeps** ([`endpoint_order`], and the harvest's
+/// ranked discovery) — and the client draws the menus in a section per vendor by the same rules (`packages/client/src/components/modelFamily.ts`, kept in step by the
+/// shared table in `packages/protocol/fixtures/model-families.json`). The rules, deliberately only
+/// for the families CADRE's own engines run:
+///
+/// - **Claude**: the id contains `claude` anywhere (`claude-opus-5`, `anthropic/claude-…`,
+///   `us.anthropic.claude-…`), or its last `/` segment is a bare Claude alias — `opus`, `sonnet` or
+///   `haiku`, alone or followed by a version (`sonnet-4.5`).
+/// - **OpenAI**: the last segment starts `gpt`, `chatgpt` or `codex`, or is an `o`-series reasoning
+///   id (`o3`, `o4-mini`) — `o` and digits, then nothing or a separator.
+/// - **Gemini**: the id contains `gemini`.
+///
+/// Everything else is `None`: not "some other vendor", just *unrecognised*.
+fn model_family(id: &str) -> Option<Vendor> {
+    let id = id.to_ascii_lowercase();
+    let last = id.rsplit('/').next().unwrap_or(&id);
+    // Bedrock spells the vendor namespace with a dot rather than a slash
+    // (`openai.gpt-oss-120b-1:0`). The namespace is stripped and the model part still classified,
+    // so `openai/text-embedding-3-small` stays unrecognised rather than becoming a Codex model.
+    let last = last.strip_prefix("openai.").unwrap_or(last);
+    let starts_word = |word: &str| {
+        last.strip_prefix(word).is_some_and(|rest| {
+            rest.is_empty()
+                || rest.starts_with(['-', '.', '_', ':', '@'])
+                || rest.starts_with(|c: char| c.is_ascii_digit())
+        })
+    };
+    if id.contains("claude") || ["opus", "sonnet", "haiku"].into_iter().any(starts_word) {
+        return Some(Vendor::Claude);
+    }
+    let o_series = last.strip_prefix('o').is_some_and(|rest| {
+        let digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        digits.len() < rest.len()
+            && (digits.is_empty() || digits.starts_with(['-', '.', '_', ':', '@']))
+    });
+    if o_series
+        || ["gpt", "chatgpt", "codex"]
+            .into_iter()
+            .any(|p| last.starts_with(p))
+    {
+        return Some(Vendor::Codex);
+    }
+    if id.contains("gemini") {
+        return Some(Vendor::Gemini);
+    }
+    None
+}
+
+/// Where an id sorts in `vendor`'s list: its own family first, then another engine's, then
+/// whatever the spelling does not name ([`model_family`]).
+fn family_rank(vendor: Vendor, id: &str) -> u8 {
+    match model_family(id) {
+        Some(family) if family == vendor => 0,
+        Some(_) => 1,
+        None => 2,
+    }
+}
+
+/// **An endpoint's whole answer, `vendor`'s own models first** (#1373).
+///
+/// Nothing is dropped: an aggregating proxy that translates serves another vendor's ids to this
+/// engine on purpose, and the owner's own proxy does exactly that, so a filter by spelling hid
+/// models that worked. A person who does not want one hides it from the GUI instead, per machine
+/// and engine. What the spelling still decides is **which ids a cap keeps** — a stable sort by
+/// [`family_rank`] runs before [`MAX_ENDPOINT_MODELS`], so the cap drops the cross-vendor tail
+/// rather than the engine's own models. (Discovery's own cap is ranked the same way; see
+/// `harvest_endpoint_half`.) It is not the order a menu shows: the catalog sorts its advertisement
+/// by id, and the client draws a section per vendor by its own copy of [`model_family`].
+fn endpoint_order(
+    vendor: Vendor,
+    models: &[crate::discovery::DiscoveredModel],
+) -> Vec<&crate::discovery::DiscoveredModel> {
+    let mut ordered: Vec<&crate::discovery::DiscoveredModel> = models.iter().collect();
+    ordered.sort_by_key(|model| family_rank(vendor, &model.id));
+    ordered
+}
+
 /// What an endpoint's answer becomes in the machine's model list.
+///
+/// **Every id it serves**, up to the cap, own vendor's first — see [`endpoint_order`], and #1373 for
+/// why nothing is filtered out.
 ///
 /// **The `default` sentinel is prepended**, so a vendor whose only list is its endpoint's still
 /// offers the spawn that pins nothing. It is the same row [`merge_default_rows`] adds, taken from
@@ -335,10 +421,12 @@ fn endpoint_models(vendor: Vendor, found: &crate::discovery::Discovered) -> Vec<
         .into_iter()
         .filter(|model| model.id == crate::paths::DEFAULT_MODEL_SENTINEL)
         .collect();
-    for model in found.models.iter().take(MAX_ENDPOINT_MODELS) {
-        if model.id == crate::paths::DEFAULT_MODEL_SENTINEL {
-            continue;
-        }
+    // The sentinel is skipped before the cap rather than counted against it.
+    for model in endpoint_order(vendor, &found.models)
+        .into_iter()
+        .filter(|model| model.id != crate::paths::DEFAULT_MODEL_SENTINEL)
+        .take(MAX_ENDPOINT_MODELS)
+    {
         out.push(MachineModel {
             vendor,
             id: model.id.clone(),
@@ -355,6 +443,41 @@ fn endpoint_models(vendor: Vendor, found: &crate::discovery::Discovered) -> Vec<
         });
     }
     out
+}
+
+/// The harvest note for an endpoint answer, and how many of its ids were listed.
+///
+/// It says how many of the listed ids do not name `vendor`'s own models, so a Claude list that
+/// holds `gpt-5` reads as the proxy's catalogue rather than as a mix-up — and where a cap (this
+/// module's or discovery's) cut the answer short, says that too.
+fn endpoint_note(
+    vendor: Vendor,
+    found: &crate::discovery::Discovered,
+    listed: &[MachineModel],
+) -> (String, usize) {
+    let not_sentinel = |id: &str| id != crate::paths::DEFAULT_MODEL_SENTINEL;
+    // Less the prepended `default`, which the endpoint did not serve.
+    let count = listed.iter().filter(|m| not_sentinel(&m.id)).count();
+    let served = found.models.iter().filter(|m| not_sentinel(&m.id)).count();
+    let others = listed
+        .iter()
+        .filter(|m| not_sentinel(&m.id) && family_rank(vendor, &m.id) > 0)
+        .count();
+    let mut note = format!("{count} from {}", found.endpoint);
+    if others > 0 {
+        note.push_str(&format!(
+            " ({others} not named as {} models, listed after those that are)",
+            vendor_wire_name(vendor)
+        ));
+    }
+    // Against what the endpoint *named*, not only what discovery kept: discovery caps the answer
+    // too, and a list it cut must say so. Less the sentinel, which is never listed as a model; it
+    // ranks last, so it is only ever cut once the cap has cut something real anyway.
+    let sentinel = usize::from(found.models.iter().any(|m| !not_sentinel(&m.id)));
+    if count < served.max(found.reported.saturating_sub(sentinel)) {
+        note.push_str(&format!(" (capped at {MAX_ENDPOINT_MODELS})"));
+    }
+    (note, count)
 }
 
 /// The catalog key prefix an endpoint's list is filed under: `endpoint:<redacted url>`.
@@ -514,8 +637,18 @@ async fn harvest_endpoint_half(
 ) -> Option<EndpointAnswer> {
     let (base_url, token) = providers.harvest_endpoint(vendor)?;
     let fingerprint = endpoint_fingerprint(&base_url, token.as_deref());
+    // Ranked so the discovery's own cap keeps this engine's models first (#1373), and the
+    // `default` sentinel — CADRE's own row, not one of the endpoint's — last.
+    let rank = |id: &str| {
+        if id == crate::paths::DEFAULT_MODEL_SENTINEL {
+            u8::MAX
+        } else {
+            family_rank(vendor, id)
+        }
+    };
     Some(
-        match crate::discovery::discover(transport, &base_url, token.as_deref()).await {
+        match crate::discovery::discover_ranked(transport, &base_url, token.as_deref(), &rank).await
+        {
             // The provider changed while this request was out (a profile switched during the fetch at
             // start): this answer is for an endpoint the machine no longer uses, so it files nothing and
             // cannot replace the list of the one it does.
@@ -531,8 +664,8 @@ async fn harvest_endpoint_half(
                 }
             }
             Ok(found) => {
-                let count = found.models.len();
-                let note = format!("{count} from {}", found.endpoint);
+                let listed = endpoint_models(vendor, &found);
+                let (note, count) = endpoint_note(vendor, &found, &listed);
                 // Keyed by the **redacted** URL, so nothing that could carry a credential enters a map
                 // whose keys are iterated for the advertisement. Replacing every other endpoint's list,
                 // so a switched profile does not leave the old gateway's ids in the menu.
@@ -540,7 +673,7 @@ async fn harvest_endpoint_half(
                     vendor,
                     ENDPOINT_KEY_PREFIX,
                     &format!("{ENDPOINT_KEY_PREFIX}{}", found.endpoint),
-                    endpoint_models(vendor, &found),
+                    listed,
                 ) {
                     persist_endpoint(providers.state_dir(), vendor, fingerprint, &found);
                     EndpointAnswer::Listed { note, count }
@@ -961,6 +1094,7 @@ pub struct RelayModelsHost {
     provider_cli: Option<Arc<crate::provider_cli::ProviderCliUpdater>>,
     /// Prompt enhancement (#1001), the same instance the local socket holds.
     prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
+    provider_accounts: Option<cadre_daemon::SessionManager>,
     role_for: crate::projects::ProjectRoleResolver,
     now: cadre_daemon_support::projects::Clock,
 }
@@ -994,6 +1128,7 @@ impl RelayModelsHost {
             provider_probe: None,
             provider_cli: None,
             prompt_enhancer: None,
+            provider_accounts: None,
             role_for,
             now,
         }
@@ -1035,6 +1170,13 @@ impl RelayModelsHost {
         self
     }
 
+    /// Private account controls use the same verified machine-owner role resolver.
+    #[must_use]
+    pub fn with_provider_accounts(mut self, manager: cadre_daemon::SessionManager) -> Self {
+        self.provider_accounts = Some(manager);
+        self
+    }
+
     /// Answer the provider CLI update pair from this updater -- see [`crate::provider_cli`].
     #[must_use]
     pub fn with_provider_cli(
@@ -1063,6 +1205,10 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
         self.inner.list_sessions()
     }
 
+    fn owns_session(&self, session_id: &str) -> bool {
+        self.inner.owns_session(session_id)
+    }
+
     fn subscribe_events(
         &self,
         handler: cadre_transport::EventHandler,
@@ -1082,6 +1228,24 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
             // other viewer of this machine is offered.
             let role = (self.role_for)(caller);
             let may_write = role == Some(cadre_protocol::generated::Role::Owner);
+            if crate::provider_account_controls::address(&command).is_some() {
+                if let Some(manager) = &self.provider_accounts {
+                    let state_dir = self.store.state_dir().to_path_buf();
+                    let manager = manager.clone();
+                    let now = Arc::clone(&self.now);
+                    let caller = caller.clone();
+                    tokio::spawn(async move {
+                        if let Some(event) = crate::provider_account_controls::answer(
+                            &state_dir, &manager, may_write, &*now, &command,
+                        )
+                        .await
+                        {
+                            caller.reply(event);
+                        }
+                    });
+                    return;
+                }
+            }
             // Owner only, decided here in the daemon whatever the client shows: an update ends
             // processes on this machine, including ones CADRE did not start.
             if let Some(updater) = &self.provider_cli {
@@ -1105,6 +1269,54 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                     }
                     _ => {}
                 }
+            }
+            // The import page's folder check (#1382), **owner only**: "does this path exist" is a
+            // question about the machine's disk that a share should not answer for any path a
+            // participant cares to name. Refused out loud, never dropped.
+            if let ClientCommand::ProjectVetFoldersCmd(cmd) = &command {
+                if !may_write {
+                    caller.reply(refusal(
+                        "only the machine's owner can check its folders",
+                        Some(cmd.request_id.clone()),
+                        &*self.now,
+                    ));
+                    return;
+                }
+                let cmd = cmd.clone();
+                let caller = caller.clone();
+                tokio::spawn(async move {
+                    if let Ok(event) =
+                        tokio::task::spawn_blocking(move || crate::folder_vet::answer(&cmd)).await
+                    {
+                        caller.reply(event);
+                    }
+                });
+                return;
+            }
+            // The environment check and its fixes (#1380), **owner only**: the check reads the
+            // owner's vendor files and probes the owner's network, and a fix writes to those files.
+            // `answer` refuses without the permit, out loud, so a non-owner is never left waiting.
+            if crate::environment::handles(&command) {
+                let executables = self
+                    .provider_executables
+                    .as_ref()
+                    .map(|read| read())
+                    .unwrap_or_default();
+                let env = crate::environment::EnvironmentContext::host(
+                    Some(self.store.state_dir()),
+                    &(self.advertised)().models,
+                    &executables,
+                );
+                let caller = caller.clone();
+                let now = Arc::clone(&self.now);
+                tokio::spawn(async move {
+                    if let Some(event) =
+                        crate::environment::answer(env, may_write, &*now, &command).await
+                    {
+                        caller.reply(event);
+                    }
+                });
+                return;
             }
             if let ClientCommand::MachineCodexDaemonRestartCmd(cmd) = &command {
                 let cmd = cmd.clone();
@@ -1135,7 +1347,12 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                         // Admitted synchronously, so a cancel queued behind it finds it; only the
                         // answer is spawned, for the probe's reason: a vendor turn must not stall
                         // this relay connection's other commands, the cancel among them.
-                        let answer = enhancer.begin(caller.connection_id(), cmd, may_enhance);
+                        let answer = enhancer.begin_with_native_account(
+                            caller.connection_id(),
+                            cmd,
+                            may_enhance,
+                            may_write,
+                        );
                         let caller = caller.clone();
                         tokio::spawn(async move {
                             caller.reply(answer.await);
@@ -1408,6 +1625,14 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
 
     fn handle_session_rotate_key(&self, event: cadre_protocol::generated::SessionRotateKeyEvent) {
         self.inner.handle_session_rotate_key(event);
+    }
+
+    fn refresh_archive_relay_wraps(&self, rotate: bool) {
+        self.inner.refresh_archive_relay_wraps(rotate);
+    }
+
+    fn seed_mentions(&self, session_id: &str, pending: std::collections::BTreeMap<String, i64>) {
+        self.inner.seed_mentions(session_id, pending);
     }
 
     fn handle_signal(&self, signal: cadre_protocol::generated::SignalMessage) {
@@ -3088,6 +3313,7 @@ mod tests {
         assert!(endpoint_ids(&first).is_empty());
         fetch_endpoint_models_at_start(&providers, &FakeEndpoint::serving(ENDPOINT_BODY), &first)
             .await;
+        // Every id it serves, `glm-5.3` included: a proxy may translate it for Claude (#1373).
         let served = vec![
             "claude-fable-5",
             "claude-fable-5-1",
@@ -3229,9 +3455,11 @@ mod tests {
             .map(|model| model.id)
             .collect();
         assert!(ids.contains(&"claude-fable-5-1".to_string()), "{ids:?}");
+        // Every family: a proxy that translates serves `glm-5.3` to Claude on purpose, and
+        // hiding an id is the person's choice, made in the GUI (#1373).
         assert!(
             ids.contains(&"glm-5.3".to_string()),
-            "every family, unfiltered: {ids:?}"
+            "every id the endpoint serves, unfiltered: {ids:?}"
         );
         // **The sentinel survives.** A successful harvest makes `merge_default_rows` skip the
         // floor, and the floor is where `default` comes from — so without this row an endpoint
@@ -3502,6 +3730,233 @@ mod tests {
         assert_eq!(
             models[1].origin,
             Some(cadre_protocol::generated::ModelOrigin::Endpoint)
+        );
+    }
+
+    fn discovered(ids: &[&str]) -> crate::discovery::Discovered {
+        crate::discovery::Discovered {
+            endpoint: "https://gw.example/v1/models".to_string(),
+            models: ids
+                .iter()
+                .map(|id| crate::discovery::DiscoveredModel {
+                    id: (*id).to_string(),
+                    label: None,
+                })
+                .collect(),
+            reported: ids.len(),
+        }
+    }
+
+    fn listed_ids(vendor: Vendor, ids: &[&str]) -> Vec<String> {
+        endpoint_models(vendor, &discovered(ids))
+            .into_iter()
+            .map(|model| model.id)
+            .filter(|id| id != crate::paths::DEFAULT_MODEL_SENTINEL)
+            .collect()
+    }
+
+    /// The spelling rules, one id at a time — including the near misses each rule must not catch.
+    ///
+    /// The table is shared with the client's `modelFamily` (which groups the menus by it), so the
+    /// two classifiers are checked against one list rather than two that could drift.
+    #[test]
+    fn a_model_id_is_read_for_the_family_it_names() {
+        let table: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../packages/protocol/fixtures/model-families.json"
+        ))
+        .expect("the shared table parses");
+        let cases = table["cases"].as_array().expect("a case list");
+        assert!(cases.len() > 20, "the shared table is the whole table");
+        for case in cases {
+            let id = case["id"].as_str().expect("an id");
+            let family = match case["family"].as_str() {
+                None => None,
+                Some("claude") => Some(Vendor::Claude),
+                Some("codex") => Some(Vendor::Codex),
+                Some("gemini") => Some(Vendor::Gemini),
+                Some(other) => panic!("{id}: unknown family {other}"),
+            };
+            assert_eq!(model_family(id), family, "{id}");
+        }
+    }
+
+    /// **#1373, as the owner settled it: an aggregating proxy's list is kept whole, grouped.** The
+    /// reported endpoint served Claude, GPT, DeepSeek, Gemini, Grok and Kimi ids to both engines,
+    /// and the proxy translates, so a cross-vendor id is usable. Each engine lists every one — its
+    /// own first, then the other engines', then the unrecognised — in the endpoint's order within
+    /// each group.
+    #[test]
+    fn an_aggregating_proxys_models_are_all_listed_own_vendor_first() {
+        let served = [
+            "claude-opus-5",
+            "gpt-5",
+            "deepseek-v3.2",
+            "gemini-2.5-pro",
+            "grok-4",
+            "anthropic/claude-sonnet-4.5",
+            "kimi-k2",
+            "o4-mini",
+        ];
+        assert_eq!(
+            listed_ids(Vendor::Claude, &served),
+            [
+                "claude-opus-5",
+                "anthropic/claude-sonnet-4.5",
+                "gpt-5",
+                "gemini-2.5-pro",
+                "o4-mini",
+                "deepseek-v3.2",
+                "grok-4",
+                "kimi-k2",
+            ]
+        );
+        assert_eq!(
+            listed_ids(Vendor::Codex, &served),
+            [
+                "gpt-5",
+                "o4-mini",
+                "claude-opus-5",
+                "gemini-2.5-pro",
+                "anthropic/claude-sonnet-4.5",
+                "deepseek-v3.2",
+                "grok-4",
+                "kimi-k2",
+            ]
+        );
+        assert_eq!(listed_ids(Vendor::Gemini, &served)[0], "gemini-2.5-pro");
+        assert_eq!(listed_ids(Vendor::Gemini, &served).len(), served.len());
+    }
+
+    /// An endpoint naming none of an engine's models — an alias-only gateway, a third party's own
+    /// Anthropic-compatible endpoint, a translating router — keeps everything it serves.
+    #[test]
+    fn an_endpoint_naming_no_model_of_the_engine_keeps_every_id() {
+        assert_eq!(
+            listed_ids(Vendor::Claude, &["fast", "smart"]),
+            ["fast", "smart"]
+        );
+        assert_eq!(
+            listed_ids(Vendor::Claude, &["deepseek-v3.2", "gpt-5", "kimi-k2"]),
+            ["gpt-5", "deepseek-v3.2", "kimi-k2"]
+        );
+        assert_eq!(
+            listed_ids(Vendor::Claude, &["gpt-5", "gemini-2.5-pro"]),
+            ["gpt-5", "gemini-2.5-pro"]
+        );
+        // The `default` sentinel an endpoint serves by name is CADRE's own row, not a second one.
+        assert_eq!(listed_ids(Vendor::Claude, &["default", "gpt-5"]), ["gpt-5"]);
+    }
+
+    /// The order runs **before** the cap, so an engine's own ids late in a long list survive it and
+    /// the cap drops the cross-vendor tail instead.
+    #[test]
+    fn the_own_vendor_order_runs_before_the_cap() {
+        let others: Vec<String> = (0..MAX_ENDPOINT_MODELS)
+            .map(|n| format!("claude-x-{n}"))
+            .collect();
+        let mut ids: Vec<&str> = others.iter().map(String::as_str).collect();
+        ids.push("gpt-5");
+        let listed = listed_ids(Vendor::Codex, &ids);
+        assert_eq!(listed.len(), MAX_ENDPOINT_MODELS);
+        assert_eq!(listed[0], "gpt-5");
+        assert_eq!(listed[1], "claude-x-0");
+        // The sentinel is not counted against the cap.
+        let mut with_default = vec!["default"];
+        with_default.extend(ids.iter().take(MAX_ENDPOINT_MODELS));
+        assert_eq!(
+            listed_ids(Vendor::Claude, &with_default).len(),
+            MAX_ENDPOINT_MODELS
+        );
+    }
+
+    /// The harvest note counts every id listed, and says how many do not name the engine's models.
+    #[tokio::test]
+    async fn the_harvest_note_counts_every_listed_id() {
+        let (providers, _dir) = store_with_profile("endpoint-note", "http://gw.example");
+        let catalog = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+        let answer = harvest_endpoint_half(
+            &providers,
+            &FakeEndpoint::serving(ENDPOINT_BODY),
+            &catalog,
+            Vendor::Claude,
+        )
+        .await;
+        let Some(EndpointAnswer::Listed { note, count }) = answer else {
+            panic!("the endpoint answered");
+        };
+        assert_eq!(count, 4);
+        assert!(note.starts_with("4 from "), "{note}");
+        assert!(
+            note.contains("(1 not named as claude models, listed after those that are)"),
+            "{note}"
+        );
+        assert!(!note.contains("capped"), "{note}");
+    }
+
+    /// **Through the real harvest path, an aggregator longer than the cap still lists the engine's
+    /// own models** (#1373): discovery caps the answer before `endpoint_models` sees it, so the
+    /// order has to reach discovery too — and the note says the answer was cut.
+    #[tokio::test]
+    async fn a_long_aggregators_own_vendor_ids_survive_discoverys_cap() {
+        let (providers, _dir) = store_with_profile("endpoint-ranked", "http://gw.example");
+        let catalog = cadre_adapter::models::ModelCatalog::with_stamp(|_| None);
+        let mut entries: Vec<String> = vec![r#"{"id":"default"}"#.to_string()];
+        entries.extend((0..MAX_ENDPOINT_MODELS).map(|n| format!(r#"{{"id":"gpt-x-{n}"}}"#)));
+        entries.push(r#"{"id":"claude-opus-5"}"#.to_string());
+        let body = format!(r#"{{"object":"list","data":[{}]}}"#, entries.join(","));
+        let answer = harvest_endpoint_half(
+            &providers,
+            &FakeEndpoint::serving(&body),
+            &catalog,
+            Vendor::Claude,
+        )
+        .await;
+        let Some(EndpointAnswer::Listed { note, count }) = answer else {
+            panic!("the endpoint answered");
+        };
+        assert_eq!(count, MAX_ENDPOINT_MODELS);
+        assert!(note.contains("capped"), "{note}");
+        let ids = endpoint_ids(&catalog);
+        assert!(
+            ids.contains(&"claude-opus-5".to_string()),
+            "the engine's own id was cut by the cap: {ids:?}"
+        );
+    }
+
+    /// A list the **cap** shortened says so.
+    #[test]
+    fn the_harvest_note_says_when_the_cap_cut_the_list() {
+        let ids: Vec<String> = (0..=MAX_ENDPOINT_MODELS)
+            .map(|n| format!("claude-x-{n}"))
+            .collect();
+        let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let found = discovered(&refs);
+        let listed = endpoint_models(Vendor::Claude, &found);
+        let (note, count) = endpoint_note(Vendor::Claude, &found, &listed);
+        assert_eq!(count, MAX_ENDPOINT_MODELS);
+        assert!(!note.contains("not named"), "{note}");
+        assert!(note.contains("capped"), "{note}");
+    }
+
+    /// Other OpenAI spellings sort with `gpt-5` in a Codex list, ahead of the Claude id.
+    #[test]
+    fn decorated_openai_ids_sort_beside_plain_ones() {
+        assert_eq!(
+            listed_ids(
+                Vendor::Codex,
+                &[
+                    "claude-opus-5",
+                    "gpt-5",
+                    "openai.gpt-oss-120b-1:0",
+                    "openai/o3:online",
+                ]
+            ),
+            [
+                "gpt-5",
+                "openai.gpt-oss-120b-1:0",
+                "openai/o3:online",
+                "claude-opus-5"
+            ]
         );
     }
 

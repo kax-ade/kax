@@ -564,4 +564,89 @@ describe("createRelayWsSocket", () => {
       void socket;
     });
   });
+
+  /**
+   * `resume()`: a phone back from the background must not wait out the heartbeat. Every case runs
+   * with a heartbeat and a backoff measured in minutes, so anything that happens inside the test's
+   * few seconds happened because `resume` made it happen.
+   */
+  describe("resume", () => {
+    const slow = { heartbeat: { intervalMs: 600_000, timeoutMs: 600_000 }, retry: { baseMs: 600_000, maxMs: 600_000 } };
+
+    it("severs a ready connection whose probe goes unanswered within the short deadline", async () => {
+      relay.on("connection", (connection) => {
+        connection.on("room", () => undefined); // a socket the OS killed while the page was asleep
+      });
+      const socket = await connected({ ...slow, retry: { baseMs: 5, maxMs: 20 } });
+
+      socket.resume?.(50);
+
+      await vi.waitFor(() => expect(tokens.length).toBe(2), { timeout: 3_000 });
+      expect(logs.some((line) => line.includes("no answer to the liveness probe in 50ms"))).toBe(true);
+    });
+
+    it("probes a ready connection and leaves it alone when it answers", async () => {
+      let probes = 0;
+      relay.on("connection", (connection) => {
+        connection.on("room", (_raw, ack) => { probes += 1; ack({ ok: true }); });
+      });
+      const socket = await connected(slow);
+
+      socket.resume?.(100);
+
+      // It did ask - the heartbeat would not have for ten minutes - and the answer kept it.
+      await vi.waitFor(() => expect(probes).toBe(1));
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(socket.connected).toBe(true);
+      expect(tokens).toHaveLength(1);
+    });
+
+    it("dials at once instead of waiting out the backoff", async () => {
+      let first = true;
+      relay.on("connection", (connection) => {
+        if (first) {
+          first = false;
+          setTimeout(() => connection.close(1001, "going away"), 10);
+        }
+      });
+      const socket = await connected(slow);
+      await vi.waitFor(() => expect(socket.connected).toBe(false), { timeout: 3_000 });
+      expect(tokens).toHaveLength(1); // the retry is now minutes away
+
+      socket.resume?.();
+
+      await vi.waitFor(() => expect(socket.connected).toBe(true), { timeout: 3_000 });
+      expect(tokens).toHaveLength(2);
+    });
+
+    it("abandons an attempt that was stuck when the page went to sleep and dials again", async () => {
+      let calls = 0;
+      const socket = open({
+        ...slow,
+        getToken: async () => {
+          calls += 1;
+          if (calls === 1) return new Promise<string>(() => undefined); // never answers
+          return "tok-fresh";
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(socket.connected).toBe(false);
+
+      socket.resume?.();
+
+      await vi.waitFor(() => expect(socket.connected).toBe(true), { timeout: 3_000 });
+      expect(calls).toBe(2);
+    });
+
+    it("does not reopen a connection the caller closed", async () => {
+      const socket = await connected(slow);
+      socket.disconnect();
+
+      socket.resume?.();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      expect(socket.connected).toBe(false);
+      expect(tokens).toHaveLength(1);
+    });
+  });
 });

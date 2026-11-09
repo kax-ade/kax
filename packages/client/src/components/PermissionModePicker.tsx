@@ -1,4 +1,4 @@
-import { ShieldAlert, ShieldCheck, ShieldQuestion } from "lucide-react";
+import { ShieldAlert, ShieldCheck, ShieldHalf, ShieldQuestion } from "lucide-react";
 import {
   PERMISSION_MODES,
   permissionModeSupported,
@@ -22,9 +22,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
  * read differently depending on which composer you happened to be looking at would be the exact
  * confusion the field exists to prevent.
  *
- * # Three rows, and the one that is missing is missing on purpose
+ * # Four rows, and the one that is missing is missing on purpose
  *
- * `ask` / `bypass` / `plan` — see {@link PermissionMode} in `@cadre/protocol`. There is no "reads
+ * `ask` / `auto` / `bypass` / `plan` — Codex desktop's Ask for approval, Approve for me and Full
+ * access for both vendors, with Claude's plan mode beside them (owner, 2026-10-24). See {@link PermissionMode} in `@cadre/protocol`. There is no "reads
  * only" or "edits in this folder", and that is not an oversight: both need a measured list of which
  * tools each vendor's gate actually sees, and a table guessed from the tool names a transcript
  * happens to show could either auto-approve a mutation or describe a mode that does nothing at all.
@@ -80,21 +81,33 @@ export function PermissionModePicker({
     The glyph carries the state as well as the tone does, because a reader who cannot tell the tones
     apart still has to be able to see that this session is not the ordinary one.
   */
-  const Icon = off ? ShieldAlert : known ? ShieldCheck : ShieldQuestion;
+  // "Approve for me" is neither: some requests are approved without a person, so it says so with a
+  // glyph of its own, without the destructive tone of nobody being asked at all.
+  const reviewed = current === "auto";
+  const Icon = off ? ShieldAlert : reviewed ? ShieldHalf : known ? ShieldCheck : ShieldQuestion;
   const label = (value: string): string =>
     value === "ask"
       ? t("session.permissions.ask")
-      : value === "bypass"
-        ? t("session.permissions.bypass")
-        : value === "plan"
-          ? t("session.permissions.plan")
-          : t("session.permissions.unknown", { mode: value });
+      : value === "auto"
+        ? t("session.permissions.auto")
+        : value === "bypass"
+          ? t("session.permissions.bypass")
+          : value === "plan"
+            ? t("session.permissions.plan")
+            : t("session.permissions.unknown", { mode: value });
   const detail = (value: string): string =>
     value === "ask"
       ? t("session.permissions.askDetail")
-      : value === "bypass"
-        ? t("session.permissions.bypassDetail")
-        : t("session.permissions.planDetail");
+      : value === "auto"
+        ? t("session.permissions.autoDetail")
+        : value === "bypass"
+          ? t("session.permissions.bypassDetail")
+          : t("session.permissions.planDetail");
+  /** Why a row is dead for this vendor: plan mode, or a reviewer, it does not have. */
+  const unsupportedWhy = (value: string, name: string): string =>
+    value === "auto"
+      ? t("session.permissions.autoUnsupported", { vendor: name })
+      : t("session.permissions.planUnsupported", { vendor: name });
 
   return (
     <Select
@@ -112,7 +125,9 @@ export function PermissionModePicker({
           disabledWhy
           ?? (off
             ? t("session.permissions.bypassWhy")
-            : known
+            : reviewed
+              ? t("session.permissions.autoWhy")
+              : known
               ? undefined
               : t("session.permissions.unknownDetail"))
         }
@@ -139,7 +154,7 @@ export function PermissionModePicker({
               description={
                 <span className="block text-xs text-muted-foreground">
                   {unsupported && vendor !== undefined
-                    ? t("session.permissions.planUnsupported", { vendor: providerLabel(vendor) })
+                    ? unsupportedWhy(value, providerLabel(vendor) ?? vendor)
                     : detail(value)}
                 </span>
               }

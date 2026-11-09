@@ -57,7 +57,8 @@ export type InjectionKind =
   | "local_command_caveat"
   | "local_command_stdout"
   | "interrupted"
-  | "agents_instructions";
+  | "agents_instructions"
+  | "reply_language";
 
 /** One removed span: what it was, and how much of the payload it accounted for. */
 export interface InjectedSpan {
@@ -91,6 +92,16 @@ interface Match extends InjectedSpan {
 const wrapped = (tag: string, anchored = false): RegExp =>
   new RegExp(`${anchored ? "^\\s*" : ""}<${tag}>[\\s\\S]*?<\\/${tag}>`, "g");
 
+/**
+ * The reply-language reminder CADRE's daemon appends to a turn when the sender pinned a reply
+ * language (#1383). The vendor writes the turn it received into its transcript, so an archive opened
+ * here would otherwise show the reminder under every message as though the person had typed it.
+ * Anchored to the end and to the reminder's own `Reply in ` wording, so a person quoting the tag
+ * elsewhere keeps their text; on a terminal binding it shares the message's line. Matches
+ * `crates/cadre-adapter/src/mirror/human_input.rs`.
+ */
+const REPLY_LANGUAGE_RULE: Rule = { kind: "reply_language", re: /<reply-language>Reply in [^<]*<\/reply-language>\s*$/g };
+
 const CLAUDE_RULES: readonly Rule[] = [
   { kind: "system_reminder", re: wrapped("system-reminder") },
   { kind: "task_notification", re: wrapped("task-notification") },
@@ -102,11 +113,12 @@ const CLAUDE_RULES: readonly Rule[] = [
   // keeps the open-ended tail from turning "[Request interrupted by user-facing timeout]" — a
   // sentence a person could plausibly open with — into a marker.
   { kind: "interrupted", re: /^[ \t]*\[Request interrupted by user(?![\w-])[^\]\n]*\][ \t]*(?:\r?\n|$)/g },
+  REPLY_LANGUAGE_RULE,
 ];
 
 // Anchored: Codex composes the turn as instructions-then-text, and all 31 observed dumps are the
 // payload's prefix. Nothing is lost by refusing to strip one from the middle of a person's message.
-const CODEX_RULES: readonly Rule[] = [{ kind: "agents_instructions", re: wrapped("agents-instructions", true) }];
+const CODEX_RULES: readonly Rule[] = [{ kind: "agents_instructions", re: wrapped("agents-instructions", true) }, REPLY_LANGUAGE_RULE];
 
 /**
  * The markup Claude Code writes when the human runs a slash command. It is not injected *context*

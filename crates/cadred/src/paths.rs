@@ -2237,6 +2237,13 @@ pub fn migrate_user_config(config_dir: &Path) -> Option<Account> {
         display_name: user.display_name,
         ..Default::default()
     };
+    // A record already sits at this id but did not parse (`read_accounts` skipped it, which is how
+    // the store looked empty). It may be a signed-out record or a later key; overwriting it with
+    // `user.json` would resurrect an identity or replace a decryption key. Leave it for the
+    // unreadable-account refusals to report. (Raised by an independent review, #203.)
+    if account_path(config_dir, &account.account_id).exists() {
+        return None;
+    }
     if let Err(err) = append_account(config_dir, &account) {
         // Returned anyway, and that is the point: [`resolve_account`] uses this value when
         // `accounts/` is empty, so a machine whose disk refused the write keeps working as the
@@ -2293,6 +2300,29 @@ pub enum AccountRefusal {
     /// not be reported as corrupt, and must not be silently replaced by whichever other identity
     /// happens to be readable.
     ActiveAccountSignedOut { account_id: String },
+    /// `--account <id>` named an id this machine does not hold. Never answered by falling back to
+    /// the active account: the operator asked for one identity by name, and acting as another would
+    /// be the exact substitution the flag exists to prevent.
+    NoSuchAccount {
+        account_id: String,
+        account_ids: Vec<String>,
+    },
+    /// `--account <id>` named an account that has been signed out. Its record stays on disk as the
+    /// home of a decryption key ([`Account::signed_out`]), so "no such account" would be untrue.
+    NamedAccountSignedOut { account_id: String },
+    /// `--account <id>` named an account whose file is present but does not parse.
+    NamedAccountUnreadable { account_id: String },
+    /// `--account <id>` and a relay URL that is not that account's relay.
+    ///
+    /// An account is bound to exactly one relay (#203's flat model), so this pair names two
+    /// different identities' worth of intent. Refused rather than answered with the account's own
+    /// relay or with the URL: either guess would send one account's credential somewhere the
+    /// operator did not ask for it to go.
+    AccountRelayMismatch {
+        account_id: String,
+        account_relay_url: String,
+        relay_url: String,
+    },
 }
 
 impl std::fmt::Display for AccountRefusal {
@@ -2301,7 +2331,7 @@ impl std::fmt::Display for AccountRefusal {
             Self::NotSignedIn => write!(f, "error: no account is signed in on this machine\n  sign in first:  cadre login <relay-url>"),
             Self::AmbiguousRelay { relay_url, account_ids } => write!(
                 f,
-                "error: this machine holds {} accounts on {relay_url}, so it is not clear which one to act as\n  accounts:  {}\n  pick one by its id once `--account` lands; until then sign out of the ones you are not using",
+                "error: this machine holds {} accounts on {relay_url}, so it is not clear which one to act as\n  accounts:  {}\n  pick one by its id:  --account <account-id>",
                 account_ids.len(),
                 account_ids.join(", ")
             ),
@@ -2315,8 +2345,25 @@ impl std::fmt::Display for AccountRefusal {
             ),
             Self::ActiveAccountGone { account_id, account_ids } => write!(
                 f,
-                "error: the active account {account_id} is no longer on this machine\n  accounts:  {}\n  choose one with `cadre login <relay-url>`",
+                "error: the active account {account_id} is no longer on this machine\n  accounts:  {}\n  pick one by its id:  --account <account-id>\n  or make one active:  cadre login <relay-url>",
                 account_ids.join(", ")
+            ),
+            Self::NoSuchAccount { account_id, account_ids } => write!(
+                f,
+                "error: this machine holds no account {account_id}\n  accounts:  {}\n  list them with:  cadre accounts list",
+                if account_ids.is_empty() { "none".to_string() } else { account_ids.join(", ") }
+            ),
+            Self::NamedAccountSignedOut { account_id } => write!(
+                f,
+                "error: account {account_id} has been signed out on this machine\n  its keys are kept so its archives stay readable\n  sign in again:  cadre login <relay-url>"
+            ),
+            Self::NamedAccountUnreadable { account_id } => write!(
+                f,
+                "error: account {account_id} is on disk but could not be read\n  it may be corrupt or half-written\n  sign in again to replace it:  cadre login <relay-url>"
+            ),
+            Self::AccountRelayMismatch { account_id, account_relay_url, relay_url } => write!(
+                f,
+                "error: account {account_id} belongs to {account_relay_url}, not to {relay_url}\n  an account is bound to one relay; drop the relay URL, or name an account on {relay_url}"
             ),
         }
     }
@@ -2428,6 +2475,93 @@ pub fn resolve_account(
     }
 }
 
+/// [`resolve_account`], with an explicit `--account <id>` taking precedence over everything.
+///
+/// `account` is an [`Account::account_id`] — the file name `cadre accounts list` prints — matched
+/// exactly. `None` is [`resolve_account`] unchanged, so a verb that grows the flag behaves as it
+/// did for everyone who does not pass it.
+///
+/// # What a named account changes
+///
+/// * **The active pointer is not consulted.** That is the point of naming one: a CLI invocation
+///   resolves its identity **once**, here, and carries the [`Account`] it got for the rest of its
+///   life, so the desktop app moving the pointer mid-command cannot move the command (#203 §A,
+///   "account context rides on the request").
+/// * **Nothing falls back.** A missing, signed-out or unreadable named account is its own refusal.
+///   [`resolve_account`]'s fallbacks exist to keep a machine with one obvious identity working;
+///   somebody who typed an id has told us which identity, and a different one is never the answer.
+/// * **A relay URL must agree.** Without `--account` an unmatched URL is a pure override (A9),
+///   because that is what `--relay` always meant. With it, the URL either names the account's own
+///   relay or the pair is refused -- see [`AccountRefusal::AccountRelayMismatch`].
+///
+/// # Errors
+///
+/// [`AccountRefusal`], which `Display`s as the message the operator should see.
+pub fn resolve_named_account(
+    config_dir: &Path,
+    account: Option<&str>,
+    relay_url_override: Option<&str>,
+) -> Result<Account, AccountRefusal> {
+    let Some(wanted) = account else {
+        return resolve_account(config_dir, relay_url_override);
+    };
+    // The same first step as `resolve_account`, for its reason: a machine that has never seen
+    // `accounts/` must be able to name the account its `user.json` becomes.
+    let legacy = migrate_user_config(config_dir);
+    let on_disk = read_accounts(config_dir);
+    let found = on_disk
+        .iter()
+        .find(|a| a.account_id == wanted)
+        .cloned()
+        // `migrate_user_config` hands back an identity it could not persist; it is still this
+        // machine's, so naming it works exactly as resolving it without a name does.
+        .or_else(|| legacy.filter(|a| a.account_id == wanted && on_disk.is_empty()));
+    let account = match found {
+        Some(account) if account.signed_out => {
+            return Err(AccountRefusal::NamedAccountSignedOut {
+                account_id: wanted.to_string(),
+            })
+        }
+        Some(account) => account,
+        // Only an id that could be a file name is looked up on disk. `wanted` is operator input,
+        // and `account_path` joins it: `../x` must read as "no such account", not probe a path.
+        None if is_plain_id(wanted) && account_path(config_dir, wanted).exists() => {
+            return Err(AccountRefusal::NamedAccountUnreadable {
+                account_id: wanted.to_string(),
+            })
+        }
+        None => {
+            return Err(AccountRefusal::NoSuchAccount {
+                account_id: wanted.to_string(),
+                account_ids: on_disk
+                    .iter()
+                    .filter(|a| a.is_signed_in())
+                    .map(|a| a.account_id.clone())
+                    .collect(),
+            })
+        }
+    };
+    if let Some(relay_url) = relay_url_override {
+        if !same_relay_url(&account.relay_url, relay_url) {
+            return Err(AccountRefusal::AccountRelayMismatch {
+                account_id: account.account_id,
+                account_relay_url: account.relay_url,
+                relay_url: relay_url.to_string(),
+            });
+        }
+    }
+    Ok(account)
+}
+
+/// Whether `id` is safe to join onto `accounts/` as a file stem: non-empty, and nothing but ASCII
+/// letters, digits, `-` and `_`. Every id [`account_id_for`] mints passes.
+fn is_plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// `~/.cadre/plugins.json` — which bundled plugins are enabled on this machine.
 ///
 /// Its own file rather than a section of `config.json`, for the reason [`providers_path`] gives for
@@ -2449,8 +2583,8 @@ pub fn plugins_path(state_dir: &Path) -> PathBuf {
 /// present is harmless to leave here: it is simply absent from `machine.plugins.result` the next
 /// time it is joined against the roster, rather than a stale key the roster has to explain.
 ///
-/// Every plugin starts **disabled**: an id absent from `enabled` — including every id, on a machine
-/// that has never written this file — is off. That is why the type has no separate "unset" state.
+/// An id absent from `enabled` is off. Startup migrations seed Core, Git/GitHub and the built-in
+/// providers once; their version stamps preserve later Disable choices.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub struct StoredPlugins {
     #[serde(default)]
@@ -2464,6 +2598,13 @@ pub struct StoredPlugins {
     /// ran before they were plugins.
     #[serde(default)]
     pub provider_split_version: u8,
+    /// `1` once [`migrate_git_default`] has run: the built-in git section was removed in favour of
+    /// the `cadre.git-panel` plugin, so Git (and GitHub with it) was turned on everywhere once.
+    #[serde(default)]
+    pub git_default_version: u8,
+    /// `1` once [`migrate_core_default`] has enabled the bundled session overview.
+    #[serde(default)]
+    pub core_default_version: u8,
     #[serde(default)]
     pub enabled: std::collections::BTreeSet<String>,
     /**
@@ -2639,6 +2780,38 @@ pub fn set_plugin_enabled(
         }
         Ok(true)
     })
+}
+
+/// Individual packaged-skill preferences; missing means all are enabled. Malformed state is an
+/// error so callers can fail closed rather than silently undoing a person's disable choices.
+///
+/// # Errors
+/// An unreadable or malformed existing file.
+pub fn read_disabled_skills(
+    state_dir: &Path,
+) -> std::io::Result<std::collections::BTreeSet<String>> {
+    Ok(read_plugin_json(&state_dir.join("agent-skills.json"))?.unwrap_or_default())
+}
+
+/// Change exactly one stable package/name key under the same cross-process lock as plugin writes.
+///
+/// # Errors
+/// An unreadable existing preference file or a failed atomic write.
+pub fn set_skill_enabled(
+    state_dir: &Path,
+    plugin: &str,
+    skill: &str,
+    enabled: bool,
+) -> std::io::Result<()> {
+    let _guard = lock_plugin_writes(state_dir)?;
+    let mut disabled = read_disabled_skills(state_dir)?;
+    let key = format!("{plugin}/{skill}");
+    if enabled {
+        disabled.remove(&key);
+    } else {
+        disabled.insert(key);
+    }
+    publish_json(&state_dir.join("agent-skills.json"), &disabled, true)
 }
 
 /// Turn one plugin on or off **and record that any pending permission question is answered**.
@@ -2912,6 +3085,33 @@ pub fn migrate_forge_split(state_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Turn the Git plugin on, once, on every machine -- and GitHub with it where Git was not on yet.
+///
+/// The Summary card's built-in git section was deleted for `cadre.git-panel`'s (#1226), but the
+/// plugin was never turned on by default, so every machine that had not enabled it by hand lost
+/// git from the card altogether (#1157, #1103's "flip the default"). The owner decided the plugin
+/// joins the enabled set (2026-10-01). GitHub follows the forge split's rule -- it is on wherever
+/// Git is -- but only where this turns Git on: a machine that already had Git and later turned
+/// GitHub off keeps it off. Either one left waiting on a permission answer is not turned on.
+/// Guarded by its own version, so turning Git off afterwards holds.
+pub fn migrate_git_default(state_dir: &Path) -> std::io::Result<()> {
+    update_enabled_plugins(state_dir, |stored| {
+        if stored.git_default_version >= 1 {
+            return Ok(false);
+        }
+        // A package holding an unanswered permission question stays off: §5.3 leaves that answer to
+        // the person, and a migration must not give it for them.
+        let pending = |id: &str| stored.awaiting_permission_answer.contains_key(id);
+        let (git, github) = (pending("cadre.git-panel"), pending("cadre.github"));
+        if !git && stored.enabled.insert("cadre.git-panel".into()) && !github {
+            stored.enabled.insert("cadre.github".into());
+        }
+        stored.git_default_version = 1;
+        Ok(true)
+    })?;
+    Ok(())
+}
+
 /// Turn the built-in provider plugins on, once (spec 2026-10-15 "Built-in provider plugins").
 ///
 /// **On every machine, new or old.** Unlike the forge split, which enabled GitHub only where Git
@@ -2927,6 +3127,21 @@ pub fn migrate_provider_split(state_dir: &Path) -> std::io::Result<()> {
             stored.enabled.insert(id.to_string());
         }
         stored.provider_split_version = 1;
+        Ok(true)
+    })?;
+    Ok(())
+}
+
+/// Enable Core's session overview once, preserving later disables and pending permission answers.
+pub fn migrate_core_default(state_dir: &Path) -> std::io::Result<()> {
+    update_enabled_plugins(state_dir, |stored| {
+        if stored.core_default_version >= 1 {
+            return Ok(false);
+        }
+        if !stored.awaiting_permission_answer.contains_key("cadre.core") {
+            stored.enabled.insert("cadre.core".into());
+        }
+        stored.core_default_version = 1;
         Ok(true)
     })?;
     Ok(())
@@ -3393,7 +3608,7 @@ mod tests {
     fn two_processes_do_not_lose_each_others_plugin_toggle() {
         let dir = temp_dir("plugin-cross-process");
         let marker = dir.join("child-read");
-        let mut command = std::process::Command::new(std::env::current_exe().expect("test binary"));
+        let mut command = cadre_process::command(std::env::current_exe().expect("test binary"));
         command
             .args([
                 "--exact",
@@ -4792,6 +5007,181 @@ mod tests {
             std::fs::read_to_string(installed_plugins_index_path(&dir)).unwrap(),
             "{",
             "and leaves the broken file as it found it"
+        );
+    }
+
+    // ---- `--account` (#203 SA acceptance: "resolve an account explicitly") ----
+
+    #[test]
+    fn naming_an_account_selects_it_over_the_active_pointer() {
+        let dir = temp_dir("named-over-pointer");
+        let a = account("aaa", "https://r", "ua");
+        let b = account("bbb", "https://r", "ub");
+        append_account(&dir, &a).expect("a");
+        append_account(&dir, &b).expect("b");
+        write_active_account_id(&dir, "aaa").expect("pointer");
+        assert_eq!(
+            resolve_named_account(&dir, Some("bbb"), None),
+            Ok(b.clone())
+        );
+        // Two accounts on one relay: the relay alone is refused, the relay plus a name is not.
+        assert!(matches!(
+            resolve_named_account(&dir, None, Some("https://r")),
+            Err(AccountRefusal::AmbiguousRelay { .. })
+        ));
+        assert_eq!(
+            resolve_named_account(&dir, Some("bbb"), Some("https://r/")),
+            Ok(b),
+            "the account's own relay, spelled with a trailing slash, agrees"
+        );
+    }
+
+    #[test]
+    fn no_account_named_is_resolve_account_unchanged() {
+        let dir = temp_dir("named-none");
+        let a = account("aaa", "https://r", "ua");
+        append_account(&dir, &a).expect("a");
+        append_account(&dir, &account("bbb", "https://r2", "ub")).expect("b");
+        write_active_account_id(&dir, "aaa").expect("pointer");
+        assert_eq!(
+            resolve_named_account(&dir, None, None),
+            resolve_account(&dir, None)
+        );
+        assert_eq!(resolve_named_account(&dir, None, None), Ok(a));
+    }
+
+    /// The acceptance case "the active account file is missing": with a name it does not matter,
+    /// and without one a machine holding several accounts refuses and says how to pick.
+    #[test]
+    fn a_missing_active_pointer_is_irrelevant_once_an_account_is_named() {
+        let dir = temp_dir("named-no-pointer");
+        append_account(&dir, &account("aaa", "https://r", "ua")).expect("a");
+        let b = account("bbb", "https://r2", "ub");
+        append_account(&dir, &b).expect("b");
+        let refusal = resolve_named_account(&dir, None, None).expect_err("ambiguous");
+        assert!(
+            refusal.to_string().contains("--account <account-id>"),
+            "the refusal names the flag that resolves it: {refusal}"
+        );
+        assert_eq!(resolve_named_account(&dir, Some("bbb"), None), Ok(b));
+    }
+
+    #[test]
+    fn naming_a_signed_out_account_refuses_and_never_falls_back() {
+        let dir = temp_dir("named-signed-out");
+        append_account(&dir, &account("aaa", "https://r", "gone")).expect("a");
+        append_account(&dir, &account("bbb", "https://r2", "stays")).expect("b");
+        sign_out_account(&dir, "https://r", "gone").expect("sign out");
+        let refusal = resolve_named_account(&dir, Some("aaa"), None).expect_err("signed out");
+        assert_eq!(
+            refusal,
+            AccountRefusal::NamedAccountSignedOut {
+                account_id: "aaa".into()
+            }
+        );
+        assert!(refusal.to_string().contains("signed out"), "{refusal}");
+    }
+
+    #[test]
+    fn naming_an_account_this_machine_does_not_hold_lists_the_ones_it_does() {
+        let dir = temp_dir("named-missing");
+        append_account(&dir, &account("aaa", "https://r", "ua")).expect("a");
+        write_active_account_id(&dir, "aaa").expect("pointer");
+        assert_eq!(
+            resolve_named_account(&dir, Some("zzz"), None),
+            Err(AccountRefusal::NoSuchAccount {
+                account_id: "zzz".into(),
+                account_ids: vec!["aaa".into()],
+            }),
+            "the active account is not a fallback for a name that does not exist"
+        );
+        // Operator input is never joined onto the store as a path.
+        assert!(matches!(
+            resolve_named_account(&dir, Some("../accounts/aaa"), None),
+            Err(AccountRefusal::NoSuchAccount { .. })
+        ));
+    }
+
+    #[test]
+    fn naming_a_corrupt_account_refuses_as_unreadable() {
+        let dir = temp_dir("named-corrupt");
+        append_account(&dir, &account("aaa", "https://r", "ua")).expect("a");
+        std::fs::write(account_path(&dir, "bbb"), "{ not json").expect("corrupt");
+        assert_eq!(
+            resolve_named_account(&dir, Some("bbb"), None),
+            Err(AccountRefusal::NamedAccountUnreadable {
+                account_id: "bbb".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_named_account_and_another_relay_are_refused_as_a_mismatch() {
+        let dir = temp_dir("named-mismatch");
+        append_account(&dir, &account("aaa", "https://r", "ua")).expect("a");
+        assert_eq!(
+            resolve_named_account(&dir, Some("aaa"), Some("https://elsewhere")),
+            Err(AccountRefusal::AccountRelayMismatch {
+                account_id: "aaa".into(),
+                account_relay_url: "https://r".into(),
+                relay_url: "https://elsewhere".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_legacy_user_json_can_be_named_by_the_id_it_migrates_to() {
+        let dir = temp_dir("named-legacy");
+        write_user_config(
+            &dir,
+            &UserConfig {
+                relay_url: "https://r".into(),
+                user_id: "u".into(),
+                public_key: "pk".into(),
+                secret_key: "sk".into(),
+                display_name: "n".into(),
+            },
+        )
+        .expect("user.json");
+        let id = account_id_for("https://r", "u");
+        assert_eq!(
+            resolve_named_account(&dir, Some(&id), None)
+                .expect("migrated")
+                .user_id,
+            "u"
+        );
+    }
+
+    /// Raised by an independent review: the only account file is corrupt and `user.json` is still
+    /// on disk. Migration must not overwrite the corrupt record with the legacy credential, or
+    /// naming that account would succeed as whatever `user.json` held.
+    #[test]
+    fn migration_never_overwrites_an_unreadable_record_at_the_legacy_id() {
+        let dir = temp_dir("migrate-corrupt");
+        write_user_config(
+            &dir,
+            &UserConfig {
+                relay_url: "https://r".into(),
+                user_id: "u".into(),
+                public_key: "pk".into(),
+                secret_key: "sk".into(),
+                display_name: "n".into(),
+            },
+        )
+        .expect("user.json");
+        let id = account_id_for("https://r", "u");
+        std::fs::create_dir_all(accounts_dir(&dir)).expect("dir");
+        std::fs::write(account_path(&dir, &id), "{ half-written").expect("corrupt");
+        assert_eq!(
+            resolve_named_account(&dir, Some(&id), None),
+            Err(AccountRefusal::NamedAccountUnreadable {
+                account_id: id.clone()
+            })
+        );
+        assert_eq!(
+            std::fs::read_to_string(account_path(&dir, &id)).expect("kept"),
+            "{ half-written",
+            "the corrupt record is left for the operator, not replaced"
         );
     }
 }

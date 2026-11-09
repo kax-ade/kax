@@ -12,7 +12,7 @@
 //! capability, only forget to offer one — which is the safe direction, and the direction the
 //! TypeScript's optional-property model also errs in.
 
-use cadre_protocol::lifecycle::InterruptOutcome;
+use cadre_protocol::lifecycle::{InterruptOutcome, SteerOutcome};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -95,6 +95,10 @@ pub struct SpawnOptions {
     /// replacing it. Handing a child a bare `{ANTHROPIC_BASE_URL}` strips `PATH` and its
     /// credentials.
     pub env: std::collections::BTreeMap<String, String>,
+    /// A daemon-owned native account home is in `env`. Remove inherited provider auth/endpoint
+    /// selectors before launching, and force Codex's credential store to that home's file.
+    /// This is internal launch policy, never a passthrough argument from a binding.
+    pub isolated_provider_account: bool,
     pub mcp_servers: std::collections::BTreeMap<String, McpServerConfig>,
     /// The **vendor's** permission mode for this session, and only ever one CADRE's own gate
     /// cannot produce — `plan`.
@@ -104,11 +108,17 @@ pub struct SpawnOptions {
     /// which leaves the CLI in its own default and CADRE's gate the only thing answering
     /// permissions.
     ///
-    /// **`ask` and `bypass` never arrive here.** They are the daemon's own gate policy, applied to
-    /// a request before any adapter sees it; passing `bypassPermissions` to the CLI instead would
-    /// make it answer permissions itself, which is the state
-    /// `crate::claude_host::session`'s `gate_disabled_report` exists to shout about.
+    /// **`ask` and `bypass` never arrive here.** They are the daemon's own gate policy; `bypass`
+    /// reaches an adapter as [`Self::bypass_approvals`] instead, which a driver may act on.
     pub permission_mode: Option<String>,
+    /// The session is in CADRE's no-approval mode: the daemon's gate will answer every permission
+    /// request with allow (#1417).
+    ///
+    /// A driver whose vendor can skip asking **may** launch it that way, so no request is raised at
+    /// all — Claude starts in `bypassPermissions`. One that cannot ignores this, and the daemon's
+    /// gate answers each request as it always did. Questions (`AskUserQuestion`) are not
+    /// permissions and still reach a person either way.
+    pub bypass_approvals: bool,
     /// Terminal size for a `pty` binding (design §7.3). Ignored by every other mode. Typed for the
     /// same reason `model` is: the daemon reasons about it, since a size change is a rebind.
     pub cols: Option<u16>,
@@ -125,6 +135,44 @@ pub struct SpawnOptions {
     /// Codex skill root. Claude loads it as a local plugin, Codex as an extra skill root; a driver
     /// with no skill mechanism ignores it. Only the daemon sets it, and only to a directory it wrote.
     pub skills_dir: Option<std::path::PathBuf>,
+    /// Which calls of an [`Self::mcp_servers`] server may run **without asking**, by server: the
+    /// calls that only read ([`AutoAllow`]). A driver lets those through and asks for every other
+    /// call of that server as the session's permission mode says; a server absent from this map is
+    /// the vendor's own default. Only the daemon sets it, and only for a server it injected
+    /// (`cadred::computer_use`).
+    pub auto_allowed_tools: std::collections::BTreeMap<String, AutoAllow>,
+    /// The session has the daemon's computer-use server, so a vendor's own computer use is
+    /// switched off for it: one set of screen tools, all behind the same permission rules. Only the
+    /// daemon sets it.
+    pub replaces_vendor_computer_use: bool,
+}
+
+/// The calls of one MCP server that only read, so may run without asking.
+///
+/// A tool is not enough to decide that: a screenshot tool that also takes an output path writes a
+/// file, and a permissions check that also takes `prompt` opens a system dialog. So a listed tool
+/// runs unasked only when the call sets none of `unless_args` -- an argument counts as set when it
+/// is present and neither `null` nor `false`. Arguments that are not a JSON object cannot be checked
+/// at all, so they ask: this fails closed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoAllow {
+    pub tools: Vec<String>,
+    pub unless_args: Vec<String>,
+}
+
+impl AutoAllow {
+    /// Whether a call of `tool` with `input` may run without asking.
+    #[must_use]
+    pub fn allows(&self, tool: &str, input: &Value) -> bool {
+        input.is_object()
+            && self.tools.iter().any(|listed| listed == tool)
+            && !self.unless_args.iter().any(|arg| {
+                input
+                    .get(arg)
+                    .is_some_and(|value| !value.is_null() && value != &Value::Bool(false))
+            })
+    }
 }
 
 impl SpawnOptions {
@@ -348,6 +396,16 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// A turn from a client, typed or sent into the agent on the user's behalf.
     async fn send(&self, text: &str) -> Result<(), AdapterError>;
 
+    /// An internal vision turn with exact inline PNG bytes. Unsupported drivers must refuse;
+    /// converting a capture to a text path or caption would misrepresent what the model saw.
+    /// The caller retains custody of the images and must bound and authorize the paid turn.
+    async fn send_pngs(&self, text: &str, images: &[&[u8]]) -> Result<(), AdapterError> {
+        let _ = (text, images);
+        Err(AdapterError::BadRequest(
+            "this adapter cannot submit inline PNG image inputs".into(),
+        ))
+    }
+
     /// Answer a pending `permission_request`.
     async fn respond_permission(
         &self,
@@ -377,6 +435,36 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         let _ = (request_id, answer);
         Err(AdapterError::Other(
             "this agent has no way to be asked a question, so an answer has nowhere to go".into(),
+        ))
+    }
+
+    /// Explicit context operations default to a refusal on unsupported adapters.
+    fn can_compact(&self) -> bool {
+        false
+    }
+    fn can_read_quota(&self) -> bool {
+        false
+    }
+    async fn compact(&self) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "this agent cannot compact context".into(),
+        ))
+    }
+    /// Check the caller's current authority at the adapter's dispatch boundary.
+    async fn compact_authorized(
+        &self,
+        authorized: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), AdapterError> {
+        if !authorized() {
+            return Err(AdapterError::Other(
+                "context operation is no longer authorized".into(),
+            ));
+        }
+        self.compact().await
+    }
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, AdapterError> {
+        Err(AdapterError::Other(
+            "this agent cannot report provider quota".into(),
         ))
     }
 
@@ -469,6 +557,14 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// End the session.
     async fn stop(&self) -> Result<(), AdapterError>;
 
+    /// Wait for an observed operating-system child exit. A kill request or event EOF is not
+    /// evidence. Drivers without a reaper fail closed.
+    async fn wait_for_exit(&self) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "the adapter cannot confirm native process exit".into(),
+        ))
+    }
+
     /// Whether `scope: session` means anything to this agent — i.e. whether "allow, and stop
     /// asking" really persists a rule.
     ///
@@ -502,12 +598,10 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
     /// Put the *vendor* in a permission mode, without restarting the process.
     ///
     /// **Only ever called for a mode CADRE's own gate cannot produce**, which today means `plan`
-    /// alone. `ask` and `bypass` are answered by the daemon before a request ever reaches an
-    /// adapter (`crates/cadre-daemon`'s gate), so they never arrive here — and they must not,
-    /// because handing the CLI a permissive mode is what makes it answer tool permissions itself
-    /// and leaves CADRE's gate silent. That state has an error event of its own (raised by
-    /// `crate::claude_host::session`'s `gate_disabled_report`) precisely so it is never entered
-    /// quietly.
+    /// and the `default` that leaves it. `ask` and `bypass` arrive through
+    /// [`AgentSession::set_approvals_bypassed`] instead, so the driver — not the daemon — decides
+    /// whether its vendor can skip asking. A permissive mode the CLI resolved *without* CADRE asking
+    /// has an error event of its own (`crate::claude_host::session`'s `gate_disabled_report`).
     ///
     /// `Err` when this session cannot, for [`AgentSession::set_model`]'s reason and with a sharper
     /// edge: a picker left sitting on `plan` over a session that is not planning is a lie about
@@ -517,6 +611,18 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         Err(AdapterError::Other(
             "this session cannot change the vendor's permission mode in place".into(),
         ))
+    }
+
+    /// CADRE's no-approval mode was switched on or off for this live session (#1417).
+    ///
+    /// The live twin of [`SpawnOptions::bypass_approvals`]. **The default does nothing and
+    /// succeeds**, because the daemon's gate answers every request in no-approval mode whether or
+    /// not the vendor still asks. A driver that put its vendor in a bypass of its own must take it
+    /// out again on `false` and fail if it cannot: a session left bypassing after a person turned
+    /// approvals back on is the one outcome this must never produce. On `true` a driver may fall
+    /// back to asking (CADRE answers), so an `Err` there is not fatal to the switch.
+    async fn set_approvals_bypassed(&self, _bypassed: bool) -> Result<(), AdapterError> {
+        Ok(())
     }
 
     /// Set the reasoning effort for the next turn and the ones after it, without restarting.
@@ -537,6 +643,29 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         Err(AdapterError::Other(
             "this session cannot interrupt a running turn".into(),
         ))
+    }
+
+    /// Whether a message can be handed to a **running** turn as a steer (#1443), read at the
+    /// agent's next tool-call gap without interrupting it. `false` by default, which keeps today's
+    /// queue: a message sent mid-turn waits for the turn boundary.
+    fn can_steer(&self) -> bool {
+        false
+    }
+
+    /// Hand `text` to the running turn as a steer, under the daemon's `steer_id`.
+    ///
+    /// [`SteerOutcome::NoTurn`] by default, and whenever there is no turn to steer: the daemon then
+    /// keeps the message queued for the turn boundary, so nothing is lost. A
+    /// [`SteerOutcome::Pending`] steer is followed by a `status` with
+    /// [`cadre_protocol::lifecycle::STEER_DELIVERED_PHASE`] when the agent reads it.
+    async fn steer(&self, _steer_id: &str, _text: &str) -> Result<SteerOutcome, AdapterError> {
+        Ok(SteerOutcome::NoTurn)
+    }
+
+    /// Withdraw a [`SteerOutcome::Pending`] steer the agent has not read yet. `Ok(true)` when it
+    /// was withdrawn and will never reach the agent; `Ok(false)` when the agent already read it.
+    async fn unsteer(&self, _steer_id: &str) -> Result<bool, AdapterError> {
+        Ok(false)
     }
 
     /// Stop every subagent and workflow the session is running, background ones included.

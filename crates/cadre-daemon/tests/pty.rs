@@ -255,8 +255,10 @@ fn session_input(user: &str, text: &str) -> ClientCommand {
         client_msg_id: "m-input".to_string(),
         mentions: vec![],
         queue_when_busy: false,
+        steer: false,
         plugin_origin: None,
         effort: None,
+        reply_language: None,
     })
 }
 
@@ -436,6 +438,7 @@ async fn replaces_the_terminal_on_a_rebind_rather_than_keeping_a_screen_that_is_
                     cols: Some(90),
                     rows: None,
                     model: None,
+                    profile_id: None,
                     permission_mode: None,
                     vendor: None,
                     mode: None,
@@ -837,8 +840,10 @@ async fn gates_session_input_through_the_same_lease_in_pty_mode() {
                 client_msg_id: "m-1".to_string(),
                 mentions: vec![],
                 queue_when_busy: false,
+                steer: false,
                 plugin_origin: None,
                 effort: None,
+                reply_language: None,
             }),
             &bob,
         )
@@ -892,8 +897,10 @@ async fn a_pty_send_holds_the_lease_as_the_person_the_role_check_authorised() {
                 client_msg_id: "m-1".to_string(),
                 mentions: vec![],
                 queue_when_busy: false,
+                steer: false,
                 plugin_origin: None,
                 effort: None,
+                reply_language: None,
             }),
             &anon,
         )
@@ -938,8 +945,10 @@ async fn the_asserted_user_id_grants_nothing_a_local_client_hello_does_not() {
             client_msg_id: msg.to_string(),
             mentions: vec![],
             queue_when_busy: false,
+            steer: false,
             plugin_origin: None,
             effort: None,
+            reply_language: None,
         })
     };
     // Alice takes the lease by typing.
@@ -1481,8 +1490,10 @@ async fn a_refused_send_puts_nothing_in_the_log_of_a_terminal_session() {
                 client_msg_id: "m-1".to_string(),
                 mentions: vec![],
                 queue_when_busy: false,
+                steer: false,
                 plugin_origin: None,
                 effort: None,
+                reply_language: None,
             }),
             &h.ctx_for("a", "alice"),
         )
@@ -1509,6 +1520,48 @@ async fn a_refused_send_puts_nothing_in_the_log_of_a_terminal_session() {
     );
     // ...so the lifecycle is untouched: no `user_message` started it and no error settled it.
     assert_eq!(h.out.session_events(EventKind::StateUpdate), Vec::new());
+    h.manager.stop_all().await;
+}
+
+/// A refused terminal send un-parks the author it parked (#1503 review). Left parked, the next
+/// identical turn the tail reports — here, the same words typed straight into the terminal — would
+/// be stamped with the refused send's name and `clientMsgId`, telling its client it arrived.
+#[tokio::test]
+async fn a_refused_terminal_send_does_not_lend_its_id_to_a_later_identical_turn() {
+    let h = harness_refusing_sends(true, Some("16 messages are already waiting to be typed")).await;
+    h.manager
+        .handle(
+            ClientCommand::SessionInput(SessionInput {
+                r#type: SessionInput::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                user_id: "alice".to_string(),
+                text: "hello".to_string(),
+                client_msg_id: "m-1".to_string(),
+                mentions: vec![],
+                queue_when_busy: false,
+                steer: false,
+                plugin_origin: None,
+                effort: None,
+                reply_language: None,
+            }),
+            &h.ctx_for("a", "alice"),
+        )
+        .await;
+    assert!(!h.errors("a").is_empty(), "fixture: the send was refused");
+
+    h.adapter.push(cadre_daemon::NormalizedEvent::new(
+        EventKind::UserMessage,
+        serde_json::json!({ "text": "hello" }),
+    ));
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+
+    let logged = h.out.session_events(EventKind::UserMessage);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let data = logged[0].event.data.clone().unwrap_or_default();
+    assert_eq!(data.get("clientMsgId"), None, "{data}");
+    assert_eq!(data.get("userId"), None, "{data}");
     h.manager.stop_all().await;
 }
 
@@ -1619,5 +1672,31 @@ async fn a_send_the_lease_refuses_leaves_the_conversation_archived() {
 
     assert!(h.errors("b").join("").contains("holds the turn"));
     assert_eq!(filed(&h), Some(true), "still archived");
+    h.manager.stop_all().await;
+}
+
+/// #1383 on a terminal: the reminder is typed **on the same line** as the message, since a newline
+/// submits the prompt, and the mirror strips it back out of the transcript (`human_input.rs`).
+#[tokio::test]
+async fn a_pinned_reply_language_is_typed_on_the_messages_own_line() {
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+    let mut command = session_input("alice", "继续");
+    if let ClientCommand::SessionInput(input) = &mut command {
+        input.reply_language = Some("Simplified Chinese".to_string());
+    }
+    h.manager.handle(command, &alice).await;
+    let sent = h.adapter.sent();
+    assert_eq!(sent.len(), 1);
+    assert!(
+        sent[0].starts_with("继续 <reply-language>Reply in Simplified Chinese,"),
+        "{}",
+        sent[0]
+    );
+    assert!(
+        !sent[0].contains('\n'),
+        "a newline would submit the prompt early: {}",
+        sent[0]
+    );
     h.manager.stop_all().await;
 }

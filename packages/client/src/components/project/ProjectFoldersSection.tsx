@@ -19,6 +19,7 @@ import { FolderAdder } from "./FolderAdder.js";
 import { projectFootprint, type FootprintFolder } from "./projectFootprint.js";
 import { canWrite } from "./addProjectTarget.js";
 import { useActiveWorkspace } from "../use-active-workspace.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /**
  * **A project's folders, on this machine and on every other** -- the edit panel's answer to "where is
@@ -337,28 +338,26 @@ function FolderRow({
       {folder.root ? <span className="shrink-0 text-xs text-muted-foreground">{t("project.panel.rootFolder")}</span> : null}
       {folder.unregistered ? <span className="shrink-0 text-xs text-muted-foreground">{t("project.panel.unregistered")}</span> : null}
       {onUnfile ? (
-        <button
+        <Tooltip label={t("project.panel.unfile")}><button
           type="button"
           aria-label={t("project.panel.unfileAria", { path: folder.path })}
-          title={t("project.panel.unfile")}
           disabled={busy}
           className={cn("flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground disabled:opacity-50", HIT_TARGET_24, FOCUS_RING)}
           onClick={onUnfile}
         >
           <FolderMinus className="h-3.5 w-3.5" aria-hidden />
-        </button>
+        </button></Tooltip>
       ) : null}
       {onRemove ? (
-        <button
+        <Tooltip label={t("project.panel.remove")}><button
           type="button"
           aria-label={t("project.panel.removeAria", { path: folder.path })}
           disabled={busy}
-          title={t("project.panel.remove")}
           className={cn("flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground", HIT_TARGET_24, FOCUS_RING)}
           onClick={onRemove}
         >
           <X className="h-3.5 w-3.5" aria-hidden />
-        </button>
+        </button></Tooltip>
       ) : null}
     </li>
   );

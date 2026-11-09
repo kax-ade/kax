@@ -437,8 +437,8 @@ export const ComposerPrimitiveInput = forwardRef<
 
     if (render && isValidElement(render)) {
       const renderChildren =
-        (rest as any).children !== undefined
-          ? ((rest as any).children as ReactNode)
+        (rest as { children?: ReactNode }).children !== undefined
+          ? (rest as { children?: ReactNode }).children
           : ((render.props as Record<string, unknown>).children as ReactNode);
       return (
         <Slot.Root {...inputProps}>

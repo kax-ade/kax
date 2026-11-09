@@ -128,6 +128,19 @@ export const project = {
     addWorkspaceTitle: "添加工作区",
     settingsAria: "打开设置",
     settingsTitle: "设置",
+    hideSidebarAria: "隐藏侧边栏",
+    hideSidebarTitle: "隐藏侧边栏",
+    showSidebarAria: "显示侧边栏",
+    showSidebarTitle: "显示侧边栏",
+    autoHideRailAria: "自动隐藏工作区栏",
+    autoHideRailTitle: "自动隐藏工作区栏",
+    keepRailOpenAria: "保持工作区栏打开",
+    keepRailOpenTitle: "保持工作区栏打开",
+  },
+
+  sessionSidebar: {
+    resizeAria: "调整侧边栏宽度",
+    resizeTitle: "拖动以调整宽度，双击恢复默认",
   },
 
   settings: {
@@ -225,6 +238,27 @@ export const project = {
     missingRemoveAria: "移除 {{ref}} 的工作树记录",
     cannotRemovePrimary: "主检出无法移除。",
     readOnly: "只有该机器的所有者或协作者才能修改其工作树。",
+    idleBadge: "闲置 — 可以丢弃",
+    idleHint: "它的对话已结束，且没有未提交或未推送的内容（包括子模块）。",
+    cleanUpCta: "清理闲置工作树（{{count}}）…",
+    idle: {
+      title: "清理闲置工作树",
+      lead: "这些工作树没有正在运行的对话、没有未提交的内容，也没有不在主分支或远程上的提交（包括子模块）。每个工作树在移除前都会再检查一次。",
+      none: "目前没有闲置的工作树。",
+      measuring: "正在计算…",
+      sizeUnknown: "未知大小的磁盘空间",
+      selectAria: "移除工作树 {{ref}}",
+      removedAria: "已移除",
+      refusedAria: "未移除",
+      deleteRefs: "同时删除它们的分支",
+      deleteRefsHint: "这里是安全的：分支上的每个提交也都在主分支或远程上。",
+      reviewCta: "移除 {{count}} 个…",
+      reviewCtaSized: "移除 {{count}} 个（{{size}}）…",
+      confirm: "删除 {{count}} 个工作树文件夹，释放 {{size}}？列出后发生变化的工作树会被跳过，不会被移除。",
+      removeCta: "删除 {{count}} 个",
+      done: "已移除 {{count}} 个。",
+      close: "关闭",
+    },
   },
 
   machineSwitcher: {
@@ -243,7 +277,6 @@ export const project = {
     sortCreated: "创建时间",
     show: "显示范围",
     batch: "每批加载",
-    machineSettings: "机器设置…",
     newChat: "新建对话",
   },
   projectSwitcher: {

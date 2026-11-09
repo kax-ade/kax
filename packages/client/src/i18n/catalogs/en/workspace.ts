@@ -70,6 +70,14 @@ export const workspace = {
    because the alternative is an exemption nobody can find.
   */
   pluginConfirm: {
+    setAllowance: "Set allowance",
+    titleAllowance: "Confirm {{plugin}} generation allowance",
+    effectAllowance: "Authorize the finite total shown for the named generation budget and account.",
+    limitAllowance: "Future generations can use this allowance. Agent tool approvals still apply. Revoking blocks new admission; already admitted requests may still charge.",
+
+    titlePurchase: "Confirm {{plugin}} purchase",
+    effectPurchase: "Buy account ownership of this asset at the exact coin price shown.",
+    limitPurchase: "CADRE asks for every purchase, whatever your settings. This does not approve future spending.",
     title: "{{plugin}} wants to act",
     effectSendInput: "Send this into the chat \u2039{{chat}}\u203a on \u2039{{machine}}\u203a.",
     effectWriteFile: "Write files on \u2039{{machine}}\u203a.",
@@ -111,7 +119,10 @@ export const workspace = {
     newChatNoMachine: "No machine to start a chat on",
     search: "Search",
     plugins: "Plugin Store",
-    settings: "Settings",
+    // The sidebar row, which opens the selected machine's settings.
+    machineSettings: "Machine settings",
+    /** Its reason when the roster has no machine whose settings it could open. */
+    machineSettingsNoMachine: "No machine to open settings for",
     /**
      * Where archived conversations went.
      *
@@ -208,6 +219,89 @@ export const workspace = {
     copy: "Copy",
     copied: "Copied",
 
+    /**
+     * The environment check (#1380): `components/home/environmentChecks.ts` produces the findings and
+     * `EnvironmentCheckPanel` renders them. Each `message.*` is one finding's sentence; the daemon's or
+     * the vendor's own words go beneath it, never into it.
+     */
+    checks: {
+      title: "Environment check",
+      redetect: "Check again",
+      checking: "Checking…",
+      pending: "Checking this machine…",
+      allClear: "No problems found on this machine.",
+      summary_one: "{{count}} thing to look at.",
+      summary_other: "{{count}} things to look at.",
+      copyUnavailable: "Could not copy. Run {{command}} in a terminal.",
+      severity: { error: "problem", warning: "warning", info: "note" },
+      message: {
+        nodeMissing: "No usable Node.js {{major}} or newer. Claude and plugin services need it.",
+        nodeConfiguredBroken: "The Node.js path chosen for CADRE does not run: {{path}}",
+        nodeReadFailed: "Could not check Node.js on this machine.",
+        providersReadFailed: "Could not check the agents on this machine.",
+        agentNotInstalled: "{{vendor}} is not installed.",
+        noAgentInstalled: "No agent is installed, so no chat can start on this machine.",
+        executableNotFound: "The {{vendor}} program CADRE was told to use is not there: {{path}}",
+        executableRejected: "{{vendor}} was found but would not run: {{path}}",
+        executableShim: "{{vendor}} starts through a .cmd shim ({{path}}). CADRE can use it, but a native executable is preferred — choose one in Machine settings › Agents if you have it.",
+        executableIdentity: "The {{vendor}} program at {{path}} may not be {{vendor}}.",
+        signedOut: "CADRE could not see a sign-in for {{vendor}}. If its chats fail to start, run {{command}} in a terminal.",
+        settingsUnreadable: "{{vendor}}'s settings file could not be read: {{path}}",
+        probeFailed: "{{vendor}} is configured, but a test message failed.",
+        probeFailedAt: "{{vendor}} is configured, but a test message to {{endpoint}} failed. Check that the address is right and reachable from this machine.",
+        cliOutdated: "{{vendor}} {{version}} is older than {{recommended}}, the version CADRE was tested with.",
+        idleWorktrees: "Idle worktrees on this machine: {{count}}. Their chats have ended and nothing in them is uncommitted or unpushed, so they can be removed.",
+        idleWorktreesSized: "Idle worktrees on this machine: {{count}}, about {{size}}. Their chats have ended and nothing in them is uncommitted or unpushed, so they can be removed.",
+        godotMissing: "Godot is needed by {{plugins}}, and none was found on this machine. Install Godot 4, or set its path in the plugin's settings.",
+        godotSeveral: "{{count}} Godot installs were found; {{plugins}} will use {{path}}. Choose another in the plugin's settings if you prefer.",
+        environmentReadFailed: "Could not check this machine's MCP servers, config files and proxy settings.",
+        mcpUnreachable: "{{vendor}}'s MCP server {{subject}} does not answer at {{target}}. Every chat that loads it waits on it.",
+        mcpCommandMissing: "{{vendor}}'s MCP server {{subject}} runs {{target}}, which is not installed on this machine.",
+        configUnknownKey: "Codex ignores {{subject}} in its config.toml. It may be misspelled or no longer supported.",
+        notifyMissing: "Codex's notify setting runs {{target}}, which is not on this machine.",
+        endpointUnreachable: "{{subject}} points at {{target}}, and nothing answers there. Requests that go through it will fail.",
+        endpointUnreachableIn: "{{subject}} in {{file}} points at {{target}}, and nothing answers there.",
+        modelsNotServed_one: "{{count}} model in Codex's list is not served by {{subject}}.",
+        modelsNotServed_other: "{{count}} models in Codex's list are not served by {{subject}}.",
+        environmentOther: "{{subject}}: this machine reported a problem this version of CADRE cannot describe.",
+      },
+      fix: {
+        redetect: "Check again",
+        retest: "Test again",
+        openProviders: "Open Agents settings",
+        openNode: "Open Node.js settings",
+        openInstall: "Install instructions",
+        copyCommand: "Copy {{command}}",
+        reviewIdleWorktrees: "Review idle worktrees…",
+        openPluginStore: "Open the Plugin Store",
+        disableMcp: "Disable this server…",
+        removeKey: "Remove this setting…",
+        hideModels_one: "Hide it in CADRE",
+        hideModels_other: "Hide {{count}} in CADRE",
+      },
+      hid_one: "{{count}} model hidden from CADRE's model menus on this machine.",
+      hid_other: "{{count}} models hidden from CADRE's model menus on this machine.",
+      edit: {
+        title: "Change a setting in the agent's own file?",
+        lead: "CADRE will change only this key. Everything else in the file, including comments, stays as it is.",
+        file: "File",
+        key: "Setting",
+        before: "Now",
+        after: "After",
+        notSet: "not set",
+        removed: "removed",
+        backup: "A copy of the file is saved beside it first, and you can undo the change from here.",
+        cancel: "Cancel",
+        confirm: "Change it",
+        changing: "Changing…",
+        changed: "Changed {{key}} in {{file}}.",
+        restoredFile: "Restored {{file}} from the backup.",
+        restoredKey: "Restored {{key}} in {{file}} from the backup. Changes made to the rest of the file since were kept.",
+        backupAt: "Backup: {{backup}}",
+        undo: "Undo",
+      },
+    },
+
     folderTitle: "Folder",
     folderLead: "Pick a folder to work in. You can add more later.",
     folderWaiting: "Waiting for an agent.",
@@ -243,27 +337,21 @@ export const workspace = {
     projectsHeading: "Projects",
     createProject: "Create project",
     createProjectAria: "create a project on this machine",
-    importTitle: "Import all local sessions",
-    /**
-     * What the import does, including the part that matters to a machine that is shared: a folder
-     * that is a project may publish its chats (`cadred::mirror::publish_scope`).
-     */
-    importLead: "Adds a project for each folder your Claude and Codex sessions ran in on this machine. A worktree joins its repository, and a folder that is already in a project stays where it is.",
-    // Appended to `importLead` only while remote workspaces are on: there is no workspace to share with otherwise.
-    importShared: "If this machine is shared with a workspace, chats in these folders can be seen there.",
-    importCta_one: "Import {{count}} folder",
-    importCta_other: "Import {{count}} folders",
-    importAria: "import every folder with local sessions as a project",
     importNone: "No local sessions outside a project.",
+    // A folder an import did not reach because the workspace was switched away from the local one.
+    importStopped: "Not imported: you switched away from your local workspace.",
+    // The home page's link to the Import projects page, which holds the import itself.
+    importProjects: "Import projects",
+    importProjectsHint: "Choose which folders your local sessions ran in become projects.",
+    // The quick setup's "Auto register" switch, offered again here (`SessionState.autoRegisterFolders`).
+    autoRegisterOnHint: "Every detected folder becomes a project, and so does any folder detected later.",
+    autoRegisterOffHint: "Detected folders stay out of the workspace until you import them.",
     importing: "Importing…",
     importDone_one: "Added {{count}} project.",
     importDone_other: "Added {{count}} projects.",
     /** Composed after `importDone`: the folders the daemon refused, each with its own message. */
     importFailed: "Not added: {{path}} ({{message}})",
 
-    linksHeading: "Settings",
-    linksAria: "settings for this machine",
-    appSettings: "App settings",
     /** The fallback name when the roster has not said what this box is called. */
     thisMachine: "This machine",
   },
@@ -293,6 +381,11 @@ export const workspace = {
     /** The `aria-label` of the rail down the settings page's left side. */
     settingsNavAria: "workspace settings sections",
     archivedTitle: "Archived",
+    importProjectsTitle: "Import projects",
+    // Auto register on, on the Import projects page: nothing is registered while the page is open.
+    importAutoOnHint: "Every detected folder becomes a project when you leave this page, and so does any folder detected later.",
+    // Shown instead of the import while a shared workspace is active: it would register local folders into it.
+    importProjectsLocalOnly: "Importing local folders is available in your local workspace. A shared workspace keeps its own projects.",
     /**
      * The `x` in the header names what closing reveals, not the act itself.
      *
@@ -406,6 +499,13 @@ export const workspace = {
     catalogConfirmPublisher: "Publisher",
     catalogConfirmVersion: "Version",
     catalogConfirmDigest: "sha256",
+    /*
+      The registry's copy of the manifest's `permissions`, shown before install (#1103). Attributed
+      to the registry because that is whose claim it is: the archive is not open yet, and once the
+      package is installed the Store row shows the package's own list.
+    */
+    catalogConfirmPermissions: "Permissions",
+    catalogConfirmPermissionsNote: "As the registry lists them. Once installed, the plugin's row shows the package's own list.",
     noMatches: "No plugins match “{{query}}”.",
     noMatchesKind: "No plugins of this type.",
     clearFilters: "Clear search and filters",
@@ -511,6 +611,9 @@ export const workspace = {
     secretSet: "Set. Leave blank to keep it.",
     secretUnset: "Not set.",
     secretClear: "Clear the saved value",
+    /** #1384: a value the daemon found on its machine (an installed Godot). */
+    detectedFilled: "Found on this machine. Save to keep it.",
+    detectedChoose: "Found on this machine — choose one:",
     /*
       The **package** layer: files on one machine. Named apart from `install*`/`uninstall*` above,
       which this Store spends on the *app-wide* record of whether a plugin is offered anywhere -- two

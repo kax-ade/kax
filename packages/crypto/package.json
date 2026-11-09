@@ -27,7 +27,7 @@
   },
   "devDependencies": {
     "@types/ed2curve": "^0.2.4",
-    "tsup": "^8.0.0",
+    "tsup": "^9.0.0",
     "typescript": "^5.4.0",
     "vitest": "^1.6.0"
   }

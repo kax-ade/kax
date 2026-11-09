@@ -57,7 +57,7 @@ class FakeRelayClient implements SessionTransport {
 
   /** How many pool subscriptions are live on this client, for leak assertions. */
   get subscriptionCount(): number {
-    return this.handlers.size + this.binaryHandlers.size + this.closeHandlers.size;
+    return this.handlers.size + this.binaryHandlers.size + this.closeHandlers.size + this.reconnectHandlers.size;
   }
 
   async close(): Promise<void> {
@@ -73,6 +73,23 @@ class FakeRelayClient implements SessionTransport {
   onClose(handler: (info: { reason?: string }) => void): () => void {
     this.closeHandlers.add(handler);
     return () => this.closeHandlers.delete(handler);
+  }
+
+  private readonly reconnectHandlers = new Set<() => void>();
+  resumeCalls = 0;
+
+  onReconnect(handler: () => void): () => void {
+    this.reconnectHandlers.add(handler);
+    return () => this.reconnectHandlers.delete(handler);
+  }
+
+  resume(): void {
+    this.resumeCalls += 1;
+  }
+
+  /** The socket under this pooled client dropped and redialled by itself. */
+  comeBack(): void {
+    for (const handler of [...this.reconnectHandlers]) handler();
   }
 
   /** The socket under this pooled client went away on its own. */
@@ -157,6 +174,15 @@ function makeInfoTransport(infos: Record<string, TransportInfo>, relayOnly = fal
 }
 
 describe("MultiMachineTransport", () => {
+  it("routes durable rewind retries to the explicit machine without a live session route", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("a"); await transport.addMachine("b");
+    clients.get("a")!.sent.length = 0; clients.get("b")!.sent.length = 0;
+    const command = { type: "session.rewind" as const, machineId: "b", sessionId: "suspended-after-restart",
+      requestId: "operation", action: "apply" as const, at: { space: "history" as const, seq: 42, side: "user" as const } };
+    transport.send(command);
+    expect(clients.get("a")!.sent).toEqual([]); expect(clients.get("b")!.sent).toEqual([command]);
+  });
   it("adds machines idempotently, sends hello/list, and removes machines", async () => {
     const { transport, clients } = makeTransport();
 
@@ -187,7 +213,7 @@ describe("MultiMachineTransport", () => {
     transport.send({ type: "session.spawn", machineId: "m-b", vendor: "codex", cwd: "/b", args: {} });
     transport.send({ type: "client.hello", userId: "u-1", name: "User One" });
     transport.send({ type: "session.list" });
-    transport.send({ type: "session.input", sessionId: "missing", userId: "u-1", text: "ignored", clientMsgId: "msg-1", mentions: [], queueWhenBusy: false });
+    transport.send({ type: "session.input", sessionId: "missing", userId: "u-1", text: "ignored", clientMsgId: "msg-1", mentions: [], queueWhenBusy: false, steer: false });
 
     expect(clients.get("m-a")!.sent).toEqual([
       { type: "client.hello", userId: "u-1", name: "User One" },
@@ -213,6 +239,19 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("a")!.sent.some((c) => c.type === "fs.listDir")).toBe(true);
     expect(clients.get("b")!.sent.some((c) => c.type === "fs.roots")).toBe(true);
     expect(clients.get("a")!.sent.some((c) => c.type === "fs.roots")).toBe(false);
+  });
+
+  it("routes project.inspect only to its named machine and refuses unknown machines", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("a"); await transport.addMachine("b");
+    clients.get("a")!.sent.length = 0; clients.get("b")!.sent.length = 0;
+    const command = { type: "project.inspect" as const, machineId: "b", path: "/private/game", requestId: "inspect-one" };
+    expect(transport.send(command)).toBe(true);
+    expect(clients.get("a")!.sent).toEqual([]);
+    expect(clients.get("b")!.sent).toEqual([command]);
+    expect(transport.send({ ...command, machineId: "missing" })).toBe(false);
+    expect(clients.get("a")!.sent).toEqual([]);
+    expect(clients.get("b")!.sent).toEqual([command]);
   });
 
   /**
@@ -271,6 +310,11 @@ describe("MultiMachineTransport", () => {
       { type: "machine.node.write", machineId: "b", path: "/usr/bin/node", requestId: "r-6" },
       { type: "machine.node.install", machineId: "b", requestId: "r-7" },
       { type: "machine.codexDaemon.restart", machineId: "b", requestId: "r-7b" },
+      { type: "machine.providerAccounts.read", machineId: "b", requestId: "accounts-read" },
+      { type: "machine.providerAccounts.create", machineId: "b", vendor: "codex", name: "Work", requestId: "accounts-create" },
+      { type: "machine.providerAccounts.select", machineId: "b", vendor: "codex", accountId: "00000000-0000-4000-8000-000000000001", requestId: "accounts-select" },
+      { type: "machine.providerAccounts.retire", machineId: "b", vendor: "codex", accountId: "00000000-0000-4000-8000-000000000001", requestId: "accounts-retire" },
+      { type: "machine.providerAccounts.quota", machineId: "b", vendor: "codex", accountId: "00000000-0000-4000-8000-000000000001", requestId: "accounts-quota" },
       // A CLI update closes processes on one machine and replaces its binary: never a broadcast.
       { type: "machine.providerCli.plan", machineId: "b", vendor: "codex", requestId: "r-7c" },
       { type: "machine.providerCli.update", machineId: "b", vendor: "codex", command: ["codex", "update"], processes: [], sessionIds: [], requestId: "r-7d" },
@@ -346,14 +390,14 @@ describe("MultiMachineTransport", () => {
     });
 
     transport.send({ type: "session.attach", sessionId: "s-a", fromSeq: 0 });
-    transport.send({ type: "session.input", sessionId: "s-b", userId: "u-1", text: "hi", clientMsgId: "msg-2", mentions: [], queueWhenBusy: false });
+    transport.send({ type: "session.input", sessionId: "s-b", userId: "u-1", text: "hi", clientMsgId: "msg-2", mentions: [], queueWhenBusy: false, steer: false });
 
     expect(events).toEqual([
       listEvent,
       { type: "session.lifecycle", sessionId: "s-b", change: "created", summary: summary("s-b", "m-b") },
     ]);
     expect(clients.get("m-a")!.sent).toEqual([{ type: "session.attach", sessionId: "s-a", fromSeq: 0 }]);
-    expect(clients.get("m-b")!.sent).toEqual([{ type: "session.input", sessionId: "s-b", userId: "u-1", text: "hi", clientMsgId: "msg-2", mentions: [], queueWhenBusy: false }]);
+    expect(clients.get("m-b")!.sent).toEqual([{ type: "session.input", sessionId: "s-b", userId: "u-1", text: "hi", clientMsgId: "msg-2", mentions: [], queueWhenBusy: false, steer: false }]);
   });
 
   /**
@@ -467,7 +511,7 @@ describe("MultiMachineTransport", () => {
     clients.get("m-a")!.emit({ type: "session.list.result", sessions: [summary("s-a", "m-a")] });
 
     await transport.close();
-    transport.send({ type: "session.input", sessionId: "s-a", userId: "u-1", text: "ignored", clientMsgId: "msg-3", mentions: [], queueWhenBusy: false });
+    transport.send({ type: "session.input", sessionId: "s-a", userId: "u-1", text: "ignored", clientMsgId: "msg-3", mentions: [], queueWhenBusy: false, steer: false });
     clients.get("m-a")!.emit({ type: "presence", sessionId: "s-a", viewers: [] });
 
     expect(transport.connectedMachines()).toEqual([]);
@@ -582,6 +626,17 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("m-a")!.sent.filter((c) => c.type.startsWith("vcs."))).toEqual([]);
   });
 
+  /** `vcs.status` names a folder on one machine, so it goes there and nowhere else. */
+  it("routes a root's VCS status by its machineId", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+    expect(transport.send({ type: "vcs.status", requestId: "r-1", machineId: "m-b", root: "/work/cadre" })).toBe(true);
+    expect(clients.get("m-b")!.sent.filter((c) => c.type === "vcs.status")).toHaveLength(1);
+    expect(clients.get("m-a")!.sent.filter((c) => c.type === "vcs.status")).toEqual([]);
+    expect(transport.send({ type: "vcs.status", requestId: "r-2", machineId: "gone", root: "/x" })).toBe(false);
+  });
+
   it("refuses a binary frame for an unknown, unaddressed, or just-removed machine", async () => {
     const { transport, clients } = makeTransport();
     await transport.addMachine("m-a");
@@ -606,7 +661,7 @@ describe("MultiMachineTransport", () => {
     transport.onBinary((frame) => frames.push(frame));
     await transport.addMachine("m-a");
     await transport.addMachine("m-b");
-    expect(clients.get("m-a")!.subscriptionCount).toBe(3); // one event, one binary, one close
+    expect(clients.get("m-a")!.subscriptionCount).toBe(4); // one event, one binary, one close, one reconnect
 
     transport.removeMachine("m-a");
     expect(clients.get("m-a")!.subscriptionCount).toBe(0);
@@ -617,7 +672,7 @@ describe("MultiMachineTransport", () => {
     await transport.addMachine("m-a");
     transport.removeMachine("m-a");
     await transport.addMachine("m-a");
-    expect(clients.get("m-a")!.subscriptionCount).toBe(3);
+    expect(clients.get("m-a")!.subscriptionCount).toBe(4);
 
     await transport.close();
     expect(clients.get("m-a")!.subscriptionCount).toBe(0);
@@ -724,6 +779,24 @@ describe("MultiMachineTransport", () => {
     expect(second).toHaveLength(1);
   });
 
+  it("refuses local reply terminals even for a known remote session", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("m-a");
+    await transport.addMachine("m-b");
+    clients.get("m-a")!.emit({ type: "session.list.result", sessions: [summary("s-a", "m-a")] });
+    for (const client of clients.values()) client.sent.length = 0;
+    const commands: ClientCommandMsg[] = [
+      { type: "reply.command.run", runId: "run", sessionId: "s-a", sourceId: "message:1", command: "pwd" },
+      { type: "reply.command.attach", runId: "run" },
+      { type: "reply.command.detach", runId: "run" },
+      { type: "reply.command.stop", runId: "run" },
+      { type: "reply.command.input", runId: "run", dataB64: "eA==" },
+      { type: "reply.command.resize", runId: "run", cols: 80, rows: 24 },
+    ];
+    for (const command of commands) expect(transport.send(command)).toBe(false);
+    for (const client of clients.values()) expect(client.sent).toEqual([]);
+  });
+
   // Local-daemon control has no meaning across a pool, and broadcasting daemon.shutdown would ask
   // every paired machine to stop its daemon. Dropping them is deliberate, not an oversight.
   it("drops local daemon control messages instead of broadcasting them", async () => {
@@ -743,6 +816,35 @@ describe("MultiMachineTransport", () => {
    * `connect()` resolves the instant it is called (machines join later), and nothing ever
    * contradicted it. The engine therefore showed "connected" for an all-failed or emptied pool.
    */
+  describe("onReconnect and resume", () => {
+    it("reports any member coming back by itself, and stops once that member is removed", async () => {
+      const { transport, clients } = makeTransport();
+      await transport.addMachine("m-a");
+      await transport.addMachine("m-b");
+      let reconnects = 0;
+      transport.onReconnect(() => { reconnects += 1; });
+
+      clients.get("m-b")!.comeBack();
+      expect(reconnects).toBe(1);
+
+      const removed = clients.get("m-a")!;
+      transport.removeMachine("m-a");
+      removed.comeBack();
+      expect(reconnects).toBe(1); // a member the pool let go no longer speaks for it
+    });
+
+    it("asks every member to check its connection", async () => {
+      const { transport, clients } = makeTransport();
+      await transport.addMachine("m-a");
+      await transport.addMachine("m-b");
+
+      transport.resume();
+
+      expect(clients.get("m-a")!.resumeCalls).toBe(1);
+      expect(clients.get("m-b")!.resumeCalls).toBe(1);
+    });
+  });
+
   describe("onClose", () => {
     it("says the pool is closed when its last member's socket dies", async () => {
       const { transport, clients } = makeTransport();
@@ -1098,7 +1200,7 @@ describe("MultiMachineTransport", () => {
         // A real pair: `connect` signs the relay's nonce for real before it ever reaches `/keys`.
         identity: { userId: "u-1", ...generateSigningKeyPair() },
         fetchImpl: (async (url: string) => {
-          if (String(url).endsWith("/auth/challenge")) return { ok: true, json: async () => ({ challengeId: "c", nonce: "AAAA" }) };
+          if (String(url).endsWith("/auth/challenge")) return { ok: true, json: async () => ({ challengeId: "c", nonce: "//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA=" }) };
           if (String(url).endsWith("/auth/verify")) return { ok: true, json: async () => ({ token: "tok", principal: { kind: "user", id: "u-1" } }) };
           if (String(url).includes("/keys")) return { ok: keysStatus === 200, status: keysStatus, json: async () => [] };
           throw new Error(`unexpected fetch ${String(url)}`);

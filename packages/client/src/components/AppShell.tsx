@@ -1,10 +1,13 @@
-import { GearZeroSyncNotice } from "./GearZeroSyncNotice.js";
+import { BundledPluginNotices } from "#bundled-plugins/host";
 import { RelayOfflineBar } from "./RelayOfflineBar.js";
 import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
+import { EvidenceReviewDialog } from "./EvidenceReviewDialog.js";
 import { PluginConfirmDialog } from "./PluginConfirmDialog.js";
 import { PluginTargetDialog } from "./PluginTargetDialog.js";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
+import { SessionSidebarFrame } from "./SessionSidebarFrame.js";
+import { toggleRailAutoHide as toggleRailAutoHideIn, toggleSessionSidebar as toggleSessionSidebarIn } from "./sessionSidebarToggle.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 import { WorkspaceNav } from "./WorkspaceNav.js";
 import { pageUnderneathOf, WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
@@ -14,15 +17,16 @@ import { RelayAuthRequired } from "./RelayAuthRequired.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
 import { SpawnFailureNotice } from "./SpawnFailureNotice.js";
 import { AppUpdateNotice } from "./AppUpdateNotice.js";
+import { WhatsNewOnLaunch } from "../changelog/WhatsNewOnLaunch.js";
 import { DaemonStoppedNotice } from "./DaemonStoppedNotice.js";
 import { DaemonUpdateNotice } from "./DaemonUpdateNotice.js";
 import { StaleEngineNotice } from "./StaleEngineNotice.js";
-import { KeyTrustNotice } from "./KeyTrustNotice.js";
 import { DaemonActions } from "./DaemonControls.js";
 import { EngineStarting } from "./EngineStarting.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { canOfferStart } from "../daemon/status.js";
-import { closeWorkspacePage, openLocalHome, useWorkspaceRoute } from "./workspacePages/route.js";
+import { closeWorkspacePageIf, openLocalHome, useWorkspaceRoute } from "./workspacePages/route.js";
+import { WorkspaceDialogHost } from "./workspacePages/WorkspaceDialogHost.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useRememberedSession } from "../hooks/useRememberedSession.js";
 import { usePlatform } from "../platform/context.js";
@@ -54,12 +58,22 @@ import { watchWorkbenchTheme } from "../workbench/theme.js";
 import { watchSessionLabels } from "./sessionLabels.js";
 import { useState } from "react";
 import { QuickSetupHost } from "./setup/QuickSetupHost.js";
+import { useAutoRegisterFolders } from "./useAutoRegisterFolders.js";
 import { onQuickSetup, type QuickSetupIntent } from "./setup/intent.js";
 import { useOpenNewChat } from "./newChat.js";
 import type { ActiveScope } from "../store/context.js";
 import { scopedSetupController } from "./setup/scopedController.js";
 import { useT } from "../i18n/index.js";
 import { useRemoteFeatures } from "./use-remote-features.js";
+import { MachineSettingsDialog } from "./machine/MachineSettingsDialog.js";
+import { closeMachineSettingsDialog, useMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
+import { RailHost } from "./chrome/RailHost.js";
+import { cn } from "../lib/utils.js";
+import { EditorChromeLayers } from "./chrome/EditorChromeLayers.js";
+import { SidebarHead } from "./chrome/SidebarHead.js";
+import { MacTitleBar } from "./chrome/MacTitleBar.js";
+import { TAB_HEIGHT } from "../workbench/chrome.js";
+import { startWindowChrome, useWindowChrome } from "../platform/windowChrome.js";
 
 function isScenarioPage(): boolean {
   return typeof window !== "undefined" && window.location.pathname.endsWith("/scenarios.html");
@@ -83,6 +97,8 @@ export function AppShell() {
   const controller = useController();
   const platform = usePlatform();
   const store = useStoreApi();
+  // Suspended while the quick setup is pending or open; see the hook.
+  useAutoRegisterFolders();
   const t = useT();
   const translation = useRef(t);
   translation.current = t;
@@ -92,6 +108,10 @@ export function AppShell() {
   const [setup, setSetup] = useState<QuickSetupIntent>();
   const [setupReady, setSetupReady] = useState(false);
   const [setupDecisionMade, setSetupDecisionMade] = useState(false);
+  // Open: What's new waits for it. Not `pending` as well: closing setup moves it to `deferred`, and a
+  // pending user the auto-setup decision skipped (a chat open at boot, a remote workspace) would
+  // otherwise never see the notes until they ran setup by hand.
+  const quickSetupHolds = useSessionState((s) => s.quickSetupActive);
   const setupReturn = useRef<ActiveScope | undefined>(undefined);
   const setupEntry = useRef<Promise<void>>(Promise.resolve());
   const setupOwned = useRef(false);
@@ -104,6 +124,7 @@ export function AppShell() {
     setupReturn.current = { ...store.getState().active };
     store.getState().setQuickSetupActive(true);
     setSettingsOpen(false);
+    closeMachineSettingsDialog();
     setSetupReady(false);
     setSetup(intent);
     // Let outgoing page/portal effects clean up before changing their transport.
@@ -117,13 +138,35 @@ export function AppShell() {
   useEffect(() => () => { setupLifetime.current += 1; store.getState().setQuickSetupActive(false); }, [store]);
   // Which section a caller wants. The daemon routes below open Connection, where the local-daemon
   // block lives; everything else keeps the dialog's own default.
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("machine");
-  const openSettings = useCallback((section: SettingsSection = "machine") => {
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("engine");
+  const openSettings = useCallback((section: SettingsSection = "engine") => {
+    // One dialog at a time (owner, 2026-10-20): App settings replaces Machine settings.
+    closeMachineSettingsDialog();
     setSettingsSection(section);
     setSettingsOpen(true);
   }, []);
+  /*
+    And the other way round: whatever opened Machine settings -- the sidebar row, the home page,
+    App settings' own entry, a project or the Plugin Store -- App settings closes. Watched here rather
+    than at each caller so the rule lives in the one component that owns both dialogs.
+  */
+  const machineDialog = useMachineSettingsDialog();
+  useEffect(() => {
+    if (machineDialog !== undefined) setSettingsOpen(false);
+  }, [machineDialog]);
+  /*
+    A machine's settings belong to the workspace they were opened in: another workspace's roster
+    may not even name that machine. The page this replaced closed on any such change for free.
+  */
+  const dialogContextId = useSessionState((s) => s.active.contextId);
+  useEffect(() => { closeMachineSettingsDialog(); }, [dialogContextId]);
   const activeId = useSessionState((s) => s.activeSessionId);
   const keybindings = useSessionState((s) => s.keybindings);
+  // The frameless window's layout (`platform/windowChrome.ts`); inactive in a browser.
+  const windowChrome = useWindowChrome();
+  const editorColumn = useRef<HTMLDivElement>(null);
+  const flushTopRight = windowChrome.active && !windowChrome.native && windowChrome.right.length > 0 && windowChrome.maximized;
+  useEffect(() => startWindowChrome(), []);
   // `server` stays for the (correctly relay-scoped) registry effect below.
   const server = useSessionState(selectActiveServer);
   const setMachines = useSessionState((s) => s.setMachines);
@@ -245,7 +288,10 @@ export function AppShell() {
     const s = store.getState();
     return s.sessionEditorActive === true && s.activeDraftMachineId === undefined && s.activeSessionId !== undefined;
   }, [store]);
-  useKeybindings(keybindings, chatEditorActive);
+  // The same path as the chat-list toggle, so the chord and the click keep focus alike.
+  const toggleSessionSidebar = useCallback(() => toggleSessionSidebarIn(store), [store]);
+  const toggleRailAutoHide = useCallback(() => toggleRailAutoHideIn(store), [store]);
+  useKeybindings(keybindings, chatEditorActive, toggleSessionSidebar, toggleRailAutoHide);
   /*
     Puts the reader back in the chat the newly-entered workspace's project was last left on, once
     that workspace's roster has landed. Mounted here rather than beside the chat list because it is
@@ -266,9 +312,9 @@ export function AppShell() {
     // Already there, and left alone. A user who opened Settings from the rail while the first probe
     // was still in flight would otherwise be thrown from the section they chose to Connection, by
     // an app "helping" them to the dialog they are looking at. The route counts as taken.
-    if (settingsOpen) return;
+    if (settingsOpen || machineDialog !== undefined) return;
     openSettings("connection");
-  }, [daemonNeedsSettings, openSettings, settingsOpen, setup, setupDecisionMade, store]);
+  }, [daemonNeedsSettings, machineDialog, openSettings, settingsOpen, setup, setupDecisionMade, store]);
 
   /**
    * The workspace's home page, opened by a **condition** rather than by a control (design
@@ -324,7 +370,7 @@ export function AppShell() {
       if (!s.drafts[chat.machineId]) s.setDraft(chat.machineId, { vendor: chat.vendor, ...(chat.path ? { path: chat.path } : {}) });
       openChat(chat.machineId, chat.path);
     } else if (fromSettings) {
-      openSettings("machine");
+      openSettings("engine");
       requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-quick-setup-target="full"]')?.focus());
     } else openLocalHome();
   };
@@ -354,7 +400,8 @@ export function AppShell() {
     if (activeContextKind === undefined || activeId !== undefined || activeDraftMachineId !== undefined || pluginEditors?.open) {
       // A draft that has just been opened has to take the page away, not merely fail to open it:
       // the reader pressed `+` while home was on screen, which is the ordinary route in.
-      if (workspaceRoute?.page === "home") closeWorkspacePage();
+      // The page alone: a dialog over home (Search, the Plugin Store) is not home, and stays.
+      if (workspaceRoute?.page === "home") closeWorkspacePageIf(workspaceRoute.nonce);
       return;
     }
     if (workspaceRoute !== undefined && workspaceRoute.page !== "home") return;
@@ -798,7 +845,8 @@ export function AppShell() {
     // time, and a stylesheet that reads it cannot get into the state where two modes' rules both
     // apply. Written on the shell root so the workbench, which mounts below it, is in scope.
     <AppProvider value={{ store, controller: backgroundController }}><div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
-      <GearZeroSyncNotice />
+      {windowChrome.native && !setup ? <MacTitleBar editorColumn={editorColumn} pageOpen={workspaceRoute !== undefined} /> : null}
+      <BundledPluginNotices />
       {/*
         Above the workbench and outside it, because it explains the state of everything below: the
         sidebar's cached rows, the greyed relay controls, and the read-only conversations all point
@@ -819,28 +867,36 @@ export function AppShell() {
         `e2e/workbench.spec.ts`'s "every mounted part has a non-zero box" measures on
         first paint.
       */}
-      <div className="flex min-h-0 flex-1 gap-1.5 bg-background p-1.5">
-        {/* The rail as a card - fill and radius, like the two panels beside it. */}
-        <div className="flex shrink-0 overflow-hidden rounded-lg">
-          <WorkspaceRail onOpenSettings={() => openSettings()} />
-        </div>
-        {/* Fixed width, so the sidebar part has a definite box to lay out into. */}
+      {/*
+        Maximized with drawn controls on the right, the top and right gutters go: the window's
+        top-right pixel is then the close button, as it is on every other maximized window, instead
+        of 6px of background a flung pointer lands on (frameless design, 2026-10-27).
+      */}
+      <div className={cn("relative flex min-h-0 flex-1 gap-1.5 bg-background p-1.5", flushTopRight && "pr-0 pt-0")}>
         {/*
-          No ring, and by now nothing in the app has one. `--border` is held to a 3:1 floor by
-          `theme/contrast.ts`, which in the light palettes makes it #8f8f94: readable as a 1px
-          hairline, far too heavy drawn all the way round a full-height panel, where it read as a
-          black box. Lightening the token would have traded one component's problem for every
-          other component's affordance, so the components stop using it instead and separate the
-          way the reference does, by fill: `bg-card` against the shell's `bg-background`, with the
-          6px gap and the radius doing the rest.
+          The rail sits on the window background or, auto-hidden, slides in as an overlay from
+          the window's left edge (`RailHost`). Its hot zone and
+          overlay start below the top row - the sidebar's head row, or the editor strip while the
+          list is hidden - so the rail never covers the window controls or the chat-list toggle.
         */}
-        <div data-session-sidebar className="surface-pop flex w-[308px] shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
+        <RailHost top={(flushTopRight ? 0 : 6) + TAB_HEIGHT}>
+          <WorkspaceRail onOpenSettings={() => openSettings()} openNotificationEditor={openSessionEditor} />
+        </RailHost>
+        {/* A definite width - the stored one, or the drag's - so the sidebar part has a box to lay
+            out into. Dragged by its right edge and hidden from the rail; see `SessionSidebarFrame`. */}
+        <SessionSidebarFrame>
+          {/*
+            The column's head row: left-hand drawn window controls where present, the sidebar
+            toggle and the Gear Cadre lockup. macOS hosts the controls and toggle in the title bar.
+            The machine switcher is the second row.
+          */}
+          <SidebarHead hideWindowControls={!!setup || windowChrome.native} />
           <MachineSwitcher />
           {/*
             Under the workspace title, above everything that lists conversations.
 
             These three open pages in the editor area rather than panels in this column: the
-            column is 288px and each of them - a query box with a syntax card, a settings form, a
+            column is 308px by default and each of them - a query box with a syntax card, a settings form, a
             roster with a machine-access line per person - wants a page. Putting them here and the
             page there is also what keeps the chat list visible beside an open page, so Search and
             Members are somewhere you go rather than a mode that covers the app.
@@ -849,19 +905,18 @@ export function AppShell() {
           <PluginAgentTargetDialog />
           {/* The delegation rule's gesture (D4). Host-rendered, mounted once, beside the target picker. */}
           <PluginConfirmDialog />
+          <EvidenceReviewDialog />
           <PluginTargetDialog />
           {/* Beside `SpawnFailureNotice` because it is there for the same reason: the failures
               with no surface are the ones nobody diagnoses. This one (#451) is an engine older
               than the app, which otherwise presents as a feature that does not exist. */}
           <StaleEngineNotice />
-          {/* #924: a device this machine refused to seal keys to. Local status only, so the relay
-              it may be reporting on is not the messenger. */}
-          <KeyTrustNotice />
           {/* The two halves of an update, in the order they occur: the app half is offered first
               and costs nothing, and clearing it is what produces the daemon half. Both sit here
               rather than in Settings for `StaleEngineNotice`'s reason — the reader who needs them
               is not the reader who opens Settings. */}
           <AppUpdateNotice />
+          <WhatsNewOnLaunch held={!setupDecisionMade || setup !== undefined || quickSetupHolds} />
           <DaemonUpdateNotice />
           {/* The third thing the engine can need: to exist. In a relay workspace a stopped local
               engine used to show nothing anywhere — every machine row drew, and the first sign was
@@ -881,13 +936,13 @@ export function AppShell() {
           <div className="min-h-0 flex-1">
             <WorkbenchPart name="sidebar" ariaLabel="sidebar" className="h-full w-full" />
           </div>
-        </div>
+        </SessionSidebarFrame>
         {/* Same, and for the same reason - see the sidebar above. */}
-        <div className="relative min-w-0 flex-1 overflow-hidden rounded-lg">
+        <div ref={editorColumn} data-editor-column className={cn("relative min-w-0 flex-1 overflow-hidden rounded-lg", flushTopRight && "rounded-tr-none")}>
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {/* Before the two notices below, deliberately: a settings page you cannot use because
               the relay is unreachable must not cover the notice that says so. */}
-          <WorkspacePageHost onOpenSettings={openSettings} underneath={pageUnderneath} />
+          <WorkspacePageHost underneath={pageUnderneath} />
           {showRelayAuthRequired ? (
             <div className="absolute inset-0 z-10 bg-background/95">
               <RelayAuthRequired relayUrl={activeRelayUrl} />
@@ -922,9 +977,14 @@ export function AppShell() {
               />
             </div>
           ) : null}
+          {/* Last, so the window controls and the chat-list toggle sit above every page and notice
+              in this column. See `EditorChromeLayers`. */}
+          {setup ? null : <EditorChromeLayers column={editorColumn} />}
         </div>
       </div>
-      <SettingsModal open={settingsOpen && !setup} initialSection={settingsSection} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal open={settingsOpen && !setup && machineDialog === undefined} initialSection={settingsSection} onClose={() => setSettingsOpen(false)} />
+      {setup ? null : <MachineSettingsDialog />}
+      {setup ? null : <WorkspaceDialogHost />}
       {setup ? <AppProvider value={{ store, controller }}><QuickSetupHost target={setup.target} ready={setupReady} onExit={exitSetup} /></AppProvider> : null}
       {/*
         Workbench failures, over the parts rather than inside them - the failure this exists for is

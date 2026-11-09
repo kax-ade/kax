@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
 	"net/http"
 	"strings"
 	"time"
@@ -162,6 +163,10 @@ var (
 	errOrgKeyRequiresPublicKey = errors.New("org-key mode requires orgRecoveryPublicKey")
 	errOrgPrivateUnavailable   = errors.New("private workspaces are not available yet")
 	errOrgNotFound             = errors.New("not found")
+	// The enrolment proof's two refusals (#995 §2), with the device routes' strings so a client
+	// branches on one vocabulary.
+	errOrgKeyProofRequired = errors.New("key proof required")
+	errOrgKeyProofInvalid  = errors.New("key proof invalid")
 )
 
 // AuthKeyMaxTTL is `AUTH_KEY_MAX_TTL_SECONDS` (`packages/protocol/src/relay.ts:564`): 30 days.
@@ -292,6 +297,8 @@ func (h *orgWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		writePrivateWorkspaceUnavailable(w)
 	case errors.Is(err, errOrgNotFound):
 		writeNotFound(w)
+	case errors.Is(err, errOrgKeyProofRequired), errors.Is(err, errOrgKeyProofInvalid):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.As(err, new(*machineQuotaError)):
 		var quota *machineQuotaError
 		_ = errors.As(err, &quota)
@@ -577,6 +584,9 @@ type enrollMachineRequest struct {
 	AuthKey   string `json:"authKey"`
 	PublicKey string `json:"publicKey"`
 	Name      string `json:"name"`
+	// Proof is the optional proof of possession of PublicKey (#995 §2), over the
+	// `enroll-machine` key-binding transcript.
+	Proof *keyProof
 }
 
 func decodeEnrollMachineRequest(raw []byte) (enrollMachineRequest, error) {
@@ -585,6 +595,7 @@ func decodeEnrollMachineRequest(raw []byte) (enrollMachineRequest, error) {
 			AuthKey:   r.str("authKey"),
 			PublicKey: r.str("publicKey"),
 			Name:      r.str("name"),
+			Proof:     r.optionalKeyProof("proof"),
 		}
 	})
 }
@@ -1845,6 +1856,10 @@ func (h *orgWriteHandlers) enrollMachine(w http.ResponseWriter, r *http.Request)
 		if parseErr != nil || !body.valid() || aliasedPublicKey(body.PublicKey) {
 			return errOrgBadRequest
 		}
+		// #995 §2: checked before the auth key is looked at, so a refused proof spends nothing.
+		if err := h.checkEnrollProof(body.PublicKey, body.Proof); err != nil {
+			return err
+		}
 		key, err := session.FindAuthKeyByHash(ctx, hashAuthKey(body.AuthKey))
 		if errors.Is(err, org.ErrNotFound) {
 			return errOrgInvalidAuthKey
@@ -2045,4 +2060,26 @@ func writeMachineQuotaExceeded(w http.ResponseWriter, limit int) {
 		"message": fmt.Sprintf("This account already owns %d machines, the most this relay allows. "+
 			"Ask the relay's operator to remove one you no longer use.", limit),
 	})
+}
+
+// checkEnrollProof is the enrolment proof of possession (#995 §2). A proof that is sent is always
+// checked, over the `enroll-machine` key-binding transcript only: no client ever sent a bare-nonce
+// enrolment proof, so there is no legacy form to accept. A missing proof is refused only when the
+// deployment requires one.
+func (h *orgWriteHandlers) checkEnrollProof(publicKey string, proof *keyProof) error {
+	if proof == nil {
+		if h.routes.RequireEnrollProof {
+			return errOrgKeyProofRequired
+		}
+		return nil
+	}
+	if h.routes.Challenges == nil {
+		return errOrgKeyProofInvalid
+	}
+	proven, _, ok := h.routes.Challenges.ConsumeFor(
+		proof.ChallengeID, proof.Signature, challenge.PurposeEnrollMachine, false)
+	if !ok || proven != publicKey {
+		return errOrgKeyProofInvalid
+	}
+	return nil
 }

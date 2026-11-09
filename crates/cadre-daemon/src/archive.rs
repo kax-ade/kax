@@ -120,6 +120,21 @@ pub trait ArchiveEnvironment: Send + Sync {
         let _ = (machine_id, binding_id);
         cadre_archive::TrustedRecoveryKeys::default()
     }
+
+    /// Where an archiver on this binding reads the relay grantee it also seals each epoch's key to
+    /// (#980, design note 2026-10-26 addendum B). The answer must come from the binding's
+    /// forwarder — the grantee it accepted from `/owner` for the workspace it was enrolled into —
+    /// and never from an archive response. The default is `None`: nothing is sealed to the relay,
+    /// which is today's behaviour and the right one for an untrusted workspace or a relay with no
+    /// grant key.
+    fn relay_grantee_for(
+        &self,
+        machine_id: &str,
+        binding_id: Option<&str>,
+    ) -> Option<cadre_archive::RelayGranteeSource> {
+        let _ = (machine_id, binding_id);
+        None
+    }
 }
 
 /// Where a vendor keeps the transcript for a session, if it is on disk now.
@@ -463,6 +478,7 @@ impl SessionManager {
                 now: Arc::new(|| chrono::Utc::now().timestamp_millis()),
                 trusted_recovery_keys,
                 projection: self.inner.deps.portable_history.clone(),
+                relay_grantee: env.relay_grantee_for(&summary.machine_id, binding_id.as_deref()),
             },
         );
         self.inner.with_state(|state| {
@@ -544,6 +560,33 @@ impl SessionManager {
 
     // ------------------------------------------------------------ relay events
 
+    /// The binding's relay grantee changed (#980, design note 2026-10-26 addendum E): every active
+    /// archiver on `binding_id` re-wraps for the relay — at its current epoch when a grantee was
+    /// newly offered (`rotate == false`), or by claiming a fresh epoch when the relay's key was
+    /// withdrawn or replaced (`rotate == true`).
+    ///
+    /// Only this binding's sessions: a daemon on two relays runs one forwarder per binding, and one
+    /// relay's key changing says nothing about the other's.
+    pub async fn refresh_archive_relay_wraps(&self, binding_id: &str, rotate: bool) {
+        let archivers: Vec<(String, Arc<SessionArchiver>)> = self.inner.with_state(|state| {
+            state
+                .archivers
+                .iter()
+                .filter(|(session_id, _)| {
+                    state.session_bindings.get(*session_id).map(String::as_str) == Some(binding_id)
+                })
+                .map(|(session_id, archiver)| (session_id.clone(), Arc::clone(archiver)))
+                .collect()
+        });
+        for (session_id, archiver) in archivers {
+            if let Err(err) = archiver.refresh_relay_wrap(rotate).await {
+                self.inner.with_state(|state| {
+                    state.emit_error(&session_id, &err.to_string(), None);
+                });
+            }
+        }
+    }
+
     /// `session.rotate-key`: the relay says this archive has moved to a new epoch.
     ///
     /// The daemon does no key work here at all — it hands the epoch to the archiver, which publishes
@@ -553,6 +596,40 @@ impl SessionManager {
         let archiver = self
             .inner
             .with_state(|state| state.archivers.get(&event.session_id).cloned());
+        self.rotate_archiver_key(event, archiver).await;
+    }
+
+    /// [`Self::handle_session_rotate_key`] for an event that arrived on relay binding
+    /// `binding_id` (issue #1530): a session filed under another binding is not this relay's to
+    /// rotate, so the event is ignored rather than moving that archive to an epoch a different
+    /// relay named.
+    ///
+    /// A daemon on two relays runs one uplink per binding, and each relay numbers its own archives'
+    /// epochs; the scoping is the same one [`Self::refresh_archive_relay_wraps`] applies.
+    pub async fn handle_session_rotate_key_for(
+        &self,
+        binding_id: &str,
+        event: &SessionRotateKeyEvent,
+    ) {
+        let archiver = self.inner.with_state(|state| {
+            if state
+                .session_bindings
+                .get(&event.session_id)
+                .map(String::as_str)
+                != Some(binding_id)
+            {
+                return None;
+            }
+            state.archivers.get(&event.session_id).cloned()
+        });
+        self.rotate_archiver_key(event, archiver).await;
+    }
+
+    async fn rotate_archiver_key(
+        &self,
+        event: &SessionRotateKeyEvent,
+        archiver: Option<Arc<SessionArchiver>>,
+    ) {
         let Some(archiver) = archiver else { return };
         #[allow(clippy::cast_possible_truncation)]
         let new_key_id = event.new_key_id.trunc() as i64;
@@ -744,6 +821,7 @@ impl SessionManager {
                 // at "ask".
                 owner_name: None,
                 owner_local: false,
+                native_account_authorized: self.machine_role_for(&requester) == Some(Role::Owner),
                 name: None,
                 binding_id: ctx.binding_id.clone(),
                 conversation_id: None,

@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Check, ChevronsUpDown, Settings, UserPlus } from "lucide-react";
 import { useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
@@ -8,9 +8,10 @@ import {
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
 import { NewWorkspaceDialog } from "./OrgDialogs.js";
-import { openMachineSettings, openWorkspacePage } from "./workspacePages/route.js";
+import { openWorkspacePage } from "./workspacePages/route.js";
 import { useActiveWorkspace } from "./use-active-workspace.js";
 import { Tooltip } from "./ui/tooltip.js";
+import { SearchButton } from "./WorkspaceNav.js";
 import { MachineAccessMark } from "./MachineSharingToggle.js";
 import { CachedBadge } from "./MachineRowMarks.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
@@ -57,7 +58,11 @@ import { Menu as DropdownMenuPrimitive } from "@base-ui/react/menu";
 export function MachineSwitcher() {
   const { machine, machines } = useMachineRoster();
   const setActiveMachineId = useSessionState((s) => s.setActiveMachineId);
-  return <MachineSwitcherView machines={machines} active={machine} onSelect={setActiveMachineId} />;
+  /*
+    Search follows the selector on its row (owner, 2026-10-28). The chat-list toggle that used to lead
+    it went up to the sidebar's head row (`SidebarHead`), beside the brand.
+  */
+  return <MachineSwitcherView machines={machines} active={machine} onSelect={setActiveMachineId} trailing={<SearchButton />} />;
 }
 
 /**
@@ -70,10 +75,13 @@ export function MachineSwitcherView({
   machines,
   active,
   onSelect,
+  trailing,
 }: {
   machines: { online: HostGroup[]; offline: HostGroup[] };
   active?: HostGroup;
   onSelect: (machineId: string) => void;
+  /** Drawn last in the row, after the selector: the search button. */
+  trailing?: ReactNode;
 }) {
   const t = useT();
   const connection = useSessionState((s) => s.connection);
@@ -97,7 +105,7 @@ export function MachineSwitcherView({
   const scopeTooltip = active ? `${workspace.name} - ${active.name}` : workspace.name;
 
   return (
-    <div className="p-2">
+    <div className="p-2 pt-0">
       <div className="flex min-w-0 items-center gap-1">
         <DropdownMenu>
           <Tooltip label={scopeTooltip} side="bottom" anchorClassName="min-w-0 flex-1">
@@ -222,11 +230,6 @@ export function MachineSwitcherView({
                   options={MACHINE_SESSION_PAGE_SIZES.map((size) => ({ value: String(size), label: String(size) }))}
                   onChange={(next) => view.setPageSize(Number(next))}
                 />
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => openMachineSettings({ machineId: active.machineId, machineName: active.name, section: "general" })}>
-                  <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                  <span className="text-sm">{t("project.machineSwitcher.machineSettings")}</span>
-                </DropdownMenuItem>
               </>
             ) : null}
             <DropdownMenuSeparator />
@@ -255,6 +258,7 @@ export function MachineSwitcherView({
           where it read as part of the machine control; that is the nav's **New chat** row now
           (`WorkspaceNav`), which names the machine in its tooltip.
         */}
+        {trailing}
       </div>
       {/* Outside the menu: Radix unmounts the menu content when an item is selected, which would
           take a dialog owned in there with it. */}

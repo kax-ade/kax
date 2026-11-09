@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { getMachineSettingsDialog, resetMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { AppProvider } from "../react/context.js";
@@ -6,7 +7,7 @@ import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { accessRows } from "../test-support/machine-access.js";
 import { MachineSection } from "./MachineSection.js";
-import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
+import { resetWorkspacePage } from "./workspacePages/route.js";
 import type { HostGroup } from "./session-list.js";
 import type { SessionSummary } from "@cadre/protocol";
 
@@ -125,7 +126,10 @@ function rowOrder(header: HTMLElement): string[] {
     if (child.getAttribute("data-slot") === "access") {
       return child.querySelector("[aria-label]")?.getAttribute("aria-label") ?? "access slot";
     }
-    return child.getAttribute("aria-label") ?? child.textContent ?? "";
+    /* A control wrapped in its `<Tooltip>` is spoken as the control: the anchor is a layout span with
+       no role, so read through it to what it holds. */
+    const control = child.hasAttribute("data-tooltip-anchor") ? child.firstElementChild ?? child : child;
+    return control.getAttribute("aria-label") ?? control.textContent ?? "";
   });
 }
 
@@ -412,10 +416,10 @@ describe("MachineSection - what the header says", () => {
   it("asks for this machine's settings page, landing on General", async () => {
     const user = userEvent.setup();
     resetWorkspacePage();
+    resetMachineSettingsDialog();
     mount(host({ sessions: [session("s-1")] }), new Map([["m-1", "write"]]));
     await user.click(within(headerAndSiblings().header).getByRole("button", { name: "settings for Studio" }));
-    expect(getWorkspaceRoute()).toMatchObject({
-      page: "machine",
+    expect(getMachineSettingsDialog()).toMatchObject({
       machineId: "m-1",
       machineName: "Studio",
       section: "general",

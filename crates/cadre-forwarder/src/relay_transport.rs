@@ -492,6 +492,11 @@ struct Inner {
     pinned: Option<String>,
     /// See [`RelayTransportClientOptions::machine_key_pins`].
     pins: Option<Arc<dyn MachineKeyPinStore>>,
+    /// The key relay-held grants are re-sealed with (issue #980), learned beside every grant fetch.
+    /// A grant sealed by it is accepted beside the pin, never pinned, never reported as a change.
+    relay_key: Mutex<(u64, crate::rest::RelayKeyAnswer)>,
+    /// Orders the `/relay-key` answers of overlapping fetches: only the newest is kept.
+    relay_key_generation: std::sync::atomic::AtomicU64,
     /// Offered keys whose mismatch has been announced, so a substituted batch warns once per key.
     reported_key_changes: Mutex<std::collections::HashSet<String>>,
     relay_only: bool,
@@ -624,6 +629,8 @@ impl RelayTransportClient {
                 identity: options.identity,
                 pinned: options.pinned_machine_public_key,
                 pins: options.machine_key_pins,
+                relay_key: Mutex::new((0, crate::rest::RelayKeyAnswer::Unknown)),
+                relay_key_generation: std::sync::atomic::AtomicU64::new(0),
                 reported_key_changes: Mutex::new(std::collections::HashSet::new()),
                 relay_only: options.relay_only,
                 log,
@@ -1541,7 +1548,7 @@ impl RelayTransportClient {
     /// cannot tell which device is asking -- so a human signed in on two machines receives their
     /// *other* machine's box in every batch, and it will never open. Which box is which is only
     /// decidable over the whole batch: see [`Self::fetch_grants`].
-    fn accept_grant(&self, grant: &KeyGrant) -> bool {
+    fn accept_grant(&self, grant: &KeyGrant, relay_key: &crate::rest::RelayKeyAnswer) -> bool {
         // Another machine's grant, or one for somebody else: never this client's to open, pin or
         // install. `key.grant` is pushed to the grantee's user room, which every one of their machine
         // transports shares, so this is the ordinary case for a fan-out rather than a hostile one --
@@ -1578,7 +1585,14 @@ impl RelayTransportClient {
             ciphertext: grant.boxed_key.clone(),
         };
         let opened = box_open(&sealed, &sender_curve, &recipient_curve);
-        if let Some(pinned) = &pinned {
+        // A key the relay re-sealed (issue #980): accepted when it opens, never pinned as the
+        // machine key, never reported as a change. `relay-client.ts`'s `relaySealed`.
+        let relay_sealed = matches!(
+            relay_key,
+            crate::rest::RelayKeyAnswer::Held { public_key, .. }
+                if *public_key == grant.sender_public_key
+        );
+        if let Some(pinned) = pinned.as_ref().filter(|_| !relay_sealed) {
             if grant.sender_public_key != *pinned {
                 // A row that does not open was never addressed to this identity -- a fork's own
                 // deposit, sealed *to* the machine, or another device's box (#180) -- and is dropped
@@ -1604,7 +1618,12 @@ impl RelayTransportClient {
         };
         // Trust on first use (issue #876): the first sender whose grant opens is the machine's key --
         // unless another process established a different one first, which then wins.
-        if pinned.is_none() {
+        if pinned.is_none() && !relay_sealed {
+            // Never pinned on an indeterminate `/relay-key` answer: the sender might be the relay's
+            // own key, and a pin of it as the machine's would outlive every later withdrawal.
+            if self.inner.pins.is_some() && *relay_key == crate::rest::RelayKeyAnswer::Unknown {
+                return false;
+            }
             if let Some(pins) = &self.inner.pins {
                 match pins.trust(&self.inner.machine_id, &grant.sender_public_key) {
                     Some(trusted) if trusted == grant.sender_public_key => {}
@@ -1807,6 +1826,11 @@ impl RelayTransportClient {
         let started = self.inner.grant_clock.fetch_add(1, Ordering::SeqCst) + 1;
         // No token here: `RelayRest` presents its shared one, replaced before it expires and once on
         // a `401`. A re-fetch on a key miss can run long after the connect that minted the last one.
+        let generation = self
+            .inner
+            .relay_key_generation
+            .fetch_add(1, Ordering::SeqCst)
+            + 1;
         let grants = match self.inner.rest.key_grants().await {
             Ok(grants) => grants,
             Err(err) => {
@@ -1829,6 +1853,20 @@ impl RelayTransportClient {
         // This is also the reason nothing is lost by a live push staying quiet about a stamped
         // grant. Every route into "no key" leads back here: `connect` fetches, a reconnect
         // re-fetches, and both `emit_frame` and `on_frame` call `refetch_once` on a miss.
+        // Read *after* the batch, so the answer that judges it is at least as fresh as it, and the
+        // batch is judged against this answer rather than whatever a concurrent fetch stored. The
+        // shared field (for live pushes) takes it only if no newer fetch already stored one.
+        let relay_key = self.inner.rest.relay_key_answer().await;
+        {
+            let mut held = self
+                .inner
+                .relay_key
+                .lock()
+                .expect("relay key mutex poisoned");
+            if generation > held.0 {
+                *held = (generation, relay_key.clone());
+            }
+        }
         let mut opened: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut failed: Vec<&KeyGrant> = Vec::new();
         for grant in &grants {
@@ -1844,7 +1882,7 @@ impl RelayTransportClient {
                 opened.insert(scope_key);
                 continue;
             }
-            let accepted = self.accept_grant(grant);
+            let accepted = self.accept_grant(grant, &relay_key);
             drop(applied);
             if accepted {
                 opened.insert(scope_key);
@@ -2029,7 +2067,14 @@ impl RelayTransportClient {
                         .applied_at
                         .lock()
                         .expect("applied-at mutex poisoned");
-                    let accepted = self.accept_grant(&grant);
+                    let current = self
+                        .inner
+                        .relay_key
+                        .lock()
+                        .expect("relay key mutex poisoned")
+                        .1
+                        .clone();
+                    let accepted = self.accept_grant(&grant, &current);
                     if accepted {
                         let at = self.inner.grant_clock.fetch_add(1, Ordering::SeqCst) + 1;
                         applied

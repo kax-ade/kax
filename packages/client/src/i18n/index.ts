@@ -38,10 +38,11 @@ if (!i18next.isInitialized) {
  *
  * Typed as an exhaustive record over `Exclude<Locale, typeof DEFAULT_LOCALE>`, so adding a locale
  * to `LOCALES` without adding its loader here does not compile. Each value is a dynamic import,
- * which is what keeps the Chinese catalog out of the initial chunk for the English majority.
+ * which keeps non-English catalogs out of the initial chunk for the English majority.
  */
 const LOADERS: Record<Exclude<Locale, typeof DEFAULT_LOCALE>, () => Promise<Catalog>> = {
   "zh-CN": async () => (await import("./catalogs/zh-CN/index.js")).zhCN,
+  ja: async () => (await import("./catalogs/ja/index.js")).ja,
 };
 
 const loaded = new Set<Locale>([DEFAULT_LOCALE]);
