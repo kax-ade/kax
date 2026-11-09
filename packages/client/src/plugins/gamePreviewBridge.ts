@@ -5,9 +5,24 @@ import type { GodotNativeApi } from "./godotPlayNative.js";
 
 type Options = { isLocal(identity: PluginMachineBridgeIdentity): boolean; native?: GodotNativeApi;
   observe?(runId: string): Promise<unknown>; capture?(runId: string): Promise<unknown>;
+  telemetry?(runId: string): Promise<unknown>;
   controls?(runId: string): Promise<unknown>; control?(runId: string, command: Record<string, unknown>): Promise<unknown>;
   input?(runId: string, actions: unknown[]): Promise<unknown> };
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 4096 && !value.includes("\0");
+function validTelemetry(value: unknown, runId: string): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const root = value as Record<string, unknown>, host = root.host, renderer = root.renderer;
+  if (root.runId !== runId || typeof root.loaded !== "boolean" || typeof root.created !== "boolean"
+    || !host || typeof host !== "object" || Array.isArray(host) || !renderer || typeof renderer !== "object" || Array.isArray(renderer)) return false;
+  const h = host as Record<string, unknown>, r = renderer as Record<string, unknown>;
+  return Number.isSafeInteger(h.physicalBytes) && (h.physicalBytes as number) >= 0
+    && [h.admissionBytes, h.stopBytes].every(n => Number.isSafeInteger(n) && (n as number) > 0)
+    && ["normal", "admission", "stop"].includes(h.pressure as string)
+    && r.supported === false && r.cpuPercent === null && r.heapBytes === null && r.pid === null
+    && typeof r.reason === "string" && r.reason.length <= 256
+    && (root.guard === null || (typeof root.guard === "object" && !Array.isArray(root.guard)
+      && Object.values(root.guard as Record<string, unknown>).every(n => Number.isInteger(n) || typeof n === "boolean")));
+}
 function paramsFor(method: string, value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || !value || Array.isArray(value)) throw new Error("Invalid game preview parameters");
   const params = value as Record<string, unknown>;
@@ -74,7 +89,7 @@ export function registerGamePreviewBridge(options: Options): () => void {
         reason: !supported(identity) ? "Game Preview requires a direct connection to this Mac's desktop." : !context.canWrite ? "Only the local machine owner can play a build." : undefined };
     },
   }));
-  for (const method of ["inspect", "run.start", "run.poll", "run.stop", "game.observe", "game.capture", "game.input", "game.controls", "game.control"]) {
+  for (const method of ["inspect", "run.start", "run.poll", "run.stop", "game.observe", "game.capture", "game.telemetry", "game.input", "game.controls", "game.control"]) {
     disposers.push(registerMachinePluginBridgeMethod(GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, method, {
       requiresWrite: true,
       handler: async (params, identity, context) => {
@@ -95,6 +110,10 @@ export function registerGamePreviewBridge(options: Options): () => void {
           if (method === "game.observe") {
             const observe = options.observe ?? (async (id: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_observe", { runId: id }); });
             answer = await observe(runId);
+          } else if (method === "game.telemetry") {
+            const telemetry = options.telemetry ?? (async (id: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_telemetry", { runId: id }); });
+            answer = await telemetry(runId);
+            if (!validTelemetry(answer, runId)) throw new Error("Invalid game preview telemetry");
           } else if (method === "game.capture") {
             const capture = options.capture ?? (async (id: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_capture", { runId: id }); });
             answer = await capture(runId);
