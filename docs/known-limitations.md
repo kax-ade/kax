@@ -163,6 +163,25 @@ restart is uncertain; inspect the created chat before retrying to avoid repeatin
 Provider switching also requires a daemon that advertises deferred-input support; older machines
 show an update-required message before creating a fork.
 
+Rewind requires an updated daemon and a managed Claude or Codex chat on the same machine. It
+keeps the original chat as a suspended audit record and creates a continuation only on explicit
+Send. **File restoration is unavailable:** no project file is reset, restored or cleaned up.
+Missing media, ambiguous message locations, an unsupported native fork point, an earlier
+image-only input without a native cut identity, or recovery exceeding 2 MiB refuses the operation.
+Any steered input or another person's or plugin's waiting input must be settled or withdrawn
+before rewind. The daemon retains at most four recovery payloads and 128 operation records per
+source, within 16 MiB of total rewind history. Discard completed recoveries to release their bytes.
+The original chat stays suspended until explicitly resumed, including after a failed stop.
+An uncertain continuation launch is never repeated automatically; inspect the machine before
+retrying. Recovered sends whose acceptance was lost remain uncertain after a client restart.
+Sending stays blocked until you inspect the created chat and explicitly mark the input delivered
+or prepare another send. The daemon does not deduplicate a repeated input by its client message ID.
+Referenced local images use the shared filesystem authorizer's path-based policy. As documented
+in `crates/cadre-fs/src/authorizer.rs`, it cannot bind authorization to an opened filesystem object:
+a concurrent writer replacing an ancestor with a link can redirect a read after authorization.
+Read-only callers cannot perform that swap through the filesystem API, but a cooperating writer
+can. Rewind inherits this limitation; actual byte ceilings do not close the pathname race.
+
 **Claude Code and Codex** are the supported agents in this alpha.
 
 **Several native provider accounts are currently a local CLI feature.**

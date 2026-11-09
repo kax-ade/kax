@@ -21,6 +21,7 @@ import { SessionSearchResult } from "./search.js";
 import { SessionHistoryResult } from "./history.js";
 import { SessionRoundsResult } from "./round-history.js";
 import { SessionBranchExportResult, SessionBranchOrigin } from "./branch.js";
+import { SessionRewindResult } from "./rewind.js";
 import { SessionTaskOutputResult } from "./task-output.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginContributionId, PluginError, PluginId, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
@@ -544,7 +545,7 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
   branchedFrom: SessionBranchOrigin.optional(),
   /** Explicit resume is required before sending to a source stopped by a provider switch. */
   suspension: z.object({
-    reason: z.literal("provider-switched"),
+    reason: z.enum(["provider-switched", "rewound"]),
     requestId: RequestId,
     targetVendor: Vendor,
     targetSessionId: SessionId.optional(),
@@ -2594,6 +2595,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   SessionRoundsResult,
   // Additive (#1027): only a client that asked for an export receives one.
   SessionBranchExportResult,
+  SessionRewindResult,
   // Additive for the same reason: a window of a shell's output nobody asked for is dropped.
   SessionTaskOutputResult,
   // Additive, and by the same argument: a git summary, a diff or a remote nobody asked for is

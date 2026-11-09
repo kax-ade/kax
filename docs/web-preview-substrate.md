@@ -46,6 +46,12 @@ capture/check requests busy until the storage recovers or the daemon restarts;
 this initial in-process implementation does not claim to recover stuck kernel
 I/O. These limits deliberately reject some large exports.
 
+Capture authorizes the pinned workspace, each selected directory component and
+every opened descendant against current protected-root policy before enumerating
+a directory or reading file contents. A protected visible child refuses the
+capture instead of silently entering the served asset set. These are decision-
+point checks, not atomic protection against arbitrary same-user filesystem renames.
+
 Public asset names, selected entries and decoded HTTP paths use canonical Unicode NFC spelling.
 Distinct directory entries that normalize to the same name are refused. Capture compares the
 directory entry's no-follow metadata with the opened descriptor and checks both link counts;

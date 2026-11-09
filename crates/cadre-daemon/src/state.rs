@@ -759,6 +759,8 @@ pub(crate) struct State {
     /// one transcript. A mutex for the same reason [`State::materialising`] is one.
     pub awakening: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     pub provider_switches: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// Input and queue admissions settle before a rewind captures its durable delivery barrier.
+    pub rewind_deliveries: HashMap<String, Arc<tokio::sync::RwLock<()>>>,
     /// Sessions whose occupying process a take-over is stopping right now. One stop per session at
     /// a time: a second `session.takeover` while the first is still waiting on the process is
     /// refused with `stopInProgress` rather than signalling it again - a second graceful request
@@ -931,6 +933,7 @@ impl State {
             pending_branch_seeds: HashMap::new(),
             awakening: HashMap::new(),
             provider_switches: HashMap::new(),
+            rewind_deliveries: HashMap::new(),
             stopping: HashSet::new(),
             turns: HashMap::new(),
             last_broadcast_state: HashMap::new(),

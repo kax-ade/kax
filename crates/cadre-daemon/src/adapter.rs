@@ -187,6 +187,8 @@ pub struct SpawnOptions {
     /// The CADRE session this launch is for. `None` where a launch has no session (a probe, a
     /// harvest) or the caller predates the field.
     pub session_id: Option<String>,
+    /// Same-machine continuation account custody, supplied by the daemon rather than vendor args.
+    pub provider_account_source: Option<String>,
     /// The session was started over the local socket, so by this machine's owner. What decides
     /// whether the agent is offered plugin tools, which run with owner authority (spec 2026-10-16).
     pub owner_local: bool,

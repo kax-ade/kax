@@ -927,6 +927,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         Arc::new(crate::transcripts::VendorTranscripts::new(&state_dir)),
         Arc::clone(&mirror_index),
     );
+    history.set_rewind_media_authorizer(crate::fs::create_fs_authorizer(
+        &projects, &manager, &state_dir,
+    ));
     // `session.branch` reads its source through the same lookup (#1027).
     manager.set_branch_source(Arc::clone(&history) as Arc<dyn cadre_daemon::branch::BranchSource>);
 
