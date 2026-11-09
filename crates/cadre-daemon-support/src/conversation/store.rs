@@ -215,6 +215,7 @@ CREATE TABLE IF NOT EXISTS binding (
   conversation_id TEXT NOT NULL,
   vendor TEXT NOT NULL,
   mode TEXT NOT NULL,
+  profile_id TEXT,
   model TEXT,
   endpoint TEXT,
   mcp TEXT,
@@ -350,6 +351,7 @@ CREATE TABLE IF NOT EXISTS daemon_meta (
 /// so "try it and swallow the failure" *is* the idempotent form. Kept to additive changes only:
 /// anything that rewrites data needs a version counter, and nothing here does yet.
 const MIGRATIONS: &[&str] = &[
+    "ALTER TABLE binding ADD COLUMN profile_id TEXT",
     "ALTER TABLE binding ADD COLUMN term_cols INTEGER",
     "ALTER TABLE binding ADD COLUMN term_rows INTEGER",
     // `conversation.cwd` is declared in [`SCHEMA`] above as well, which reads like a duplicate and
@@ -724,11 +726,12 @@ fn open_binding_body(
         params![at, conversation_id],
     )?;
     db.execute(
-        "INSERT INTO binding (conversation_id, vendor, mode, model, endpoint, mcp,          term_cols, term_rows, started_at, ended_at)          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        "INSERT INTO binding (conversation_id, vendor, mode, profile_id, model, endpoint, mcp,          term_cols, term_rows, started_at, ended_at)          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
         params![
             conversation_id,
             vendor_str(binding.vendor),
             mode_str(binding.mode),
+            binding.profile_id,
             binding.model,
             binding.endpoint,
             binding
@@ -953,7 +956,7 @@ impl ConversationStore for SqliteConversationStore {
             // opened in the same millisecond would otherwise come back in an arbitrary order,
             // which is exactly the pair a rebind produces.
             let mut stmt = db.prepare(
-                "SELECT conversation_id, vendor, mode, model, endpoint, mcp, term_cols, \
+                "SELECT conversation_id, vendor, mode, profile_id, model, endpoint, mcp, term_cols, \
                  term_rows, started_at, ended_at FROM binding WHERE conversation_id = ? \
                  ORDER BY started_at, rowid",
             )?;
@@ -965,10 +968,11 @@ impl ConversationStore for SqliteConversationStore {
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
-                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<String>>(6)?,
                     row.get::<_, Option<i64>>(7)?,
-                    row.get::<_, String>(8)?,
-                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, String>(9)?,
+                    row.get::<_, Option<String>>(10)?,
                 ))
             })?;
             let mut out = Vec::new();
@@ -979,7 +983,8 @@ impl ConversationStore for SqliteConversationStore {
                     spec: BindingSpec {
                         vendor: parse_vendor(&row.1)?,
                         mode: parse_mode(&row.2)?,
-                        model: row.3,
+                        profile_id: row.3,
+                        model: row.4,
                         /*
                           **Deliberately not a column, and `None` is the point rather than a gap.**
 
@@ -996,9 +1001,9 @@ impl ConversationStore for SqliteConversationStore {
                           this, so it is stated here rather than left to be inferred from a schema.
                         */
                         permission_mode: None,
-                        endpoint: row.4,
+                        endpoint: row.5,
                         mcp: row
-                            .5
+                            .6
                             .as_deref()
                             .map(serde_json::from_str::<Vec<String>>)
                             .transpose()
@@ -1006,11 +1011,11 @@ impl ConversationStore for SqliteConversationStore {
                                 field: "mcp",
                                 value: err.to_string(),
                             })?,
-                        cols: row.6,
-                        rows: row.7,
+                        cols: row.7,
+                        rows: row.8,
                     },
-                    started_at: row.8,
-                    ended_at: row.9,
+                    started_at: row.9,
+                    ended_at: row.10,
                 });
             }
             Ok(out)

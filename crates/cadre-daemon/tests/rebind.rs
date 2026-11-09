@@ -211,6 +211,7 @@ fn adapter_options() -> FakeAdapterOptions {
 fn args_with(f: impl FnOnce(&mut SpawnArgs)) -> SpawnArgs {
     let mut args = SpawnArgs {
         permission_mode: None,
+        profile_id: None,
         adapter_id: Some("rec".to_string()),
         cols: None,
         endpoint: None,
@@ -283,6 +284,7 @@ fn rebind(to: RebindTarget, accept: RebindTier, interrupt: bool) -> ClientComman
 fn target() -> RebindTarget {
     RebindTarget {
         permission_mode: None,
+        profile_id: None,
         vendor: None,
         mode: None,
         model: None,
@@ -328,6 +330,7 @@ fn sdk_binding() -> BindingSpec {
         vendor: Vendor::Claude,
         mode: SessionMode::Sdk,
         model: None,
+        profile_id: None,
         endpoint: None,
         mcp: None,
         cols: None,
@@ -647,6 +650,41 @@ async fn restarts_the_agent_resumes_in_place_and_keeps_the_conversation_continuo
     unique.sort_unstable();
     unique.dedup();
     assert_eq!(unique.len(), seqs.len(), "duplicate seq in {seqs:?}");
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn switching_provider_profiles_restarts_in_place_and_keeps_the_conversation() {
+    let h = spawn_with(
+        adapter_options(),
+        args_with(|args| args.profile_id = Some("work".to_string())),
+    )
+    .await;
+    h.manager
+        .handle(
+            rebind(
+                RebindTarget {
+                    profile_id: Some("personal".to_string()),
+                    ..target()
+                },
+                RebindTier::T1,
+                false,
+            ),
+            &h.ctx,
+        )
+        .await;
+
+    assert_eq!(h.adapter.starts().len(), 2);
+    let relaunch = &h.adapter.starts()[1];
+    assert_eq!(relaunch.args.get("profileId"), Some(&json!("personal")));
+    assert_eq!(relaunch.args.get("resume"), Some(&json!("native-1")));
+    assert!(!relaunch.args.contains_key("forkSession"));
+    assert_eq!(h.summary().profile_id.as_deref(), Some("personal"));
+    assert_eq!(h.manager.conversation_id_of("s-1").as_deref(), Some("c-1"));
+    let events = h.binding_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].tier, RebindTier::T1);
+    assert!(events[0].restarted);
     h.manager.stop_all().await;
 }
 
@@ -2144,6 +2182,7 @@ async fn awakening_a_discovered_conversation_carries_the_whole_binding_not_only_
                 session_id: "found-4".to_string(),
                 to: RebindTarget {
                     permission_mode: None,
+                    profile_id: None,
                     mode: Some(SessionMode::Pty),
                     model: None,
                     endpoint: Some("https://proxy.test".to_string()),
@@ -2188,6 +2227,7 @@ async fn awakening_a_discovered_conversation_carries_the_whole_binding_not_only_
             vendor: Vendor::Claude,
             mode: SessionMode::Pty,
             model: None,
+            profile_id: None,
             endpoint: Some("https://proxy.test".to_string()),
             mcp: Some(vec!["fs".to_string()]),
             cols: Some(120),

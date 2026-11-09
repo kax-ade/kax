@@ -153,6 +153,7 @@ async fn launch_shaping_spawn_fields_are_refused_for_a_relay_collaborator() {
             "args.endpoint",
             json!({ "endpoint": "https://elsewhere.test" }),
         ),
+        ("args.profileId", json!({ "profileId": "owner-profile" })),
         ("args.cliArgs", json!({ "cliArgs": ["--verbose"] })),
         (
             "args.pathToClaudeCodeExecutable",
@@ -329,10 +330,11 @@ async fn a_relay_collaborator_can_still_send_input() {
 // ------------------------------------------------------------------ rebind
 
 #[tokio::test]
-async fn a_relay_collaborator_cannot_rebind_a_session_onto_new_mcp_servers_or_endpoint() {
+async fn a_relay_collaborator_cannot_rebind_a_session_onto_new_mcp_servers_endpoint_or_profile() {
     for to in [
         json!({ "endpoint": "https://elsewhere.test" }),
         json!({ "mcpServers": { "x": { "type": "stdio", "command": "/bin/sh", "args": [] } } }),
+        json!({ "profileId": "owner-profile" }),
     ] {
         let h = shared();
         h.spawn(&quiet_ctx("c-local", Some(OWNER))).await;

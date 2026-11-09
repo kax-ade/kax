@@ -42,6 +42,20 @@ Set your local display name in **Settings > Account > Local workspace > Display 
 Saving updates the name shown in local session presence immediately and keeps it for the next
 launch. Relay accounts keep their own display names.
 
+### Provider connections
+
+Open **Machine settings > Providers** to list the machine's provider connections. Select a
+connection to configure it. Each base provider (Claude, Codex or Gemini) can have several
+connections; adding one without a name assigns a default name. Quick setup creates one default
+connection for each base provider without duplicating existing connections.
+
+Choose **OAuth / setup token login** to use the vendor CLI's existing login, or **Base URL +
+API key** to use credentials saved in CADRE's configuration on that machine. Stored keys are
+never sent back to clients. The connection settings also keep the endpoint's model list.
+
+In a chat, selecting another connection of the same base provider restarts the agent and resumes
+the same conversation. Switching to a different base provider still opens a fork.
+
 ### On your phone
 
 The browser build has a phone layout at `/mobile.html` on the address your relay serves the client
