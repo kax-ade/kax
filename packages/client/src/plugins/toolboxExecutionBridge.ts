@@ -95,7 +95,11 @@ export class ToolboxExecutionActions {
         if (!Array.isArray(candidates) || candidates.length > 8) throw new Error('Supply a bounded provider availability list.');
         // The frame may report discovery hints, but Gear Zero is always a paid route.
         // Never let an untrusted candidate mark it free and bypass the owner gesture.
-        const normalized = (candidates as FreeFirstCandidate[]).map(candidate => candidate.provider === 'gear-zero' ? { ...candidate, free: false } : candidate);
+        const normalized = candidates.map(candidate => {
+            if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return candidate as FreeFirstCandidate;
+            const value = candidate as Partial<FreeFirstCandidate>;
+            return value.provider === 'gear-zero' ? { ...value, free: false } as FreeFirstCandidate : candidate as FreeFirstCandidate;
+        });
         const decision = chooseFreeFirst(kind, normalized);
         if ('code' in decision) {
             if (decision.code !== 'OWNER_CONSENT_REQUIRED') throw new Error(decision.message);
