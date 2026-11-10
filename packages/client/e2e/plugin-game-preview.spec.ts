@@ -18,7 +18,7 @@ test("Game Preview captures a chosen revision and reloads only explicitly throug
   expect(await page.evaluate(()=>window.__cadreGamePreviewFixture!.calls.filter(c=>c.method==="run.start").length)).toBe(1);
   await frame.getByRole("button",{name:"Read game state",exact:true}).click();
   await expect(frame.getByRole("textbox",{name:"Game state"})).toHaveCount(0);
-  await expect(frame.locator("pre")).toContainText("<img src=x onerror=alert(1)>");
+  await expect(frame.locator(".preview-observation pre")).toContainText("<img src=x onerror=alert(1)>");
   await expect(frame.locator("pre img")).toHaveCount(0);
   await frame.getByRole("button",{name:"Capture game",exact:true}).click();
   await expect(frame.getByAltText("Captured game surface")).toHaveAttribute("src",/^data:image\/png;base64,/);

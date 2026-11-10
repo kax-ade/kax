@@ -324,6 +324,89 @@ async fn source_preview_is_single_use_binds_full_snapshot_and_refuses_writer_cus
 }
 
 #[tokio::test]
+async fn phone_operations_require_exact_owner_and_refuse_automatic_or_public_binding() {
+    let fixture = Fixture::new();
+    let started = fixture.start().await;
+    let run = fixture.run(&started);
+    assert!(
+        run.phone.lock().unwrap().is_none(),
+        "preview startup must not open LAN access"
+    );
+    for address in ["127.0.0.1", "0.0.0.0", "8.8.8.8"] {
+        let error = fixture
+            .call(
+                &fixture.owner,
+                "phone.start",
+                json!({"runId":run.id,"address":address}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "LAN_UNAVAILABLE");
+        assert!(!run.phone_starting.load(Ordering::SeqCst));
+    }
+    for method in ["phone.start", "phone.poll", "phone.stop"] {
+        let error = fixture
+            .call(
+                &Caller::owner("other"),
+                method,
+                json!({"runId":run.id,"address":"192.168.1.2"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "FORBIDDEN");
+        assert!(error.message.contains("another connection"));
+    }
+    run.phone_starting.store(true, Ordering::SeqCst);
+    let lifecycle = PhoneStartGuard(run.clone());
+    for method in ["phone.start", "phone.stop"] {
+        let error = fixture
+            .call(
+                &fixture.owner,
+                method,
+                json!({"runId":run.id,"address":"192.168.1.2"}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "PREVIEW_BUSY");
+    }
+    drop(lifecycle);
+    assert!(!run.phone_starting.load(Ordering::SeqCst));
+    let capture = run.preview.lock().unwrap().as_ref().unwrap().capture();
+    let phone = PhoneLink::bind(
+        capture,
+        std::net::Ipv4Addr::LOCALHOST,
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap();
+    *run.phone.lock().unwrap() = Some(phone);
+    let polled = fixture
+        .call(&fixture.owner, "phone.poll", json!({"runId":run.id}))
+        .await
+        .unwrap();
+    assert_eq!(polled["phone"]["state"], "running");
+    let stopped = fixture
+        .call(&fixture.owner, "phone.stop", json!({"runId":run.id}))
+        .await
+        .unwrap();
+    assert_eq!(stopped["phone"]["state"], "stopped");
+    assert_eq!(
+        fixture
+            .call(&fixture.owner, "phone.poll", json!({"runId":run.id}))
+            .await
+            .unwrap()["phone"]["state"],
+        "stopped"
+    );
+    *fixture.role.lock().unwrap() = None;
+    assert!(fixture
+        .call(&fixture.owner, "phone.poll", json!({"runId":run.id}))
+        .await
+        .is_err());
+    assert!(run.phone.lock().unwrap().is_none());
+    assert!(!run.active());
+}
+
+#[tokio::test]
 async fn public_inspection_start_poll_and_stop_never_disclose_the_bearer_origin() {
     let fixture = Fixture::new();
     let inspected = fixture
