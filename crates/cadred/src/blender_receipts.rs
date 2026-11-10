@@ -14,6 +14,7 @@ use std::{
 const OUTPUT_DAYS: u64 = 7 * 86400;
 const RECEIPT_DAYS: u64 = 30 * 86400;
 const META_LIMIT: usize = 64 * 1024;
+const THUMBNAIL_LIMIT: usize = 512 * 1024;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Receipt {
@@ -30,6 +31,10 @@ struct Receipt {
     version: String,
     size: usize,
     sha256: String,
+    #[serde(default)]
+    thumbnail_size: usize,
+    #[serde(default)]
+    thumbnail_sha256: String,
     report: Value,
     imported_path: Option<String>,
     attempt_id: Option<String>,
@@ -223,6 +228,11 @@ impl Results {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(io(e)),
+        }?;
+        match std::fs::remove_file(Self::path(directory, id, "png")?) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io(e)),
         }
     }
     fn records(&self, directory: &Path) -> StudioResult<Vec<Receipt>> {
@@ -246,6 +256,8 @@ impl Results {
             } else if let Some(id) = name.strip_suffix(".json") {
                 records.push(Self::receipt(directory, id)?);
             } else if let Some(id) = name.strip_suffix(".glb") {
+                identity(id)?;
+            } else if let Some(id) = name.strip_suffix(".png") {
                 identity(id)?;
             } else {
                 return Err(error(
@@ -357,6 +369,8 @@ impl Results {
             version,
             size: 0,
             sha256: String::new(),
+            thumbnail_size: 0,
+            thumbnail_sha256: String::new(),
             report: Value::Null,
             imported_path: None,
             attempt_id: None,
@@ -392,6 +406,7 @@ impl Results {
         scope: String,
         generation: u64,
         bytes: Vec<u8>,
+        thumbnail: Option<Vec<u8>>,
         report: Value,
     ) -> StudioResult<Value> {
         let _guard = self.serial.lock().unwrap();
@@ -399,6 +414,14 @@ impl Results {
             return Err(error("The Blender result exceeds its file limit."));
         }
         validate(&bytes)?;
+        if let Some(thumbnail) = &thumbnail {
+            if thumbnail.len() < 24
+                || thumbnail.len() > THUMBNAIL_LIMIT
+                || &thumbnail[..8] != b"\x89PNG\r\n\x1a\n"
+            {
+                return Err(error("The Blender thumbnail is invalid or oversized."));
+            }
+        }
         let directory = self.directory()?;
         let mut r = Self::receipt(&directory, id)?;
         if r.status != "running" || r.boot != self.boot {
@@ -406,6 +429,8 @@ impl Results {
         }
         r.size = bytes.len();
         r.sha256 = hash(&bytes);
+        r.thumbnail_size = thumbnail.as_ref().map_or(0, Vec::len);
+        r.thumbnail_sha256 = thumbnail.as_ref().map_or_else(String::new, |v| hash(v));
         r.report = report;
         r.status = "ready".into();
         // Check metadata bounds before creating a payload, then publish payload before receipt.
@@ -413,6 +438,9 @@ impl Results {
             return Err(error("Blender report exceeds the receipt limit."));
         }
         write(&directory, &Self::path(&directory, id, "glb")?, &bytes)?;
+        if let Some(thumbnail) = thumbnail {
+            write(&directory, &Self::path(&directory, id, "png")?, &thumbnail)?;
+        }
         Self::save(&directory, &r)?;
         self.leases
             .lock()
@@ -428,6 +456,20 @@ impl Results {
             ));
         }
         validate(&bytes)?;
+        Ok(bytes)
+    }
+    fn thumbnail_bytes(directory: &Path, r: &Receipt) -> StudioResult<Vec<u8>> {
+        let bytes = read(&Self::path(directory, &r.id, "png")?, THUMBNAIL_LIMIT)?;
+        if bytes.len() != r.thumbnail_size
+            || hash(&bytes) != r.thumbnail_sha256
+            || bytes.len() < 24
+            || &bytes[..8] != b"\x89PNG\r\n\x1a\n"
+            || &bytes[12..16] != b"IHDR"
+            || u32::from_be_bytes(bytes[16..20].try_into().unwrap()) > 512
+            || u32::from_be_bytes(bytes[20..24].try_into().unwrap()) > 512
+        {
+            return Err(error("Blender thumbnail was modified or is missing."));
+        }
         Ok(bytes)
     }
     fn status(&self, directory: &Path, r: &Receipt, root: &Path) -> &'static str {
@@ -473,7 +515,7 @@ impl Results {
         }
     }
     fn view(r: &Receipt, status: &str) -> Value {
-        json!({"id":r.id,"status":status,"createdAt":r.created_at,"expiresAt":r.created_at.saturating_add(OUTPUT_DAYS),"receiptExpiresAt":r.created_at.saturating_add(RECEIPT_DAYS),"sourcePath":r.source_path,"sourceVersion":r.source_version,"gameId":r.game_id,"options":r.options,"version":r.version,"size":r.size,"sha256":r.sha256,"report":r.report,"importedPath":r.imported_path,"attemptId":r.attempt_id})
+        json!({"id":r.id,"status":status,"createdAt":r.created_at,"expiresAt":r.created_at.saturating_add(OUTPUT_DAYS),"receiptExpiresAt":r.created_at.saturating_add(RECEIPT_DAYS),"sourcePath":r.source_path,"sourceVersion":r.source_version,"gameId":r.game_id,"options":r.options,"version":r.version,"size":r.size,"sha256":r.sha256,"thumbnailSize":r.thumbnail_size,"thumbnailSha256":r.thumbnail_sha256,"report":r.report,"importedPath":r.imported_path,"attemptId":r.attempt_id})
     }
     fn inspection_view(&self, directory: &Path, r: &Receipt, root: &Path) -> Value {
         let mut view = Self::view(r, self.status(directory, r, root));
@@ -522,6 +564,8 @@ impl Results {
             } else if let Some(id) = name.strip_suffix(".glb") {
                 identity(id)?;
                 outputs.push(id.to_owned());
+            } else if let Some(id) = name.strip_suffix(".png") {
+                identity(id)?;
             } else if let Some(id) = name
                 .strip_prefix(".pending-")
                 .and_then(|n| n.strip_suffix(".tmp"))
@@ -987,6 +1031,18 @@ impl Results {
             ));
         }
         let bytes = Self::bytes(&directory, &r)?;
+        if method == "blender.thumbnail" {
+            let thumbnail = Self::thumbnail_bytes(&directory, &r)?;
+            let offset = params["offset"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| *n < thumbnail.len() && n.is_multiple_of(24576))
+                .ok_or_else(|| error("Invalid thumbnail offset."))?;
+            let end = (offset + 24576).min(thumbnail.len());
+            return Ok(
+                json!({"offset":offset,"size":thumbnail.len(),"sha256":hash(&thumbnail),"base64":base64::engine::general_purpose::STANDARD.encode(&thumbnail[offset..end]),"next":if end<thumbnail.len(){Some(end)}else{None}}),
+            );
+        }
         if method == "blender.bindIntent" {
             if self.binding_active(&r) {
                 return Err(error("The previous binding may still be active. Wait for its acknowledgement, or restart and inspect recovery."));
@@ -1111,6 +1167,7 @@ mod tests {
                     "tab-one".into(),
                     1,
                     self.bytes.clone(),
+                    None,
                     json!({"before":{"triangles":2},"after":{"triangles":2}}),
                 )
                 .unwrap();
