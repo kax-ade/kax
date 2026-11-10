@@ -197,6 +197,7 @@ async fn a_restart_rebind_starts_the_agent_again_on_the_same_binding() {
                 r#type: SessionRebind::TYPE.to_string(),
                 session_id: SESSION.to_string(),
                 to: RebindTarget {
+                    profile_id: None,
                     restart: Some(true),
                     vendor: None,
                     mode: None,
@@ -249,6 +250,7 @@ async fn refuses_a_restart_the_caller_did_not_accept() {
                 r#type: SessionRebind::TYPE.to_string(),
                 session_id: SESSION.to_string(),
                 to: RebindTarget {
+                    profile_id: None,
                     restart: Some(true),
                     vendor: None,
                     mode: None,

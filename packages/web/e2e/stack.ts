@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { startWebOrigin } from "./origin.js";
 
 export type StackOptions = {
+  clerk?: { issuer: string; mode: "clerk" | "mixed" };
   /** Sets `ALTCHA_HMAC_KEY`, which is the whole subject of #745. */
   altcha: boolean;
   /** `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true`, with console mail so the link can be read back. */
@@ -186,6 +187,13 @@ async function startApi(
     env.EMAIL_TRANSPORT = "console";
     env.WEB_BASE_URL = webOrigin;
   }
+  if (options.clerk) Object.assign(env, {
+    CADRE_API_AUTH_MODE: options.clerk.mode,
+    CADRE_CLERK_ISSUER: options.clerk.issuer,
+    CADRE_CLERK_CLIENT_ID: "cadre-web-e2e",
+    CADRE_CLERK_CLIENT_SECRET: "e2e-client-secret",
+    WEB_BASE_URL: webOrigin,
+  });
 
   const child: ChildProcess = spawn(required("CADRE_WEB_E2E_API_BIN"), [], {
     env,

@@ -1,0 +1,94 @@
+TAP version 13
+# Subtest: check programs need explicit argv, distinct identities and bounded timeouts
+ok 1 - check programs need explicit argv, distinct identities and bounded timeouts
+  ---
+  duration_ms: 0.633166
+  type: 'test'
+  ...
+# Subtest: acceptance freezes executable settings and an uncertain start is never automatically retried
+ok 2 - acceptance freezes executable settings and an uncertain start is never automatically retried
+  ---
+  duration_ms: 41.888083
+  type: 'test'
+  ...
+# Subtest: worker completion and failed or changed-tree checks never render as a passing game
+ok 3 - worker completion and failed or changed-tree checks never render as a passing game
+  ---
+  duration_ms: 6.017041
+  type: 'test'
+  ...
+# Subtest: New build requires fresh acceptance and a new operation identity for unchanged settings
+ok 4 - New build requires fresh acceptance and a new operation identity for unchanged settings
+  ---
+  duration_ms: 9.442625
+  type: 'test'
+  ...
+# Subtest: landing handoff renders exact parents, blocks Resume until acceptance, and never relabels old checks
+ok 5 - landing handoff renders exact parents, blocks Resume until acceptance, and never relabels old checks
+  ---
+  duration_ms: 7.057917
+  type: 'test'
+  ...
+# Subtest: snapshots freeze the selected genre and enabled skill text across later edits
+ok 6 - snapshots freeze the selected genre and enabled skill text across later edits
+  ---
+  duration_ms: 1.527041
+  type: 'test'
+  ...
+# Subtest: recipe retrieval requires a failure, scopes projects and never changes lessons or statistics
+ok 7 - recipe retrieval requires a failure, scopes projects and never changes lessons or statistics
+  ---
+  duration_ms: 0.733875
+  type: 'test'
+  ...
+# Subtest: imports append independently and preserve every existing user lesson
+ok 8 - imports append independently and preserve every existing user lesson
+  ---
+  duration_ms: 0.301916
+  type: 'test'
+  ...
+# Subtest: Markdown skill imports retain references and reject executable or hidden paths
+ok 9 - Markdown skill imports retain references and reject executable or hidden paths
+  ---
+  duration_ms: 0.288709
+  type: 'test'
+  ...
+# Subtest: exported backups restore frozen snapshots as well as authored content
+ok 10 - exported backups restore frozen snapshots as well as authored content
+  ---
+  duration_ms: 0.297625
+  type: 'test'
+  ...
+# Subtest: starter recipes enter frozen prompts only for an explicit matching failure
+ok 11 - starter recipes enter frozen prompts only for an explicit matching failure
+  ---
+  duration_ms: 0.155542
+  type: 'test'
+  ...
+# Subtest: the skills browser reads packaged content and routes its real toggle separately from user skills
+ok 12 - the skills browser reads packaged content and routes its real toggle separately from user skills
+  ---
+  duration_ms: 31.722042
+  type: 'test'
+  ...
+# Subtest: every authored skill engine can be selected and forwarded to snapshot preparation
+ok 13 - every authored skill engine can be selected and forwarded to snapshot preparation
+  ---
+  duration_ms: 9.206041
+  type: 'test'
+  ...
+# Subtest: typing a failure enables retrieval and changing it clears the previous results
+ok 14 - typing a failure enables retrieval and changing it clears the previous results
+  ---
+  duration_ms: 6.981417
+  type: 'test'
+  ...
+1..14
+# tests 14
+# suites 0
+# pass 14
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 368.571542
