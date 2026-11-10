@@ -516,12 +516,46 @@ fn cleanup_stale_scratch_dirs(parent: &Path) {
         if !old {
             continue;
         }
+        let Some(pid) = name
+            .and_then(|name| name.strip_prefix("cadre-sandbox-"))
+            .and_then(|name| name.split('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if process_is_running(pid) {
+            continue;
+        }
         if metadata.file_type().is_symlink() {
             let _ = std::fs::remove_file(path);
         } else if metadata.is_dir() {
             let _ = std::fs::remove_dir_all(path);
         }
     }
+}
+
+fn process_is_running(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    let pid = pid.to_string();
+    #[cfg(windows)]
+    let output = crate::command("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+        .output();
+    #[cfg(unix)]
+    let output = crate::command("ps")
+        .args(["-p", &pid, "-o", "pid="])
+        .output();
+    output
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .split_whitespace()
+                .any(|value| value == pid)
+        })
+        .unwrap_or(true)
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<(), io::Error> {
