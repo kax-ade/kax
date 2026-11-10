@@ -63,6 +63,7 @@ and explicit asset purchases at a reviewed exact price; see
 [account and asset access](./docs/user-guide.md#gear-zero-account-and-asset-access).
 
 Gear Zero Assets offers finite generation allowances for chats, native builds and individually reviewed SDK messages. The composer’s **Message coins** control saves a proposed 0–200 coin default; every nonzero Send and spoken grant requires an exact host review. Only native adapter acceptance activates message funding. Each starts at zero; host confirmation sets a total of 0–200 coins for the selected account, environment and chat or build. Native build workers share their build budget while retaining their own checkout access. Image, model, video and audio tools use authoritative server prices; agent tool approvals still apply, and ambiguous submissions retain their reservation. Settings → Account additionally offers an explicit, off-by-default automatic-spending opt-in for the current local Gear Zero login. Its reviewed account/environment may spend without a total coin limit; real balance, native custody and agent tool approvals still apply. See [the user guide](docs/user-guide.md#gear-zero-chat-generation-allowance).
+Game Design supports [local runtime leaderboard setup](./docs/user-guide.md#runtime-leaderboard-setup).
 
 ## Download
 
@@ -222,6 +223,11 @@ usage, retains bounded results and offers explicit reference or Game Assets plac
 falls back silently to an API. See the [user guide](./docs/user-guide.md#draw-with-the-native-codex-chatgpt-sign-in).
 The optional **Game Preview** plugin plays an existing public HTML export inside
 the local Mac desktop, with explicit revision reload, game state observations
+and game-only snapshots. Opt-in cooperative games also expose temporary Live
+controls for simulation pause, speed, seeded starts and typed tuning. Document console
+output is bounded before game code runs; unresponsive or flooding previews close
+and require explicit reload. See
+[Game Preview](docs/user-guide.md#game-preview).
 and game-only snapshots. Spot comments, retained Before/After evidence and reviewed
 unsent chat drafts also work from the local image and model viewers. Opt-in
 cooperative games also expose temporary Live
