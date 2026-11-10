@@ -610,6 +610,10 @@ Browser, relay, Windows and Linux connections show an unavailable state. See
 Cooperative Live controls require the game to integrate the plugin's bundled
 `live-controls` runtime/skill or the matching versioned contract. This installs
 no engine or build tool and never starts a build or wipes saves automatically.
+
+The native player bounds console output before game scripts run and closes an
+unresponsive or continuously logging preview. Reload remains explicit. Host
+physical-memory admission does not provide a renderer CPU or heap quota.
 Updated build coordinators require a matching daemon and bundled Claude host for [native writer custody](./known-limitations.md#native-writer-custody). An older host cannot confirm managed Claude shutdown, so custody remains fenced.
 
 Source persistence is optional: a cooperative game must declare the supported
