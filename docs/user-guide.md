@@ -683,8 +683,13 @@ changed tab invalidates pending work. A failed job leaves the original model unt
 A successful result is private until you choose **Import Blender result as new asset** and accept
 the separate host confirmation. The host verifies its SHA-256, then uses Game Design's existing
 checked import path. It creates a new hash-prefixed file under `assets/imported/` and opens it in
-the existing PBR viewer. Inspect it visually before using it. No game thing binding or code
-reference changes automatically; this is separate from matching-rig action swaps and rollback.
+the existing PBR viewer. When the inspected model is worn by an editable non-Final thing, you can
+instead choose an exact thing and **Import and bind Blender result**. Binding is a separate,
+explicit action: Cadre checks the inspected model, its version, the thing list version and the
+imported asset version before replacing that thing. If any of those revisions changed, binding is
+refused safely; a failed bind keeps the imported asset for inspection. Final things, animations,
+skins, morph targets, arbitrary scripts and automatic code-reference changes remain unsupported.
+This is separate from matching-rig action swaps and rollback.
 The host records the checked imported path and digest, then releases the private copy. If the
 acknowledgement is lost, the committed asset still remains on disk and the import returns its
 receipt when available. **Discard private Blender result** removes only the private result.
