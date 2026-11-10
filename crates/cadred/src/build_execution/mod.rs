@@ -3,6 +3,7 @@
 #[cfg(unix)]
 mod checks;
 mod engine;
+pub(crate) mod funding;
 mod git_actions;
 mod landing_repair;
 mod model;

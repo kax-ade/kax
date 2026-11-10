@@ -32,6 +32,7 @@ import { registerGodotPlayBridge } from "../godotPlayBridge.js";
 import { registerPhoneCheckBridge } from "../phoneCheckBridge.js";
 import { registerGamePreviewBridge } from "../gamePreviewBridge.js";
 import { registerGearZeroSyncBridge } from "../gearZeroSyncBridge.js";
+import { registerTripoBridge } from "../tripoBridge.js";
 import { registerGearZeroAssetsBridge } from "../gearZeroAssetsBridge.js";
 import { registerDesktopPetBridge } from "../desktopPetBridge.js";
 import { chooseGodotPlayDirectory } from "../godotPlayDirectory.js";
@@ -111,6 +112,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
         && (identity.pluginId === "cadre.gear-zero-help" && identity.contributionId === "cadre.gear-zero-help.editor" || pluginWorkspace(state, identity) !== undefined);
     },
   });
+  const unregisterTripo = registerTripoBridge({isLocal(identity) {const state=store.getState();return state.active.contextId==="local" && selectLocalMachineId(state)===identity.machineId && (identity.contextId===undefined || identity.contextId==="local");}});
   const unregisterGearZeroAssets = registerGearZeroAssetsBridge({
     isLocal(identity) {
       const state = store.getState();

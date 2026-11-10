@@ -81,6 +81,6 @@ export function installGamePreviewFixture(unsupported=false,evidence?:StaticEvid
       return {status:"applied",descriptor:structuredClone(descriptor)};
     },
   });
-  window.__cadreGamePreviewFixture={calls,nativeCalls,enableSourceBinding(){descriptor.sourceValues={path:"data/values.json",version:"a".repeat(64)};descriptor.values[0]!.id="motion.speed";},changeSource(){revision++;for(const run of runs.values())run.stale=true}};
+  window.__cadreGamePreviewFixture={calls,nativeCalls,completeBuild(){buildReady=true},enableSourceBinding(){descriptor.sourceValues={path:"data/values.json",version:"a".repeat(64)};descriptor.values[0]!.id="motion.speed";},changeSource(){revision++;for(const run of runs.values())run.stale=true}};
 }
-declare global {interface Window{__cadreGamePreviewFixture?:{calls:readonly{method:string;params:unknown}[];nativeCalls:readonly{method:string;runId:string;visible?:boolean}[];enableSourceBinding():void;changeSource():void}}}
+declare global {interface Window{__cadreGamePreviewFixture?:{calls:readonly{method:string;params:unknown}[];nativeCalls:readonly{method:string;runId:string;visible?:boolean}[];completeBuild():void;enableSourceBinding():void;changeSource():void}}}

@@ -94,6 +94,7 @@ fn main() {
             game_preview::game_preview_input, game_preview::game_preview_capture, probe_secret,
             game_preview::game_preview_controls, game_preview::game_preview_control,
             game_preview::game_preview_source_prepare, game_preview::game_preview_source_save,
+            game_preview::game_preview_build_start,
         ]))
         .register_uri_scheme_protocol("game-probe", |_, _| tauri::http::Response::builder().header("Content-Type", "text/html").body(b"<!doctype html><body style='margin:0;background:#ff00ff'><h1>HOST ONLY</h1>".to_vec()).unwrap())
         .on_window_event(|window,event| {if matches!(event,tauri::WindowEvent::Destroyed) {game_preview::window_closed(window.label())}})
