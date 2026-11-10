@@ -1005,7 +1005,12 @@ Model-view pixels and settings come from the sandboxed viewer; the host hashes
 resource reads but cannot prove the rendered pixels depict those resources. Spot
 marks are image coordinates, not mesh/world positions. Comparisons neither align
 different cameras nor judge an improvement. History contains bounded sampled
-thumbnails, not a video recording or a paused game state. Browser scenarios use
+thumbnails, not a video recording or a paused game state. The adaptive cadence
+can leave gaps; the 150-frame / shared 48 MiB cap can evict frames before you
+comment. Contact sheets contain up to eight retained frames, labelled by offsets
+from the selected moment. Cooperative game clocks are untrusted; other games use
+host elapsed time. Actual play recording, event tapes and replay are unavailable.
+Browser scenarios use
 explicit daemon/native doubles; they do not establish real macOS native capture
 or WebKit persistence behavior.
 
