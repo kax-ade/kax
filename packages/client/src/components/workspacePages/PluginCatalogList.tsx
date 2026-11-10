@@ -1,14 +1,7 @@
 /**
- * The registry's catalog, under the machine's own list in the Plugin Store.
- *
- * # Why it is its own component, and its own list
- *
- * Everything above it in the Store is a *fact about a machine*: what the daemon loaded, what it
- * refused, what is enabled. This is a fact about a **remote service the user configured**, which
- * fails differently and must fail smaller. So it takes a {@link CatalogState} rather than fetching
- * for itself — the page owns the one request and the once-a-day rule around it — and every failure
- * it can be handed renders as one quiet line, never as a thrown error. A registry that is down is a
- * catalog that is empty; it is not a Plugin Store that is broken.
+ * One Plugin Store list combining loaded rows with registry-only packages. The page owns catalog
+ * fetching, deduplication and filters. Registry failures render as a quiet line while loaded rows
+ * remain usable.
  *
  * # The button is *Get*
  *
@@ -25,7 +18,7 @@
  * an image loads from. Everything else a row draws is text under a zod schema.
  */
 
-import { useEffect, useState } from "react";
+import { Children, useEffect, useState, type ReactNode } from "react";
 import type { MachinePluginStateMsg, PluginCatalogEntryMsg } from "@cadre/protocol";
 import { PluginIcon } from "../pluginIcon.js";
 import { Button } from "../ui/button.js";
@@ -45,6 +38,9 @@ export type CatalogState =
   | { kind: "loading" }
   | { kind: "ready"; entries: readonly PluginCatalogEntryMsg[] }
   | { kind: "failed"; error: RegistryError };
+
+export const isOfficialCatalogEntry = (entry: PluginCatalogEntryMsg): boolean =>
+  entry.publisher === "cadre" && entry.id.startsWith("cadre.");
 
 /**
  * A catalog row's artwork, as bytes rather than as an address.
@@ -108,6 +104,7 @@ function CatalogRow({
   entry,
   client,
   installedVersion,
+  appInstalled,
   compatible,
   busy,
   disabled,
@@ -127,6 +124,7 @@ function CatalogRow({
    * layers collapsed here.
    */
   installedVersion?: string;
+  appInstalled: boolean;
   compatible: boolean;
   busy: boolean;
   disabled: boolean;
@@ -139,15 +137,17 @@ function CatalogRow({
     <li
       data-testid="plugin-catalog-row"
       data-plugin-id={entry.id}
-      className="flex min-w-0 flex-col gap-3 rounded-2xl border border-border/60 bg-card p-4"
+      className="flex min-w-0 flex-col gap-3 border-b border-border/60 py-6"
     >
       <div className="flex min-w-0 items-start gap-3">
-        <PluginIcon plugin={asIconSubject(entry)} src={icon} className="h-12 w-12" />
+        <PluginIcon plugin={asIconSubject(entry)} src={icon} className="h-14 w-14" />
         <div className="min-w-0 flex-1">
           <span className="block text-base font-semibold leading-snug [overflow-wrap:anywhere]">{entry.displayName}</span>
           <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <span className="[overflow-wrap:anywhere]">{t("workspace.pluginStore.catalogPublisher", { publisher: entry.publisher })}</span>
             <span>{t("workspace.pluginStore.catalogVersion", { version: entry.latest.version })}</span>
+            {isOfficialCatalogEntry(entry) ? <span className="rounded-full bg-accent px-1.5 py-0.5 text-2xs">{t("workspace.pluginStore.official")}</span> : null}
+            {appInstalled ? <span className="rounded-full bg-accent px-1.5 py-0.5 text-2xs">{t("workspace.pluginStore.installed")}</span> : null}
             {upToDate ? <span className="rounded-full bg-accent px-1.5 py-0.5 text-2xs">{t("workspace.pluginStore.catalogOnMachine")}</span> : null}
             {compatible ? null : (
               <span
@@ -164,7 +164,7 @@ function CatalogRow({
           ) : null}
         </div>
       </div>
-      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
+      <div className="mt-auto flex min-w-0 flex-wrap items-center gap-2 pl-[4.25rem] [&>button]:h-auto [&>button]:min-h-7 [&>button]:max-w-full [&>button]:whitespace-normal [&>button]:[overflow-wrap:anywhere]">
         <Button
           size="sm"
           variant="outline"
@@ -187,10 +187,13 @@ export function PluginCatalogList({
   client,
   daemonVersion,
   installed,
+  appInstalledIds,
   busyIds,
   disabled,
   query,
   onGet,
+  children,
+  emptyContent,
 }: {
   state: CatalogState;
   client: RegistryClient | undefined;
@@ -202,12 +205,16 @@ export function PluginCatalogList({
   daemonVersion: string | undefined;
   /** This machine's roster, which is how a row knows it is already here. */
   installed: readonly MachinePluginStateMsg[];
+  appInstalledIds?: readonly string[];
   busyIds: ReadonlySet<string>;
   /** Whether this viewer may put anything on this machine at all. */
   disabled: boolean;
   /** What the Store's search box holds, so an empty result can name it. */
   query: string;
   onGet(entry: PluginCatalogEntryMsg): void;
+  /** Loaded plugins render in the same list as registry-only packages. */
+  children?: ReactNode;
+  emptyContent?: ReactNode;
 }) {
   const t = useT();
   const versionOf = new Map(
@@ -215,19 +222,11 @@ export function PluginCatalogList({
       .filter((plugin) => plugin.installed?.source === "registry")
       .map((plugin) => [plugin.manifest.id, plugin.installed?.version ?? plugin.manifest.version] as const),
   );
+  const entries = state.kind === "ready" ? state.entries : [];
+  const hasRows = Children.count(children) > 0 || entries.length > 0;
 
   return (
-    <section aria-labelledby="plugin-store-registry" className="grid gap-4">
-      <div className="flex items-baseline justify-between gap-3 border-b border-border pb-2">
-        <h3 id="plugin-store-registry" className="min-w-0 break-words text-base font-semibold">
-          {t("workspace.pluginStore.catalogRegistrySection")}
-        </h3>
-        {state.kind === "ready" && state.entries.length > 0 ? (
-          <span className="shrink-0 text-xs text-muted-foreground">
-            {t("workspace.pluginStore.catalogRegistryCount", { count: state.entries.length })}
-          </span>
-        ) : null}
-      </div>
+    <div className="grid gap-3">
 
       {/*
         One line for every way this can go wrong, and never a thrown error: `RegistryError` is a
@@ -250,7 +249,7 @@ export function PluginCatalogList({
       {state.kind === "loading" ? (
         <p data-testid="plugin-catalog-loading" className="text-sm text-muted-foreground">{t("workspace.pluginStore.catalogLoading")}</p>
       ) : null}
-      {state.kind === "ready" && state.entries.length === 0 ? (
+      {!hasRows && emptyContent !== undefined ? emptyContent : !hasRows && state.kind === "ready" ? (
         <p data-testid="plugin-catalog-empty" className="text-sm text-muted-foreground">
           {query.trim().length > 0
             ? t("workspace.pluginStore.catalogNoMatches", { query: query.trim() })
@@ -258,16 +257,18 @@ export function PluginCatalogList({
         </p>
       ) : null}
 
-      {state.kind === "ready" && state.entries.length > 0 ? (
+      {hasRows ? (
         <ul
-          aria-label={t("workspace.pluginStore.catalogRegistrySection")}
-          className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr))]"
+          aria-label={t("workspace.page.pluginsTitle")}
+          className="grid gap-x-8 gap-y-0 [grid-template-columns:repeat(auto-fit,minmax(min(100%,max(13rem,calc(50%_-_1rem))),1fr))]"
         >
-          {state.entries.map((entry) => (
+          {children}
+          {entries.map((entry) => (
             <CatalogRow
               key={entry.id}
               entry={entry}
               client={client}
+              appInstalled={appInstalledIds?.includes(entry.id) ?? false}
               {...(versionOf.has(entry.id) ? { installedVersion: versionOf.get(entry.id) } : {})}
               compatible={enginesAdmit(entry.latest.engines.cadre, daemonVersion)}
               busy={busyIds.has(entry.id)}
@@ -277,6 +278,6 @@ export function PluginCatalogList({
           ))}
         </ul>
       ) : null}
-    </section>
+    </div>
   );
 }

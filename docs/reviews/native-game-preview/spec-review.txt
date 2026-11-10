@@ -1,0 +1,21 @@
+- **High — Product flow / Native boundary:** The “exact frozen revision” is not defined as an immutable, content-addressed artifact. A relative directory plus HTML entry can be changed after capture, and symlinks or path aliases can escape the intended output tree. The spec needs canonicalization, symlink rejection (or explicit containment checks), a captured revision identifier, and an atomic snapshot/TOCTOU rule for every file the WebView can load.
+
+- **High — Native boundary:** “CSP confines assets and connections to the frozen loopback origin” does not prevent data exfiltration if the exported page can issue requests to other loopback ports, abuse permissive CORS, or use WebSocket/WebRTC channels. The host needs an explicit network policy enforced outside page-controlled CSP, including allowed origin/port and blocked private-network destinations.
+
+- **High — Native boundary:** The independently authenticated daemon connection is described, but the authorization model for the native child is incomplete: it does not specify how the daemon proves that the requesting window owns the project/session and that the requested revision belongs to it. “Parameters bind machine, context, instance and run” is binding, not an authorization decision. Define capability issuance and rejection behavior for stale, replayed, or cross-owner identifiers.
+
+- **High — Native boundary / Product flow:** Lease renewal and teardown have an underspecified race. A renewal already in flight can succeed after heartbeat failure or detach, potentially extending a run that the UI considers stopped. The daemon and host need monotonic lease generations/fencing tokens so late renewals cannot resurrect or prolong a stopped instance.
+
+- **High — Native boundary:** “Each asynchronous step rechecks its current lifecycle generation” does not cover already-created WebView callbacks, timers, IPC replies, audio, or child-process events. The spec should require cancellation plus a final generation check before every externally visible effect, and define disposal ordering so callbacks cannot touch a destroyed surface.
+
+- **Medium — Native boundary:** Incognito is asserted but its security scope is undefined. The spec should explicitly disable persistent cookies/storage, service-worker/cache reuse, credential/password APIs, file access, clipboard access, custom URI schemes, and shared process/profile state; otherwise a game can retain or receive host data across runs.
+
+- **Medium — Native boundary:** Resource limits cover dimensions, PNG size, evaluation size, and outstanding requests, but omit CPU, memory, navigation time, total page size, script execution, audio, and crash/restart behavior. A malicious export can still hang or exhaust the desktop before those limits apply. Specify enforceable per-run quotas and what happens on breach.
+
+- **Medium — Game observations:** The contract’s “bounded input actions” and JSON state lack a concrete schema, canonical serialization, depth/string/number limits, and rejection semantics. Without these, malformed values can cause ambiguous readiness, resource amplification, or inconsistent behavior across runtimes.
+
+- **Medium — Native boundary / Verification:** Exact-entry navigation is underspecified for redirects, `about:blank`, `data:`, `blob:`, service-worker responses, and subresource redirects. “Top-level navigation away” does not establish whether redirected documents or opaque-origin content are allowed. Define an allowlist checked on every committed navigation and redirect.
+
+- **Low — Product flow:** Permission loss, tab closure, window closure, and connection loss are listed as stop triggers, but restart/resume semantics, user-visible reason precedence, and whether a stopped run’s captured revision remains inspectable are unspecified. This can produce misleading “stopped,” “unavailable,” or “source-changed” states after races.
+
+- **Low — Verification:** The required tests omit crash recovery and process-kill cases, daemon restart, lease expiry during attachment, simultaneous reload/close/disable, and filesystem mutation during capture/load. These are precisely the lifecycle and TOCTOU cases needed to validate the stated guarantees.

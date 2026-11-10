@@ -208,6 +208,7 @@ struct Inner {
     registry: Option<Arc<ShellProcessRegistry>>,
     on_retired: Option<RetiredSink>,
     state: Mutex<State>,
+    reply_commands: std::sync::OnceLock<crate::reply_commands::ReplyCommands>,
 }
 
 impl Inner {
@@ -372,6 +373,7 @@ impl ShellManagerBuilder {
                 }),
                 registry: self.registry,
                 on_retired: self.on_retired,
+                reply_commands: std::sync::OnceLock::new(),
                 state: Mutex::new(State {
                     terminals: BTreeMap::new(),
                     opening: BTreeMap::new(),
@@ -385,6 +387,11 @@ impl ShellManagerBuilder {
 }
 
 impl ShellManager {
+    /// Attach the local reply-command service before accepting connections.
+    pub fn set_reply_commands(&self, commands: crate::reply_commands::ReplyCommands) {
+        assert!(self.inner.reply_commands.set(commands).is_ok());
+    }
+
     #[must_use]
     pub fn builder(role_for: ShellRoleResolver, bytes: ShellBytesFactory) -> ShellManagerBuilder {
         ShellManagerBuilder {
@@ -431,6 +438,14 @@ impl ShellManager {
 
     /// Answer a `shell.*` command. Returns `false` for anything else, untouched.
     pub fn handle(&self, command: &ClientCommand, ctx: &Arc<ReplyContext>) -> bool {
+        if self
+            .inner
+            .reply_commands
+            .get()
+            .is_some_and(|runs| runs.handle(command, ctx))
+        {
+            return true;
+        }
         match command {
             ClientCommand::ShellOpen(open) => self.open(open, ctx),
             ClientCommand::ShellList(list) => self.list(list.request_id.as_deref(), ctx),
@@ -962,6 +977,9 @@ impl ShellManager {
     /// take the retained output with it, or the next thing that principal regains access to hands
     /// back the screen from before the revocation.
     pub fn revoke(&self, principal: &str) {
+        if let Some(runs) = self.inner.reply_commands.get() {
+            runs.revoke(principal);
+        }
         let ids: Vec<String> = {
             let state = self.inner.lock();
             state
@@ -983,6 +1001,9 @@ impl ShellManager {
     /// keyboard, so the next view can take it rather than finding it held by a socket that no
     /// longer exists.
     pub fn on_disconnect(&self, connection_id: &str) {
+        if let Some(runs) = self.inner.reply_commands.get() {
+            runs.on_disconnect(connection_id);
+        }
         let (subscriptions, released): (Vec<Arc<dyn ShellBytes>>, Vec<String>) = {
             let mut state = self.inner.lock();
             state.viewers.remove(connection_id);
@@ -1025,6 +1046,9 @@ impl ShellManager {
     /// has been *issued* would let a process outlive the daemon), and a `Future` here would only
     /// add a way for a shutdown path to forget to poll it.
     pub fn stop_all(&self) {
+        if let Some(runs) = self.inner.reply_commands.get() {
+            runs.stop_all();
+        }
         let ids: Vec<String> = {
             let mut state = self.inner.lock();
             state.stopped = true;

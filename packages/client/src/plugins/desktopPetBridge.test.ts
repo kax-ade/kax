@@ -1,7 +1,7 @@
 /**
- * The host side of the pet's bridge methods that touch the widget box: `pet.move` and `pet.extent`.
- * `pet.state`'s answer is `petMood.test.ts`'s business; what is checked here is that a frame's
- * message ends up as exactly the store write the contract promises, clamped where the store clamps.
+ * The host side of the pet's bridge methods: activity in `pet.state`, plus the widget writes from
+ * `pet.move` and `pet.extent`. `petMood.test.ts` owns the session mood mapping; this checks the
+ * bridge contract and the clamping at the widget boundary.
  */
 
 import { afterEach, describe, expect, it } from "vitest";
@@ -14,7 +14,7 @@ import {
   pluginWidgetPrefs,
   resetPluginWidgetPrefsForTest,
 } from "../workbench/pluginWidgets.js";
-import { registerDesktopPetBridge } from "./desktopPetBridge.js";
+import { petStateFor, registerDesktopPetBridge } from "./desktopPetBridge.js";
 
 const IDENTITY = {
   pluginId: "cadre.desktop-pet",
@@ -56,6 +56,16 @@ describe("pet.state for an app-level widget", () => {
     // Nothing active: the pet has no chat to watch.
     activeSessionId = undefined;
     expect((await ask()).result?.mood).toBe("sleeping");
+  });
+
+  it.each(["idle", "typing", "viewing"] as const)("passes the user's %s activity through the pet protocol", (userActivity) => {
+    const live = { sessionId: "s-1", machineId: "m-1", vendor: "claude", cwd: "/g", name: "s-1", status: "running", startedAt: "", lastSeq: 0, state: "alive", tracked: true } as const;
+    const state = {
+      sessions: new Map([[live.sessionId, live]]),
+      machines: new Map([[live.machineId, { online: true }]]),
+      transcripts: new Map(),
+    };
+    expect(petStateFor({ ...state, userActivity }, live.machineId, live.sessionId, false).activity).toBe(userActivity);
   });
 });
 

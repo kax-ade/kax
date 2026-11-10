@@ -51,6 +51,7 @@ pub mod mirror;
 pub mod mirror_entry;
 pub mod mirror_title;
 pub mod owner_only;
+pub mod power;
 pub mod projects;
 pub mod session_meta;
 pub mod timing;

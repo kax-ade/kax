@@ -12,10 +12,10 @@ import { WindowControls } from "./WindowControls.js";
  *
  * Two layers pinned to the column's top corners, above everything the column holds:
  *
- * - **Left**, while the chat list is hidden: the left window controls (when this platform has any)
- *   and the chat-list toggle. That is "left of the session title" in buddy mode and "left of the
- *   first tab" in workbench mode, because the column's top-left corner *is* the leftmost group's
- *   strip start.
+ * - **Left**, while the chat list is hidden outside macOS: drawn left window controls (when present)
+ *   and the sidebar toggle. On macOS these live in the window title bar. The layer is
+ *   "left of the session title" in buddy mode and "left of the first tab" in workbench mode,
+ *   because the column's top-left corner *is* the leftmost group's strip start.
  * - **Right**, in a frameless window with right-hand buttons: minimize / maximize / close. The
  *   column's top-right corner is the top-right group's strip end whatever the split.
  *
@@ -31,7 +31,7 @@ export function EditorChromeLayers({ column }: { column: RefObject<HTMLElement |
   const listHidden = useSessionState((s) => s.sessionSidebarHidden);
   const left = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
-  const showLeft = listHidden;
+  const showLeft = listHidden && !chrome.native;
   const showRight = chrome.active && !chrome.native && chrome.right.length > 0;
 
   /*

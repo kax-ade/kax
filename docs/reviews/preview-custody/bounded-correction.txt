@@ -1,0 +1,15 @@
+1. **Disconnect can race publication and leave a run alive after the owner disconnects.**
+   Anchor: `Router::answer`, final publication block around `let mut runs = self.0.runs.lock()...runs.insert(...)`; `on_disconnect`.
+   The publication checks `admission.check()` while holding `runs`, but `on_disconnect` marks the admission cancelled before acquiring `runs`. It can set `cancelled` immediately after the check, while publication proceeds to `runs.insert`. Since `on_disconnect` only cancels already-published runs, the newly inserted run survives the disconnect. Cancellation and publication need one shared synchronization boundary, as required.
+
+2. **The required 15-second waiting deadline is not implemented for job permits.**
+   Anchors: `authorize`’s `try_acquire_owned`; the open, capture, and source-check permit acquisitions.
+   Every acquisition fails immediately with `PREVIEW_BUSY`; none waits under a 15-second deadline. The 15-second timeout starts only after a permit has already been obtained. Thus policy resolution and other blocking jobs do not receive the specified bounded waiting behavior.
+
+3. **The same publication race exists for cancellation of an admission before its future is polled.**
+   Anchor: `handle_cancellable` and the final `runs.insert`.
+   `Admission::new` registers synchronously, but cancellation can occur between the final `admission.check()` and insertion. The future then publishes a run despite a cancellation already requested. Registering early prevents unpolled work from being missed, but does not make the final check-and-publish atomic with cancellation.
+
+4. **`run.stop` can publish a stopped result after disconnect/disable without a final admission or generation check.**
+   Anchor: `answer`’s `"run.stop"` arm.
+   It calls `run.stop().await` and immediately returns a snapshot. A disconnect or disable can occur while `stop()` awaits `preview.stop()`. The operation then replies as though it completed normally, bypassing the stated final authorization/cancellation publication discipline.

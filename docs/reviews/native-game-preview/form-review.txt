@@ -1,0 +1,7 @@
+No concrete defect visible.
+
+- The delegated `keydown` handler catches Enter from the inputs and inspect button, prevents native behavior, and routes through `inspect()`.
+- `guarded()`’s `busy` check prevents concurrent duplicate inspections, including rapid Enter repeats.
+- The explicit button listener and prevented Enter activation do not produce a second submission in standard browser behavior.
+- Epoch checks prevent stale inspection results from publishing after visibility changes or other invalidating actions.
+- The capability and disposed guards remain effective.
