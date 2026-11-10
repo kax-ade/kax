@@ -1,0 +1,267 @@
+{
+  "runtime": {
+    "url": "https://download.blender.org/release/Blender4.5/blender-4.5.3-macos-arm64.dmg",
+    "sha256": "73ea841053b55404bb3a71a9a22366f1f8821787fe5c899f8b55a7fff929d01b",
+    "use": "read-only temporary official runtime for fixed fixture proof; no installation"
+  },
+  "nativeRouterRestart": {
+    "version": "Blender 4.5.3 LTS",
+    "sourceSha256": "a35bd80114a922e4405601d28869e5fb188386ab5a1a08d0a9655dbca3a477cf",
+    "outputSha256": "b2942a7cc9c5fa25ee22a142b9018f0afe16395d723039a8f2b1d03df2fb8bfa",
+    "outputBytes": 71532,
+    "report": {
+      "before": {
+        "triangles": 960,
+        "vertices": 1984,
+        "height": 2.0,
+        "min": [
+          -0.9999990463256836,
+          -0.9999993443489076,
+          1.0
+        ],
+        "max": [
+          0.999999701976776,
+          1.0,
+          3.0
+        ]
+      },
+      "after": {
+        "triangles": 960,
+        "vertices": 1984,
+        "height": 1.5,
+        "min": [
+          -0.7500000596046448,
+          -0.7499993443489075,
+          0.0
+        ],
+        "max": [
+          0.7499995827674866,
+          0.7499998211860657,
+          1.5
+        ]
+      },
+      "clipsBefore": [],
+      "clipsAfter": [],
+      "warning": "Inspect the result visually. Repair and simplification can alter topology, UV seams and materials."
+    },
+    "restartHistoryRetained": true,
+    "oldLeaseDenied": true,
+    "explicitRestoreVerified": true
+  },
+  "fixedHelper": {
+    "successfulOperations": 6,
+    "morphRefusals": 3,
+    "reports": {
+      "single/simplify": {
+        "before": {
+          "triangles": 960,
+          "vertices": 1984,
+          "height": 2.0,
+          "min": [
+            -0.9999990463256836,
+            -0.9999993443489075,
+            1.0
+          ],
+          "max": [
+            0.9999997019767761,
+            1.0,
+            3.0
+          ]
+        },
+        "after": {
+          "triangles": 499,
+          "vertices": 1523,
+          "height": 2.0,
+          "min": [
+            -0.9999990463256836,
+            -0.9999993443489075,
+            1.0
+          ],
+          "max": [
+            0.9999997019767761,
+            1.0,
+            3.0
+          ]
+        },
+        "clipsBefore": [],
+        "clipsAfter": [],
+        "warning": "Inspect the result visually. Repair and simplification can alter topology, UV seams and materials."
+      },
+      "single/repair": {
+        "before": {
+          "triangles": 960,
+          "vertices": 1984,
+          "height": 2.0,
+          "min": [
+            -0.9999990463256836,
+            -0.9999993443489075,
+            1.0
+          ],
+          "max": [
+            0.9999997019767761,
+            1.0,
+            3.0
+          ]
+        },
+        "after": {
+          "triangles": 960,
+          "vertices": 482,
+          "height": 2.0,
+          "min": [
+            -0.9999990463256836,
+            -0.9999993443489075,
+            1.0
+          ],
+          "max": [
+            0.9999997019767761,
+            1.0,
+            3.0
+          ]
+        },
+        "clipsBefore": [],
+        "clipsAfter": [],
+        "warning": "Inspect the result visually. Repair and simplification can alter topology, UV seams and materials."
+      },
+      "single/fit": {
+        "before": {
+          "triangles": 960,
+          "vertices": 1984,
+          "height": 2.0,
+          "min": [
+            -0.9999990463256836,
+            -0.9999993443489075,
+            1.0
+          ],
+          "max": [
+            0.9999997019767761,
+            1.0,
+            3.0
+          ]
+        },
+        "after": {
+          "triangles": 960,
+          "vertices": 1984,
+          "height": 1.5,
+          "min": [
+            -0.7500000596046448,
+            -0.7499993443489075,
+            0.0
+          ],
+          "max": [
+            0.7499995827674866,
+            0.7499998211860657,
+            1.5
+          ]
+        },
+        "clipsBefore": [],
+        "clipsAfter": [],
+        "warning": "Inspect the result visually. Repair and simplification can alter topology, UV seams and materials."
+      },
+      "shared/simplify": {
+        "before": {
+          "triangles": 1920,
+          "vertices": 3968,
+          "height": 2.0,
+          "min": [
+            -0.9999990463256836,
+            -0.9999993443489075,
+            1.0
+          ],
+          "max": [
+            3.999999761581421,
+            1.0,
+            3.0
+          ]
+        },
+        "after": {
+          "triangles": 498,
+          "vertices": 2546,
+          "height": 2.0,
+          "min": [
+            -0.9999990463256836,
+            -0.9999993443489075,
+            1.0
+          ],
+          "max": [
+            3.999999761581421,
+            1.0,
+            3.0
+          ]
+        },
+        "clipsBefore": [],
+        "clipsAfter": [],
+        "warning": "Inspect the result visually. Repair and simplification can alter topology, UV seams and materials."
+      },
+      "shared/repair": {
+        "before": {
+          "triangles": 1920,
+          "vertices": 3968,
+          "height": 2.0,
+          "min": [
+            -0.9999990463256836,
+            -0.9999993443489075,
+            1.0
+          ],
+          "max": [
+            3.999999761581421,
+            1.0,
+            3.0
+          ]
+        },
+        "after": {
+          "triangles": 1920,
+          "vertices": 964,
+          "height": 2.0,
+          "min": [
+            -0.9999990463256836,
+            -0.9999993443489075,
+            1.0
+          ],
+          "max": [
+            3.999999761581421,
+            1.0,
+            3.0
+          ]
+        },
+        "clipsBefore": [],
+        "clipsAfter": [],
+        "warning": "Inspect the result visually. Repair and simplification can alter topology, UV seams and materials."
+      },
+      "shared/fit": {
+        "before": {
+          "triangles": 1920,
+          "vertices": 3968,
+          "height": 2.0,
+          "min": [
+            -0.9999990463256836,
+            -0.9999993443489075,
+            1.0
+          ],
+          "max": [
+            3.999999761581421,
+            1.0,
+            3.0
+          ]
+        },
+        "after": {
+          "triangles": 1920,
+          "vertices": 3968,
+          "height": 1.5,
+          "min": [
+            -0.7500001192092896,
+            -0.7499993443489075,
+            0.0
+          ],
+          "max": [
+            0.7499995827674866,
+            2.999999761581421,
+            1.5
+          ]
+        },
+        "clipsBefore": [],
+        "clipsAfter": [],
+        "warning": "Inspect the result visually. Repair and simplification can alter topology, UV seams and materials."
+      }
+    }
+  }
+}

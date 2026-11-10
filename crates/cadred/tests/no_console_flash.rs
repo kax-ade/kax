@@ -29,8 +29,8 @@ use std::path::{Path, PathBuf};
 /// Files that spawn without hiding a console, and why each is allowed to.
 const ALLOWED: &[(&str, &str)] = &[
     (
-        "cadred/src/build_execution/checks.rs",
-        "The build_execution module is #[cfg(unix)]; its owned process groups and ps inspection never compile for Windows",
+        "cadred/src/blender_editors.rs",
+        "the only process spawn is LaunchServices open in a #[cfg(target_os = \"macos\")] function; other hosts cannot spawn a Windows console",
     ),
     (
         "cadred/src/gear_zero_assets.rs",

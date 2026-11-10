@@ -685,12 +685,117 @@ the separate host confirmation. The host verifies its SHA-256, then uses Game De
 checked import path. It creates a new hash-prefixed file under `assets/imported/` and opens it in
 the existing PBR viewer. Inspect it visually before using it. No game thing binding or code
 reference changes automatically; this is separate from matching-rig action swaps and rollback.
-Successful import releases the private result copy; the imported asset remains on disk.
-**Discard private Blender result** removes only the private result. Results expire after 15 minutes,
-plugin disable or daemon restart; at most eight results are retained. Import errors may retain a
-checked Game Assets import receipt for explicit recovery/discard. Imported files stay on disk.
-General Blender scripting, make-from-text, rigged processing, `.blend` round trips, automatic
-installation and agent Blender tools remain unavailable.
+The host records the checked imported path and digest, then releases the private copy. If the
+acknowledgement is lost, the committed asset still remains on disk and the import returns its
+receipt when available. **Discard private Blender result** removes only the private result.
+
+**Refresh retained Blender history** reads local receipts after reconnecting, closing the panel,
+disabling the plugin or restarting the daemon. Outputs are retained for seven days and receipts
+for thirty days in private daemon storage. At most eight outputs (32 MiB total) and 64 receipts
+are retained. Capacity refuses new work instead of evicting an unreviewed output. Explicitly
+**Forget private Blender receipt and output** to free history capacity; sources and imported
+assets are kept. **Review private Blender storage capacity** also lists minimal private custody IDs
+from other workspaces, including deleted/replaced roots. Its separately confirmed **Forget
+other-workspace private Blender custody** frees quota without reading their paths/reports,
+restoring their results or deleting their source/imported assets.
+Expired private outputs and receipts are cleaned on the next history or job
+operation. Unknown storage refuses operations and reports the problem. Recognizable damaged UUID receipts
+and orphan outputs have private-only cleanup in the capacity view; arbitrary unknown filenames
+and an overfull custody directory require owner inspection.
+
+History shows ready, interrupted, stale, missing, modified, expired and imported evidence.
+**Restore retained Blender result for review** asks for fresh confirmation and verifies the
+current workspace, game, unchanged source and actual result digest. It grants access only to the
+current tab/connection/plugin generation, followed by a separate explicit import. History alone
+cannot import or rerun anything. Previous running jobs become interrupted after restart and are
+never replayed. A modified or missing imported asset is identified in its retained receipt.
+
+An import attempt is recorded before Game Assets writes anything. A lost acknowledgement stays
+**import-uncertain**, even across restart. Inspect existing assets first, then use **Reconcile
+uncertain import and restore (may duplicate)** only if you intend to restore review access. This
+requires a separate confirmation and can lead to another imported asset if the earlier commit
+already succeeded. An in-progress import protects its evidence until the host settles; if its
+host disappears before acknowledging completion, restart the daemon to mark the attempt
+uncertain. Active evidence is not removed by expiry cleanup. No automatic replay or import retry
+occurs.
+### Retained editing in Blender
+
+The always-present **Blender program** section can **Find installed Blender** without running candidates. It checks the remembered path plus the system and your user Applications folders; custom installs can be entered manually. **Use this Blender path** only fills the input. **Check and remember Blender** separately confirms the displayed executable, runs a bounded version check, and remembers it for this daemon across windows and restarts. Changed or missing programs are labeled; the version shown is the last observed check, and every job checks the exact requested program again. A failed/canceled check keeps the previous choice. **Forget remembered Blender** separately confirms forgetting only the path; apps, retained editors and game files stay. Another panel changing the choice requires Find and a fresh confirmation. This remains owner-local macOS; automatic installation is unavailable.
+
+In **Local Blender mesh tools**, choose a non-Final **Game thing for Blender editing** and
+**Open retained model in Blender**. Accept the host confirmation. Cadre creates a private
+uncompressed `.blend` once and reopens that same editing file thereafter, preserving your edits.
+Keep **Compress** disabled when saving it; compressed saves remain on disk for direct recovery
+but Cadre cannot observe or export them until you save uncompressed again.
+The Blender window runs with your OS access; its automatic Python execution and normal save backups are disabled for this window. Save
+there, then review the saved card in 3D Asset Studio. The open panel checks for cards; **Refresh
+Blender saved cards** refreshes explicitly. A changed-file digest must settle across two watcher
+checks before a new revision appears. Observation resumes after daemon restart for editors
+opened or observed saved within twelve hours. Reopening renews this period; refresh alone does
+not. Disabling 3D Asset Studio pauses observation.
+
+Saves also retain local evidence in the chat that originally opened the editor. Each card records
+an immutable save ID, revision, digest and time. A newer save supersedes an older waiting card;
+**Not now** dismisses only that observation. The cards reload after restart and never send a
+message or automatically export, import or bind a model. Opening 3D Asset Studio from a chat
+preserves that chat; reopening the same editor elsewhere does not retarget its evidence.
+Project-only or older editors keep unbound evidence in the studio until you explicitly choose
+**Bind save cards to this exact chat** from an authorized game chat. A project-only window cannot
+choose a chat on your behalf.
+
+In a chat, **Review current retained document** separately confirms an export. Check and remember
+your Blender program in the studio first. The card distinguishes the observed save digest from
+the current document and the digest captured for review: Cadre does not archive historical
+`.blend` byte snapshot with its exact size and SHA-256, so review exports the selected save even
+after the live document moves on. Cards written by older daemons may have no snapshot; they remain
+readable and dismissible, while an older card without bytes is refused rather than exported under a
+newer document's identity. Inspect the export/recovery report, then separately confirm **Put reviewed
+edits back**. Recovered exports require **Restore reviewed export** first.
+A newer save remains a separate waiting card. Interrupted or uncertain exports/imports require
+inspection in retained Blender history; no recovery action repeats automatically. **Close
+inspected review** releases that review slot and records its result state; it does not assert
+that game binding succeeded.
+Opening the export report only reviews the export. After importing or binding, inspect the
+new outcome and explicitly check the receipt acknowledgement before closing. The card
+records the matching retained Game Design history outcome (applied, prepared, rolled back
+or uncertain), which does not prove the thing still uses that model now. A pending binding
+acknowledgement keeps the review pinned; if the host was lost, restart the daemon and inspect
+retained recovery before closing. Missing result receipts can be explicitly inspected and
+closed; damaged metadata still requires owner recovery.
+
+Cadre retains up to 256 observations per editor and eight open reviews per editor, subject to
+the existing shared result limits. It evicts superseded, dismissed or explicitly closed
+observations first and displays how many older observations are no longer retained. Open export
+and recovery correlations remain pinned. Watch expiration leaves documents and metadata in
+place. **Forget private Blender editor** deletes its editing file and local save/chat cards;
+export/import recovery receipts remain separately available.
+
+Choose **Export saved Blender edits for review** and confirm. This exports a private snapshot
+of that exact saved revision; a later save does not replace the reviewed result. The same
+static-model limits apply to evaluated geometry, including saved mesh modifiers. Export uses
+the active scene. Convert curves/text to meshes, apply geometry nodes, and make instances real
+before saving. Pack external image resources in Blender and make linked objects local before
+saving; export refuses unpacked resources. Inspect the report, then **Put saved Blender edits back into game**
+and confirm the original thing/model/save/result and things-catalogue version. Cadre imports an
+immutable asset, then checks the exact non-Final thing and complete catalogue before binding.
+Previous versions remain available through **Retained model versions** and checked rollback.
+A catalogue conflict keeps the imported asset and reports that binding needs inspection. No
+save automatically changes a game, and code references are kept.
+
+Editor files live in the daemon's private state outside the game, so uploads, exports and game
+checkpoints never include them. Sixteen editor slots are available, with a 64 MiB create/read limit per document. Larger saves remain on disk for direct owner recovery; Cadre refuses to read them. Editors are not evicted automatically. Close Blender before **Forget private Blender editor**. **Review
+retained editor storage** lists minimal custody IDs, including damaged/interrupted or old-workspace
+editors; **Forget private stored editor** separately confirms deletion of only recognized private
+files. Unexpected backup files require owner inspection. Source models and imported assets stay.
+
+If an import or binding reply is lost, inspect retained Blender history's imported path, put-back
+intent/report, and the game model's prepared/applied version history before retrying anything.
+Binding may already have committed. Prepared receipts require inspection; reconciliation never
+automatically repeats an import or binding. A changed original model/thing keeps the `.blend`
+but refuses export/put-back until its game conflict is resolved. The sidebar’s **Retained Blender editors** > **Find retained Blender editors** discovers workspace-bound files even without a readable model. Confirm **Reopen retained Blender editor** to resume editing without changing game assets.
+
+General Blender scripting, make-from-text, rigged processing, automatic installation and agent
+Blender tools remain unavailable.
 
 ### Game Ideas before creating a project
 

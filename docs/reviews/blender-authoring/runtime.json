@@ -1,0 +1,94 @@
+{
+  "helperSha256": "aace038b675ee7916e32ced03e5bcbcf4867f66306ef5fc42eb4daaa47c87c84",
+  "directory": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk",
+  "runtime": "official Blender4.5.3 arm64, read-only mounted SHA73ea841053b55404bb3a71a9a22366f1f8821787fe5c899f8b55a7fff929d01b",
+  "createBytes": 378152,
+  "editedSha256": "38f97e0fe858e4ab95c292b4f68b6ca1e9d2b72124a7858b25b2874633395b5c",
+  "exportSha256": "3edafb9451e743858b74c4e31533a2aa528cddf638a2e8b8a24f093da885354a",
+  "exportBytes": 1756,
+  "savedScale": [
+    2,
+    2,
+    2
+  ],
+  "autorunTextNotExecuted": true,
+  "refusals": [
+    "rig",
+    "morph",
+    "animation",
+    "unpacked-resource"
+  ],
+  "packedTexturePreserved": true,
+  "logs": [
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/fixture/runtime.log",
+      "sha256": "0fb4cc893dbe9e39714c2b3644cdb90272a7283724777f00b6673b59c606f178",
+      "exit": 0
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/create/runtime.log",
+      "sha256": "9f2067a28289166d39f58f79023afe86eed122dd3d5304c73961556cee3d193f",
+      "exit": 0
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/edit/runtime.log",
+      "sha256": "8a894f4d4768302ca48447c493f48d45dbe915af4e01cc4fa49b1f250982e4f0",
+      "exit": 0
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/export/runtime.log",
+      "sha256": "b6f3fe973194a4515a4ebeb02d18f09608fc0140e4f5cdf8d0050a0724514fbb",
+      "exit": 0
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/rig/runtime.log",
+      "sha256": "21b05b91611ba8e009df73a88def9271e100e1c5331f391a3e1a4202ecddaccc",
+      "exit": 0
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/rig/runtime.log",
+      "sha256": "f4c5cd72ca53bdcb912375fd2611a44401e6d88e6602adcf233150b0c7b7678d",
+      "exit": 1
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/morph/runtime.log",
+      "sha256": "163691ec309fc414e35ca6cae3c6d275a1dfe8f78413c52040dc8b491c83b531",
+      "exit": 0
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/morph/runtime.log",
+      "sha256": "3db34e7583c692317be389202a456825691ed8a53c59075e2e5d67686bc98ac9",
+      "exit": 1
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/animation/runtime.log",
+      "sha256": "7506d04bee6f4c56d8a91829bd2b426c4d2ccfaa3cf6a1d233349afabaa3da95",
+      "exit": 0
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/animation/runtime.log",
+      "sha256": "d5beaa2169c7d70c31071bc27e2e7a38bcbbfdf38ec35a58eed947dee8029345",
+      "exit": 1
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/resources/runtime.log",
+      "sha256": "a199ca0b5f0bd92174efdb73757381be90b6e39d822962ee1f1864545759b2f6",
+      "exit": 0
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/unpacked/runtime.log",
+      "sha256": "cca2bf042ff91e2862eea29dbd690ae677a71c13eb052a57eb2780bf2e8e07a2",
+      "exit": 1
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/resources/runtime.log",
+      "sha256": "be13292dc8bd6642000c87a17845a189eb426f4c7b3e1887ccf384fd8c8b88a5",
+      "exit": 0
+    },
+    {
+      "path": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-runtime-ru6ua4nk/packed/runtime.log",
+      "sha256": "2508d00cad7ac91062b661838cb3ab5dc84af7f3b8bc1613dfde54ccc5532b6a",
+      "exit": 0
+    }
+  ]
+}
