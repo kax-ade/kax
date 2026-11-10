@@ -1,3 +1,5 @@
+import { BLENDER_RELEASE } from "../plugins/blenderInstaller.js";
+import { registerBlenderProgramPicker } from "../plugins/blenderProgramPicker.js";
 import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
 /**
  * A deterministic workspace of models for the cadre.3d-previewer scenarios.
@@ -281,25 +283,58 @@ export function installThreeDPreviewerFixture(store: { getState(): PluginWriteSt
     let programRevision:string|null=null;
     const programDiscovery=()=>({selected:programChoice,revision:programRevision,candidates:[{executable:"/Applications/Blender 4.5.app/Contents/MacOS/Blender",source:"system"}]});
     const savedEditor={id:"66666666-6666-4666-8666-666666666666",gameId:"fixture-game",thing:"hero",sourcePath:THREE_D_PREVIEWER_FIXTURE_GLB,sourceVersion:"fixture-model",savedVersion:"c".repeat(64),savedAt:1794192000,watchUntil:1794235200,revision:1,available:true};
+    // Deliberate dialog double. Exercises the real host custody handler without a physical dialog.
+    let pickerCount = 0;
+    sceneDisposers.push(registerBlenderProgramPicker({ isLocal: () => true, subscribe: () => () => {}, native: {
+      supported: () => true,
+      async pick() {
+        pickerCount++;
+        if (pickerCount === 2) return null;
+        if (pickerCount > 2) throw new Error("Scenario native dialog unavailable");
+        return "/Applications/Blender Picked.app/Contents/MacOS/Blender";
+      },
+    } }));
+    // Explicit installer double: no network, mounts, application or daemon state is touched.
+    let installRevision: string | null = null, installed = false, installBusy = false;
+    let installPhase = "starting";
+    let settleInstallation: ((value: unknown) => void) | undefined;
+    const installMode = new URLSearchParams(window.location.search).get("blenderInstall");
+    const privateProgram = "/private/cadre/blender-toolchains/release-fixture/Blender.app/Contents/MacOS/Blender";
+    sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", "blender.program.installation", {
+      requiresWrite: true, handler: () => ({ ok: true, value: { supported: installMode !== "unsupported", revision: installRevision,
+        busy: installBusy, interrupted: installMode === "interrupted", retainedCount: installed ? 1 : 0,
+        installed: installed ? { executable: privateProgram } : null, progress: installBusy ? { phase: installPhase, bytes: 128 * 1048576, total: 346264899 } : null } }),
+    }));
+    sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", "blender.program.install", {
+      requiresWrite: true, effect: "gesture",
+      prepare(raw) { const value = raw as { expectedInstall?: unknown }; if (!value || Object.keys(value).length !== 1 || value.expectedInstall !== installRevision) throw new Error("Refresh the scenario installation."); return { expectedInstall: value.expectedInstall, release: BLENDER_RELEASE }; },
+      handler() {
+        if (installBusy || installMode === "unsupported" || installMode === "interrupted") throw new Error("Scenario installer unavailable");
+        installBusy = true; installPhase = "downloading"; installRevision = "c".repeat(64);
+        return new Promise(resolve => {
+          const timer = setTimeout(() => {
+            settleInstallation = undefined; installBusy = false;
+            if (installMode === "fail") { resolve({ ok: false, error: { message: "Scenario digest mismatch; nothing was mounted or published." } }); return; }
+            installed = true; installRevision = "d".repeat(64);
+            resolve({ ok: true, value: { executable: privateProgram, version: BLENDER_RELEASE.version, sha256: BLENDER_RELEASE.sha256, remembered: false } });
+          }, 1800);
+          settleInstallation = value => { clearTimeout(timer); installBusy = false; settleInstallation = undefined; resolve(value); };
+        });
+      },
+    }));
+    sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", "host.cancelBlenderInstall", {
+      handler() { settleInstallation?.({ ok: false, error: { message: "Scenario installation cancelled; owned-mount cleanup complete." } }); return { ok: true, value: { cancelled: true } }; },
+    }));
+    sceneDisposers.push(() => settleInstallation?.({ ok: false, error: { message: "Scenario closed" } }));
     // Deliberate frontend double: real native Blender output and save custody are checked separately.
-    for (const method of ["blender.program.discover","blender.program.select","blender.program.reset","blender.editor.open","blender.editor.history","blender.editor.saves","blender.editor.export","blender.editor.forget","blender.editor.storage","blender.editor.forgetStored","blender.putBack","blender.probe", "blender.run", "blender.import", "blender.discard", "blender.cancel", "blender.history", "blender.restore", "blender.forget", "blender.storage", "blender.forgetStored"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
-      requiresWrite:method!=="blender.editor.saves", effect:["blender.program.select","blender.program.reset","blender.editor.open","blender.editor.export","blender.editor.forget","blender.editor.forgetStored","blender.putBack","blender.probe","blender.run","blender.import","blender.restore","blender.forget","blender.forgetStored"].includes(method)?"confirm":"read",
+    for (const method of ["blender.program.discover","blender.program.select","blender.program.reset","blender.editor.open","blender.editor.history","blender.editor.export","blender.editor.forget","blender.editor.storage","blender.editor.forgetStored","blender.putBack","blender.probe", "blender.run", "blender.import", "blender.discard", "blender.cancel", "blender.history", "blender.restore", "blender.forget", "blender.storage", "blender.forgetStored"]) sceneDisposers.push(registerPluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
+      requiresWrite:true, effect:["blender.program.select","blender.program.reset","blender.editor.open","blender.editor.export","blender.editor.forget","blender.editor.forgetStored","blender.putBack","blender.probe","blender.run","blender.import","blender.restore","blender.forget","blender.forgetStored"].includes(method)?"confirm":"read",
       handler(raw) {
         if(method==="blender.program.discover")return {ok:true,value:programDiscovery()};
         if(method==="blender.program.select"||method==="blender.program.reset"){
           const input=raw as {executable?:string;expectedChoice: string|null};if(input.expectedChoice!==programRevision)throw new Error("Remembered choice changed. Find Blender again.");
           if(method==="blender.program.select"){if(!input.executable?.startsWith("/Applications/Blender"))throw new Error("Scenario probe failed; previous choice was kept.");programChoice={executable:input.executable,version:"Blender 4.5.3",available:true,source:"remembered"};}else programChoice=null;
           programRevision=(programRevision==="a".repeat(64)?"b":"a").repeat(64);return {ok:true,value:programDiscovery()};
-        }
-        // The authoring fixture exposes one retained save event so legacy editor-card coverage can
-        // coexist with the dedicated durable save-card scenario.
-        if(method==="blender.editor.saves"){
-          const request=raw as {offset?:number;generation?:string};
-          const offset=request.offset??0;
-          if(!Number.isSafeInteger(offset)||offset<0||request.generation&&request.generation!=="authoring-save")throw new Error("Save feed generation changed.");
-          const row=editorOpened?{editor:{...savedEditor,chatId:null},available:true,save:{id:"88888888-8888-4888-8888-888888888888",revision:1,version:"s".repeat(64),at:1794192000,status:"waiting"}}:null;
-          const rows=offset===0&&row?[row]:[];
-          return {ok:true,value:{generation:"authoring-save",offset,rows,next:null,total:row?1:0,older:0}};
         }
         if(method==="blender.editor.history")return {ok:true,value:{editors:editorOpened?[savedEditor]:[]}};
         if(method==="blender.editor.storage")return {ok:true,value:{editors:editorOpened?[{id:savedEditor.id,status:"retained-unverified"}]:[],limit:16}};

@@ -42,6 +42,11 @@ struct Inner {
     blender: crate::blender_tools::Results,
     editors: crate::blender_tools::editors::Editors,
     programs: crate::blender_tools::programs::Programs,
+    installer: crate::blender_tools::installer::Toolchains,
+    install_commit: Mutex<()>,
+    #[allow(clippy::type_complexity)]
+    // The exact authenticated operation tuple stays local to this router.
+    install_pending: Mutex<HashMap<String, (String, String, String, Arc<AtomicBool>)>>,
 }
 struct Cleanup(PathBuf);
 impl Drop for Cleanup {
@@ -140,6 +145,9 @@ impl Router {
             blender: crate::blender_tools::Results::new(state.clone()),
             editors: crate::blender_tools::editors::Editors::new(state.clone()),
             programs: crate::blender_tools::programs::Programs::new(state.clone()),
+            installer: crate::blender_tools::installer::Toolchains::new(state.clone()),
+            install_commit: Mutex::new(()),
+            install_pending: Mutex::new(HashMap::new()),
             state,
             enabled: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -243,6 +251,7 @@ impl Router {
             return Err(error("Invalid scene parameters"));
         }
         if matches!(call.method.as_str(), "scene.cancel" | "blender.cancel") {
+            let _gate = self.0.install_commit.lock().unwrap();
             for (connection, tab, flag) in self.0.pending.lock().unwrap().values() {
                 if connection == ctx.connection_id()
                     && tab == instance
@@ -252,6 +261,15 @@ impl Router {
                 }
             }
             return Ok(json!({"cancelled":true}));
+        }
+        let install_scope =
+            serde_json::to_string(&(ctx.connection_id(), instance, &call.context)).map_err(io)?;
+        // Read progress before acquiring the work semaphore held by the transfer it describes.
+        if call.method == "blender.program.installation" {
+            return self
+                .0
+                .installer
+                .info(&install_scope, p["operationId"].as_str());
         }
         let _permit = self.0.serial.acquire().await.map_err(io)?;
         self.admitted(generation, &cancelled)?;
@@ -312,6 +330,80 @@ impl Router {
             }
             if call.method == "blender.program.reset" {
                 return self.0.programs.reset(&p);
+            }
+            if call.method == "blender.program.install" {
+                if call.contribution_id != "cadre.3d-previewer.editor" {
+                    return Err(error(
+                        "Install official Blender from its owner-confirmed program controls.",
+                    ));
+                }
+                if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                    return Err(error(
+                        "Official Blender installation requires Apple Silicon macOS.",
+                    ));
+                }
+                let operation = text(&p, "operationId")?;
+                let registered = self
+                    .0
+                    .install_pending
+                    .lock()
+                    .unwrap()
+                    .get(operation)
+                    .is_some_and(|(_, _, _, flag)| Arc::ptr_eq(flag, &cancelled));
+                if !registered {
+                    return Err(error(
+                        "The original installation operation is no longer admitted.",
+                    ));
+                }
+                let mut install = {
+                    let _gate = self.0.install_commit.lock().unwrap();
+                    self.admitted(generation, &cancelled)?;
+                    self.0.installer.begin(&p, &install_scope)?
+                };
+                let router = self.clone();
+                let flag = cancelled.clone();
+                let deadline = std::time::Instant::now() + Duration::from_secs(2400);
+                let check: Arc<dyn Fn() -> StudioResult<()> + Send + Sync> = Arc::new(move || {
+                    router.admitted(generation, &flag)?;
+                    if std::time::Instant::now() > deadline {
+                        return Err(error(
+                            "Official Blender installation exceeded its total time limit.",
+                        ));
+                    }
+                    Ok(())
+                });
+                let result = async {
+                    let preparation = async {
+                        install.download(check.as_ref()).await?;
+                        self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
+                            .await?;
+                        install.mount_copy(check.clone()).await?;
+                        self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
+                            .await?;
+                        install.probe(check.as_ref()).await
+                    }
+                    .await;
+                    // Cleanup is supervised and independent of request cancellation.
+                    let cleanup = install.detach().await;
+                    match (preparation, cleanup) {
+                        (Err(task), Err(cleanup)) => {
+                            return Err(error(format!(
+                                "{} Cleanup also requires attention: {}",
+                                task.message, cleanup.message
+                            )))
+                        }
+                        (Err(task), _) => return Err(task),
+                        (_, Err(cleanup)) => return Err(cleanup),
+                        (Ok(()), Ok(())) => {}
+                    }
+                    self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
+                        .await?;
+                    let _commit = self.0.install_commit.lock().unwrap();
+                    install.publish(check.as_ref())
+                }
+                .await;
+                install.finish(&result);
+                return result;
             }
             if call.method == "blender.editor.storage" {
                 return self.0.editors.storage();
@@ -843,10 +935,49 @@ impl Router {
 }
 
 impl crate::plugins::ServicePlugin for Router {
+    fn handle_owned_cancellation(&self, call: &PluginCall, ctx: &dyn ReplyContext) -> bool {
+        if call.plugin_id != PLUGIN_ID || call.method != "blender.program.cancelInstall" {
+            return false;
+        }
+        let result = (|| {
+            if is_relay_connection(ctx.connection_id())
+                || call.contribution_id != "cadre.3d-previewer.editor"
+            {
+                return Err(error(
+                    "Only the originating local Blender tab may cancel its installation.",
+                ));
+            }
+            let p = call
+                .params
+                .as_ref()
+                .ok_or_else(|| error("Missing installation cancellation identity."))?;
+            let operation = text(p, "operationId")?;
+            let context = serde_json::to_string(&call.context).map_err(io)?;
+            let _gate = self.0.install_commit.lock().unwrap();
+            let pending = self.0.install_pending.lock().unwrap();
+            let owned = pending
+                .get(operation)
+                .is_some_and(|(connection, tab, original, flag)| {
+                    if connection == ctx.connection_id()
+                        && Some(tab.as_str()) == call.instance_id.as_deref()
+                        && original == &context
+                    {
+                        flag.store(true, Ordering::SeqCst);
+                        true
+                    } else {
+                        false
+                    }
+                });
+            Ok(json!({"cancelled":owned}))
+        })();
+        crate::asset_studio::router::reply(ctx, call, result);
+        true
+    }
     fn generation(&self) -> u64 {
         self.0.generation.load(Ordering::SeqCst)
     }
     fn set_enabled(&self, enabled: bool) {
+        let _commit = self.0.install_commit.lock().unwrap();
         self.0.editors.set_enabled(enabled);
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
@@ -854,6 +985,14 @@ impl crate::plugins::ServicePlugin for Router {
         }
     }
     fn on_disconnect(&self, id: &str) {
+        let _commit = self.0.install_commit.lock().unwrap();
+        // Admission registers the exact operation before the ordinary pending-call map.
+        // Cover both maps under the same commit gate so disconnect cannot miss that boundary.
+        for (connection, _, _, flag) in self.0.install_pending.lock().unwrap().values() {
+            if connection == id {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
         for (connection, _, flag) in self.0.pending.lock().unwrap().values() {
             if connection == id {
                 flag.store(true, Ordering::SeqCst);
@@ -866,9 +1005,40 @@ impl crate::plugins::ServicePlugin for Router {
         ctx: Arc<dyn ReplyContext>,
         generation: u64,
     ) -> futures::future::BoxFuture<'static, ()> {
+        if self.handle_owned_cancellation(&call, ctx.as_ref()) {
+            return Box::pin(async {});
+        }
         let router = self.clone();
         let id = uuid::Uuid::new_v4().to_string();
         let flag = Arc::new(AtomicBool::new(false));
+        let installer = call.method == "blender.program.install";
+        let operation = call
+            .params
+            .as_ref()
+            .and_then(|p| p["operationId"].as_str())
+            .filter(|v| uuid::Uuid::parse_str(v).is_ok_and(|id| id.to_string() == *v))
+            .map(str::to_string);
+        if installer {
+            let _gate = self.0.install_commit.lock().unwrap();
+            if let Some(operation) = operation.as_ref() {
+                let mut pending = self.0.install_pending.lock().unwrap();
+                if pending.contains_key(operation) {
+                    flag.store(true, Ordering::SeqCst);
+                } else {
+                    pending.insert(
+                        operation.clone(),
+                        (
+                            ctx.connection_id().into(),
+                            call.instance_id.clone().unwrap_or_default(),
+                            serde_json::to_string(&call.context).unwrap_or_default(),
+                            flag.clone(),
+                        ),
+                    );
+                }
+            } else {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
         self.0.pending.lock().unwrap().insert(
             id.clone(),
             (
@@ -877,14 +1047,53 @@ impl crate::plugins::ServicePlugin for Router {
                 flag.clone(),
             ),
         );
-        Box::pin(async move {
-            let result = router.answer(&call, ctx.as_ref(), generation, flag).await;
+        let worker_flag = flag.clone();
+        let work = async move {
+            let result = router
+                .answer(&call, ctx.as_ref(), generation, worker_flag.clone())
+                .await;
             router.0.pending.lock().unwrap().remove(&id);
+            if installer {
+                if let Some(operation) = operation {
+                    let mut pending = router.0.install_pending.lock().unwrap();
+                    if pending
+                        .get(&operation)
+                        .is_some_and(|(_, _, _, token)| Arc::ptr_eq(token, &worker_flag))
+                    {
+                        pending.remove(&operation);
+                    }
+                }
+            }
             crate::asset_studio::router::reply(ctx.as_ref(), &call, result);
-        })
+        };
+        if installer {
+            // A dropped reply waiter revokes work but never aborts owned mount cleanup.
+            let waiter = tokio::spawn(work);
+            let guard = InstallWaiter {
+                router: self.clone(),
+                flag,
+            };
+            Box::pin(async move {
+                let _guard = guard;
+                let _ = waiter.await;
+            })
+        } else {
+            Box::pin(work)
+        }
     }
     fn refuse(&self, ctx: &dyn ReplyContext, call: &PluginCall, message: &str) {
         crate::asset_studio::router::reply_unroutable(ctx, call, message);
+    }
+}
+
+struct InstallWaiter {
+    router: Router,
+    flag: Arc<AtomicBool>,
+}
+impl Drop for InstallWaiter {
+    fn drop(&mut self) {
+        let _gate = self.router.0.install_commit.lock().unwrap();
+        self.flag.store(true, Ordering::SeqCst);
     }
 }
 
@@ -1199,6 +1408,158 @@ mod tests {
                 Arc::new(AtomicBool::new(false)),
             )
             .await
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn installer_disconnect_covers_operation_registered_before_ordinary_pending_call() {
+        use crate::plugins::ServicePlugin;
+        let (root, router, _) = program_fixture();
+        let flag = Arc::new(AtomicBool::new(false));
+        let operation = uuid::Uuid::new_v4().to_string();
+        // Reproduce the admission boundary before the ordinary pending map is populated.
+        router.0.install_pending.lock().unwrap().insert(
+            operation,
+            (
+                "local-program".into(),
+                "program-tab".into(),
+                "scope".into(),
+                flag.clone(),
+            ),
+        );
+        assert!(router.0.pending.lock().unwrap().is_empty());
+        router.on_disconnect("other-connection");
+        assert!(!flag.load(Ordering::SeqCst));
+        router.on_disconnect("local-program");
+        assert!(flag.load(Ordering::SeqCst));
+        assert!(!root.path().join("state/blender-toolchains").exists());
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn exact_owned_install_cancellation_survives_scope_loss_and_plugin_disable() {
+        use crate::plugins::ServicePlugin;
+        let (root, router, owner) = program_fixture();
+        let operation = uuid::Uuid::new_v4().to_string();
+        let mut call = program_call(
+            root.path(),
+            "blender.program.cancelInstall",
+            json!({"operationId":operation}),
+        );
+        let flag = Arc::new(AtomicBool::new(false));
+        router.0.install_pending.lock().unwrap().insert(
+            operation,
+            (
+                "local-program".into(),
+                "program-tab".into(),
+                serde_json::to_string(&call.context).unwrap(),
+                flag.clone(),
+            ),
+        );
+        owner.store(false, Ordering::SeqCst);
+        router.set_enabled(false);
+        call.instance_id = Some("wrong-tab".into());
+        assert!(router.handle_owned_cancellation(&call, &ProgramWire));
+        assert!(!flag.load(Ordering::SeqCst));
+        call.instance_id = Some("program-tab".into());
+        let original_context = call.context.clone();
+        call.context.workspace_path = Some("/different".into());
+        assert!(router.handle_owned_cancellation(&call, &ProgramWire));
+        assert!(!flag.load(Ordering::SeqCst));
+        call.context = original_context;
+        assert!(router.handle_owned_cancellation(&call, &ProgramWire));
+        assert!(flag.load(Ordering::SeqCst));
+        assert!(!root.path().join("state/blender-toolchains").exists());
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn cancelling_an_admitted_waiting_install_never_downloads_or_allocates_private_storage() {
+        use crate::plugins::ServicePlugin;
+        let (root, router, _) = program_fixture();
+        let permit = router.0.serial.acquire().await.unwrap();
+        let operation = uuid::Uuid::new_v4().to_string();
+        let call = program_call(
+            root.path(),
+            "blender.program.install",
+            json!({"operationId":operation,"expectedInstall":null,"release":crate::blender_tools::installer::release()}),
+        );
+        let waiter = router.handle_authorized(call, Arc::new(ProgramWire), 1);
+        assert!(router
+            .0
+            .install_pending
+            .lock()
+            .unwrap()
+            .contains_key(&operation));
+        let cancellation = program_call(
+            root.path(),
+            "blender.program.cancelInstall",
+            json!({"operationId":operation}),
+        );
+        assert!(router.handle_owned_cancellation(&cancellation, &ProgramWire));
+        drop(permit);
+        tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .unwrap();
+        assert!(router.0.install_pending.lock().unwrap().is_empty());
+        assert!(!root.path().join("state/blender-toolchains").exists());
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn routed_install_cancellation_closes_a_quiet_download_after_authority_is_lost() {
+        use crate::plugins::ServicePlugin;
+        use tokio::io::AsyncReadExt;
+        let (root, router, owner) = program_fixture();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        router.0.installer.set_test_download_url(format!(
+            "http://{}/official.dmg",
+            listener.local_addr().unwrap()
+        ));
+        let (ready, accepted) = tokio::sync::oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            ready.send(()).unwrap();
+            assert_eq!(
+                stream.read(&mut request).await.unwrap(),
+                0,
+                "cancel must close the quiet download socket"
+            );
+        });
+        let operation = uuid::Uuid::new_v4().to_string();
+        let call = program_call(
+            root.path(),
+            "blender.program.install",
+            json!({"operationId":operation,"expectedInstall":null,"release":crate::blender_tools::installer::release()}),
+        );
+        let waiter = router.handle_authorized(call, Arc::new(ProgramWire), 1);
+        tokio::time::timeout(Duration::from_secs(3), accepted)
+            .await
+            .unwrap()
+            .unwrap();
+        owner.store(false, Ordering::SeqCst);
+        let cancellation = program_call(
+            root.path(),
+            "blender.program.cancelInstall",
+            json!({"operationId":operation}),
+        );
+        assert!(router.handle_owned_cancellation(&cancellation, &ProgramWire));
+        owner.store(true, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(3), waiter)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), peer)
+            .await
+            .unwrap()
+            .unwrap();
+        let scope = serde_json::to_string(&("local-program", "program-tab", &cancellation.context))
+            .unwrap();
+        let info = router.0.installer.info(&scope, Some(&operation)).unwrap();
+        assert!(info["installed"].is_null());
+        assert_eq!(info["progress"]["phase"], "stopped");
+        assert!(
+            info["revision"].is_string(),
+            "the used confirmation stays consumed"
+        );
+        assert!(!info["interrupted"].as_bool().unwrap());
     }
     #[cfg(target_os = "macos")]
     fn fake_program(root: &Path, code: &str) -> PathBuf {
