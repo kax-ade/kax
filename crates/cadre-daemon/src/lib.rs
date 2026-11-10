@@ -161,6 +161,7 @@ mod automation_ops;
 pub mod branch;
 pub mod contact_channel;
 pub mod durability;
+pub mod input_provenance;
 pub mod liveness;
 pub mod manager;
 pub mod plugin_prompts;
@@ -168,6 +169,7 @@ pub mod pty;
 pub mod reattach;
 pub mod registry;
 pub mod testing;
+pub mod writer_fence;
 
 mod commands_registry;
 mod disk_commands;
@@ -177,6 +179,7 @@ mod pty_ops;
 mod queue;
 mod rebind;
 mod reply_language;
+mod rewind;
 mod session;
 mod state;
 
@@ -205,3 +208,7 @@ pub use manager::{
 };
 pub use plugin_prompts::PluginPrompts;
 pub use registry::{AdapterAdvertisement, AdapterRegistry};
+
+mod context_controls;
+/// File checkpoints are supplied by the machine composition root.
+pub mod rewind_files;

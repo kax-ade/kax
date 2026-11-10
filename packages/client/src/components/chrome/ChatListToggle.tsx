@@ -8,19 +8,15 @@ import { FOCUS_RING } from "../ui/focus.js";
 import { Tooltip } from "../ui/tooltip.js";
 
 /**
- * Hide or show the chat list (frameless design, 2026-10-27, §6.1).
+ * Hide or show the sidebar.
  *
- * There is exactly one on screen, and it sits where the column's edge is: **beside the machine
- * selector** while the list is shown (`placement="sidebar"`), and **at the start of the leftmost
- * editor strip** while it is hidden (`placement="strip"`, lent by `ChromeSlots`), left of the
- * session title in buddy mode or of the first tab in workbench mode. It left the rail because the
- * rail can now auto-hide too, and a toggle for one column parked on another column that may itself
- * be gone is a toggle nobody finds.
+ * On macOS it stays in the window title bar. On other platforms it sits in the sidebar while it is
+ * shown and at the start of the leftmost editor strip while it is hidden.
  *
  * `data-session-sidebar-toggle` carries the placement, so `sessionSidebarToggle.ts` can hand focus
  * from one to the other as the column hides and comes back.
  */
-export function ChatListToggle({ placement, className }: { placement: "sidebar" | "strip"; className?: string }) {
+export function ChatListToggle({ placement, className }: { placement: "sidebar" | "strip" | "titlebar"; className?: string }) {
   const t = useT();
   const store = useStoreApi();
   const hidden = useSessionState((s) => s.sessionSidebarHidden);

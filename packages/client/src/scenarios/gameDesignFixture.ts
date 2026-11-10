@@ -1,3 +1,4 @@
+import { validateBoards, BOARD_PATHS } from '../../../../plugins/game-design/runtime-boards.mjs';
 import { requirePluginHostRuntime, setPluginHostRuntime } from '../plugins/hostRuntime.js';
 import type { Snapshot } from '@cadre/game-design-plugin/model';
 export type GameDesignFixture={snapshot:Snapshot;writes:string[];files:Record<string,string>};
@@ -14,6 +15,14 @@ export function installGameDesignFixture(){
   try{
    if(input.game && input.game!=='games/rain')throw new Error('This folder has no .cadre-game.json.');
    if(method==='image.read'){const base64=state.files[String(input.path)];if(!base64)throw new Error('Image unavailable.');return {ok:true,value:{base64,offset:0,total:atob(base64).length,version:String(input.path),mime:'image/png'}};}
+   const boardsRead=()=>({gameId:snapshot.manifest.id,files:BOARD_PATHS.map(path=>({path,text:state.files[path]??null,version:state.files[path]??null})),activePath:BOARD_PATHS.find(path=>state.files[path]!==undefined)??null});
+   if(method==='boards.read')return {ok:true,value:boardsRead()};
+   if(method==='boards.save'){
+    const current=boardsRead(),expected=input.expectedFiles as {path:string;version:string|null}[];
+    if(input.expectedGameId!==current.gameId||JSON.stringify(expected)!==JSON.stringify(current.files.map(({path,version})=>({path,version}))))throw new Error('A runtime board file changed on disk. Keep the draft and refresh.');
+    if(!BOARD_PATHS.includes(String(input.path)))throw new Error('Unsupported runtime path.');const checked=validateBoards(String(input.text));if(checked.problem)throw new Error(checked.problem);
+    state.files[String(input.path)]=String(input.text);state.writes.push(String(input.path));return {ok:true,value:boardsRead()};
+   }
    if(method==='design.read')return {ok:true,value:structuredClone(snapshot)};
    if(method==='notes.save'){
     const section=snapshot.notes.sections.find(section=>section.title===input.title);if((section?.text??null)!==input.expected)throw new Error('This chapter changed on disk. Keep your draft and compare the latest text.');

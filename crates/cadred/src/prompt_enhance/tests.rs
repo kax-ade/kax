@@ -523,6 +523,100 @@ fn only_an_empty_vendor_project_dir_for_this_scratch_is_removed() {
     );
 }
 
+#[tokio::test]
+async fn managed_claude_cleanup_uses_the_pinned_home_even_when_startup_fails() {
+    struct ManagedAdapter {
+        inner: Arc<FakeAdapter>,
+        state: PathBuf,
+        project: Arc<Mutex<Option<PathBuf>>>,
+        fail_start: bool,
+    }
+    #[async_trait::async_trait]
+    impl dm::AgentAdapter for ManagedAdapter {
+        fn id(&self) -> &str {
+            "claude"
+        }
+        fn vendor(&self) -> Vendor {
+            Vendor::Claude
+        }
+        fn capabilities(&self) -> dm::AdapterCapabilities {
+            dm::AgentAdapter::capabilities(self.inner.as_ref())
+        }
+        async fn start(&self, opts: dm::SpawnOptions) -> Result<dm::StartedAgent, dm::AgentError> {
+            let store = crate::provider_accounts::ProviderAccounts::new(&self.state);
+            let launch = store
+                .prepare(
+                    Vendor::Claude,
+                    opts.session_id.as_deref().unwrap(),
+                    None,
+                    self.state.parent().unwrap(),
+                    true,
+                    opts.native_account_authorized,
+                )
+                .unwrap();
+            assert!(launch.managed);
+            let name = Path::new(&opts.cwd).file_name().unwrap().to_str().unwrap();
+            let project = launch
+                .home
+                .join("projects")
+                .join(format!("-scratch-{name}"));
+            std::fs::create_dir_all(project.join("memory")).unwrap();
+            *self.project.lock().unwrap() = Some(project);
+            if self.fail_start {
+                return Err(dm::AgentError::new("synthetic startup failure"));
+            }
+            dm::AgentAdapter::start(self.inner.as_ref(), opts).await
+        }
+    }
+    for fail_start in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let store = crate::provider_accounts::ProviderAccounts::new(&state);
+        let account = store.create(Vendor::Claude, "Synthetic account").unwrap();
+        store.select(Vendor::Claude, Some(&account.id)).unwrap();
+        let inner = FakeAdapter::new(
+            Vendor::Claude,
+            Script::Reply("<enhanced_prompt>Done.</enhanced_prompt>".into()),
+        );
+        let project = Arc::new(Mutex::new(None));
+        let mut registry = dm::AdapterRegistry::new();
+        registry.register(Arc::new(ManagedAdapter {
+            inner,
+            state: state.clone(),
+            project: Arc::clone(&project),
+            fail_start,
+        }));
+        let enhancer = Arc::new(PromptEnhancer::new(
+            Arc::new(registry),
+            Arc::new(|| dm::registry::AdapterAdvertisement {
+                capabilities: vec![Vendor::Claude],
+                ..Default::default()
+            }),
+            state.clone(),
+        ));
+        write_settings(&state, settings(Vendor::Claude, "synthetic-model"), None).unwrap();
+        let result = result_of(
+            enhancer
+                .begin_with_native_account("local", &enhance_cmd("do it"), true, true)
+                .await,
+        );
+        assert_eq!(
+            result.outcome == PromptEnhanceResultOutcome::Ok,
+            !fail_start
+        );
+        settled(&enhancer).await;
+        let project = project
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("managed project was created");
+        assert!(
+            !project.exists(),
+            "cleanup must find the managed account's project on both paths"
+        );
+    }
+}
+
 #[test]
 fn the_enhancement_scratch_prefix_is_one_the_mirror_refuses() {
     assert!(
@@ -1523,7 +1617,9 @@ async fn plan_review_is_an_isolated_tool_free_claude_turn_with_an_explicit_resul
         serde_json::json!(["--tools", "", "--strict-mcp-config", "--safe-mode"])
     );
     assert_eq!(opts.args["persistSession"], serde_json::json!(false));
-    assert!(opts.session_id.is_none());
+    assert!(uuid::Uuid::parse_str(opts.session_id.as_deref().unwrap()).is_ok());
+    assert!(!opts.owner_local);
+    assert!(opts.tool_free_planning);
     assert!(opts.mcp_servers.is_empty());
     assert!(adapter.denied.load(Ordering::SeqCst) > 0);
     let request = adapter.sent_request();
@@ -1715,7 +1811,9 @@ async fn idea_assistance_is_separately_tagged_tool_free_and_never_a_plan_or_rewr
     );
     assert_eq!(opts.args["persistSession"], serde_json::json!(false));
     assert_eq!(opts.permission_mode.as_deref(), Some("plan"));
-    assert!(opts.session_id.is_none());
+    assert!(uuid::Uuid::parse_str(opts.session_id.as_deref().unwrap()).is_ok());
+    assert!(!opts.owner_local);
+    assert!(opts.tool_free_planning);
     assert!(opts.mcp_servers.is_empty());
     assert!(adapter.denied.load(Ordering::SeqCst) > 0);
     assert!(adapter.sent_request().contains("captions only"));
@@ -1780,4 +1878,25 @@ fn idea_reply_extraction_refuses_other_purposes_incomplete_tags_and_nonobject_js
         extract_idea("<idea_reply>{\"reply\":\"ok\"}</idea_reply>"),
         Some("{\"reply\":\"ok\"}".into())
     );
+}
+#[tokio::test]
+async fn native_owner_permission_never_enables_local_tools_and_mints_a_custody_id() {
+    for native_owner in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let adapter = FakeAdapter::new(
+            Vendor::Codex,
+            Script::CodexReply("<enhanced_prompt>Do the task.</enhanced_prompt>".into()),
+        );
+        let enhancer = enhancer(dir.path(), &adapter, &[Vendor::Codex]);
+        write_settings(dir.path(), settings(Vendor::Codex, "gpt-test"), None).unwrap();
+        let event = enhancer
+            .begin_with_native_account("relay:m1:owner", &enhance_cmd("do it"), true, native_owner)
+            .await;
+        assert_eq!(result_of(event).outcome, PromptEnhanceResultOutcome::Ok);
+        let opts = adapter.opts.lock().unwrap().clone().unwrap();
+        assert_eq!(opts.native_account_authorized, native_owner);
+        assert!(!opts.owner_local);
+        assert!(uuid::Uuid::parse_str(opts.session_id.as_deref().unwrap()).is_ok());
+        settled(&enhancer).await;
+    }
 }

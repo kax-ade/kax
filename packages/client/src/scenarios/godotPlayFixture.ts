@@ -40,6 +40,7 @@ export function installGodotPlayFixture(unsupported = false, directoryDeps?: Par
         case "status": value = { available: true, version: "4.7.stable", executable: "/Applications/Godot.app/Contents/MacOS/Godot" }; break;
         case "project.list": value = { projects: [GODOT_PLAY_FIXTURE_PROJECT] }; break;
         case "scene.list": value = { scenes: [{ path: "Scenes/Main.tscn", name: "Main", isMain: true }, { path: "Scenes/Forest.tscn", name: "Forest", isMain: false }] }; break;
+        case "values.read": value = { file: "data/values.json", version: "fixture", groups: [{ id: "economy", name: "Economy", values: [{ path: "economy.speed", key: "speed", name: "Speed", value: 2, unit: "x", note: null, when: "live" }] }], problem: null }; break;
         case "run.start": {
           const run: GodotPlayRun = { id: `godot-run-${++counter}`, state: "starting", projectId: input.projectId as string, ...(typeof input.scenePath === "string" ? { scenePath: input.scenePath } : {}) };
           runs.set(run.id, run); value = { run }; break;

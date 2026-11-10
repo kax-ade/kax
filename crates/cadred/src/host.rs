@@ -1078,6 +1078,28 @@ impl SessionHost for DaemonHost {
             // The store is derived from the models store's state directory rather than injected,
             // because it *is* the same directory -- a second constructor argument would only be a
             // second chance for the two to name different ones.
+            ClientCommand::MachineProviderAccountsReadCmd(_)
+            | ClientCommand::MachineProviderAccountsCreateCmd(_)
+            | ClientCommand::MachineProviderAccountsSelectCmd(_)
+            | ClientCommand::MachineProviderAccountsRetireCmd(_)
+            | ClientCommand::MachineProviderAccountsQuotaCmd(_) => {
+                if let Some(store) = &self.models {
+                    let state_dir = store.state_dir().to_path_buf();
+                    let manager = self.manager.clone();
+                    let now = Arc::clone(&self.now);
+                    let ctx = Arc::clone(ctx);
+                    tokio::spawn(async move {
+                        if let Some(event) = crate::provider_account_controls::answer(
+                            &state_dir, &manager, true, &*now, &command,
+                        )
+                        .await
+                        {
+                            ctx.reply(&event);
+                        }
+                    });
+                    return;
+                }
+            }
             ClientCommand::MachineProvidersReadCmd(_)
             | ClientCommand::MachineProvidersWriteCmd(_)
             | ClientCommand::MachineProviderExecutableWriteCmd(_)
@@ -1300,7 +1322,8 @@ impl SessionHost for DaemonHost {
             // turn takes seconds to minutes, and this connection's other commands must not wait.
             ClientCommand::PromptEnhanceCmd(cmd) => {
                 if let Some(enhancer) = &self.prompt_enhancer {
-                    let answer = enhancer.begin(ctx.connection_id(), cmd, true);
+                    let answer =
+                        enhancer.begin_with_native_account(ctx.connection_id(), cmd, true, true);
                     let ctx = Arc::clone(ctx);
                     tokio::spawn(async move {
                         ctx.reply(&answer.await);
@@ -2192,6 +2215,7 @@ mod tests {
 
         host.handle(
             ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
+                skill: None,
                 r#type: MachinePluginsSetEnabledCmd::TYPE.to_string(),
                 machine_id: "m-1".to_string(),
                 plugin_id: "cadre.asset-studio".to_string(),

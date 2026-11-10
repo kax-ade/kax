@@ -74,7 +74,7 @@ impl OwnedChild {
         self.child.wait().await
     }
 
-    fn kill_group(&mut self) {
+    pub(crate) fn kill_group(&mut self) {
         #[cfg(target_os = "macos")]
         if let Some(group) = self.group.take() {
             let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
