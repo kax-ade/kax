@@ -1,0 +1,24 @@
+   Compiling cadred v0.2.25 (/Users/liu/gear/wt/zero-build-landing-repair/crates/cadred)
+    Finished `test` profile [unoptimized] target(s) in 20.89s
+     Running unittests src/lib.rs (/Users/liu/gear/wt/zero-reply-commands/crates/target/debug/deps/cadred-d6fa42464c85f0d2)
+
+running 1 test
+test build_execution::router::tests::landing_repair_checkpoint_stop_restart_and_completed_checkpoint_retry ... FAILED
+
+failures:
+
+---- build_execution::router::tests::landing_repair_checkpoint_stop_restart_and_completed_checkpoint_retry stdout ----
+
+thread 'build_execution::router::tests::landing_repair_checkpoint_stop_restart_and_completed_checkpoint_retry' (51078789) panicked at cadred/src/build_execution/router/tests.rs:2370:5:
+assertion `left == right` failed: Stop must withhold checkpoint completion
+  left: Ready
+ right: Checkpointing
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    build_execution::router::tests::landing_repair_checkpoint_stop_restart_and_completed_checkpoint_retry
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1396 filtered out; finished in 8.28s
+
+error: test failed, to rerun pass `-p cadred --lib`

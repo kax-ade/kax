@@ -8,7 +8,7 @@
 export type LocaleSetting = "system" | Locale;
 
 /** The locales that actually have a catalog. Adding one here without a catalog is a type error. */
-export const LOCALES = ["en", "zh-CN"] as const;
+export const LOCALES = ["en", "zh-CN", "ja"] as const;
 export type Locale = (typeof LOCALES)[number];
 
 /**
@@ -25,6 +25,7 @@ export const DEFAULT_LOCALE = "en" as const satisfies Locale;
 export const LOCALE_LABELS: Readonly<Record<Locale, string>> = {
   en: "English",
   "zh-CN": "简体中文",
+  ja: "日本語",
 };
 
 function isLocale(value: string): value is Locale {
@@ -45,6 +46,7 @@ export function resolveHostLocale(tags: readonly string[]): Locale {
     if (isLocale(tag)) return tag;
     const primary = tag.split("-")[0]?.toLowerCase();
     if (primary === "zh") return "zh-CN";
+    if (primary === "ja") return "ja";
     if (primary === "en") return "en";
   }
   return DEFAULT_LOCALE;

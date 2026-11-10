@@ -123,6 +123,10 @@ type RateLimit struct {
 // somebody has to remember to make. Guarding a path that 404s costs nothing and grants nothing --
 // a caller can already spend the same bucket on `/auth/login`.
 var CredentialPaths = []string{
+	"/auth/clerk/start",
+	"/auth/clerk/confirm-deletion",
+	"/auth/clerk/callback",
+	"/auth/clerk/session",
 	"/auth/login",
 	"/auth/register",
 	"/auth/device/approve",

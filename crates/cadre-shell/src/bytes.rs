@@ -179,6 +179,38 @@ pub struct RealShellProcess {
 }
 
 impl RealShellProcess {
+    /// Launch a reply command using an embedder-supplied native Cadre supervisor executable.
+    /// The path is trusted host configuration, never a client-provided command field.
+    ///
+    /// # Errors
+    /// Returns native shell/supervisor/PTY startup errors.
+    pub fn spawn_command_with_host(
+        options: &cadre_adapter::pty::SpawnShellOptions,
+        command: &str,
+        host: &std::path::Path,
+    ) -> Result<Arc<dyn ShellProcess>, std::io::Error> {
+        Ok(Arc::new(Self {
+            handle: Arc::new(cadre_adapter::pty::shell::spawn_shell_command_with_host(
+                options, command, host,
+            )?),
+        }))
+    }
+
+    /// Launch an explicit reply command.
+    ///
+    /// # Errors
+    /// Returns the native shell/PTY startup error.
+    pub fn spawn_command(
+        options: &cadre_adapter::pty::SpawnShellOptions,
+        command: &str,
+    ) -> Result<Arc<dyn ShellProcess>, std::io::Error> {
+        Ok(Arc::new(Self {
+            handle: Arc::new(cadre_adapter::pty::shell::spawn_shell_command(
+                options, command,
+            )?),
+        }))
+    }
+
     /// Launch a shell for real.
     ///
     /// # Errors

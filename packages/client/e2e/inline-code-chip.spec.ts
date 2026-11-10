@@ -186,7 +186,8 @@ for (const [id, mode] of [["chat-inline-code", "light"], ["chat-inline-code-dark
               where,
               background: style.backgroundColor,
               color: style.color,
-              surface: surfaceOf(pre.parentElement),
+              // The toolbar and pre share a filled wrapper; compare with the surrounding prose.
+              surface: surfaceOf(pre.parentElement!.parentElement),
               whiteSpace: style.whiteSpace,
               overflowX: style.overflowX,
               scrolls: pre.scrollWidth > pre.clientWidth,
@@ -233,11 +234,15 @@ for (const [id, mode] of [["chat-inline-code", "light"], ["chat-inline-code-dark
 
   test(`a long chat fence scrolls from the keyboard, not the transcript (${mode})`, async ({ page }) => {
     await gotoScenario(page, id);
-    const fence = page.locator("[data-turn='assistant'] > [data-markdown] > pre").last();
+    const fence = page.locator("[data-turn='assistant'] > [data-markdown] pre").last();
     await expect(fence).toHaveAttribute("tabindex", "0");
-    // Reached by Tab from the text before it - the quote is not focusable, the `ts` fence fits and
-    // is no tab stop - and drawn with a visible focus ring when it gets there.
+    // Tab passes each Copy action, then reaches the overflowing fence. The fitting `ts` fence
+    // adds no tab stop of its own.
     await page.locator("[data-turn='assistant'] blockquote").click();
+    await page.keyboard.press("Tab");
+    await expect(page.locator("[data-turn='assistant'] pre[data-markdown-fence-language='ts']").locator("..").getByRole("button", { name: "Copy code", exact: true })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(fence.locator("..").getByRole("button", { name: "Copy code", exact: true })).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(fence).toBeFocused();
     // The app's own slim ring, rather than the browser's default `auto` outline,

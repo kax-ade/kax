@@ -1094,6 +1094,7 @@ pub struct RelayModelsHost {
     provider_cli: Option<Arc<crate::provider_cli::ProviderCliUpdater>>,
     /// Prompt enhancement (#1001), the same instance the local socket holds.
     prompt_enhancer: Option<Arc<crate::prompt_enhance::PromptEnhancer>>,
+    provider_accounts: Option<cadre_daemon::SessionManager>,
     role_for: crate::projects::ProjectRoleResolver,
     now: cadre_daemon_support::projects::Clock,
 }
@@ -1127,6 +1128,7 @@ impl RelayModelsHost {
             provider_probe: None,
             provider_cli: None,
             prompt_enhancer: None,
+            provider_accounts: None,
             role_for,
             now,
         }
@@ -1165,6 +1167,13 @@ impl RelayModelsHost {
     #[must_use]
     pub fn with_provider_probe(mut self, probe: crate::provider_probe::ProbeProviders) -> Self {
         self.provider_probe = Some(probe);
+        self
+    }
+
+    /// Private account controls use the same verified machine-owner role resolver.
+    #[must_use]
+    pub fn with_provider_accounts(mut self, manager: cadre_daemon::SessionManager) -> Self {
+        self.provider_accounts = Some(manager);
         self
     }
 
@@ -1219,6 +1228,24 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
             // other viewer of this machine is offered.
             let role = (self.role_for)(caller);
             let may_write = role == Some(cadre_protocol::generated::Role::Owner);
+            if crate::provider_account_controls::address(&command).is_some() {
+                if let Some(manager) = &self.provider_accounts {
+                    let state_dir = self.store.state_dir().to_path_buf();
+                    let manager = manager.clone();
+                    let now = Arc::clone(&self.now);
+                    let caller = caller.clone();
+                    tokio::spawn(async move {
+                        if let Some(event) = crate::provider_account_controls::answer(
+                            &state_dir, &manager, may_write, &*now, &command,
+                        )
+                        .await
+                        {
+                            caller.reply(event);
+                        }
+                    });
+                    return;
+                }
+            }
             // Owner only, decided here in the daemon whatever the client shows: an update ends
             // processes on this machine, including ones CADRE did not start.
             if let Some(updater) = &self.provider_cli {
@@ -1320,7 +1347,12 @@ impl cadre_forwarder::ForwarderHost for RelayModelsHost {
                         // Admitted synchronously, so a cancel queued behind it finds it; only the
                         // answer is spawned, for the probe's reason: a vendor turn must not stall
                         // this relay connection's other commands, the cancel among them.
-                        let answer = enhancer.begin(caller.connection_id(), cmd, may_enhance);
+                        let answer = enhancer.begin_with_native_account(
+                            caller.connection_id(),
+                            cmd,
+                            may_enhance,
+                            may_write,
+                        );
                         let caller = caller.clone();
                         tokio::spawn(async move {
                             caller.reply(answer.await);

@@ -1,8 +1,11 @@
+import { spawnSync } from 'node:child_process';
+import { encodeFrame } from '../../../plugins/frame-runtime/service-ipc.mjs';
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as pluginPackages from "./build-plugin-packages.mjs";
 import {
   FRAMES,
   buildPackage,
@@ -18,6 +21,53 @@ import {
   serviceInstallSettings,
   sharedModules,
 } from "./build-plugin-packages.mjs";
+
+test("desktop packaging requires every core package, even with no private submodule", () => {
+  const ids = ["cadre.git-panel", "cadre.core", "cadre.github"];
+  const packages = ids.map((id) => ({ id }));
+  assert.deepEqual(pluginPackages.requireCorePluginPackages(packages), packages);
+  assert.throws(() => pluginPackages.requireCorePluginPackages([]), /missing core plugin packages.*cadre.git-panel.*cadre.core.*cadre.github/);
+  for (const id of ids) {
+    assert.throws(() => pluginPackages.requireCorePluginPackages(packages.filter((pkg) => pkg.id !== id)), (error) => error.message.includes(id));
+  }
+  assert.throws(() => pluginPackages.requireCorePluginPackages([...packages, packages[0]]), /duplicate core plugin package.*cadre.git-panel/);
+});
+
+test("packaging checks built identity and panel frames rather than trusting the source manifest", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cadre-pkg-verify-"));
+  const pkg = { id: "cadre.core", dir, manifest: { id: "cadre.core", contributions: [] } };
+  const triple = "x86_64-pc-windows-msvc";
+  assert.throws(() => pluginPackages.verifyBuiltPackage(pkg, triple), /is not built/);
+  mkdirSync(join(dir, "dist", "frame"), { recursive: true });
+  const path = join(dir, "dist", "manifest.json");
+  writeFileSync(path, JSON.stringify({ id: "other", contributions: [] }));
+  assert.throws(() => pluginPackages.verifyBuiltPackage(pkg, triple), /different plugin id/);
+  writeFileSync(path, JSON.stringify({ id: "cadre.core", contributions: [{ kind: "panelSection", entry: "frame/summary.html" }] }));
+  assert.throws(() => pluginPackages.verifyBuiltPackage(pkg, triple), /frame\/summary.html was not built/);
+  writeFileSync(join(dir, "dist", "frame", "summary.html"), "<html/>");
+  assert.equal(pluginPackages.verifyBuiltPackage(pkg, triple), join(dir, "dist"));
+});
+
+test("core bundle validation runs before bundling debug and release installers", () => {
+  const config = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+  assert.equal(config.build.beforeBundleCommand, "node scripts/check-core-plugin-bundles.mjs");
+  const root = mkdtempSync(join(tmpdir(), "cadre-core-packaged-"));
+  assert.throws(() => pluginPackages.verifyCorePluginBundles(root, "x86_64-pc-windows-msvc"), /missing core plugin packages/);
+  for (const id of ["cadre.core", "cadre.git-panel", "cadre.github"]) {
+    mkdirSync(join(root, id));
+    writeFileSync(join(root, id, "manifest.json"), JSON.stringify({ id, contributions: [] }));
+  }
+  assert.doesNotThrow(() => pluginPackages.verifyCorePluginBundles(root, "x86_64-pc-windows-msvc"));
+});
+
+test("file-bearing contributions must declare usable entries", () => {
+  for (const entry of [undefined, null, 7, ""]) {
+    for (const kind of ["editor", "widget", "panelSection", "panelView"]) {
+      assert.throws(() => missingFrameOutputs({ id: "a", contributions: [{ kind, entry }] }, "."), /frame entry/);
+    }
+    assert.throws(() => requiredServiceFiles({ id: "cadre.git-panel", contributions: [{ kind: "service", runtime: "node", entry }] }, "x86_64-pc-windows-msvc"), /service entry/);
+  }
+});
 
 test("sharedModules lists the modules but not the tests, and refuses a missing or empty directory", () => {
   const root = mkdtempSync(join(tmpdir(), "cadre-pkg-shared-"));
@@ -210,4 +260,24 @@ test("a build killed mid-run leaves a dist/ with no manifest, which the reuse ch
 
   assert.ok(!existsSync(join(dir, "dist", "manifest.json")), "the manifest was never written");
   assert.deepEqual(pluginPackageReuseProblems(root, pluginDist), ["b is not built"], "so it is not a package to reuse");
+});
+
+
+test("game design runtime boards run through the generated standalone service package", t => {
+  // Node resolves module URLs through macOS /var -> /private/var; use the same canonical entry path.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cadre-runtime-package-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = new URL("../../../plugins/game-design/", import.meta.url);
+  const pkg = JSON.parse(readFileSync(new URL("package.json", source)));
+  for (const name of pkg.files.filter(name => name.endsWith(".mjs"))) cpSync(new URL(name, source), join(dir, name));
+  writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
+  const manifest = { id: "cadre.game-design", contributions: [{ kind: "service", runtime: "node", entry: "service/service.mjs" }] };
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  buildPackage({ id: manifest.id, dir, manifest }, inferredHostTriple());
+  writeFileSync(join(dir, ".cadre-game.json"), JSON.stringify({ version: 1, id: "packaged", title: "Game", engine: "web", notes: "NOTES.md", references: [] }));
+  const result = spawnSync(process.execPath, [join(dir, "dist/service/service.mjs")], { cwd: tmpdir(), input: encodeFrame({ id: "1", op: "boards.read", workspace: dir, can_write: false, body: { params: {} } }), timeout: 5000 });
+  assert.equal(result.status, 0, result.stderr?.toString());
+  assert.ok(result.stdout.length >= 8, "packaged service must answer the framed read");
+  const length = result.stdout.readUInt32BE(0);
+  assert.equal(JSON.parse(result.stdout.subarray(8, 8 + length)).ok.value.gameId, "packaged");
 });

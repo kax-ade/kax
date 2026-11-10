@@ -22,9 +22,9 @@ import (
 //     route whose effect cannot be undone. So an account that has a password must present it:
 //     `password required` (403) when it did not, `password incorrect` (403) when it was wrong --
 //     403, not 401, because the token is fine and a 401 tells a client to discard it.
-//   - **Not an administrator.** The only accounts with no password are bootstrap admins that sign
-//     in by key, for whom the token would be the whole proof, and deleting the last admin is not
-//     something a leaked token should be able to do. Administrators are refused (409) and deleted,
+//   - **Clerk confirmation.** A short-lived browser proof from Clerk can confirm the same
+//     account without a CADRE password. It is account-bound and requires a same-origin request.
+//   - **Not an administrator.** Administrators are refused (409) and deleted,
 //     if at all, with `cadre-api admin delete`.
 //   - **A refusal that says what to do.** A deletion that would orphan or destroy a workspace other
 //     people use is answered 409 with the workspaces named and why, because "you cannot delete
@@ -89,9 +89,10 @@ func (h *accountDeletionHandler) serve(w http.ResponseWriter, r *http.Request) {
 		if isAdmin {
 			return errAdminAccount
 		}
-		// A non-admin account always has a password; one without is a row something else wrote,
-		// and is refused rather than deleted on the strength of a token alone.
+		// A passwordless account needs the recent, account-bound browser proof.
 		switch {
+		case h.clerkConfirmed(r, principal.ID):
+			// A recent Clerk browser sign-in confirms this same CADRE account.
 		case body.Password == "":
 			return errPasswordRequired
 		case !hash.Valid || !password.Verify(ctx, hash.String, body.Password):

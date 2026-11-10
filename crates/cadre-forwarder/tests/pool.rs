@@ -229,6 +229,7 @@ fn pool_over(members: Vec<Arc<FakeTransport>>) -> Arc<MultiMachineTransport> {
 fn spawn_on(machine_id: &str) -> ClientCommand {
     ClientCommand::SessionSpawn(SessionSpawn {
         args: cadre_protocol::generated::SpawnArgs {
+            profile_id: None,
             permission_mode: None,
             adapter_id: None,
             cols: None,

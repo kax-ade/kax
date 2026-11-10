@@ -201,6 +201,7 @@ pub struct Harness {
 
 /// The knobs the ~20 TypeScript harnesses vary between them.
 pub struct HarnessOptions {
+    pub input_observer: Option<Arc<dyn cadre_daemon::input_provenance::InputObserver>>,
     pub scripted: Vec<(EventKind, serde_json::Value)>,
     pub keep_open: bool,
     pub session_ids: Vec<&'static str>,
@@ -215,6 +216,7 @@ pub struct HarnessOptions {
     pub session_scoped_request_prefix: Option<String>,
     pub respond_permission_error: Option<String>,
     pub send_error: Option<String>,
+    pub stop_error: Option<String>,
     pub stall: Option<Arc<cadre_daemon::testing::StallGate>>,
     pub max_live_mirrors: usize,
     /// Whether the sessions this adapter starts can change model in place — the T0/T1 difference.
@@ -257,6 +259,7 @@ pub struct HarnessOptions {
 impl Default for HarnessOptions {
     fn default() -> Self {
         Self {
+            input_observer: None,
             scripted: Vec::new(),
             keep_open: true,
             session_ids: vec!["s-1"],
@@ -268,6 +271,7 @@ impl Default for HarnessOptions {
             session_scoped_request_prefix: None,
             respond_permission_error: None,
             send_error: None,
+            stop_error: None,
             stall: None,
             max_live_mirrors: 8,
             can_set_model: false,
@@ -303,6 +307,7 @@ impl Harness {
             session_scoped_request_prefix: options.session_scoped_request_prefix.clone(),
             respond_permission_error: options.respond_permission_error.clone(),
             send_error: options.send_error.clone(),
+            stop_error: options.stop_error.clone(),
             stall: options.stall.clone(),
             can_set_model: options.can_set_model,
             can_refresh_mcp: options.can_refresh_mcp,
@@ -316,6 +321,7 @@ impl Harness {
         registry.register(adapter.clone());
         let timers = ManualTimers::new();
         let mut deps = Deps::new(Arc::new(registry));
+        deps.input_observer = options.input_observer.clone();
         deps.new_id = seq_ids(&options.session_ids);
         deps.now = options.now.clone();
         deps.timers = timers.clone();
@@ -433,6 +439,7 @@ pub fn spawn_args() -> cadre_protocol::generated::SpawnArgs {
         // The harness spawns with the gate on, which is the shipped default and the state every
         // suite but `permission_mode` means by "a session".
         permission_mode: None,
+        profile_id: None,
         rows: None,
         extra: std::collections::BTreeMap::new(),
     }
