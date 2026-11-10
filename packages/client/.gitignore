@@ -1,4 +1,7 @@
 screenshots/
 playwright-report/
 test-results/
+test-results-touch-native/
+test-results-authored-saves/
+test-results-phone-runtime/
 

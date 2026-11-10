@@ -50,6 +50,7 @@ import { installPluginDataFixture } from "./pluginDataFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installPerforceFixture } from "./perforceFixture.js";
+import { installGameExportFixture } from "./gameExportFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
 import { BUILTIN_PROVIDER_ROSTER, BUNDLED_PLUGIN_ROSTER } from "./pluginRoster.js";
 import { PANEL_FIXTURE_PLUGIN_ID, panelFixture } from "./pluginPanelFixture.js";
@@ -4124,6 +4125,7 @@ function workbenchScenario(
     godotPlayEnabled?: boolean;
     /** Enable the Perforce plugin and answer its service in the page (`perforceFixture.ts`). */
     perforceEnabled?: boolean;
+    gameExportEnabled?: boolean;
     gearZeroSyncEnabled?: boolean;
     gearZeroHelpEnabled?: boolean;
     gearZeroAssetsEnabled?: boolean;
@@ -4223,6 +4225,7 @@ function workbenchScenario(
         || (options.uiStudioEnabled === true && plugin.manifest.id === "cadre.ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "cadre.3d-previewer")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
+        || (options.gameExportEnabled === true && plugin.manifest.id === "cadre.game-export")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
         || ((options.gameDesignEnabled === true || options.gameAssetsEnabled === true) && plugin.manifest.id === "cadre.game-design")
@@ -4253,6 +4256,7 @@ function workbenchScenario(
     if (options.uiStudioEnabled) installUiStudioFixture();
     if (options.pbrEnabled) installThreeDPreviewerFixture(store, options.modelActionsEnabled);
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
+    if (options.gameExportEnabled) installGameExportFixture();
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
     if (options.gameDesignEnabled) installGameDesignFixture();
@@ -5684,6 +5688,7 @@ const PLUGIN_OPEN_TARGETS = {
   "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
   "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
   "cadre.godot-play": { action: "cadre.godot-play:cadre.godot-play.editor", title: "Godot Play" },
+  "cadre.game-export": { action: "cadre.game-export:cadre.game-export.editor", title: "Game Export", openTitle: "Game Export" },
   "cadre.gear-zero-sync": { action: "cadre.gear-zero-sync:cadre.gear-zero-sync.editor", title: "Gear Zero Sync", openTitle: "Gear Zero Sync" },
   "cadre.gear-zero-help": { action: "cadre.gear-zero-help:cadre.gear-zero-help.editor", title: "Gear Zero Assistant" },
   "gear-zero-delivery": { action: "cadre.gear-zero-help:cadre.gear-zero-help.delivery", title: "Gear Zero Assistant · Delivery" },
@@ -17760,6 +17765,10 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "buddy-gear-zero-delivery", title: "Gear Zero 接单交付", description: "Independent delivery frame with explicit daemon double.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroHelpEnabled: true, noSession: true, openPlugin: "gear-zero-delivery" }); },
+  },
+  {
+    id: "buddy-game-export", title: "Game Export review", description: "Product frame and bridge with explicit daemon fixture; local static ZIP review only.",
+    render() { return workbenchScenario({ themeMode: new URLSearchParams(location.search).get("theme") === "light" ? "light" : "dark", layoutMode: "buddy", pluginEnabled: true, gameExportEnabled: true, noSession: true, openPlugin: "cadre.game-export" }); },
   },
   {
     id: "buddy-gear-zero-sync",
