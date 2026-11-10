@@ -81,7 +81,13 @@ pub const SKEW_BEFORE_MS: i64 = 1_000;
 
 /// The only keys a row may write into a rebuilt `user_message`. Everything else in the stored object
 /// is ignored, so a row cannot smuggle a `text` or a `mentions` into an event.
-const ATTRIBUTION_KEYS: [&str; 4] = ["userId", "name", "origin", "pluginOrigin"];
+const ATTRIBUTION_KEYS: [&str; 5] = [
+    "userId",
+    "name",
+    "origin",
+    "pluginOrigin",
+    "replyCommandRunId",
+];
 
 /// One delivered turn's attribution.
 #[derive(Clone, Debug, PartialEq, Eq)]

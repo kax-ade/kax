@@ -1434,6 +1434,8 @@ const TerminalAxis = z.number().int().positive().max(1000);
 export const SpawnArgs = z
   .object({
     adapterId: z.string().min(1).optional(),
+    /** The CADRE provider instance to use for this session. Never a credential. */
+    profileId: z.string().min(1).optional(),
     /** Vendor-neutral model identifier. Each adapter maps it to its own option. */
     model: z.string().min(1).optional(),
     /**
@@ -1839,6 +1841,8 @@ export function reservedSpawnArgRefusal(key: string, vendor: Vendor): string {
 export const BindingSpec = z.object({
   vendor: Vendor,
   mode: SessionMode,
+  /** The selected CADRE provider instance, when one was requested. */
+  profileId: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   /**
    * How much of the approval gate is off. On the binding rather than beside it because it is part
@@ -1898,6 +1902,8 @@ export function maxTier(a: RebindTier, b: RebindTier): RebindTier {
 export const RebindTarget = z.object({
   vendor: Vendor.optional(),
   mode: SessionMode.optional(),
+  /** Select another provider instance of the same base vendor. */
+  profileId: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   /** See {@link BindingSpec.permissionMode}. Priced by {@link rebindTier} at T0. */
   permissionMode: PermissionMode.optional(),
@@ -1953,6 +1959,7 @@ export function rebindTier(
   };
   if (to.vendor !== undefined && to.vendor !== from.vendor) bump("T2");
   if (to.mode !== undefined && to.mode !== from.mode) bump("T1");
+  if (to.profileId !== undefined && to.profileId !== from.profileId) bump("T1");
   if (to.endpoint !== undefined && to.endpoint !== from.endpoint) bump("T1");
   if (to.mcpServers !== undefined && !sameMcp(from.mcp, to.mcpServers, fromServers)) bump("T1");
   if (to.model !== undefined && to.model !== from.model) bump(canSetModelInPlace ? "T0" : "T1");

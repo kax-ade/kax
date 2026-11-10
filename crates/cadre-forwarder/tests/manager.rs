@@ -56,6 +56,7 @@ fn manager(session_ids: &[&'static str]) -> SessionManager {
 fn spawn(cwd: &str) -> serde_json::Value {
     serde_json::to_value(ClientCommand::SessionSpawn(SessionSpawn {
         args: SpawnArgs {
+            profile_id: None,
             permission_mode: None,
             adapter_id: Some("fake".to_owned()),
             cols: None,

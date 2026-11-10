@@ -9,6 +9,8 @@ export interface GodotNativeApi {
   viewport(runId: string, rect: GodotPlayViewport): Promise<void>;
   detach(runId: string): Promise<void>;
   onError(listener: (event: { runId: string; message: string }) => void): Promise<() => void>;
+  /** Optional preview-only resource telemetry; Godot play does not expose this surface. */
+  telemetry?(runId: string): Promise<unknown>;
 }
 
 export const tauriGodotNative: GodotNativeApi = {
@@ -89,7 +91,7 @@ export class GodotPlayFrame {
   private readonly mutation: MutationObserver;
   private readonly win: Window & typeof globalThis;
 
-  constructor(iframe: HTMLIFrameElement, pane: HTMLElement, identity: PluginBridgeIdentity) {
+  constructor(iframe: HTMLIFrameElement, pane: HTMLElement, identity: PluginBridgeIdentity, private readonly surfaceLabel = "Godot Play") {
     this.iframe = iframe; this.pane = pane; this.identity = identity;
     this.win = iframe.ownerDocument.defaultView!;
     this.resize = new this.win.ResizeObserver(this.schedule);
@@ -103,6 +105,9 @@ export class GodotPlayFrame {
     iframe.ownerDocument.addEventListener("pointerdown", this.beforeHostInteraction, true);
     iframe.ownerDocument.addEventListener("keydown", this.beforeHostInteraction, true);
   }
+
+  get nativeAttached(): boolean { return this.attached; }
+  get nativeActive(): boolean { return this.active; }
 
   setVisible(visible: boolean): void {
     this.editorVisible = visible;
@@ -126,7 +131,7 @@ export class GodotPlayFrame {
         });
         if (this.disposed || generation !== this.generation) { unlisten(); return; }
         this.unlisten = unlisten;
-        if (!eligible()) throw new Error("本机连接或当前会话权限已变化，请重新打开 Godot Play。");
+        if (!eligible()) throw new Error(`本机连接或当前会话权限已变化，请重新打开 ${this.surfaceLabel}。`);
         await native.attach({ machineId: this.identity.machineId,
           ...(this.identity.workspacePath === undefined ? { sessionId: this.identity.sessionId } : { workspacePath: this.identity.workspacePath }),
           instanceId: this.identity.instanceId, runId });

@@ -1,3 +1,4 @@
+import { installBlenderSaveCardsFixture } from "./blenderSaveCardsFixture.js";
 import { installGameAssetsFixture } from "./gameAssetsFixture.js";
 import { installGameDesignFixture } from "./gameDesignFixture.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
@@ -4101,6 +4102,7 @@ function workbenchScenario(
     /** With `pluginEnabled`, turn cadre.3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
     modelActionsEnabled?: boolean;
+    blenderSaveCardsEnabled?: boolean;
     /**
      * With `pluginEnabled`, report the client-owned panel fixture too: one Summary-card section and
      * one right-panel view. It is the only package here that exercises the two panel kinds, because
@@ -4334,6 +4336,7 @@ function workbenchScenario(
         : {}),
     });
   }
+  if(options.blenderSaveCardsEnabled) installBlenderSaveCardsFixture();
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
   // to read, so a shell with sessions and no project can open no file at all.
@@ -17709,6 +17712,10 @@ export const SCENARIOS: Scenario[] = [
         pbrEnabled: true,
       });
     },
+  },
+  {
+    id:"buddy-blender-save-cards",title:"Blender save cards in their original chat",description:"Product host cards with explicit export and put-back over a frontend service double; native save custody is checked separately.",
+    render(){return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,pbrEnabled:true,gameAssetsEnabled:true,blenderSaveCardsEnabled:true});},
   },
   {
     id: "buddy-model-actions", title: "3D model actions", description: "Existing 3D renderer with explicit action mapping and retained model versions. File-service replies are scenario doubles.",

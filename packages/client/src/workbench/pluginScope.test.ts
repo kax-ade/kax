@@ -60,6 +60,9 @@ const pet: MachinePluginStateMsg = {
 const ALL = ["cadre.asset-studio", "cadre.desktop-pet"];
 
 describe("contributionOffered", () => {
+  it("withdraws contributions whose enabled plugin is blocked by a disabled dependency", () => {
+    expect(contributionOffered({ ...studio, blocked: ["Git is disabled"] }, "cadre.asset-studio.editor", "session", ALL)).toBe(false);
+  });
   it("offers a contribution to any level at or above its min", () => {
     expect(contributionOffered(studio, "cadre.asset-studio.editor", "session", ALL)).toBe(true);
     expect(contributionOffered(studio, "cadre.asset-studio.editor", "project", ALL)).toBe(true);

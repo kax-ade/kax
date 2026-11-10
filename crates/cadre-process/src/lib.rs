@@ -27,9 +27,8 @@
 //! the set the race leaks: a socket caught between its two calls is still unmarked in the child,
 //! because the parent marked it after the fork. Everything marked close-on-exec is left alone, as
 //! `exec` closes it anyway, and that includes the pipe `std` uses to report a failed `exec` back to
-//! the parent, so `spawn` still reports `NotFound` for a missing program. No call site in the
-//! workspace passes a child a descriptor above 2 on purpose; one that ever needs to must not use
-//! this.
+//! the parent, so `spawn` still reports `NotFound` for a missing program. Explicit custody files may be handed to one child through [`inherit_custody_files`],
+//! whose later hook preserves only those owned descriptors.
 //!
 //! The hook makes `std` fork and exec instead of using `posix_spawn`, which costs about 0.7 ms per
 //! spawn (measured: 0.66 ms against 1.3-1.4 ms, with a 50 MB or a 1 GB heap alike).
@@ -48,6 +47,12 @@
 
 use std::ffi::OsStr;
 
+pub mod sandbox;
+
+#[cfg(windows)]
+#[allow(unsafe_code)] // Native job ownership stays in this process-boundary crate.
+pub mod reply_command;
+
 /// `std::process::Command::new(program)`, plus the hook described in the [crate docs](crate).
 #[must_use]
 // The one sanctioned call: this function is what `crates/clippy.toml` points everyone else at.
@@ -63,6 +68,44 @@ pub fn command(program: impl AsRef<OsStr>) -> std::process::Command {
 #[must_use]
 pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
     tokio::process::Command::from(command(program))
+}
+
+/// Resource caps applied only in the forked child on macOS, before execution.
+/// These are execution limits, not an operating-system sandbox.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+pub struct ChildResourceLimits {
+    pub cpu_seconds: u64,
+    pub file_bytes: u64,
+    pub open_files: u64,
+}
+
+/// Add child resource caps while retaining [`command`]'s descriptor custody.
+/// A refused limit makes spawning fail; the parent's limits are never changed.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // pre_exec is confined to this process-construction crate.
+pub fn set_child_resource_limits(command: &mut std::process::Command, limits: ChildResourceLimits) {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: the hook captures integers, allocates nothing, takes no locks and
+    // calls only the async-signal-safe setrlimit syscall in the forked child.
+    unsafe {
+        command.pre_exec(move || {
+            for (resource, limit) in [
+                (libc::RLIMIT_CPU, limits.cpu_seconds),
+                (libc::RLIMIT_FSIZE, limits.file_bytes),
+                (libc::RLIMIT_NOFILE, limits.open_files),
+            ] {
+                let value = libc::rlimit {
+                    rlim_cur: limit,
+                    rlim_max: limit,
+                };
+                if libc::setrlimit(resource, &value) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
 }
 
 #[cfg(target_os = "macos")]

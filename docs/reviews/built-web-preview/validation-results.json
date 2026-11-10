@@ -1,0 +1,66 @@
+{
+  "originalSource": "39ae325a11776b6606d2e3cee5d38a9e4f79f5a2",
+  "coreBase": "abc7c47cbab4dd9b90a5a3624b19237cc6f7c1fe",
+  "pluginBase": "32a555fa36de27e8d83ad077a22edcb2d460d257",
+  "pluginHead": "de90d2d819f2776e77398ab279854bc74ead09c4",
+  "pluginVersion": "0.1.6",
+  "finalCLI": {
+    "path": "/tmp/g17-built-preview-cadre-release-016",
+    "sha256": "d4fb28368db888fa6196a5f706afc13abfd20eff0abc12c6a2d4b037aa051a83",
+    "sourceRecency": "no newer Rust sources"
+  },
+  "rustWorkspace": {
+    "passed": 5347,
+    "failed": 0,
+    "ignored": 52,
+    "boundary": "Before test-only lexical guard scoping; targeted regression and both lint floors passed after."
+  },
+  "focusedNative": {
+    "passed": 77,
+    "failed": 0,
+    "ignored": 1,
+    "installedViteSeparatePass": 1
+  },
+  "tauri": {
+    "passed": 153
+  },
+  "host": {
+    "passed": 68
+  },
+  "plugin": {
+    "passed": 52
+  },
+  "finalClient": {
+    "passed": 8251,
+    "skipped": 32,
+    "files": 563,
+    "additionalNativeArtifactsPassed": 11
+  },
+  "broadBrowser": {
+    "passed": 1138,
+    "failed": 1,
+    "skipped": 5,
+    "notRun": 3,
+    "seconds": 1170,
+    "snapshotCLI": "257893ae8b838ef8794a66ee5af68c0ab0dbbd76d3703f52ca683e9c0fd66c52",
+    "failure": "Git panel summary setup timeout; original run remains red."
+  },
+  "finalBrowser": {
+    "gamePreviewPassed": 6,
+    "completeAffectedGitSpecPassed": 17,
+    "standardScreenshotsPassed": 2,
+    "isolatedTimingPassed": 1,
+    "millisecondsPerFrame": 10.8,
+    "ceilingMilliseconds": 30,
+    "rootCauseProven": false
+  },
+  "nativeBuildWebKit": "passed again with final CLI; portable JSON and game PNGs refreshed/inspected",
+  "otherTSPackagesAndUncachedPostgresGo": "passed",
+  "lintAndTypesBuildNoticesDoclinks": "passed",
+  "committedVersionGuard": "1 changed package, every version raised against exact parent",
+  "independentFinalReview": {
+    "claude": "45s timeout",
+    "freshInlineCodex": "no concrete defects in supplied artifacts"
+  },
+  "scope": "G17 partial; G09 deferred; OAuth excluded; no merge/auto-merge; no registry publication"
+}
