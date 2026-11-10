@@ -559,6 +559,27 @@ fn place_leaderboard_manifest(output: &Path, manifest: Option<&[u8]>) -> Result<
     Ok(replaced)
 }
 
+/// Aborting the upload future signals the bounded blocking font worker. It
+/// retains only descriptor-rooted access to this disposable build copy.
+#[cfg(target_os = "macos")]
+async fn optimize_godot_fonts(root: &Path) -> Result<super::godot_fonts::Report> {
+    struct CancelOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for CancelOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let cancellation = CancelOnDrop(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+        false,
+    )));
+    let flag = cancellation.0.clone();
+    let work = root.to_owned();
+    tokio::task::spawn_blocking(move || super::godot_fonts::optimize(&work, &flag))
+        .await
+        .map_err(|error| fail("FONT_OPTIMIZATION", &error.to_string()))?
+        .map_err(io)
+}
+
 async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) -> Result<PathBuf> {
     phase(dir, state, "building", "正在构建固定源码快照")?;
     match state.build.kind.as_str() {
@@ -604,6 +625,11 @@ async fn build(root: &Path, dir: &Path, state: &mut State, godot: Option<&str>) 
             }
             std::fs::create_dir_all(&output).map_err(io)?;
             let leaderboards = read_leaderboard_manifest(root, state);
+            #[cfg(target_os = "macos")]
+            {
+                state.log.extend(optimize_godot_fonts(root).await?.lines);
+                save(&dir.join("state.json"), state)?;
+            }
             import_godot(root, &engine, dir, state).await?;
             let target = output.join("index.html");
             command(
@@ -734,6 +760,69 @@ esac
         .unwrap();
         std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
         engine
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn font_optimization_precedes_godot_import_and_keeps_upload_source_exact() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("merged");
+        let work = dir.path().join("build-work");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let font = include_bytes!("godot_fonts/fixtures/CadreCjkTest-Regular.ttf");
+        for root in [&source, &work] {
+            std::fs::write(root.join("project.godot"), "config_version=5\n[application]\nrun/main_scene=\"res://main.tscn\"\n[rendering]\nrenderer/rendering_method=\"gl_compatibility\"\n").unwrap();
+            std::fs::write(
+                root.join("main.tscn"),
+                "[gd_scene format=3]\n[node name=\"开始\" type=\"Node2D\"]\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("export_presets.cfg"),
+                "[preset.0]\nname=\"Web\"\nplatform=\"Web\"\n",
+            )
+            .unwrap();
+            std::fs::write(root.join("game.ttf"), font).unwrap();
+        }
+        let engine = dir.path().join("fake-godot");
+        std::fs::write(
+            &engine,
+            r#"#!/bin/sh
+case "$*" in
+  *--version*) echo '4.7.stable.official.5b4e0cb0f';;
+  *--help*) echo '(this build = editor)';;
+  *--import*) wc -c < game.ttf > imported-bytes;;
+  *--export-release*) echo '<html>game</html>' > "$6";;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut state = State::new(&source, "https://example.invalid".into());
+        state.build = Build {
+            kind: "godot".into(),
+            output_dir: "build".into(),
+        };
+        build(&work, dir.path(), &mut state, engine.to_str())
+            .await
+            .unwrap();
+        let imported: usize = std::fs::read_to_string(work.join("imported-bytes"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(imported < font.len(), "{:?}", state.log);
+        assert_eq!(
+            imported,
+            std::fs::metadata(work.join("game.ttf")).unwrap().len() as usize
+        );
+        assert_eq!(std::fs::read(source.join("game.ttf")).unwrap(), font);
+        assert!(state
+            .log
+            .iter()
+            .any(|line| line.contains("Font optimized in build copy")));
     }
 
     #[cfg(unix)]

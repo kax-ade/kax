@@ -37,6 +37,7 @@
     "@cadre/core-plugin": "workspace:*",
     "@cadre/crypto": "workspace:*",
     "@cadre/desktop-pet-plugin": "workspace:*",
+    "@cadre/game-export-plugin": "workspace:*",
     "@cadre/gear-zero-assets-plugin": "workspace:*",
     "@cadre/gear-zero-help-plugin": "workspace:*",
     "@cadre/gear-zero-sync-plugin": "workspace:*",
