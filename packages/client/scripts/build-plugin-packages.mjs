@@ -24,9 +24,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnPnpmSync } from "./pnpm-command.mjs";
 import { acquirePluginPackagesLock, pluginPackagesLockPath } from "./plugin-package-lock.mjs";
-import { absentPluginsNotice, bundledPluginsMode } from "../../../scripts/check-plugins-submodule.mjs";
+import { absentPluginsNotice, bundledPluginsMode, FETCH_COMMAND } from "../../../scripts/check-plugins-submodule.mjs";
 
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const CORE_PLUGIN_PACKAGE_IDS = JSON.parse(readFileSync(join(PACKAGE_DIR, "core-plugin-packages.json"), "utf8"));
 export const PLUGINS_ROOT = resolve(PACKAGE_DIR, "../../plugins");
 /** The app's own frame output: the loader. */
 export const LOADER_DIST = resolve(PACKAGE_DIR, "dist-plugin");
@@ -87,7 +88,7 @@ export function sharedModules(dir) {
  * directory under `plugins/` whose files are copied to the same name at the package root.
  */
 const SERVICES = {
-  "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "catalogue.mjs", "toolbox.mjs", "toolbox-operations.mjs"], required: () => [] },
+  "cadre.game-design": { files: ["service.mjs", "store.mjs", "notes.mjs", "images.mjs", "json.mjs", "runtime-boards.mjs", "runtime-board-store.mjs", "catalogue.mjs", "model-actions.mjs", "model-glb.mjs", "toolbox.mjs", "toolbox-operations.mjs"], required: () => [] },
   "cadre.phone-check": { files: ["browser-dependencies.mjs"], required: () => [join("node_modules", "playwright-core", "package.json")] },
   "cadre.asset-studio": {
     files: ["service.mjs", "storage.mjs", "workspace.mjs", "images.mjs", "pixel/ase-codec.js", "pixel/editor.js", "pixel/LICENSE"],
@@ -156,6 +157,42 @@ export function listPackages(root = PLUGINS_ROOT) {
   });
 }
 
+/** Providers are embedded in the daemon; these core packages must accompany every desktop app. */
+export function requireCorePluginPackages(packages) {
+  const missing = CORE_PLUGIN_PACKAGE_IDS.filter((id) => !packages.some((pkg) => pkg.id === id));
+  if (missing.length > 0) {
+    throw new Error(`missing core plugin packages: ${missing.join(", ")}. Every desktop app must bundle them. Run: ${FETCH_COMMAND}`);
+  }
+  for (const id of CORE_PLUGIN_PACKAGE_IDS) {
+    if (packages.filter((pkg) => pkg.id === id).length > 1) throw new Error(`duplicate core plugin package: ${id}`);
+  }
+  return packages;
+}
+
+/** Check the built manifest and its files, which are what packaging and the daemon actually use. */
+export function verifyBuiltPackage({ id, dir }, triple) {
+  return verifyPackageFiles(id, join(dir, "dist"), triple);
+}
+
+function verifyPackageFiles(id, dist, triple) {
+  const path = join(dist, "manifest.json");
+  if (!existsSync(path)) throw new Error(`${id} is not built; run scripts/build-plugin-packages.mjs --target ${triple}`);
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  if (manifest.id !== id) throw new Error(`${id}: built manifest has a different plugin id: ${manifest.id}`);
+  const missing = missingFrameOutputs(manifest, dist);
+  if (missing.length > 0) throw new Error(`${id}: ${missing.join(", ")} was not built; run scripts/build-plugin-packages.mjs --target ${triple}`);
+  verifyServiceFiles(manifest, triple, join(dist, "service"));
+  return dist;
+}
+
+/** Runs at bundling time too, so a debug installer cannot ship the dev resource placeholders. */
+export function verifyCorePluginBundles(root = join(PACKAGE_DIR, "src-tauri", "plugin-bundles"), triple = process.env.TAURI_ENV_TARGET_TRIPLE || hostTriple()) {
+  const packages = requireCorePluginPackages(existsSync(root) ? listPackages(root) : []);
+  for (const pkg of packages.filter((pkg) => CORE_PLUGIN_PACKAGE_IDS.includes(pkg.id))) {
+    verifyPackageFiles(pkg.id, pkg.dir, triple);
+  }
+}
+
 /**
  * Which `plugin-frames.json` entry builds each frame-bearing contribution, and where it lands.
  *
@@ -209,8 +246,9 @@ export function buildLoaderFrame() {
  * sentence it would have failed with here.
  */
 export function requiredServiceFiles(manifest, triple) {
-  const service = manifest.contributions.find((c) => c.kind === "service" && c.entry !== undefined);
+  const service = manifest.contributions.find((c) => c.kind === "service" && (c.entry !== undefined || (c.runtime ?? "node") === "node"));
   if (service === undefined) return [];
+  if (typeof service.entry !== "string" || service.entry.length === 0) throw new Error(`${manifest.id} needs a service entry`);
   const table = SERVICES[manifest.id];
   if (table === undefined) throw new Error(`${manifest.id} declares a service entry but scripts/build-plugin-packages.mjs lists no files for it`);
   if (table.files.includes(IPC_HELPER_NAME)) throw new Error(`${manifest.id}'s files list names ${IPC_HELPER_NAME}; the build writes the shared helper there itself`);
@@ -248,8 +286,11 @@ export function packageIconFile(dir) {
  * to serve. `pack-sidecar.mjs` refuses the same shape before it copies.
  */
 export function missingFrameOutputs(manifest, dist) {
-  return manifest.contributions
-    .filter((c) => c.entry !== undefined && (c.kind === "editor" || c.kind === "widget" || c.kind === "panelSection" || c.kind === "panelView"))
+  const frames = manifest.contributions.filter((c) => c.kind === "editor" || c.kind === "widget" || c.kind === "panelSection" || c.kind === "panelView");
+  for (const frame of frames) {
+    if (typeof frame.entry !== "string" || frame.entry.length === 0) throw new Error(`${manifest.id} needs a frame entry for ${frame.kind}`);
+  }
+  return frames
     .map((c) => c.entry)
     .filter((entry) => !existsSync(join(dist, entry)))
     .concat(agentFiles(manifest).filter((path) => !existsSync(join(dist, path))));
@@ -292,6 +333,7 @@ export function pluginPackageReuseProblems(root = PLUGINS_ROOT, distPluginDir = 
       continue;
     }
     let manifest;
+    let missing;
     try {
       manifest = JSON.parse(readFileSync(builtManifest, "utf8"));
       // `missingFrameOutputs` reads `manifest.contributions`, so a *shape* the daemon would refuse
@@ -303,11 +345,11 @@ export function pluginPackageReuseProblems(root = PLUGINS_ROOT, distPluginDir = 
       if (!Array.isArray(manifest?.contributions)) {
         throw new Error("it has no `contributions` array");
       }
+      missing = missingFrameOutputs(manifest, dist);
     } catch (error) {
       problems.push(`${id} has an unreadable manifest: ${error.message}`);
       continue;
     }
-    const missing = missingFrameOutputs(manifest, dist);
     if (missing.length > 0) problems.push(`${id} names a frame it did not build: ${missing.join(", ")}`);
   }
   // Every `loader: true` entry, not just the first: `find` would hide a second one whose document
@@ -468,8 +510,9 @@ export function buildPluginPackages(triple = process.env.TAURI_ENV_TARGET_TRIPLE
     ),
   });
   try {
+    const packages = requireCorePluginPackages(listPackages());
     buildLoaderFrame();
-    for (const pkg of listPackages()) buildPackage(pkg, triple);
+    for (const pkg of packages) buildPackage(pkg, triple);
   } finally {
     release();
   }

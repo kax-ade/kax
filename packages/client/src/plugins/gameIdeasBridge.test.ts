@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { CHECK_LABELS, FIELD_LABELS, assistantReply, checkCurrent, emptyIdea, type Brief, type Idea } from "@cadre/game-ideas-plugin/model";
 import { GameIdeasActions, inspectReferenceImage, registerGameIdeasBridge } from "./gameIdeasBridge.js";
 import type { GameIdeasSupport } from "./bundled/api.js";
-import type { IdeasRepository, StoredIdea } from "./gameIdeasStore.js";
+import { validateStoredIdea, type IdeasRepository, type StoredIdea } from "./gameIdeasStore.js";
 import { PluginBridgeSession, type PluginBridgeCallContext, type PluginMachineBridgeIdentity, type PluginBridgeCallRequest } from "../workbench/pluginBridge.js";
 
 class MemoryIdeas implements IdeasRepository {
@@ -25,6 +25,7 @@ class MemoryIdeas implements IdeasRepository {
     if (!current && expected !== undefined) throw new Error("missing");
     const revision = (current?.idea.revision ?? -1) + 1;
     const output = mutate(current); output.idea.revision = revision;
+    validateStoredIdea(output);
     this.documents.set(this.key(scope, id), structuredClone(output)); return structuredClone(output);
   }
 }
@@ -69,6 +70,68 @@ async function fixture(document = design()) {
   return { parent, support, context, actions, repository, run, saved, changeAccess, changeOwner, cleanup };
 }
 describe("game idea host actions", () => {
+  it("retries the retained final user turn without appending a duplicate question", async () => {
+    const document = design(); document.idea.messages = Array.from({ length: 38 }, (_, index) => ({ id: `turn-${index}`, role: index % 2 ? "assistant" : "user", text: "Explore rain" }));
+    const f = await fixture(document);
+    vi.mocked(f.support.complete).mockRejectedValueOnce(new Error("provider unavailable"));
+    await expect(f.run("assist", { id: "idea-one", expectedRevision: 0, mode: "chat", text: "The final question" })).rejects.toThrow(/unavailable/);
+    const failed = (await f.saved()).idea; expect(failed.messages).toHaveLength(39);
+    const reply = await f.run("assist", { id: "idea-one", expectedRevision: failed.revision, mode: "chat", text: "The final question", retry: true }) as Idea;
+    expect(reply.messages).toHaveLength(40); expect(reply.messages.filter(row => row.text === "The final question")).toHaveLength(1);
+    expect(reply.messages[39]!.role).toBe("assistant"); expect(f.support.complete).toHaveBeenCalledTimes(2);
+  });
+  it("keeps every incomplete folder path when a second handover also fails", async () => {
+    const f = await fixture(); vi.mocked(f.support.writeFile).mockRejectedValue(new Error("disk full"));
+    await expect(f.run("handover", { id: "idea-one", expectedRevision: 0 })).rejects.toThrow(/folder was kept/);
+    const first = (await f.saved()).idea;
+    await expect(f.run("handover", { id: "idea-one", expectedRevision: first.revision })).rejects.toThrow(/folder was kept/);
+    const second = (await f.saved()).idea;
+    expect(second.handover!.path).not.toBe(first.handover!.path);
+    expect(second.handoverHistory).toEqual([{ status: "failed", path: first.handover!.path }]);
+  });
+  it("refuses inference before a valid maximum-sized reply could exceed saved conversation space", async () => {
+    const document = design(); document.idea.messages = Array.from({ length: 30 }, (_, index) => ({ id: `turn-${index}`, role: index % 2 ? "assistant" : "user", text: "\u0001".repeat(1150) }));
+    const f = await fixture(document);
+    await expect(f.run("assist", { id: "idea-one", expectedRevision: 0, mode: "chat", text: "Keep this question" })).rejects.toThrow(/saved-text limit/);
+    expect(f.support.complete).not.toHaveBeenCalled(); expect((await f.saved()).idea.messages).toHaveLength(30);
+  });
+  it("holds reply space against concurrent brief edits until the reply is saved", async () => {
+    const document = design(); document.idea.messages = Array.from({ length: 30 }, (_, index) => ({ id: `turn-${index}`, role: index % 2 ? "assistant" : "user", text: "\u0001".repeat(800) }));
+    const f = await fixture(document);
+    vi.mocked(f.support.complete).mockImplementationOnce(async () => {
+      const current = (await f.saved()).idea;
+      const largeBrief = Object.fromEntries(Object.keys(FIELD_LABELS).map(key => [key, "\u0001".repeat(1200)]));
+      await expect(f.run("save", { id: "idea-one", expectedRevision: current.revision, patch: { brief: largeBrief } })).rejects.toThrow(/saved-text limit/);
+      return { type: "prompt.enhance.result", machineId: "m1", requestId: "reserved", purpose: "idea", outcome: "ok", vendor: "claude", text: JSON.stringify({ reply: "\u0001".repeat(6000), proposedBrief: largeBrief }) };
+    });
+    const reply = await f.run("assist", { id: "idea-one", expectedRevision: 0, mode: "chat", text: "Keep this question" }) as Idea;
+    expect(reply.messages).toHaveLength(32); expect(reply.messages[31]!.text).toBe("\u0001".repeat(6000));
+    expect(reply.brief).toEqual(document.idea.brief);
+    expect(reply.replyReserveBytes).toBeUndefined();
+  });
+  it("refuses another handover before touching disk when retaining its paths would fill operation storage", async () => {
+    const document = design(); document.idea.handover = { status: "failed", path: "/old/" + "x".repeat(32_000) };
+    document.idea.handoverHistory = [{ status: "failed", path: "/older/" + "y".repeat(32_900) }];
+    const f = await fixture(document); vi.mocked(f.support.chooseParent).mockResolvedValue("/" + "z".repeat(1000));
+    await expect(f.run("handover", { id: "idea-one", expectedRevision: 0 })).rejects.toThrow(/saved-text limit/);
+    expect(f.support.createDirectory).not.toHaveBeenCalled(); expect((await f.saved()).idea.handover).toEqual(document.idea.handover);
+    expect((await f.saved()).idea.handoverHistory).toEqual(document.idea.handoverHistory);
+  });
+  it("leaves room to record failure before creating a folder near the operation limit", async () => {
+    const document = design(); document.idea.handover = { status: "failed", path: "/games/previous" };
+    document.idea.handoverHistory = [{ status: "failed", path: "/games/" + "x".repeat(65_250) }];
+    const f = await fixture(document); vi.mocked(f.support.writeFile).mockRejectedValueOnce(new Error("disk full"));
+    await expect(f.run("handover", { id: "idea-one", expectedRevision: 0 })).rejects.toThrow(/saved-text limit/);
+    expect(f.support.createDirectory).not.toHaveBeenCalled();
+    expect((await f.saved()).idea.handover).toEqual(document.idea.handover);
+  });
+  it("bounds a provider failure's saved error and releases reply space for retry", async () => {
+    const f = await fixture(); vi.mocked(f.support.complete).mockRejectedValueOnce(new Error("\u0001".repeat(10_000)));
+    await expect(f.run("assist", { id: "idea-one", expectedRevision: 0, mode: "chat", text: "Keep this question" })).rejects.toThrow();
+    const saved = (await f.saved()).idea;
+    expect(saved.error).toHaveLength(512); expect(saved.pending).toBeUndefined(); expect(saved.replyReserveBytes).toBeUndefined();
+    expect(saved.retryMessageId).toBe(saved.messages[0]!.id);
+  });
   it("keeps projectless creation isolated by machine and account scope", async () => {
     const f = await fixture();
     const created = await f.run("create") as Idea;
@@ -140,9 +203,10 @@ describe("game idea host actions", () => {
     expect((await f.run("load", { id: "idea-one" }) as Idea).pending).toBe("another-window");
     await expect(f.run("assist", { id: "idea-one", expectedRevision: 1, mode: "chat", text: "duplicate" })).rejects.toThrow(/already has/);
     expect(f.support.complete).not.toHaveBeenCalled();
-    await f.repository.update("local-m1-owner", "idea-one", 1, document => { document!.idea.pendingUntil = 0; return document!; });
+    await f.repository.update("local-m1-owner", "idea-one", 1, document => { document!.idea.pendingUntil = 0; document!.idea.replyReserveBytes = 100_000; return document!; });
     const recovered = await f.run("load", { id: "idea-one" }) as Idea;
     expect(recovered.pending).toBeUndefined(); expect(recovered.error).toContain("interrupted");
+    expect(recovered.replyReserveBytes).toBeUndefined();
   });
   it("a delayed live request holds a shared lock beyond its lease, preventing another window from spending", async () => {
     const f = await fixture(); let finish!: (value: Awaited<ReturnType<GameIdeasSupport["complete"]>>) => void;

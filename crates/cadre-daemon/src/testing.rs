@@ -189,6 +189,12 @@ struct FakeState {
     /// Holds `set_effort` open after it is recorded, so a test can put an agent event inside the
     /// control round trip a delivery makes between its `user_message` and its `send`.
     effort_gate: Option<Arc<tokio::sync::Notify>>,
+    context_gate: Option<Arc<tokio::sync::Notify>>,
+    compactions: usize,
+    /// Explicit stop failures and stalls let transactional teardown prove it never reports a
+    /// successful stop from an unobserved adapter result.
+    stop_error: Option<String>,
+    stop_gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 pub struct FakeSession {
@@ -355,6 +361,23 @@ impl FakeSession {
         self.state.lock().unwrap().effort_gate = Some(gate);
     }
 
+    pub fn hold_context(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().context_gate = Some(gate);
+    }
+
+    #[must_use]
+    pub fn compactions(&self) -> usize {
+        self.state.lock().unwrap().compactions
+    }
+
+    pub fn fail_stop(&self, message: &str) {
+        self.state.lock().unwrap().stop_error = Some(message.to_owned());
+    }
+
+    pub fn hold_stop(&self, gate: Arc<tokio::sync::Notify>) {
+        self.state.lock().unwrap().stop_gate = Some(gate);
+    }
+
     /// The per-agent calls made on this session: `stop:<agent id>`, `background:<tool call id>`.
     #[must_use]
     pub fn subagent_calls(&self) -> Vec<String> {
@@ -445,6 +468,47 @@ impl FakeSession {
 
 #[async_trait::async_trait]
 impl AgentSession for FakeSession {
+    fn can_compact(&self) -> bool {
+        self.state.lock().unwrap().context_gate.is_some()
+    }
+
+    fn can_read_quota(&self) -> bool {
+        self.can_compact()
+    }
+
+    async fn compact(&self) -> Result<(), AgentError> {
+        self.compact_authorized(&|| true).await
+    }
+
+    async fn compact_authorized(
+        &self,
+        authorized: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), AgentError> {
+        let gate = self.state.lock().unwrap().context_gate.clone();
+        let Some(gate) = gate else {
+            return Err(AgentError::new("unsupported compaction"));
+        };
+        gate.notified().await;
+        if !authorized() {
+            return Err(AgentError::new("context operation is no longer authorized"));
+        }
+        self.state.lock().unwrap().compactions += 1;
+        Ok(())
+    }
+
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, AgentError> {
+        let gate = self.state.lock().unwrap().context_gate.clone();
+        let Some(gate) = gate else {
+            return Err(AgentError::new("unsupported quota"));
+        };
+        gate.notified().await;
+        Ok(cadre_protocol::generated::ProviderQuota {
+            available: true,
+            measured_at: "2026-11-09T00:00:00Z".into(),
+            windows: Vec::new(),
+        })
+    }
+
     async fn send(&self, text: &str) -> Result<(), AgentError> {
         if let Some(message) = &self.send_error {
             return Err(AgentError::new(message.clone()));

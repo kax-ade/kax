@@ -131,10 +131,5 @@
     "plugin": "cadre.phone-check",
     "entry": "phone-check.html",
     "package": "@cadre/phone-check-plugin"
-  },
-  "cadre.tripo.editor": {
-    "plugin": "cadre.tripo",
-    "entry": "tripo.html",
-    "package": "@cadre/tripo-plugin"
   }
 }

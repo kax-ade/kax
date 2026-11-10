@@ -161,7 +161,7 @@ impl SessionManager {
         if !valid {
             return Err("the native input registration changed".into());
         }
-        self.input_with_review(command, ctx, false, Some(seal))
+        self.input_with_review(command, ctx, false, Some(seal), None)
             .await;
         Ok(())
     }

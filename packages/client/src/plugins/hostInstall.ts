@@ -225,8 +225,8 @@ export function installWidgetPrefs(store: { getState(): Pick<PluginWriteState, "
 export interface PluginHostDeps {
   ideas?: GameIdeasSupport;
   library?: GameLibrarySupport;
-  catalogue?: GameCatalogueSupport;
   build?: GameBuildSupport;
+  catalogue?: GameCatalogueSupport;
   openBuildProofPlayer?: PluginHostRuntime["openBuildProofPlayer"];
   chooseGodotDirectory?: PluginHostRuntime["chooseGodotDirectory"];
   chooseSyncFolder?: PluginHostRuntime["chooseSyncFolder"];

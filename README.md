@@ -3,6 +3,9 @@
 **CADRE · Agents · Daemons · Remote Engineers** — a desktop app for running Claude Code and Codex
 sessions across several machines, with several people watching and steering them live.
 
+The workspace rail’s notification bell keeps unanswered requests and recent activity across restarts;
+[the user guide](./docs/user-guide.md#being-told-when-a-session-needs-you) explains read state and app badges.
+
 Think "Claude Desktop for distributed teams". Each machine runs a small background engine that
 starts and supervises agent sessions in your folders. From one window you can see every session
 on every machine you have access to, type into them, and answer their permission prompts. A
@@ -14,6 +17,15 @@ your agents say; a relay whose operator turns on relay-held keys can, for truste
 
 Switching provider in the chat composer opens a saved fork draft with the conversation's history.
 The destination session starts when you send its first message. See [the user guide](./docs/user-guide.md).
+
+The engine asks its machine to stay awake during active agent turns and integrated plugin jobs,
+even after you close the app. Detached Unreal runners own a separate request. The engine releases
+its request while idle or waiting for your answer; see
+[sleep prevention](./docs/user-guide.md#keeping-the-working-machine-awake) for limits and opt-out.
+
+Attach, paste or drop a video reference up to 32 MiB to preview it before sending. The agent
+receives the saved file path and source details; video analysis requires its own tools
+([video references](./docs/user-guide.md#video-references)).
 
 The composer's lightbulb can [review a plan for one message](./docs/user-guide.md#reviewing-a-plan-before-starting).
 Approve starts the work; Make changes generates a revision for fresh approval. This uses Claude
@@ -28,9 +40,18 @@ configured in the target machine's Prompt enhancement settings, including when t
 
 **Game Ideas** keeps a projectless conversation, brief and reference board together, then checks the design and prepares a new Godot or Web game chat. [Make it a game](./docs/user-guide.md#game-ideas-before-creating-a-project) creates the folder; **Send** starts the agent.
 
+Rewind on an earlier user message stops and suspends a managed chat, then opens an editable,
+unsent continuation with the original prompt, recoverable media and later inputs. Project files
+stay as they are by default; macOS/Linux checkpoints can restore selected paths. See [rewinding a conversation](./docs/user-guide.md#rewinding-a-conversation).
+
 Agents can also see and operate the machine they run on — screenshots, clicks, typing — through the
 open-source [cua-driver](https://github.com/trycua/cua), downloaded from Machine settings ›
 Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-screen)).
+
+Completed local SDK replies can [run a single shell command](docs/user-guide.md#reading-what-the-agent-did)
+with Run, Stop, folded output and a terminal view on macOS, Linux and explicitly unsandboxed
+Windows hosts. Windows chooses installed Git Bash or system PowerShell; sandboxed Windows PTYs
+remain unavailable.
 
 > **This is an alpha.** It works, it is rough, and some things are missing. Read
 > [known limitations](./docs/known-limitations.md) before you rely on it. In particular, **a
@@ -42,8 +63,7 @@ and explicit asset purchases at a reviewed exact price; see
 [account and asset access](./docs/user-guide.md#gear-zero-account-and-asset-access).
 
 Gear Zero Assets offers finite generation allowances for chats, native builds and individually reviewed SDK messages. The composer’s **Message coins** control saves a proposed 0–200 coin default; every nonzero Send and spoken grant requires an exact host review. Only native adapter acceptance activates message funding. Each starts at zero; host confirmation sets a total of 0–200 coins for the selected account, environment and chat or build. Native build workers share their build budget while retaining their own checkout access. Image, model, video and audio tools use authoritative server prices; agent tool approvals still apply, and ambiguous submissions retain their reservation. Settings → Account additionally offers an explicit, off-by-default automatic-spending opt-in for the current local Gear Zero login. Its reviewed account/environment may spend without a total coin limit; real balance, native custody and agent tool approvals still apply. See [the user guide](docs/user-guide.md#gear-zero-chat-generation-allowance).
-
-**Tripo Membership** is a separate optional macOS plugin for text models using your own Tripo Studio credits. [Connect by email code](docs/user-guide.md#tripo-membership-text-models), review the account and public/private visibility before each generation, then retrieve the retained original GLB. Toolbox’s automatic text-model route prefers a ready own account; using Gear Zero coins instead requires a recorded owner exception. Uncertain submissions and exports are never replayed.
+Game Design supports [local runtime leaderboard setup](./docs/user-guide.md#runtime-leaderboard-setup).
 
 ## Download
 
@@ -77,6 +97,8 @@ Then:
    automatically (**Auto register**, on for a new install) or only the ones you import. **Set up later** keeps applied changes;
    reopen the tutorial with the setup button in **Settings → This machine → General**.
    Set your local display name under **Settings → Account → Local workspace**.
+   The interface supports English, Simplified Chinese and Japanese (日本語), with a System option
+   that follows the device language. Agent reply language is a separate preference.
 3. **Start a chat.** Press **New chat**. Pick the **Folder** and **Provider** (Claude or Codex),
    type what you want, and send. With the default **Ask for approval** approval mode, every tool call
    waits for you to allow it. No account and no CADRE server are involved yet. The only
@@ -85,8 +107,11 @@ Then:
 4. **Sign in to a relay.** The desktop app is local-only out of the box: switch on
    **Settings → Experiments → Remote workspaces** first, which brings the server button and **+**
    to the workspace rail. Then open **Join a server** and choose **Sign in with the official relay**
-   (or **Use a custom relay** for one you host). Create an account; your password is enough to
-   sign in on your other machines. Then press **Add this machine** so your sessions are reachable
+   (or **Use a custom relay** for one you host). The official relay uses **Continue with AlayaLab
+   account** to sign in through Clerk in your browser. Save the recovery code shown on your first
+   device; a new device needs that code, an exported recovery key, or another device's approval.
+   Self-hosted relays can keep local passwords or optionally enable Clerk.
+   Then press **Add this machine** so your sessions are reachable
    through the relay.
 5. **Invite a teammate.** Open the machine switcher at the top of the sidebar and choose
    **Invite people…** (or **Workspace settings…**, then **Invite**), choose a role and
@@ -104,6 +129,11 @@ Machine settings also let you choose the Node.js executable and restart Codex's 
 app-server daemon under **Machine settings → Agents → Codex** (the sidebar's **Machine settings**
 row, for the machine picked in the switcher).
 
+Windows sandbox controls are in **Settings → Daemon → Setup this machine → Daemon**:
+**Enable sandbox** provisions it through UAC; **Uninstall sandbox** confirms removal of the
+shared runtime setup, which also affects Gear Zero. Agents require setup again after removal.
+Sandboxed Windows agents use SDK or ACP mode; the runtime does not support PTY terminal handles.
+
 ## Documentation
 
 | | |
@@ -119,7 +149,8 @@ row, for the machine picked in the switcher).
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Building, testing and sending a change |
 
 Found a bug? [Open an issue](https://github.com/AlayaGear/gear-cadre/issues). Include the version
-from **Settings → About**. Everyone taking part is expected to follow the
+from **Settings → About**. You can also prepare a redacted feedback report there,
+choose its screenshot and diagnostics, and save it locally before sharing. Everyone taking part is expected to follow the
 [Code of Conduct](./CODE_OF_CONDUCT.md).
 
 ## Security
@@ -193,6 +224,13 @@ falls back silently to an API. See the [user guide](./docs/user-guide.md#draw-wi
 The optional **Game Preview** plugin plays an existing public HTML export inside
 the local Mac desktop, with explicit revision reload, game state observations
 and game-only snapshots. Opt-in cooperative games also expose temporary Live
+controls for simulation pause, speed, seeded starts and typed tuning. Document console
+output is bounded before game code runs; unresponsive or flooding previews close
+and require explicit reload. See
+[Game Preview](docs/user-guide.md#game-preview).
+and game-only snapshots. Spot comments, retained Before/After evidence and reviewed
+unsent chat drafts also work from the local image and model viewers. Opt-in
+cooperative games also expose temporary Live
 controls for simulation pause, speed, seeded starts and typed tuning. See
 [Game Preview](docs/user-guide.md#game-preview). Games with a matching authored
 values binding can explicitly preview and save tuning to source, then rebuild
@@ -200,5 +238,14 @@ and reload. **Build and preview** can run an explicitly reviewed existing projec
 build before capturing its output; project scripts run with your owner access.
 Native build coordinators can reserve Git custody of a worktree; agent launches into that folder or its parents/children refuse while custody is held. Unknown shutdowns retain the writer fence ([limitations](./docs/known-limitations.md#native-writer-custody)).
 
-Project Coordinator adds explicit working threads with independent Git worktrees, ordinary Cadre workers, retained progress/decisions and reviewed fast-forward landing. See [the user guide](docs/user-guide.md#project-coordinator).
-Phone Check adds an optional plugin for a bounded desktop Chrome performance simulation of a public game export. Its native phased checks dispatch real keyboard/touch input, retain bounded exact-source receipts and images, and support an explicit post-build opt-in. It reports callback cadence, errors, JS heap and workload proxies with explicit limits; it is not real-phone or temperature evidence. See [the user guide](docs/user-guide.md#phone-check-desktop-simulation).
+The player also supports an explicit bounded input tape: trusted keyboard and
+pointer events can be recorded for one run and replayed as synthetic events.
+Tapes are capped, local to the run and labelled untrusted; they make no timing,
+determinism or score claim.
+
+Game Preview also offers explicit **Godot pacing** measurements: read authored
+moment targets, then confirm running the project's own bot for busy, normal and
+casual profiles. Results carry a captured revision and are labelled game/bot
+reports. This local Mac workflow requires an official Godot 4.7 editor.
+
+Phone Check adds an optional plugin for a bounded desktop Chrome performance simulation of a public game export. It reports measured callback cadence, errors, JS heap and workload proxies with explicit limits; it is not real-phone or temperature evidence. See [the user guide](docs/user-guide.md#phone-check-desktop-simulation).

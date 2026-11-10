@@ -10,7 +10,7 @@ test("Game Preview captures a chosen revision and reloads only explicitly throug
   await expect(frame.locator(".preview-revision")).toContainText("111111111111");
   expect(await page.evaluate(()=>window.__cadreGamePreviewFixture!.calls.some(c=>c.method==="run.start"))).toBe(false);
   await frame.getByRole("button",{name:"Play",exact:true}).click();
-  await expect(frame.getByRole("status")).toHaveText("Playing the captured build");
+  await expect(frame.locator(".preview-status")).toHaveText("Playing the captured build");
   await expect.poll(()=>page.evaluate(()=>window.__cadreGamePreviewFixture!.nativeCalls.some(c=>c.method==="viewport"&&c.visible))).toBe(true);
   await page.evaluate(()=>window.__cadreGamePreviewFixture!.changeSource());
   await expect(frame.locator(".preview-stale")).toBeVisible();
@@ -29,7 +29,7 @@ test("Game Preview captures a chosen revision and reloads only explicitly throug
   const sequence=await page.evaluate(()=>window.__cadreGamePreviewFixture!.calls.filter(c=>c.method.startsWith("run.")).map(c=>c.method));
   expect(sequence.indexOf("run.stop")).toBeLessThan(sequence.lastIndexOf("run.start"));
   await frame.getByRole("button",{name:"Stop",exact:true}).click();
-  await expect(frame.getByRole("status")).toContainText("Stopped");
+  await expect(frame.locator(".preview-status")).toContainText("Stopped");
   await expect.poll(()=>page.evaluate(()=>window.__cadreGamePreviewFixture!.nativeCalls.some(c=>c.method==="detach"&&c.runId==="preview-2"))).toBe(true);
   expect(errors).toEqual([]);
 });
@@ -38,7 +38,7 @@ for(const width of [390,1280])test(`Game Preview exposes an honest unavailable s
   await page.setViewportSize({width,height:900});
   await gotoScenario(page,"buddy-game-preview-unsupported");
   const frame=page.locator('iframe[title="Game Preview"]').contentFrame();
-  await expect(frame.getByRole("status")).toContainText("direct connection to this Mac");
+  await expect(frame.locator(".preview-status")).toContainText("direct connection to this Mac");
   await expect(frame.getByRole("button",{name:"Play",exact:true})).toBeDisabled();
   await expect(frame.getByRole("button",{name:"Inspect build",exact:true})).toBeDisabled();
   expect(await page.evaluate(()=>window.__cadreGamePreviewFixture!.calls.length)).toBe(0);

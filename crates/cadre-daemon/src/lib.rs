@@ -179,6 +179,7 @@ mod pty_ops;
 mod queue;
 mod rebind;
 mod reply_language;
+mod rewind;
 mod session;
 mod state;
 
@@ -207,3 +208,7 @@ pub use manager::{
 };
 pub use plugin_prompts::PluginPrompts;
 pub use registry::{AdapterAdvertisement, AdapterRegistry};
+
+mod context_controls;
+/// File checkpoints are supplied by the machine composition root.
+pub mod rewind_files;

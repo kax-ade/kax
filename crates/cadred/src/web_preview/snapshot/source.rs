@@ -108,6 +108,7 @@ impl Scan<'_> {
             return Ok(true);
         }
         let mut entries = Dir::read_from(directory)?;
+        let mut names = BTreeSet::new();
         while let Some(entry) = entries.read() {
             check_all(self.cancelled)?;
             self.entries += 1;
@@ -123,7 +124,11 @@ impl Scan<'_> {
                 continue;
             }
             relative(name, false)?;
-            let path = format!("{prefix}{name}");
+            let canonical_name: String = name.nfc().collect();
+            if !names.insert(canonical_name.clone()) {
+                return Err(invalid("Source names collide after Unicode normalization"));
+            }
+            let path = format!("{prefix}{canonical_name}");
             if path.len() > 4096 {
                 return Err(invalid("Source path exceeds the preview limit"));
             }

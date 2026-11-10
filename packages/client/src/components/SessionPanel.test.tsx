@@ -61,6 +61,7 @@ function noop(): Controller {
     openSession: vi.fn(),
     branchSession: vi.fn(async () => "s-branched"),
     exportBranch: vi.fn(),
+    rewindSession: vi.fn(),
     resumeSession: vi.fn(),
     renameSession: vi.fn(),
     setSessionDone: vi.fn(() => true),
@@ -78,6 +79,7 @@ function noop(): Controller {
     deferQueued: vi.fn(),
     interrupt: vi.fn(),
     refreshMcp: vi.fn(),
+    contextControl: vi.fn(),
     stopSubagent: vi.fn(),
     backgroundSubagent: vi.fn(),
     restartAgent: vi.fn(),
@@ -2482,6 +2484,20 @@ describe("SessionPanel: the / commands", () => {
     return controller;
   }
 
+  it("keeps a newer composer error when compaction acknowledges late", async () => {
+    const controller = mount();
+    let resolve: (value: import("@cadre/protocol").SessionContextResultMsg) => void = () => {};
+    vi.mocked(controller.contextControl).mockReturnValue(new Promise((done) => { resolve = done; }));
+    type("/compact");
+    await waitFor(() => expect(controller.contextControl).toHaveBeenCalledWith("s-1", "compact"));
+    type("/goal");
+    await waitFor(() => expect(screen.getByText("/goal needs something after it.")).toBeDefined());
+    await act(async () => { resolve({ type: "session.context.result", sessionId: "s-1", requestId: "r-compact", ok: true, canCompact: true, canReadQuota: true }); });
+    expect(screen.getByText("/goal needs something after it.")).toBeDefined();
+    expect(screen.queryByText(/Compaction requested/)).toBeNull();
+    expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
   it("sets a goal instead of sending it to the agent", async () => {
     const controller = mount();
     type("/goal the suite is green");
@@ -2566,10 +2582,10 @@ describe("SessionPanel: the / commands", () => {
   it("passes a vendor command to the agent unchanged", async () => {
     const controller = mount([
       ...CADRE_COMMANDS.map((name) => ({ name, source: "cadre" as const })),
-      { name: "compact", source: "vendor" },
+      { name: "cost", source: "vendor" },
     ]);
-    type("/compact");
-    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith("s-1", "/compact", []));
+    type("/cost");
+    await waitFor(() => expect(controller.sendInput).toHaveBeenCalledWith("s-1", "/cost", []));
   });
 
   it("passes a command nobody advertised to the agent unchanged", async () => {
