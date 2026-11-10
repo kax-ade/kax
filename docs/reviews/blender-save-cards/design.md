@@ -8,7 +8,8 @@ settles changes for two seconds and watches for twelve hours, including resumed
 windows. `service.ts` appends `blender_saved` to `threadForGame(project)`.
 `chat-entries.ts` retains the events and supersedes an older waiting card for
 the same document. `BlenderJobCard.tsx` offers explicit Put back and Not now.
-Put back exports the current retained document, not historical save bytes.
+The new Cadre save cards retain bounded historical `.blend` bytes for explicit
+review; the source app itself only records the save event and path.
 
 The exact Cadre base is core `68040724ff4bbae4101b12ebeda42571602fea3c`
 (draft #1664), plugin `3168a9896fe342d614b4890f27243255df059503` (#82),
@@ -42,12 +43,15 @@ its own persisted records rather than be forged into an agent transcript.
    area, with time, revision, thing and original source. These are local editor
    evidence cards, outside the vendor conversation and agent input. Project-only
    evidence remains in the studio until explicitly bound or reviewed there.
-5. Review explicitly resolves the latest retained document and checks its exact
-   editor/game/thing/original model custody. The card distinguishes the observed
-   save event from the current document; it never claims historical bytes are
-   retained. A fresh confirmed export uses the existing native private-copy
-   conversion and immutable export receipt. The reviewed digest and geometry
-   report are shown before a separate Put reviewed edits back action.
+5. Review explicitly resolves the selected save event and checks its exact
+   editor/game/thing/original model custody. New events retain an owner-only
+   `.blend` snapshot with exact size and SHA-256; export reads and verifies that
+   snapshot, even after the live document moves. Legacy events without bytes are
+   still readable and dismissible, but an older legacy event is refused rather
+   than mapped to a newer document. A fresh confirmed export uses the existing
+   native private-copy conversion and immutable export receipt. The reviewed
+   digest and geometry report are shown before a separate Put reviewed edits back
+   action.
 6. Put back uses the existing reviewed export, actual import integrity,
    original-source check, non-Final thing and values/version CAS. A successful
    binding is shown on the matching save/export record; explicitly closing the inspected
