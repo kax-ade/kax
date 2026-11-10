@@ -956,6 +956,26 @@ writing several files. No persistent game profile is shared between runs.
 Game-reported state and readiness are untrusted observations. Contract input uses
 named validated actions, and does not synthesize trusted OS input. Snapshots contain
 only the native game view and are bounded to 2,048 pixels on each axis and 4 MiB.
+A native timer checks responsiveness independently of UI requests and daemon lease renewal.
+A preview that does not answer within two seconds is closed; reloading requires an explicit
+user action. Console methods are wrapped before project scripts in every frame: at most 256
+native entries per top-level document (shared by same-origin child frames), twenty per second,
+each at most 1,024 characters. Destructive `document.open`/`write`/`writeln` replacement is disabled so document error suppression stays installed. Other values
+are represented without walking object properties or calling project formatters. Sustained
+document logging (1,000 calls or 100 errors per second for three seconds) closes that preview.
+Uncaught document exceptions and rejected promises are counted without forwarding their values.
+Worker diagnostics and browser-internal network/CSP messages have no document-console quota.
+
+The desktop host measures its own physical memory footprint with the native OS API. At 4 GiB
+it refuses another preview; at 6 GiB it closes active previews. `game.telemetry` exposes that
+bounded host reading and the latest bounded console counters without evaluating the game page,
+so a busy renderer can still be diagnosed safely. This is host pressure admission, not renderer
+memory accounting. Per-view CPU, JavaScript heap and renderer PID containment,
+audio limits and JavaScript instruction quotas remain unimplemented. The telemetry response keeps
+those renderer fields explicitly null because public WKWebView APIs do not provide a stable
+per-view renderer identity; the desktop never guesses a PID or kills a shared process. A busy WebKit renderer
+can consume CPU or memory before a timeout or close takes effect; shared renderer processes
+are never guessed or killed. WebKit permissions, navigation,
 The optional input tape records only trusted keyboard and pointer events, capped
 at 256 events and 10 seconds. Replay dispatches synthetic events in order; it
 does not preserve wall-clock timing and is not a deterministic replay, score,

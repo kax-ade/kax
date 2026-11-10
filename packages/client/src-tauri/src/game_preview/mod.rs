@@ -1,5 +1,10 @@
 //! Untrusted game WebViews. Only the main host can address these commands.
 #[cfg(any(target_os = "macos", test))]
+pub(crate) mod guard;
+#[cfg(target_os = "macos")]
+mod pressure;
+
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod policy;
 #[cfg(any(target_os = "macos", test))]
 mod requests;
@@ -74,6 +79,11 @@ mod unavailable {
     pub async fn game_preview_controls(run_id: String) -> Result<Value, String> {
         let _ = run_id;
         Err("Native Live controls are unavailable".into())
+    }
+    #[tauri::command]
+    pub async fn game_preview_telemetry(run_id: String) -> Result<Value, String> {
+        let _ = run_id;
+        Err("Native game preview telemetry is unavailable".into())
     }
     #[tauri::command]
     pub async fn game_preview_control(run_id: String, command: Value) -> Result<Value, String> {

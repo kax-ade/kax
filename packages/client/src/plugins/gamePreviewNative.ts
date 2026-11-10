@@ -11,6 +11,7 @@ export const gamePreviewNative: GodotNativeApi = {
   async attach(identity) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("game_preview_attach", { identity }); },
   async viewport(runId, viewport) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("game_preview_viewport", { runId, viewport }); },
   async detach(runId) { const { invoke } = await import("@tauri-apps/api/core"); await invoke("game_preview_detach", { runId }); },
+  async telemetry(runId) { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_telemetry", { runId }); },
   async onError(listener) {
     const { listen } = await import("@tauri-apps/api/event");
     return listen<{runId: string; message: string}>("game-preview:native-error", event => listener(event.payload));
