@@ -41,6 +41,7 @@ pub struct CommandParts {
 }
 
 static SETTINGS_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static SCRATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
@@ -51,6 +52,7 @@ pub struct Policy {
     pub deny_write: Vec<PathBuf>,
     pub allowed_domains: Vec<String>,
     pub forward_env: Vec<String>,
+    scratch_dir: Option<PathBuf>,
 }
 
 impl Policy {
@@ -58,6 +60,7 @@ impl Policy {
     pub fn for_cwd(cwd: Option<&Path>) -> Self {
         let state_dirs = state_dirs();
         let cwd = cwd.map(security_path);
+        let scratch_dir = sandbox_scratch_dir();
         let cwd_in_worktree = cwd_in_worktree(cwd.as_deref(), &state_dirs);
         let mut deny_read = credential_paths();
         deny_read.extend(state_dirs.iter().cloned());
@@ -85,10 +88,10 @@ impl Policy {
             deny_write,
             allowed_domains: configured_domains(),
             forward_env: Vec::new(),
+            scratch_dir: Some(scratch_dir.clone()),
         };
-        let scratch = sandbox_scratch_dir();
-        if !policy.allow_write.iter().any(|path| path == &scratch) {
-            policy.allow_write.push(scratch);
+        if !policy.allow_write.iter().any(|path| path == &scratch_dir) {
+            policy.allow_write.push(scratch_dir);
         }
         policy
     }
@@ -337,7 +340,14 @@ pub fn command_parts(program: impl AsRef<OsStr>, policy: Policy) -> Result<Comma
         &policy,
     )?;
     let mut policy = policy;
-    ensure_private_dir(&sandbox_scratch_dir()).map_err(|err| err.to_string())?;
+    let scratch_dir = policy
+        .scratch_dir
+        .clone()
+        .unwrap_or_else(sandbox_scratch_dir);
+    if !policy.allow_write.iter().any(|path| path == &scratch_dir) {
+        policy.allow_write.push(scratch_dir.clone());
+    }
+    ensure_private_scratch_dir(&scratch_dir).map_err(|err| err.to_string())?;
     #[cfg(windows)]
     policy.allow_read.push(security_path(&broker));
     let program = Path::new(program.as_ref());
@@ -447,7 +457,35 @@ fn sandbox_settings_dir() -> PathBuf {
 }
 
 fn sandbox_scratch_dir() -> PathBuf {
-    security_path(&std::env::temp_dir().join(format!("cadre-sandbox-{}", std::process::id())))
+    let sequence = SCRATCH_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    absolute_location(&std::env::temp_dir().join(format!(
+        "cadre-sandbox-{}-{now}-{sequence}",
+        std::process::id()
+    )))
+}
+
+fn ensure_private_scratch_dir(dir: &Path) -> Result<(), io::Error> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "sandbox scratch directory already exists: {}",
+                    dir.display()
+                ),
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    std::fs::create_dir(dir)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<(), io::Error> {
@@ -921,13 +959,31 @@ mod tests {
         let value = Policy::for_cwd(None).settings();
         let writes = value["filesystem"]["allowWrite"].as_array().unwrap();
         let temp = super::security_path(&std::env::temp_dir());
-        let scratch = super::sandbox_scratch_dir();
-        assert!(writes
-            .iter()
-            .any(|path| path == scratch.to_string_lossy().as_ref()));
+        assert!(writes.iter().any(|path| {
+            path.as_str()
+                .is_some_and(|path| path.contains("cadre-sandbox-"))
+        }));
         assert!(!writes
             .iter()
             .any(|path| path == temp.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn scratch_root_creation_rejects_existing_paths_and_substitutions() {
+        let root = test_root("scratch-root");
+        let existing = root.join("existing");
+        std::fs::create_dir(&existing).unwrap();
+        assert!(super::ensure_private_scratch_dir(&existing).is_err());
+        let target = root.join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = root.join("link");
+        directory_link(&target, &link);
+        assert!(super::ensure_private_scratch_dir(&link).is_err());
+        let fresh = root.join("fresh");
+        super::ensure_private_scratch_dir(&fresh).unwrap();
+        assert!(fresh.is_dir());
+        assert!(super::ensure_private_scratch_dir(&fresh).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
