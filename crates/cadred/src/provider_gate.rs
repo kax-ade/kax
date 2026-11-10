@@ -11,8 +11,8 @@
 //!   That removes it from `capabilities` and puts it in `unavailable`, which every spawn picker
 //!   already honours, so no client needed a new rule to grey it out.
 //! - `start()` refuses with the same sentence, which covers a spawn from any surface and the resume
-//!   of a dormant chat. A chat that is already running is not touched: turning a provider off is a
-//!   decision about new work, not a kill switch for work in progress.
+//!   of a dormant chat. The manager also refuses writes to existing conversations and stops their
+//!   agents while retaining CADRE history. Discovery and tailers pause until the plugin is enabled.
 //!
 //! A gate nobody has computed yet turns nothing off, so a registry built without plugins -- every
 //! test, every host but the daemon's -- behaves exactly as before.
@@ -25,11 +25,21 @@ use cadre_protocol::generated::{PluginContribution, Vendor};
 use crate::plugins::packages::Roster;
 
 /// The vendors turned off on this machine, each with the sentence a refusal says.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ProviderGate {
     /// `None` until the first answer: nothing is turned off, and a caller can tell "never computed"
     /// from "computed, everything on" (`has_answer`).
     off: RwLock<Option<Vec<(Vendor, String)>>>,
+    changes: tokio::sync::watch::Sender<u64>,
+}
+
+impl Default for ProviderGate {
+    fn default() -> Self {
+        Self {
+            off: RwLock::new(None),
+            changes: tokio::sync::watch::channel(0).0,
+        }
+    }
 }
 
 impl ProviderGate {
@@ -60,10 +70,19 @@ impl ProviderGate {
 
     /// Replace the answer with one computed from the current plugin state.
     pub fn set(&self, off: Vec<(Vendor, String)>) {
-        *self
+        let mut current = self
             .off
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(off);
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if current.as_ref() == Some(&off) {
+            return;
+        }
+        *current = Some(off);
+        self.changes.send_modify(|revision| *revision += 1);
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 }
 
@@ -154,6 +173,130 @@ mod tests {
         ids.iter().map(|id| (*id).to_string()).collect()
     }
 
+    #[tokio::test]
+    async fn a_mirror_opening_during_disablement_stays_deferred() {
+        use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions};
+        use cadre_daemon::{AdapterRegistry, AgentAdapter, Deps, ReplyContext, SessionManager};
+        use cadre_protocol::generated::{ClientCommand, SessionStatus};
+        use std::sync::Arc;
+        let gate = Arc::new(ProviderGate::new());
+        let adapter = FakeAdapter::new(FakeAdapterOptions {
+            keep_open: true,
+            ..Default::default()
+        });
+        let mut deps = Deps::new(Arc::new(AdapterRegistry::new()));
+        let read = gate.clone();
+        deps.provider_refusal = Some(Arc::new(move |vendor| read.turned_off(vendor)));
+        let manager = SessionManager::new(deps);
+        manager.register_deferred_mirror(
+            "opening",
+            "local",
+            Vendor::Claude,
+            "/repo",
+            Arc::new(move |_| {
+                let gate = gate.clone();
+                let adapter = adapter.clone();
+                Box::pin(async move {
+                    let started = adapter.start(Default::default()).await?;
+                    gate.set(vec![(Vendor::Claude, "off".into())]);
+                    Ok(started)
+                })
+            }),
+            None,
+            None,
+            None,
+            None,
+            None,
+            SessionStatus::Ended,
+        );
+        manager
+            .handle(
+                serde_json::from_value::<ClientCommand>(serde_json::json!({
+                    "type": "session.attach", "sessionId": "opening", "fromSeq": 0
+                }))
+                .unwrap(),
+                &ReplyContext::direct(),
+            )
+            .await;
+        assert!(
+            manager.is_deferred_mirror("opening"),
+            "an in-flight factory restarted a disabled mirror"
+        );
+        manager.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn disabled_providers_stop_existing_work_and_keep_cadre_history_readable() {
+        use cadre_daemon::testing::{FakeAdapter, FakeAdapterOptions};
+        use cadre_daemon::{AdapterRegistry, Deps, ReplyContext, SessionManager};
+        use cadre_protocol::generated::{ClientCommand, SessionState};
+        use std::sync::{Arc, Mutex};
+        for vendor in cadre_protocol::binding::VENDORS {
+            let gate = Arc::new(ProviderGate::new());
+            let adapter = FakeAdapter::new(FakeAdapterOptions {
+                id: "fake".into(),
+                vendor: Some(vendor),
+                vendor_session_id: Some("native-session".into()),
+                keep_open: true,
+                ..Default::default()
+            });
+            let mut registry = AdapterRegistry::new();
+            registry.register(adapter.clone());
+            let mut deps = Deps::new(Arc::new(registry));
+            let read = gate.clone();
+            deps.provider_refusal = Some(Arc::new(move |vendor| read.turned_off(vendor)));
+            let manager = SessionManager::new(deps);
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let sink = seen.clone();
+            let ctx = ReplyContext {
+                reply: Arc::new(move |event| sink.lock().unwrap().push(event)),
+                ..ReplyContext::direct()
+            };
+            let command = |value| serde_json::from_value::<ClientCommand>(value).expect("command");
+            manager.handle(command(serde_json::json!({"type":"session.spawn", "machineId":"m1", "vendor":vendor, "cwd":"/repo", "args":{"adapterId":"fake"}})), &ctx).await;
+            let id = manager.list_sessions().pop().expect("spawned");
+            manager.handle(command(serde_json::json!({"type":"session.input", "sessionId":id, "text":"saved history", "clientMsgId":"first", "userId":"u1"})), &ctx).await;
+            gate.set(vec![(vendor, "provider plugin is off".into())]);
+            manager.settle_provider_plugins().await;
+            assert_eq!(
+                manager.state_of(&id),
+                SessionState::Dead,
+                "{vendor:?} still executes"
+            );
+            assert_eq!(manager.list_sessions(), vec![id.clone()]);
+            seen.lock().unwrap().clear();
+            manager
+                .handle(
+                    command(
+                        serde_json::json!({"type":"session.attach", "sessionId":id, "fromSeq":0}),
+                    ),
+                    &ctx,
+                )
+                .await;
+            assert!(serde_json::to_string(&*seen.lock().unwrap())
+                .unwrap()
+                .contains("saved history"));
+            manager.handle(command(serde_json::json!({"type":"session.input", "sessionId":id, "text":"must not run", "clientMsgId":"off", "userId":"u1"})), &ctx).await;
+            assert_eq!(
+                adapter.starts().len(),
+                1,
+                "disabled input resumed the provider"
+            );
+            assert!(serde_json::to_string(&*seen.lock().unwrap())
+                .unwrap()
+                .contains("provider plugin is off"));
+            gate.set(vec![]);
+            manager.handle(command(serde_json::json!({"type":"session.input", "sessionId":id, "text":"enabled again", "clientMsgId":"on", "userId":"u1"})), &ctx).await;
+            assert_eq!(
+                adapter.starts().len(),
+                2,
+                "{vendor:?}: {}",
+                serde_json::to_string(&*seen.lock().unwrap()).unwrap()
+            );
+            manager.stop_all().await;
+        }
+    }
+
     #[test]
     fn a_provider_runs_only_while_an_enabled_package_provides_it() {
         let all = ["cadre.claude", "cadre.codex", "cadre.gemini"];
@@ -226,6 +369,7 @@ mod tests {
 
         let set = |enabled: bool| {
             ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
+                skill: None,
                 r#type: "machine.plugins.setEnabled".to_string(),
                 machine_id: "m-1".to_string(),
                 plugin_id: "cadre.claude".to_string(),
@@ -305,6 +449,7 @@ mod tests {
                 true,
                 &|| "2026-10-15T00:00:00Z".to_string(),
                 &ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
+                    skill: None,
                     r#type: "machine.plugins.setEnabled".to_string(),
                     machine_id: "m-1".to_string(),
                     plugin_id: "cadre.claude".to_string(),

@@ -1,0 +1,32 @@
+{
+  "scope": "Supplemental broad static-production run; existing source-import tests require canonical source Vite server",
+  "exit": 130,
+  "passed": 448,
+  "failed": 4,
+  "skipped": 1,
+  "interrupted": 2,
+  "notRun": 687,
+  "secondsApprox": 324,
+  "failedCases": [
+    {
+      "file": "e2e/effort-picker.spec.ts",
+      "line": 4,
+      "error": "same-size provider area moved y581 to537 during hover; subsequent canonical source test passed"
+    },
+    {
+      "file": "e2e/game-build.spec.ts",
+      "line": 32,
+      "error": "404 dynamic import /src/plugins/gameBuildStore.ts; canonical source test passed"
+    },
+    {
+      "file": "e2e/game-ideas.spec.ts",
+      "line": 42,
+      "error": "404 dynamic import /src/plugins/gameIdeasStore.ts; canonical source test passed"
+    },
+    {
+      "file": "e2e/game-ideas.spec.ts",
+      "line": 82,
+      "error": "404 dynamic import /src/plugins/gameIdeasStore.ts; canonical source test passed"
+    }
+  ]
+}

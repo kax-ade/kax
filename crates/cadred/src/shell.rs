@@ -179,12 +179,16 @@ fn clamp_axis(value: i64) -> u16 {
 /// run on the same clock — two schedulers would be two answers to "how long may a burst accumulate".
 #[must_use]
 pub fn shell_bytes_factory(timers: Arc<dyn Timers>) -> ShellBytesFactory {
+    bytes_factory(timers, Some(DEFAULT_SHELL_RING_AGE_MS))
+}
+
+fn bytes_factory(timers: Arc<dyn Timers>, max_age: Option<i64>) -> ShellBytesFactory {
     Arc::new(move |request: ShellBytesRequest| {
         let mut options = PtyBridgeOptions::new(Arc::clone(&timers));
         // The one option that differs between an agent binding and a shell, and it is `cadre-daemon`'s
         // own constant rather than a number chosen here: a shell's ring holds whatever somebody
         // printed, and a byte bound alone retains it for as long as the terminal stays quiet.
-        options.ring_max_age_ms = Some(DEFAULT_SHELL_RING_AGE_MS);
+        options.ring_max_age_ms = max_age;
         // Handed straight through — not wrapped, not rebuilt. The two are the *same* type
         // (`Arc<dyn Fn(DaemonEvent)>`) now that the bridge's edge is kinded: it has already spelled
         // this a `shell.activity` addressed to this terminal, so there is nothing left to do to it.
@@ -244,7 +248,81 @@ pub fn create_shell_manager(
                 .map(|p| p.path)
         }
     };
-    ShellManager::builder(role_for, shell_bytes_factory(timers))
+    let registry = Arc::new(ShellProcessRegistry::new(state_dir.join("shells.json")));
+    let auth = cadre_shell::ShellAuthorizerDeps {
+        role_for: Arc::clone(&role_for),
+        is_elevated: Arc::new(|| {
+            cadre_adapter::pty::is_elevated(
+                cadre_adapter::path_search::Platform::host(),
+                &std::env::vars().collect(),
+                &cadre_adapter::pty::shell::can_list_dir,
+            )
+        }),
+    };
+    let resolve = {
+        let manager = manager.clone();
+        Arc::new(move |id: &str, user: &str| manager.reply_command_target(id, user))
+    };
+    let report = {
+        let manager = manager.clone();
+        Arc::new(
+            move |info: cadre_protocol::generated::ReplyCommandInfo,
+                  epoch: u64,
+                  output: String,
+                  ctx: Arc<cadre_transport::ReplyContext>,
+                  identity: cadre_transport::CallerIdentity| {
+                let manager = manager.clone();
+                tokio::spawn(async move {
+                    // Keep the tail bounded independently of the terminal's screen ring.
+                    let tail: String = output
+                        .chars()
+                        .rev()
+                        .take(16384)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    let text = format!(
+                        "Command result (explicitly run by the user):\n{}",
+                        serde_json::json!({
+                            "command": info.command, "cwd": info.cwd, "exitCode": info.exit_code,
+                            "outputTail": tail, "outputIsRetainedTail": true, "outputCharacterLimit": 16384,
+                        })
+                    );
+                    let for_reply = Arc::clone(&ctx);
+                    let identity = Some(cadre_protocol::generated::Viewer {
+                        user_id: identity.user_id,
+                        name: identity.name,
+                        avatar: None,
+                    });
+                    let reply = cadre_daemon::ReplyContext {
+                        connection_id: ctx.connection_id().into(),
+                        identity,
+                        binding_id: None,
+                        local: true,
+                        reply: Arc::new(move |event| for_reply.reply(&event)),
+                    };
+                    manager
+                        .submit_reply_command_result(
+                            &info.session_id,
+                            &info.run_id,
+                            epoch,
+                            text,
+                            &reply,
+                        )
+                        .await;
+                });
+            },
+        )
+    };
+    let commands = cadre_shell::reply_commands::ReplyCommands::new(
+        auth,
+        bytes_factory(Arc::clone(&timers), None),
+        resolve,
+        report,
+        Arc::clone(&registry),
+    );
+    let shells = ShellManager::builder(role_for, shell_bytes_factory(timers))
         .cwd_for_project(Arc::new(cwd_for_project))
         // Where a terminal opened from a menu bar starts everywhere else. `ShellManager`'s own
         // default is the daemon's working directory, which is `cadre up`'s cwd — a directory the
@@ -254,10 +332,10 @@ pub fn create_shell_manager(
                 .to_string_lossy()
                 .into_owned()
         }))
-        .registry(Arc::new(ShellProcessRegistry::new(
-            state_dir.join("shells.json"),
-        )))
-        .build()
+        .registry(registry)
+        .build();
+    shells.set_reply_commands(commands);
+    shells
 }
 
 #[cfg(test)]

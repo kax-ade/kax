@@ -124,7 +124,7 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
   "signin-official-login": (
     <SignInDialog
       officialRelayUrl="https://relay.cadre.dev"
-      fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })}
+      fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION }, "/auth/config": { body: {emailVerificationRequired:false,localLoginEnabled:false,clerkEnabled:true} } })}
       onClose={() => {}}
       onSignedIn={() => {}}
       onPersist={() => {}}

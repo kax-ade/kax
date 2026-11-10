@@ -113,3 +113,8 @@ describe("the steer controls (#1443)", () => {
     expect(screen.queryByRole("button", { name: "Steer now" })).toBeNull();
   });
 });
+
+it("labels a daemon command result while it waits", () => {
+  strip([entry({replyCommandRunId:"run-1"})]);
+  expect(screen.getByText("Command result")).toBeDefined();
+});

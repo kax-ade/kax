@@ -19,6 +19,8 @@
  * values live only in the `:root` block, which is what the test checks.
  */
 export const STYLES = `
+  .clerk-button { display: inline-block; padding: 10px 16px; border-radius: var(--radius); background: var(--primary); color: var(--primary-foreground); text-decoration: none; text-align: center; }
+  .clerk-button:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
   :root {
     --background: #ffffff;
     --foreground: #17171c;

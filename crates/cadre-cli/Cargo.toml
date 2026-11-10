@@ -109,6 +109,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 libc = "0.2"
 
 [dev-dependencies]
+# Windows reply-command integration drives the real service and its shared PTY byte bridge.
+cadre-shell = { path = "../cadre-shell" }
+tempfile = "3"
 # A port nothing listens on, below the ephemeral range, for tests that cannot use port 0 (#1546).
 cadre-test-ports = { path = "../cadre-test-ports" }
 tokio = { workspace = true, features = ["test-util"] }

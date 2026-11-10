@@ -69,6 +69,12 @@ export class MockSessionTransport implements SessionTransport {
       queueMicrotask(() => this.emit({ type: "machine.environment.result", machineId: command.machineId,
         requestId: command.requestId, issues: [] }));
     }
+    // Providers also renders inside quick setup. Answer its private read so the setup gate can
+    // drain outstanding requests on dismissal instead of waiting for the controller's timeout.
+    if (command.type === "machine.providerAccounts.read") {
+      queueMicrotask(() => this.emit({ type: "machine.providerAccounts.result", machineId: command.machineId,
+        requestId: command.requestId, revision: "scenario-empty", accounts: [], selected: [] }));
+    }
     if (command.type === "session.rounds") {
       queueMicrotask(() => this.emit({ type: "session.rounds.result", machineId: command.machineId,
         requestId: command.requestId, sessionId: command.sessionId, count: 0, rounds: [], events: [], hasMore: false }));

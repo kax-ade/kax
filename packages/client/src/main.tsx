@@ -22,6 +22,7 @@ import { createWorkbenchHost, markWorkbenchStarting } from "./workbench/host.js"
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "./workbench/problems.js";
 import { openSessionEditor } from "./workbench/panes.js";
 import { closeWorkspacePage } from "./components/workspacePages/route.js";
+import { notificationInbox } from "./notifications/inbox.js";
 import { createNotifier } from "./notifications/notifier.js";
 import { noteTransportLine } from "./diagnostics/clientLog.js";
 import { setFileDecorations, worktreeFileDecorations } from "./workbench/fileDecorations.js";
@@ -361,6 +362,7 @@ async function main(): Promise<void> {
       store,
       engine,
       sink: platform.notifications,
+      onNotification: (request, target) => notificationInbox(store).activity(request, target),
       navigate: ({ contextId, sessionId }) => {
         const mine = ++navigation;
         // Posted while remote workspaces were on, clicked after they went off: the server it names is

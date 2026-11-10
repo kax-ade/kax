@@ -1,0 +1,22 @@
+{
+  "evidenceKind": "native Rust supervisor/helper/Chrome regression test",
+  "producerCommit": "f0698da759ad89e59565db2afe2d3284d9b30554",
+  "pluginCommit": "352389f63a1d8903a40af993b9e89d34223e472d",
+  "test": "native_browser_lifecycle_persists_pngs_inputs_and_releases_cancelled_custody",
+  "result": "passed",
+  "tests": 1,
+  "durationSeconds": 6.62,
+  "assertions": [
+    "completed native receipt retains actual dispatched inputs, report, and validated 844x390 PNG frames",
+    "a subsequent cancellation records cancelled and releases kernel admission quota",
+    "the preceding completed receipt remains readable"
+  ],
+  "earlierFailures": [
+    "viewportless mobile screenshot rejected by PNG dimension validation",
+    "explicit clip alone still yielded 844x389; normalization to page scale 1 before the untouched phase fixed the native test"
+  ],
+  "limitations": [
+    "shortened program for regression speed",
+    "not physical-phone, temperature, battery, full GPU/process-memory or leak certification"
+  ]
+}
