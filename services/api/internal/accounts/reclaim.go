@@ -68,6 +68,7 @@ const (
 // that hold an account id without a foreign key (ownsNothingUnreferenced). What is left -- the
 // RESTRICT foreign keys -- is the database's call when the delete runs.
 const unverifiedClean = `u."emailVerifiedAt" IS NULL AND u."recoveryPublicKey" IS NULL
+	   AND NOT EXISTS (SELECT 1 FROM public."ClerkIdentity" c WHERE c."userId" = u."id")
 	   AND NOT EXISTS (SELECT 1 FROM public."UserRootWrap" w WHERE w."userId" = u."id")
 	   AND ` + ownsNothingUnreferenced
 

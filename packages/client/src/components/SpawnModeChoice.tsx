@@ -7,6 +7,7 @@ import {
   type VendorUnavailable,
 } from "@cadre/protocol";
 import { Trans } from "react-i18next";
+import { providerPluginOff } from "../store/providerPlugins.js";
 import { RadioRow } from "./RadioRow.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 
@@ -143,6 +144,7 @@ export interface TerminalAvailability {
  * cannot tell "no PTY adapter here" from "no CLI here" even though the daemon sent both answers.
  */
 export interface MachineAdvertisement {
+  plugins?: readonly import("@cadre/protocol").MachinePluginStateMsg[];
   /**
    * The vendors this machine can **actually launch** - a registered adapter *and* an executable it
    * resolved. Required rather than optional: it is the field that separates a missing CLI from a
@@ -209,6 +211,7 @@ export function vendorAvailability(
   machine: MachineAdvertisement | undefined,
   vendor: Vendor,
 ): VendorAvailability {
+  if (providerPluginOff(machine, vendor)) return { available: false };
   const named = machine?.unavailable?.find((entry) => entry.vendor === vendor);
   if (named !== undefined) return { available: false, detail: named.reason };
   if (machine === undefined) return { available: true };

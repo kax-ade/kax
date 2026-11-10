@@ -1,7 +1,8 @@
 /**
  * The host side of the Desktop Pet plugin: the four `pet.*` bridge methods, answered in this page
- * from the store. Nothing here goes to the daemon -- the pet mirrors what the client already knows
- * about the session it is bound to, and its position is a per-viewer preference.
+ * from the store and the user's page activity. Nothing here goes to the daemon -- the pet mirrors
+ * what the client already knows about the session it is bound to, and its position is a per-viewer
+ * preference.
  *
  * Registered by `PluginWidgetLayer` (the only thing that mounts a widget), against the widget
  * contribution the frame's identity names, so a frame of any other plugin finds no handler here.
@@ -10,13 +11,14 @@
 import type { SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import {
   DESKTOP_PET_PLUGIN_ID, DESKTOP_PET_WIDGET_CONTRIBUTION, PET_EXTENT, PET_HIDE, PET_MOVE, PET_STATE,
-  type PetMood, type PetState,
+  type PetActivity, type PetMood, type PetState,
 } from "@cadre/desktop-pet-plugin/contract";
 import { describeActivity } from "../components/transcript/ActivityLine.js";
 import type { ActivityVerb } from "../components/transcript/activity.js";
 import { t } from "../i18n/index.js";
 import { registerPluginBridgeMethod } from "../workbench/pluginBridge.js";
 import { movePluginWidget, setPluginWidgetExtent, setPluginWidgetHidden } from "../workbench/pluginWidgets.js";
+import { pagePetActivity } from "./petActivity.js";
 import { petMood } from "./petMood.js";
 
 /** The slice of the store the pet reads, and the whole of it. */
@@ -26,12 +28,14 @@ export interface DesktopPetStateSource {
   sessions: ReadonlyMap<string, SessionSummary>;
   machines: ReadonlyMap<string, { online?: boolean }>;
   transcripts: ReadonlyMap<string, SessionEventMsg[]>;
+  /** Test and scenario seam; production reads the page tracker below. */
+  userActivity?: PetActivity;
 }
 
 /** One drag step may not move the widget farther than this; a hostile frame cannot fling it away. */
 const MAX_STEP_PX = 400;
 
-export function petStateFor(state: DesktopPetStateSource, machineId: string, sessionId: string, dark: boolean): PetState {
+export function petStateFor(state: DesktopPetStateSource, machineId: string, sessionId: string, dark: boolean, userActivity?: PetActivity): PetState {
   const session = state.sessions.get(sessionId);
   const result = petMood({
     // A session that moved machines is not the one this frame was bound to.
@@ -39,7 +43,7 @@ export function petStateFor(state: DesktopPetStateSource, machineId: string, ses
     online: state.machines.get(machineId)?.online,
     events: state.transcripts.get(sessionId) ?? [],
   });
-  return { mood: result.mood, text: petText(result.mood, result.verb, result.target), doneText: t("session.pet.done"), hideText: t("session.pet.hide"), dark };
+  return { mood: result.mood, activity: userActivity ?? state.userActivity ?? "idle", text: petText(result.mood, result.verb, result.target), doneText: t("session.pet.done"), hideText: t("session.pet.hide"), dark };
 }
 
 function petText(mood: PetMood, verb: ActivityVerb | undefined, target: string | undefined): string {
@@ -65,7 +69,13 @@ export function registerDesktopPetBridge(source: { getState(): DesktopPetStateSo
     const state = source.getState();
     const sessionId = identity.sessionId ?? state.activeSessionId ?? "";
     const machineId = identity.machineId ?? state.sessions.get(sessionId)?.machineId ?? "";
-    return petStateFor(state, machineId, sessionId, document.documentElement.classList.contains("dark"));
+    return petStateFor(
+      state,
+      machineId,
+      sessionId,
+      document.documentElement.classList.contains("dark"),
+      state.userActivity ?? pagePetActivity(),
+    );
   });
   register(PET_MOVE, (params, identity) => {
     const { dx, dy } = (params ?? {}) as { dx?: unknown; dy?: unknown };

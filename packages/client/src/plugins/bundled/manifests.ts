@@ -1,5 +1,7 @@
+import gameDesignManifest from "../../../../../plugins/game-design/manifest.json" with { type: "json" };
 /** `#bundled-plugins/manifests`: the manifests this build ships packages for. See `api.ts`. */
 import type { PluginManifestMsg } from "@cadre/protocol";
+import gameLibraryManifest from "../../../../../plugins/game-library/manifest.json" with { type: "json" };
 import coordinatorManifest from "../../../../../plugins/project-coordinator/manifest.json" with { type: "json" };
 import gameBuildManifest from "../../../../../plugins/game-build/manifest.json" with { type: "json" };
 import gameIdeasManifest from "../../../../../plugins/game-ideas/manifest.json" with { type: "json" };
@@ -13,6 +15,7 @@ import godotPlayManifest from "../../../../../plugins/godot-play/manifest.json" 
 import zeroThemeManifest from "../../../../../plugins/zero-theme/manifest.json" with { type: "json" };
 import gearZeroSyncManifest from "../../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
 import gearZeroHelpManifest from "../../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
+import tripoManifest from "../../../../../plugins/tripo/manifest.json" with { type: "json" };
 import gearZeroAssetsManifest from "../../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
 import gitPanelManifest from "../../../../../plugins/git-panel/manifest.json" with { type: "json" };
 import githubManifest from "../../../../../plugins/github/manifest.json" with { type: "json" };
@@ -32,7 +35,6 @@ import unrealFarmManifest from "../../../../../plugins/unreal-farm/manifest.json
 import type { BundledManifests } from "./api.js";
 
 export const BUNDLED_MANIFESTS: BundledManifests = [
-  coordinatorManifest,
   gameBuildManifest,
   gameIdeasManifest,
   assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, gamePreviewManifest, phoneCheckManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest, unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest, unrealFarmManifest,

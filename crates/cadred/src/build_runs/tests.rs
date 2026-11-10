@@ -21,7 +21,7 @@ pub(super) fn admission(root: &Path) -> Admission {
 
 fn fixture() -> (tempfile::TempDir, RunStore, Admission) {
     let dir = tempfile::tempdir().unwrap();
-    let store = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+    let store = RunStore::open_for_test(dir.path().join("custody"), Uuid::new_v4()).unwrap();
     let request = admission(&dir.path().join("project"));
     (dir, store, request)
 }
@@ -44,7 +44,7 @@ fn activate(store: &RunStore, request: Admission) -> Run {
 fn durable_reservation_is_idempotent_and_other_operation_cannot_take_the_project() {
     let (dir, store, request) = fixture();
     let run = store.reserve(request.clone()).unwrap();
-    let reopened = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+    let reopened = RunStore::open_for_test(dir.path().join("custody"), Uuid::new_v4()).unwrap();
     assert_eq!(reopened.reserve(request.clone()).unwrap(), run);
     let mut other = request.clone();
     other.operation_id = Uuid::new_v4();
@@ -253,7 +253,7 @@ fn crash_repair_retains_custody_and_repeated_recovery_never_grants_unknown_time(
     let run = store
         .change(run.fence(), Change::Checkpoint { active_ms: 50_000 })
         .unwrap();
-    let fresh = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+    let fresh = RunStore::open_for_test(dir.path().join("custody"), Uuid::new_v4()).unwrap();
     let repaired = fresh
         .recover_interrupted(run.runtime_owner)
         .unwrap()
@@ -299,9 +299,9 @@ fn crash_repair_retains_custody_and_repeated_recovery_never_grants_unknown_time(
 fn repair_is_scoped_to_the_reconciled_dead_runtime_and_leaves_other_daemons_work_intact() {
     let (dir, first, request) = fixture();
     let run_a = activate(&first, request);
-    let second = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+    let second = RunStore::open_for_test(dir.path().join("custody"), Uuid::new_v4()).unwrap();
     let run_b = activate(&second, admission(&dir.path().join("project-b")));
-    let third = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+    let third = RunStore::open_for_test(dir.path().join("custody"), Uuid::new_v4()).unwrap();
     let records = third.recover_interrupted(run_a.runtime_owner).unwrap();
     assert_eq!(
         records.iter().find(|run| run.id == run_b.id).unwrap(),
@@ -321,7 +321,7 @@ fn repair_is_scoped_to_the_reconciled_dead_runtime_and_leaves_other_daemons_work
 fn accepted_but_not_launched_commission_stays_reserved_to_the_same_run_after_crash() {
     let (dir, old, request) = fixture();
     let accepted = old.reserve(request.clone()).unwrap();
-    let fresh = RunStore::open(dir.path().join("custody"), Uuid::new_v4()).unwrap();
+    let fresh = RunStore::open_for_test(dir.path().join("custody"), Uuid::new_v4()).unwrap();
     let recovered = fresh
         .recover_interrupted(accepted.runtime_owner)
         .unwrap()
@@ -524,7 +524,7 @@ fn canonical_project_aliases_share_custody_and_linked_state_or_lock_is_refused()
     assert!(matches!(store.reserve(other), Err(Error::Occupied)));
     let authority = dir.path().join("custody");
     symlink(&authority, dir.path().join("linked-authority")).unwrap();
-    assert!(RunStore::open(dir.path().join("linked-authority"), Uuid::new_v4()).is_err());
+    assert!(RunStore::open_for_test(dir.path().join("linked-authority"), Uuid::new_v4()).is_err());
     for file in ["journal.json", "journal.lock"] {
         let target = authority.join(file);
         let saved = authority.join(format!("saved-{file}"));
@@ -568,7 +568,7 @@ fn failed_publication_retains_the_previous_document_and_no_usable_new_reservatio
 fn reservation_process_child() {
     let authority = std::env::var_os("CADRE_BUILD_CUSTODY_TEST_AUTHORITY").unwrap();
     let project = std::env::var_os("CADRE_BUILD_CUSTODY_TEST_PROJECT").unwrap();
-    let store = RunStore::open(authority, Uuid::new_v4()).unwrap();
+    let store = RunStore::open_for_test(authority, Uuid::new_v4()).unwrap();
     match store.reserve(admission(Path::new(&project))) {
         Ok(_) => println!("CUSTODY_WON"),
         Err(Error::Occupied) => println!("CUSTODY_OCCUPIED"),
@@ -622,7 +622,7 @@ fn clean_paused_recovery_requires_explicit_adoption_without_spending_or_losing_b
         .change(run.fence(), Change::Pause { active_ms: 80_000 })
         .unwrap();
     let replacement_owner = Uuid::new_v4();
-    let fresh = RunStore::open(dir.path().join("custody"), replacement_owner).unwrap();
+    let fresh = RunStore::open_for_test(dir.path().join("custody"), replacement_owner).unwrap();
     assert_eq!(
         fresh.recover_interrupted(paused.runtime_owner).unwrap(),
         vec![paused.clone()]

@@ -110,10 +110,12 @@ pub fn is_relay_connection(connection_id: &str) -> bool {
 #[must_use]
 pub(crate) fn is_session_write(command: &ClientCommand) -> bool {
     match command {
+        ClientCommand::SessionContext(cmd) => cmd.action != cadre_protocol::generated::SessionContextAction::Read,
         ClientCommand::SessionSpawn(_)
         // It starts an agent. Refused at the door with the others below only when `handle` says
         // so; like a spawn it answers its own refusals, carrying the `requestId`.
         | ClientCommand::SessionBranch(_)
+        | ClientCommand::SessionRewind(_)
         | ClientCommand::SessionSetModel(_)
         | ClientCommand::SessionResume(_)
         | ClientCommand::SessionSetPermissionMode(_)
@@ -158,12 +160,14 @@ fn command_session_id(command: &ClientCommand) -> Option<String> {
     let id = match command {
         ClientCommand::SessionSetModel(c) => &c.session_id,
         ClientCommand::SessionResume(c) => &c.session_id,
+        ClientCommand::SessionRewind(c) => &c.session_id,
         ClientCommand::SessionSetPermissionMode(c) => &c.session_id,
         ClientCommand::SessionRebind(c) => &c.session_id,
         ClientCommand::SessionInput(c) => &c.session_id,
         ClientCommand::SessionInterrupt(c) => &c.session_id,
         ClientCommand::SessionSubagentStop(c) => &c.session_id,
         ClientCommand::SessionSubagentBackground(c) => &c.session_id,
+        ClientCommand::SessionContext(c) => &c.session_id,
         ClientCommand::SessionMcpRefresh(c) => &c.session_id,
         ClientCommand::SessionQueueRemove(c) => &c.session_id,
         ClientCommand::SessionQueueClear(c) => &c.session_id,
@@ -222,6 +226,7 @@ impl ReplyContext {
 
 type Clock = Arc<dyn Fn() -> String + Send + Sync>;
 type IdGen = Arc<dyn Fn() -> String + Send + Sync>;
+type ProviderRefusal = Arc<dyn Fn(Vendor) -> Option<String> + Send + Sync>;
 
 /// What one connection's reply channel can do **beyond** delivering a `DaemonEvent`.
 ///
@@ -272,7 +277,11 @@ pub struct PtyTuning {
 
 /// Everything injected. Held behind an `Arc` so a timer callback can read it without the state lock.
 pub struct Deps {
+    /// Native-only adapter acceptance observer; never fed from public DaemonEvent.
+    pub input_observer: Option<Arc<dyn crate::input_provenance::InputObserver>>,
     pub registry: Arc<AdapterRegistry>,
+    /// A live plugin decision, distinct from CLI availability. Absent for embedders without plugins.
+    pub provider_refusal: Option<ProviderRefusal>,
     pub now: Clock,
     pub new_id: IdGen,
     /// A *separate* generator from `new_id` on purpose: a conversation id and a session id name
@@ -455,6 +464,8 @@ impl Deps {
     pub fn new(registry: Arc<AdapterRegistry>) -> Self {
         Self {
             registry,
+            input_observer: None,
+            provider_refusal: None,
             now: Arc::new(|| {
                 chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
             }),
@@ -551,6 +562,8 @@ pub(crate) struct Inner {
     /// Reads a branch's source transcript (#1027). Late-bound: see
     /// [`crate::branch::BranchSource`].
     pub(crate) branch_source: RwLock<Option<Arc<dyn crate::branch::BranchSource>>>,
+    pub(crate) file_launch_gate: Arc<tokio::sync::RwLock<()>>,
+    pub(crate) file_checkpoints: RwLock<Option<Arc<dyn crate::rewind_files::FileCheckpoints>>>,
     pub(crate) deps: Arc<Deps>,
 }
 
@@ -949,6 +962,8 @@ impl SessionManager {
             archiver_starts: Mutex::new(HashMap::new()),
             disk_commands: crate::disk_commands::DiskCommandCache::new(deps.vendor_home.clone()),
             branch_source: RwLock::new(None),
+            file_launch_gate: Arc::new(tokio::sync::RwLock::new(())),
+            file_checkpoints: RwLock::new(None),
             deps,
         });
         Self { inner }
@@ -993,6 +1008,22 @@ impl SessionManager {
     /// happened or failed by the time this resolves) and it is the reason the tests in this crate
     /// assert directly rather than sleeping.
     pub async fn handle(&self, command: ClientCommand, ctx: &ReplyContext) {
+        if is_session_write(&command) {
+            if let Some(id) = command_session_id(&command) {
+                let vendor = self
+                    .inner
+                    .with_state(|state| state.summaries.get(&id).map(|s| s.vendor));
+                if let Some(reason) = vendor.and_then(|vendor| self.provider_refusal(vendor)) {
+                    let answers = match &command {
+                        ClientCommand::SessionInput(cmd) => Some(cmd.client_msg_id.as_str()),
+                        _ => None,
+                    };
+                    self.inner
+                        .with_state(|state| state.reply_error(ctx, &id, &reason, answers));
+                    return;
+                }
+            }
+        }
         /*
           **A relay principal this machine does not name may change nothing** (issue #867).
 
@@ -1009,12 +1040,33 @@ impl SessionManager {
         if is_session_write(&command)
             && !matches!(
                 command,
-                ClientCommand::SessionSpawn(_) | ClientCommand::SessionBranch(_)
+                ClientCommand::SessionSpawn(_)
+                    | ClientCommand::SessionBranch(_)
+                    | ClientCommand::SessionRewind(_)
             )
             && matches!(self.relay_machine_role(ctx), Some(None))
         {
             let session_id = command_session_id(&command).unwrap_or_default();
             self.inner.with_state(|state| {
+                if let ClientCommand::SessionContext(cmd) = &command {
+                    state.reply(
+                        ctx,
+                        DaemonEvent::SessionContextResult(
+                            cadre_protocol::generated::SessionContextResult {
+                                r#type: cadre_protocol::generated::SessionContextResult::TYPE
+                                    .into(),
+                                request_id: cmd.request_id.clone(),
+                                session_id: cmd.session_id.clone(),
+                                ok: false,
+                                can_compact: false,
+                                can_read_quota: false,
+                                quota: None,
+                                error: Some("this machine is not shared with you".into()),
+                            },
+                        ),
+                    );
+                    return;
+                }
                 state.reply_error(
                     ctx,
                     &session_id,
@@ -1029,6 +1081,7 @@ impl SessionManager {
             // "Branch in new chat" (#1027). See `crate::branch` for both gates.
             ClientCommand::SessionBranch(cmd) => self.branch(cmd, ctx).await,
             ClientCommand::SessionBranchExport(cmd) => self.branch_export(cmd, ctx).await,
+            ClientCommand::SessionRewind(cmd) => self.rewind(cmd, ctx).await,
             // The narrow T0 front door: same machinery, with the tier ceiling pinned at "no
             // restart". An adapter that cannot change model in place therefore produces a *reported*
             // T1 rather than a silent process restart (§4.2).
@@ -1041,6 +1094,7 @@ impl SessionManager {
                     model: Some(cmd.model.clone()),
                     vendor: None,
                     mode: None,
+                    profile_id: None,
                     permission_mode: None,
                     endpoint: None,
                     mcp_servers: None,
@@ -1104,6 +1158,7 @@ impl SessionManager {
             ClientCommand::SessionSubagentBackground(cmd) => {
                 self.subagent_background(cmd, ctx).await;
             }
+            ClientCommand::SessionContext(cmd) => self.context_control(cmd, ctx).await,
             ClientCommand::SessionMcpRefresh(cmd) => self.refresh_mcp(cmd, ctx).await,
             ClientCommand::SessionQueueRemove(cmd) => self.queue_remove(cmd, ctx).await,
             ClientCommand::SessionQueueClear(cmd) => self.queue_clear(cmd, ctx).await,
@@ -1390,6 +1445,26 @@ impl SessionManager {
         self.inner.with_state(State::publishable_all)
     }
 
+    /// Whether this daemon is currently executing an agent turn. Idle bindings, read-only
+    /// mirrors and turns waiting for a person do not count. Uses the lifecycle reducer, not
+    /// transcript timestamps or whether a window happens to be open.
+    #[must_use]
+    pub fn has_active_work(&self) -> bool {
+        let state = self.inner.state.lock().unwrap();
+        let active = state.sessions.values().any(|session| {
+            state.executes(&session.session_id)
+                && state
+                    .summaries
+                    .get(&session.session_id)
+                    .is_some_and(|summary| {
+                        summary.status == cadre_protocol::generated::SessionStatus::Running
+                    })
+                && *session.lifecycle.state()
+                    == cadre_protocol::generated::SessionActivityState::Running
+        });
+        active
+    }
+
     #[must_use]
     pub fn list_session_summaries_for(&self, binding_id: &str) -> Vec<SessionSummary> {
         self.inner.with_state(|state| {
@@ -1505,6 +1580,15 @@ impl SessionManager {
     #[must_use]
     pub fn state_of(&self, session_id: &str) -> SessionState {
         self.inner.with_state(|state| state.state_of(session_id))
+    }
+
+    /// The current plugin decision; CLI discovery is intentionally a separate question.
+    pub fn provider_refusal(&self, vendor: Vendor) -> Option<String> {
+        self.inner
+            .deps
+            .provider_refusal
+            .as_ref()
+            .and_then(|read| read(vendor))
     }
 
     /// True if a transcript with this id should NOT be discovered: CADRE spawned the process writing
@@ -1637,6 +1721,12 @@ impl SessionManager {
                 .as_ref()
                 .and_then(|identity| self.machine_role_for(&identity.user_id)),
         )
+    }
+
+    /// Native coding-provider accounts are the machine owner's capability, independently of
+    /// session ownership or the local-only plugin/computer-use permit.
+    pub(crate) fn native_account_permit(&self, ctx: &ReplyContext) -> bool {
+        ctx.local || self.relay_machine_role(ctx) == Some(Some(Role::Owner))
     }
 
     /// 3R: this machine's owner, as the relay reports it — the forwarder's `GET

@@ -7,7 +7,8 @@
     "frontendDist": "../dist",
     "devUrl": "http://localhost:3000",
     "beforeDevCommand": "pnpm --filter @cadre/client dev",
-    "beforeBuildCommand": "pnpm --filter @cadre/client build && pnpm --filter @cadre/client build:sidecar"
+    "beforeBuildCommand": "pnpm --filter @cadre/client build && pnpm --filter @cadre/client build:sidecar",
+    "beforeBundleCommand": "node scripts/check-core-plugin-bundles.mjs"
   },
   "app": {
     "windows": [
@@ -34,6 +35,7 @@
     "resources": {
       "plugin-bundles/": "plugin-bundles/",
       "claude-host/": "claude-host/",
+      "sandbox-runtime/": "sandbox-runtime/",
       "../../../THIRD_PARTY_NOTICES": "THIRD_PARTY_NOTICES"
     },
     "macOS": {

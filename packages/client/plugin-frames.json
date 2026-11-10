@@ -92,6 +92,26 @@
     "entry": "unreal-datatable.html",
     "package": "@cadre/unreal-datatable-plugin"
   },
+  "cadre.game-library.editor": {
+    "plugin": "cadre.game-library",
+    "entry": "game-library.html",
+    "package": "@cadre/game-library-plugin"
+  },
+  "cadre.game-design.editor": {
+    "plugin": "cadre.game-design",
+    "entry": "game-design.html",
+    "package": "@cadre/game-design-plugin"
+  },
+  "cadre.game-design.assets": {
+    "plugin": "cadre.game-design",
+    "entry": "game-assets.html",
+    "package": "@cadre/game-design-plugin"
+  },
+  "cadre.game-design.toolbox": {
+    "plugin": "cadre.game-design",
+    "entry": "toolbox.html",
+    "package": "@cadre/game-design-plugin"
+  },
   "cadre.game-preview.editor": {
     "plugin": "cadre.game-preview",
     "entry": "game-preview.html",

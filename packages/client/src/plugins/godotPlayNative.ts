@@ -9,6 +9,8 @@ export interface GodotNativeApi {
   viewport(runId: string, rect: GodotPlayViewport): Promise<void>;
   detach(runId: string): Promise<void>;
   onError(listener: (event: { runId: string; message: string }) => void): Promise<() => void>;
+  /** Optional preview-only resource telemetry; Godot play does not expose this surface. */
+  telemetry?(runId: string): Promise<unknown>;
 }
 
 export const tauriGodotNative: GodotNativeApi = {

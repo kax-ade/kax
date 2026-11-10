@@ -100,6 +100,7 @@ describe("explicit Game Preview builds",()=>{
     expect(f.native.attach).not.toHaveBeenCalled();f.setBuild(status("ready"));
     await f.handle("host.build.poll");
     expect(await f.handle("host.build.finish")).toMatchObject({result:{ok:true,value:{run:{id:runId},native:"attaching"}}});
+    expect(f.frame.captureBinding).toMatchObject({runId,revision:capture.revision,directory:source.directory,entry:source.entry});
     expect(f.call).toHaveBeenCalledWith(identity,"build.finish",{buildId:token,replaceRunId:null});
     await vi.waitFor(()=>expect(f.native.attach).toHaveBeenCalledWith({machineId:"mac",sessionId:"chat",instanceId:"tab",runId}));
   });

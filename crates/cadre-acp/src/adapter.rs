@@ -236,7 +236,7 @@ impl AgentAdapter for GeminiAcpAdapter {
         }
         // Not the SDK's `AcpAgent`, which spawns with a `Command` of its own: on macOS that hands
         // the agent any socket another thread is halfway through creating (#1532).
-        let agent = crate::process::AgentProcess::new(config);
+        let agent = crate::process::AgentProcess::new(config).with_cwd(&opts.cwd);
 
         // This agent's own slash commands, filled by `available_commands_update` — which an ACP
         // agent may send at any time and more than once, unlike claude's one-shot handshake.

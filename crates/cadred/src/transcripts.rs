@@ -31,8 +31,41 @@ use cadre_protocol::generated::Vendor;
 
 /// Both halves, on one type: they answer about the same directory layout, and splitting them would
 /// be two places to update when a vendor moves its files.
-#[derive(Debug, Clone, Copy)]
-pub struct VendorTranscripts;
+#[derive(Debug, Clone, Default)]
+pub struct VendorTranscripts {
+    accounts: Option<crate::provider_accounts::ProviderAccounts>,
+}
+
+impl VendorTranscripts {
+    #[must_use]
+    pub fn new(state_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            accounts: Some(crate::provider_accounts::ProviderAccounts::new(state_dir)),
+        }
+    }
+
+    fn root(
+        &self,
+        vendor: Vendor,
+        session_id: Option<&str>,
+        native_id: Option<&str>,
+    ) -> Option<PathBuf> {
+        let home = self
+            .accounts
+            .as_ref()
+            .map(|accounts| accounts.transcript_home(vendor, session_id, native_id))
+            .transpose()
+            .ok()?
+            .flatten();
+        match (vendor, home) {
+            (Vendor::Claude, Some(home)) => Some(home.join("projects")),
+            (Vendor::Codex, Some(home)) => Some(home.join("sessions")),
+            (Vendor::Claude, None) => Some(crate::mirror::claude_projects_root()),
+            (Vendor::Codex, None) => Some(crate::mirror::codex_sessions_root()),
+            _ => None,
+        }
+    }
+}
 
 /// Which on-disk transcript convention a vendor writes.
 ///
@@ -77,8 +110,14 @@ impl cadre_daemon::LocateTranscript for VendorTranscripts {
         // need not write a transcript file, so there is no directory to walk and no filename
         // convention to test. See D12 — this is the same fact that makes take-over unsupported.
         let (root, layout) = match vendor {
-            Vendor::Claude => (crate::mirror::claude_projects_root(), Layout::Claude),
-            Vendor::Codex => (crate::mirror::codex_sessions_root(), Layout::Codex),
+            Vendor::Claude => (
+                self.root(vendor, Some(session_id), vendor_session_id)?,
+                Layout::Claude,
+            ),
+            Vendor::Codex => (
+                self.root(vendor, Some(session_id), vendor_session_id)?,
+                Layout::Codex,
+            ),
             Vendor::Gemini => return None,
         };
         for path in jsonl_files(&root) {
@@ -104,9 +143,16 @@ impl cadre_daemon::LocateTranscript for VendorTranscripts {
 
 impl cadre_daemon::VendorTranscriptPath for VendorTranscripts {
     fn path_for(&self, vendor: Vendor, native_session_id: &str, cwd: &str) -> Option<PathBuf> {
+        if native_session_id.is_empty()
+            || native_session_id.len() > 512
+            || native_session_id.contains(['/', '\\'])
+            || matches!(native_session_id, "." | "..")
+        {
+            return None;
+        }
         match vendor {
             Vendor::Claude => Some(
-                crate::mirror::claude_projects_root()
+                self.root(vendor, None, Some(native_session_id))?
                     .join(claude_project_hash_for(cwd))
                     .join(format!("{native_session_id}.jsonl")),
             ),
@@ -147,7 +193,70 @@ fn jsonl_files(root: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadre_daemon::VendorTranscriptPath as _;
+    use cadre_daemon::{LocateTranscript as _, VendorTranscriptPath as _};
+
+    #[tokio::test]
+    async fn transcript_lookup_and_restoration_follow_the_pin_after_selection_changes() {
+        let dir = tempfile::tempdir().expect("scratch");
+        let state = dir.path().join("state");
+        let store = crate::provider_accounts::ProviderAccounts::new(&state);
+        let locator = VendorTranscripts::new(&state);
+        let ambient = dir.path().join("ambient");
+        std::fs::create_dir(&ambient).expect("ambient");
+        let native = "a1b2c3d4-1234-4567-890a-123456789abc";
+        for vendor in [Vendor::Claude, Vendor::Codex] {
+            let a = store.create(vendor, "Work").expect("A");
+            let b = store.create(vendor, "Personal").expect("B");
+            store.select(vendor, Some(&a.id)).expect("select A");
+            let first = store
+                .prepare(vendor, "chat", None, &ambient, true, true)
+                .expect("pin A");
+            store.bind_native(&first, native).expect("native pin");
+            store.select(vendor, Some(&b.id)).expect("select B");
+            let second = store
+                .prepare(vendor, "other", None, &ambient, true, true)
+                .expect("pin B");
+            let relative = if vendor == Vendor::Claude {
+                format!("projects/-repo/{native}.jsonl")
+            } else {
+                format!("sessions/2026/11/06/rollout-2026-11-06T12-00-00-{native}.jsonl")
+            };
+            let text = if vendor == Vendor::Claude {
+                format!("{{\"type\":\"user\",\"sessionId\":\"{native}\",\"cwd\":\"/repo\"}}\n")
+            } else {
+                "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/repo\"}}\n".to_owned()
+            };
+            for home in [&first.home, &second.home] {
+                let path = home.join(&relative);
+                std::fs::create_dir_all(path.parent().expect("parent")).expect("parents");
+                std::fs::write(path, &text).expect("transcript");
+            }
+            store.retire(vendor, &a.id).expect("retire A");
+            assert_eq!(
+                locator.locate(vendor, "chat", Some(native)).await,
+                Some(first.home.join(&relative))
+            );
+            if vendor == Vendor::Claude {
+                assert_eq!(
+                    locator.path_for(vendor, native, "/repo"),
+                    Some(first.home.join(&relative))
+                );
+            }
+            // A missing pinned home never sends history to the account currently selected.
+            std::fs::remove_dir_all(&first.home).expect("remove A");
+            assert_eq!(locator.locate(vendor, "chat", Some(native)).await, None);
+            assert_eq!(locator.path_for(vendor, native, "/repo"), None);
+        }
+    }
+
+    #[test]
+    fn restoration_rejects_native_ids_that_escape_the_project_directory() {
+        for id in ["", "..", "../outside", "folder/name", "folder\\name"] {
+            assert!(VendorTranscripts::default()
+                .path_for(Vendor::Claude, id, "/repo")
+                .is_none());
+        }
+    }
 
     #[test]
     fn a_windows_cwd_becomes_claudes_project_directory_name() {
@@ -163,10 +272,10 @@ mod tests {
     #[test]
     fn codex_has_no_computable_transcript_path() {
         assert_eq!(
-            VendorTranscripts.path_for(Vendor::Codex, "abc", "/tmp"),
+            VendorTranscripts::default().path_for(Vendor::Codex, "abc", "/tmp"),
             None
         );
-        let claude = VendorTranscripts
+        let claude = VendorTranscripts::default()
             .path_for(Vendor::Claude, "abc", "/tmp")
             .expect("claude path");
         assert!(

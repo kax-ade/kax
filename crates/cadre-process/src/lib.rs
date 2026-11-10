@@ -47,6 +47,12 @@
 
 use std::ffi::OsStr;
 
+pub mod sandbox;
+
+#[cfg(windows)]
+#[allow(unsafe_code)] // Native job ownership stays in this process-boundary crate.
+pub mod reply_command;
+
 /// `std::process::Command::new(program)`, plus the hook described in the [crate docs](crate).
 #[must_use]
 // The one sanctioned call: this function is what `crates/clippy.toml` points everyone else at.
@@ -64,62 +70,42 @@ pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
     tokio::process::Command::from(command(program))
 }
 
-/// Start in an already retained macOS directory, including after its pathname
-/// is renamed or replaced. Later `current_dir` calls do not override this hook.
-/// The descriptor is closed on exec and is never handed to the new program.
+/// Resource caps applied only in the forked child on macOS, before execution.
+/// These are execution limits, not an operating-system sandbox.
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code)] // pre_exec and fchdir are isolated here for safe callers.
-pub fn tokio_command_in_directory(
-    program: impl AsRef<OsStr>,
-    directory: &std::fs::File,
-) -> std::io::Result<tokio::process::Command> {
-    use std::os::{fd::AsRawFd, unix::process::CommandExt};
-    let pinned = directory.try_clone()?;
-    let mut command = command(program);
-    // SAFETY: the cloned File owns a CLOEXEC descriptor, preserved by the
-    // earlier inherited-descriptor scrub and closed by exec. The hook captures
-    // ownership in the parent and runs only fchdir in the child; no allocation,
-    // locks or pathname lookup occurs between fork and exec.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::fchdir(pinned.as_raw_fd()) == 0 {
-                Ok(())
-            } else {
-                Err(std::io::Error::last_os_error())
-            }
-        });
-    }
-    Ok(tokio::process::Command::from(command))
+#[derive(Clone, Copy)]
+pub struct ChildResourceLimits {
+    pub cpu_seconds: u64,
+    pub file_bytes: u64,
+    pub open_files: u64,
 }
 
-/// Intentionally retain owned custody files in one macOS child. The ordinary
-/// descriptor scrub runs first; only these cloned CLOEXEC files are then made
-/// inheritable, without exposing a fork race in the parent. The child must keep
-/// them open for the full lifetime of the resource they guard.
+/// Add child resource caps while retaining [`command`]'s descriptor custody.
+/// A refused limit makes spawning fail; the parent's limits are never changed.
 #[cfg(target_os = "macos")]
-#[allow(unsafe_code)] // Only fcntl runs in the child; ownership remains in the hook.
-pub fn inherit_custody_files(
-    command: &mut tokio::process::Command,
-    files: &[&std::fs::File],
-) -> std::io::Result<()> {
-    use std::os::{fd::AsRawFd, unix::process::CommandExt};
-    let retained: Vec<_> = files
-        .iter()
-        .map(|file| file.try_clone())
-        .collect::<std::io::Result<_>>()?;
-    // SAFETY: descriptors remain owned by the hook until spawn. Iterating the
-    // already allocated vector and calling fcntl is async-signal-safe.
+#[allow(unsafe_code)] // pre_exec is confined to this process-construction crate.
+pub fn set_child_resource_limits(command: &mut std::process::Command, limits: ChildResourceLimits) {
+    use std::os::unix::process::CommandExt as _;
+    // SAFETY: the hook captures integers, allocates nothing, takes no locks and
+    // calls only the async-signal-safe setrlimit syscall in the forked child.
     unsafe {
-        command.as_std_mut().pre_exec(move || {
-            for file in &retained {
-                if libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+        command.pre_exec(move || {
+            for (resource, limit) in [
+                (libc::RLIMIT_CPU, limits.cpu_seconds),
+                (libc::RLIMIT_FSIZE, limits.file_bytes),
+                (libc::RLIMIT_NOFILE, limits.open_files),
+            ] {
+                let value = libc::rlimit {
+                    rlim_cur: limit,
+                    rlim_max: limit,
+                };
+                if libc::setrlimit(resource, &value) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
             }
             Ok(())
         });
     }
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]

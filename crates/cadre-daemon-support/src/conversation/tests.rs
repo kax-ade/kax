@@ -16,6 +16,7 @@ fn spec(mode: SessionMode) -> BindingSpec {
         vendor: Vendor::Claude,
         mode,
         model: None,
+        profile_id: None,
         // Never persisted -- see the read in `store.rs` for why an awakened binding starts asking.
         permission_mode: None,
         endpoint: None,
@@ -126,13 +127,29 @@ async fn round_trips_a_pty_bindings_terminal_size() {
     let binding = BindingSpec {
         cols: Some(120),
         rows: Some(40),
+        profile_id: Some("work".into()),
         ..spec(SessionMode::Pty)
     };
     store
         .open_binding("c-1", binding.clone(), "T1")
         .await
         .unwrap();
-    assert_eq!(store.live_binding("c-1").await.unwrap(), Some(binding));
+    assert_eq!(
+        store.live_binding("c-1").await.unwrap(),
+        Some(binding.clone())
+    );
+    assert_eq!(
+        store
+            .binding_history("c-1")
+            .await
+            .unwrap()
+            .last()
+            .unwrap()
+            .spec
+            .profile_id
+            .as_deref(),
+        Some("work")
+    );
 }
 
 /// **new.** The same rule as the test below, for the column that was missed by it.
@@ -297,6 +314,7 @@ async fn reads_session_meta_back_in_the_order_it_was_written() {
         branched_from: None,
         pending_branch_seed: None,
         suspension: None,
+        rewind_ledger: None,
     };
     store
         .save(&[row("z", "T1"), row("a", "T2"), row("m", "T1")])
@@ -361,6 +379,7 @@ async fn upgrades_a_database_written_before_session_meta_existed() {
             branched_from: Some(r#"{"sessionId":"src"}"#.into()),
             pending_branch_seed: Some("frozen handover history".into()),
             suspension: None,
+            rewind_ledger: None,
         }])
         .await
         .unwrap();
@@ -1609,5 +1628,34 @@ async fn a_turn_attribution_is_read_back_after_a_restart_and_pruned_oldest_first
         vec![row("b"), row("c")],
         "the oldest row is the one the cap dropped"
     );
+    reopened.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn upgrades_an_existing_session_meta_table_and_retains_rewind_recovery_after_reopen() {
+    use crate::session_meta::SessionMetaStore;
+    let dir = TempDir::new("cadre-rewind-meta-upgrade");
+    let path = dir.join("cadre.db");
+    {
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy.execute_batch("CREATE TABLE session_meta (
+            session_id TEXT PRIMARY KEY, name TEXT, done INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL, kept INTEGER NOT NULL DEFAULT 0,
+            branched_from TEXT, pending_branch_seed TEXT, suspension TEXT);
+            INSERT INTO session_meta VALUES ('source', 'source title', 0, 'T1', 0, NULL, NULL, NULL);").unwrap();
+    }
+    let store = SqliteConversationStore::new(&path);
+    let mut rows = store.load().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].rewind_ledger.is_none());
+    let ledger =
+        r#"{"generation":1,"operations":[{"requestId":"op","recovery":{"prompt":"unsent"}}]}"#;
+    rows[0].rewind_ledger = Some(ledger.into());
+    store.save(&rows).await.unwrap();
+    store.close().await.unwrap();
+    let reopened = SqliteConversationStore::new(&path);
+    let loaded = reopened.load().await.unwrap();
+    assert_eq!(loaded, rows);
+    assert_eq!(loaded[0].rewind_ledger.as_deref(), Some(ledger));
     reopened.close().await.unwrap();
 }

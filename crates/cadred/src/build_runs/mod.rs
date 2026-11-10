@@ -1,6 +1,8 @@
 //! Durable custody prerequisite for coordinated builds. Nothing registers this library with a
 //! command, starts a process, verifies a game, or interprets stored metadata as execution proof.
 //! Production callers must share one OS-user-wide authority independent of daemon state roots.
+//! Public construction currently requires Unix directory synchronization. Windows refuses;
+//! its test-only state-machine constructor establishes no machine-crash durability.
 
 mod clock;
 mod store;

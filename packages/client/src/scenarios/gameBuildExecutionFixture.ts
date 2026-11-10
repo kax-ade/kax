@@ -36,7 +36,17 @@ export function installGameBuildExecutionFixture(): void {
     if (method === "run.list") return { ok: true, value: [{ id: run.id, title: run.request.title, revision: run.revision, phase: run.phase, message: run.message, workedMs: run.workedMs, totalMs: run.request.totalMs }] };
     if (method === "run.read") return { ok: true, value: structuredClone(run) };
     if ((params as { revision?: number }).revision !== run.revision) return { ok: false, error: { message: "Refresh to load the latest run" } };
-    if (method === "run.land") { run.phase = "closed"; run.landed = commit; run.message = "Exact checked integration landed by guarded fast-forward. Gameplay and visual judge scores remain unmeasured."; }
+    if (method === "run.repair") {
+      run.phase = "paused"; run.message = "Exact-parent landing merge retained; original project is unchanged.";
+      run.landingRepairs = [{ operationId: (params as { operationId: string }).operationId, source: commit,
+        destination: "e".repeat(40), destinationBranch: "refs/heads/main", stage: "prepared", thread: { worktree: "/games/worktrees/landing-repair", phase: "ready" } }];
+    }
+    else if (method === "run.acceptRepair") {
+      run.landingRepairs![0].stage = "accepted"; run.landingRepairs![0].result = "f".repeat(40);
+      run.review = undefined; run.reviewedCommit = undefined;
+      run.message = "Owner accepted committed repair; fresh lead review and all checks still required.";
+    }
+    else if (method === "run.land") { run.phase = "closed"; run.landed = commit; run.message = "Exact checked integration landed by guarded fast-forward. Gameplay and visual judge scores remain unmeasured."; }
     else if (method === "run.stop") { run.phase = "paused"; run.message = "Clean pause with settled writers"; }
     else return { ok: false, error: { message: "This browser fixture does not execute native workers" } };
     run.revision++; return { ok: true, value: structuredClone(run) };
