@@ -862,7 +862,6 @@ dependencies = [
  "rustix",
  "rustls-pki-types",
  "same-file",
- "security-framework",
  "semver",
  "serde",
  "serde_json",
