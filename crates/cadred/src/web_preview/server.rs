@@ -21,6 +21,7 @@ const MAX_CONNECTIONS: usize = 8;
 /// authenticated connection's lifecycle may refresh its lease; HTTP traffic
 /// never does. Drop or `stop` cancels the listener and all request tasks.
 pub struct StaticPreview {
+    capture: Arc<Capture>,
     url: String,
     info: CaptureInfo,
     touched: Arc<Mutex<Instant>>,
@@ -30,6 +31,7 @@ pub struct StaticPreview {
 
 impl StaticPreview {
     pub async fn start(capture: Capture) -> io::Result<Self> {
+        let capture = Arc::new(capture);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let address = listener.local_addr()?;
         let prefix = format!("/{}/", uuid::Uuid::new_v4().simple());
@@ -45,13 +47,14 @@ impl StaticPreview {
         let (cancelled, receiver) = watch::channel(false);
         let task = tokio::spawn(serve(
             listener,
-            capture,
+            capture.clone(),
             address,
             prefix,
             touched.clone(),
             receiver,
         ));
         Ok(Self {
+            capture,
             url,
             info,
             touched,
@@ -67,6 +70,10 @@ impl StaticPreview {
     }
     pub fn info(&self) -> &CaptureInfo {
         &self.info
+    }
+
+    pub(super) fn capture(&self) -> Arc<Capture> {
+        self.capture.clone()
     }
 
     /// Never revives an expired run, even before the next expiry sweep.
@@ -105,13 +112,12 @@ impl Drop for StaticPreview {
 
 async fn serve(
     listener: TcpListener,
-    capture: Capture,
+    capture: Arc<Capture>,
     address: SocketAddr,
     prefix: String,
     touched: Arc<Mutex<Instant>>,
     mut cancelled: watch::Receiver<bool>,
 ) {
-    let capture = Arc::new(capture);
     let prefix: Arc<str> = prefix.into();
     let mut tasks = JoinSet::new();
     let mut sweep = tokio::time::interval(Duration::from_millis(100));
@@ -274,13 +280,38 @@ fn parse(bytes: &[u8], address: SocketAddr, prefix: &str) -> io::Result<Option<R
 }
 
 async fn respond(
-    mut stream: TcpStream,
+    stream: TcpStream,
     capture: &Capture,
     address: SocketAddr,
     prefix: &str,
 ) -> io::Result<()> {
-    let mut bytes = Vec::with_capacity(2048);
+    respond_with_bytes(
+        stream,
+        capture,
+        address,
+        prefix,
+        Vec::with_capacity(2048),
+        false,
+    )
+    .await
+}
+
+pub(super) async fn respond_with_bytes(
+    mut stream: TcpStream,
+    capture: &Capture,
+    address: SocketAddr,
+    prefix: &str,
+    mut bytes: Vec<u8>,
+    phone: bool,
+) -> io::Result<()> {
     let request = loop {
+        if !bytes.is_empty() {
+            match parse(&bytes, address, prefix) {
+                Ok(Some(request)) => break request,
+                Ok(None) => {}
+                Err(_) => return empty(&mut stream, 400, "Bad Request", "").await,
+            }
+        }
         let mut chunk = [0; 2048];
         let count = stream.read(&mut chunk).await?;
         if count == 0 {
@@ -350,7 +381,12 @@ async fn respond(
     } else {
         String::new()
     };
-    let headers = format!("HTTP/1.1 {status} {reason}\r\nContent-Length: {length}\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\n{range}{}\r\n", mime(&request.path), security_headers());
+    let security = if phone {
+        phone_security_headers()
+    } else {
+        security_headers().into()
+    };
+    let headers = format!("HTTP/1.1 {status} {reason}\r\nContent-Length: {length}\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\n{range}{security}\r\n", mime(&request.path));
     stream.write_all(headers.as_bytes()).await?;
     if !request.head && length > 0 {
         let mut file = tokio::fs::File::from_std(capture.open(asset)?);
@@ -381,8 +417,17 @@ async fn empty(stream: &mut TcpStream, status: u16, reason: &str, extra: &str) -
     stream.shutdown().await
 }
 
-fn security_headers() -> &'static str {
+pub(super) fn security_headers() -> &'static str {
     "Connection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nCross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\nPermissions-Policy: camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), serial=()\r\nContent-Security-Policy: default-src 'none'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n"
+}
+
+pub(super) fn phone_security_headers() -> String {
+    security_headers()
+        .replace("X-Frame-Options: DENY", "X-Frame-Options: SAMEORIGIN")
+        .replace(
+            "frame-ancestors 'none'",
+            "frame-src 'self'; frame-ancestors 'self'",
+        )
 }
 
 fn byte_range(value: &str, size: u64) -> io::Result<(u64, u64)> {
