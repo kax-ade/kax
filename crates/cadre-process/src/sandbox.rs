@@ -296,6 +296,7 @@ fn windows_readiness(runtime: &Path) -> (bool, Option<String>) {
     )
 }
 
+#[cfg(any(windows, test))]
 fn sandbox_network_ready(user_ready: bool, wfp_state: &str) -> bool {
     user_ready && wfp_state == "installed"
 }
