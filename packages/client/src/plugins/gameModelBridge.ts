@@ -4,7 +4,7 @@ import { requirePluginHostRuntime } from "./hostRuntime.js";
 
 /** The viewer's narrow access to the existing Game Design file service. */
 export function registerGameModelBridge(): () => void {
-  const disposers = ["model.read", "model.apply", "model.rollback"].map(method =>
+  const disposers = ["model.read", "model.apply", "model.replace", "model.rollback"].map(method =>
     registerMachinePluginBridgeMethod("cadre.3d-previewer", "cadre.3d-previewer.editor", method, {
       requiresWrite: method !== "model.read",
       effect: method === "model.read" ? "read" : "confirm",
