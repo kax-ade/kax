@@ -3,16 +3,22 @@ import { z } from "../zod.js";
 export const EVIDENCE_LIMITS = Object.freeze({
   sourceBytes: 16 * 1024 * 1024, sourceAxis: 8192, sourcePixels: 16_000_000,
   imageBytes: 4 * 1024 * 1024, imageAxis: 2048,
-  thumbnailBytes: 512 * 1024, thumbnailAxis: 512,
+  thumbnailBytes: 512 * 1024, thumbnailAxis: 960,
   attachments: 4, attachmentBytes: 16 * 1024 * 1024,
   text: 8192, metadataBytes: 128 * 1024, quotedBytes: 16 * 1024,
-  storageBytes: 64 * 1024 * 1024, historyBytes: 32 * 1024 * 1024,
-  historyFrames: 24, historyMs: 12_000, historySurfaces: 32, historyPins: 128, sampleIntervalMs: 500,
+  storageBytes: 64 * 1024 * 1024, historyBytes: 48 * 1024 * 1024,
+  historyFrames: 150, historySurfaces: 32, historyPins: 128, sampleIntervalMs: 66,
+  sampleIdleMs: 250, sampleFailedMs: 30_000, samplePictureMs: 100, sheetFrames: 8,
 });
 
 const identifier = z.string().min(1).max(256);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const time = z.number().finite().nonnegative();
+export const EvidenceGameClockSchema = z.strictObject({
+  source: z.literal("game-reported"), timeMs: time.max(Number.MAX_SAFE_INTEGER),
+  tick: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  seed: z.number().int().min(0).max(0xffffffff), startId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).nullable(),
+});
 const relativePath = z.string().min(1).max(4096).refine(
   (path) => !path.startsWith("/") && !path.includes("\\") && !path.includes("\0")
     && !path.includes(":") && path.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
@@ -50,9 +56,14 @@ export const EvidenceReceiptSchema = z.strictObject({
   version: z.literal(1), id: identifier, scope: EvidenceScopeSchema,
   pluginId: identifier, contributionId: identifier, frameGeneration: identifier,
   sessionId: identifier.optional(), capturedAt: time, elapsedMs: time,
+  gameClock: EvidenceGameClockSchema.optional(),
   source: EvidenceSourceSchema, image: EvidenceImageSchema,
-  representation: z.enum(["original", "history-thumbnail", "send-derivative"]),
+  representation: z.enum(["original", "history-thumbnail", "send-derivative", "film-sheet"]),
   originalSha256: hash.optional(),
+  film: z.strictObject({
+    basis: z.enum(["game-reported", "host-elapsed"]), pickedId: identifier,
+    frames: z.array(z.strictObject({ id: identifier, sha256: hash, offsetMs: z.number().finite(), timeMs: time })).min(1).max(8),
+  }).optional(),
 }).superRefine((receipt, ctx) => {
   const thumbnail = receipt.representation === "history-thumbnail";
   const bounded = thumbnail || receipt.representation === "send-derivative" || receipt.source.kind !== "image";
@@ -66,6 +77,17 @@ export const EvidenceReceiptSchema = z.strictObject({
   }
   if (thumbnail && receipt.source.kind !== "native-game") {
     ctx.addIssue({ code: "custom", message: "History thumbnails require native-game provenance" });
+  }
+  if (receipt.gameClock && receipt.source.kind !== "native-game") ctx.addIssue({ code: "custom", message: "Game clocks require native provenance" });
+  if (receipt.representation === "film-sheet" && !receipt.film || receipt.film && !["film-sheet", "send-derivative"].includes(receipt.representation)) ctx.addIssue({ code: "custom", message: "Film sheets require source frames" });
+  if (receipt.film && (receipt.source.kind !== "native-game" || new Set(receipt.film.frames.map(frame => frame.id)).size !== receipt.film.frames.length
+    || !receipt.film.frames.some(frame => frame.id === receipt.film!.pickedId && frame.offsetMs === 0)
+    || receipt.film.frames.some((frame, index, frames) => index > 0 && frame.timeMs < frames[index - 1].timeMs))) ctx.addIssue({ code: "custom", message: "Invalid film provenance" });
+  if (receipt.film) {
+    const picked = receipt.film.frames.find(frame => frame.id === receipt.film!.pickedId);
+    if (!picked || receipt.film.frames.some(frame => frame.offsetMs !== frame.timeMs - picked.timeMs)
+      || picked.sha256 !== receipt.originalSha256 || picked.timeMs !== (receipt.gameClock?.timeMs ?? receipt.elapsedMs)
+      || (receipt.film.basis === "game-reported") !== !!receipt.gameClock) ctx.addIssue({ code: "custom", message: "Film selected hash, clock basis or offsets differ" });
   }
 });
 export type EvidenceReceipt = z.infer<typeof EvidenceReceiptSchema>;
@@ -94,6 +116,14 @@ export const EvidenceDocumentSchema = z.strictObject({
   if (document.attachments.some((receipt) => evidenceScopeKey(receipt.scope) !== scope)) fail("Evidence belongs to another scope");
   if (new Set(document.attachments.map((receipt) => receipt.id)).size !== document.attachments.length) fail("Duplicate evidence IDs");
   if (document.attachments.reduce((sum, receipt) => sum + receipt.image.byteLength, 0) > EVIDENCE_LIMITS.attachmentBytes) fail("Attachment byte limit exceeded");
+  const sheets = document.attachments.filter(receipt => receipt.film);
+  if (sheets.length) {
+    const first = document.attachments[0], sheet = document.attachments[1];
+    if (document.kind !== "comment" || document.attachments.length !== 2 || sheets.length !== 1 || !sheet?.film
+      || first.id !== sheet.film.pickedId || first.image.sha256 !== sheet.originalSha256
+      || first.elapsedMs !== sheet.elapsedMs || JSON.stringify(first.gameClock) !== JSON.stringify(sheet.gameClock)
+      || JSON.stringify(first.source) !== JSON.stringify(sheet.source)) fail("A film sheet must accompany its selected comment frame");
+  }
   if (new TextEncoder().encode(document.quotedObservation ?? "").length > EVIDENCE_LIMITS.quotedBytes) fail("Quoted observation limit exceeded");
   if (documentMetadataBytes(document) > EVIDENCE_LIMITS.metadataBytes) fail("Evidence metadata limit exceeded");
 });

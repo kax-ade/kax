@@ -960,6 +960,17 @@ impl SessionHost for DaemonHost {
             // The import page's question about its folders (#1382). Read-only, and the local socket
             // is the person at the keyboard. Off the read loop, because it touches the disk once per
             // path and a path on a sleeping network drive can take seconds to answer.
+            ClientCommand::ProjectInspectCmd(cmd) => {
+                if let Some(projects) = &self.projects {
+                    let projects = Arc::clone(projects);
+                    let cmd = cmd.clone();
+                    let ctx = Arc::clone(ctx);
+                    tokio::spawn(async move {
+                        ctx.reply(&crate::game_inspect::answer(&projects, &cmd).await);
+                    });
+                    return;
+                }
+            }
             ClientCommand::ProjectVetFoldersCmd(cmd) => {
                 let cmd = cmd.clone();
                 let ctx = Arc::clone(ctx);
@@ -1067,6 +1078,28 @@ impl SessionHost for DaemonHost {
             // The store is derived from the models store's state directory rather than injected,
             // because it *is* the same directory -- a second constructor argument would only be a
             // second chance for the two to name different ones.
+            ClientCommand::MachineProviderAccountsReadCmd(_)
+            | ClientCommand::MachineProviderAccountsCreateCmd(_)
+            | ClientCommand::MachineProviderAccountsSelectCmd(_)
+            | ClientCommand::MachineProviderAccountsRetireCmd(_)
+            | ClientCommand::MachineProviderAccountsQuotaCmd(_) => {
+                if let Some(store) = &self.models {
+                    let state_dir = store.state_dir().to_path_buf();
+                    let manager = self.manager.clone();
+                    let now = Arc::clone(&self.now);
+                    let ctx = Arc::clone(ctx);
+                    tokio::spawn(async move {
+                        if let Some(event) = crate::provider_account_controls::answer(
+                            &state_dir, &manager, true, &*now, &command,
+                        )
+                        .await
+                        {
+                            ctx.reply(&event);
+                        }
+                    });
+                    return;
+                }
+            }
             ClientCommand::MachineProvidersReadCmd(_)
             | ClientCommand::MachineProvidersWriteCmd(_)
             | ClientCommand::MachineProviderExecutableWriteCmd(_)
@@ -1289,7 +1322,8 @@ impl SessionHost for DaemonHost {
             // turn takes seconds to minutes, and this connection's other commands must not wait.
             ClientCommand::PromptEnhanceCmd(cmd) => {
                 if let Some(enhancer) = &self.prompt_enhancer {
-                    let answer = enhancer.begin(ctx.connection_id(), cmd, true);
+                    let answer =
+                        enhancer.begin_with_native_account(ctx.connection_id(), cmd, true, true);
                     let ctx = Arc::clone(ctx);
                     tokio::spawn(async move {
                         ctx.reply(&answer.await);
@@ -1467,6 +1501,11 @@ impl SessionHost for DaemonHost {
         if let ClientCommand::PluginCall(call) = &command {
             if let Some(service) = self.service_for(&call.plugin_id) {
                 let service_ctx = FsContext::of(ctx);
+                // Revoking one's exact previously admitted local operation is valid after scope
+                // loss. The router must authenticate that tuple; this hook cannot create effects.
+                if service.handle_owned_cancellation(call, service_ctx.as_ref()) {
+                    return;
+                }
                 let generation = service.generation();
                 // The name and the scope fence come from the roster the shared half reads. A host
                 // composed without one (a test with routers and no models store) names the plugin by
@@ -1843,6 +1882,148 @@ mod tests {
         assert_eq!(*disconnected.lock().unwrap(), ["native-run-view"]);
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn consecutive_local_host_install_and_cancel_are_admitted_before_worker_polling() {
+        use crate::plugins::ServicePlugin;
+        use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind};
+        struct Sessions;
+        impl crate::asset_studio::SessionWorkspaces for Sessions {
+            fn cwd_of(&self, _: &str) -> Option<String> {
+                None
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let grants = FsAuthorizer::new(
+            Arc::new(move || vec![FsRootGrant::new("game", FsRootKind::Project, &path)]),
+            Arc::new(|_| Some(cadre_protocol::generated::Role::Owner)),
+        );
+        let router = crate::scene_assets::Router::new(
+            crate::asset_studio::StudioAuthorizer::new(Arc::new(Sessions), Arc::new(grants)),
+            root.path().join("state"),
+        );
+        let Some((_, roots)) =
+            crate::plugins::test_support::fixture("host-consecutive-install-cancel")
+        else {
+            return;
+        };
+        let host = host_with(Arc::new(Mutex::new(0)));
+        let shared = Arc::new(
+            crate::plugins::PluginsShared::with_roots(roots.clone(), host.manager.clone())
+                .with_service("cadre.3d-previewer", Arc::new(router.clone())),
+        );
+        let host = host.with_plugins(shared);
+        crate::plugins::PluginsStore::with_roots(roots)
+            .set_enabled("cadre.3d-previewer", true)
+            .unwrap();
+        router.set_enabled(true);
+        let operation = uuid::Uuid::new_v4().to_string();
+        let call = |method: &str, params: serde_json::Value| {
+            serde_json::from_value(serde_json::json!({"type":"plugin.call","pluginId":"cadre.3d-previewer","contributionId":"cadre.3d-previewer.editor","instanceId":"tab-order","context":{"machineId":"local","workspacePath":root.path().canonicalize().unwrap()},"method":method,"params":params})).unwrap()
+        };
+        let replies = Arc::new(Collector::default());
+        let ctx = Arc::new(ReplyContext::new(
+            "install-order".into(),
+            true,
+            replies.clone() as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
+        // The transport read loop dispatches these synchronously in this exact order.
+        host.handle(ClientCommand::PluginCall(call("blender.program.install", serde_json::json!({"operationId":operation,"release":crate::blender_tools::installer::release(),"expectedInstall":null}))), &ctx);
+        host.handle(
+            ClientCommand::PluginCall(call(
+                "blender.program.cancelInstall",
+                serde_json::json!({"operationId":operation}),
+            )),
+            &ctx,
+        );
+        assert!(serde_json::to_value(&*replies.events.lock().unwrap())
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["value"]["cancelled"] == true));
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !root.path().join("state/blender-toolchains").exists(),
+            "cancelled work must never allocate or download"
+        );
+    }
+
+    #[tokio::test]
+    async fn native_owned_cancellation_routes_before_disabled_roster_and_missing_workspace_scope() {
+        struct CancelOnly {
+            cancelled: Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl crate::plugins::ServicePlugin for CancelOnly {
+            fn handle_owned_cancellation(
+                &self,
+                call: &cadre_protocol::generated::PluginCall,
+                ctx: &dyn cadre_fs::ReplyContext,
+            ) -> bool {
+                if call.method == "blender.program.cancelInstall"
+                    && ctx.connection_id() == "cancel-origin"
+                {
+                    self.cancelled
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    return true;
+                }
+                false
+            }
+            fn generation(&self) -> u64 {
+                1
+            }
+            fn set_enabled(&self, _: bool) {}
+            fn on_disconnect(&self, _: &str) {}
+            fn handle_authorized(
+                &self,
+                _: cadre_protocol::generated::PluginCall,
+                _: Arc<dyn cadre_fs::ReplyContext>,
+                _: u64,
+            ) -> futures::future::BoxFuture<'static, ()> {
+                panic!("cancellation must never enter ordinary service work")
+            }
+            fn refuse(
+                &self,
+                _: &dyn cadre_fs::ReplyContext,
+                _: &cadre_protocol::generated::PluginCall,
+                message: &str,
+            ) {
+                panic!("owned cancellation was refused: {message}");
+            }
+        }
+        let Some((_, roots)) = crate::plugins::test_support::fixture("host-owned-cancellation")
+        else {
+            return;
+        };
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let host = host_with(Arc::new(Mutex::new(0)));
+        let service: Arc<dyn crate::plugins::ServicePlugin> = Arc::new(CancelOnly {
+            cancelled: cancelled.clone(),
+        });
+        let shared = Arc::new(
+            crate::plugins::PluginsShared::with_roots(roots.clone(), host.manager.clone())
+                .with_service("cadre.godot-play", service),
+        );
+        let host = host.with_plugins(shared);
+        crate::plugins::PluginsStore::with_roots(roots)
+            .set_enabled("cadre.godot-play", false)
+            .unwrap();
+        assert!(!host.plugin_enabled("cadre.godot-play"));
+        let call = serde_json::from_value(serde_json::json!({"type":"plugin.call","pluginId":"cadre.godot-play","contributionId":"cadre.godot-play.service","instanceId":"original-tab","context":{"machineId":"local","workspacePath":"/no-longer-an-admitted-workspace"},"method":"blender.program.cancelInstall","params":{"operationId":uuid::Uuid::new_v4().to_string()}})).unwrap();
+        let replies: Arc<dyn cadre_transport::ReplyChannel> = Arc::new(Collector::default());
+        let ctx = Arc::new(ReplyContext::new("cancel-origin".into(), true, replies));
+        host.handle(ClientCommand::PluginCall(call), &ctx);
+        assert!(cancelled.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
     /// **Every** `plugin.call` nothing routed is **answered** on the local socket, with the relay
     /// host's sentences -- never passed to the session manager's `_ => {}`, where a client waits out
     /// its own deadline. Three cases, one per way a call can go unrouted: a roster plugin with a
@@ -2181,6 +2362,7 @@ mod tests {
 
         host.handle(
             ClientCommand::MachinePluginsSetEnabledCmd(MachinePluginsSetEnabledCmd {
+                skill: None,
                 r#type: MachinePluginsSetEnabledCmd::TYPE.to_string(),
                 machine_id: "m-1".to_string(),
                 plugin_id: "cadre.asset-studio".to_string(),

@@ -46,6 +46,7 @@ function fakeQuery({ messages = [], controlFailure = undefined } = {}) {
       interrupt: vi.fn(async () => fail()),
       setPermissionMode: vi.fn(async () => fail()),
       applyFlagSettings: (state.applyFlagSettings = vi.fn(async () => fail())),
+      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: (state.usage = vi.fn(async () => ({ rate_limits_available: false }))),
       supportedModels: vi.fn(async () => [{ id: "claude-opus-5" }]),
       cancelAsyncMessage: vi.fn(async (uuid) => {
         (state.cancelled ??= []).push(uuid);
@@ -397,6 +398,34 @@ describe("the permission bridge", () => {
 });
 
 describe("input", () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1kAAAAASUVORK5CYII=";
+
+  it("submits exact PNG bytes as SDK image blocks under the turn UUID", async () => {
+    const { query, state } = fakeQuery();
+    const session = new Session(collector().emit, query);
+    await session.start({ executable: "/usr/bin/claude" });
+    expect(session.input("Compare these captures", "vision-turn", [png, png])).toEqual({ accepted: true });
+    const turn = (await state.prompt[Symbol.asyncIterator]().next()).value;
+    expect(turn).toMatchObject({ uuid: "vision-turn", message: { content: [
+      { type: "text", text: "Compare these captures" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: png } },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: png } },
+    ] } });
+    await session.close();
+  });
+
+  it.each([[], ["/tmp/capture.png"], ["YWJj"], Array(5).fill(png), [png + "\n"]].map((images) => [images]))(
+    "refuses malformed or unbounded image input without falling back to text (%j)", async (images) => {
+      const { query, state } = fakeQuery();
+      const session = new Session(collector().emit, query);
+      await session.start({ executable: "/usr/bin/claude" });
+      expect(session.input("Judge", "refused", images)).toMatchObject({ accepted: false });
+      session.input("next text turn");
+      expect((await state.prompt[Symbol.asyncIterator]().next()).value.message.content).toBe("next text turn");
+      await session.close();
+    },
+  );
+
   it("refuses a turn once the session has ended, rather than accepting it into a dead queue", async () => {
     const { query } = fakeQuery();
     const session = new Session(collector().emit, query);
@@ -440,6 +469,15 @@ describe("controls", () => {
     state.cancel = false;
     expect(await session.control("cancelAsyncMessage", "u-1")).toEqual({ ok: true, cancelled: false });
     expect(state.cancelled).toEqual(["u-1", "u-1"]);
+  });
+
+  it("reads provider quota without scanning transcript history or sending a prompt", async () => {
+    const { query, state } = fakeQuery();
+    const session = new Session(() => {}, query);
+    await session.start({ executable: "/usr/bin/claude" });
+    expect(await session.control("getUsage")).toEqual({ rate_limits_available: false });
+    expect(state.usage).toHaveBeenCalledWith({ skipBehaviors: true });
+    await session.close();
   });
 
   it("forwards setModel, interrupt and setPermissionMode", async () => {

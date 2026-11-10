@@ -29,10 +29,19 @@ host review; identity changes cannot be approved into another scope. The host
 must notify or query the controller on lifecycle/authorization changes so its
 in-memory draft is cleared. Host dialogs review stop, recovery, deletion and exact staging/delivery payloads. The controller has no send/spawn/composer method.
 
-`EvidenceHistory` retains actual labelled native thumbnails, bounded by age,
-count, encoded bytes, surface count and pin count. Pins outlive ring eviction;
+`EvidenceHistory` retains actual labelled native thumbnails, bounded by frame
+count (150), encoded bytes (48 MiB globally), surface count and pin count. There
+is no age eviction. Pins outlive ring eviction;
 authorization teardown must clear both the history and any annotation state.
-The host opts into recording, calls `sampleDue`, and skips a busy native slot.
+The host opts into sampling, calls `sampleDue`, and skips a busy native slot.
+Adaptive deadlines aim at 66 ms and back off after costly or failed work. Native
+capture can read the existing G18 cooperative simulation descriptor under a
+250 ms deadline. Its clock is explicitly game-reported; unavailable clocks use
+host elapsed time. Clock/start/seed changes split reels, and late clocked samples
+are rejected. No event tape or replay is implemented. `filmPicks` chooses up to
+eight chronological frames at least 90 ms apart; `renderFilmSheet` decodes one
+input at a time and seals their IDs, hashes, time basis and offsets into a
+separate comment attachment. Temporary input pins are released on every path.
 `EvidenceNativeCalls` serializes observation/capture/input with one user waiter
 and no sample queue. Stop/reload/close must invalidate the coordinator and tear
 down the native surface outside its queue. Abort rejects local observers; it

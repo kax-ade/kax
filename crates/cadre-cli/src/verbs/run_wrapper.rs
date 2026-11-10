@@ -640,6 +640,7 @@ fn spawn_args(
         model: model.map(str::to_string),
         // See `session_client`: no flag from the CLI, so the gate is on.
         permission_mode: None,
+        profile_id: None,
         rows: Some(rows),
         extra,
     }
@@ -1143,6 +1144,7 @@ mod tests {
                 machine_id: "cli".to_string(),
                 mode: None,
                 model: None,
+                profile_id: None,
                 pending_model: None,
                 model_switch_defers: None,
                 modified_at: Some("T".to_string()),

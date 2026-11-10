@@ -9,6 +9,18 @@
  * none of them is translated.
  */
 export const notifications = {
+  inbox: "Notifications",
+  inboxAria: "Notifications ({{count}} need attention)",
+  inboxDescription: "Requests waiting for you and activity from sessions received in this workspace.",
+  empty: "No notifications yet.",
+  markRead: "Mark all read",
+  clearRead: "Clear read activity",
+  waiting: "Waiting for you",
+  unread: "Unread",
+  unavailable: "Session unavailable",
+  openFailed: "Could not open this session.",
+  planTitle: "Plan: {{session}}",
+  taskTitle: "Background task: {{session}}",
   doneTitle: "Finished: {{session}}",
   doneBody: "The agent has finished and is waiting for you.",
   errorTitle: "Stopped: {{session}}",

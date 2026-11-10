@@ -16,6 +16,13 @@ async function setup() {
   return { outbox, registry, registration, port, change, intent, value: () => snapshot, blocked: () => blocked, revoke: () => { current = false; } };
 }
 describe("exact unsent evidence composers", () => {
+  it("rechecks the retained binding synchronously at the dispatch boundary", async () => {
+    const s = await setup(); await s.intent(); await s.registry.insert(scope, "chat-a", "op-a", "reviewed", 0);
+    const dispatch = await s.registration.beforeSend("reviewed");
+    expect(dispatch).toBeTypeOf("function");
+    s.revoke(); expect(() => dispatch!()).toThrow(/changed|available/);
+    expect(s.registration.retained()).toBe(true);
+  });
   it("allows ordinary drafts when local evidence custody is unavailable", async () => {
     const s = await setup(); s.revoke();
     await expect(s.registration.beforeSend("ordinary draft")).resolves.toBeUndefined();
@@ -55,7 +62,7 @@ describe("exact unsent evidence composers", () => {
     s.change({ text: "edited", attachments: [attachment] }); expect(s.blocked()).toBe(true);
     s.change({ text: "", attachments: [attachment] });
     s.change({ text: "", attachments: [] });
-    await s.registration.beforeSend("edited", [attachment]);
+    (await s.registration.beforeSend("edited", [attachment]))?.();
     const row = (await s.outbox.list(scope))[0]; expect(row.status).toBe("closed"); expect(row.composer?.text).toBe("edited"); expect(row.composer?.attachments).toEqual([attachment]);
   });
   it("does not send through failed persistence and restores empty cleared text", async () => {
@@ -79,7 +86,7 @@ describe("exact unsent evidence composers", () => {
     s.change({ text: "", attachments: [attachment] });
     s.change({ text: "next draft", attachments: [attachment] });
     s.change({ text: "next draft", attachments: [] });
-    await s.registration.beforeSend("reviewed", [attachment]);
+    (await s.registration.beforeSend("reviewed", [attachment]))?.();
     expect(s.value().text).toBe("next draft"); expect(s.blocked()).toBe(false);
     const row = (await s.outbox.list(scope))[0]; expect(row.composer?.text).toBe("reviewed"); expect(row.composer?.attachments).toEqual([attachment]);
   });
@@ -121,6 +128,6 @@ describe("exact unsent evidence composers", () => {
     const update = s.outbox.update.bind(s.outbox); s.outbox.update = async (...args) => { await held.promise; return update(...args); };
     const first = s.registration.beforeSend("reviewed");
     await expect(s.registration.beforeSend("reviewed")).rejects.toThrow(/already being retained/);
-    held.resolve(); await first; expect((await s.outbox.list(scope))[0].status).toBe("closed");
+    held.resolve(); (await first)?.(); expect((await s.outbox.list(scope))[0].status).toBe("closed");
   });
 });

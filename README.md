@@ -167,7 +167,8 @@ OpenAI.
 
 The optional **Game Preview** plugin plays an existing public HTML export inside
 the local Mac desktop, with explicit revision reload, game state observations
-and game-only snapshots. Spot comments, retained Before/After evidence and reviewed
+and game-only snapshots. Optional recent frames adapt to capture cost and can add
+an eight-frame contact sheet to a historical spot comment. Spot comments, retained Before/After evidence and reviewed
 unsent chat drafts also work from the local image and model viewers. See [Game Preview](docs/user-guide.md#game-preview).
 
 **Game Export:** on macOS, review an existing static Web output, optionally slim the captured copy, and save its ZIP locally. The reviewed ZIP adds early phone tap/frame compatibility to supported HTML pages; review warnings identify pages left unchanged. A declarative `data/touch.json` in the output adds touch controls to preview and the reviewed ZIP. See [the guide](docs/user-guide.md#game-export).

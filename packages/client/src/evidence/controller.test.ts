@@ -12,6 +12,29 @@ function setup() {
 }
 
 describe("evidence draft lifecycle", () => {
+  it("refuses to reopen a document while its deletion is in progress", async () => {
+    const { repo, controller } = setup(), evidence = await seal(), value = document(evidence), removed = deferred<void>();
+    repo.delete.mockReturnValueOnce(removed.promise); repo.load.mockResolvedValue({ document: value, revision: 1, evidence: [evidence] });
+    const deleting = controller.delete(value.id, 1);
+    await expect(controller.reopen(value.id, async () => true)).rejects.toMatchObject({ code: "busy" });
+    removed.resolve(); await deleting; expect(controller.draft).toBeUndefined();
+  });
+  it("refuses a recovery snapshot deleted during review", async () => {
+    const { repo, controller } = setup(), evidence = await seal(), value = document(evidence), review = deferred<boolean>(), entered = deferred<void>();
+    repo.load.mockResolvedValueOnce({ document: value, revision: 1, evidence: [evidence] });
+    const reopening = controller.reopen(value.id, () => { entered.resolve(); return review.promise; }); await entered.promise;
+    await controller.delete(value.id, 1); review.resolve(true);
+    await expect(reopening).rejects.toMatchObject({ code: "conflict" }); expect(controller.draft).toBeUndefined();
+  });
+  it("refuses edits while the saved draft is being deleted", async () => {
+    const { repo, controller } = setup(), evidence = await seal(), value = document(evidence);
+    controller.begin(value, [evidence]); repo.save.mockResolvedValueOnce({ document: value, revision: 1 }); await controller.save();
+    const removed = deferred<void>(); repo.delete.mockReturnValueOnce(removed.promise);
+    const deleting = controller.delete(value.id, 1);
+    expect(() => controller.edit("newer text", undefined, 102)).toThrow(/delet/i);
+    await expect(controller.save()).rejects.toMatchObject({ code: "busy" });
+    removed.resolve(); await deleting; expect(controller.draft).toBeUndefined();
+  });
   it("keeps edits unsaved until durable commit, and preserves them on storage failure", async () => {
     const { repo, controller } = setup(), evidence = await seal(), value = document(evidence);
     controller.begin(value, [evidence]);

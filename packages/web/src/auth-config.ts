@@ -1,6 +1,52 @@
 import { useEffect, useState } from "react";
 import { apiFetch } from "./api.js";
 
+export type AuthConfig = {
+  emailVerificationRequired: boolean;
+  localLoginEnabled: boolean;
+  clerkEnabled: boolean;
+};
+
+export async function fetchAuthConfig(): Promise<AuthConfig> {
+  const response = await apiFetch("/auth/config", { cache: "no-store" });
+  if (!response.ok) throw new Error("auth configuration unavailable");
+  const body: unknown = await response.json();
+  if (
+    !body ||
+    typeof body !== "object" ||
+    !("emailVerificationRequired" in body) ||
+    typeof body.emailVerificationRequired !== "boolean"
+  ) {
+    throw new Error("invalid auth configuration");
+  }
+  return {
+    emailVerificationRequired: body.emailVerificationRequired,
+    // Older self-hosted relays predate provider discovery and support local login.
+    localLoginEnabled:
+      !("localLoginEnabled" in body) || body.localLoginEnabled === true,
+    clerkEnabled: "clerkEnabled" in body && body.clerkEnabled === true,
+  };
+}
+
+export function useAuthConfig(): AuthConfig | null | undefined {
+  const [config, setConfig] = useState<AuthConfig | null>();
+  useEffect(() => {
+    let live = true;
+    void fetchAuthConfig().then(
+      (value) => {
+        if (live) setConfig(value);
+      },
+      () => {
+        if (live) setConfig(null);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  return config;
+}
+
 /**
  * Whether this deployment verifies email, from `GET /auth/config` (`AuthConfigResponse` in
  * `@cadre/protocol`).
@@ -18,7 +64,12 @@ export async function fetchEmailVerification(): Promise<boolean> {
     const response = await apiFetch("/auth/config");
     if (!response.ok) return true;
     const body: unknown = await response.json();
-    if (body && typeof body === "object" && "emailVerificationRequired" in body && typeof body.emailVerificationRequired === "boolean") {
+    if (
+      body &&
+      typeof body === "object" &&
+      "emailVerificationRequired" in body &&
+      typeof body.emailVerificationRequired === "boolean"
+    ) {
       return body.emailVerificationRequired;
     }
   } catch {

@@ -14,7 +14,9 @@
       if (keys.length > 128) throw new Error('GAME_STATE_LIMIT');
       if (Array.isArray(value)) {
         if (keys.length !== value.length || value.length > 128) throw new Error('GAME_STATE_INVALID');
-        return value.map(item => copy(item, depth + 1));
+        const result = [];
+        for (let index = 0; index < value.length; index++) result.push(copy(value[index], depth + 1));
+        return result;
       }
       const result = Object.create(null);
       for (const key of keys.sort()) {
@@ -23,12 +25,28 @@
       }
       return result;
     };
+    let hasCanvas = false, hasText = false, canvases = 0, textBudget = 4096;
+    if (document.body) {
+      const walker = document.createTreeWalker(document.body, 5);
+      for (let count = 0; count < 1024; count++) {
+        const node = walker.nextNode();
+        if (!node) break;
+        if (node.nodeType === 1 && node.nodeName === 'CANVAS' && canvases++ < 32)
+          hasCanvas ||= node.width > 0 && node.height > 0;
+        if (node.nodeType === 3 && textBudget > 0) {
+          const text = (node.nodeValue ?? '').slice(0, textBudget);
+          textBudget -= text.length;
+          hasText ||= !!text.trim();
+        }
+      }
+    }
+    const bounds = hasText ? document.body.getBoundingClientRect() : undefined;
     const game = window.cadreGame;
     const result = {
       schemaVersion: 1,
       navigation: document.readyState,
-      hasCanvas: [...document.querySelectorAll('canvas')].slice(0, 32).some(canvas => canvas.width > 0 && canvas.height > 0),
-      hasContent: !!document.body && document.body.getBoundingClientRect().width > 0 && document.body.getBoundingClientRect().height > 0 && !!document.body.textContent?.trim(),
+      hasCanvas,
+      hasContent: !!bounds && bounds.width > 0 && bounds.height > 0,
       contract: game && game.version === 1 ? 'available' : 'unavailable',
       gameReady: null,
       state: null,

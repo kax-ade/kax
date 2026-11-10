@@ -58,7 +58,7 @@ import type {
   SessionSummary,
 } from "@cadre/protocol";
 import { minutesAgo } from "../src/scenarios/seed.js";
-import { ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/studioFixtureIds.js";
+import { ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/assetStudioFixtureConstants.js";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const TAURI_CONF = resolve(here, "..", "src-tauri", "tauri.conf.json");

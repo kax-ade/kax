@@ -20,6 +20,17 @@ async function records(factory: IDBFactory, store: string): Promise<any[]> {
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(repositories.splice(0).map((repo) => repo.close())); });
 
 describe("atomic evidence repository", () => {
+  it("retains a sampled comment and its sheet as separate hashed attachments after reopening", async () => {
+    const factory = new IDBFactory(), repo = repository(factory);
+    const frame = await seal({ id: "sample-a", representation: "history-thumbnail", originalSha256: "b".repeat(64) });
+    const sheet = await seal({ id: "sheet-a", representation: "film-sheet", originalSha256: frame.receipt.image.sha256,
+      film: { basis: "host-elapsed", pickedId: frame.receipt.id, frames: [{ id: frame.receipt.id, sha256: frame.receipt.image.sha256, timeMs: frame.receipt.elapsedMs, offsetMs: 0 }] } });
+    await repo.save(document(frame, { attachments: [frame.receipt, sheet.receipt] }), [frame, sheet], 0); await repo.close();
+    const recovered = await repository(factory).load(scope, "document-a");
+    expect(recovered?.evidence.map(item => item.receipt.representation)).toEqual(["history-thumbnail", "film-sheet"]);
+    expect(recovered?.evidence[1].receipt.film).toEqual(sheet.receipt.film);
+    expect(recovered?.evidence[1].copyBytes()).toEqual(sheet.copyBytes());
+  });
   it("commits exact evidence and reopens it after closing the repository", async () => {
     const factory = new IDBFactory(), repo = repository(factory), evidence = await seal(), value = document(evidence);
     const saved = await repo.save(value, [evidence], 0);

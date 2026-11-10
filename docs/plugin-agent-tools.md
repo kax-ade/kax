@@ -164,3 +164,17 @@ Reuse a project that fits, generate with a transparent background, and tell me w
 `skills` and `prompts` are top-level fields, so a CADRE older than them loads your plugin without
 them. The registry and the daemon refuse a package whose skill or prompt breaks a rule above, with
 the reason.
+
+## Individual packaged-skill preferences
+
+A current plugin roster advertises `agentSkills` for each package. The owner may name `skill` on
+`machine.plugins.setEnabled` to change only that skill's preference; ordinary plugin toggles omit
+it. Clients must not send a skill selector unless the roster advertised support, because older
+daemons do not interpret it. Disabled package/name keys persist in `agent-skills.json` and are
+filtered before the next vendor snapshot is materialized. Existing session copies remain frozen.
+Unreadable preference state offers no packaged skills and refuses edits until repaired.
+
+The package asset reader also admits declared, checked `skills/<name>/SKILL.md` and Markdown
+references. The same file/symlink/size checks used for native skill materialization apply; this is
+not a general package filesystem API. The optional Game Build browser uses this catalog/read and
+owner control path, while its user-authored skills are explicit per-run prompt content.

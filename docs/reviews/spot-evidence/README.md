@@ -1,5 +1,9 @@
 # Spot evidence design review
 
+This file records historical author checks from November 6, 2026. Current
+integration corrections and validation are recorded in
+[the November 9 report](../spot-evidence-integration-2026-11-09.md).
+
 Reviews of [the G19 specification](../../superpowers/specs/2026-11-06-spot-comments-evidence.md),
 2026-11-06. The design reviews precede the independent core implementation.
 The core remains unwired to user-visible native/plugin/composer flows.

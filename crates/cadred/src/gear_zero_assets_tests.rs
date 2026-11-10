@@ -68,6 +68,15 @@ struct Cloud {
     fail: AtomicBool,
     reuse_paused: AtomicBool,
     denied: AtomicBool,
+    generates: AtomicBool,
+    price: Mutex<Option<Value>>,
+    latest_price: Mutex<Option<Value>>,
+    reuse: Mutex<Option<Value>>,
+    latest_reuse: Mutex<Option<Value>>,
+    detail_reads: AtomicU64,
+    wrong_id: AtomicBool,
+    asset_denied: AtomicBool,
+    calls: Mutex<Vec<String>>,
     old_server: AtomicBool,
     approved: AtomicBool,
     revoked: AtomicBool,
@@ -77,11 +86,18 @@ struct Cloud {
 #[async_trait::async_trait]
 impl HttpTransport for Cloud {
     async fn send(&self, request: HttpRequest) -> std::result::Result<HttpResponse, ArchiveError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("{} {}", request.method, request.url));
         if self.revoked.load(Ordering::SeqCst) {
             return Ok(HttpResponse {
                 status: 401,
                 body: vec![],
             });
+        }
+        if self.asset_denied.load(Ordering::SeqCst) && request.url.contains("/generated-assets/") {
+            return Ok(HttpResponse { status: 403, body: serde_json::to_vec(&json!({"error":{"code":"asset_forbidden","message":"This asset belongs to another account."}})).unwrap() });
         }
         let body = if request.url.ends_with("/devices/poll") {
             serde_json::to_vec(&json!({"status":if self.approved.load(Ordering::SeqCst) {"approved"} else {"pending"},"token":"gzdesktop_replaced"})).unwrap()
@@ -105,11 +121,26 @@ impl HttpTransport for Cloud {
             } else {
                 DATA.to_vec()
             }
-        } else if request.url.ends_with("/me") {
-            serde_json::to_vec(&json!({"id":"admin", "canBrowseGeneratedAssets":!self.denied.load(Ordering::SeqCst),
+        } else if request.url.ends_with("/me?libraryPurchases=1") {
+            serde_json::to_vec(&json!({"id":"admin", "canBrowseGeneratedAssets":!self.denied.load(Ordering::SeqCst), "canGenerateAssets":self.generates.load(Ordering::SeqCst),
                 "capabilities":{"generatedAssets":if self.old_server.load(Ordering::SeqCst) {0} else {1}}})).unwrap()
         } else {
-            serde_json::to_vec(&json!({"assetId":"genasset_one","sizeBytes":DATA.len(),"sha256":digest(DATA),"filename":"genasset_one.glb","mime":"model/gltf-binary","reuseEnabled":!self.reuse_paused.load(Ordering::SeqCst)})).unwrap()
+            let read = self.detail_reads.fetch_add(1, Ordering::SeqCst);
+            let price = if read > 0 {
+                self.latest_price.lock().unwrap().clone()
+            } else {
+                None
+            }
+            .or_else(|| self.price.lock().unwrap().clone())
+            .unwrap_or(json!(0));
+            let reuse = if read > 0 {
+                self.latest_reuse.lock().unwrap().clone()
+            } else {
+                None
+            }
+            .or_else(|| self.reuse.lock().unwrap().clone())
+            .unwrap_or(json!(!self.reuse_paused.load(Ordering::SeqCst)));
+            serde_json::to_vec(&json!({"assetId":if self.wrong_id.load(Ordering::SeqCst) { "genasset_wrong" } else { "genasset_one" },"downloadCoinCost":price,"sizeBytes":DATA.len(),"sha256":digest(DATA),"filename":"genasset_one.glb","mime":"model/gltf-binary","reuseEnabled":reuse})).unwrap()
         };
         Ok(HttpResponse { status: 200, body })
     }
@@ -316,7 +347,7 @@ async fn import_needs_project_and_checks_hash_pause_and_connection() {
         flag.store(false, Ordering::SeqCst);
     }
     for (flag, code) in [
-        (&cloud.denied, "ADMIN_REQUIRED"),
+        (&cloud.denied, "ASSET_ACCESS_REQUIRED"),
         (&cloud.old_server, "SERVER_UPDATE_REQUIRED"),
     ] {
         flag.store(true, Ordering::SeqCst);
@@ -594,4 +625,243 @@ async fn thumbnails_and_binary_tickets_enforce_connection_and_revocation() {
             .code,
         "LOGIN_REQUIRED"
     );
+}
+
+#[tokio::test]
+async fn generated_account_opens_known_assets_without_automatic_purchases() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (router, cloud) = fixture(&root).await;
+    cloud.denied.store(true, Ordering::SeqCst);
+    cloud.generates.store(true, Ordering::SeqCst);
+    let status = router
+        .answer(&call(None, "status", 1), &Wire, router.generation())
+        .await
+        .unwrap();
+    assert_eq!(status["canGenerateAssets"], true);
+    for method in ["assets.list", "assets.search"] {
+        assert_eq!(
+            router
+                .answer(&call(None, method, 1), &Wire, router.generation())
+                .await
+                .unwrap_err()
+                .code,
+            "ASSET_ACCESS_REQUIRED"
+        );
+    }
+    let detail = router
+        .answer(&call(None, "assets.detail", 1), &Wire, router.generation())
+        .await
+        .unwrap();
+    assert_eq!(detail["assetId"], "genasset_one");
+    let preview = router
+        .answer(&call(None, "assets.read", 1), &Wire, router.generation())
+        .await
+        .unwrap();
+    let mut ticket = call(None, "download", 1);
+    ticket.params = Some(json!({"token":preview["token"]}));
+    router
+        .answer(&ticket, &Wire, router.generation())
+        .await
+        .unwrap();
+    router
+        .answer(
+            &call(Some(&root), "assets.import", 2),
+            &Wire,
+            router.generation(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(root.join("assets/gear-zero/genasset_one.glb")).unwrap(),
+        DATA
+    );
+    assert!(cloud
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|c| !c.contains("/purchase")));
+}
+
+#[tokio::test]
+async fn paid_invalid_or_paused_imports_never_download_or_write() {
+    for (price, paused, expected) in [
+        (json!(9), false, "PURCHASE_REQUIRED"),
+        (Value::Null, false, "PRICE_UNAVAILABLE"),
+        (json!(-1), false, "PRICE_UNAVAILABLE"),
+        (json!(0.5), false, "PRICE_UNAVAILABLE"),
+        (json!(0), true, "REUSE_PAUSED"),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (router, cloud) = fixture(&root).await;
+        *cloud.price.lock().unwrap() = Some(price);
+        cloud.reuse_paused.store(paused, Ordering::SeqCst);
+        assert_eq!(
+            router
+                .answer(
+                    &call(Some(&root), "assets.import", 2),
+                    &Wire,
+                    router.generation()
+                )
+                .await
+                .unwrap_err()
+                .code,
+            expected
+        );
+        assert!(!root.join("assets").exists());
+        assert!(cloud
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|c| !c.contains("/download") && !c.contains("/purchase")));
+    }
+}
+
+#[tokio::test]
+async fn changed_price_and_mismatched_asset_identity_cannot_commit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (router, cloud) = fixture(&root).await;
+    *cloud.latest_price.lock().unwrap() = Some(json!(4));
+    assert_eq!(
+        router
+            .answer(
+                &call(Some(&root), "assets.import", 2),
+                &Wire,
+                router.generation()
+            )
+            .await
+            .unwrap_err()
+            .code,
+        "PURCHASE_REQUIRED"
+    );
+    assert!(!root.join("assets").exists());
+    cloud.wrong_id.store(true, Ordering::SeqCst);
+    for method in ["assets.detail", "assets.read", "assets.import"] {
+        assert_eq!(
+            router
+                .answer(&call(Some(&root), method, 2), &Wire, router.generation())
+                .await
+                .unwrap_err()
+                .code,
+            "SERVER_RESPONSE"
+        );
+    }
+}
+
+#[tokio::test]
+async fn current_production_is_allowlisted_without_moving_legacy_credentials() {
+    let temp = tempfile::tempdir().unwrap();
+    let (router, _) = fixture(temp.path()).await;
+    let client = &router.0.client;
+    let current = "https://gearzero.ai";
+    let legacy = "https://zero.alayalab.ai";
+    assert_eq!(
+        client.server_for(&json!({"environment":current})).unwrap(),
+        current
+    );
+    for bad in [
+        "https://gearzero.ai.evil.test",
+        "https://gearzero.ai/path",
+        "http://gearzero.ai",
+        "https://user@gearzero.ai",
+    ] {
+        assert_eq!(
+            client
+                .server_for(&json!({"environment":bad}))
+                .unwrap_err()
+                .code,
+            "SERVER_INVALID"
+        );
+    }
+    client
+        .put_secret(legacy, "token", Some("legacy".into()))
+        .unwrap();
+    assert_eq!(client.secret(current, "token"), None);
+    client
+        .put_secret(current, "token", Some("current".into()))
+        .unwrap();
+    assert_eq!(client.secret(legacy, "token").as_deref(), Some("legacy"));
+    assert_eq!(client.secret(current, "token").as_deref(), Some("current"));
+}
+
+#[tokio::test]
+async fn generation_permission_preserves_server_asset_authorization_and_revocation() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let (router, cloud) = fixture(&root).await;
+    cloud.denied.store(true, Ordering::SeqCst);
+    cloud.generates.store(true, Ordering::SeqCst);
+    cloud.asset_denied.store(true, Ordering::SeqCst);
+    for method in ["assets.detail", "assets.read", "assets.import"] {
+        assert_eq!(
+            router
+                .answer(&call(Some(&root), method, 2), &Wire, router.generation())
+                .await
+                .unwrap_err()
+                .code,
+            "asset_forbidden"
+        );
+    }
+    assert!(cloud
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|c| !c.contains("/download") && !c.contains("/content")));
+    cloud.asset_denied.store(false, Ordering::SeqCst);
+    let preview = router
+        .answer(&call(None, "assets.read", 1), &Wire, router.generation())
+        .await
+        .unwrap();
+    cloud.generates.store(false, Ordering::SeqCst);
+    let mut ticket = call(None, "download", 1);
+    ticket.params = Some(json!({"token":preview["token"]}));
+    assert_eq!(
+        router
+            .answer(&ticket, &Wire, router.generation())
+            .await
+            .unwrap_err()
+            .code,
+        "ASSET_ACCESS_REQUIRED"
+    );
+    assert!(!root.join("assets").exists());
+}
+
+#[tokio::test]
+async fn unknown_or_changed_reuse_never_imports() {
+    for (initial, latest) in [
+        (Value::Null, None),
+        (json!(true), Some(Value::Null)),
+        (json!(true), Some(json!(false))),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let (router, cloud) = fixture(&root).await;
+        *cloud.reuse.lock().unwrap() = Some(initial.clone());
+        *cloud.latest_reuse.lock().unwrap() = latest;
+        assert_eq!(
+            router
+                .answer(
+                    &call(Some(&root), "assets.import", 2),
+                    &Wire,
+                    router.generation()
+                )
+                .await
+                .unwrap_err()
+                .code,
+            "REUSE_PAUSED"
+        );
+        assert!(!root.join("assets").exists());
+        let downloaded = cloud
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.contains("/download"));
+        assert_eq!(downloaded, initial == true);
+    }
 }
