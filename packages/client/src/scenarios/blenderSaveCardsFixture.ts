@@ -29,8 +29,8 @@ export function installBlenderSaveCardsFixture() {
       if(method==='blender.program.discover')return ok({selected:{executable:'/Applications/Blender.app/Contents/MacOS/Blender',available:true,changed:false}});
       if(method==='blender.editor.dismissSave'){const row=rows.find(row=>row.save.id===params.saveId);if(!row||row.save.status!=='waiting')throw new Error('Save is no longer waiting.');row.save.status='dismissed';generation++;return ok({dismissed:true});}
       if(method==='blender.editor.export'){
-        const row=rows.find(row=>row.save.id===params.saveId);if(!row||row.save.status!=='waiting'||params.expectedSavedVersion!==editor.savedVersion)throw new Error('Review changed.');
-        row.save.status='reviewed';row.save.resultId=resultId;row.save.reviewedVersion=editor.savedVersion;generation++;
+        const row=rows.find(row=>row.save.id===params.saveId);if(!row||row.save.status!=='waiting'||params.expectedSavedVersion!==row.save.version)throw new Error('Review changed.');
+        row.save.status='reviewed';row.save.resultId=resultId;row.save.reviewedVersion=row.save.version;generation++;
         receipt={id:resultId,status:'ready',gameId:editor.gameId,sourceVersion:editor.sourceVersion,sha256,size:bytes.length,options:{operation:'editor-export'},report:{editor:{...editor},exportChatId:identity.sessionId,saveEventId:row.save.id,before:{triangles:12},after:{triangles:12},notice:'Frontend service double; native evidence is tested separately.'}};
         return ok(receipt);
       }
