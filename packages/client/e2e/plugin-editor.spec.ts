@@ -19,7 +19,7 @@ import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "./_fixtures.js";
 import { openAssetStudio } from "./_plugin-menu.js";
 import { gotoScenario, reloadWorkbenchForRestore } from "./_ready";
-import { ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/assetStudioFixture.js";
+import { ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "../src/scenarios/assetStudioFixtureConstants.js";
 
 // Wide enough that buddy mode splits the two groups side by side, which is what these cases assert:
 // below a 1448px editor area the right group stacks above the chat (`BUDDY_STACK_BELOW_PX`).

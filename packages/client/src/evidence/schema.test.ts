@@ -4,6 +4,15 @@ import { EvidenceDocumentSchema, EvidenceMarkSchema, EvidenceReceiptSchema, evid
 import { document, scope, seal } from "./test-support.js";
 
 describe("evidence admission", () => {
+  it("rejects sheet provenance that contradicts its selected image hash or clock", async () => {
+    const frame = await seal({ representation: "history-thumbnail", originalSha256: "b".repeat(64) });
+    const sheet = await seal({ id: "sheet-a", representation: "film-sheet", originalSha256: frame.receipt.image.sha256,
+      film: { basis: "host-elapsed", pickedId: frame.receipt.id, frames: [{ id: frame.receipt.id, sha256: frame.receipt.image.sha256, timeMs: frame.receipt.elapsedMs, offsetMs: 0 }] } });
+    expect(() => EvidenceReceiptSchema.parse({ ...sheet.receipt, originalSha256: "f".repeat(64) })).toThrow("selected hash");
+    expect(() => EvidenceReceiptSchema.parse({ ...sheet.receipt, elapsedMs: 500 })).toThrow("selected hash");
+    expect(() => EvidenceDocumentSchema.parse(document(frame, { attachments: [frame.receipt, sheet.receipt] }))).not.toThrow();
+    expect(() => EvidenceDocumentSchema.parse(document(frame, { attachments: [{ ...frame.receipt, elapsedMs: 500 }, sheet.receipt] }))).toThrow("selected comment frame");
+  });
   it("separates stable identity/workspace keys without delimiter aliases", () => {
     expect(evidenceScopeKey({ ...scope, viewerId: "a:b", machineIdentity: "c" })).not.toBe(evidenceScopeKey({ ...scope, viewerId: "a", machineIdentity: "b:c" }));
     expect(() => evidenceScopeKey({ ...scope, socketId: "socket" } as any)).toThrow();

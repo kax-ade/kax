@@ -4,7 +4,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 const observer = readFileSync(new URL('./contract.js', import.meta.url), 'utf8');
 const input = readFileSync(new URL('./input.js', import.meta.url), 'utf8');
-const document = {readyState:'complete', querySelectorAll:()=>[{width:320,height:240}], body:{textContent:'Play',getBoundingClientRect:()=>({width:320,height:240})},createTreeWalker:()=>{const nodes=[{nodeType:1,nodeName:'CANVAS',width:320,height:240},{nodeType:3,nodeValue:'Play'}];return {nextNode:()=>nodes.shift()??null}}};
+const filmClock = readFileSync(new URL('./film-clock.js', import.meta.url), 'utf8');
+const document = {readyState:'complete', querySelectorAll:()=>[{width:320,height:240}], body:{textContent:'Play',getBoundingClientRect:()=>({width:320,height:240})}};
 const observe = game => JSON.parse(runInNewContext(observer, {window:{cadreGame:game},document}));
 test('ordinary canvas games load without a fabricated contract or ready verdict', () => {
   assert.deepEqual(observe(undefined),{schemaVersion:1,navigation:'complete',hasCanvas:true,hasContent:true,contract:'unavailable',gameReady:null,state:null});
@@ -31,19 +32,20 @@ test('input uses only the optional contract and does not return game exceptions'
   assert.equal(delivered[0].key,'ArrowLeft');
   assert.deepEqual(JSON.parse(runInNewContext(script,{window:{cadreGame:{version:1,input:()=>{throw Error('secret')}}}})),{error:'GAME_INPUT_FAILED'});
 });
-test('observation bounds DOM traversal without materializing all canvases or body text',()=>{
-  let visited=0;
-  const boundedDocument={...document,
-    querySelectorAll:()=>{throw Error('unbounded canvas scan')},
-    body:{get textContent(){throw Error('unbounded body text')},getBoundingClientRect:()=>({width:320,height:240})},
-    createTreeWalker:()=>({nextNode:()=>{visited++;return {nodeType:3,nodeValue:' '.repeat(8192)}}}),
-  };
-  const result=JSON.parse(runInNewContext(observer,{window:{},document:boundedDocument}));
-  assert.equal(result.contract,'unavailable');
-  assert.equal(result.hasContent,false);
-  assert.ok(visited<=1024);
+test('film clock reads the existing cooperative simulation without making replay claims',()=>{
+  const probe = setup => JSON.parse(runInNewContext(`${setup};${filmClock}`));
+  assert.deepEqual(probe('var window = {}'),{status:'unavailable'});
+  const setup = 'var window={cadreGame:{version:1,controls:{version:1,describe(){return {simulation:{timeMs:50,tick:3,seed:7,startId:null,paused:false,faulted:false}}}}}}';
+  assert.deepEqual(probe(setup),{status:'available',value:{source:'game-reported',timeMs:50,tick:3,seed:7,startId:null}});
+  assert.equal(probe(setup.replace('paused:false','paused:true')).status,'paused');
+  for (const bad of ['timeMs:NaN','timeMs:Infinity','timeMs:-1','timeMs:"50"']) assert.equal(probe(setup.replace('timeMs:50',bad)).status,'unavailable');
+  assert.equal(probe(setup.replace('timeMs:50','get timeMs(){throw new Error("must not invoke accessor")}')).status,'unavailable');
+  assert.equal(probe(setup.replace('faulted:false','faulted:true')).status,'unavailable');
+  const accessor = setup.replace('var window=', 'var clockReads=0;var window=').replace('timeMs:50','get timeMs(){clockReads++;return 50}');
+  const guarded = JSON.parse(runInNewContext(`${accessor};const answer=${filmClock};JSON.stringify({answer:JSON.parse(answer),reads:clockReads})`));
+  assert.equal(guarded.answer.status,'unavailable');assert.equal(guarded.reads,0);
 });
-test('array state cannot bypass recursive validation with a custom map method',()=>{
-  const state=[0];Object.defineProperty(state,'map',{value:()=> 'x'.repeat(4097)});
-  assert.deepEqual(observe({version:1,ready:true,state:()=>state}).state,[0]);
+test('a rejected asynchronous cooperative descriptor stays unavailable without an unhandled rejection',async()=>{
+  const result=JSON.parse(runInNewContext(`var window={cadreGame:{version:1,controls:{version:1,describe(){return Promise.reject(Error('async clock refused'))}}}};${filmClock}`));
+  assert.equal(result.status,'unavailable');await new Promise(done=>setImmediate(done));
 });

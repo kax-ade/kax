@@ -69,6 +69,7 @@ export function registerGamePreviewEvidenceBridge(options: GameEvidenceOptions):
           const binary = (evidence: Awaited<ReturnType<NativeEvidenceSurface["capture"]>>, extra: Record<string, unknown> = {}) =>
             pluginBridgeBinaryResult(evidence.copyBytes(), { receipt: evidence.receipt, custody: LOCAL_CUSTODY_LABEL, ...extra });
           if (method === "evidence.capture") return binary(await surface.capture());
+          if (method === "evidence.film") return binary(await surface.film((payload as { id: string }).id));
           if (method === "evidence.comment" || method === "evidence.retryStop") {
             const result = method === "evidence.comment" ? await surface.comment() : await surface.retryStop();
             if (!("evidence" in result) || !result.evidence) return { ok: true, value: { cancelled: true } };
@@ -92,6 +93,6 @@ export function registerGamePreviewEvidenceBridge(options: GameEvidenceOptions):
       if (frame.disposed || frame.revoked) { surface.clear(); surfaces.delete(frame); continue; }
       void surface.sample().catch(() => { surface.clear(); });
     }
-  }, 500);
+  }, 16);
   return () => { clearInterval(timer); for (const surface of surfaces.values()) surface.clear(); surfaces.clear(); history.clear(); void repository.close(); for (const dispose of disposers) dispose(); };
 }
