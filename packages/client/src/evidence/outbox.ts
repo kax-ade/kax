@@ -14,6 +14,20 @@ const snapshotCharge = (record: EvidenceComposerRecord | undefined) => record ? 
   + record.attachments.reduce((n, a) => n + (a.file?.size ?? 0), 0) + 256 : 0;
 const validateSnapshot = (record: EvidenceComposerRecord) => {
   if (record.text.length > 160_000 || record.attachments.length > 4 || record.attachments.some(a => a.file && a.file.size > 4 * 1024 * 1024)) throw new EvidenceError("quota", "Evidence composer is too large to retain");
+  let nodes = 0;
+  const json = (value: unknown, depth: number): void => {
+    if (++nodes > 10_000 || depth > 32) throw new EvidenceError("quota", "Evidence attachment metadata is too large");
+    if (value === null || value === undefined || typeof value === "string" || typeof value === "boolean" || typeof value === "number" && Number.isFinite(value)) return;
+    if (typeof value !== "object" || !Array.isArray(value) && Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) {
+      throw new EvidenceError("invalid", "Evidence attachment metadata must be JSON; binary data belongs in file");
+    }
+    for (const child of Object.values(value)) json(child, depth + 1);
+  };
+  for (const attachment of record.attachments) {
+    if (attachment.file !== undefined && !(attachment.file instanceof Blob)) throw new EvidenceError("invalid", "Invalid evidence attachment file");
+    const { file: _file, ...metadata } = attachment;
+    json(metadata, 0);
+  }
 };
 // Count both the retained operation snapshot and its independently stored composer marker.
 const charge = (row: EvidenceDelivery) => new TextEncoder().encode(JSON.stringify({ ...row, images: row.images.map(image => ({ ...image, bytes: undefined })) })).length
@@ -48,7 +62,7 @@ export class EvidenceOutbox {
   }
   async intent(delivery: EvidenceDelivery): Promise<void> {
     const row = structuredClone(delivery);
-    if (row.status !== "pending" || !row.id || row.id.length > 256 || !row.sessionId || row.images.length > 4 || row.text.length > 160_000
+    if (row.status !== "pending" || row.composer !== undefined || !row.id || row.id.length > 256 || !row.sessionId || row.images.length > 4 || row.text.length > 160_000
       || row.images.some(image => image.bytes.length > 4 * 1024 * 1024 || evidenceScopeKey(image.receipt.scope) !== evidenceScopeKey(row.scope))) throw new EvidenceError("invalid", "Invalid evidence delivery");
     await this.write<void>((tx, done, guard) => {
       const store = tx.objectStore("operations"), request = store.getAll();
@@ -124,9 +138,17 @@ export class EvidenceOutbox {
     });
   }
   async discard(scope: EvidenceScope, id: string): Promise<void> {
-    const rows = await this.list(scope), row = rows.find(item => item.id === id);
-    if (!row) throw new EvidenceError("revoked", "Evidence operation is unavailable");
-    await this.close(scope, row.sessionId, row.id);
-    await this.write<void>((tx, done) => { tx.objectStore("operations").delete(id); done(); });
+    await this.write<void>((tx, done, guard) => {
+      const operations = tx.objectStore("operations"), composers = tx.objectStore("composers"), request = operations.get(id);
+      request.onsuccess = () => guard(() => {
+        const row = request.result as EvidenceDelivery | undefined;
+        if (!row || evidenceScopeKey(row.scope) !== evidenceScopeKey(scope)) throw new EvidenceError("revoked", "Evidence operation is unavailable");
+        const key = targetKey(scope, row.sessionId), marker = composers.get(key);
+        marker.onsuccess = () => guard(() => {
+          if ((marker.result as EvidenceComposerRecord | undefined)?.operationId === id) composers.delete(key);
+          operations.delete(id); done();
+        });
+      });
+    });
   }
 }

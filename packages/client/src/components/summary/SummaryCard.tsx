@@ -168,6 +168,7 @@ export const SummaryToggle = forwardRef<HTMLButtonElement, { state: SummaryCardS
 // ---------------------------------------------------------------------------------------------
 
 export interface SummaryCardProps {
+  readonly readOnly?: boolean;
   readonly id: string;
   readonly sessionId: string;
   /** From {@link useSummaryContent}. */
@@ -366,6 +367,7 @@ function SummaryBody({
   onOpenDiff = openFileDiff,
   onOpenImage = openImageInPanel,
   onLoopStatus = () => {},
+  readOnly = false,
   onClose,
 }: SummaryCardProps & { onClose: () => void }) {
   const t = useT();
@@ -442,6 +444,7 @@ function SummaryBody({
       node: (
         <LoopSection
           row={content.loop}
+          readOnly={readOnly}
           onPause={() => onLoopStatus("paused")}
           onResume={() => onLoopStatus("active")}
           onStop={() => onLoopStatus("cleared")}
@@ -537,13 +540,13 @@ function EmptySection({ id, title, line }: { id: SummarySectionId; title: string
  * The body is `LoopFacts`, and the three handlers are `onLoopStatus`'s rather than a direct
  * controller call, so the card stays a view of `content`: see {@link SummaryCardProps.onLoopStatus}.
  */
-function LoopSection({ row, onPause, onResume, onStop }: { row: LoopRow } & LoopHandlers) {
+function LoopSection({ row, readOnly, onPause, onResume, onStop }: { row: LoopRow; readOnly: boolean } & LoopHandlers) {
   const t = useT();
   return (
     <Section
       id="loop"
       title={t("summary.loop.title")}
-      aside={<LoopControls row={row} onPause={onPause} onResume={onResume} onStop={onStop} />}
+      aside={readOnly ? undefined : <LoopControls row={row} onPause={onPause} onResume={onResume} onStop={onStop} />}
     >
       <div
         role="note"

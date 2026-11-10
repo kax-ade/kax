@@ -215,6 +215,7 @@ CREATE TABLE IF NOT EXISTS binding (
   conversation_id TEXT NOT NULL,
   vendor TEXT NOT NULL,
   mode TEXT NOT NULL,
+  profile_id TEXT,
   model TEXT,
   endpoint TEXT,
   mcp TEXT,
@@ -263,7 +264,8 @@ CREATE TABLE IF NOT EXISTS session_meta (
   kept INTEGER NOT NULL DEFAULT 0,
   branched_from TEXT,
   pending_branch_seed TEXT,
-  suspension TEXT
+  suspension TEXT,
+  rewind_ledger TEXT
 );
 -- What a transcript said it was about, so a restart inherits it instead of re-deriving from zero.
 -- See [`crate::mirror_title`] for why this is not a column on `session_meta`: that table means a
@@ -349,6 +351,7 @@ CREATE TABLE IF NOT EXISTS daemon_meta (
 /// so "try it and swallow the failure" *is* the idempotent form. Kept to additive changes only:
 /// anything that rewrites data needs a version counter, and nothing here does yet.
 const MIGRATIONS: &[&str] = &[
+    "ALTER TABLE binding ADD COLUMN profile_id TEXT",
     "ALTER TABLE binding ADD COLUMN term_cols INTEGER",
     "ALTER TABLE binding ADD COLUMN term_rows INTEGER",
     // `conversation.cwd` is declared in [`SCHEMA`] above as well, which reads like a duplicate and
@@ -376,6 +379,7 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE session_meta ADD COLUMN branched_from TEXT",
     "ALTER TABLE session_meta ADD COLUMN pending_branch_seed TEXT",
     "ALTER TABLE session_meta ADD COLUMN suspension TEXT",
+    "ALTER TABLE session_meta ADD COLUMN rewind_ledger TEXT",
     // `mirror_entry`'s subagent link and its rules version (`crate::mirror_entry::LOCATE_RULES`).
     // Declared in `SCHEMA` for a database created now, added here for every one written before -
     // and `rules` being NULL on those rows is what makes every cached refusal re-locate once, which
@@ -722,11 +726,12 @@ fn open_binding_body(
         params![at, conversation_id],
     )?;
     db.execute(
-        "INSERT INTO binding (conversation_id, vendor, mode, model, endpoint, mcp,          term_cols, term_rows, started_at, ended_at)          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        "INSERT INTO binding (conversation_id, vendor, mode, profile_id, model, endpoint, mcp,          term_cols, term_rows, started_at, ended_at)          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
         params![
             conversation_id,
             vendor_str(binding.vendor),
             mode_str(binding.mode),
+            binding.profile_id,
             binding.model,
             binding.endpoint,
             binding
@@ -951,7 +956,7 @@ impl ConversationStore for SqliteConversationStore {
             // opened in the same millisecond would otherwise come back in an arbitrary order,
             // which is exactly the pair a rebind produces.
             let mut stmt = db.prepare(
-                "SELECT conversation_id, vendor, mode, model, endpoint, mcp, term_cols, \
+                "SELECT conversation_id, vendor, mode, profile_id, model, endpoint, mcp, term_cols, \
                  term_rows, started_at, ended_at FROM binding WHERE conversation_id = ? \
                  ORDER BY started_at, rowid",
             )?;
@@ -963,10 +968,11 @@ impl ConversationStore for SqliteConversationStore {
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
-                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<String>>(6)?,
                     row.get::<_, Option<i64>>(7)?,
-                    row.get::<_, String>(8)?,
-                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, String>(9)?,
+                    row.get::<_, Option<String>>(10)?,
                 ))
             })?;
             let mut out = Vec::new();
@@ -977,7 +983,8 @@ impl ConversationStore for SqliteConversationStore {
                     spec: BindingSpec {
                         vendor: parse_vendor(&row.1)?,
                         mode: parse_mode(&row.2)?,
-                        model: row.3,
+                        profile_id: row.3,
+                        model: row.4,
                         /*
                           **Deliberately not a column, and `None` is the point rather than a gap.**
 
@@ -994,9 +1001,9 @@ impl ConversationStore for SqliteConversationStore {
                           this, so it is stated here rather than left to be inferred from a schema.
                         */
                         permission_mode: None,
-                        endpoint: row.4,
+                        endpoint: row.5,
                         mcp: row
-                            .5
+                            .6
                             .as_deref()
                             .map(serde_json::from_str::<Vec<String>>)
                             .transpose()
@@ -1004,11 +1011,11 @@ impl ConversationStore for SqliteConversationStore {
                                 field: "mcp",
                                 value: err.to_string(),
                             })?,
-                        cols: row.6,
-                        rows: row.7,
+                        cols: row.7,
+                        rows: row.8,
                     },
-                    started_at: row.8,
-                    ended_at: row.9,
+                    started_at: row.9,
+                    ended_at: row.10,
                 });
             }
             Ok(out)
@@ -1100,7 +1107,7 @@ impl crate::session_meta::SessionMetaStore for SqliteConversationStore {
                 // evict it next. The column is kept because it is worth having in the table, not
                 // because anything sorts by it.
                 let mut stmt = db.prepare(
-                    "SELECT session_id, name, done, updated_at, kept, branched_from, pending_branch_seed, suspension FROM session_meta \
+                    "SELECT session_id, name, done, updated_at, kept, branched_from, pending_branch_seed, suspension, rewind_ledger FROM session_meta \
                      ORDER BY rowid",
                 )?;
                 let rows = stmt.query_map([], |row| {
@@ -1113,6 +1120,7 @@ impl crate::session_meta::SessionMetaStore for SqliteConversationStore {
                         branched_from: row.get(5)?,
                         pending_branch_seed: row.get(6)?,
                         suspension: row.get(7)?,
+                        rewind_ledger: row.get(8)?,
                     })
                 })?;
                 Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1147,8 +1155,8 @@ fn replace_session_meta(
     db.execute("DELETE FROM session_meta", [])?;
     for record in records {
         db.execute(
-            "INSERT INTO session_meta (session_id, name, done, updated_at, kept, branched_from, pending_branch_seed, suspension)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO session_meta (session_id, name, done, updated_at, kept, branched_from, pending_branch_seed, suspension, rewind_ledger)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 record.session_id,
                 record.name,
@@ -1157,7 +1165,8 @@ fn replace_session_meta(
                 i64::from(record.kept),
                 record.branched_from,
                 record.pending_branch_seed,
-                record.suspension
+                record.suspension,
+                record.rewind_ledger
             ],
         )?;
     }

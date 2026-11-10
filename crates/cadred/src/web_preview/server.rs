@@ -7,6 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
+use unicode_normalization::UnicodeNormalization as _;
 
 use super::snapshot::{invalid, relative};
 use super::{Capture, CaptureInfo};
@@ -153,6 +154,7 @@ struct Request {
     head: bool,
     path: String,
     range: Option<String>,
+    precondition: Option<u16>,
 }
 
 fn parse(bytes: &[u8], address: SocketAddr, prefix: &str) -> io::Result<Option<Request>> {
@@ -175,6 +177,9 @@ fn parse(bytes: &[u8], address: SocketAddr, prefix: &str) -> io::Result<Option<R
     };
     let mut host = None;
     let mut range = None;
+    let mut if_range = false;
+    let mut if_match = None;
+    let mut if_none_match = None;
     let expected_host = address.to_string();
     let expected_origin = format!("http://{expected_host}");
     for header in request.headers {
@@ -186,6 +191,21 @@ fn parse(bytes: &[u8], address: SocketAddr, prefix: &str) -> io::Result<Option<R
         } else if header.name.eq_ignore_ascii_case("range") {
             if range.replace(value.to_owned()).is_some() {
                 return Err(invalid("Duplicate Range"));
+            }
+        } else if header.name.eq_ignore_ascii_case("if-range") {
+            if std::mem::replace(&mut if_range, true) {
+                return Err(invalid("Duplicate If-Range"));
+            }
+        } else if header.name.eq_ignore_ascii_case("if-match") {
+            if if_match.replace(value.trim_matches([' ', '\t'])).is_some() {
+                return Err(invalid("Duplicate If-Match"));
+            }
+        } else if header.name.eq_ignore_ascii_case("if-none-match") {
+            if if_none_match
+                .replace(value.trim_matches([' ', '\t']))
+                .is_some()
+            {
+                return Err(invalid("Duplicate If-None-Match"));
             }
         } else if header.name.eq_ignore_ascii_case("origin") {
             if value != expected_origin {
@@ -234,9 +254,29 @@ fn parse(bytes: &[u8], address: SocketAddr, prefix: &str) -> io::Result<Option<R
     let path = percent_encoding::percent_decode_str(path)
         .decode_utf8()
         .map_err(|_| invalid("Asset names must be UTF-8"))?
-        .into_owned();
+        .nfc()
+        .collect::<String>();
     relative(&path, false)?;
-    Ok(Some(Request { head, path, range }))
+    // Captures publish no entity tag or Last-Modified validator. An If-Range
+    // condition therefore cannot match and requires the complete representation.
+    if if_range {
+        range = None;
+    }
+    // Without published validators only the existence wildcard can match.
+    // If-Match is evaluated before If-None-Match and both precede ranges.
+    let precondition = if if_match.is_some_and(|value| value != "*") {
+        Some(412)
+    } else if if_none_match == Some("*") {
+        Some(304)
+    } else {
+        None
+    };
+    Ok(Some(Request {
+        head,
+        path,
+        range,
+        precondition,
+    }))
 }
 
 async fn respond(
@@ -292,6 +332,14 @@ pub(super) async fn respond_with_bytes(
     let Some(asset) = capture.assets.get(&request.path) else {
         return empty(&mut stream, 404, "Not Found", "").await;
     };
+    if let Some(status) = request.precondition {
+        let reason = if status == 304 {
+            "Not Modified"
+        } else {
+            "Precondition Failed"
+        };
+        return empty(&mut stream, status, reason, "").await;
+    }
     // RFC 9110: Range applies to GET; ignore it on HEAD.
     let selected = match request
         .range
@@ -350,10 +398,17 @@ pub(super) async fn respond_with_bytes(
 }
 
 async fn empty(stream: &mut TcpStream, status: u16, reason: &str, extra: &str) -> io::Result<()> {
+    // A 304 has no body; Content-Length would describe the selected representation,
+    // so omit it rather than incorrectly claiming a nonempty asset has zero bytes.
+    let length = if status == 304 {
+        ""
+    } else {
+        "Content-Length: 0\r\n"
+    };
     stream
         .write_all(
             format!(
-                "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\n{extra}{}\r\n",
+                "HTTP/1.1 {status} {reason}\r\n{length}{extra}{}\r\n",
                 security_headers()
             )
             .as_bytes(),
@@ -389,7 +444,13 @@ fn byte_range(value: &str, size: u64) -> io::Result<(u64, u64)> {
         if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(invalid("Invalid byte range"));
         }
-        value.parse().map_err(|_| invalid("Invalid byte range"))
+        // Ends and suffixes larger than the asset still select valid bytes. Saturation also
+        // keeps arbitrarily large starting offsets unsatisfiable without conversion errors.
+        Ok(value.bytes().fold(0_u64, |number, digit| {
+            number
+                .saturating_mul(10)
+                .saturating_add(u64::from(digit - b'0'))
+        }))
     };
     if size == 0 {
         return Err(invalid("Empty asset"));

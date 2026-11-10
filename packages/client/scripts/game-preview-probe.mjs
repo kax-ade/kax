@@ -17,14 +17,14 @@ const binary=process.env.CADRE_TEST_BINARY;
 const probe=process.env.CADRE_GAME_PREVIEW_PROBE_BINARY;
 if(!binary||!probe)throw new Error('Provide freshly built CADRE_TEST_BINARY and CADRE_GAME_PREVIEW_PROBE_BINARY');
 const mode=process.argv[2]??'baseline';
-if(!['baseline','daemon-loss','window-close'].includes(mode))throw new Error('Unknown isolated native probe mode');
+if(!['baseline','daemon-loss','window-close','film-clock','film-clock-hang'].includes(mode))throw new Error('Unknown isolated native probe mode');
 // The pinned-root policy independently checks the kernel path's grant. Use
 // the canonical temp root rather than macOS's /var -> /private/var alias.
 const base=await mkdtemp(join(await realpath(tmpdir()),'cadre-native-game-'));
 const project=join(base,'project');
 await mkdir(join(project,'dist'),{recursive:true});
 await writeFile(join(project,'dist','index.html'),`<!doctype html><html><head><meta charset="utf-8"><title>Original Cadre fixture</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas></canvas><script>
-let count=0,navigationAttempt=false,ipcDenied=false,coreDenied=false;
+let count=0,navigationAttempt=false,ipcDenied=false,coreDenied=false,clockHang=false;
 const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d');
 function draw(){canvas.width=innerWidth;canvas.height=innerHeight;ctx.fillStyle=count?'#00c800':'#e00000';ctx.fillRect(0,0,canvas.width,canvas.height)}
 addEventListener('resize',draw);draw();
@@ -34,6 +34,8 @@ if(!invoke){ipcDenied=true;coreDenied=true}else{
  invoke('plugin:window|is_fullscreen',{label:'main'}).then(()=>{coreDenied=false},()=>{coreDenied=true});
 }
 window.cadreGame={version:1,ready:true,state:()=>({count,navigationAttempt,rtcBlocked:typeof RTCPeerConnection==='undefined'&&typeof webkitRTCPeerConnection==='undefined',ipcDenied,coreDenied}),input(action){if(action.kind==='key'){count++;draw()}if(action.kind==='reset'){navigationAttempt=true;location.href='data:text/html,escaped'}}};
+${mode.startsWith('film-clock') ? `window.cadreGame.controls={version:1,describe(){if(clockHang){while(true){}}return {simulation:{timeMs:count?1234:0,tick:count?74:0,seed:7,startId:'fixture-start',paused:count>0,faulted:false}}}};
+const originalInput=window.cadreGame.input;window.cadreGame.input=function(action){originalInput(action);if(action.kind==='reset'&&${JSON.stringify(mode)}==='film-clock-hang')clockHang=true};` : ''}
 </script></body></html>`);
 const daemon=await startDaemon({stateDir:join(base,'state')});
 let socket,child;
@@ -65,7 +67,7 @@ try{
   })}
  });
  const timeout=setTimeout(()=>child.kill('SIGTERM'),45000);
- const [code,signal]=await once(child,'exit');clearTimeout(timeout);
+ const [code,signal]=await once(child,'close');clearTimeout(timeout);
  await writeFile(join(base,'probe.log'),transcript);
  if(code!==0||signal||!transcript.includes('NATIVE_GAME_PASS'))throw new Error(`Native fixture failed code=${code} signal=${signal}; evidence ${base}`);
  if(mode!=='daemon-loss'){

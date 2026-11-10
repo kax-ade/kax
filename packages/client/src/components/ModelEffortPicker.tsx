@@ -56,6 +56,7 @@ export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, en
     && (optionFamily(row, listVendor) === listVendor || (row.source === "custom" && modelFamily(row.id) === undefined))),
     hiddenSources, undefined, endpoint.served, listVendor), hiddenModels, undefined, listVendor) : currentMenu;
   const modelDisabled = otherProvider ? providers?.available !== true : currentModelDisabled;
+  const providerProfiles = providers?.profiles?.filter((profile) => Boolean(profile.baseUrl?.trim()) || profile.hasToken) ?? [];
 
   const rowPrefix = useId();
   const [activeId, setActiveId] = useState<string>();
@@ -128,6 +129,23 @@ export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, en
                 }}>
                 <ProviderIcon vendor={entry.vendor} /><span className="model-provider-name">{VENDOR_LABELS[entry.vendor]}</span>
               </button>
+              {entry.vendor === vendor && providerProfiles.length > 0 ? (
+                <div className="ml-5 flex flex-col gap-0.5">
+                  {providerProfiles.map((profile) => (
+                    <button
+                      key={profile.id}
+                      type="button"
+                      aria-label={profile.name}
+                      aria-current={profile.id === providers.selectedProfileId ? "true" : undefined}
+                      disabled={!providers.available}
+                      className="truncate rounded-sm px-2 py-0.5 text-left text-2xs text-muted-foreground hover:bg-accent"
+                      onClick={() => providers.selectProfile(profile.id)}
+                    >
+                      {profile.name}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
             </div>)}
           </nav> : null}
         <div className="model-provider-models scrollbar-monaco min-w-0" role="listbox" aria-label={t("session.transcript.modelPlaceholder")} onPointerMove={(event) => event.currentTarget.setAttribute("data-input", "pointer")} onKeyDown={(event) => {

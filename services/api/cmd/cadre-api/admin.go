@@ -12,6 +12,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/config"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
@@ -60,6 +62,7 @@ commands:
   suspend   [-reason text] <id|email>           stop an account: no new tokens; issued tokens,
                                                 credentials and relay sockets are revoked now
   unsuspend <id|email>                          lift a suspension (the account signs in again)
+  link-clerk -issuer <url> -subject <sub> <id|email> link a verified Clerk identity to an existing account
   delete    -yes <id|email>                     delete the account and everything it owns
   machines  [-json] <id|email>                  list the machines an account owns, oldest first
   remove-machine -yes <machine id>              delete one machine (sessions, shares, grants) and
@@ -101,7 +104,11 @@ func runAdmin(args []string, env config.Env, out io.Writer) error {
 	var limit *int
 	var asJSON, yes *bool
 	var reason *string
+	var clerkIssuer, clerkSubject *string
 	switch command {
+	case "link-clerk":
+		clerkIssuer = flags.String("issuer", "", "Clerk issuer origin")
+		clerkSubject = flags.String("subject", "", "verified Clerk user subject")
 	case "signups":
 		since = flags.Duration("since", 7*24*time.Hour, "how far back to list sign-ups")
 		limit = flags.Int("limit", 50, "the most sign-ups to list")
@@ -122,6 +129,9 @@ func runAdmin(args []string, env config.Env, out io.Writer) error {
 	}
 	if err := flags.Parse(rest); err != nil {
 		return err
+	}
+	if command == "link-clerk" && (!clerk.ValidIssuer(*clerkIssuer) || *clerkSubject == "" || len(*clerkSubject) > 255) {
+		return errors.New("admin link-clerk requires -issuer <https origin> and -subject <verified Clerk user id>")
 	}
 
 	var account string
@@ -168,11 +178,15 @@ func runAdmin(args []string, env config.Env, out io.Writer) error {
 		return err
 	}
 	defer func() { _ = database.Close() }()
+	minimumMigration := int64(adminMinimumMigration)
+	if command == "link-clerk" {
+		minimumMigration = 23
+	}
 	if version, err := database.MigrationVersion(ctx); err != nil {
 		return fmt.Errorf("admin: cannot read the schema version: %w", err)
-	} else if version < adminMinimumMigration {
+	} else if version < minimumMigration {
 		return fmt.Errorf("admin: the %q schema is at migration %d and this tool needs %d; "+
-			"start cadre-api from this build once so it migrates", schemaName, version, adminMinimumMigration)
+			"start cadre-api from this build once so it migrates", schemaName, version, minimumMigration)
 	}
 	store := lifecycle.NewStore(schemaName)
 	writer := org.NewWriter(database.Writer)
@@ -206,6 +220,15 @@ func runAdmin(args []string, env config.Env, out io.Writer) error {
 		return err
 	}
 	switch command {
+	case "link-clerk":
+		err := accounts.NewWriter(database.Writer).Do(ctx, func(ctx context.Context, s *accounts.Session) error {
+			return s.LinkClerk(ctx, userID, strings.TrimRight(*clerkIssuer, "/"), *clerkSubject)
+		})
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "linked account %s to Clerk subject %s at %s\n", userID, *clerkSubject, *clerkIssuer)
+		return err
 	case "machines":
 		machines, err := org.MachinesOf(ctx, database.Reader, userID)
 		if err != nil {

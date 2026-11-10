@@ -16,6 +16,7 @@ import {
   AttachmentPrimitive,
   ComposerPrimitive,
   useAuiState,
+  useAui,
   MessagePrimitive,
   ThreadPrimitive,
   unstable_useThreadMessageIds,
@@ -68,6 +69,9 @@ import { TranscriptSessionProvider } from "./transcriptSession.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 import { responseIdentities, type ResponseIdentity } from "./responseIdentity.js";
 import { Tooltip } from "../ui/tooltip.js";
+import { isVideoReference } from "./videoReference.js";
+import { VideoReferencePreview } from "./VideoReferencePreview.js";
+import { usePlanReview } from "../PlanReview.js";
 
 const ResponseIdentityContext = createContext<{ identities: Map<number, ResponseIdentity>; fallback: ResponseIdentity }>({ identities: new Map(), fallback: {} });
 const EMPTY_IDENTITY: ResponseIdentity = {};
@@ -517,7 +521,7 @@ export function TranscriptRuntimeProvider({
   responseIdentity?: ResponseIdentity | undefined;
   sessionId: string;
   /** Omitted for a read-only transcript (archives, and any view with no controller). */
-  onSend?: ((text: string) => void) | undefined;
+  onSend?: ((text: string, reviewable?: boolean) => void) | undefined;
   /**
    * Turns a pasted or dropped file into something the session can be told about.
    *
@@ -822,12 +826,22 @@ export function TranscriptRuntimeProvider({
   const onNew = useCallback(
     async (message: AppendMessage) => {
       if (!onSend) return READ_ONLY_ON_NEW();
+      const dispatchGuards: (() => void)[] = [];
       retainedEvidenceGuards.current = retainedEvidenceGuards.current.filter(guard => guard.retained());
       if (evidenceBinding || evidenceRegistration.current || retainedEvidenceGuards.current.length) {
         try {
-          for (const guard of retainedEvidenceGuards.current) await guard.beforeSend(firstText(message, false), message.attachments);
-          if (!evidenceRegistration.current) throw new Error("This evidence composer is unavailable");
-          await evidenceRegistration.current.beforeSend(firstText(message, false), message.attachments);
+          for (const guard of retainedEvidenceGuards.current) {
+            const dispatch = await guard.beforeSend(firstText(message, false), message.attachments);
+            if (dispatch) dispatchGuards.push(dispatch);
+          }
+          const registration = evidenceRegistration.current;
+          if (!registration) throw new Error("This evidence composer is unavailable");
+          const dispatch = await registration.beforeSend(firstText(message, false), message.attachments);
+          if (dispatch) dispatchGuards.push(() => {
+            if (evidenceRegistration.current !== registration) throw new Error("This evidence composer changed before Send");
+            dispatch();
+          });
+          for (const check of dispatchGuards) check();
         }
         catch (error) {
           setEvidenceGate({ blocked: true, problem: error instanceof Error ? error.message : "Evidence draft persistence failed" });
@@ -836,7 +850,8 @@ export function TranscriptRuntimeProvider({
       }
       const text = withAttachments(firstText(message), message);
       if (text.length > 0) {
-        onSend(text);
+        if (message.attachments?.length) onSend(text, false);
+        else onSend(text);
         setSent((n) => n + 1);
       }
     },
@@ -974,13 +989,13 @@ function AssistantMessage() {
               {/* The calls and the thinking between them, in the order they happened: the header shows
                   the latest thought on one line, and opening the run shows every one in full. */}
               {slot.members.map((index) => (
-                <AssistantPart key={index} part={content[index]} />
+                <AssistantPart key={index} part={content[index]} partIndex={index} />
               ))}
             </ToolRun>
           );
         }
         if (slot.visibility === "intermediate" && !expanded && !closing) return null;
-        return <AssistantPart key={slot.index} part={content[slot.index]} />;
+        return <AssistantPart key={slot.index} part={content[slot.index]} partIndex={slot.index} />;
       })}
       {answers ? (
         <MessageActions messageId={id} side="assistant" text={messageText(content)} details={details} />
@@ -1178,6 +1193,8 @@ function ComposedBy({ plugin, automation }: { plugin?: CadrePluginOrigin; automa
     // A `"plugin"` event whose identity could not be read — an older peer, or a field the daemon
     // dropped. The class still says a machine composed it, which is the honest reading; naming no
     // plugin is better than inventing one.
+    : automation === "reply_command"
+      ? tr("misc.replyCommand.result")
     : automation === "plugin"
       ? tr("session.transcript.composedByPluginUnnamed")
       : automation === "goal_continuation"
@@ -1989,12 +2006,15 @@ function TranscriptSeamAtStart({ seam }: { seam: TranscriptSeamState | undefined
  */
 export function TranscriptThread({
   activity,
+  evidence,
   seam,
   pending = false,
   running = false,
   settled = true,
 }: {
   activity?: ReactNode;
+  /** Host-owned local evidence, separate from vendor messages and agent input. */
+  evidence?: ReactNode;
   /**
    * The agent is working on the newest round right now.
    *
@@ -2188,6 +2208,7 @@ export function TranscriptThread({
         <TranscriptSeamAtStart seam={seam} />
         <WindowedMessages rounds={rounds} runningKey={runningKey} unsettledKey={unsettledKey} />
         {indexedHistory?.hasLater ? <button type="button" className="py-3 text-xs text-muted-foreground underline" onClick={() => indexedHistory.advance()}>{tr("session.round.laterRounds")}</button> : null}
+        {evidence}
         {pending ? <TranscriptPending /> : null}
         {activity}
       </ThreadPrimitive.Viewport>
@@ -2471,7 +2492,7 @@ export function seedComposerIn(root: ParentNode, text: string): boolean {
  *   else: no text, and the explanatory prop was never passed in production. `reason` is rendered and
  *   is the field's description, so "why can I not type" is answerable without guessing.
  */
-export function TranscriptComposer({
+function TranscriptComposerBase({
   readOnly = false,
   reason,
   problem,
@@ -2479,6 +2500,10 @@ export function TranscriptComposer({
   footer,
   overlay,
   fieldOverlay,
+  onRequestSend,
+  planCard,
+  planAction,
+  planLocked = false,
 }: {
   readOnly?: boolean;
   reason?: string;
@@ -2513,6 +2538,10 @@ export function TranscriptComposer({
   overlay?: ReactNode;
   /** A notice sharing the input's grid cell, allowing wrapped text to reserve enough space. */
   fieldOverlay?: ReactNode;
+  onRequestSend?: () => boolean;
+  planCard?: ReactNode;
+  planAction?: ReactNode;
+  planLocked?: boolean;
 }) {
   const tr = useT();
   // The fallback names a *state*, never an origin. "Read-only mirror - started outside CADRE" was
@@ -2543,15 +2572,17 @@ export function TranscriptComposer({
    */
   const canAttach = useAuiState((s) => s.thread.capabilities.attachments);
   const threadDisabled = useAuiState((s) => s.thread.isDisabled);
-  const attachable = canAttach && !threadDisabled;
+  const attachable = canAttach && !threadDisabled && !planLocked;
   const describedBy = [note !== undefined ? noteId : "", problem !== undefined ? problemId : ""]
     .filter((id) => id !== "")
     .join(" ");
   return (
     <ComposerPrimitive.Root data-cadre-composer-root className="relative py-2"
       onKeyDownCapture={event => { if (evidenceGate.blocked && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); event.stopPropagation(); } }}
-      onSubmitCapture={event => { if (evidenceGate.blocked) { event.preventDefault(); event.stopPropagation(); } }}>
+      onSubmitCapture={event => { if (evidenceGate.blocked) { event.preventDefault(); event.stopPropagation(); } }}
+      onSubmit={event => { if (onRequestSend?.() === false) event.preventDefault(); }}>
       {overlay}
+      {planCard}
       {/*
         The dropzone *is* the card. Making the bordered block and the drop target one element is what
         lets the drag ring land on the thing a file is actually being dropped onto; while they were
@@ -2579,7 +2610,7 @@ export function TranscriptComposer({
         <div className="flex flex-wrap gap-1 px-3 pt-2 empty:hidden">
           <ComposerPrimitive.Attachments>
             {({ attachment }) => (
-              <AttachmentPrimitive.Root className="flex max-w-[14rem] items-center gap-1 rounded-md bg-accent py-0.5 pl-1.5 pr-0.5 text-xs">
+              <AttachmentPrimitive.Root className={cn("flex flex-wrap items-center gap-1 rounded-md bg-accent py-0.5 pl-1.5 pr-0.5 text-xs", attachment.file && isVideoReference(attachment.file) ? "max-w-[18rem]" : "max-w-[14rem]")}>
                 {attachment.type === "image" ? (
                   <ImageIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
                 ) : (
@@ -2587,10 +2618,11 @@ export function TranscriptComposer({
                 )}
                 {/* `AttachmentPrimitive.Name` renders a bare fragment and takes no props, so the
                     truncation has to live on something wrapped around it. */}
-                <span className="truncate">
+                <span className="min-w-0 flex-1 truncate">
                   <AttachmentPrimitive.Name />
                 </span>
                 <AttachmentPrimitive.Remove
+                  disabled={planLocked}
                   aria-label={`Remove ${attachment.name}`}
                   className={cn(
                     "shrink-0 rounded-sm p-0.5 text-muted-foreground hover:text-foreground",
@@ -2600,12 +2632,18 @@ export function TranscriptComposer({
                 >
                   <X className="size-3" aria-hidden />
                 </AttachmentPrimitive.Remove>
+                {attachment.file && isVideoReference(attachment.file) ? <VideoReferencePreview file={attachment.file} /> : null}
               </AttachmentPrimitive.Root>
             )}
           </ComposerPrimitive.Attachments>
         </div>
         <div className={cn("relative", fieldOverlay !== undefined && "grid")}>
           <ComposerPrimitive.Input
+            readOnly={planLocked}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing &&
+                (planLocked || ((event.ctrlKey || event.metaKey) && onRequestSend?.() === false))) event.preventDefault();
+            }}
             /*
               `minRows`/`maxRows` rather than `rows` plus a height class, because this is
               `react-textarea-autosize`: it writes the height inline on every measure, so anything the
@@ -2661,8 +2699,11 @@ export function TranscriptComposer({
           */}
           <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center justify-end gap-1">
             {footer}
+            {planAction}
             <Tooltip label={tr("session.transcript.sendAria")}>
-            <ComposerPrimitive.Send disabled={evidenceGate.blocked} aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND}>
+            <ComposerPrimitive.Send aria-label={tr("session.transcript.sendAria")} className={COMPOSER_SEND} disabled={planLocked || evidenceGate.blocked} onClick={(event) => {
+              if (onRequestSend?.() === false) event.preventDefault();
+            }}>
               {/*
                 An icon, not the word. The new-chat card has always sent with this glyph in this
                 position, and a rectangular `Send` here was the last thing making the two composers read
@@ -2687,6 +2728,25 @@ export function TranscriptComposer({
       ) : null}
     </ComposerPrimitive.Root>
   );
+}
+
+type TranscriptComposerProps = Parameters<typeof TranscriptComposerBase>[0] & {
+  planReview?: { machineId: string; identity: string; context: string; disabled: boolean };
+};
+
+/** An archive/read-only composer needs no controller. Only live callers opt in to planning. */
+export function TranscriptComposer(props: TranscriptComposerProps) {
+  return props.planReview === undefined ? <TranscriptComposerBase {...props} /> : <SessionPlanningComposer {...props} planReview={props.planReview} />;
+}
+
+function SessionPlanningComposer({ planReview, ...props }: TranscriptComposerProps & { planReview: NonNullable<TranscriptComposerProps["planReview"]> }) {
+  const aui = useAui();
+  const text = useAuiState((s) => s.composer.text);
+  const attachments = useAuiState((s) => s.composer.attachments.map((attachment) => attachment.id).join(","));
+  const review = usePlanReview({ ...planReview, request: text, identity: `${planReview.identity}\n${attachments}`,
+    dispatch: (approved) => { aui.composer.setText(approved); aui.composer.send(); },
+  });
+  return <TranscriptComposerBase {...props} onRequestSend={review.requestSend} planCard={review.card} planAction={review.action} planLocked={review.locked} />;
 }
 
 /** Transcript with no controller behind it: the archive reader, and anything else read-only. */

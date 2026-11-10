@@ -2372,7 +2372,8 @@ mod tests {
                 // it — the assertion is what caught the pin, which is the job it is here for.
                 "cadre.core",
                 "cadre.desktop-pet",
-                "cadre.game-preview",
+                "cadre.game-build",
+                "cadre.game-ideas",
                 "cadre.gear-zero-assets",
                 "cadre.gear-zero-help",
                 "cadre.gear-zero-sync",
@@ -2383,6 +2384,9 @@ mod tests {
                 "cadre.godot-play",
                 // **Fourteen since the Perforce plugin**, the git panel's sibling for a depot.
                 "cadre.perforce",
+                "cadre.phone-check",
+                "cadre.project-coordinator",
+                "cadre.tripo",
                 "cadre.ui-studio",
                 // **Twenty-four since the Unreal family** (AlayaGear/gear-cadre-plugins#15).
                 "cadre.unreal-assets",

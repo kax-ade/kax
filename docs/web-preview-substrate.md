@@ -46,6 +46,17 @@ capture/check requests busy until the storage recovers or the daemon restarts;
 this initial in-process implementation does not claim to recover stuck kernel
 I/O. These limits deliberately reject some large exports.
 
+Capture authorizes the pinned workspace, each selected directory component and
+every opened descendant against current protected-root policy before enumerating
+a directory or reading file contents. A protected visible child refuses the
+capture instead of silently entering the served asset set. These are decision-
+point checks, not atomic protection against arbitrary same-user filesystem renames.
+
+Public asset names, selected entries and decoded HTTP paths use canonical Unicode NFC spelling.
+Distinct directory entries that normalize to the same name are refused. Capture compares the
+directory entry's no-follow metadata with the opened descriptor and checks both link counts;
+unlinking a public hard link after open cannot conceal its original outside link.
+
 The content revision hashes the selected entry and every captured asset's name,
 length and bytes. Served files stay frozen across edits, deletion and replacement
 of the original build directory. This identifies the captured bytes; it does not
@@ -62,6 +73,11 @@ extends it. Stop and drop also cancel outstanding work and remove temporary data
 Responses support GET, HEAD and one byte range, with fixed MIME types, no caching,
 no CORS grant, no referrers, a restrictive CSP and Godot-compatible COOP/COEP.
 Exports must use relative asset URLs; absolute `/assets/...` paths are refused.
+Oversized decimal range ends and suffixes are clipped to the asset; oversized starts remain
+unsatisfiable. Conditional If-Range requests receive the complete asset because captures do not
+publish entity-tag or Last-Modified validators.
+Existence preconditions are evaluated before ranges: If-None-Match `*` returns a bodyless 304,
+and non-wildcard If-Match cannot match an unpublished validator and returns 412.
 
 **This HTTP server is not a browser sandbox.** A native consumer must use a
 separate data store, deny privileged Cadre commands and OS permissions, prevent

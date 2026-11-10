@@ -5,21 +5,39 @@ import { EvidenceHistory } from "./history.js";
 import { EvidenceNativeCalls } from "./nativeCalls.js";
 import { SealedEvidence } from "./image.js";
 import { decoder, deferred, png, scope } from "./test-support.js";
+import { filmTime } from "./film.js";
 function setup() {
+  let elapsed = 1000;
   let access = { scope, generation: "frame-a" } as { scope: typeof scope; generation: string } | undefined;
   let binding: NativeSurfaceBinding | undefined = { runId: "run-a", revision: "a".repeat(64), entry: "index.html", startedAt: 0, calls: new EvidenceNativeCalls() };
   const capture = vi.fn(async () => ({ mime: "image/png", base64: Buffer.from(png()).toString("base64"), width: 1, height: 1 }));
   const stop = vi.fn(async () => {}), confirmStop = vi.fn(async () => true);
   const repository = { save: vi.fn(), load: vi.fn(), list: vi.fn(async () => []), delete: vi.fn() };
   const history = new EvidenceHistory();
+  const sheet = vi.fn(async (frames: readonly SealedEvidence[], picked: SealedEvidence) => SealedEvidence.seal({ ...picked.receipt, id: "sheet-a", representation: "film-sheet", originalSha256: picked.receipt.image.sha256,
+    film: { pickedId: picked.receipt.id, basis: picked.receipt.gameClock ? "game-reported" : "host-elapsed", frames: frames.map(frame => ({ id: frame.receipt.id, sha256: frame.receipt.image.sha256, timeMs: filmTime(frame.receipt), offsetMs: filmTime(frame.receipt) - filmTime(picked.receipt) })) },
+  }, png(), decoder));
   const surface = new NativeEvidenceSurface({ pluginId: "cadre.game-preview", contributionId: "editor", surfaceId: "tab-a", access: () => access,
-    binding: () => binding, capture, stop, confirmStop, repository, history, reviewRecovery: async () => true, decode: decoder,
-    now: () => 1000, elapsed: () => 1000,
+    binding: () => binding, capture, stop, confirmStop, repository, history, sheet, reviewRecovery: async () => true, decode: decoder,
+    now: () => 1000, elapsed: () => elapsed,
     thumbnail: source => SealedEvidence.seal({ ...source.receipt, id: crypto.randomUUID(), representation: "history-thumbnail", originalSha256: source.receipt.image.sha256 }, source.copyBytes(), decoder),
   });
-  return { surface, capture, stop, confirmStop, repository, history, binding: () => binding!, revoke: () => { access = undefined; }, replace: () => { binding = { ...binding!, runId: "run-b", calls: new EvidenceNativeCalls() }; } };
+  return { surface, capture, stop, confirmStop, repository, history, sheet, advance: (ms: number) => { elapsed += ms; }, binding: () => binding!, revoke: () => { access = undefined; }, replace: () => { binding = { ...binding!, runId: "run-b", calls: new EvidenceNativeCalls() }; } };
 }
 describe("native evidence surface", () => {
+  it("does not resurrect an uncertain still cleared while Stop is pending", async () => {
+    const { surface, stop } = setup(), pending = deferred<void>(); stop.mockImplementationOnce(() => pending.promise);
+    const commenting = surface.comment(); await vi.waitFor(() => expect(stop).toHaveBeenCalled());
+    surface.clear(); pending.resolve(); await expect(commenting).rejects.toMatchObject({ code: "revoked" });
+    await expect(surface.retryStop()).rejects.toThrow("no uncertain stop");
+  });
+  it("keeps an unresolved Stop retry after its selected still is released", async () => {
+    const { surface, stop } = setup(); stop.mockRejectedValueOnce(new Error("offline"));
+    const result = await surface.comment(); surface.release(result.evidence!.receipt.id);
+    await expect(surface.retryStop()).resolves.toMatchObject({ stopped: true });
+    expect(surface.select(result.evidence!.receipt.id).receipt.id).toBe(result.evidence!.receipt.id);
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
   it("seals the host's exact run/revision and checks decoded dimensions", async () => {
     const { surface, capture } = setup();
     const evidence = await surface.capture();
@@ -27,6 +45,15 @@ describe("native evidence surface", () => {
     expect(evidence.receipt.scope).toEqual(scope); expect(evidence.receipt.elapsedMs).toBe(1000);
     capture.mockResolvedValueOnce({ mime: "image/png", base64: Buffer.from(png()).toString("base64"), width: 20, height: 1 });
     await expect(surface.capture()).rejects.toThrow("dimensions differ");
+  });
+  it("never admits a JPEG as a raw native capture, including one labelled PNG", async () => {
+    const { surface, capture } = setup();
+    const base64 = Buffer.from([255, 216, 255, 192, 0, 8, 8, 0, 2, 0, 3, 1]).toString("base64");
+    capture.mockResolvedValueOnce({ mime: "image/jpeg", base64, width: 3, height: 2 });
+    await expect(surface.capture()).rejects.toThrow("Invalid native evidence snapshot");
+    capture.mockResolvedValueOnce({ mime: "image/png", base64, width: 3, height: 2 });
+    await expect(surface.capture()).rejects.toThrow("Native game evidence must be PNG");
+    expect(surface.history().receipts).toEqual([]);
   });
   it("cancel and failed capture leave the game running, and never send", async () => {
     const { surface, capture, confirmStop, stop } = setup();
@@ -71,5 +98,72 @@ describe("native evidence surface", () => {
     host.surface.record(false); host.surface.record(true);
     pending.resolve({ mime: "image/png", base64: Buffer.from(png()).toString("base64"), width: 1, height: 1 }); await sample;
     expect(host.surface.history().receipts).toEqual([]);
+  });
+  it("does not catch up and backs off failed captures for thirty seconds", async () => {
+    const host = setup(); host.surface.record(true); await host.surface.sample();
+    host.advance(65); await host.surface.sample(); expect(host.capture).toHaveBeenCalledTimes(1);
+    host.advance(1); await host.surface.sample(); expect(host.capture).toHaveBeenCalledTimes(2);
+    host.advance(66); host.capture.mockRejectedValueOnce(new Error("busy native")); await host.surface.sample();
+    host.advance(29_999); await host.surface.sample(); expect(host.capture).toHaveBeenCalledTimes(3);
+    host.advance(100_000); await host.surface.sample(); await host.surface.sample(); expect(host.capture).toHaveBeenCalledTimes(4);
+  });
+  it("keeps game time distinct from host time and skips paused or late clocked samples", async () => {
+    const host = setup(), value = { source: "game-reported", timeMs: 345, tick: 20, seed: 3, startId: null };
+    const answer = await host.capture(); host.capture.mockClear();
+    host.capture.mockResolvedValueOnce({ ...answer, clock: { status: "available", value }, clockAgeMs: 10 } as typeof answer);
+    expect((await host.surface.capture()).receipt).toMatchObject({ elapsedMs: 1000, gameClock: value });
+    host.surface.record(true);
+    host.capture.mockResolvedValueOnce({ ...answer, clock: { status: "paused", value }, clockAgeMs: 10 } as typeof answer);
+    await host.surface.sample(); expect(host.surface.history().receipts).toEqual([]);
+    host.advance(250); host.capture.mockResolvedValueOnce({ ...answer, clock: { status: "available", value }, clockAgeMs: 101 } as typeof answer);
+    await host.surface.sample(); expect(host.surface.history().receipts).toEqual([]);
+    host.advance(250); host.capture.mockResolvedValueOnce({ ...answer, clock: { status: "available", value }, clockAgeMs: 99 } as typeof answer);
+    await host.surface.sample(); expect(host.surface.history().receipts[0].gameClock).toEqual(value);
+  });
+  it("pins chronological sheet inputs, preserves their offsets and saves a comment with its sheet", async () => {
+    const host = setup(); host.surface.record(true);
+    for (let i = 0; i < 12; i++) { await host.surface.sample(); host.advance(100); }
+    await host.surface.comment();
+    const frames = host.surface.history().receipts, selected = host.surface.select(frames[5].id);
+    const sheet = await host.surface.film(selected.receipt.id);
+    expect(sheet.receipt.film).toMatchObject({ basis: "host-elapsed", pickedId: selected.receipt.id });
+    expect(sheet.receipt.film!.frames.map(frame => frame.offsetMs)).toEqual([-300, -200, -100, 0, 100, 200, 300, 400]);
+    await host.surface.begin("comment", [selected.receipt.id, sheet.receipt.id], "effect was too short", { kind: "point", x: .5, y: .5 });
+    expect(host.surface.controller.draft?.document.attachments.map(receipt => receipt.representation)).toEqual(["history-thumbnail", "film-sheet"]);
+    await expect(host.surface.begin("comparison", [selected.receipt.id, sheet.receipt.id], "")).rejects.toThrow();
+  });
+  it("releases every temporary sheet pin on failure and on late run replacement", async () => {
+    const host = setup(); host.surface.record(true); await host.surface.sample();
+    const id = host.surface.history().receipts[0].id;
+    host.sheet.mockRejectedValueOnce(new Error("decode failed"));
+    await expect(host.surface.film(id)).rejects.toThrow("decode failed");
+    const pending = deferred<SealedEvidence>(); host.sheet.mockImplementationOnce(() => pending.promise);
+    const film = host.surface.film(id);
+    await vi.waitFor(() => expect(host.sheet).toHaveBeenCalledTimes(2));
+    const frame = host.history.frames("tab-a")[0]; host.replace(); pending.resolve(frame);
+    await expect(film).rejects.toThrow("changed");
+    host.history.clearSurface("tab-a"); expect(host.history.byteLength).toBe(0);
+  });
+  it("releases partially acquired sheet pins when the global pin quota is reached", async () => {
+    const host = setup(); host.surface.record(true); await host.surface.sample(); host.advance(100); await host.surface.sample();
+    const id = host.surface.history().receipts[0].id;
+    const retained = Array.from({ length: 127 }, () => host.history.pin("tab-a", id));
+    await expect(host.surface.film(id)).rejects.toThrow("Too many pinned");
+    const last = host.history.pin("tab-a", id); last.release(); retained.forEach(pin => pin.release());
+    host.history.clearSurface("tab-a"); expect(host.history.byteLength).toBe(0);
+  });
+  it("release never revives the invalidated native lane after an uncertain stop", async () => {
+    const host = setup(); host.stop.mockRejectedValueOnce(new Error("offline"));
+    const result = await host.surface.comment(); expect(result.stopped).toBe(false);
+    host.surface.release(result.evidence!.receipt.id);
+    await expect(host.surface.capture()).rejects.toThrow("closed");
+    const count = host.capture.mock.calls.length;
+    host.surface.record(true); await host.surface.sample(); expect(host.capture).toHaveBeenCalledTimes(count);
+  });
+  it("permits a different historical comment while the current captured still awaits stop confirmation", async () => {
+    const host = setup(), historical = await host.surface.capture(); host.stop.mockRejectedValueOnce(new Error("offline"));
+    const pending = await host.surface.comment();
+    await expect(host.surface.begin("comment", [pending.evidence!.receipt.id], "current")).rejects.toThrow("Confirm the stop");
+    await expect(host.surface.begin("comment", [historical.receipt.id], "earlier captured pixels")).resolves.toBe(true);
   });
 });

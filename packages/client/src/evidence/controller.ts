@@ -14,6 +14,7 @@ export class EvidenceController {
   #edit = 0;
   #draftSession = 0;
   #saving = false;
+  #deleting = new Set<string>();
   constructor(private readonly repository: Repository, private readonly access: () => EvidenceAccess | undefined) {}
 
   private lease(): EvidenceAccess {
@@ -71,6 +72,7 @@ export class EvidenceController {
   edit(text: string, mark: EvidenceDocument["mark"], updatedAt: number): void {
     this.lease();
     if (!this.#draft) throw new EvidenceError("invalid", "There is no evidence draft");
+    if (this.#deleting.has(this.#draft.document.id)) throw new EvidenceError("busy", "This evidence draft is being deleted");
     const document = EvidenceDocumentSchema.parse({ ...this.#draft.document, text, mark, updatedAt });
     this.#draft = { ...this.#draft, document, saved: false }; this.#edit++;
   }
@@ -84,6 +86,7 @@ export class EvidenceController {
     if (this.#saving) throw new EvidenceError("busy", "An evidence save is already in progress");
     const draft = this.#draft;
     if (!draft) throw new EvidenceError("invalid", "There is no evidence draft");
+    if (this.#deleting.has(draft.document.id)) throw new EvidenceError("busy", "This evidence draft is being deleted");
     const edit = this.#edit;
     const session = this.#draftSession;
     this.#saving = true;
@@ -99,15 +102,19 @@ export class EvidenceController {
 
   async reopen(id: string, review: (evidence: LoadedEvidence) => Promise<boolean>): Promise<boolean> {
     const lease = this.lease();
+    const checkDeletion = () => { if (this.#deleting.has(id)) throw new EvidenceError("busy", "This evidence document is being deleted"); };
+    checkDeletion();
     if (this.#draft && !this.#draft.saved) throw new EvidenceError("conflict", "Save or discard the current evidence draft first");
     const edit = this.#edit;
     const loaded = await this.repository.load(lease.scope, id);
     this.assertLease(lease);
+    checkDeletion();
     if (this.#edit !== edit) throw new EvidenceError("conflict", "Evidence draft changed while opening");
     if (!loaded) return false;
     this.assertLoaded(loaded, lease.scope);
     const accepted = await review({ ...loaded, document: structuredClone(loaded.document), evidence: [...loaded.evidence] });
     this.assertLease(lease);
+    checkDeletion();
     if (this.#edit !== edit) throw new EvidenceError("conflict", "Evidence draft changed during recovery review");
     if (!accepted) return false;
     this.#draft = { ...loaded, saved: true }; this.#edit++; this.#draftSession++;
@@ -128,10 +135,16 @@ export class EvidenceController {
 
   async delete(id: string, expectedRevision: number): Promise<void> {
     const lease = this.lease();
+    if (this.#saving || this.#deleting.has(id)) throw new EvidenceError("busy", "An evidence mutation is already in progress");
     if (this.#draft?.document.id === id && !this.#draft.saved) throw new EvidenceError("conflict", "Discard unsaved changes before deleting");
-    const edit = this.#edit;
-    await this.repository.delete(lease.scope, id, expectedRevision);
-    this.assertLease(lease);
-    if (this.#draft?.document.id === id && this.#edit === edit) { this.#draft = undefined; this.#edit++; }
+    const session = this.#draftSession;
+    this.#deleting.add(id);
+    try {
+      await this.repository.delete(lease.scope, id, expectedRevision);
+      this.assertLease(lease);
+      if (this.#draft?.document.id === id && this.#draftSession === session) { this.#draft = undefined; this.#draftSession++; }
+      // Invalidate recovery snapshots even when the deleted record was not open here.
+      this.#edit++;
+    } finally { this.#deleting.delete(id); }
   }
 }

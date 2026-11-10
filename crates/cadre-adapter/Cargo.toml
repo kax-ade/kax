@@ -18,12 +18,8 @@
 # - `flate2`/`base64`. The TypeScript shim is a gzipped-base64 JavaScript program because it had to
 #   reach a `node -e`. This port dispatches to the daemon binary itself, so there is no program to
 #   encode; see `src/pty/approval_hook.rs`.
-# - `libc`/`nix`/`rustix`. Two calls would want one: `access(X_OK)` and `kill(-pid)`. Both are
-#   `unsafe` in `libc` and this crate is `#![forbid(unsafe_code)]`, so a safe wrapper crate would be
-#   the only route — a whole dependency for two syscalls. `path_search::is_executable_file`
-#   documents the (permissive, spawn-visible) deviation it takes instead, and
-#   `pty::shell::kill_process_tree` shells out to `/bin/kill` on POSIX exactly as it already shells
-#   out to `taskkill` on Windows, so the two platforms take one shape rather than two.
+# Reply-command PTYs additionally use rustix's safe waitid/killpg wrappers to keep a child
+# unreaped until its reader drains, and serialize reaping with group signals (PID reuse safety).
 [package]
 name = "cadre-adapter"
 version.workspace = true
@@ -91,3 +87,6 @@ uuid = { workspace = true }
 # that proved it by waiting 600 s would not be run.
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3"
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+rustix = { version = "1", features = ["process"] }

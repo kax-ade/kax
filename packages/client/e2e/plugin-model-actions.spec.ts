@@ -1,0 +1,24 @@
+import { test, expect } from "./_fixtures.js";
+import { gotoScenario } from "./_ready.js";
+test.use({viewport:{width:1920,height:900}});
+test("the shipped 3D frame reviews joint mapping, confirms a version change and retains rollback",async({page})=>{
+  await gotoScenario(page,"buddy-model-actions");
+  const frame=page.locator("[data-cadre-plugin-pane] iframe").contentFrame(),viewer=frame.getByTestId("3d-previewer");
+  await expect(viewer).toHaveAttribute("data-pbr-ready","1");
+  const panel=frame.getByRole("region",{name:"Game model actions"});
+  await expect(panel.getByText("2 skin joints · 0 clips")).toBeVisible();
+  await panel.getByLabel("Action library GLB path").fill("assets/examples/02-neon-bot.glb");
+  await panel.getByRole("button",{name:"Inspect action file",exact:true}).click();
+  await panel.getByLabel("Wave Hello",{exact:true}).check();
+  await expect(panel.getByLabel("Source to target joint map")).toHaveValue(/"0": 0/);
+  await page.screenshot({path:"screenshots/model-actions-review.png"});
+  await panel.getByRole("button",{name:"Apply actions to game thing",exact:true}).click();
+  const confirmation=page.getByRole("dialog");
+  await expect(confirmation).toBeVisible();
+  await confirmation.getByRole("button",{name:/allow|confirm|continue/i}).last().click();
+  await expect(viewer).toHaveAttribute("data-pbr-model","assets/imported/models/model-actions-fixture.glb");
+  await panel.getByText("Retained model versions",{exact:true}).click();
+  await expect(panel.getByRole("button",{name:"Roll back game thing",exact:true})).toBeVisible();
+  await expect(viewer.getByRole("button",{name:"Pause animation",exact:true})).toBeVisible();
+  await page.screenshot({path:"screenshots/model-actions-applied.png"});
+});

@@ -1300,6 +1300,14 @@ impl AgentSession for SessionHandle {
         Ok(InterruptOutcome::Confirmed)
     }
 
+    async fn wait_for_exit(&self) -> Result<(), AdapterError> {
+        let exit = self.0.handle.wait().await;
+        match exit.synthetic {
+            Some(reason) => Err(AdapterError::Other(reason)),
+            None => Ok(()),
+        }
+    }
+
     async fn stop(&self) -> Result<(), AdapterError> {
         // Not short-circuited on `stopped`, which the CLI exiting on its own also sets: a caller
         // that stops an already-exited session still expects the stream closed and the tailer

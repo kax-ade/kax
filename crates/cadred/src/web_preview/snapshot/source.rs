@@ -42,6 +42,14 @@ impl SourceWatch {
         })))
     }
 
+    pub(crate) fn captured_directory(&self) -> io::Result<std::path::PathBuf> {
+        let root = rustix::fs::getpath(&self.0.workspace)?;
+        let root = root
+            .to_str()
+            .map_err(|_| invalid("Invalid capture directory"))?;
+        Ok(std::path::Path::new(root).join(&self.0.directory))
+    }
+
     /// Compare file identity, length, modification/change timestamps and names
     /// against observations made while capturing. No-follow traversal and the
     /// same entry/file/depth limits also apply to a source that grew afterward.
@@ -100,6 +108,7 @@ impl Scan<'_> {
             return Ok(true);
         }
         let mut entries = Dir::read_from(directory)?;
+        let mut names = BTreeSet::new();
         while let Some(entry) = entries.read() {
             check_all(self.cancelled)?;
             self.entries += 1;
@@ -115,7 +124,11 @@ impl Scan<'_> {
                 continue;
             }
             relative(name, false)?;
-            let path = format!("{prefix}{name}");
+            let canonical_name: String = name.nfc().collect();
+            if !names.insert(canonical_name.clone()) {
+                return Err(invalid("Source names collide after Unicode normalization"));
+            }
+            let path = format!("{prefix}{canonical_name}");
             if path.len() > 4096 {
                 return Err(invalid("Source path exceeds the preview limit"));
             }

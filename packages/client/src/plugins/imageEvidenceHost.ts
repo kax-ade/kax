@@ -1,5 +1,4 @@
 import { SpotEvidenceView } from "@cadre/game-preview-plugin/evidence";
-import evidenceStyle from "@cadre/game-preview-plugin/evidence.css?inline";
 import { installImageEvidenceFactory } from "../workbench/imageEvidence.js";
 import { StaticEvidenceSurface } from "../evidence/staticSurface.js";
 import { EvidenceRepository } from "../evidence/storage.js";
@@ -44,8 +43,17 @@ export function registerImageEvidenceHost(deps: StaticEvidenceHostDeps): () => v
       },
       reviewRecovery: saved => reviewEvidence({ title: "Reopen saved image evidence", description: "These are historical retained pixels. Source files may have changed.", confirmLabel: "Reopen evidence", pluginId: identity.pluginId, workspace, text: saved.document.text, evidence: saved.evidence, current }),
     });
-    const style = host.ownerDocument.createElement("style"); style.textContent = evidenceStyle; host.append(style);
-    const view = new SpotEvidenceView(host, { async call(method, params) {
+    let style: HTMLStyleElement | undefined;
+    let view: SpotEvidenceView | undefined;
+    void import("@cadre/game-preview-plugin/evidence.css?inline").then(({ default: evidenceStyle }) => {
+      if (disposed) return;
+      style = host.ownerDocument.createElement("style"); style.textContent = evidenceStyle; host.append(style);
+    }).catch(error => {
+      if (disposed) return;
+      console.error("[cadre] could not load image evidence styles", error);
+      view?.setAvailable(false, false, "Image evidence styles could not be loaded.");
+    });
+    const evidenceView = new SpotEvidenceView(host, { async call(method, params) {
       if (!current()) throw new EvidenceError("revoked", "Image evidence authorization changed");
       if (method === "evidence.capture" || method === "evidence.comment") {
         evidenceSchemas[method].parse(params); const sealed = await surface.capture();
@@ -57,9 +65,10 @@ export function registerImageEvidenceHost(deps: StaticEvidenceHostDeps): () => v
       // This view lives in the host page, so it bypasses the frame bridge's binary conversion.
       return isPluginBridgeBinaryResult(result) ? { ...result.metadata, bytes: result.bytes.buffer } : result;
     } }, "image");
-    view.setAvailable(true, true);
-    const timer = setInterval(() => { if (!current()) { surface.clear(); view.setAvailable(false, false, "Image evidence access is unavailable."); } }, 250);
-    const dispose = () => { if (disposed) return; disposed = true; clearInterval(timer); view.dispose(); view.root.remove(); style.remove(); surface.clear(); cleanups.delete(dispose); };
+    view = evidenceView;
+    evidenceView.setAvailable(true, true);
+    const timer = setInterval(() => { if (!current()) { surface.clear(); evidenceView.setAvailable(false, false, "Image evidence access is unavailable."); } }, 250);
+    const dispose = () => { if (disposed) return; disposed = true; clearInterval(timer); evidenceView.dispose(); evidenceView.root.remove(); style?.remove(); surface.clear(); cleanups.delete(dispose); };
     cleanups.add(dispose); return dispose;
   });
   return () => { uninstall(); for (const dispose of cleanups) dispose(); void repository.close(); };

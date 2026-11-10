@@ -30,6 +30,10 @@ pub trait Transport: Send + Sync + std::fmt::Debug {
     /// The next inbound message, or `None` once the transport has ended.
     async fn recv(&self) -> Option<Value>;
     fn close(&self);
+    /// Wait for the child reaper, independently of stream termination.
+    async fn wait_for_exit(&self) -> Result<(), String> {
+        Err("this transport cannot confirm native process exit".into())
+    }
     /// Why the transport ended, when it ended for a reason worth reporting — a child that never
     /// started, say. Pending requests reject with this instead of the generic "transport closed",
     /// which is the only way a spawn failure reaches the caller of `start()` intact.
@@ -175,6 +179,10 @@ impl JsonRpcClient {
 
     pub fn close(&self) {
         self.transport.close();
+    }
+
+    pub async fn wait_for_exit(&self) -> Result<(), String> {
+        self.transport.wait_for_exit().await
     }
 }
 
