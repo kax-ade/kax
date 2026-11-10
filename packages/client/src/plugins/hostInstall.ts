@@ -18,7 +18,6 @@ import {
   type AssetStudioUploadRequest,
 } from "./assetStudioTransfers.js";
 import { setPluginHostRuntime, type PluginAnchorState, type PluginHostRuntime } from "./hostRuntime.js";
-import { BLENDER_INSTALL_HOST_TIMEOUT_MS } from './blenderInstaller.js';
 import { pluginDataRegistration, type PluginDataDeps } from "./pluginDataBridge.js";
 import { pluginBridgeOpenRegistration, type PluginOpenDeps } from "./pluginBridgeOpen.js";
 import { confirmPluginAction, pluginEffectLabelKey } from "./pluginConfirm.js";
@@ -32,7 +31,7 @@ import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 import { setPluginAssetSource } from "../workbench/pluginAssets.js";
 // Through the seam (`bundled/api.ts`): nothing to register in a checkout without `plugins/` (#740).
 import { registerBundledBridges } from "#bundled-plugins/host";
-import type { GameBuildSupport, GameIdeasSupport, GameLibrarySupport, GameCatalogueSupport } from "./bundled/api.js";
+import type { GameBuildSupport, GameIdeasSupport } from "./bundled/api.js";
 
 /**
  * The slice of the store {@link pluginSessionWritable} reads, and the whole of it.
@@ -225,9 +224,7 @@ export function installWidgetPrefs(store: { getState(): Pick<PluginWriteState, "
 /** What {@link installPluginHost} needs from the boot path, and nothing more. */
 export interface PluginHostDeps {
   ideas?: GameIdeasSupport;
-  library?: GameLibrarySupport;
   build?: GameBuildSupport;
-  catalogue?: GameCatalogueSupport;
   openBuildProofPlayer?: PluginHostRuntime["openBuildProofPlayer"];
   chooseGodotDirectory?: PluginHostRuntime["chooseGodotDirectory"];
   chooseSyncFolder?: PluginHostRuntime["chooseSyncFolder"];
@@ -343,7 +340,7 @@ const EMPTY_OPENERS: PluginOpenDeps = {
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, open, openBuildProofPlayer, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby, ideas, build, library, catalogue }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, open, openBuildProofPlayer, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby, ideas, build }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -559,9 +556,7 @@ function hostConfirmNonce(): string {
     // only when it changed, so a listener per open tab is cheap.
     onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
-      const timeout = identity.pluginId === 'cadre.3d-previewer' && method === 'blender.program.install'
-        ? BLENDER_INSTALL_HOST_TIMEOUT_MS : identity.pluginId === "cadre.gear-zero-assets" ? 315_000 : PLUGIN_HOST_CALL_TIMEOUT_MS;
-      return await client.call(identity, method, params, timeout);
+      return await client.call(identity, method, params, identity.pluginId === "cadre.gear-zero-assets" ? 315_000 : PLUGIN_HOST_CALL_TIMEOUT_MS);
     },
     /*
       **The machine-write half of the delegation rule, gated here for `sendInput`'s reason.**
@@ -682,7 +677,7 @@ function hostConfirmNonce(): string {
   // -- and where each widget sits, which lives in the GUI document rather than a localStorage key.
   const uninstallWidgets = installWidgetPrefs(store);
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
-  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace, ideas, build, library, catalogue });
+  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace, ideas, build });
   let disposed = false;
 
   return {

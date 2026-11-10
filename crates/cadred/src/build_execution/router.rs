@@ -253,8 +253,10 @@ impl Router {
         {
             return Err(failure("Unknown build execution operation."));
         }
-        if !matches!(call.method.as_str(), "run.list" | "run.read" | "run.report")
-            && call.contribution_id != "cadre.game-build.execution-editor"
+        if !matches!(
+            call.method.as_str(),
+            "run.list" | "run.read" | "run.report" | "proof.read" | "proof.frame" | "proof.play"
+        ) && call.contribution_id != "cadre.game-build.execution-editor"
         {
             return Err(failure("Open Run Game Build and accept this decision in the owner's interface. Model-facing service tools cannot accept settings, plans or execution controls."));
         }
@@ -271,7 +273,15 @@ impl Router {
             .resolve_context(
                 &call.context,
                 &requester_of(ctx.as_ref()),
-                if matches!(call.method.as_str(), "run.list" | "run.read" | "run.report") {
+                if matches!(
+                    call.method.as_str(),
+                    "run.list"
+                        | "run.read"
+                        | "run.report"
+                        | "proof.read"
+                        | "proof.frame"
+                        | "proof.play"
+                ) {
                     FsAccess::Read
                 } else {
                     FsAccess::Write
@@ -402,9 +412,10 @@ impl crate::plugins::ServicePlugin for Router {
     }
     fn on_disconnect(&self, _connection: &str) {} // Explicit unattended acceptance survives UI detach.
     fn writes(&self, method: &str) -> Option<bool> {
-        METHODS
-            .contains(&method)
-            .then_some(!matches!(method, "run.list" | "run.read" | "run.report"))
+        METHODS.contains(&method).then_some(!matches!(
+            method,
+            "run.list" | "run.read" | "run.report" | "proof.read" | "proof.frame" | "proof.play"
+        ))
     }
     fn handle_authorized(
         &self,
