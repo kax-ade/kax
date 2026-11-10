@@ -34,11 +34,20 @@ struct Receipt {
     imported_path: Option<String>,
     attempt_id: Option<String>,
 }
+#[derive(Clone)]
+struct PendingBinding {
+    intent: String,
+    scope: String,
+    generation: u64,
+    token: String,
+}
 pub struct Results {
     directory: PathBuf,
+    serial: Mutex<()>,
     boot: String,
     leases: Mutex<HashMap<String, (String, u64)>>,
     inflight_imports: Mutex<std::collections::HashSet<String>>,
+    pending_bindings: Mutex<HashMap<String, PendingBinding>>,
 }
 fn now() -> u64 {
     SystemTime::now()
@@ -136,12 +145,15 @@ impl Results {
     pub fn new(state: PathBuf) -> Self {
         Self {
             directory: state.join("blender-receipts"),
+            serial: Mutex::new(()),
             boot: uuid::Uuid::new_v4().to_string(),
             leases: Mutex::new(HashMap::new()),
             inflight_imports: Mutex::new(std::collections::HashSet::new()),
+            pending_bindings: Mutex::new(HashMap::new()),
         }
     }
     pub fn clear(&self) {
+        let _guard = self.serial.lock().unwrap();
         self.leases.lock().unwrap().clear();
     }
     fn directory(&self) -> StudioResult<PathBuf> {
@@ -243,10 +255,16 @@ impl Results {
         }
         Ok(records)
     }
+    fn binding_active(&self, r: &Receipt) -> bool {
+        self.pending_bindings.lock().unwrap().contains_key(&r.id)
+            || (r.report["putBack"]["boot"] == self.boot
+                && r.report["putBack"]["phase"] == "active")
+    }
     fn maintain(&self, directory: &Path, records: &mut Vec<Receipt>) -> StudioResult<()> {
         let timestamp = now();
         for r in records.iter() {
-            if self.inflight_imports.lock().unwrap().contains(&r.id)
+            if self.binding_active(r)
+                || self.inflight_imports.lock().unwrap().contains(&r.id)
                 || (r.status == "running" && r.boot == self.boot)
             {
                 continue;
@@ -263,6 +281,7 @@ impl Results {
         }
         records.retain(|r| {
             timestamp.saturating_sub(r.created_at) < RECEIPT_DAYS
+                || self.binding_active(r)
                 || self.inflight_imports.lock().unwrap().contains(&r.id)
                 || (r.status == "running" && r.boot == self.boot)
         });
@@ -270,6 +289,10 @@ impl Results {
         Ok(())
     }
     pub fn admit(&self) -> StudioResult<()> {
+        let _guard = self.serial.lock().unwrap();
+        self.admit_inner()
+    }
+    fn admit_inner(&self) -> StudioResult<()> {
         let directory = self.directory()?;
         let mut records = self.records(&directory)?;
         self.maintain(&directory, &mut records)?;
@@ -304,7 +327,8 @@ impl Results {
         options: Value,
         version: String,
     ) -> StudioResult<String> {
-        self.admit()?;
+        let _guard = self.serial.lock().unwrap();
+        self.admit_inner()?;
         if version.len() > 256 {
             return Err(error("Blender version text exceeds the receipt limit."));
         }
@@ -340,9 +364,24 @@ impl Results {
         Self::save(&self.directory()?, &receipt)?;
         Ok(id)
     }
+    pub fn pin_save_review(&self, id: &str, report: Value) -> StudioResult<()> {
+        let _guard = self.serial.lock().unwrap();
+        let directory = self.directory()?;
+        let mut r = Self::receipt(&directory, id)?;
+        if r.status != "running" || r.boot != self.boot {
+            return Err(error("This Blender execution is no longer current."));
+        }
+        r.report = report;
+        Self::save(&directory, &r)
+    }
     pub fn fail(&self, id: &str) -> StudioResult<()> {
+        let _guard = self.serial.lock().unwrap();
         let directory = self.directory()?;
         let mut receipt = Self::receipt(&directory, id)?;
+        // A later acknowledgement failure must never destroy an already published result.
+        if receipt.status != "running" || receipt.boot != self.boot {
+            return Ok(());
+        }
         receipt.status = "failed".into();
         Self::save(&directory, &receipt)?;
         Self::remove_output(&directory, id)
@@ -355,6 +394,7 @@ impl Results {
         bytes: Vec<u8>,
         report: Value,
     ) -> StudioResult<Value> {
+        let _guard = self.serial.lock().unwrap();
         if bytes.is_empty() || bytes.len() > LIMIT {
             return Err(error("The Blender result exceeds its file limit."));
         }
@@ -435,6 +475,19 @@ impl Results {
     fn view(r: &Receipt, status: &str) -> Value {
         json!({"id":r.id,"status":status,"createdAt":r.created_at,"expiresAt":r.created_at.saturating_add(OUTPUT_DAYS),"receiptExpiresAt":r.created_at.saturating_add(RECEIPT_DAYS),"sourcePath":r.source_path,"sourceVersion":r.source_version,"gameId":r.game_id,"options":r.options,"version":r.version,"size":r.size,"sha256":r.sha256,"report":r.report,"importedPath":r.imported_path,"attemptId":r.attempt_id})
     }
+    fn inspection_view(&self, directory: &Path, r: &Receipt, root: &Path) -> Value {
+        let mut view = Self::view(r, self.status(directory, r, root));
+        view["bindingActive"] = json!(self.binding_active(r));
+        if let Some(path) = &r.imported_path {
+            view["importedIntegrity"] = json!(match snapshot(root, path) {
+                Ok(bytes) if hash(&bytes) == r.sha256 => "verified",
+                Ok(_) => "modified",
+                Err(_) => "missing-or-unreadable",
+            });
+        }
+        view["inspection"] = json!(hash(&serde_json::to_vec(&view).unwrap()));
+        view
+    }
     fn storage(&self, directory: &Path, root_key: &str) -> StudioResult<Value> {
         let mut entries = Vec::new();
         let mut metadata = std::collections::HashSet::new();
@@ -489,6 +542,215 @@ impl Results {
             json!({"receipts":entries,"totalReceipts":metadata.len(),"totalOutputs":outputs.len(),"receiptLimit":64,"outputLimit":8}),
         )
     }
+    /// Read only fixed project metadata paths beneath a pinned, no-follow root.
+    #[cfg(unix)]
+    fn project_metadata(root: &Path, parts: &[&str], limit: usize) -> StudioResult<Vec<u8>> {
+        use rustix::fs::{open, openat, Mode, OFlags};
+        use std::os::unix::fs::MetadataExt;
+        let expected = std::fs::metadata(root).map_err(io)?;
+        let mut directory = open(
+            root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io)?;
+        let opened = rustix::fs::fstat(&directory).map_err(io)?;
+        if opened.st_dev as u64 != expected.dev() || opened.st_ino != expected.ino() {
+            return Err(error("The workspace root changed."));
+        }
+        for part in &parts[..parts.len() - 1] {
+            directory = openat(
+                &directory,
+                *part,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io)?;
+        }
+        let file = File::from(
+            openat(
+                &directory,
+                parts[parts.len() - 1],
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(io)?,
+        );
+        let metadata = file.metadata().map_err(io)?;
+        if !metadata.is_file() || metadata.len() > limit as u64 || metadata.nlink() != 1 {
+            return Err(error("Project binding evidence is invalid or oversized."));
+        }
+        let mut bytes = Vec::new();
+        file.take(limit as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(io)?;
+        if bytes.len() > limit {
+            return Err(error("Project binding evidence grew beyond its limit."));
+        }
+        Ok(bytes)
+    }
+    #[cfg(not(unix))]
+    fn project_metadata(_: &Path, _: &[&str], _: usize) -> StudioResult<Vec<u8>> {
+        Err(error("Fixed Blender tools currently require macOS."))
+    }
+    /// Reconcile native evidence, never a caller-supplied success flag. A prepared, absent,
+    /// ambiguous or unreadable journal remains uncertain and never triggers a replay.
+    fn binding_outcome(r: &Receipt, root: &Path) -> Value {
+        let evidence = (|| -> StudioResult<Value> {
+            let manifest = Self::project_metadata(root, &[".cadre-game.json"], 256 * 1024)?;
+            let game: Value = serde_json::from_slice(&manifest).map_err(io)?;
+            if game["id"].as_str() != Some(r.game_id.as_str()) {
+                return Err(error("The game identity changed."));
+            }
+            let journal = Self::project_metadata(
+                root,
+                &[".cadre", "model-action-versions.json"],
+                256 * 1024,
+            )?;
+            let history: Value = serde_json::from_slice(&journal).map_err(io)?;
+            let entries = history["entries"]
+                .as_array()
+                .filter(|entries| entries.len() <= 64 && history["version"] == 1)
+                .ok_or_else(|| error("The game model history needs inspection."))?;
+            let editor = &r.report["editor"];
+            let matching: Vec<_> = entries
+                .iter()
+                .filter(|entry| {
+                    entry["operation"] == "blender-edit"
+                        && entry["blenderResultId"] == r.id
+                        && entry["blenderIntentId"] == r.report["putBack"]["id"]
+                        && entry["thing"] == editor["thing"]
+                        && entry["originalPath"] == editor["sourcePath"]
+                        && entry["beforeVersion"] == editor["sourceVersion"]
+                        && entry["source"].as_str() == r.imported_path.as_deref()
+                        && entry["sourceVersion"].as_str() == Some(r.sha256.as_str())
+                        && entry["afterVersion"].as_str() == Some(r.sha256.as_str())
+                        && entry["after"] == format!("assets/imported/models/{}.glb", r.sha256)
+                })
+                .collect();
+            if matching.len() != 1 {
+                return Err(error("No unique matching game binding receipt. Binding may have committed; inspect game history."));
+            }
+            let entry = matching[0];
+            identity(entry["id"].as_str().unwrap_or(""))?;
+            let status = entry["status"]
+                .as_str()
+                .filter(|status| matches!(*status, "prepared" | "applied" | "rolled-back"))
+                .ok_or_else(|| error("The matching game binding receipt needs inspection."))?;
+            if hash(&snapshot(root, entry["after"].as_str().unwrap_or(""))?) != r.sha256 {
+                return Err(error(
+                    "The retained game binding output changed or is missing.",
+                ));
+            }
+            Ok(
+                json!({"status":status,"historyId":entry["id"],"path":entry["after"],"journalSha256":hash(&journal),"gameManifestSha256":hash(&manifest),"evidence":"game-model-history","notice":"This records the retained game-history outcome, not the current thing binding. Prepared outcomes remain uncertain. Inspect game history before any retry."}),
+            )
+        })();
+        evidence.unwrap_or_else(|e| json!({"status":"uncertain","notice":e.message}))
+    }
+    fn reconcile_binding(directory: &Path, r: &mut Receipt, root: &Path) -> StudioResult<()> {
+        if r.report.get("putBack").is_none() || r.status != "imported" {
+            return Ok(());
+        }
+        let outcome = Self::binding_outcome(r, root);
+        if r.report["bindingOutcome"] != outcome {
+            r.report["bindingOutcome"] = outcome;
+            Self::save(directory, r)?;
+        }
+        Ok(())
+    }
+    /// Serialize closure with import transitions. Publishing the result tombstone first is
+    /// crash safe: a failed editor write leaves a pinned event that explicit closure can retry.
+    pub fn close_save_review(
+        &self,
+        root_key: &str,
+        session: Option<&str>,
+        root: &Path,
+        params: &Value,
+        close: impl FnOnce(&str) -> StudioResult<Value>,
+    ) -> StudioResult<Value> {
+        let _guard = self.serial.lock().unwrap();
+        let directory = self.directory()?;
+        let id = params["resultId"]
+            .as_str()
+            .ok_or_else(|| error("Missing result identity."))?;
+        let path = Self::path(&directory, id, "json")?;
+        if self.inflight_imports.lock().unwrap().contains(id)
+            || self.pending_bindings.lock().unwrap().contains_key(id)
+        {
+            return Err(error("Wait for the active import/binding before closing its review, even if metadata is missing."));
+        }
+        let missing = match std::fs::symlink_metadata(&path) {
+            Ok(_) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => return Err(io(e)),
+        };
+        if missing {
+            if params["expectedResultStatus"] != "missing-receipt"
+                || params["expectedInspection"] != "missing-receipt"
+            {
+                return Err(error(
+                    "Inspect the missing receipt explicitly before closing.",
+                ));
+            }
+            return close("missing-receipt");
+        }
+        let mut r = Self::receipt(&directory, id)?;
+        if r.root != root_key
+            || params["expectedGameId"].as_str() != Some(r.game_id.as_str())
+            || r.report["exportChatId"].as_str() != session
+            || r.report["saveEventId"] != params["saveId"]
+            || r.report["editor"]["id"] != params["id"]
+        {
+            return Err(error(
+                "Inspect the exact original chat save/export receipt.",
+            ));
+        }
+        Self::reconcile_binding(&directory, &mut r, root)?;
+        let inspected = self.inspection_view(&directory, &r, root);
+        let status = inspected["status"].as_str().unwrap();
+        if matches!(status, "running" | "importing")
+            || self.binding_active(&r)
+            || self.inflight_imports.lock().unwrap().contains(id)
+        {
+            return Err(error(
+                "Wait for the active export/import before closing its review.",
+            ));
+        }
+        if params["expectedResultStatus"] != status
+            || params["expectedInspection"] != inspected["inspection"]
+        {
+            return Err(error(
+                "The receipt changed. Inspect its current outcome before closing.",
+            ));
+        }
+        if r.report.get("reviewClosure").is_none() {
+            r.report["reviewClosure"] = json!({"status":status,"at":now()});
+            Self::save(&directory, &r)?;
+        }
+        self.leases.lock().unwrap().remove(id);
+        close(status)
+    }
+    /// Save-card exports keep their original authenticated chat through restore and import.
+    /// Owner cleanup and metadata inspection remain available from the workspace recovery UI.
+    pub fn authorize_save_result(
+        &self,
+        root: &str,
+        session: Option<&str>,
+        params: &Value,
+    ) -> StudioResult<()> {
+        let id = params["id"]
+            .as_str()
+            .ok_or_else(|| error("Missing result identity."))?;
+        let r = Self::receipt(&self.directory()?, id)?;
+        if r.root != root
+            || (r.report.get("exportChatId").is_some()
+                && r.report["exportChatId"].as_str() != session)
+        {
+            return Err(error("This save export belongs to its original game/workspace/chat. Open that exact chat to restore or import it."));
+        }
+        Ok(())
+    }
     pub fn call(
         &self,
         root_key: &str,
@@ -498,6 +760,7 @@ impl Results {
         params: &Value,
         root: &Path,
     ) -> StudioResult<Value> {
+        let _guard = self.serial.lock().unwrap();
         let directory = self.directory()?;
         // Recovery never requires every receipt to parse successfully. This narrow owner-only
         // view exposes only UUID identities and state, never damaged metadata or result bytes.
@@ -509,7 +772,9 @@ impl Results {
                 .as_str()
                 .ok_or_else(|| error("Missing receipt identity."))?;
             identity(id)?;
-            if self.inflight_imports.lock().unwrap().contains(id) {
+            if self.inflight_imports.lock().unwrap().contains(id)
+                || self.pending_bindings.lock().unwrap().contains_key(id)
+            {
                 return Err(error(
                     "Wait for the in-progress import before cleaning its evidence.",
                 ));
@@ -520,7 +785,9 @@ impl Results {
                         "Use the current workspace's reviewed history cleanup.",
                     ));
                 }
-                if matches!(r.status.as_str(), "running" | "importing") && r.boot == self.boot {
+                if self.binding_active(&r)
+                    || (matches!(r.status.as_str(), "running" | "importing") && r.boot == self.boot)
+                {
                     return Err(error(
                         "Wait for the in-progress Blender job/import before cleaning its evidence.",
                     ));
@@ -540,15 +807,9 @@ impl Results {
         self.maintain(&directory, &mut records)?;
         if method == "blender.history" {
             let mut views = Vec::new();
-            for r in records.iter().filter(|r| r.root == root_key) {
-                let mut view = Self::view(r, self.status(&directory, r, root));
-                if let Some(path) = &r.imported_path {
-                    view["importedIntegrity"] = json!(match snapshot(root, path) {
-                        Ok(bytes) if hash(&bytes) == r.sha256 => "verified",
-                        Ok(_) => "modified",
-                        Err(_) => "missing-or-unreadable",
-                    });
-                }
+            for r in records.iter_mut().filter(|r| r.root == root_key) {
+                Self::reconcile_binding(&directory, r, root)?;
+                let view = self.inspection_view(&directory, r, root);
                 views.push(view);
             }
             views.sort_by(|a, b| b["createdAt"].as_u64().cmp(&a["createdAt"].as_u64()));
@@ -566,17 +827,29 @@ impl Results {
                 "This Blender receipt belongs to a different workspace.",
             ));
         }
+        if r.report.get("reviewClosure").is_some()
+            && matches!(
+                method,
+                "blender.restore" | "blender.page" | "blender.importing" | "blender.bindIntent"
+            )
+        {
+            return Err(error(
+                "This save review is closed. Its retained result cannot start another import.",
+            ));
+        }
         if matches!(
             method,
             "blender.restore" | "blender.forget" | "blender.discard"
-        ) && self.inflight_imports.lock().unwrap().contains(id)
+        ) && (self.binding_active(&r) || self.inflight_imports.lock().unwrap().contains(id))
         {
             return Err(error(
                 "Wait for the in-progress import before changing its evidence.",
             ));
         }
         if method == "blender.forget" {
-            if matches!(r.status.as_str(), "running" | "importing") && r.boot == self.boot {
+            if self.binding_active(&r)
+                || (matches!(r.status.as_str(), "running" | "importing") && r.boot == self.boot)
+            {
                 return Err(error(
                     "Cancel and wait for the Blender job before forgetting its receipt.",
                 ));
@@ -624,6 +897,35 @@ impl Results {
                 .unwrap()
                 .insert(id.into(), (scope.into(), generation));
             return Ok(Self::view(&r, "ready"));
+        }
+        if method == "blender.bindingEnded" {
+            let pending = self
+                .pending_bindings
+                .lock()
+                .unwrap()
+                .get(id)
+                .cloned()
+                .ok_or_else(|| {
+                    error("The originating host binding attempt is no longer current.")
+                })?;
+            if pending.scope != scope
+                || pending.generation != generation
+                || params["settlementToken"].as_str() != Some(pending.token.as_str())
+                || params["intentId"].as_str() != Some(pending.intent.as_str())
+            {
+                return Err(error(
+                    "Only the original authenticated host attempt can acknowledge this binding.",
+                ));
+            }
+            if !self.binding_active(&r) || r.report["putBack"]["id"] != params["intentId"] {
+                return Err(error("This Blender binding intent is no longer current."));
+            }
+            r.report["putBack"]["phase"] = json!("ended");
+            r.report["putBack"]["endedAt"] = json!(now());
+            Self::reconcile_binding(&directory, &mut r, root)?;
+            Self::save(&directory, &r)?;
+            self.pending_bindings.lock().unwrap().remove(id);
+            return Ok(json!({"ended":true}));
         }
         if !self
             .leases
@@ -686,6 +988,9 @@ impl Results {
         }
         let bytes = Self::bytes(&directory, &r)?;
         if method == "blender.bindIntent" {
+            if self.binding_active(&r) {
+                return Err(error("The previous binding may still be active. Wait for its acknowledgement, or restart and inspect recovery."));
+            }
             if r.options["operation"] != "editor-export"
                 || params["expectedGameId"].as_str() != Some(r.game_id.as_str())
             {
@@ -704,9 +1009,19 @@ impl Results {
                 ));
             }
             let intent = uuid::Uuid::new_v4().to_string();
-            r.report["putBack"] = json!({"id":intent,"review":review,"expectedThingsVersion":params["expectedThingsVersion"],"createdAt":now(),"recovery":"Inspect importedPath and the game model prepared/applied history before any retry; binding may have committed."});
+            r.report["putBack"] = json!({"id":intent,"boot":self.boot,"phase":"active","review":review,"expectedThingsVersion":params["expectedThingsVersion"],"createdAt":now(),"recovery":"Inspect importedPath and the game model prepared/applied history before any retry; binding may have committed."});
             Self::save(&directory, &r)?;
-            return Ok(json!({"id":intent}));
+            let token = uuid::Uuid::new_v4().to_string();
+            self.pending_bindings.lock().unwrap().insert(
+                id.into(),
+                PendingBinding {
+                    intent: intent.clone(),
+                    scope: scope.into(),
+                    generation,
+                    token: token.clone(),
+                },
+            );
+            return Ok(json!({"id":intent,"settlementToken":token}));
         }
         if method == "blender.importing" {
             if params["expectedGameId"].as_str() != Some(r.game_id.as_str()) {
@@ -817,6 +1132,491 @@ mod tests {
             edit(&mut r);
             Results::save(&directory, &r).unwrap();
         }
+    }
+    fn save_receipt(f: &Fixture) -> (String, Value) {
+        let id = f.ready();
+        let event = uuid::Uuid::new_v4().to_string();
+        let editor = uuid::Uuid::new_v4().to_string();
+        f.edit(
+            &id,
+            |r| {
+                r.report =
+                    json!({"exportChatId":"chat-one","saveEventId":event,"editor":{"id":editor}})
+            },
+        );
+        let history = f.call("blender.history", json!({})).unwrap();
+        let view = history["receipts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap();
+        let params = json!({"id":editor,"saveId":event,"resultId":id,"expectedGameId":"game-one","expectedResultStatus":view["status"],"expectedInspection":view["inspection"]});
+        (id, params)
+    }
+    #[test]
+    fn closed_save_result_cannot_race_a_new_import_even_after_editor_write_failure() {
+        let f = Fixture::new();
+        let (id, params) = save_receipt(&f);
+        let result =
+            f.store
+                .close_save_review("root-one", Some("chat-one"), f.root.path(), &params, |_| {
+                    Err(error("simulated editor write failure"))
+                });
+        assert!(result.is_err());
+        assert!(f
+            .call(
+                "blender.importing",
+                json!({"id":id,"expectedGameId":"game-one"})
+            )
+            .is_err());
+        assert!(f
+            .call(
+                "blender.restore",
+                json!({"id":id,"expectedGameId":"game-one"})
+            )
+            .is_err());
+        let view = f.call("blender.history", json!({})).unwrap()["receipts"][0].clone();
+        let mut retry = params;
+        retry["expectedInspection"] = view["inspection"].clone();
+        assert!(f
+            .store
+            .close_save_review(
+                "root-one",
+                Some("chat-one"),
+                f.root.path(),
+                &retry,
+                |status| Ok(json!({"closed":true,"status":status}))
+            )
+            .is_ok());
+    }
+    #[test]
+    fn closure_serializes_with_import_and_rejects_changed_or_active_outcomes() {
+        let f = Fixture::new();
+        let (id, params) = save_receipt(&f);
+        let rendezvous = std::sync::Barrier::new(2);
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let closer = scope.spawn(|| {
+                f.store.close_save_review(
+                    "root-one",
+                    Some("chat-one"),
+                    f.root.path(),
+                    &params,
+                    |_| {
+                        entered_tx.send(()).unwrap();
+                        rendezvous.wait();
+                        Ok(json!({"closed":true}))
+                    },
+                )
+            });
+            entered_rx.recv().unwrap();
+            let importer = scope.spawn(|| {
+                f.call(
+                    "blender.importing",
+                    json!({"id":id,"expectedGameId":"game-one"}),
+                )
+            });
+            rendezvous.wait();
+            assert!(closer.join().unwrap().is_ok());
+            assert!(importer.join().unwrap().is_err());
+        });
+        let (id, params) = save_receipt(&f);
+        f.call(
+            "blender.importing",
+            json!({"id":id,"expectedGameId":"game-one"}),
+        )
+        .unwrap();
+        assert!(f
+            .store
+            .close_save_review(
+                "root-one",
+                Some("chat-one"),
+                f.root.path(),
+                &params,
+                |_| panic!("active import closed")
+            )
+            .is_err());
+    }
+    #[test]
+    fn a_current_binding_pins_imported_review_until_exact_acknowledgement_or_restart() {
+        let f = Fixture::new();
+        let (id, mut params) = save_receipt(&f);
+        let intent = uuid::Uuid::new_v4().to_string();
+        f.edit(&id, |r| {
+            r.status = "imported".into();
+            r.report["putBack"] = json!({"id":intent,"boot":f.store.boot,"phase":"active"});
+        });
+        f.store.pending_bindings.lock().unwrap().insert(
+            id.clone(),
+            PendingBinding {
+                intent: intent.clone(),
+                scope: "tab-one".into(),
+                generation: 1,
+                token: "secret-token".into(),
+            },
+        );
+        let view = f.call("blender.history", json!({})).unwrap()["receipts"][0].clone();
+        assert_eq!(view["bindingActive"], true);
+        params["expectedResultStatus"] = view["status"].clone();
+        params["expectedInspection"] = view["inspection"].clone();
+        assert!(f
+            .store
+            .close_save_review(
+                "root-one",
+                Some("chat-one"),
+                f.root.path(),
+                &params,
+                |_| panic!("active binding closed")
+            )
+            .is_err());
+        assert!(f.call("blender.forget", json!({"id":id})).is_err());
+        assert!(f
+            .call(
+                "blender.bindingEnded",
+                json!({"id":id,"intentId":"old-intent"})
+            )
+            .is_err());
+        for (scope, generation, token) in [
+            ("other-tab", 1, "secret-token"),
+            ("tab-one", 2, "secret-token"),
+            ("tab-one", 1, "history-visible-id"),
+        ] {
+            assert!(f
+                .store
+                .call(
+                    "root-one",
+                    scope,
+                    generation,
+                    "blender.bindingEnded",
+                    &json!({"id":id,"intentId":intent,"settlementToken":token}),
+                    f.root.path()
+                )
+                .is_err());
+        }
+        f.call(
+            "blender.bindingEnded",
+            json!({"id":id,"intentId":intent,"settlementToken":"secret-token"}),
+        )
+        .unwrap();
+        let view = f.call("blender.history", json!({})).unwrap()["receipts"][0].clone();
+        assert_eq!(view["bindingActive"], false);
+        params["expectedInspection"] = view["inspection"].clone();
+        assert!(f
+            .store
+            .close_save_review(
+                "root-one",
+                Some("chat-one"),
+                f.root.path(),
+                &params,
+                |_| Ok(json!({"closed":true}))
+            )
+            .is_ok());
+        f.edit(&id, |r| {
+            r.report.as_object_mut().unwrap().remove("reviewClosure");
+            r.report["putBack"]["phase"] = json!("active");
+        });
+        let restarted = Results::new(f.state.path().into());
+        let view = restarted
+            .call(
+                "root-one",
+                "new-tab",
+                2,
+                "blender.history",
+                &json!({}),
+                f.root.path(),
+            )
+            .unwrap()["receipts"][0]
+            .clone();
+        assert_eq!(view["bindingActive"], false);
+        assert_eq!(view["report"]["bindingOutcome"]["status"], "uncertain");
+        params["expectedInspection"] = view["inspection"].clone();
+        assert!(restarted
+            .close_save_review(
+                "root-one",
+                Some("chat-one"),
+                f.root.path(),
+                &params,
+                |_| Ok(json!({"closed":true}))
+            )
+            .is_ok());
+    }
+    #[test]
+    fn missing_receipt_requires_explicit_inspection_and_damage_is_not_missing() {
+        let f = Fixture::new();
+        let (id, mut params) = save_receipt(&f);
+        f.call("blender.forget", json!({"id":id})).unwrap();
+        assert!(f
+            .store
+            .close_save_review(
+                "root-one",
+                Some("chat-one"),
+                f.root.path(),
+                &params,
+                |_| panic!("uninspected missing receipt closed")
+            )
+            .is_err());
+        params["expectedResultStatus"] = json!("missing-receipt");
+        params["expectedInspection"] = json!("missing-receipt");
+        assert!(f
+            .store
+            .close_save_review(
+                "root-one",
+                Some("chat-one"),
+                f.root.path(),
+                &params,
+                |status| Ok(json!(status))
+            )
+            .is_ok());
+        std::fs::write(
+            f.store.directory().unwrap().join(format!("{id}.json")),
+            b"damaged",
+        )
+        .unwrap();
+        assert!(f
+            .store
+            .close_save_review(
+                "root-one",
+                Some("chat-one"),
+                f.root.path(),
+                &params,
+                |_| panic!("damaged receipt treated as missing")
+            )
+            .is_err());
+    }
+    #[test]
+    fn missing_metadata_does_not_release_an_inflight_import_or_binding() {
+        let f = Fixture::new();
+        let (id, mut params) = save_receipt(&f);
+        f.call(
+            "blender.importing",
+            json!({"id":id,"expectedGameId":"game-one"}),
+        )
+        .unwrap();
+        std::fs::remove_file(f.store.directory().unwrap().join(format!("{id}.json"))).unwrap();
+        params["expectedResultStatus"] = json!("missing-receipt");
+        params["expectedInspection"] = json!("missing-receipt");
+        assert!(f
+            .store
+            .close_save_review(
+                "root-one",
+                Some("chat-one"),
+                f.root.path(),
+                &params,
+                |_| panic!("live import released through missing metadata")
+            )
+            .is_err());
+        f.store.inflight_imports.lock().unwrap().remove(&id);
+        f.store.pending_bindings.lock().unwrap().insert(
+            id.clone(),
+            PendingBinding {
+                intent: "binding-intent".into(),
+                scope: "tab-one".into(),
+                generation: 1,
+                token: "secret-token".into(),
+            },
+        );
+        assert!(f
+            .store
+            .close_save_review(
+                "root-one",
+                Some("chat-one"),
+                f.root.path(),
+                &params,
+                |_| panic!("live binding released through missing metadata")
+            )
+            .is_err());
+        assert!(f.call("blender.forgetStored", json!({"id":id})).is_err());
+    }
+    #[test]
+    fn pending_binding_pins_readable_pre_intent_metadata_during_cleanup_and_retention() {
+        let f = Fixture::new();
+        let (id, _) = save_receipt(&f);
+        f.store.pending_bindings.lock().unwrap().insert(
+            id.clone(),
+            PendingBinding {
+                intent: "intent".into(),
+                scope: "tab-one".into(),
+                generation: 1,
+                token: "secret".into(),
+            },
+        );
+        f.edit(&id, |r| {
+            r.report.as_object_mut().unwrap().remove("putBack");
+            r.created_at = now() - RECEIPT_DAYS - 1;
+        });
+        for method in ["blender.forget", "blender.discard", "blender.restore"] {
+            assert!(f
+                .call(method, json!({"id":id,"expectedGameId":"game-one"}))
+                .is_err());
+        }
+        assert_eq!(
+            f.call("blender.history", json!({})).unwrap()["receipts"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(f
+            .store
+            .directory()
+            .unwrap()
+            .join(format!("{id}.json"))
+            .exists());
+    }
+    #[test]
+    fn native_closure_rechecks_imported_integrity_after_the_final_ui_inspection() {
+        let f = Fixture::new();
+        let (id, mut params) = save_receipt(&f);
+        let imported = "assets/imported/result.glb";
+        std::fs::create_dir_all(f.root.path().join("assets/imported")).unwrap();
+        std::fs::write(f.root.path().join(imported), &f.bytes).unwrap();
+        f.edit(&id, |r| {
+            r.status = "imported".into();
+            r.imported_path = Some(imported.into());
+        });
+        let view = f.call("blender.history", json!({})).unwrap()["receipts"][0].clone();
+        assert_eq!(view["importedIntegrity"], "verified");
+        params["expectedResultStatus"] = view["status"].clone();
+        params["expectedInspection"] = view["inspection"].clone();
+        std::fs::remove_file(f.root.path().join(imported)).unwrap();
+        assert!(f
+            .store
+            .close_save_review(
+                "root-one",
+                Some("chat-one"),
+                f.root.path(),
+                &params,
+                |_| panic!("changed imported integrity passed native inspection")
+            )
+            .is_err());
+        let view = f.call("blender.history", json!({})).unwrap()["receipts"][0].clone();
+        assert_eq!(view["importedIntegrity"], "missing-or-unreadable");
+        params["expectedInspection"] = view["inspection"].clone();
+        assert!(f
+            .store
+            .close_save_review(
+                "root-one",
+                Some("chat-one"),
+                f.root.path(),
+                &params,
+                |_| Ok(json!({"closed":true}))
+            )
+            .is_ok());
+    }
+    #[test]
+    fn binding_reconciles_exact_durable_game_journal_and_preserves_uncertainty() {
+        let f = Fixture::new();
+        let id = f.ready();
+        let sha = hash(&f.bytes);
+        let imported = "assets/imported/result.glb";
+        let output = format!("assets/imported/models/{sha}.glb");
+        std::fs::create_dir_all(f.root.path().join("assets/imported/models")).unwrap();
+        std::fs::create_dir_all(f.root.path().join(".cadre")).unwrap();
+        std::fs::write(f.root.path().join(&output), &f.bytes).unwrap();
+        std::fs::write(
+            f.root.path().join(".cadre-game.json"),
+            br#"{"id":"game-one"}"#,
+        )
+        .unwrap();
+        f.edit(&id,|r| { r.status="imported".into(); r.imported_path=Some(imported.into()); r.report=json!({"editor":{"thing":"crate","sourcePath":"assets/source.glb","sourceVersion":r.source_version},"putBack":{"id":uuid::Uuid::new_v4().to_string()}}); });
+        let history_id = uuid::Uuid::new_v4().to_string();
+        let mut entry = json!({"id":history_id,"status":"prepared","thing":"crate","originalPath":"assets/source.glb","beforeVersion":sha,"after":output,"afterVersion":sha,"source":imported,"sourceVersion":sha,"operation":"blender-edit","blenderResultId":id,"blenderIntentId":Results::receipt(&f.store.directory().unwrap(),&id).unwrap().report["putBack"]["id"]});
+        let journal = f.root.path().join(".cadre/model-action-versions.json");
+        for status in ["prepared", "applied", "rolled-back"] {
+            entry["status"] = json!(status);
+            std::fs::write(
+                &journal,
+                serde_json::to_vec(&json!({"version":1,"entries":[entry]})).unwrap(),
+            )
+            .unwrap();
+            let view = f.call("blender.history", json!({})).unwrap();
+            assert_eq!(
+                view["receipts"][0]["report"]["bindingOutcome"]["status"],
+                status
+            );
+            assert_eq!(
+                view["receipts"][0]["report"]["bindingOutcome"]["historyId"],
+                history_id
+            );
+        }
+        let restarted = Results::new(f.state.path().into());
+        assert_eq!(
+            restarted
+                .call(
+                    "root-one",
+                    "new-tab",
+                    2,
+                    "blender.history",
+                    &json!({}),
+                    f.root.path()
+                )
+                .unwrap()["receipts"][0]["report"]["bindingOutcome"]["status"],
+            "rolled-back"
+        );
+        let exact_intent = entry["blenderIntentId"].clone();
+        entry["blenderIntentId"] = json!(uuid::Uuid::new_v4().to_string());
+        std::fs::write(
+            &journal,
+            serde_json::to_vec(&json!({"version":1,"entries":[entry]})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            f.call("blender.history", json!({})).unwrap()["receipts"][0]["report"]
+                ["bindingOutcome"]["status"],
+            "uncertain"
+        );
+        entry["blenderIntentId"] = exact_intent;
+        entry["sourceVersion"] = json!("f".repeat(64));
+        std::fs::write(
+            &journal,
+            serde_json::to_vec(&json!({"version":1,"entries":[entry]})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            f.call("blender.history", json!({})).unwrap()["receipts"][0]["report"]
+                ["bindingOutcome"]["status"],
+            "uncertain"
+        );
+    }
+    #[test]
+    fn save_exports_retain_exact_chat_through_restore_and_import_authorization() {
+        let f = Fixture::new();
+        let id = f.ready();
+        f.edit(&id, |receipt| {
+            receipt.report["exportChatId"] = json!("original-chat");
+        });
+        let p = json!({"id":id});
+        assert!(f
+            .store
+            .authorize_save_result("root-one", Some("original-chat"), &p)
+            .is_ok());
+        assert!(f
+            .store
+            .authorize_save_result("root-one", Some("another-chat"), &p)
+            .is_err());
+        assert!(f.store.authorize_save_result("root-one", None, &p).is_err());
+        assert!(f
+            .store
+            .authorize_save_result("root-two", Some("original-chat"), &p)
+            .is_err());
+        f.edit(&id, |receipt| {
+            receipt.report["exportChatId"] = Value::Null;
+        });
+        assert!(f.store.authorize_save_result("root-one", None, &p).is_ok());
+        assert!(f
+            .store
+            .authorize_save_result("root-one", Some("original-chat"), &p)
+            .is_err());
+    }
+    #[test]
+    fn late_export_acknowledgement_failure_keeps_published_result_and_recovery_receipt() {
+        let f = Fixture::new();
+        let id = f.ready();
+        f.store.fail(&id).unwrap();
+        assert_eq!(f.status(), "ready");
+        let page = f.call("blender.page", json!({"id":id,"offset":0})).unwrap();
+        assert_eq!(page["sha256"], hash(&f.bytes));
     }
     #[test]
     fn restart_retains_report_and_actual_digest_but_requires_confirmed_restore() {

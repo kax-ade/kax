@@ -421,6 +421,41 @@ impl Router {
                     },
                 );
             }
+            if call.method == "blender.editor.saves" {
+                return self
+                    .0
+                    .editors
+                    .saves(&root_key, call.context.session_id.as_deref(), &p);
+            }
+            if call.method == "blender.editor.bindChat" {
+                return self
+                    .0
+                    .editors
+                    .bind_chat(&root_key, call.context.session_id.as_deref(), &p);
+            }
+            if call.method == "blender.editor.dismissSave" {
+                return self.0.editors.dismiss_save(
+                    &root_key,
+                    call.context.session_id.as_deref(),
+                    &p,
+                );
+            }
+            if call.method == "blender.editor.closeSave" {
+                return self.0.blender.close_save_review(
+                    &root_key,
+                    call.context.session_id.as_deref(),
+                    &root,
+                    &p,
+                    |status| {
+                        self.0.editors.close_save(
+                            &root_key,
+                            call.context.session_id.as_deref(),
+                            &p,
+                            status,
+                        )
+                    },
+                );
+            }
             if call.method == "blender.editor.forget" {
                 return self.0.editors.forget(&root_key, &p);
             }
@@ -434,10 +469,27 @@ impl Router {
                     | "blender.imported"
                     | "blender.importing"
                     | "blender.bindIntent"
+                    | "blender.bindingEnded"
                     | "blender.importEnded"
                     | "blender.storage"
                     | "blender.forgetStored"
             ) {
+                if matches!(
+                    call.method.as_str(),
+                    "blender.restore"
+                        | "blender.page"
+                        | "blender.importing"
+                        | "blender.imported"
+                        | "blender.importEnded"
+                        | "blender.bindIntent"
+                        | "blender.bindingEnded"
+                ) {
+                    self.0.blender.authorize_save_result(
+                        &root_key,
+                        call.context.session_id.as_deref(),
+                        &p,
+                    )?;
+                }
                 return self
                     .0
                     .blender
@@ -511,7 +563,12 @@ impl Router {
                         {
                             return Err(error("The game model changed while creating its editor."));
                         }
-                        self.0.editors.create(&root_key, &p, &bytes)?
+                        self.0.editors.create_bound(
+                            &root_key,
+                            &p,
+                            &bytes,
+                            call.context.session_id.as_deref(),
+                        )?
                     };
                     self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
                         .await?;
@@ -519,7 +576,11 @@ impl Router {
                     blender::editors::open(&engine, &document).await?;
                     return Ok(editor);
                 }
-                let (blend, editor) = self.0.editors.export_snapshot(&root_key, &p)?;
+                let (blend, editor) = self.0.editors.export_snapshot_bound(
+                    &root_key,
+                    &p,
+                    call.context.session_id.as_deref(),
+                )?;
                 self.0.blender.admit()?;
                 let id = self.0.blender.begin(
                     root_key.clone(),
@@ -528,6 +589,18 @@ impl Router {
                     json!({"operation":"editor-export"}),
                     version,
                 )?;
+                if p.get("saveId").is_some() {
+                    self.0.blender.pin_save_review(&id, json!({"editor":editor,"exportChatId":call.context.session_id,"saveEventId":p["saveId"]}))?;
+                    if let Err(error) = self.0.editors.begin_save_review(
+                        &root_key,
+                        call.context.session_id.as_deref(),
+                        &p,
+                        &id,
+                    ) {
+                        let _ = self.0.blender.fail(&id);
+                        return Err(error);
+                    }
+                }
                 let execution = async {
                     let (bytes, mut report) =
                         blender::editors::convert(&engine, scratch.path(), &blend, true, &check)
@@ -559,8 +632,24 @@ impl Router {
                         return Err(error("The original game model changed during export."));
                     }
                     report["editor"] = editor;
+                    report["exportChatId"] = json!(call.context.session_id);
+                    if p.get("saveId").is_some() {
+                        report["saveEventId"] = p["saveId"].clone();
+                    }
                     check()?;
-                    self.0.blender.finish(&id, scope, generation, bytes, report)
+                    let result = self
+                        .0
+                        .blender
+                        .finish(&id, scope, generation, bytes, report)?;
+                    if p.get("saveId").is_some() {
+                        self.0.editors.finish_save_review(
+                            &root_key,
+                            call.context.session_id.as_deref(),
+                            &p,
+                            &id,
+                        )?;
+                    }
+                    Ok(result)
                 }
                 .await;
                 if execution.is_err() {
@@ -1721,10 +1810,10 @@ mod tests {
     #[ignore = "requires CADRE_TEST_BLENDER and CADRE_TEST_BLENDER_GLB; see Blender review"]
     async fn real_blender_retained_save_exports_through_router_after_restart() {
         use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind};
-        struct Sessions;
+        struct Sessions(String);
         impl crate::asset_studio::SessionWorkspaces for Sessions {
-            fn cwd_of(&self, _: &str) -> Option<String> {
-                None
+            fn cwd_of(&self, session: &str) -> Option<String> {
+                (session == "blender-chat").then(|| self.0.clone())
             }
         }
         struct Wire;
@@ -1748,7 +1837,10 @@ mod tests {
             Arc::new(|_| Some(Role::Owner)),
         ));
         let router = Router::new(
-            StudioAuthorizer::new(Arc::new(Sessions), authorizer.clone()),
+            StudioAuthorizer::new(
+                Arc::new(Sessions(root.to_string_lossy().into_owned())),
+                authorizer.clone(),
+            ),
             root.join("state"),
         );
         crate::plugins::ServicePlugin::set_enabled(&router, true);
@@ -1771,7 +1863,7 @@ mod tests {
         let editor = router
             .0
             .editors
-            .create(&root_key, &params, &document)
+            .create_bound(&root_key, &params, &document, Some("blender-chat"))
             .unwrap();
         let id = editor["id"].as_str().unwrap();
         let path = router.0.editors.path(id).unwrap();
@@ -1796,7 +1888,7 @@ mod tests {
         .unwrap();
         router.0.editors.poll().unwrap();
         router.0.editors.poll().unwrap();
-        let mut call:PluginCall=serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root},"method":"blender.editor.history","params":{"expectedGameId":"real-blender-game"}})).unwrap();
+        let mut call:PluginCall=serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root,"sessionId":"blender-chat"},"method":"blender.editor.history","params":{"expectedGameId":"real-blender-game"}})).unwrap();
         let saved = router
             .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
             .await
@@ -1805,9 +1897,22 @@ mod tests {
         assert_eq!(saved["revision"], 1);
         assert_ne!(saved["savedVersion"], editor["savedVersion"]);
         assert!(!path.with_extension("blend1").exists());
+        call.method = "blender.editor.saves".into();
+        let feed = router
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        let save_event = feed["rows"][0]["save"].clone();
+        assert_eq!(feed["total"], 1);
+        assert_eq!(feed["rows"][0]["editor"]["chatId"], "blender-chat");
+        assert_eq!(save_event["version"], saved["savedVersion"]);
+        call.method = "blender.editor.history".into();
         crate::plugins::ServicePlugin::set_enabled(&router, false);
         let restarted = Router::new(
-            StudioAuthorizer::new(Arc::new(Sessions), authorizer),
+            StudioAuthorizer::new(
+                Arc::new(Sessions(root.to_string_lossy().into_owned())),
+                authorizer,
+            ),
             root.join("state"),
         );
         crate::plugins::ServicePlugin::set_enabled(&restarted, true);
@@ -1816,9 +1921,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(history["editors"][0]["savedVersion"], saved["savedVersion"]);
+        call.method = "blender.editor.saves".into();
+        let after_restart = restarted
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        assert_eq!(after_restart["rows"][0]["save"], save_event);
         call.method = "blender.editor.export".into();
         let mut export = params;
         export["id"] = json!(id);
+        export["saveId"] = save_event["id"].clone();
         export["expectedSavedVersion"] = saved["savedVersion"].clone();
         export["executable"] = json!(executable);
         call.params = Some(export.clone());
@@ -1830,6 +1942,14 @@ mod tests {
             result["report"]["editor"]["savedVersion"],
             saved["savedVersion"]
         );
+        assert_eq!(result["report"]["saveEventId"], save_event["id"]);
+        let correlated = restarted
+            .0
+            .editors
+            .saves(&root_key, Some("blender-chat"), &json!({}))
+            .unwrap();
+        assert_eq!(correlated["rows"][0]["save"]["resultId"], result["id"]);
+        assert_eq!(correlated["rows"][0]["save"]["status"], "reviewed");
         assert_eq!(result["sourceVersion"], expected);
         assert_eq!(
             hash(&std::fs::read(root.join("assets/source.glb")).unwrap()),
@@ -1852,7 +1972,7 @@ mod tests {
         assert_eq!(retained["savedVersion"], saved["savedVersion"]);
         println!(
             "REAL_RETAINED_BLENDER {}",
-            json!({"savedRevision":saved["revision"],"savedVersion":saved["savedVersion"],"exportSha256":result["sha256"],"exportBytes":result["size"],"restartPreserved":true,"missingSourceExportRefused":true,"missingSourceCustodyReopen":true,"backgroundBackupsAbsent":true})
+            json!({"savedRevision":saved["revision"],"savedVersion":saved["savedVersion"],"exportSha256":result["sha256"],"exportBytes":result["size"],"restartPreserved":true,"missingSourceExportRefused":true,"missingSourceCustodyReopen":true,"backgroundBackupsAbsent":true,"originalChat":"blender-chat","saveEvent":save_event,"correlatedExport":result["id"],"durableSaveRestartPreserved":true})
         );
     }
 
