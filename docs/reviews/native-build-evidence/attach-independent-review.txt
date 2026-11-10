@@ -1,0 +1,3 @@
+1. **P1 — Successful replacement leaves the previous native run alive without authority watchers.** `packages/client/src/plugins/gameBuildProofBridge.ts:163` disposes the previous Playing record’s guards, then overwrites it at line 165 without calling its frame’s `stopAndDetach()`. When another target session successfully adopts a receipt, the previous frame can remain active, including while attachment is pending. Subsequent authority revocation cannot stop it through those disposed watchers, and bridge teardown at line 171 only visits the replacement. Stop the displaced frame before releasing its guards; cover successful replacement with attachment still pending.
+
+No defect found in the Rust lexical-scope correction.

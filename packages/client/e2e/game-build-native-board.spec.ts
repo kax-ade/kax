@@ -1,0 +1,41 @@
+import { test, expect } from "./_fixtures.js";
+import { gotoScenario } from "./_ready.js";
+import { NATIVE_RUN } from "../src/scenarios/gameBuildNativeReportFixture.js";
+import { readFile } from "node:fs/promises";
+import { mkdirSync } from "node:fs";
+for (const [theme, width, height] of [["dark", 1440, 1000], ["light", 430, 932]] as const) {
+  test(`native Builds preserves separate worker, retained version and morning facts · ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await gotoScenario(page, `game-build-${theme}`);
+    const view = page.frameLocator('iframe[title="Game Build"]');
+    await view.getByRole("button", { name: "Choose project", exact: true }).click();
+    await view.getByLabel("Work request", { exact: true }).fill("Inspect native execution facts");
+    await view.getByRole("button", { name: "Freeze prepared snapshot", exact: true }).click();
+    await view.getByRole("button", { name: "Builds", exact: true }).click();
+    await expect(view.getByRole("region", { name: "Observed native build", exact: true })).toHaveCount(0);
+    await view.getByRole("combobox", { name: "Observed native run", exact: true }).selectOption(NATIVE_RUN);
+    const result = view.getByRole("region", { name: "Observed native build", exact: true });
+    await expect(result).toContainText("outcome not closed"); await expect(result).toContainText("required parts not all integrated");
+    await view.getByRole("button", { name: "Workers", exact: true }).click();
+    const workers = view.getByRole("region", { name: "Native build workers", exact: true });
+    await expect(workers).toContainText("worker · integrated"); await expect(workers).toContainText("worker · running");
+    await view.getByRole("button", { name: "Versions", exact: true }).click();
+    const versions = view.getByRole("region", { name: "Native checked versions", exact: true });
+    await expect(versions).toContainText(`Retained first passing: ${"a".repeat(40)}`);
+    await expect(versions).toContainText(`Last recorded integration checkpoint: ${"c".repeat(40)}`);
+    await expect(versions).toContainText("Frozen command bundle: not established");
+    await expect(versions).toContainText("Recorded landing: none"); await expect(versions).toContainText("Current playable version: unavailable");
+    await view.getByRole("button", { name: "Morning", exact: true }).click();
+    const morning = view.getByRole("region", { name: "Observed morning report", exact: true });
+    await expect(morning).toContainText("spendable sample 48000 ms"); await expect(morning).toContainText("does not authorize new work");
+    const download = page.waitForEvent("download"); await view.getByRole("button", { name: "Export observed report", exact: true }).click();
+    const exported = await download, path = await exported.path(); expect(path).toBeTruthy();
+    const body = await readFile(path!, "utf8"); expect(body).toContain(`run ${NATIVE_RUN}`); expect(body).toContain("Camera follow; running"); expect(body).toContain("origin unverified");
+    expect(body).not.toMatch(/game completed|phone passed|Started at/i);
+    await expect(view.locator("img,video,meter")).toHaveCount(0);
+    expect(await page.evaluate(() => window.__cadreScenario?.sent.some(command => command.type === "session.spawn" || command.type === "session.input"))).toBe(false);
+    expect(await view.locator("body").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    mkdirSync("screenshots", { recursive: true }); await morning.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `screenshots/game-build-native-${theme}.png` });
+  });
+}

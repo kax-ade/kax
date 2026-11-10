@@ -768,6 +768,7 @@ async fn drive(
                     // and a session started here asks about everything -- which is the default and
                     // the safe reading of a spawn that says nothing.
                     permission_mode: None,
+                    profile_id: None,
                     rows: None,
                     extra: std::collections::BTreeMap::new(),
                 },
@@ -1404,6 +1405,7 @@ mod tests {
             machine_id: "m-1".to_string(),
             mode: None,
             model: None,
+            profile_id: None,
             pending_model: None,
             model_switch_defers: None,
             modified_at: None,

@@ -29,6 +29,10 @@ use std::path::{Path, PathBuf};
 /// Files that spawn without hiding a console, and why each is allowed to.
 const ALLOWED: &[(&str, &str)] = &[
     (
+        "cadred/src/build_execution/checks.rs",
+        "The build_execution module is #[cfg(unix)]; its owned process groups and ps inspection never compile for Windows",
+    ),
+    (
         "cadred/src/gear_zero_assets.rs",
         "Assets rejects non-local and non-macOS callers before revealing a project file in Finder",
     ),

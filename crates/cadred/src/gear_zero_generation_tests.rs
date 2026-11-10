@@ -1,7 +1,10 @@
 //! Native fake-server tests: no provider request or production billing is performed.
 use super::*;
+use crate::gear_zero_operations as operations;
 use cadre_archive::{ArchiveError, HttpRequest, HttpResponse, HttpTransport};
 use cadre_protocol::generated::{DaemonEvent, PluginContextRef};
+#[path = "gear_zero_input_runtime_tests.rs"]
+mod input_runtime;
 const SERVER: &str = "http://127.0.0.1:8082";
 #[derive(Default)]
 struct Sessions(Mutex<HashMap<String, String>>);
@@ -14,7 +17,15 @@ struct Wire {
     agent: bool,
     active: Arc<AtomicBool>,
 }
+static OWNER: std::sync::LazyLock<cadre_fs::CallerIdentity> =
+    std::sync::LazyLock::new(|| cadre_fs::CallerIdentity {
+        user_id: "owner".into(),
+        name: "Owner".into(),
+    });
 impl ReplyContext for Wire {
+    fn identity(&self) -> Option<&cadre_fs::CallerIdentity> {
+        Some(&OWNER)
+    }
     fn connection_id(&self) -> &str {
         "local-generation-test"
     }
@@ -29,10 +40,13 @@ impl ReplyContext for Wire {
 #[derive(Default)]
 struct Cloud {
     posts: Mutex<Vec<Value>>,
+    uploads: Mutex<Vec<Vec<u8>>>,
+    fail_upload: AtomicBool,
     fail_post: AtomicBool,
     refund: AtomicBool,
     denied: AtomicBool,
     price: AtomicU64,
+    oversized_capabilities: AtomicBool,
     pause_wallet: AtomicBool,
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
@@ -47,9 +61,20 @@ impl HttpTransport for Cloud {
                 self.entered.notify_one();
                 self.release.notified().await;
             }
-            json!({"coins":100,"policyRevision":1,"generationCoinCosts":{"image.generate":self.price.load(Ordering::SeqCst)}})
+            json!({"coins":100,"policyRevision":1,"generationCoinCosts":operations::OPERATIONS.iter().map(|op|(op.to_string(),json!(self.price.load(Ordering::SeqCst)))).chain([("image.generate".into(),json!(self.price.load(Ordering::SeqCst)))]).collect::<serde_json::Map<String,Value>>()})
         } else if request.url.ends_with("/asset-generations/capabilities") {
-            json!({"operations":[{"operation":"gemini.generate","available":true,"parameters":{}}]})
+            json!({"operations":operations::OPERATIONS.iter().map(|op|json!({"operation":op,"available":true,"parameters":{"duration":{"type":"number","minimum":1,"maximum":10,"description":if self.oversized_capabilities.load(Ordering::SeqCst){"x".repeat(4000)}else{String::new()}}}})).collect::<Vec<_>>()})
+        } else if request.url.contains("/asset-generations/inputs?format=")
+            && request.method == "POST"
+        {
+            self.uploads.lock().unwrap().push(request.body.unwrap());
+            if self.fail_upload.load(Ordering::SeqCst) {
+                return Ok(HttpResponse {
+                    status: 503,
+                    body: b"upload failed".to_vec(),
+                });
+            }
+            json!({"inputId":format!("geninput_{}",self.uploads.lock().unwrap().len())})
         } else if request.url.ends_with("/asset-generations") && request.method == "POST" {
             let body: Value = serde_json::from_slice(request.body.as_deref().unwrap()).unwrap();
             self.posts.lock().unwrap().push(body.clone());
@@ -72,6 +97,7 @@ impl HttpTransport for Cloud {
     }
 }
 struct Fixture {
+    machine: String,
     dir: tempfile::TempDir,
     router: Router,
     cloud: Arc<Cloud>,
@@ -80,14 +106,27 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        Self::with_roots(Vec::new()).await
+    }
+    async fn with_roots(extra: Vec<std::path::PathBuf>) -> Self {
+        let machine = if extra.is_empty() { "local" } else { "machine" }.to_owned();
         let dir = tempfile::tempdir().unwrap();
-        let root = dir
-            .path()
+        let root = extra
+            .first()
+            .cloned()
+            .unwrap_or_else(|| dir.path().to_path_buf())
             .canonicalize()
             .unwrap()
             .to_str()
             .unwrap()
             .to_owned();
+        let roots = std::iter::once(root.clone())
+            .chain(
+                extra
+                    .into_iter()
+                    .map(|path| path.to_string_lossy().into_owned()),
+            )
+            .collect::<Vec<_>>();
         let sessions = Arc::new(Sessions::default());
         sessions.0.lock().unwrap().extend([
             ("chat-one".into(), root.clone()),
@@ -95,7 +134,12 @@ impl Fixture {
         ]);
         let fs = Arc::new(cadre_fs::FsAuthorizer::new(
             cadre_fs::FsRootSources::new()
-                .projects(move || vec![cadre_fs::RootSource::new("project", root.clone())])
+                .projects(move || {
+                    roots
+                        .iter()
+                        .map(|root| cadre_fs::RootSource::new("project", root.clone()))
+                        .collect()
+                })
                 .build(),
             Arc::new(|_| Some(Role::Owner)),
         ));
@@ -114,6 +158,7 @@ impl Fixture {
         let router = Router::new(authorizer, client, Arc::new(tokio::sync::Mutex::new(())));
         router.set_enabled(true);
         let f = Self {
+            machine,
             dir,
             router,
             cloud,
@@ -140,7 +185,7 @@ impl Fixture {
             request_id: Some("rpc".into()),
             method: method.into(),
             context: PluginContextRef {
-                machine_id: "local".into(),
+                machine_id: self.machine.clone(),
                 session_id: Some(session.into()),
                 workspace_path: Some("/forged-root-is-not-authority".into()),
             },
@@ -280,6 +325,9 @@ async fn exact_price_once_receipt_restart_and_known_refund() {
     assert_eq!(f.cloud.posts.lock().unwrap().len(), 1);
     let journal = crate::gear_zero_allowance::Journal::new(&f.router.0.client.state_dir);
     let s = crate::gear_zero_allowance::Scope {
+        build: None,
+        message: None,
+        automatic: None,
         server: SERVER.into(),
         account: "account-one".into(),
         session: "chat-one".into(),
@@ -511,3 +559,315 @@ async fn actual_manager_session_cwd_overrides_supplied_workspace_and_missing_cha
         .check_session_root("missing-chat", &requester_of(&wire), &expected)
         .is_err());
 }
+
+#[tokio::test]
+async fn all_supported_media_routes_keep_native_prices_sources_and_actual_jobs() {
+    for operation in operations::OPERATIONS {
+        let f = Fixture::new().await;
+        f.grant(20).await;
+        let mut params = json!({"requestId":"request_operations_01","operation":operation,"prompt":"test words","parameters":{"duration":3},"expectedCoinCost":10});
+        if [
+            "gemini.edit",
+            "tripo.image",
+            "seedance.image",
+            "elevenlabs.isolate",
+            "elevenlabs.voice-change",
+        ]
+        .contains(operation)
+        {
+            params["inputAssetId"] = json!("genasset_input");
+        }
+        if operation.starts_with("tripo.")
+            && !matches!(
+                *operation,
+                "tripo.text" | "tripo.image" | "tripo.character" | "tripo.multiview"
+            )
+        {
+            params["sourceAssetId"] = json!("genasset_model");
+        }
+        if *operation == "tripo.multiview" {
+            params["references"] = json!([{"view":"front","inputAssetId":"genasset_front"},{"view":"back","inputAssetId":"genasset_back"}]);
+        }
+        let result = f
+            .invoke("chat-one", "generation.submit", params)
+            .await
+            .unwrap();
+        assert_eq!(result["request"]["jobId"], "genjob_request_operations_01");
+        let posts = f.cloud.posts.lock().unwrap();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(posts[0]["operation"], *operation);
+        assert_eq!(posts[0]["parameters"]["duration"], 3);
+        assert_eq!(posts[0]["expectedCoinCost"], 10);
+    }
+}
+#[tokio::test]
+async fn local_input_upload_is_fingerprinted_and_failed_upload_never_spends_generation() {
+    let f = Fixture::new().await;
+    f.grant(20).await;
+    std::fs::write(f.dir.path().join("source.png"), b"reviewed image bytes").unwrap();
+    let mut params = json!({"requestId":"request_local_input01","operation":"tripo.image","prompt":"model","inputPath":"source.png","expectedInputSha256":digest(b"reviewed image bytes"),"expectedCoinCost":10});
+    let mut changed = params.clone();
+    changed["expectedInputSha256"] = json!("0".repeat(64));
+    assert!(f
+        .invoke("chat-one", "generation.submit", changed)
+        .await
+        .is_err());
+    assert!(f.cloud.uploads.lock().unwrap().is_empty());
+    f.cloud.fail_upload.store(true, Ordering::SeqCst);
+    assert!(f
+        .invoke("chat-one", "generation.submit", params.clone())
+        .await
+        .is_err());
+    assert!(f.cloud.posts.lock().unwrap().is_empty());
+    assert_eq!(f.state().await["allowance"]["remaining"], 20);
+    f.cloud.fail_upload.store(false, Ordering::SeqCst);
+    params["requestId"] = json!("request_local_input02");
+    let answer = f
+        .invoke("chat-one", "generation.submit", params)
+        .await
+        .unwrap();
+    assert_eq!(answer["request"]["status"], "queued");
+    let posts = f.cloud.posts.lock().unwrap();
+    assert_eq!(posts[0]["inputId"], "geninput_2");
+    assert!(posts[0].get("inputPath").is_none());
+    assert!(posts[0].get("expectedInputSha256").is_none());
+}
+#[tokio::test]
+async fn multiview_uploads_pin_each_side_and_invalid_options_never_dispatch() {
+    let f = Fixture::new().await;
+    f.grant(20).await;
+    std::fs::write(f.dir.path().join("front.png"), b"front").unwrap();
+    std::fs::write(f.dir.path().join("back.png"), b"back").unwrap();
+    let params = json!({"requestId":"request_multiview001","operation":"tripo.multiview","parameters":{},"references":[{"view":"front","inputPath":"front.png","expectedInputSha256":digest(b"front")},{"view":"back","inputPath":"back.png","expectedInputSha256":digest(b"back")}],"expectedCoinCost":10});
+    f.invoke("chat-one", "generation.submit", params)
+        .await
+        .unwrap();
+    assert_eq!(f.cloud.uploads.lock().unwrap().len(), 2);
+    assert_eq!(
+        f.cloud.posts.lock().unwrap()[0]["references"],
+        json!([{"view":"front","inputId":"geninput_1"},{"view":"back","inputId":"geninput_2"}])
+    );
+    let bad = json!({"requestId":"request_bad_option001","operation":"seedance.text","prompt":"video","parameters":{"unadvertised":true},"expectedCoinCost":10});
+    assert!(f
+        .invoke("chat-one", "generation.submit", bad)
+        .await
+        .is_err());
+    assert_eq!(f.cloud.posts.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn reviewed_account_and_bounded_descriptors_fail_before_generation() {
+    let f = Fixture::new().await;
+    f.grant(20).await;
+    let refused = f.invoke("chat-one", "generation.submit", json!({"requestId":"request_wrong_account","operation":"tripo.text","prompt":"test","expectedCoinCost":10,"expectedAccountId":"account-other"})).await.unwrap_err();
+    assert_eq!(refused.code, "ACCOUNT_CHANGED");
+    assert!(f.cloud.posts.lock().unwrap().is_empty());
+    f.cloud.oversized_capabilities.store(true, Ordering::SeqCst);
+    let refused = f
+        .invoke("chat-one", "generation.operations", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "SERVER_RESPONSE");
+}
+
+#[cfg(unix)]
+struct BuildAgent<'a>(&'a str);
+#[cfg(unix)]
+impl ReplyContext for BuildAgent<'_> {
+    fn connection_id(&self) -> &str {
+        "local-generation-build-agent"
+    }
+    fn identity(&self) -> Option<&cadre_fs::CallerIdentity> {
+        Some(&OWNER)
+    }
+    fn agent_session(&self) -> Option<&str> {
+        Some(self.0)
+    }
+    fn reply(&self, _: DaemonEvent) {}
+}
+#[cfg(unix)]
+impl Fixture {
+    async fn build_agent(&self, session: &str, method: &str, params: Value) -> Result<Value> {
+        let mut call = self.call(session, method, params);
+        call.contribution_id = "cadre.gear-zero-assets.service".into();
+        self.router
+            .answer_with_phase(
+                &call,
+                &BuildAgent(session),
+                self.router.generation(),
+                Arc::new(Mutex::new(ImportPhase::default())),
+            )
+            .await
+    }
+    async fn grant_build(&self, id: uuid::Uuid, limit: u64) -> Result<Value> {
+        let quote = self
+            .invoke(
+                "chat-one",
+                generations::GRANT_QUOTE,
+                json!({"buildId":id,"limit":limit}),
+            )
+            .await?;
+        assert_eq!(quote["build"]["id"], id.to_string());
+        assert_eq!(quote["sessionId"], format!("build:{id}"));
+        self.invoke(
+            "chat-one",
+            generations::GRANT_CONFIRM,
+            json!({"buildId":id,"token":quote["token"]}),
+        )
+        .await
+    }
+}
+#[cfg(unix)]
+async fn build_fixture() -> (
+    crate::build_execution::router::tests::Harness,
+    uuid::Uuid,
+    Vec<(String, std::path::PathBuf)>,
+    Fixture,
+) {
+    let (h, id, workers) = crate::build_execution::router::tests::funding_workers().await;
+    let mut roots = vec![h.root.clone()];
+    roots.extend(workers.iter().map(|(_, root)| root.clone()));
+    let mut f = Fixture::with_roots(roots).await;
+    f.router = f.router.with_builds(h.router.clone());
+    f.sessions.0.lock().unwrap().extend(
+        workers
+            .iter()
+            .map(|(session, root)| (session.clone(), root.to_string_lossy().into_owned())),
+    );
+    (h, id, workers, f)
+}
+#[cfg(unix)]
+#[tokio::test]
+async fn native_build_workers_share_one_finite_non_text_purse_and_never_take_chat_funds() {
+    let (h, id, workers, f) = build_fixture().await;
+    f.grant(100).await; // An ordinary chat's grant is never a worker's allowance.
+    let media = |id: &str, op: &str| json!({"requestId":id,"operation":op,"prompt":"test media","parameters":{"duration":3},"expectedCoinCost":10});
+    assert_eq!(
+        f.build_agent(
+            &workers[0].0,
+            "generation.submit",
+            media("build_no_grant_001", "elevenlabs.sfx")
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "ALLOWANCE_REQUIRED"
+    );
+    assert!(f.cloud.posts.lock().unwrap().is_empty());
+    let granted = f.grant_build(id, 10).await.unwrap();
+    assert_eq!(granted["allowance"]["remaining"], 10);
+    let (left, right) = tokio::join!(
+        f.build_agent(
+            &workers[0].0,
+            "generation.submit",
+            media("build_media_left_01", "elevenlabs.sfx")
+        ),
+        f.build_agent(
+            &workers[1].0,
+            "generation.submit",
+            media("build_media_right_1", "seedance.text")
+        )
+    );
+    assert_eq!(usize::from(left.is_ok()) + usize::from(right.is_ok()), 1);
+    assert_eq!(f.cloud.posts.lock().unwrap().len(), 1);
+    assert_eq!(f.state().await["allowance"]["remaining"], 100);
+    let from_both = tokio::join!(
+        f.build_agent(&workers[0].0, "generation.allowance", json!({})),
+        f.build_agent(&workers[1].0, "generation.allowance", json!({}))
+    );
+    assert_eq!(from_both.0.as_ref().unwrap()["allowance"]["spent"], 10);
+    assert_eq!(
+        from_both.0.unwrap()["allowance"],
+        from_both.1.unwrap()["allowance"]
+    );
+    assert_eq!(
+        f.build_agent(
+            &workers[0].0,
+            "generation.submit",
+            media("build_no_fallback01", "tripo.text")
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "ALLOWANCE_REQUIRED"
+    );
+    assert_eq!(
+        f.build_agent(&workers[0].0, "generation.allowance", json!({"buildId":id}))
+            .await
+            .unwrap_err()
+            .code,
+        "OWNER_UI_REQUIRED"
+    );
+    let request = if left.is_ok() {
+        "build_media_left_01"
+    } else {
+        "build_media_right_1"
+    };
+    h.stop_funding(id).await;
+    f.cloud.refund.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        let refunded = f
+            .invoke(
+                "chat-one",
+                "generation.job",
+                json!({"buildId":id,"requestId":request}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(refunded["state"]["allowance"]["remaining"], 10);
+        assert_eq!(refunded["state"]["allowance"]["spent"], 0);
+    }
+    assert_eq!(f.state().await["allowance"]["remaining"], 100);
+    assert!(f.grant_build(id, 50).await.is_err());
+    assert_eq!(
+        f.build_agent(
+            &workers[0].0,
+            "generation.submit",
+            media("stopped_build_media1", "tripo.text")
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "BUILD_ALLOWANCE_UNAVAILABLE"
+    );
+    assert_eq!(f.cloud.posts.lock().unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn native_build_stop_or_disable_during_price_read_prevents_a_paid_post() {
+    for disable in [false, true] {
+        let (h, id, workers, f) = build_fixture().await;
+        f.grant_build(id, 50).await.unwrap();
+        let f = Arc::new(f);
+        let session = workers[0].0.clone();
+        f.cloud.pause_wallet.store(true, Ordering::SeqCst);
+        let task = tokio::spawn({
+            let f = f.clone();
+            async move {
+                f.build_agent(&session,"generation.submit",json!({"requestId":"build_paused_media01","operation":"elevenlabs.sfx","prompt":"test sound","expectedCoinCost":10})).await
+            }
+        });
+        f.cloud.entered.notified().await;
+        if disable {
+            h.router.set_enabled(false);
+        } else {
+            h.stop_funding(id).await;
+        }
+        f.cloud.release.notify_one();
+        assert_eq!(
+            task.await.unwrap().unwrap_err().code,
+            "BUILD_ALLOWANCE_UNAVAILABLE"
+        );
+        assert!(f.cloud.posts.lock().unwrap().is_empty());
+        let retained = f
+            .invoke("chat-one", "generation.allowance", json!({"buildId":id}))
+            .await
+            .unwrap();
+        assert_eq!(retained["allowance"]["held"], 0);
+        assert_eq!(retained["allowance"]["remaining"], 50);
+    }
+}
+
+#[path = "gear_zero_auto_runtime_tests.rs"]
+mod automatic;

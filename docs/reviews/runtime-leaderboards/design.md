@@ -1,0 +1,11 @@
+# G31 runtime leaderboard setup (partial)
+
+Reference: Gear Zero Desktop `39ae325a11776b6606d2e3cee5d38a9e4f79f5a2`, public client contracts in `shared/game-leaderboards.ts`, `substrate/game-leaderboards.ts` and `page/leaderboard.ts`. Implementation is independent. This stacks on G13 Game Design, core `b97303e67` and plugin `1e006f75`; its authoring plans remain separate.
+
+The Runtime boards page edits the actual `gear-zero-leaderboards.json` declaration at the game root or under `public/`. Reads are bounded to 64 KiB so oversized declarations can be repaired; valid saves must fit 16 KiB. Both paths are shown; the root declaration takes precedence. A save carries the original game ID and hashes of both paths, and refuses changed identity, content or precedence. The existing daemon-authorized Node service, trusted write bit, cooperative lock, no-follow reads, fingerprint/inode checks and exclusive creation apply. Portable path races against malicious concurrent directory swaps remain a documented limitation.
+
+Runtime boards require version 1, 1–5 unique IDs, 1–40 Unicode-character default titles, asc/desc order, points/time format, safe integer bounds (minimum strictly below maximum) and an optional positive rate capped at one billion. Localized names accept Gear Zero's six languages, normalized case/spacing; unusable localized entries are ignored in the preview. Name selection follows exact language, base language, English, default title. Duplicate JSON keys, unsafe integers anywhere and excessive depth are refused rather than silently normalized. Saving preserves the exact submitted JSON and unknown fields.
+
+Score preview checks safe whole scores, inclusive bounds, the one-second rate floor and five-second time slack. It is a deterministic local check only: no score is submitted/ranked, no game is run, and no live `GearZeroLeaderboard` shim is installed. Declaration checks cannot prove that game code reports scores or that a web build actually serves the selected file. Game Design's `design.leaderboards` remain plans; this editor never converts or overwrites them.
+
+Explicit arcade publication and owner-controlled remix permissions are a separate follow-up draft with native account/origin/game/version consent. OAuth is owned elsewhere. No real account/public-content requests, paid calls or publication writes occur in these tests.

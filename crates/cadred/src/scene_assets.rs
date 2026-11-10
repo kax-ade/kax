@@ -39,6 +39,7 @@ struct Inner {
     #[allow(clippy::type_complexity)] // read in place; an alias would name a one-use type
     pending: Mutex<HashMap<String, (String, String, Arc<AtomicBool>)>>,
     serial: tokio::sync::Semaphore,
+    blender: crate::blender_tools::Results,
 }
 struct Cleanup(PathBuf);
 impl Drop for Cleanup {
@@ -139,6 +140,7 @@ impl Router {
             generation: AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
             serial: tokio::sync::Semaphore::new(1),
+            blender: Default::default(),
         }))
     }
     fn admitted(&self, generation: u64, cancelled: &AtomicBool) -> StudioResult<()> {
@@ -160,16 +162,19 @@ impl Router {
     ) -> StudioResult<Value> {
         self.admitted(generation, &cancelled)?;
         if is_relay_connection(ctx.connection_id()) || !cfg!(target_os = "macos") {
-            return Err(error(
-                "Godot scene assets currently require a local Mac connection",
-            ));
+            return Err(error(if call.method.starts_with("blender.") {
+                "Fixed Blender tools currently require a local Mac connection"
+            } else {
+                "Godot scene assets currently require a local Mac connection"
+            }));
         }
         if call.plugin_id != PLUGIN_ID
             || !matches!(
                 call.contribution_id.as_str(),
                 "cadre.3d-previewer.editor" | "cadre.3d-previewer.service"
             )
-            || !METHODS.contains(&call.method.as_str())
+            || !(METHODS.contains(&call.method.as_str())
+                || crate::blender_tools::METHODS.contains(&call.method.as_str()))
         {
             return Err(error("Unknown scene operation"));
         }
@@ -184,14 +189,18 @@ impl Router {
             .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
             .await?;
         if workspace.role != Role::Owner {
-            return Err(error("Scene extraction requires the local workspace owner"));
+            return Err(error(if call.method.starts_with("blender.") {
+                "Blender tools require the local workspace owner"
+            } else {
+                "Scene extraction requires the local workspace owner"
+            }));
         }
         let root = PathBuf::from(&workspace.root).canonicalize().map_err(io)?;
         let p = call.params.clone().unwrap_or_else(|| json!({}));
         if !p.is_object() {
             return Err(error("Invalid scene parameters"));
         }
-        if call.method == "scene.cancel" {
+        if matches!(call.method.as_str(), "scene.cancel" | "blender.cancel") {
             for (connection, tab, flag) in self.0.pending.lock().unwrap().values() {
                 if connection == ctx.connection_id()
                     && tab == instance
@@ -238,6 +247,85 @@ impl Router {
             let truncated = scenes.len() > 200;
             scenes.truncate(200);
             return Ok(json!({"scenes": scenes,"truncated":truncated}));
+        }
+        if call.method.starts_with("blender.") {
+            use crate::blender_tools as blender;
+            #[cfg(unix)]
+            let root_identity = std::fs::metadata(&root).map_err(io)?;
+            #[cfg(unix)]
+            let physical = {
+                use std::os::unix::fs::MetadataExt;
+                (root_identity.dev(), root_identity.ino())
+            };
+            #[cfg(not(unix))]
+            let physical = (0u64, 0u64);
+            let scope = serde_json::to_string(&(
+                ctx.connection_id(),
+                instance,
+                physical,
+                blender::hash(root.as_os_str().as_encoded_bytes()),
+            ))
+            .map_err(io)?;
+            if matches!(call.method.as_str(), "blender.page" | "blender.discard") {
+                return self.0.blender.call(&scope, generation, &call.method, &p);
+            }
+            if call.method == "blender.run" {
+                self.0.blender.admit()?;
+            }
+            let engine = blender::executable(&p)?;
+            std::fs::create_dir_all(&self.0.state).map_err(io)?;
+            let scratch = tempfile::tempdir_in(&self.0.state).map_err(io)?;
+            let check = || self.admitted(generation, &cancelled);
+            let version = blender::probe(&engine, scratch.path(), &check).await?;
+            if call.method == "blender.probe" {
+                return Ok(
+                    json!({"version":version,"executable":engine,"operations":["inspect","simplify","repair","fit"],"notice":"Runs with your OS access. Fixed static-mesh tools only; no isolation or automatic installation."}),
+                );
+            }
+            let options = blender::options(&p)?;
+            let input = blender::snapshot(&root, text(&p, "path")?)?;
+            let source_hash = blender::hash(&input);
+            if p["expectedVersion"].as_str() != Some(source_hash.as_str()) {
+                return Err(error(
+                    "The selected model changed. Inspect it before running Blender.",
+                ));
+            }
+            if call.method == "blender.inspect" {
+                let report =
+                    blender::inspect(&engine, scratch.path(), &input, &options, &check).await?;
+                self.admitted(generation, &cancelled)?;
+                return Ok(json!({"report":report,"sourceVersion":source_hash,"version":version}));
+            }
+            let (bytes, report) =
+                blender::run(&engine, scratch.path(), &input, &options, &check).await?;
+            self.admitted(generation, &cancelled)?;
+            let current = self
+                .0
+                .authorizer
+                .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
+                .await?;
+            if current.role != Role::Owner
+                || PathBuf::from(current.root).canonicalize().map_err(io)? != root
+            {
+                return Err(error("Workspace permission changed."));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let now = std::fs::metadata(&root).map_err(io)?;
+                if now.dev() != root_identity.dev() || now.ino() != root_identity.ino() {
+                    return Err(error(
+                        "The workspace directory changed during Blender execution.",
+                    ));
+                }
+            }
+            self.admitted(generation, &cancelled)?;
+            let size = bytes.len();
+            let sha256 = blender::hash(&bytes);
+            let id = self.0.blender.put(scope, generation, bytes)?;
+            return Ok(
+                json!({"id":id,"size":size,"sha256":sha256,"report":report,"sourceVersion":source_hash,"version":version,"expiresSeconds":900}),
+            );
         }
         let project_id = text(&p, "projectId")?;
         let project = projects::project(&root, project_id)?;
@@ -476,6 +564,7 @@ impl crate::plugins::ServicePlugin for Router {
     fn set_enabled(&self, enabled: bool) {
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
+            self.0.blender.clear();
         }
     }
     fn on_disconnect(&self, id: &str) {
@@ -653,6 +742,162 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    async fn blender_refusal(
+        role: Role,
+        connection: &str,
+        generation: u64,
+        cancelled: bool,
+    ) -> String {
+        use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind};
+        struct Sessions;
+        impl crate::asset_studio::SessionWorkspaces for Sessions {
+            fn cwd_of(&self, _: &str) -> Option<String> {
+                None
+            }
+        }
+        struct Wire(String);
+        impl ReplyContext for Wire {
+            fn connection_id(&self) -> &str {
+                &self.0
+            }
+            fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let authorizer = FsAuthorizer::new(
+            Arc::new(move || vec![FsRootGrant::new("game", FsRootKind::Project, &path)]),
+            Arc::new(move |_| Some(role)),
+        );
+        let router = Router::new(
+            StudioAuthorizer::new(Arc::new(Sessions), Arc::new(authorizer)),
+            root.path().join("state"),
+        );
+        crate::plugins::ServicePlugin::set_enabled(&router, true);
+        let call: PluginCall = serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root.path().canonicalize().unwrap()},"method":"blender.probe","params":{"executable":"/does/not/exist/Blender"}})).unwrap();
+        router
+            .answer(
+                &call,
+                &Wire(connection.into()),
+                generation,
+                Arc::new(AtomicBool::new(cancelled)),
+            )
+            .await
+            .unwrap_err()
+            .message
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn blender_requires_local_owner_and_current_lifecycle_before_any_program_probe() {
+        assert!(blender_refusal(Role::Collaborator, "local-one", 1, false)
+            .await
+            .contains("local workspace owner"));
+        assert!(blender_refusal(Role::Observer, "local-one", 1, false)
+            .await
+            .contains("read-only"));
+        assert!(blender_refusal(Role::Owner, "relay:remote", 1, false)
+            .await
+            .contains("local Mac"));
+        assert!(blender_refusal(Role::Owner, "local-one", 0, false)
+            .await
+            .contains("cancelled"));
+        assert!(blender_refusal(Role::Owner, "local-one", 1, true)
+            .await
+            .contains("cancelled"));
+    }
+
+    /// Explicit external-runtime check; never pretend a fake process proves Blender integration.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires CADRE_TEST_BLENDER and CADRE_TEST_BLENDER_GLB; see Blender review"]
+    async fn real_blender_executes_a_fixed_job_through_the_scene_router() {
+        use base64::Engine;
+        use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind};
+        struct Sessions;
+        impl crate::asset_studio::SessionWorkspaces for Sessions {
+            fn cwd_of(&self, _: &str) -> Option<String> {
+                None
+            }
+        }
+        struct Wire;
+        impl ReplyContext for Wire {
+            fn connection_id(&self) -> &str {
+                "local-real-blender"
+            }
+            fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+        }
+        let executable = std::env::var("CADRE_TEST_BLENDER").expect("set CADRE_TEST_BLENDER");
+        let fixture = std::env::var("CADRE_TEST_BLENDER_GLB").expect("set CADRE_TEST_BLENDER_GLB");
+        let original = std::fs::read(fixture).unwrap();
+        let expected = hash(&original);
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        std::fs::create_dir(root.join("assets")).unwrap();
+        std::fs::write(root.join("assets/source.glb"), &original).unwrap();
+        let grant = root.to_string_lossy().into_owned();
+        let authorizer = FsAuthorizer::new(
+            Arc::new(move || vec![FsRootGrant::new("game", FsRootKind::Project, &grant)]),
+            Arc::new(|_| Some(Role::Owner)),
+        );
+        let router = Router::new(
+            StudioAuthorizer::new(Arc::new(Sessions), Arc::new(authorizer)),
+            root.join("state"),
+        );
+        crate::plugins::ServicePlugin::set_enabled(&router, true);
+        let mut call: PluginCall = serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root},"method":"blender.run","params":{"executable":executable,"operation":"fit","height":1.5,"turn":90,"path":"assets/source.glb","expectedVersion":expected}})).unwrap();
+        let result = router
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        assert!(result["version"].as_str().unwrap().starts_with("Blender "));
+        assert!((result["report"]["after"]["height"].as_f64().unwrap() - 1.5).abs() < 0.001);
+        assert!(result["report"]["after"]["min"][2].as_f64().unwrap().abs() < 0.001);
+        assert_eq!(result["sourceVersion"], expected);
+        assert_eq!(
+            hash(&std::fs::read(root.join("assets/source.glb")).unwrap()),
+            expected
+        );
+        call.method = "blender.page".into();
+        let mut bytes = Vec::new();
+        loop {
+            call.params = Some(json!({"id":result["id"],"offset":bytes.len()}));
+            let page = router
+                .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+                .await
+                .unwrap();
+            bytes.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(page["base64"].as_str().unwrap())
+                    .unwrap(),
+            );
+            if page["next"].is_null() {
+                break;
+            }
+        }
+        assert_eq!(bytes.len() as u64, result["size"].as_u64().unwrap());
+        assert_eq!(hash(&bytes), result["sha256"]);
+        crate::blender_tools::validate(&bytes).unwrap();
+        call.instance_id = Some("another-tab".into());
+        assert!(router
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap_err()
+            .message
+            .contains("another workspace/tab"));
+        crate::plugins::ServicePlugin::set_enabled(&router, false);
+        assert!(router
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap_err()
+            .message
+            .contains("cancelled"));
+    }
 
     /// The helper is staged from `plugins/` by `build.rs`. With the submodule checked out it must be
     /// the real script, byte for byte; it is empty only in a daemon built without the plugins, and

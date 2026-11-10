@@ -144,7 +144,9 @@ impl ClaudeHostAdapter {
     /// resolver's refusal can be reported from.
     fn spawn_host(&self, opts: &SpawnOptions) -> Result<tokio::process::Child, AdapterError> {
         let node = (self.node)().map_err(AdapterError::Unavailable)?;
-        let mut command = cadre_process::tokio_command(&node);
+        let policy = self.sandbox_policy(opts);
+        let mut command =
+            cadre_process::sandbox::tokio_command(&node, policy).map_err(AdapterError::Io)?;
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
         /*
@@ -158,6 +160,12 @@ impl ClaudeHostAdapter {
         */
         if !opts.cwd.is_empty() {
             command.current_dir(&opts.cwd);
+        }
+        if opts.isolated_provider_account {
+            command.env_clear().envs(crate::provider_auth::without_auth(
+                Vendor::Claude,
+                std::env::vars().collect(),
+            ));
         }
         command
             .arg(&self.host_script)
@@ -176,6 +184,15 @@ impl ClaudeHostAdapter {
             .kill_on_drop(true)
             .spawn()
             .map_err(AdapterError::Io)
+    }
+
+    fn sandbox_policy(&self, opts: &SpawnOptions) -> cadre_process::sandbox::Policy {
+        let cwd = (!opts.cwd.is_empty()).then(|| std::path::Path::new(&opts.cwd));
+        let mut policy = cadre_process::sandbox::Policy::for_cwd(cwd);
+        policy.forward_env = opts.env.keys().cloned().collect();
+        // The packaged host is self-contained and may live in the denied private state tree.
+        policy.allow_read.push(self.host_script.clone());
+        policy
     }
 
     /// Spawn a host, ask it to open a session, take the handshake result, and kill it.
@@ -446,6 +463,7 @@ impl AgentAdapter for ClaudeHostAdapter {
             .launched_in(launch_permission_mode(&opts), init.get("permissionMode"));
 
         if let Some(init) = init.get("init") {
+            session.observe_context_controls(init);
             let list = crate::models::claude_models_from_initialize(init);
             if !list.is_empty() {
                 let stamp = self.catalog().stamp_of(&executable);
@@ -526,6 +544,7 @@ fn start_frame(
         "env": opts.env,
         "model": opts.model,
         "permissionMode": launch_permission_mode(opts),
+        "persistSession": opts.args.get("persistSession").and_then(serde_json::Value::as_bool),
         // Absent rather than empty: the SDK's `mcpServers` is optional and an empty object is
         // a different instruction from "use the defaults".
         "mcpServers": if mcp_servers.is_empty() {
@@ -594,10 +613,17 @@ const CLAUDE_EVALUATED_AGAINST: &str = "claude 2.1.x";
 /// rather than by the CLI, since `settingSources: []` stops the CLI reading the very settings files
 /// that would carry it.
 fn merge_mcp(opts: &SpawnOptions) -> serde_json::Map<String, serde_json::Value> {
+    // Internal text-only planning must not start ambient MCP processes, even ones that only read.
+    if opts.args.get("noTools") == Some(&json!(true)) {
+        return serde_json::Map::new();
+    }
     use crate::claude::ambient_mcp;
 
     let ambient = {
         let mut child_env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+        if opts.isolated_provider_account {
+            child_env = crate::provider_auth::without_auth(Vendor::Claude, child_env);
+        }
         child_env.extend(opts.env.iter().map(|(k, v)| (k.clone(), v.clone())));
         let home = ambient_mcp::ClaudeHome::from_env(&child_env);
         // Absolute, because the CLI's `projects` keys are: a relative `cwd` would match no entry
@@ -640,7 +666,7 @@ struct HostTransport {
     /// Shared with the two pump tasks, which is why it is an `Arc`: they record why they stopped
     /// and this reads it back for `Transport::failure`.
     failure: Arc<std::sync::Mutex<Option<String>>>,
-    killer: std::sync::Mutex<Option<tokio::process::Child>>,
+    lifetime: crate::child_lifetime::ChildLifetime,
     /// The stdout reader, aborted by `close`. Ending the inbound stream must not depend on the
     /// killed host's pipe reaching EOF: a descendant that inherited it would keep the reader - and
     /// with it the JSON-RPC handlers and the session's event stream - alive, and a daemon stopping
@@ -741,7 +767,7 @@ impl HostTransport {
             outbound,
             inbound: tokio::sync::Mutex::new(inbound_rx),
             failure,
-            killer: std::sync::Mutex::new(Some(child)),
+            lifetime: crate::child_lifetime::ChildLifetime::new(child),
             reader: std::sync::Mutex::new(Some(reader)),
         })
     }
@@ -764,17 +790,12 @@ impl Transport for HostTransport {
             .clone()
     }
 
+    async fn wait_for_exit(&self) -> Result<(), String> {
+        self.lifetime.wait().await
+    }
+
     fn close(&self) {
-        if let Some(mut child) = self
-            .killer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            // `start_kill` rather than `kill().await`: `close` is called from a synchronous
-            // teardown path, and a child that has already exited makes this a no-op.
-            let _ = child.start_kill();
-        }
+        self.lifetime.close();
         if let Some(reader) = self
             .reader
             .lock()
@@ -828,6 +849,19 @@ mod tests {
             "the caller's servers must survive the ambient merge, got {:?}",
             merged.keys().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_tool_free_internal_turn_has_no_explicit_or_ambient_mcp_servers() {
+        let mut opts = opts_with_mcp(&["weather", "docs"]);
+        opts.args.insert("noTools".into(), serde_json::json!(true));
+        assert!(merge_mcp(&opts).is_empty());
+        let frame = start_frame(&opts, "claude", merge_mcp(&opts), None);
+        assert!(frame["mcpServers"].is_null());
+        opts.args
+            .insert("persistSession".into(), serde_json::json!(false));
+        let frame = start_frame(&opts, "claude", merge_mcp(&opts), None);
+        assert_eq!(frame["persistSession"], false);
     }
 
     /// The session's entry wins a name whole — `claude_options` records the measurement, and this
@@ -1042,6 +1076,68 @@ mod tests {
           Raised by an independent review.
         */
         let _ = child.kill().await;
+    }
+
+    #[test]
+    fn a_managed_host_script_is_readable_without_granting_its_state_directory() {
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
+        let state = PathBuf::from(home).join(".cadre");
+        let host = state.join("managed/claude-host/host.mjs");
+        let adapter = ClaudeHostAdapter::new(&host, Arc::new(|| Err("unused".into())));
+        let policy = adapter.sandbox_policy(&SpawnOptions::new("."));
+        assert!(policy.allow_read.contains(&host));
+        assert!(!policy.allow_read.contains(&state));
+        assert!(policy.deny_read.contains(&state));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn isolated_account_spawn_removes_inherited_auth_before_the_node_host() {
+        const CHILD: &str = "CADRE_ACCOUNT_ENV_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = cadre_process::command(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "claude_host::adapter::tests::isolated_account_spawn_removes_inherited_auth_before_the_node_host", "--nocapture"])
+                .env_clear().env(CHILD, "1").env("PATH", "/usr/bin:/bin")
+                .env("ANTHROPIC_API_KEY", "synthetic-ambient-key")
+                .env("ANTHROPIC_BASE_URL", "https://synthetic.invalid")
+                .env("CLAUDE_CODE_USE_BEDROCK", "1")
+                .output().expect("subprocess");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let dir = tempfile::tempdir().expect("scratch");
+        let script = dir.path().join("host.sh");
+        std::fs::write(&script, "env\n").expect("script");
+        let adapter = ClaudeHostAdapter::new(script, Arc::new(|| Ok("/bin/sh".into())));
+        let mut opts = SpawnOptions::new(dir.path().to_string_lossy());
+        opts.isolated_provider_account = true;
+        opts.env
+            .insert("CLAUDE_CONFIG_DIR".into(), "/synthetic/managed-home".into());
+        let output = adapter
+            .spawn_host(&opts)
+            .expect("host")
+            .wait_with_output()
+            .await
+            .expect("output");
+        let env = String::from_utf8(output.stdout).expect("UTF-8");
+        assert!(output.status.success());
+        assert!(env.contains("CLAUDE_CONFIG_DIR=/synthetic/managed-home"));
+        assert!(env.contains("PATH=/usr/bin:/bin"));
+        for key in [
+            "ANTHROPIC_API_KEY=",
+            "ANTHROPIC_BASE_URL=",
+            "CLAUDE_CODE_USE_BEDROCK=",
+        ] {
+            assert!(
+                !env.contains(key),
+                "inherited auth selector survived: {key}"
+            );
+        }
     }
 
     /// **`close` ends the inbound stream even while a descendant holds the host's stdout.**

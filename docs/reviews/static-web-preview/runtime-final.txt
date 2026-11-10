@@ -1,0 +1,3 @@
+No visible defect in the supplied runtime fixes or capture implementation.
+
+The byte-wise SHA-256 hex formatting remains deterministic and preserves revision identity. Heap allocation for the 64 KiB traversal buffer removes the depth-related stack risk without changing file-size or aggregate-byte enforcement. Descriptor-relative traversal, no-follow opens, entry/file/depth limits, cancellation checks, and private temporary storage remain intact.

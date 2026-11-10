@@ -57,7 +57,8 @@ function subscribeHostLanguage(onChange: () => void) {
   return () => window.removeEventListener("languagechange", onChange);
 }
 
-const getHostLanguage = () => hostLanguageTags()[0] ?? "";
+// A primitive snapshot stays stable between reads, while tracking every ordered preference.
+const getHostLanguages = () => hostLanguageTags().join(",");
 const getServerLanguage = () => "";
 
 function hostLanguageName(tag: string): string {
@@ -81,8 +82,9 @@ function hostLanguageName(tag: string): string {
  */
 export function AppearanceSettings({ setupOnly = false }: { setupOnly?: boolean }) {
   const t = useT();
-  const hostLanguage = useSyncExternalStore(subscribeHostLanguage, getHostLanguage, getServerLanguage);
-  const systemLanguage = hostLanguageName(hostLanguage);
+  const hostLanguageSnapshot = useSyncExternalStore(subscribeHostLanguage, getHostLanguages, getServerLanguage);
+  const hostLanguages = hostLanguageSnapshot ? hostLanguageSnapshot.split(",") : [];
+  const systemLanguage = hostLanguageName(hostLanguages[0] ?? "");
   const platform = usePlatform();
   const themes = useSessionState(useShallow((s) => selectAvailableThemes(s).map((t) => [t.id, t.name] as const)));
   const themeId = useSessionState((s) => s.themeId);
@@ -164,7 +166,7 @@ export function AppearanceSettings({ setupOnly = false }: { setupOnly?: boolean 
               <SelectContent>
                 <SelectItem value="off">{t("settings.appearance.replyLanguageOff")}</SelectItem>
                 <SelectItem value="app">
-                  {t("settings.appearance.replyLanguageApp", { language: LOCALE_LABELS[resolveLocale(locale, hostLanguage ? [hostLanguage] : hostLanguageTags())] })}
+                  {t("settings.appearance.replyLanguageApp", { language: LOCALE_LABELS[resolveLocale(locale, hostLanguages)] })}
                 </SelectItem>
                 {REPLY_LANGUAGES.map((code) => <SelectItem key={code} value={code}>{REPLY_LANGUAGE_LABELS[code]}</SelectItem>)}
               </SelectContent>

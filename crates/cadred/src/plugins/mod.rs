@@ -27,10 +27,10 @@ use std::sync::Arc;
 use cadre_protocol::generated::{
     BinaryFrameHeader, ClientCommand, DaemonEvent, EventKind, MachinePluginBroken,
     MachinePluginState, MachinePluginsAssetReadCmd, MachinePluginsConfigResult,
-    MachinePluginsInstallCmd, MachinePluginsResult, MachinePluginsUninstallCmd, PluginCall,
-    PluginInstallOutcome, PluginInstallRequest, PluginInstallSource, PluginInstalled,
-    PluginManifest, PluginScopeLevel, PluginSettingField, PluginSettingFieldKind, PluginShadowed,
-    SessionEvent, SessionEventEvent,
+    MachinePluginsInstallCmd, MachinePluginsResult, MachinePluginsUninstallCmd,
+    PluginAgentSkillState, PluginCall, PluginInstallOutcome, PluginInstallRequest,
+    PluginInstallSource, PluginInstalled, PluginManifest, PluginScopeLevel, PluginSettingField,
+    PluginSettingFieldKind, PluginShadowed, SessionEvent, SessionEventEvent,
 };
 
 use crate::host::VCS_SESSION_ID;
@@ -187,6 +187,7 @@ impl PluginsStore {
             .unwrap_or_default();
         let roster = self.roster();
         let mut blocked = extensions::blocked_reasons(&roster, &enabled);
+        let disabled_skills = crate::paths::read_disabled_skills(&self.roots.state_dir);
         let plugins = roster
             .packages
             .into_values()
@@ -196,6 +197,23 @@ impl PluginsStore {
                     installed.installed_at = self.started_at.clone();
                 }
                 MachinePluginState {
+                    agent_skills: Some(
+                        package
+                            .manifest
+                            .skills
+                            .iter()
+                            .flatten()
+                            .map(|skill| PluginAgentSkillState {
+                                name: skill.name.clone(),
+                                enabled: disabled_skills.as_ref().is_ok_and(|disabled| {
+                                    !disabled.contains(&format!(
+                                        "{}/{}",
+                                        package.manifest.id, skill.name
+                                    ))
+                                }),
+                            })
+                            .collect(),
+                    ),
                     enabled: enabled.contains(&package.manifest.id),
                     installed: Some(PluginInstalled {
                         version: installed.version,
@@ -617,8 +635,34 @@ pub fn answer(
                     now,
                 ));
             }
-            match store.set_enabled_answering(&cmd.plugin_id, cmd.enabled, cmd.answering.as_deref())
-            {
+            let changed = if let Some(skill) = &cmd.skill {
+                if cmd.answering.is_some()
+                    || !crate::agent_skills::is_agent_name(skill)
+                    || !store.package(&cmd.plugin_id).is_some_and(|package| {
+                        package
+                            .manifest
+                            .skills
+                            .iter()
+                            .flatten()
+                            .any(|entry| entry.name == *skill)
+                    })
+                {
+                    return Some(error(
+                        "this package does not provide that skill",
+                        cmd.request_id.clone(),
+                        now,
+                    ));
+                }
+                crate::paths::set_skill_enabled(
+                    store.state_dir(),
+                    &cmd.plugin_id,
+                    skill,
+                    cmd.enabled,
+                )
+            } else {
+                store.set_enabled_answering(&cmd.plugin_id, cmd.enabled, cmd.answering.as_deref())
+            };
+            match changed {
                 // The state *after* the write, so a client never has to re-read to learn what it
                 // now has -- the same guarantee `machine.models.result` gives after a write.
                 Ok(()) => Some(result(
@@ -731,6 +775,10 @@ fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) ->
 /// block per service plugin -- which is how the local host came to hold two identical ones -- and
 /// the two surfaces drift the first time a third plugin is added to one of them.
 pub trait ServicePlugin: Send + Sync {
+    /// Real supervised background activity, used by the keep-awake monitor.
+    fn has_active_work(&self) -> bool {
+        false
+    }
     /// A local connection disappeared. Most stateless plugins have nothing to release.
     fn on_disconnect(&self, _connection_id: &str) {}
     /// See `asset_studio::Router::generation`: read beside the enabled check, then carried into the
@@ -782,6 +830,10 @@ pub trait ServicePlugin: Send + Sync {
 }
 
 impl ServicePlugin for crate::asset_studio::Router {
+    fn has_active_work(&self) -> bool {
+        self.supervisor().has_active_work()
+    }
+
     fn generation(&self) -> u64 {
         crate::asset_studio::Router::generation(self)
     }
@@ -813,6 +865,10 @@ impl ServicePlugin for crate::asset_studio::Router {
 }
 
 impl ServicePlugin for node_service::Router {
+    fn has_active_work(&self) -> bool {
+        self.supervisor().has_active_work()
+    }
+
     fn generation(&self) -> u64 {
         node_service::Router::generation(self)
     }
@@ -1134,6 +1190,18 @@ impl PluginsShared {
             services.entry(plugin_id).or_insert(service);
         }
         self.settle_services();
+    }
+
+    /// Sample service activity without holding the registry lock during plugin work.
+    pub(crate) fn has_active_work(&self) -> bool {
+        let services: Vec<_> = self
+            .services
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        services.iter().any(|service| service.has_active_work())
     }
 
     /// Attach `service` under `plugin_id`, **settling whatever router was there**.
@@ -1781,8 +1849,9 @@ impl PluginsShared {
     /// **Any role, and not gated on the enable bit.** A frame document and an icon are what the
     /// Store and the pane show -- a collaborator's Store shows the same cards as the owner's, and a
     /// disabled plugin's card still has its icon -- and the daemon enforces every write elsewhere.
-    /// What *is* enforced is the path: only what [`LoadedPackage::readable_paths`] names, which the
-    /// loader already confined to the package directory. A package directory is not a file server.
+    /// Checked skill Markdown is inert inspection too; enabling the native loader is separate.
+    /// Paths must be named by [`LoadedPackage::readable_paths`] or returned by the checked skill
+    /// reader, confined to the package directory. A package directory is not a file server.
     ///
     /// Every refusal is answered on `ctx.reply` as the out-of-band error, correlated by
     /// `request_id`, for the rule [`answer`] states: a caller with no reply waits out its deadline
@@ -1804,7 +1873,9 @@ impl PluginsShared {
             let package = store
                 .package(&plugin_id)
                 .ok_or_else(|| UnknownPlugin(plugin_id.clone()).to_string())?;
-            if !package.readable_paths().iter().any(|named| named == &path) {
+            if !path.starts_with("skills/")
+                && !package.readable_paths().iter().any(|named| named == &path)
+            {
                 return Err(format!("{} does not provide {path}", package.manifest.name));
             }
             // Before the read, as `fs.readFile` refuses `no-binary-channel` before it opens the
@@ -1812,7 +1883,11 @@ impl PluginsShared {
             if !supports_binary {
                 return Err("this connection cannot carry a plugin asset".to_string());
             }
-            read_asset(&package, &path)
+            if path.starts_with("skills/") {
+                crate::agent_skills::read_asset(&package, &path)
+            } else {
+                read_asset(&package, &path)
+            }
         })
         .await;
         let bytes = match read {
@@ -2456,6 +2531,7 @@ mod tests {
     fn set_enabled_cmd(machine_id: &str, plugin_id: &str, enabled: bool) -> ClientCommand {
         ClientCommand::MachinePluginsSetEnabledCmd(
             cadre_protocol::generated::MachinePluginsSetEnabledCmd {
+                skill: None,
                 r#type: cadre_protocol::generated::MachinePluginsSetEnabledCmd::TYPE.to_string(),
                 machine_id: machine_id.to_string(),
                 plugin_id: plugin_id.to_string(),
@@ -3008,7 +3084,7 @@ mod tests {
         let Some(store) = store_for("zero-theme-bundled") else {
             return;
         };
-        assert_eq!(store.list().plugins.len(), 24, "cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
+        assert_eq!(store.list().plugins.len(), 27, "cadre.game-build, cadre.game-ideas, cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
         let zero = store
             .list()
             .plugins
@@ -3270,7 +3346,7 @@ mod tests {
         };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), 24);
+        assert_eq!(result.plugins.len(), 27);
     }
 
     #[test]
@@ -3632,6 +3708,7 @@ mod tests {
     fn set_enabled(plugin_id: &str, enabled: bool, request_id: &str) -> ClientCommand {
         ClientCommand::MachinePluginsSetEnabledCmd(
             cadre_protocol::generated::MachinePluginsSetEnabledCmd {
+                skill: None,
                 r#type: "machine.plugins.setEnabled".to_string(),
                 machine_id: "m-1".to_string(),
                 plugin_id: plugin_id.to_string(),
@@ -5574,6 +5651,71 @@ mod tests {
         assert_eq!(
             inner.seen.lock().unwrap().as_slice(),
             ["machine.plugins.asset.read"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod individual_skill_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_owner_toggle_changes_one_skill_and_never_turns_its_plugin_off() {
+        let root = tempfile::tempdir().unwrap();
+        let bundled = root.path().join("bundled");
+        let package = bundled.join("skills");
+        std::fs::create_dir_all(package.join("skills/art")).unwrap();
+        std::fs::write(package.join("manifest.json"), json!({
+            "id": "acme.skills", "name": "Skills", "version": "1.0.0", "engines": {"cadre": "*"},
+            "permissions": [], "contributions": [], "skills": [{"name": "art"}]
+        }).to_string()).unwrap();
+        std::fs::write(
+            package.join("skills/art/SKILL.md"),
+            "---\ndescription: Art checks\n---\nInspect art.\n",
+        )
+        .unwrap();
+        let store = PluginsStore::with_roots(PackageRoots {
+            builtin: None,
+            bundled: Some(bundled),
+            state_dir: root.path().join("state"),
+        });
+        store.set_enabled("acme.skills", true).unwrap();
+        let command: ClientCommand = serde_json::from_value(json!({ "type": "machine.plugins.setEnabled", "machineId": "m", "pluginId": "acme.skills", "skill": "art", "enabled": false, "requestId": "r" })).unwrap();
+        let now = || "2026-11-06T00:00:00Z".to_owned();
+        let refused = answer(&store, false, &now, &command).unwrap();
+        assert!(!matches!(refused, DaemonEvent::MachinePluginsResult(_)));
+        assert!(crate::paths::read_disabled_skills(store.state_dir())
+            .unwrap()
+            .is_empty());
+        let DaemonEvent::MachinePluginsResult(result) =
+            answer(&store, true, &now, &command).unwrap()
+        else {
+            panic!("owner toggle refused")
+        };
+        let package = result
+            .plugins
+            .iter()
+            .find(|package| package.manifest.id == "acme.skills")
+            .unwrap();
+        assert!(package.enabled);
+        assert!(!package.agent_skills.as_ref().unwrap()[0].enabled);
+        assert!(crate::paths::read_disabled_skills(store.state_dir())
+            .unwrap()
+            .contains("acme.skills/art"));
+        let invalid: ClientCommand = serde_json::from_value(json!({ "type": "machine.plugins.setEnabled", "machineId": "m", "pluginId": "acme.skills", "skill": "unknown", "enabled": false })).unwrap();
+        assert!(!matches!(
+            answer(&store, true, &now, &invalid).unwrap(),
+            DaemonEvent::MachinePluginsResult(_)
+        ));
+        assert!(
+            store
+                .list()
+                .plugins
+                .iter()
+                .find(|package| package.manifest.id == "acme.skills")
+                .unwrap()
+                .enabled
         );
     }
 }

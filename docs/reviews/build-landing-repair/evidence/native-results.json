@@ -1,0 +1,27 @@
+[
+  {
+    "check": "tauri-tests",
+    "exit": 0,
+    "seconds": 10.16
+  },
+  {
+    "check": "tauri-clippy",
+    "exit": 0,
+    "seconds": 6.49
+  },
+  {
+    "check": "tauri-fmt",
+    "exit": 0,
+    "seconds": 0.08
+  },
+  {
+    "check": "workspace",
+    "exit": 0,
+    "seconds": 584.97
+  },
+  {
+    "check": "clippy",
+    "exit": 101,
+    "seconds": 29.26
+  }
+]
