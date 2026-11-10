@@ -69,3 +69,29 @@ test('failed explicit Blender check preserves remembered evidence and Find prese
   await expect(programs.getByRole('status')).toContainText('Remembered: /Applications/Blender 4.5.app');
   await expect(input).toHaveValue('/Applications/Other.app/Contents/MacOS/Blender');
 });
+
+for (const width of [1280, 1920]) {
+  test(`native Blender chooser fills without execution and preserves cancel at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1200 });
+    const programs = await programControls(page);
+    const picker = programs.getByRole('button', { name: 'Choose Blender application', exact: true });
+    await expect(picker).toBeEnabled();
+    const input = programs.getByRole('textbox', { name: 'Remembered Blender executable path', exact: true });
+    await picker.click();
+    await expect(input).toHaveValue('/Applications/Blender Picked.app/Contents/MacOS/Blender');
+    await expect(programs.getByRole('status')).toContainText('Chosen path only');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(programs.getByRole('button', { name: 'Forget remembered Blender', exact: true })).toBeDisabled();
+    await picker.click();
+    await expect(input).toHaveValue('/Applications/Blender Picked.app/Contents/MacOS/Blender');
+    await programs.getByRole('button', { name: 'Check and remember Blender', exact: true }).click();
+    await expect(page.getByRole('dialog')).toContainText('/Applications/Blender Picked.app/Contents/MacOS/Blender');
+    await confirm(page);
+    await expect(programs.getByRole('status')).toContainText('Remembered: /Applications/Blender Picked.app');
+    await page.screenshot({ path: `screenshots/blender-picker-${width}.png` });
+    await programs.screenshot({ path: `screenshots/blender-picker-controls-${width}.png` });
+    await picker.click();
+    await expect(programs.getByRole('status')).toHaveText('the plugin bridge could not complete this request');
+    await expect(input).toHaveValue('/Applications/Blender Picked.app/Contents/MacOS/Blender');
+  });
+}

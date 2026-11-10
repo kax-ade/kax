@@ -18,6 +18,7 @@ import {
   type AssetStudioUploadRequest,
 } from "./assetStudioTransfers.js";
 import { setPluginHostRuntime, type PluginAnchorState, type PluginHostRuntime } from "./hostRuntime.js";
+import { BLENDER_INSTALL_HOST_TIMEOUT_MS } from './blenderInstaller.js';
 import { pluginDataRegistration, type PluginDataDeps } from "./pluginDataBridge.js";
 import { pluginBridgeOpenRegistration, type PluginOpenDeps } from "./pluginBridgeOpen.js";
 import { confirmPluginAction, pluginEffectLabelKey } from "./pluginConfirm.js";
@@ -558,7 +559,9 @@ function hostConfirmNonce(): string {
     // only when it changed, so a listener per open tab is cheap.
     onAnchorStateChanged: (listener) => store.subscribe?.(listener) ?? (() => {}),
     async call(identity: PluginIdentity, method: string, params?: unknown): Promise<unknown> {
-      return await client.call(identity, method, params, identity.pluginId === "cadre.gear-zero-assets" ? 315_000 : PLUGIN_HOST_CALL_TIMEOUT_MS);
+      const timeout = identity.pluginId === 'cadre.3d-previewer' && method === 'blender.program.install'
+        ? BLENDER_INSTALL_HOST_TIMEOUT_MS : identity.pluginId === "cadre.gear-zero-assets" ? 315_000 : PLUGIN_HOST_CALL_TIMEOUT_MS;
+      return await client.call(identity, method, params, timeout);
     },
     /*
       **The machine-write half of the delegation rule, gated here for `sendInput`'s reason.**
