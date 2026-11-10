@@ -177,7 +177,13 @@ pub fn read_skill(dir: &Path, name: &str) -> Result<SkillFiles, Refusal> {
     if !is_agent_name(name) {
         return Err(Refusal::bad(format!("skills {name:?} is not a skill name")));
     }
-    let root = dir.join("skills").join(name);
+    let parent = dir.join("skills");
+    if std::fs::symlink_metadata(&parent).is_ok_and(|meta| !meta.file_type().is_dir()) {
+        return Err(Refusal::bad(
+            "skills/ must be a directory, not a link".to_owned(),
+        ));
+    }
+    let root = parent.join(name);
     let place = format!("skills/{name}/");
     // The skill's own directory too, since `read_dir` below would follow a link to anywhere.
     if std::fs::symlink_metadata(&root).is_ok_and(|meta| !meta.file_type().is_dir()) {
@@ -450,6 +456,45 @@ pub fn skill_catalog(
         .collect();
     skills.sort_by(|a, b| a.qualified.cmp(&b.qualified));
     skills
+}
+
+/// Apply owner preferences before the vendor receives its frozen copy. Unreadable preferences
+/// offer no packaged skills: a damaged file must not silently re-enable disabled instructions.
+pub fn apply_preferences(state_dir: &Path, skills: &mut Vec<CatalogSkill>) {
+    match crate::paths::read_disabled_skills(state_dir) {
+        Ok(disabled) => skills
+            .retain(|skill| !disabled.contains(&format!("{}/{}", skill.plugin_id, skill.name))),
+        Err(err) => {
+            eprintln!("[cadre] packaged skills disabled: preferences could not be read: {err}");
+            skills.clear();
+        }
+    }
+}
+
+/// A package Markdown skill asset, admitted through the same checked reader the vendor uses.
+/// Arbitrary package paths and non-Markdown support files are never exposed by this seam.
+pub fn read_asset(
+    package: &crate::plugins::packages::LoadedPackage,
+    path: &str,
+) -> Result<Vec<u8>, String> {
+    let rest = path.strip_prefix("skills/").ok_or("not a skill asset")?;
+    let (name, relative) = rest.split_once('/').ok_or("not a skill asset")?;
+    if !relative.ends_with(".md")
+        || !package
+            .manifest
+            .skills
+            .iter()
+            .flatten()
+            .any(|skill| skill.name == name)
+    {
+        return Err("this package does not provide that skill Markdown".to_owned());
+    }
+    read_skill(&package.dir, name)
+        .map_err(|error| error.reason)?
+        .into_iter()
+        .find(|(file, _)| file == relative)
+        .map(|(_, bytes)| bytes)
+        .ok_or_else(|| "this package does not provide that skill Markdown".to_owned())
 }
 
 /// One prompt on offer: the command a person types (without its `/`), and where its package is.

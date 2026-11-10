@@ -9,7 +9,8 @@ import type { JoinedServer } from "../store/context.js";
 import { OFFICIAL_RELAY_URL, hasOfficialRelay } from "../platform/officialRelay.js";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
-import { CredentialsStep, type Credentials } from "./signin/CredentialsStep.js";
+import { type Credentials } from "./signin/CredentialsStep.js";
+import { SignInOptions } from "./signin/SignInOptions.js";
 import { RelayStep } from "./signin/RelayStep.js";
 import { RelayCheckStep } from "./signin/RelayCheckStep.js";
 import { RecoverWithCode, ShowRecoveryCode } from "./signin/RecoveryStep.js";
@@ -19,9 +20,8 @@ import { Button } from "./ui/button.js";
 /**
  * Joining a server: name it, prove who you are, enrol this device.
  *
- * Replaces `LoginPanel` and `LoginDialog`. The device flow it used is gone from the desktop
- * (the server keeps `/auth/device/*`; its return as a QR flow is its own issue), and what
- * remains from that file is the enrolment chain, which moved wholesale into relay/enrolment.ts.
+ * Provider discovery selects browser approval through Clerk or the relay's local
+ * credentials. Both use the enrolment chain in relay/enrolment.ts.
  *
  * The steps are a small state machine rather than a wizard component, because the last two
  * steps are conditional on what the relay says about recovery — most sign-ins never see them.
@@ -32,7 +32,7 @@ import { Button } from "./ui/button.js";
  * `Continue` button that probed it. That put a screen in front of the common path whose only
  * content was a decision already made, and in a build with no official relay it was a fieldset
  * with one radio in it. So the order is now by how often each is wanted — the official relay's
- * password form on open, and a small line at the foot of the dialog leading to
+ * sign-in methods on open, and a small line at the foot of the dialog leading to
  * {@link RelayStep} for anyone who has their own.
  *
  * `probe` is the screen that replaces the chooser's `Continue`, not a screen that skips it: see
@@ -175,9 +175,8 @@ export function SignInDialog({
    * place now — dropping the guard along with the files would have been an invisible
    * regression of somebody else's fix.
    *
-   * The original reason was a device-flow poll that could not be told to stop. That flow is
-   * gone, and the guard outlives it: `enrol` is still four awaits (login, device registration,
-   * recovery status, provisioning), any of which can land after the user has dismissed the
+   * Browser approval is abortable, but `enrol` still awaits device registration,
+   * recovery status and provisioning, any of which can land after the user has dismissed the
    * dialog and walked away. Without it, cancelling still adds the server and switches context.
    */
   const live = useRef(true);
@@ -209,7 +208,7 @@ export function SignInDialog({
     try {
       // A fresh keypair per enrolment. The relay identifies the *device* by this key, and the
       // secret half never leaves this machine.
-      const keys = generateSigningKeyPair();
+      const keys = credentials.keys ?? generateSigningKeyPair();
       const existing = findExistingIdentity(knownServers, relayUrl, credentials.userId);
       const result = await enrolDevice(
         {
@@ -303,7 +302,8 @@ export function SignInDialog({
         ) : null}
 
         {step.kind === "credentials" ? (
-          <CredentialsStep
+          <SignInOptions
+            key={step.relayUrl}
             relayUrl={step.relayUrl}
             officialRelayUrl={officialUrl}
             fetchImpl={fetchImpl}

@@ -22,6 +22,7 @@
 
 import type { AttachmentAdapter, CompleteAttachment, PendingAttachment } from "@cadre/assistant-ui-base";
 import { normalizePath, usesWindowsPaths, type PathStyle } from "@cadre/protocol";
+import { isVideoReference, videoReferencePrompt } from "./videoReference.js";
 
 /** Relative to the session's `cwd`. Forward slashes: the wire speaks them, the daemon normalizes. */
 export const ATTACHMENT_DIR = ".cadre/attachments";
@@ -186,7 +187,9 @@ export function createStagingAttachmentAdapter(deps: AttachmentStagingDeps): Att
           status: { type: "complete" },
           // A text part, because that is what the transcript's `onNew` folds into the message it
           // sends. Nothing renders it as text - the composer shows a chip - it is the carrier.
-          content: [{ type: "text", text: forShell(path, deps.pathStyle, deps.cwd) }],
+          content: [{ type: "text", text: isVideoReference(attachment.file)
+            ? videoReferencePrompt(attachment.file, forShell(path, deps.pathStyle, deps.cwd))
+            : forShell(path, deps.pathStyle, deps.cwd) }],
         };
       } catch (err) {
         // Reported *and* rethrown. The rethrow is what keeps the message unsent; the report is the

@@ -685,12 +685,31 @@ impl DaemonHttpTransport {
         url: &str,
         limits: DownloadLimits,
     ) -> std::io::Result<Vec<u8>> {
+        self.download_allowlisted(url, limits, |_| true, MAX_REDIRECTS)
+            .await
+    }
+
+    /// A credentialless download whose initial URL and every redirect must satisfy the caller's
+    /// fixed provider allowlist. The complete chain shares one deadline and byte ceiling.
+    pub(crate) async fn download_allowlisted(
+        &self,
+        url: &str,
+        limits: DownloadLimits,
+        allowed: impl Fn(&str) -> bool,
+        max_redirects: usize,
+    ) -> std::io::Result<Vec<u8>> {
         let started = std::time::Instant::now();
         let mut current = url.to_string();
         // Set by the first `https://` hop and never cleared: see the doc comment on why a chain may
         // not weaken.
         let mut was_secure = false;
-        for _ in 0..=MAX_REDIRECTS {
+        for _ in 0..=max_redirects {
+            if !allowed(&current) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "download URL is outside the provider allowlist",
+                ));
+            }
             let invalid =
                 |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
             let target = parse(&current).map_err(invalid)?;
@@ -744,7 +763,7 @@ impl DaemonHttpTransport {
             current = location;
         }
         Err(std::io::Error::other(format!(
-            "{url} redirected more than {MAX_REDIRECTS} times"
+            "{url} redirected more than {max_redirects} times"
         )))
     }
     /// Open the connection this request needs, then run the exchange over it.
@@ -1237,6 +1256,30 @@ mod tests {
         max_bytes: 1024,
         timeout: std::time::Duration::from_secs(5),
     };
+
+    #[tokio::test]
+    async fn provider_allowlist_refuses_a_redirect_before_contacting_the_foreign_target() {
+        let foreign = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!("http://{}/stolen", foreign.local_addr().unwrap());
+        let (addr, server) = serve_sequence(|_| vec![redirect_to(&target)]).await;
+        let origin = format!("http://{addr}/");
+        let error = DaemonHttpTransport::new()
+            .download_allowlisted(
+                &format!("{origin}model.glb"),
+                ARTEFACT,
+                |url| url.starts_with(&origin),
+                3,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(server.await.unwrap(), 1);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), foreign.accept())
+                .await
+                .is_err()
+        );
+    }
 
     /// The registry's shape, end to end: `302` from the download route to the object store, and the
     /// object store's bytes come back. The hop **changes host** in production (a bucket, not the

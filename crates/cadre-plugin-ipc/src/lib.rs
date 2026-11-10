@@ -66,6 +66,14 @@ pub const MAX_BLOB_BYTES: u32 = 24 * 1024 * 1024;
 pub struct ServiceRequest {
     /// Correlates the reply. Monotonic per connection; the service echoes it and never inspects it.
     pub id: u64,
+    /// Opt-in to versioned background-activity notifications. Older services ignore this field;
+    /// newer services must remain response-only until a daemon explicitly negotiates it.
+    #[serde(
+        default,
+        rename = "activityProtocol",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub activity_protocol: Option<u32>,
     /// Which method. Opaque here; see the crate header.
     pub op: String,
     /// The absolute directory this call may read and write, already resolved and already fenced.
@@ -104,6 +112,7 @@ impl ServiceRequest {
     ) -> Self {
         Self {
             id,
+            activity_protocol: None,
             op: op.into(),
             workspace: workspace.into(),
             can_write,

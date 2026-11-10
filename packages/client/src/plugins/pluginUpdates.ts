@@ -2,19 +2,16 @@
  * Which installed packages the registry has a newer, runnable version of.
  *
  * Pure, and deliberately the first thing in this feature to exist: every mistake available here is a
- * quiet one. An update offered for a package the catalog does not own overwrites a build somebody
- * chose; an update offered for a version this daemon cannot run is a button whose only outcome is a
+ * quiet one. An update offered for a version this daemon cannot run is a button whose only outcome is a
  * refusal; and `"1.0.9" > "1.0.10"` under string ordering is wrong in the direction that *withholds*
  * a fix. None of those show up on screen as errors, so they are settled here where they can be
  * enumerated rather than in a component where they can only be looked at.
  *
  * # Three rules, and why each is a rule
  *
- * 1. **Only a `registry` package is ever an update.** A `bundled` one is replaced by shipping a new
- *    app; a `url` or `path` one was put there by hand and is the person's own to keep in step. The
- *    catalog does not own either, so an id it happens to share with one is a coincidence — and
- *    acting on it would take away a build somebody deliberately sideloaded. An entry with no
- *    `installed` at all is a daemon that predates packages: provenance unknown is not `registry`.
+ * 1. **Registry and bundled packages can be updated explicitly.** Sideloaded builds stay under
+ *    their owner's control. Embedded provider plugins update with the daemon: it refuses external
+ *    replacements for those IDs. Missing provenance is not evidence of an updatable package.
  * 2. **`engines.cadre` must admit the daemon**, by the daemon's own rule
  *    (`crates/cadred/src/plugins/packages.rs::engine_admits`) rather than a second one invented
  *    here. Without it the Store offers an update the daemon then refuses, which reads as the update
@@ -33,7 +30,7 @@
  * already visible (the row shows the version and says it needs a newer CADRE).
  */
 
-import type { MachinePluginStateMsg, PluginCatalogEntryMsg } from "@cadre/protocol";
+import { isBuiltinProviderPlugin, type MachinePluginStateMsg, type PluginCatalogEntryMsg } from "@cadre/protocol";
 
 /** One installed package with a newer version in the catalog. */
 export interface PluginUpdate {
@@ -306,9 +303,8 @@ export function updatesFor(
 ): PluginUpdate[] {
   const byId = new Map<string, MachinePluginStateMsg>();
   for (const plugin of installed) {
-    // Rule 1, at the point of indexing: a package the catalog does not own is not a candidate, so
-    // nothing downstream has to remember to ask again.
-    if (plugin.installed?.source !== "registry") continue;
+    if (plugin.installed?.source !== "registry" && plugin.installed?.source !== "bundled") continue;
+    if (isBuiltinProviderPlugin(plugin.manifest.id)) continue;
     byId.set(plugin.manifest.id, plugin);
   }
 

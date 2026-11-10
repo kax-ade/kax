@@ -136,6 +136,10 @@ export async function approveDevice(userCode: string): Promise<{ ok: true }> {
   );
 }
 
+export async function confirmClerkDeletion(): Promise<{ url: string }> {
+  return ok(await apiFetch("/auth/clerk/confirm-deletion", { method: "POST", redirect: "error" }));
+}
+
 export async function verifyEmail(token: string): Promise<{ ok: true }> {
   return ok(await apiFetch(`/auth/verify?token=${encodeURIComponent(token)}`));
 }

@@ -41,7 +41,7 @@
  *
  * The live stream (`SessionState.transcripts`) is not counted: the daemon's replay ring bounds what
  * an attach delivers (1000 events / 4 MiB) and what arrives afterwards is the conversation happening
- * now. Only paged-in history grows without anybody asking.
+ * now. Closing the last pane releases both the replay and paged history immediately.
  */
 
 import type { SessionEventMsg } from "@cadre/protocol";
