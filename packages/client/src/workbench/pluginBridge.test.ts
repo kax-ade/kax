@@ -42,6 +42,7 @@ import {
   type PluginBridgeCallResult,
   type PluginBridgeIdentity,
 } from "./pluginBridge.js";
+import { GEAR_ZERO_PURCHASE_QUOTE, GEAR_ZERO_PURCHASE_CONFIRM } from "../plugins/gearZeroPurchase.js";
 import { PLUGIN_BRIDGE_OPEN_METHOD, pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
 import { PLUGIN_FRAME_DOCUMENT_MESSAGE, PLUGIN_FRAME_LOADED_MESSAGE } from "../plugins/frameLoader.js";
 import { resetPluginHostRuntime, setPluginHostRuntime, type PluginHostRuntime } from "../plugins/hostRuntime.js";
@@ -1252,6 +1253,11 @@ describe("PluginBridgeSession forwarding to a service", () => {
 
     expect(await session.handle(forwardRequest({ method: "cadre-plugin-bridge.notOurs" })))
       .toMatchObject({ type: "cadre-plugin-bridge.error" });
+    expect(hostCall).not.toHaveBeenCalled();
+    // Native purchase tokens are host-owned: a frame cannot obtain or redeem one through its service.
+    for (const method of [GEAR_ZERO_PURCHASE_QUOTE, GEAR_ZERO_PURCHASE_CONFIRM]) {
+      expect(await session.handle(forwardRequest({method}))).toMatchObject({type:"cadre-plugin-bridge.error"});
+    }
     expect(hostCall).not.toHaveBeenCalled();
 
     expect(await session.handle(forwardRequest({ method: "status" })))

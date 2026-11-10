@@ -47,8 +47,12 @@
     return Math.abs(count - Math.round(count)) <= 1e-7;
   };
   const validate = descriptor => {
-    fields(descriptor, ['version','schemaRevision','lastSequence','capabilities','saveScope','simulation','starts','values','moments']);
+    fields(descriptor, ['version','schemaRevision','lastSequence','capabilities','saveScope','simulation','starts','values','moments','sourceValues'], ['sourceValues']);
     if (descriptor.version !== 1 || !id(descriptor.schemaRevision) || !Number.isInteger(descriptor.lastSequence) || !finite(descriptor.lastSequence,0,0x7fffffff)) fail();
+    if (descriptor.sourceValues !== undefined) {
+      fields(descriptor.sourceValues, ['path','version']);
+      if (!['data/values.json','public/data/values.json'].includes(descriptor.sourceValues.path) || typeof descriptor.sourceValues.version !== 'string' || !/^[a-f0-9]{64}$/.test(descriptor.sourceValues.version)) fail();
+    }
     const caps = descriptor.capabilities;
     fields(caps, ['pause','rates','starts','values','reset','clearRuntimeSaves']);
     for (const name of ['pause','starts','values','reset','clearRuntimeSaves']) if (typeof caps[name] !== 'boolean') fail();
@@ -86,7 +90,7 @@
   };
   const respond = value => {
     const text = JSON.stringify(value);
-    if (text.length > 61440) fail();
+    if (new TextEncoder().encode(text).byteLength > 61440) fail();
     return text;
   };
   try {
@@ -96,6 +100,12 @@
     const descriptor = validate(copy(sync(describe.call(controls))));
     // Reserve enough budget for the receipt before any game-side effect.
     if (JSON.stringify(descriptor).length > 49152) fail();
+    if (request.kind === 'sourceDescribe') {
+      // JSON cannot carry -0 faithfully. Refuse persistence before serialization;
+      // ordinary temporary controls remain available through describe/apply.
+      if (descriptor.values.some(item => item.kind === 'number' && ['value','min','max','step'].some(key => Object.is(item[key],-0)))) return respond({status:'unavailable',reason:'Source persistence does not support negative zero. Temporary controls remain available.'});
+      return respond({status:'available',descriptor});
+    }
     if (request.kind === 'describe') return respond({status:'available',descriptor});
     const command = request.command;
     const common = ['kind','commandId','sequence','schemaRevision'];
@@ -122,11 +132,11 @@
         if (!schema || !valueMatches(schema,change.value)) fail();
       }
     }
-    const receipt = copy(sync(apply.call(controls,command)));
+    const receipt = copy(sync(apply.call(controls,copy(command))));
     fields(receipt,['version','commandId','sequence','schemaRevision','accepted','source']);
     if (receipt.version !== 1 || receipt.commandId !== command.commandId || receipt.sequence !== command.sequence || receipt.schemaRevision !== command.schemaRevision || receipt.accepted !== true || receipt.source !== 'game-reported') fail();
     const after = validate(copy(sync(describe.call(controls))));
-    if (after.schemaRevision !== command.schemaRevision || after.lastSequence < command.sequence) fail();
+    if (!descriptorFits(after) || after.schemaRevision !== command.schemaRevision || after.lastSequence < command.sequence) fail();
     return respond({status:'applied',receipt,descriptor:after});
   } catch (_) { return JSON.stringify({status:'unavailable',reason:'The Live controls did not provide a valid synchronous response. No automatic retry was made; the game may have changed.'}); }
 // eslint-disable-next-line no-undef -- native policy replaces this marker with validated JSON

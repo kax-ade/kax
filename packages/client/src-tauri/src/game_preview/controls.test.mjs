@@ -14,10 +14,42 @@ function fixture() {
   const command = (kind,fields={},sequence=1) => evaluate({kind:'apply',command:{kind,commandId:`cmd-${sequence}`,sequence,schemaRevision:'schema-1',...fields}});
   return {context,evaluate,command,read:code=>runInContext(code,context)};
 }
+test('game code cannot substitute the submitted command identity for receipt validation',()=>{
+  const {context,command}=fixture();
+  runInContext("window.cadreGame.controls.apply=command=>{command.commandId='substituted';command.sequence=44;return live.apply(command)}",context);
+  assert.equal(command('pause',{paused:true}).status,'unavailable');
+});
+
+test('Unicode descriptor budgets are measured in bytes before game-side effects',()=>{
+  const {context,command,read}=fixture();
+  runInContext("d.values=Array.from({length:64},(_,i)=>({id:'value-'+i,label:'雪'.repeat(160),kind:'enum',value:'one',options:['one','雪'.repeat(160)]}));",context);
+  assert.equal(command('pause',{paused:true}).status,'unavailable');
+  assert.equal(read('calls'),0);
+});
+
+test('an oversized post-apply descriptor reports unknown completion without claiming acceptance',()=>{
+  const {context,command,read}=fixture();
+  runInContext("window.cadreGame.controls.apply=command=>{const receipt=live.apply(command);d.values=Array.from({length:64},(_,i)=>({id:'value-'+i,label:'雪'.repeat(160),kind:'enum',value:'one',options:['one','雪'.repeat(160)]}));return receipt}",context);
+  const answer=command('pause',{paused:true});
+  assert.equal(answer.status,'unavailable');assert.match(answer.reason,/may have changed/);
+  assert.equal(read('d.simulation.paused'),true);
+});
 test('unintegrated and malformed controls stay unavailable without affecting play',()=>{
   const {context,evaluate}=fixture();
   runInContext('window.cadreGame.controls = undefined',context);
   assert.equal(evaluate({kind:'describe'}).status,'unavailable');
+});
+test('source bindings are copied only for exact supported paths and SHA-256 versions',()=>{
+  for (const binding of [{path:'data/values.json',version:'a'.repeat(64)},{path:'public/data/values.json',version:'0'.repeat(64)}]) {
+    const {context,evaluate}=fixture();
+    runInContext(`d.sourceValues=${JSON.stringify(binding)}`,context);
+    assert.deepEqual(evaluate({kind:'describe'}).descriptor.sourceValues,binding);
+  }
+  for (const binding of [null,{path:'../values.json',version:'a'.repeat(64)},{path:'data/values.json',version:'A'.repeat(64)},{path:'data/values.json',version:'a'.repeat(64),extra:true}]) {
+    const {context,evaluate}=fixture();
+    runInContext(`d.sourceValues=${JSON.stringify(binding)}`,context);
+    assert.equal(evaluate({kind:'describe'}).status,'unavailable');
+  }
 });
 test('fixed scripts validate and dispatch all closed controls with tied receipts',()=>{
   const {evaluate,command,read}=fixture();
@@ -64,4 +96,12 @@ test('schema accessors are rejected without invocation or a side effect',()=>{
   const {context,evaluate,read}=fixture();
   runInContext("let getters=0;window.cadreGame.controls.describe=()=>{const d=live.describe();Object.defineProperty(d,'schemaRevision',{enumerable:true,get(){getters++;return 'schema-1'}});return d}",context);
   assert.equal(evaluate({kind:'describe'}).status,'unavailable');assert.equal(read('getters'),0);
+});
+test('negative zero refuses source snapshot before JSON serialization while temporary controls remain available',()=>{
+  for(const key of ['value','min','max']) {
+    const {context,evaluate}=fixture();
+    runInContext(`window.cadreGame.controls.describe=()=>{const result=live.describe();result.values[0].${key}=-0;${key==='max'?'result.values[0].value=0;':''}return result}`,context);
+    assert.equal(evaluate({kind:'describe'}).status,'available');
+    const result=evaluate({kind:'sourceDescribe'});assert.equal(result.status,'unavailable');assert.match(result.reason,/negative zero/);
+  }
 });

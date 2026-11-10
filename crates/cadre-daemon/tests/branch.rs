@@ -65,6 +65,7 @@ impl BranchSource for FakeSource {
 
 fn read_of(vendor: Vendor) -> BranchRead {
     BranchRead {
+        recovered_inputs: None,
         vendor,
         native_id: Some(
             if vendor == Vendor::Claude {
@@ -164,10 +165,14 @@ fn relay(user: (&str, &str), sink: &Sink) -> ReplyContext {
 }
 
 async fn spawn_source(b: &Built, vendor: Vendor) {
-    spawn_at(b, vendor, "s-src").await;
+    spawn_at(b, vendor, "s-src", None).await;
 }
 
-async fn spawn_at(b: &Built, vendor: Vendor, expected_id: &str) {
+async fn spawn_source_with_profile(b: &Built, vendor: Vendor, profile_id: &str) {
+    spawn_at(b, vendor, "s-src", Some(profile_id)).await;
+}
+
+async fn spawn_at(b: &Built, vendor: Vendor, expected_id: &str, profile_id: Option<&str>) {
     let replies = Sink::new();
     b.manager
         .handle(
@@ -177,6 +182,7 @@ async fn spawn_at(b: &Built, vendor: Vendor, expected_id: &str) {
                 vendor,
                 cwd: Some("/repo".into()),
                 args: SpawnArgs {
+                    profile_id: profile_id.map(str::to_owned),
                     adapter_id: None,
                     cols: None,
                     endpoint: None,
@@ -214,6 +220,7 @@ fn branch(vendor: Vendor) -> SessionBranch {
         cwd: None,
         defer_input: None,
         provider_switch: None,
+        rewind_request_id: None,
         follow_up: None,
         machine_id: "m".into(),
         model: None,
@@ -291,6 +298,23 @@ async fn same_vendor_claude_forks_at_the_chain_entry() {
     // The source was only read: never sent to, never stopped, its own args untouched.
     assert!(b.claude.sessions()[0].sent().is_empty());
     assert!(!starts[0].contains_key("resume"));
+}
+
+#[tokio::test]
+async fn same_vendor_branch_preserves_the_source_profile() {
+    let b = build(Vendor::Claude);
+    spawn_source_with_profile(&b, Vendor::Claude, "claude-work").await;
+    let replies = Sink::new();
+    b.manager
+        .handle(
+            ClientCommand::SessionBranch(branch(Vendor::Claude)),
+            &local(&replies),
+        )
+        .await;
+    let starts = starts_of(&b.claude);
+    assert_eq!(starts.len(), 2, "{}", replies.error_text());
+    assert_eq!(starts[0].get("profileId"), Some(&json!("claude-work")));
+    assert_eq!(starts[1].get("profileId"), Some(&json!("claude-work")));
 }
 
 #[tokio::test]
@@ -946,6 +970,7 @@ async fn a_rebind_resumes_the_branch_rather_than_forking_its_source_again() {
                     vendor: None,
                     mode: None,
                     model: Some("another".into()),
+                    profile_id: None,
                     endpoint: None,
                     mcp_servers: None,
                     cols: None,
@@ -986,6 +1011,7 @@ async fn a_spawn_naming_a_fork_key_is_refused() {
                 vendor: Vendor::Codex,
                 cwd: Some("/repo".into()),
                 args: SpawnArgs {
+                    profile_id: None,
                     adapter_id: None,
                     cols: None,
                     endpoint: None,
@@ -1088,7 +1114,10 @@ async fn a_provider_switch_stops_then_reads_latest_history_and_locks_the_source(
         .unwrap();
     assert_eq!(source.state, cadre_protocol::generated::SessionState::Dead);
     let suspension = source.suspension.unwrap();
-    assert_eq!(suspension.reason, "provider-switched");
+    assert_eq!(
+        suspension.reason,
+        cadre_protocol::generated::SessionSummarySuspensionReason::ProviderSwitched
+    );
     assert_eq!(suspension.target_session_id.as_deref(), Some("s-branch"));
     assert!(b.codex.sessions()[0].sent().is_empty());
     let asked = b.source.asked.lock().unwrap();

@@ -42,8 +42,10 @@ describe("controller prompt enhancement settings", () => {
     const read = controller.readPromptEnhancement("m-1");
     const cmd = sent();
     expect(cmd).toMatchObject({ type: "machine.promptEnhancement.read", machineId: "m-1" });
-    engine.emit({ type: "machine.promptEnhancement.result", machineId: "m-1", requestId: cmd.requestId, settings: SETTINGS, version: "v1", ready: true });
-    await expect(read).resolves.toEqual({ settings: SETTINGS, version: "v1", ready: true });
+    engine.emit({ type: "machine.promptEnhancement.result", machineId: "m-1", requestId: cmd.requestId, settings: SETTINGS, version: "v1", ready: true, planReview: true, ideaChat: true });
+    await expect(read).resolves.toEqual({ settings: SETTINGS, version: "v1", ready: true, planReview: true, ideaChat: true });
+    expect(store.getState().machines.get("m-1")?.promptEnhancement?.ideaChat).toBe(true);
+    expect(store.getState().machines.get("m-1")?.promptEnhancement?.planReview).toBe(true);
     expect(store.getState().machines.get("m-1")?.promptEnhancement?.ready).toBe(true);
   });
 
@@ -107,4 +109,32 @@ describe("controller prompt.enhance", () => {
       vi.useRealTimers();
     }
   });
+});
+
+
+it("forwards an explicit plan purpose and preserves the daemon's acknowledgement", async () => {
+  const { controller, engine, sent } = harness();
+  const plan = controller.enhancePrompt("m-1", "fix parser", { purpose: "plan", expectedSettingsVersion: "v1" });
+  const cmd = sent();
+  expect(cmd).toMatchObject({ type: "prompt.enhance", purpose: "plan", draft: "fix parser", expectedSettingsVersion: "v1" });
+  engine.emit({ type: "prompt.enhance.result", machineId: "m-1", requestId: cmd.requestId, outcome: "ok", purpose: "plan", text: "review me" });
+  await expect(plan).resolves.toMatchObject({ purpose: "plan", text: "review me" });
+});
+
+
+it("forwards a distinct idea purpose with the current settings version", async () => {
+  const { controller, engine, sent } = harness();
+  const pending = controller.enhancePrompt("m-1", "design a garden", { purpose: "idea", expectedSettingsVersion: "v1" });
+  const cmd = sent(); expect(cmd).toMatchObject({ type: "prompt.enhance", purpose: "idea", expectedSettingsVersion: "v1" });
+  engine.emit({ type: "prompt.enhance.result", machineId: "m-1", requestId: cmd.requestId, outcome: "ok", purpose: "idea", text: '{"reply":"Consider a rooftop"}' });
+  await expect(pending).resolves.toMatchObject({ purpose: "idea" });
+});
+
+it("supports exclusive handover directory creation while retaining recursive defaults", async () => {
+  const { controller, engine, sent } = harness();
+  for (const options of [undefined, { recursive: false }]) {
+    const pending = controller.makeDir("m-1", "/games/new-game", options), cmd = sent();
+    expect(cmd).toMatchObject({ type: "fs.mkdir", machineId: "m-1", path: "/games/new-game", recursive: options?.recursive ?? true });
+    engine.emit({ type: "fs.mkdir.result", machineId: "m-1", requestId: cmd.requestId, path: cmd.path }); await pending;
+  }
 });

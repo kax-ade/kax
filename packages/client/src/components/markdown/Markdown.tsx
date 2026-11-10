@@ -36,6 +36,8 @@ import { useT } from "../../i18n/index.js";
 import { ChatVideo } from "../chatImages/ChatVideo.js";
 import { remarkSourceLines, sourceLineProps, type SourceLineProps } from "./lineMap.js";
 import { tokenizeFence } from "./tokenize.js";
+import { FenceCopy } from "./FenceCopy.js";
+import { ReplyCommandActions } from "../transcript/replyCommands.js";
 import {
   chatImagePath,
   chatMediaMimeType,
@@ -696,18 +698,22 @@ function Fence({ children, className, scrolls = false }: { children?: ReactNode;
 
   const html = tokens && tokens.code === code && tokens.language === language ? tokens.html : null;
   return (
-    <pre
-      ref={overflowing.ref}
-      className={className}
-      // A block that scrolls sideways has to be reachable without a pointer: Tab to it, then the
-      // arrow keys scroll it. Only while it actually overflows, so a short fence adds no tab stop.
-      // WKWebView (the macOS shell) does not make scrollers focusable on its own.
-      tabIndex={overflowing.value ? 0 : undefined}
-      data-markdown-fence={html ? "tokenized" : "plain"}
-      data-markdown-fence-language={language || undefined}
-    >
-      {html === null ? children : <code {...stamp} dangerouslySetInnerHTML={{ __html: html }} />}
-    </pre>
+    <div className="mt-2 min-w-0 max-w-full rounded-md bg-muted [&>pre]:m-0">
+      {source ? <FenceCopy code={code} /> : null}
+      <pre
+        ref={overflowing.ref}
+        className={className}
+        // A block that scrolls sideways has to be reachable without a pointer: Tab to it, then the
+        // arrow keys scroll it. Only while it actually overflows, so a short fence adds no tab stop.
+        // WKWebView (the macOS shell) does not make scrollers focusable on its own.
+        tabIndex={overflowing.value ? 0 : undefined}
+        data-markdown-fence={html ? "tokenized" : "plain"}
+        data-markdown-fence-language={language || undefined}
+      >
+        {html === null ? children : <code {...stamp} dangerouslySetInnerHTML={{ __html: html }} />}
+      </pre>
+      {source ? <ReplyCommandActions code={code} language={language} line={source.replyLine} /> : null}
+    </div>
   );
 }
 
@@ -720,15 +726,16 @@ function Fence({ children, className, scrolls = false }: { children?: ReactNode;
  */
 function fenceSource(
   children: ReactNode,
-): { code: string; language: string; stamp: SourceLineProps } | null {
+): { code: string; language: string; stamp: SourceLineProps; replyLine?: number } | null {
   const child = Array.isArray(children) ? children.find((node) => isValidElement(node)) : children;
   if (!isValidElement(child)) return null;
-  const props = child.props as { className?: unknown; children?: ReactNode };
+  const props = child.props as { className?: unknown; children?: ReactNode; "data-reply-line"?: number };
   const className = typeof props.className === "string" ? props.className : "";
   return {
     code: flatten(props.children).replace(/\n$/, ""),
     language: /(?:^|\s)language-(\S+)/.exec(className)?.[1] ?? "",
     stamp: sourceLineProps(props),
+    ...(props["data-reply-line"] === undefined ? {} : { replyLine: props["data-reply-line"] }),
   };
 }
 
@@ -882,7 +889,7 @@ function componentsFor(variant: MarkdownVariant): Components {
       <Fence
         scrolls={compact}
         className={cn(
-          "mt-2 rounded-md p-2 font-mono text-xs leading-relaxed text-foreground",
+          "m-0 rounded-md p-2 font-mono text-xs leading-relaxed text-foreground",
           CODE_SURFACE,
           compact ? cn("min-w-0 max-w-full overflow-x-auto whitespace-pre break-normal", FOCUS_RING) : "whitespace-pre-wrap break-words",
           "[&>code]:border-0 [&>code]:bg-transparent [&>code]:p-0 [&>code]:text-inherit",
@@ -1001,6 +1008,19 @@ const COMPONENTS: Record<MarkdownVariant, Components> = {
  * pass must read the tree it leaves. The backslash pass is chat only, for the reason its own note
  * gives.
  */
+function remarkReplyFences() {
+  return (tree: { children?: unknown[] }) => {
+    const visit = (raw: unknown) => {
+      const node = raw as { type?: string; position?: { start: { line: number } }; data?: { hProperties?: Record<string, unknown> }; children?: unknown[] };
+      if (node.type === "code" && node.position) {
+        node.data ??= {};
+        node.data.hProperties = { ...node.data.hProperties, "data-reply-line": node.position.start.line - 1 };
+      }
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+  };
+}
 const CHAT_PLUGINS = [
   remarkGfm,
   remarkAutolinkBoundaries,
@@ -1011,6 +1031,7 @@ const CHAT_PLUGINS = [
   remarkImageRows,
   // Last: it reads the file paths and images the two before it settled. See `videoMentions.ts`.
   remarkVideoMentions(mentionedVideoPath),
+  remarkReplyFences,
 ];
 /**
  * `remarkSourceLines` runs **last**, so it stamps the tree the renderer will actually walk - in
