@@ -250,6 +250,7 @@ pub mod session_commits;
 pub mod shell;
 pub mod task_output;
 pub mod transcripts;
+pub mod tripo;
 pub mod unreal_farm;
 pub mod vcs_status;
 #[cfg(target_os = "macos")]

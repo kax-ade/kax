@@ -15,6 +15,7 @@ import godotPlayManifest from "../../../../../plugins/godot-play/manifest.json" 
 import zeroThemeManifest from "../../../../../plugins/zero-theme/manifest.json" with { type: "json" };
 import gearZeroSyncManifest from "../../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
 import gearZeroHelpManifest from "../../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
+import tripoManifest from "../../../../../plugins/tripo/manifest.json" with { type: "json" };
 import gearZeroAssetsManifest from "../../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
 import gitPanelManifest from "../../../../../plugins/git-panel/manifest.json" with { type: "json" };
 import githubManifest from "../../../../../plugins/github/manifest.json" with { type: "json" };

@@ -234,7 +234,8 @@ cooperative games also expose temporary Live
 controls for simulation pause, speed, seeded starts and typed tuning. See
 [Game Preview](docs/user-guide.md#game-preview). Games with a matching authored
 values binding can explicitly preview and save tuning to source, then rebuild
-and reload.
+and reload. **Build and preview** can run an explicitly reviewed existing project
+build before capturing its output; project scripts run with your owner access.
 Native build coordinators can reserve Git custody of a worktree; agent launches into that folder or its parents/children refuse while custody is held. Unknown shutdowns retain the writer fence ([limitations](./docs/known-limitations.md#native-writer-custody)).
 
 The player also supports an explicit bounded input tape: trusted keyboard and

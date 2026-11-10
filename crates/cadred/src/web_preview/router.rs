@@ -36,6 +36,11 @@ const METHODS: &[&str] = &[
     "run.detach",
     "values.prepare",
     "values.save",
+    "build.prepare",
+    "build.start",
+    "build.poll",
+    "build.cancel",
+    "build.finish",
 ];
 const NATIVE_ID: &str = "cadre-game-preview-native";
 const IO_DEADLINE: Duration = Duration::from_secs(15);
@@ -212,6 +217,12 @@ impl Router {
             #[cfg(test)]
             after_values_authorization: Mutex::new(None),
         }))
+    }
+    pub(crate) fn with_hidden_playtests(mut self, hidden: super::hidden_playtest::Router) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("configure preview before sharing")
+            .hidden = Some(hidden);
+        self
     }
     /// Use the daemon's shared fence; an unconfigured router never writes source.
     pub fn with_writer_manager(mut self, manager: cadre_daemon::SessionManager) -> Self {

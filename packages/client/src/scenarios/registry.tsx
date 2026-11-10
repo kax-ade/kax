@@ -3482,9 +3482,9 @@ function WorkbenchBoot({
             { machineId: WORKBENCH_PROJECT.machineId, ...(gearZeroGeneration ? { sessionId: store.getState().activeSessionId ?? "session-editor" } : store.getState().projects.size ? { workspacePath: WORKBENCH_PROJECT.path } : {}) });
         } else if (openPlugin === "cadre.phone-check") {
           const { openPlugin: openCheck } = await import("../components/openPlugin.js");
-          const outcome = await openCheck({ store }, { pluginId: "cadre.phone-check", contributionId: "cadre.phone-check.editor", title: target.title },
+          const outcome = await openCheck({ store }, { pluginId: openPlugin, contributionId: `${openPlugin}.editor`, title: target.title },
             { machineId: WORKBENCH_PROJECT.machineId, ...(store.getState().sessions.has("session-editor") ? { sessionId: "session-editor" } : { workspacePath: WORKBENCH_PROJECT.path }) });
-          if (outcome !== "opened") throw new Error(`Phone Check did not open: ${JSON.stringify(outcome)}`);
+          if (outcome !== "opened") throw new Error(`${target.title} did not open: ${JSON.stringify(outcome)}`);
         } else if (openPlugin === "gear-zero-delivery") {
           // Delivery is reached from a downloaded task, not offered in the store.
           const { openPlugin: openDelivery } = await import("../components/openPlugin.js");
@@ -4149,6 +4149,8 @@ function workbenchScenario(
      * being seen (#1103).
      */
     corePluginEnabled?: boolean;
+    tripoEnabled?: boolean;
+    tripoUncertain?: boolean;
     phoneCheckEnabled?: boolean;
     gamePreviewEnabled?: boolean;
     gamePreviewUnsupported?: boolean;
@@ -4259,6 +4261,7 @@ function workbenchScenario(
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "cadre.zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "cadre.ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "cadre.3d-previewer")
+        || (options.tripoEnabled === true && plugin.manifest.id === "cadre.tripo")
         || (options.phoneCheckEnabled === true && plugin.manifest.id === "cadre.phone-check")
         || (options.gamePreviewEnabled === true && plugin.manifest.id === "cadre.game-preview")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")

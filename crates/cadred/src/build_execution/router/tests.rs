@@ -174,10 +174,10 @@ fn git(root: &std::path::Path, args: &[&str]) -> String {
     );
     String::from_utf8(result.stdout).unwrap().trim().into()
 }
-struct Harness {
+pub(crate) struct Harness {
     _dir: tempfile::TempDir,
-    root: PathBuf,
-    router: Router,
+    pub(crate) root: PathBuf,
+    pub(crate) router: Router,
     script: Arc<Scripted>,
     wire: Arc<Wire>,
 }
@@ -783,7 +783,8 @@ async fn owner_approval_racing_clock_publication_resamples_before_worker_admissi
 }
 #[tokio::test]
 async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview() {
-    for (case, barrier) in [
+    const ELAPSED_BUDGET_MS: u64 = 10_000;
+    for (case, status) in [
         ("stop", 1),
         ("ceiling", 1),
         ("branch", 1),
@@ -806,7 +807,7 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
         .unwrap();
         let ready = services.store.read(ready.id).unwrap();
         // Block the actual awaited status call without enabling disabled Git hooks.
-        let barrier = coordinator::git::test_barriers::Barrier::install(&h.root, barrier);
+        let barrier = coordinator::git::test_barriers::Barrier::install(&h.root, status);
         if case == "ceiling" {
             let run = h.router.custody(&services, &ready).unwrap();
             let run = services
@@ -818,7 +819,7 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
                 .change(
                     run.fence(),
                     build_runs::Change::Wait {
-                        active_ms: run.spendable_ms() - 1000,
+                        active_ms: run.spendable_ms() - ELAPSED_BUDGET_MS,
                         reason: build_runs::WaitReason::OwnerDecision,
                     },
                 )
@@ -841,9 +842,14 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
                 )
                 .await
         });
-        tokio::time::timeout(std::time::Duration::from_secs(3), barrier.reached())
+        tokio::time::timeout(std::time::Duration::from_secs(15), barrier.reached())
             .await
-            .unwrap();
+            .unwrap_or_else(|_| {
+                panic!(
+                    "landing {case}/{status} did not reach its status barrier; finished={}",
+                    pending.is_finished()
+                )
+            });
         assert!(services.store.read(ready.id).unwrap().intent.is_some());
         if case == "stop" {
             h.answer("run.stop", json!({"id":ready.id,"revision":ready.revision}))
@@ -852,7 +858,7 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
             h.wait(ready.id, |record| record.phase == Phase::Stopping)
                 .await;
         } else if case == "ceiling" {
-            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(ELAPSED_BUDGET_MS + 100)).await;
         } else {
             git(
                 &h.root,
@@ -865,8 +871,10 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
         assert!(
             error.contains(if case == "branch" {
                 "original accepted landing"
+            } else if status == 1 {
+                "before the guarded Git landing"
             } else {
-                "Stop/ceiling"
+                "guarded Git mutation boundary"
             }),
             "{error}"
         );

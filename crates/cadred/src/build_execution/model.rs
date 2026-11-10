@@ -370,6 +370,8 @@ pub struct Record {
     pub landing_repairs: Vec<LandingRepair>,
     pub reviewed_commit: Option<String>,
     pub review: Option<Review>,
+    #[serde(default)]
+    pub judgments: Vec<super::judge::Judgment>,
     pub worked_ms: u64,
     pub message: String,
     pub events: Vec<String>,
@@ -404,6 +406,7 @@ impl Record {
                 .is_some_and(|head| !crate::coordinator::git::sha(head))
             || self.tasks.len() > MAX_TURNS
             || self.evidence.len() > 128
+            || self.judgments.len() > super::judge::MAX_JUDGMENTS
             || self.events.len() > 128
             || !crate::coordinator::git::sha(&self.origin_head)
             || !self.origin_branch.starts_with("refs/heads/")
@@ -419,6 +422,16 @@ impl Record {
         text(&self.owner, 256)?;
         text(&self.conversation, 256)?;
         text(&self.machine_id, 256)?;
+        let mut judgments = BTreeSet::new();
+        for judgment in &self.judgments {
+            judgment.validate()?;
+            if !judgments.insert(judgment.id)
+                || judgment.build.owner_id != self.owner
+                || judgment.build.machine_id != self.machine_id
+            {
+                return Err("Judge custody disagrees with this build owner or machine.".into());
+            }
+        }
         if let Some(plan) = &self.plan {
             plan.validate()?;
         }

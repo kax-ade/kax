@@ -102,6 +102,7 @@ impl Router {
             landing_repairs: vec![],
             reviewed_commit: None,
             review: None,
+            judgments: vec![],
             worked_ms: 0,
             message: "Accepted unattended build. Preparing retained worktrees.".into(),
             events: vec![],
