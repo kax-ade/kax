@@ -956,6 +956,26 @@ writing several files. No persistent game profile is shared between runs.
 Game-reported state and readiness are untrusted observations. Contract input uses
 named validated actions, and does not synthesize trusted OS input. Snapshots contain
 only the native game view and are bounded to 2,048 pixels on each axis and 4 MiB.
+A native timer checks responsiveness independently of UI requests and daemon lease renewal.
+A preview that does not answer within two seconds is closed; reloading requires an explicit
+user action. Console methods are wrapped before project scripts in every frame: at most 256
+native entries per top-level document (shared by same-origin child frames), twenty per second,
+each at most 1,024 characters. Destructive `document.open`/`write`/`writeln` replacement is disabled so document error suppression stays installed. Other values
+are represented without walking object properties or calling project formatters. Sustained
+document logging (1,000 calls or 100 errors per second for three seconds) closes that preview.
+Uncaught document exceptions and rejected promises are counted without forwarding their values.
+Worker diagnostics and browser-internal network/CSP messages have no document-console quota.
+
+The desktop host measures its own physical memory footprint with the native OS API. At 4 GiB
+it refuses another preview; at 6 GiB it closes active previews. `game.telemetry` exposes that
+bounded host reading and the latest bounded console counters without evaluating the game page,
+so a busy renderer can still be diagnosed safely. This is host pressure admission, not renderer
+memory accounting. Per-view CPU, JavaScript heap and renderer PID containment,
+audio limits and JavaScript instruction quotas remain unimplemented. The telemetry response keeps
+those renderer fields explicitly null because public WKWebView APIs do not provide a stable
+per-view renderer identity; the desktop never guesses a PID or kills a shared process. A busy WebKit renderer
+can consume CPU or memory before a timeout or close takes effect; shared renderer processes
+are never guessed or killed. WebKit permissions, navigation,
 The optional input tape records only trusted keyboard and pointer events, capped
 at 256 events and 10 seconds. Replay dispatches synthetic events in order; it
 does not preserve wall-clock timing and is not a deterministic replay, score,
@@ -1059,3 +1079,39 @@ independent observation, physical-device measurement or tuning recommendation.
 Cancelling kills the managed process group; detached processes created by
 project code are outside that custody. No automatic tuning, source persistence,
 provider spending or registry publication is part of this workflow.
+
+## Runtime leaderboard preview
+
+Game Design validates the Gear Zero runtime board declaration and checks sample scores locally.
+It does not run the game, install a runtime leaderboard shim, prove that the build serves the
+file, submit scores or publish content. Authoring plans in `.cadre-game.json` remain separate.
+Oversized files up to 64 KiB remain readable for repair; larger files need an external editor.
+
+## Gear Zero API parity
+
+Gear Zero Asset Library supports server-granted browsing and known-ID access for generation-enabled
+accounts. Purchase-aware account lookup uses `libraryPurchases=1`; Gear Zero still authorizes
+browsing and each asset. Accounts with coin billing can read wallet/ledger and explicitly buy an
+asset at a fresh exact price through host confirmation. Buying ownership and importing bytes are
+separate. A failed import does not refund a purchase; refunds and wallet movements belong to the
+server. Servers omitting `downloadCoinCost` remain preview-only.
+
+Cadre flushes a local intent before purchase submission. An uncertain result is never automatically
+retried, even after restart. If ownership is still not confirmed by Gear Zero, another POST for
+that account/origin/asset is conservatively refused, including rejected requests recorded as
+uncertain. The journal permanently retains up to 256 intents across accounts/environments,
+including successful purchases. There is no retirement or cleanup UI; full or unreadable storage
+refuses further paid purchases.
+If permission or quote expiry changes while the intent is being flushed, no POST is sent and the
+intent remains retained, so a later purchase attempt is also refused conservatively.
+The wallet/library-purchase path does not buy coin balances or refund library purchases.
+Finite chat and build generation allowances, message funding, and automatic spending are separate reviewed controls. The owner-only native service
+trusts direct calls by the machine owner; plugin frames use host confirmation. OAuth sign-in is
+handled separately.
+
+Current Gear Zero source-update parity is incomplete: Cadre Sync retains its existing explicit
+managed-file overwrite workflow and head/version conflict checks; it does not provide the newer
+line/value merge editor or durable mine/cloud conflict resolution. The account/asset update does
+not change source download, upload or recovery semantics.
+
+Gear Zero generation remains server-authoritative: prices, balances, capability grants, ownership and refund facts come from Gear Zero. Finite chat/build allowances, message funding and automatic spending each require their own reviewed scope. Ambiguous submissions remain retained and are never automatically replayed without a known job ID; agent tool approvals still apply. Validation uses fake server/fixture billing and does not claim production paid-generation coverage.

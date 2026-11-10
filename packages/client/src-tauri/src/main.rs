@@ -477,6 +477,7 @@ fn main() {
             game_preview::game_preview_detach,
             game_preview::game_preview_observe,
             game_preview::game_preview_controls,
+            game_preview::game_preview_telemetry,
             game_preview::game_preview_control,
             game_preview::game_preview_source_prepare,
             game_preview::game_preview_source_save,

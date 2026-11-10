@@ -2159,6 +2159,15 @@ starts a fresh nonpersistent player. Seeded replay also requires matching initia
 values, saves, callbacks, inputs and step sequence. Authored moment targets and
 game-reported observations are shown separately; they are not playtest scores.
 
+The player bounds document console output before game scripts run. Continuous document console floods and a
+game that stops answering the native watchdog close that preview and show a reason. Fix the
+game and explicitly reload the captured build to try again; nothing is retried automatically.
+The desktop refuses another preview when its own physical footprint reaches 4 GiB and closes
+previews at 6 GiB. These host checks do not measure a game's renderer CPU or heap.
+The preview bridge also exposes a bounded `game.telemetry` reading for the host footprint and
+guard counters without running code in the game page. Renderer CPU, heap and PID fields are
+explicitly unavailable because WKWebView has no stable public per-view identity.
+
 Only public static exports are supported. Keep credentials and private material
 out of the output folder. This player uses fresh temporary WebKit storage,
 restricted navigation, CSP and denied OS permissions; it has no OS network sandbox
@@ -2645,3 +2654,57 @@ Enable **Phone Check** in the Plugin Store and open it from a workspace or chat.
 The saved report shows the exact revision, animation callback cadence, longest gap, main-thread busy share, JS heap peak and bounded errors. Unavailable readings stay unmeasured. These are desktop proxies: they do not establish physical phone performance, heat, battery use, GPU presentation rate or crash safety. The fixed input path can miss difficult scenes. Reports persist in `.cadre/phone-check/last.json`; stopping or failing a check preserves the previous report. A closed panel may leave its bounded check running; reopen it to stop it.
 
 Inside a chat, **Ask agent to fix** re-reads that saved report and uses the normal confirmed delegation flow for the same chat. In a project, **Copy fix request** gives you text to paste into a chat. Review the changes, repeat the same check, then test on actual phones before making phone claims. See the [plugin README](../plugins/phone-check/README.md) for limits.
+
+## Runtime leaderboard setup
+
+In **Game Design → Runtime boards**, edit the Gear Zero declaration separately from the plans in
+**Name & direction**. Choose `gear-zero-leaderboards.json` at the game root (Godot/static pages)
+or `public/gear-zero-leaderboards.json` for a web build that serves `public/`. If both exist, the
+root file takes precedence. Validation shows schema problems, localized board names and local
+score checks. **Save runtime board file** changes only the selected project file; it does not
+publish the game or submit scores. The game's code and exported build must still use the file.
+
+Valid declarations fit within 16 KiB and contain 1–5 boards. Refresh keeps unsaved text and its
+original game identity and both file versions. If another process changes either path, compare
+the latest files and explicitly keep the draft against that baseline before saving.
+
+## Gear Zero account and asset access
+
+The Gear Zero plugins offer Production (`https://gearzero.ai`), Legacy production
+(`https://zero.alayalab.ai`), Staging and local development. Credentials stay separate for each
+origin; switching to Production does not reuse a legacy token.
+
+From a local macOS connection, open **Asset Library** on the machine to browse, or on a project
+to import. Gear Zero decides whether the account may browse/search the shared library. An account
+with generation access can also enter a known **Asset ID** and open its own generated assets;
+the server checks access to each ID. This does not enable generation in this panel.
+
+Details show the current download cost and ownership. Previewing does not purchase an asset.
+Import is enabled only when Gear Zero explicitly reports a zero cost and allows reuse. Positive,
+missing or invalid prices disable import. Original bytes are checked for size and SHA-256, and
+existing project files are never overwritten.
+
+If the account supports coin billing, the wallet shows Gear Zero's balance and latest 20 valid
+movements. Expand it to inspect the last read, then select **Refresh wallet** for a new read;
+returning focus to the panel also refreshes. A failed read is labeled and never becomes a zero balance.
+For a paid asset, choose **Review purchase**. The host shows a freshly read exact price, account,
+environment and balance, and always asks before spending. Buying adds account ownership only;
+choose **Import into project** afterwards. A failed download or local import does not refund a
+purchase or remove ownership.
+
+A lost purchase reply or restart will not cause an automatic repeat. Use **Refresh ownership**;
+when Gear Zero reports a zero price, import may proceed. If it still reports a paid price, check
+Gear Zero: this version refuses another submission for that account/origin/asset. It retains up
+to 256 local purchase intents permanently, including successful purchases, across accounts and
+environments. There is no cleanup UI; new purchases are refused if storage is full or unreadable.
+General plugin approval settings never skip purchase confirmation. Coin-balance purchases remain separate from library purchases. Finite generation allowances apply to chats and native builds; message funding and automatic spending use their own reviewed controls.
+
+## Gear Zero generation allowances
+
+Open Asset Library from the target chat or project on the local macOS desktop and connect your existing Gear Zero account. The server must advertise asset generation and coin billing. For a chat, expand **Generation allowance**, set a finite total from 0 to 200 coins, and choose **Review allowance** or **Review +50 coins**. A native build can be selected from its project under **Generation budget**. The host confirmation names the native chat, account, environment, existing spending, pending holds and resulting remainder. This grants a local spending limit; it does not buy coins or submit a job. The default is zero.
+
+Generate an image, model, video or audio operation supported by the server price and capability response, or use the Gear Zero generation tools in that chat or build. Agent write-tool approvals still apply. Read an existing request to check its job; a new Generate click starts different work. Generated asset IDs can be opened in the library and imported separately.
+
+Limits count prior spending and pending holds across restarts, lower limits and regrants. **Revoke allowance** stops new admission; already admitted requests may still charge. A changed login requires a new reviewed grant without resetting spending. A lost/malformed submit reply retains its hold and is never automatically submitted again. Only a matching, previously accepted job with a server-confirmed refund restores that amount, once. Check Gear Zero directly if no job ID was returned.
+
+A purse belongs to one server, account and selected chat, build or message scope. Requests from a stopped/rebound agent registration cannot be newly admitted. The native journal retains up to 64 purses and 512 permanent request records (8 MiB); exhaustion stops new admission while keeping existing reconciliation and revocation available. There is no history eviction or reset button. Keep the daemon state when moving machines; deleting it loses the local limit and request history.

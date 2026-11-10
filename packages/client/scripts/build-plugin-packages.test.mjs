@@ -1,6 +1,8 @@
+import { spawnSync } from 'node:child_process';
+import { encodeFrame } from '../../../plugins/frame-runtime/service-ipc.mjs';
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as pluginPackages from "./build-plugin-packages.mjs";
@@ -258,4 +260,24 @@ test("a build killed mid-run leaves a dist/ with no manifest, which the reuse ch
 
   assert.ok(!existsSync(join(dir, "dist", "manifest.json")), "the manifest was never written");
   assert.deepEqual(pluginPackageReuseProblems(root, pluginDist), ["b is not built"], "so it is not a package to reuse");
+});
+
+
+test("game design runtime boards run through the generated standalone service package", t => {
+  // Node resolves module URLs through macOS /var -> /private/var; use the same canonical entry path.
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cadre-runtime-package-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = new URL("../../../plugins/game-design/", import.meta.url);
+  const pkg = JSON.parse(readFileSync(new URL("package.json", source)));
+  for (const name of pkg.files.filter(name => name.endsWith(".mjs"))) cpSync(new URL(name, source), join(dir, name));
+  writeFileSync(join(dir, "package.json"), JSON.stringify(pkg));
+  const manifest = { id: "cadre.game-design", contributions: [{ kind: "service", runtime: "node", entry: "service/service.mjs" }] };
+  writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+  buildPackage({ id: manifest.id, dir, manifest }, inferredHostTriple());
+  writeFileSync(join(dir, ".cadre-game.json"), JSON.stringify({ version: 1, id: "packaged", title: "Game", engine: "web", notes: "NOTES.md", references: [] }));
+  const result = spawnSync(process.execPath, [join(dir, "dist/service/service.mjs")], { cwd: tmpdir(), input: encodeFrame({ id: "1", op: "boards.read", workspace: dir, can_write: false, body: { params: {} } }), timeout: 5000 });
+  assert.equal(result.status, 0, result.stderr?.toString());
+  assert.ok(result.stdout.length >= 8, "packaged service must answer the framed read");
+  const length = result.stdout.readUInt32BE(0);
+  assert.equal(JSON.parse(result.stdout.subarray(8, 8 + length)).ok.value.gameId, "packaged");
 });

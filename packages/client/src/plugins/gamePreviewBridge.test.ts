@@ -10,24 +10,25 @@ const request=(method:string,params:unknown={},scope:PluginBridgeIdentity=identi
 const deferred=<T,>()=>{let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done});return {resolve,promise}};
 const reply=(state="running",id="run-1")=>({ok:true,value:{run:{id,state,capture:{revision:"a".repeat(64),directory:"dist",entry:"index.html",files:1,bytes:120},stale:false}}});
 function shown(element:HTMLElement){const rect={x:100,y:50,width:600,height:500,top:50,left:100,right:700,bottom:550,toJSON:()=>({})} as DOMRect;vi.spyOn(element,"getBoundingClientRect").mockReturnValue(rect);vi.spyOn(element,"getClientRects").mockReturnValue([rect] as unknown as DOMRectList)}
-function setup(options:{confirmPacing?:(directory:string,revision:string)=>Promise<boolean>;scope?:PluginBridgeIdentity;local?:boolean;write?:()=>boolean;native?:Partial<GodotNativeApi>;observe?:(id:string)=>Promise<unknown>;controls?:(id:string)=>Promise<unknown>;sourcePrepare?:(id:string)=>Promise<unknown>;sourceSave?:(id:string,token:string)=>Promise<unknown>;recordStart?:(id:string)=>Promise<unknown>;recordStop?:(id:string)=>Promise<unknown>;recordReplay?:(id:string,recording:unknown)=>Promise<unknown>}={}){
+function setup(options:{confirmPacing?:(directory:string,revision:string)=>Promise<boolean>;scope?:PluginBridgeIdentity;local?:boolean;write?:()=>boolean;native?:Partial<GodotNativeApi>;observe?:(id:string)=>Promise<unknown>;telemetry?:(id:string)=>Promise<unknown>;controls?:(id:string)=>Promise<unknown>;sourcePrepare?:(id:string)=>Promise<unknown>;sourceSave?:(id:string,token:string)=>Promise<unknown>;recordStart?:(id:string)=>Promise<unknown>;recordStop?:(id:string)=>Promise<unknown>;recordReplay?:(id:string,recording:unknown)=>Promise<unknown>}={}){
   const scope=options.scope??identity;
   const call=vi.fn(async(_scope:unknown,method:string,_params:unknown)=>reply(method==="run.stop"?"stopped":"running"));
   const runtime:PluginHostRuntime={call,canWrite:options.write??(()=>true),upload:async()=>null,download:async()=>({filename:"",mime:"",bytes:new Uint8Array()}),sendInput:()=>false};
   setPluginHostRuntime(runtime);
   const native:GodotNativeApi={supported:()=>true,attach:vi.fn(async()=>{}),detach:vi.fn(async()=>{}),viewport:vi.fn(async()=>{}),onError:vi.fn(async()=>()=>{}),...options.native};
   const observe=options.observe??vi.fn(async()=>({source:"untrusted-game",state:{score:2}}));
+  const telemetry=options.telemetry??vi.fn(async()=>({runId:"run-1",loaded:true,created:true,host:{physicalBytes:123,pressure:"normal",admissionBytes:4*1024**3,stopBytes:6*1024**3},guard:null,renderer:{cpuPercent:null,heapBytes:null,pid:null,supported:false,reason:"WebKit does not expose a stable per-view renderer identity"}}));
   const capture=vi.fn(async()=>({source:"untrusted-game",mime:"image/png",width:32,height:32,base64:"iVBORw0KGgo="}));
   const input=vi.fn(async()=>({supported:true,delivered:1,trusted:false}));
   const controls=options.controls??vi.fn(async()=>({status:"available",descriptor:{schemaRevision:"schema-1"}}));
   const control=vi.fn(async()=>({status:"applied"}));
   const pane=document.createElement("div"),iframe=document.createElement("iframe");pane.append(iframe);document.body.append(pane);shown(pane);shown(iframe);
   const frame=registerGamePreviewFrame(iframe,pane,scope)!;
-  const dispose=registerGamePreviewBridge({isLocal:()=>options.local!==false,native,observe,capture,input,controls,control,sourcePrepare:options.sourcePrepare,sourceSave:options.sourceSave,recordStart:options.recordStart,recordStop:options.recordStop,recordReplay:options.recordReplay,confirmPacing:options.confirmPacing});
+  const dispose=registerGamePreviewBridge({isLocal:()=>options.local!==false,native,observe,telemetry,capture,input,controls,control,sourcePrepare:options.sourcePrepare,sourceSave:options.sourceSave,recordStart:options.recordStart,recordStop:options.recordStop,recordReplay:options.recordReplay,confirmPacing:options.confirmPacing});
   const session=new PluginBridgeSession(scope,options.write??(()=>true));
   const handle=(method:string,params:unknown={})=>session.handle(request(method,params,scope));
   frame.setHint({x:0,y:100,width:600,height:350,visible:true});
-  return {frame,session,handle,native,observe,capture,input,controls,control,call,runtime,dispose};
+  return {frame,session,handle,native,observe,telemetry,capture,input,controls,control,call,runtime,dispose};
 }
 afterEach(()=>{resetGamePreviewFrames();resetPluginBridgeMethods();resetPluginHostRuntime();document.body.replaceChildren();vi.restoreAllMocks()});
 describe("Game Preview host custody",()=>{
@@ -119,6 +120,22 @@ describe("Game Preview host custody",()=>{
     const actions=[{kind:"pointer",phase:"down",x:0.2,y:0.8,button:0}];await handle("game.input",{runId:"run-1",actions});
     expect(observe).toHaveBeenCalledWith("run-1");expect(capture).toHaveBeenCalledWith("run-1");expect(input).toHaveBeenCalledWith("run-1",actions);
     expect(await handle("game.capture",{runId:"another"})).toMatchObject({type:"cadre-plugin-bridge.error"});expect(capture).toHaveBeenCalledTimes(1);
+  });
+  it("binds bounded native resource telemetry to the attached run",async()=>{
+    const {handle,frame,telemetry}=setup();
+    await handle("run.start",{directory:"dist",entry:"index.html"});
+    await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
+    const answer=await handle("game.telemetry",{runId:"run-1"});
+    expect(answer).toMatchObject({result:{runId:"run-1",host:{pressure:"normal"},renderer:{supported:false,cpuPercent:null,heapBytes:null,pid:null}}});
+    expect(telemetry).toHaveBeenCalledWith("run-1");
+    expect(await handle("game.telemetry",{runId:"another"})).toMatchObject({type:"cadre-plugin-bridge.error"});
+    expect(telemetry).toHaveBeenCalledTimes(1);
+  });
+  it("rejects malformed telemetry instead of publishing an untrusted resource claim",async()=>{
+    const {handle,frame}=setup({telemetry:async()=>({runId:"run-1",host:{physicalBytes:"huge"},renderer:{supported:true}})});
+    await handle("run.start",{directory:"dist",entry:"index.html"});
+    await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
+    expect(await handle("game.telemetry",{runId:"run-1"})).toMatchObject({type:"cadre-plugin-bridge.error"});
   });
   it("rejects a delayed game result after permission loss",async()=>{
     let allowed=true;const pending=deferred<unknown>();const {handle,frame}=setup({write:()=>allowed,observe:()=>pending.promise});await handle("run.start",{directory:"dist",entry:"index.html"});await vi.waitFor(()=>expect(frame.nativeAttached).toBe(true));
