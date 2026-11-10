@@ -548,9 +548,13 @@ fn process_is_running(pid: u32) -> bool {
         .args(["-p", &pid, "-o", "pid="])
         .output();
     match output {
-        Ok(output) => String::from_utf8_lossy(&output.stdout)
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
             .split_whitespace()
             .any(|value| value == pid),
+        // Unix `ps` uses an empty-stderr nonzero status for a confirmed missing PID. Any
+        // diagnostic means that liveness is unknown and cleanup must preserve the directory.
+        Ok(output) if output.stderr.is_empty() => false,
+        Ok(_) => true,
         Err(_) => true,
     }
 }
@@ -1056,7 +1060,7 @@ mod tests {
     #[test]
     fn scratch_cleanup_liveness_distinguishes_current_and_dead_processes() {
         assert!(super::process_is_running(std::process::id()));
-        assert!(!super::process_is_running(u32::MAX));
+        assert!(!super::process_is_running(4_000_000));
     }
 
     #[test]
