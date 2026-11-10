@@ -547,15 +547,12 @@ fn process_is_running(pid: u32) -> bool {
     let output = crate::command("ps")
         .args(["-p", &pid, "-o", "pid="])
         .output();
-    output
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .split_whitespace()
-                .any(|value| value == pid)
-        })
-        .unwrap_or(true)
+    match output {
+        Ok(output) => String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .any(|value| value == pid),
+        Err(_) => true,
+    }
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<(), io::Error> {
@@ -1054,6 +1051,12 @@ mod tests {
         assert!(fresh.is_dir());
         assert!(super::ensure_private_scratch_dir(&fresh).is_err());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn scratch_cleanup_liveness_distinguishes_current_and_dead_processes() {
+        assert!(super::process_is_running(std::process::id()));
+        assert!(!super::process_is_running(u32::MAX));
     }
 
     #[test]
