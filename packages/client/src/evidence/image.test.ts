@@ -49,6 +49,32 @@ describe("host evidence sealing", () => {
     expect(derivative.receipt.image.sha256).not.toBe(original.receipt.image.sha256);
   });
 
+  it.each([
+    ["seal", "history-thumbnail"], ["restore", "history-thumbnail"],
+    ["seal", "film-sheet"], ["restore", "film-sheet"],
+  ] as const)("%s admits native JPEG %s pixels", async (operation, representation) => {
+    const bytes = Uint8Array.from([255, 216, 255, 192, 0, 8, 8, 0, 2, 0, 3, 1]);
+    const originalSha256 = "a".repeat(64);
+    const binding = metadata({ representation, originalSha256,
+      ...(representation === "film-sheet" ? { film: { basis: "host-elapsed" as const, pickedId: "selected-frame",
+        frames: [{ id: "selected-frame", sha256: originalSha256, timeMs: 1, offsetMs: 0 }] } } : {}),
+    });
+    const stored = { ...binding, image: { ...inspectEvidenceImage(bytes), byteLength: bytes.length, sha256: await evidenceHash(bytes) } };
+    const evidence = operation === "restore" ? await SealedEvidence.restore(stored, bytes) : await SealedEvidence.seal(binding, bytes, decoder);
+    expect(evidence.copyBytes()).toEqual(bytes);
+    expect(evidence.receipt).toEqual(stored);
+  });
+
+  it.each(["original", "send-derivative"] as const)("still requires native PNG %s pixels", async (representation) => {
+    const bytes = Uint8Array.from([255, 216, 255, 192, 0, 8, 8, 0, 2, 0, 3, 1]);
+    const binding = metadata({ representation, ...(representation === "send-derivative" ? { originalSha256: "a".repeat(64) } : {}) });
+    const decode = vi.fn(decoder);
+    await expect(SealedEvidence.seal(binding, bytes, decode)).rejects.toThrow("Native game evidence must be PNG");
+    expect(decode).not.toHaveBeenCalled();
+    await expect(SealedEvidence.restore({ ...binding, image: { ...inspectEvidenceImage(bytes), byteLength: bytes.length, sha256: await evidenceHash(bytes) } }, bytes))
+      .rejects.toThrow("Native game evidence must be PNG");
+  });
+
   it("admits bounded JPEG and all three WebP headers, refusing truncated or unsupported formats", () => {
     const jpeg = Uint8Array.from([255, 216, 255, 192, 0, 8, 8, 0, 2, 0, 3, 1]);
     expect(inspectEvidenceImage(jpeg)).toEqual({ mime: "image/jpeg", width: 3, height: 2 });

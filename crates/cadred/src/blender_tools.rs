@@ -1,0 +1,656 @@
+//! Fixed Blender jobs: private static GLB snapshots, bounded processes and durable private receipts.
+use crate::asset_studio::{StudioError, StudioResult};
+use serde_json::{json, Value};
+#[cfg(unix)]
+use std::io::Read;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use tokio::io::AsyncReadExt;
+
+const LIMIT: usize = 4 * 1024 * 1024;
+#[cfg(unix)]
+const HELPER: &str = include_str!(concat!(env!("OUT_DIR"), "/blender-tools.py"));
+pub const METHODS: &[&str] = &[
+    "blender.editor.open",
+    "blender.editor.reopen",
+    "blender.editor.history",
+    "blender.editor.saves",
+    "blender.editor.bindChat",
+    "blender.editor.dismissSave",
+    "blender.editor.closeSave",
+    "blender.editor.storage",
+    "blender.editor.forgetStored",
+    "blender.editor.export",
+    "blender.editor.forget",
+    "blender.program.discover",
+    "blender.program.select",
+    "blender.program.reset",
+    "blender.program.installation",
+    "blender.program.install",
+    "blender.program.cancelInstall",
+    "blender.probe",
+    "blender.run",
+    "blender.page",
+    "blender.thumbnail",
+    "blender.discard",
+    "blender.cancel",
+    "blender.history",
+    "blender.restore",
+    "blender.forget",
+    "blender.imported",
+    "blender.importing",
+    "blender.bindIntent",
+    "blender.bindingEnded",
+    "blender.importEnded",
+    "blender.storage",
+    "blender.forgetStored",
+];
+fn error(message: impl Into<String>) -> StudioError {
+    StudioError::recoverable("BLENDER_TOOL", message)
+}
+fn io(e: impl std::fmt::Display) -> StudioError {
+    error(e.to_string())
+}
+pub fn hash(bytes: &[u8]) -> String {
+    crate::node_runtime::sha256_hex(bytes)
+}
+
+#[path = "blender_receipts.rs"]
+mod receipts;
+pub use receipts::Results;
+#[path = "blender_editors.rs"]
+pub mod editors;
+#[path = "blender_installer.rs"]
+pub mod installer;
+#[path = "blender_programs.rs"]
+pub mod programs;
+
+pub fn executable(params: &Value) -> StudioResult<PathBuf> {
+    let selected = params["executable"]
+        .as_str()
+        .filter(|s| !s.is_empty() && s.len() < 4096)
+        .unwrap_or("/Applications/Blender.app/Contents/MacOS/Blender");
+    let path = Path::new(selected);
+    if !path.is_absolute() || path.file_name().and_then(|s| s.to_str()) != Some("Blender") {
+        return Err(error(
+            "Choose the absolute Blender executable inside Blender.app (macOS only).",
+        ));
+    }
+    let canonical = path.canonicalize().map_err(|_| error("Blender was not found. Install Blender 4.2–5.x from blender.org, then enter its executable path."))?;
+    if !std::fs::metadata(&canonical).map_err(io)?.is_file() {
+        return Err(error("The selected Blender is not a regular executable."));
+    }
+    Ok(canonical)
+}
+fn version(bytes: &[u8]) -> StudioResult<String> {
+    let line = std::str::from_utf8(bytes)
+        .map_err(io)?
+        .lines()
+        .next()
+        .unwrap_or("");
+    let number = line
+        .strip_prefix("Blender ")
+        .ok_or_else(|| error("The selected program did not identify itself as Blender."))?;
+    let parsed = semver::Version::parse(number.split_whitespace().next().unwrap_or(""))
+        .map_err(|_| error("The selected program returned an invalid Blender version."))?;
+    let major = parsed.major;
+    let minor = parsed.minor;
+    if !((major == 4 && minor >= 2) || major == 5) || line.len() > 120 {
+        return Err(error("Supported Blender versions are 4.2–5.x."));
+    }
+    Ok(line.into())
+}
+pub fn options(params: &Value) -> StudioResult<Value> {
+    match params["operation"].as_str() {
+        Some("editor-export") => Ok(json!({"operation":"editor-export"})),
+        Some("repair") => Ok(json!({"operation":"repair"})),
+        Some("simplify") => {
+            let triangles = params["triangles"]
+                .as_u64()
+                .filter(|n| (12..=50000).contains(n))
+                .ok_or_else(|| error("Choose 12–50,000 target triangles."))?;
+            Ok(json!({"operation":"simplify","triangles":triangles}))
+        }
+        Some("fit") => {
+            let height = params["height"]
+                .as_f64()
+                .filter(|n| n.is_finite() && (0.05..=50.0).contains(n))
+                .ok_or_else(|| error("Choose a height between 0.05 and 50 metres."))?;
+            let turn = params["turn"]
+                .as_u64()
+                .filter(|n| [0, 90, 180, 270].contains(n))
+                .ok_or_else(|| error("Choose a quarter turn."))?;
+            Ok(json!({"operation":"fit","height":height,"turn":turn}))
+        }
+        _ => Err(error("Choose simplify, repair or fit.")),
+    }
+}
+/// Static, self-contained GLBs only. No asset URL, extension, skin or animation reaches Blender.
+#[cfg(unix)]
+pub fn validate(bytes: &[u8]) -> StudioResult<()> {
+    let invalid = || {
+        error(
+            "Use a self-contained static GLB under 4 MiB, without skins, animation or extensions.",
+        )
+    };
+    let u32at = |offset| u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+    if bytes.len() < 20
+        || bytes.len() > LIMIT
+        || &bytes[..4] != b"glTF"
+        || u32at(4) != 2
+        || u32at(8) != bytes.len()
+    {
+        return Err(invalid());
+    }
+    let mut offset = 12;
+    let mut document = None;
+    let mut bin = false;
+    let mut binary_len = 0;
+    while offset < bytes.len() {
+        if offset + 8 > bytes.len() {
+            return Err(invalid());
+        }
+        let len = u32at(offset);
+        let kind = u32at(offset + 4);
+        let end = offset
+            .checked_add(8)
+            .and_then(|n| n.checked_add(len))
+            .filter(|n| *n <= bytes.len())
+            .ok_or_else(invalid)?;
+        if !len.is_multiple_of(4) {
+            return Err(invalid());
+        }
+        match kind {
+            0x4e4f534a if document.is_none() && offset == 12 => {
+                document =
+                    Some(serde_json::from_slice::<Value>(&bytes[offset + 8..end]).map_err(io)?)
+            }
+            0x004e4942 if document.is_some() && !bin => {
+                bin = true;
+                binary_len = len;
+            }
+            _ => return Err(invalid()),
+        }
+        offset = end;
+    }
+    let doc = document.ok_or_else(invalid)?;
+    if doc["asset"]["version"] != "2.0"
+        || !doc["meshes"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty() && a.len() <= 128)
+        || doc["nodes"].as_array().is_some_and(|a| a.len() > 1024)
+        || [
+            "skins",
+            "animations",
+            "extensionsUsed",
+            "extensionsRequired",
+        ]
+        .iter()
+        .any(|key| {
+            doc.get(key)
+                .is_some_and(|v| !v.as_array().is_some_and(|a| a.is_empty()))
+        })
+    {
+        return Err(invalid());
+    }
+    fn external(value: &Value) -> bool {
+        match value {
+            Value::Object(map) => map.iter().any(|(k, v)| {
+                k == "uri"
+                    || (k == "extensions" && !v.as_object().is_some_and(|m| m.is_empty()))
+                    || external(v)
+            }),
+            Value::Array(values) => values.iter().any(external),
+            _ => false,
+        }
+    }
+    if doc["meshes"].as_array().unwrap().iter().any(|mesh| {
+        mesh["primitives"].as_array().is_some_and(|primitives| {
+            primitives.iter().any(|primitive| {
+                primitive
+                    .get("targets")
+                    .is_some_and(|targets| !targets.as_array().is_some_and(|a| a.is_empty()))
+            })
+        })
+    }) {
+        return Err(error(
+            "Morph targets are not supported by fixed Blender mesh tools.",
+        ));
+    }
+    if let Some(accessors) = doc.get("accessors") {
+        let values = accessors
+            .as_array()
+            .filter(|a| a.len() <= 4096)
+            .ok_or_else(invalid)?;
+        let mut total = 0u64;
+        for accessor in values {
+            let count = accessor["count"]
+                .as_u64()
+                .filter(|n| *n <= 1_000_000)
+                .ok_or_else(invalid)?;
+            total = total.saturating_add(count);
+            if total > 2_000_000 {
+                return Err(invalid());
+            }
+        }
+    }
+    if let Some(buffers) = doc.get("buffers") {
+        let buffers = buffers
+            .as_array()
+            .filter(|a| a.len() == 1)
+            .ok_or_else(invalid)?;
+        if !buffers[0]["byteLength"]
+            .as_u64()
+            .is_some_and(|n| n > 0 && n <= binary_len as u64)
+        {
+            return Err(invalid());
+        }
+    }
+    if let Some(views) = doc.get("bufferViews") {
+        for view in views
+            .as_array()
+            .filter(|a| a.len() <= 4096)
+            .ok_or_else(invalid)?
+        {
+            let offset = view
+                .get("byteOffset")
+                .map_or(Some(0), Value::as_u64)
+                .ok_or_else(invalid)?;
+            let length = view["byteLength"].as_u64().ok_or_else(invalid)?;
+            if view["buffer"] != 0 || offset.saturating_add(length) > binary_len as u64 {
+                return Err(invalid());
+            }
+        }
+    }
+    if external(&doc) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// Every component opens relative to a held directory, refusing symlinks and special files.
+#[cfg(unix)]
+pub fn snapshot(root: &Path, relative: &str) -> StudioResult<Vec<u8>> {
+    use rustix::fs::{open, openat, Mode, OFlags};
+    use std::path::Component;
+    if relative.len() > 512
+        || !relative.ends_with(".glb")
+        || !(relative.starts_with("assets/") || relative.starts_with("public/assets/"))
+        || relative.contains('\\')
+    {
+        return Err(error("Choose a .glb inside assets or public/assets."));
+    }
+    let parts: Vec<_> = Path::new(relative).components().collect();
+    if parts.iter().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(error("Invalid model path."));
+    }
+    let expected = std::fs::metadata(root).map_err(io)?;
+    let mut parent = open(
+        root,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(io)?;
+    let opened = rustix::fs::fstat(&parent).map_err(io)?;
+    use std::os::unix::fs::MetadataExt;
+    if opened.st_dev as u64 != expected.dev() || opened.st_ino != expected.ino() {
+        return Err(error("The workspace root changed."));
+    }
+    for part in &parts[..parts.len() - 1] {
+        parent = openat(
+            &parent,
+            part.as_os_str(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io)?;
+    }
+    let fd = openat(
+        &parent,
+        parts.last().unwrap().as_os_str(),
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(io)?;
+    let file = std::fs::File::from(fd);
+    let meta = file.metadata().map_err(io)?;
+    if !meta.is_file() || meta.len() > LIMIT as u64 {
+        return Err(error("The model is not a regular GLB under 4 MiB."));
+    }
+    let mut bytes = Vec::new();
+    file.take((LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    validate(&bytes)?;
+    Ok(bytes)
+}
+#[cfg(not(unix))]
+pub fn snapshot(_: &Path, _: &str) -> StudioResult<Vec<u8>> {
+    Err(error("Fixed Blender tools currently require macOS."))
+}
+
+async fn capture(pipe: impl tokio::io::AsyncRead + Unpin) -> StudioResult<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.take(65537).read_to_end(&mut bytes).await.map_err(io)?;
+    if bytes.len() > 65536 {
+        Err(error("Blender exceeded its 64 KiB output limit."))
+    } else {
+        Ok(bytes)
+    }
+}
+pub(super) async fn process(
+    engine: &Path,
+    job: &Path,
+    args: &[&str],
+    seconds: u64,
+    check: &(dyn Fn() -> StudioResult<()> + Send + Sync),
+) -> StudioResult<Vec<u8>> {
+    check()?;
+    let mut command = cadre_process::tokio_command(engine);
+    command
+        .args(args)
+        .current_dir(job)
+        .env_clear()
+        .env("HOME", job)
+        .env("TMPDIR", job)
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("BLENDER_USER_RESOURCES", job.join("resources"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    let mut child = command.spawn().map_err(io)?;
+    let out = capture(child.stdout.take().unwrap());
+    let err = capture(child.stderr.take().unwrap());
+    let consume = async { tokio::try_join!(out, err) };
+    tokio::pin!(consume);
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let output = loop {
+        tokio::select! {
+            result = &mut consume => break result,
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {
+                if let Err(e) = check() { let _ = child.kill().await; return Err(e); }
+                if Instant::now() > deadline { let _ = child.kill().await; return Err(error("Blender exceeded its job time limit.")); }
+            }
+        }
+    };
+    let (out, _err) = match output {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = child.kill().await;
+            return Err(e);
+        }
+    };
+    // A process may close its output before exiting; waiting remains bounded and cancellable.
+    loop {
+        check().inspect_err(|_| {
+            let _ = child.start_kill();
+        })?;
+        if Instant::now() > deadline {
+            let _ = child.kill().await;
+            return Err(error("Blender exceeded its job time limit."));
+        }
+        if let Some(status) = child.try_wait().map_err(io)? {
+            return if status.success() {
+                Ok(out)
+            } else {
+                Err(error(
+                    "Blender failed. The original model was kept; no result was imported.",
+                ))
+            };
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+pub async fn probe(
+    engine: &Path,
+    scratch: &Path,
+    check: &(dyn Fn() -> StudioResult<()> + Send + Sync),
+) -> StudioResult<String> {
+    version(&process(engine, scratch, &["--version"], 5, check).await?)
+}
+#[cfg(unix)]
+pub async fn run(
+    engine: &Path,
+    scratch: &Path,
+    input: &[u8],
+    options: &Value,
+    check: &(dyn Fn() -> StudioResult<()> + Send + Sync),
+) -> StudioResult<(Vec<u8>, Vec<u8>, Value)> {
+    if HELPER.is_empty() {
+        return Err(error(
+            "This daemon was built without the Blender helper package.",
+        ));
+    }
+    validate(input)?;
+    std::fs::write(scratch.join("input.glb"), input).map_err(io)?;
+    std::fs::write(scratch.join("blender-tools.py"), HELPER).map_err(io)?;
+    std::fs::write(
+        scratch.join("request.json"),
+        serde_json::to_vec(options).map_err(io)?,
+    )
+    .map_err(io)?;
+    process(
+        engine,
+        scratch,
+        &[
+            "-b",
+            "--factory-startup",
+            "--disable-autoexec",
+            "-noaudio",
+            "--python-exit-code",
+            "1",
+            "--python",
+            "blender-tools.py",
+            "--",
+            "request.json",
+        ],
+        60,
+        check,
+    )
+    .await?;
+    fn bounded(path: &Path, limit: u64) -> StudioResult<Vec<u8>> {
+        use rustix::fs::{open, Mode, OFlags};
+        let fd = open(
+            path,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io)?;
+        let file = std::fs::File::from(fd);
+        if !file.metadata().map_err(io)?.is_file() {
+            return Err(error("Blender returned a special file."));
+        }
+        let mut bytes = Vec::new();
+        file.take(limit + 1).read_to_end(&mut bytes).map_err(io)?;
+        if bytes.len() as u64 > limit {
+            return Err(error("Blender returned an oversized file."));
+        }
+        Ok(bytes)
+    }
+    let output = bounded(&scratch.join("output.glb"), LIMIT as u64)?;
+    validate(&output)?;
+    let thumbnail = bounded(&scratch.join("thumbnail.png"), 512 * 1024)?;
+    if thumbnail.len() < 24
+        || &thumbnail[..8] != b"\x89PNG\r\n\x1a\n"
+        || &thumbnail[12..16] != b"IHDR"
+        || u32::from_be_bytes(thumbnail[16..20].try_into().unwrap()) > 512
+        || u32::from_be_bytes(thumbnail[20..24].try_into().unwrap()) > 512
+    {
+        return Err(error("Blender returned an invalid thumbnail."));
+    }
+    let report: Value =
+        serde_json::from_slice(&bounded(&scratch.join("report.json"), 4096)?).map_err(io)?;
+    check()?;
+    Ok((output, thumbnail, report))
+}
+
+#[cfg(not(unix))]
+pub async fn run(
+    _: &Path,
+    _: &Path,
+    _: &[u8],
+    _: &Value,
+    _: &(dyn Fn() -> StudioResult<()> + Send + Sync),
+) -> StudioResult<(Vec<u8>, Vec<u8>, Value)> {
+    Err(error("Fixed Blender tools currently require macOS."))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    fn glb(document: Value) -> Vec<u8> {
+        let mut bytes = serde_json::to_vec(&document).unwrap();
+        while !bytes.len().is_multiple_of(4) {
+            bytes.push(b' ');
+        }
+        let mut out = b"glTF".to_vec();
+        out.extend(2u32.to_le_bytes());
+        out.extend(((bytes.len() + 20) as u32).to_le_bytes());
+        out.extend((bytes.len() as u32).to_le_bytes());
+        out.extend(0x4e4f534au32.to_le_bytes());
+        out.extend(bytes);
+        out
+    }
+    #[test]
+    fn staged_helper_matches_the_exact_plugin_source() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins/3d-previewer/blender-tools.py");
+        match std::fs::read_to_string(source) {
+            Ok(script) => assert_eq!(HELPER, script, "Rebuild after changing the plugin helper."),
+            Err(_) => {
+                assert!(HELPER.is_empty());
+                eprintln!(
+                    "SKIPPED helper comparison: plugins/ was not checked out; no helper was checked."
+                );
+            }
+        }
+    }
+    fn static_model() -> Vec<u8> {
+        glb(json!({"asset":{"version":"2.0"},"nodes":[{"mesh":0}],"meshes":[{"primitives":[{}]}]}))
+    }
+    #[test]
+    fn refuses_external_animated_rigged_and_extended_inputs() {
+        validate(&static_model()).unwrap();
+        for (key, value) in [
+            ("buffers", json!([{"uri":"https://example.com/private"}])),
+            ("skins", json!([{}])),
+            (
+                "meshes",
+                json!([{"primitives":[{"targets":[{"POSITION":0}]}]}]),
+            ),
+            ("animations", json!([{}])),
+            ("extensionsUsed", json!(["KHR_draco_mesh_compression"])),
+        ] {
+            let mut doc = json!({"asset":{"version":"2.0"},"meshes":[{}]});
+            doc[key] = value;
+            assert!(validate(&glb(doc)).is_err(), "{key}");
+        }
+        let mut bad = static_model();
+        bad[8] = 0;
+        assert!(validate(&bad).is_err());
+    }
+    #[test]
+    fn options_are_fixed_and_numeric() {
+        assert!(options(&json!({"operation":"script","script":"os.system(...)"})).is_err());
+        assert!(options(&json!({"operation":"simplify","triangles":11})).is_err());
+        assert!(options(&json!({"operation":"fit","height":1,"turn":45})).is_err());
+        assert_eq!(
+            options(&json!({"operation":"repair","script":"ignored"})).unwrap(),
+            json!({"operation":"repair"})
+        );
+        assert_eq!(
+            options(&json!({"operation":"fit","height":1,"turn":90})).unwrap()["turn"],
+            90
+        );
+        assert!(version(b"Blender 4.2.0\nBuild foo").is_ok());
+        assert!(version(b"Blender 5.2.1\n").is_ok());
+        assert!(version(b"Blender 4.1.9\n").is_err());
+        assert!(version(b"Blender 6.0.0\n").is_err());
+        assert!(version(b"Blender 5.invalid\n").is_err());
+    }
+    #[test]
+    fn snapshots_refuse_links_traversal_and_special_files() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("assets")).unwrap();
+        std::fs::write(root.path().join("assets/a.glb"), static_model()).unwrap();
+        assert_eq!(
+            snapshot(root.path(), "assets/a.glb").unwrap(),
+            static_model()
+        );
+        symlink(
+            root.path().join("assets/a.glb"),
+            root.path().join("assets/link.glb"),
+        )
+        .unwrap();
+        assert!(snapshot(root.path(), "assets/link.glb").is_err());
+        symlink(outside.path(), root.path().join("assets/out")).unwrap();
+        assert!(snapshot(root.path(), "assets/out/a.glb").is_err());
+        assert!(snapshot(root.path(), "assets/../assets/a.glb").is_err());
+        assert!(snapshot(root.path(), "/assets/a.glb").is_err());
+    }
+    fn fake(folder: &Path, program: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = folder.join("Blender");
+        std::fs::write(&path, format!("#!/usr/bin/python3\n{program}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+    #[tokio::test]
+    async fn fixed_job_uses_a_private_snapshot_and_scrubbed_environment() {
+        let root = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        // Apple's /usr/bin/python3 launcher adds SDK/locale variables after env_clear.
+        let engine = fake(
+            root.path(),
+            "import sys,os,json,shutil\nif '--version' in sys.argv:\n print('Blender 4.5.0');sys.exit(0)\nassert '--factory-startup' in sys.argv and '--disable-autoexec' in sys.argv\nassert os.path.realpath(os.environ.get('HOME')) == os.getcwd()\nassert set(os.environ) <= {'HOME','TMPDIR','PATH','BLENDER_USER_RESOURCES','LC_CTYPE','__CF_USER_TEXT_ENCODING','SDKROOT','CPATH','LIBRARY_PATH','MANPATH'}\nassert json.load(open('request.json')) == {'operation':'repair'}\nshutil.copyfile('input.glb','output.glb')\nopen('thumbnail.png','wb').write(__import__('base64').b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='))\njson.dump({'before':{'height':1},'after':{'height':1}},open('report.json','w'))",
+        );
+        assert_eq!(
+            probe(&engine, scratch.path(), &|| Ok(())).await.unwrap(),
+            "Blender 4.5.0"
+        );
+        let (output, _, _) = run(
+            &engine,
+            scratch.path(),
+            &static_model(),
+            &options(&json!({"operation":"repair"})).unwrap(),
+            &|| Ok(()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(output, static_model());
+    }
+    #[tokio::test]
+    async fn process_output_and_cancellation_are_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let engine = fake(root.path(), "print('x'*70000)");
+        assert!(process(&engine, scratch.path(), &[], 2, &|| Ok(()))
+            .await
+            .unwrap_err()
+            .message
+            .contains("output limit"));
+        let engine = fake(root.path(), "import time\ntime.sleep(10)");
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let check = || {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 2 {
+                Err(error("cancelled"))
+            } else {
+                Ok(())
+            }
+        };
+        let start = Instant::now();
+        assert!(process(&engine, scratch.path(), &[], 2, &check)
+            .await
+            .unwrap_err()
+            .message
+            .contains("cancelled"));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+}

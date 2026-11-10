@@ -115,11 +115,13 @@ export class EvidenceRepository {
         const newHashes = new Set(document?.attachments.map((receipt) => receipt.image.sha256));
         const hashes = new Set([...oldHashes, ...newHashes]);
         const loaded = new Map<string, StoredBlob | undefined>();
-        let usage: number;
-        let pending = hashes.size + 1;
+        let usage: number, sequence: number;
+        let pending = hashes.size + 2;
         const ready = () => {
           if (--pending !== 0) return;
-          const revision = expectedRevision + 1;
+          // A fixed-size database sequence survives deletion without accumulating tombstones.
+          const revision = Math.max(sequence, expectedRevision) + 1;
+          checkedRevision(revision);
           let nextUsage = usage - (previous?.charge ?? 0) + (document ? docCharge(document, revision) : 0);
           for (const hash of hashes) {
             const existing = loaded.get(hash);
@@ -142,6 +144,7 @@ export class EvidenceRepository {
           if (!Number.isSafeInteger(nextUsage) || nextUsage < 0) throw new EvidenceError("invalid", "Invalid evidence quota accounting");
           if (nextUsage > this.quota) throw new EvidenceError("quota", "Saved evidence storage is full");
           stats.put(nextUsage, "usage");
+          stats.put(revision, "revision");
           if (document) {
             const saved: StoredDocument = { document, revision, charge: docCharge(document, revision) };
             documents.put(saved, [scope, id]);
@@ -159,6 +162,12 @@ export class EvidenceRepository {
         getUsage.onsuccess = () => guard(() => {
           usage = getUsage.result as number;
           if (!Number.isSafeInteger(usage) || usage < 0) throw new EvidenceError("invalid", "Invalid evidence usage record");
+          ready();
+        });
+        const getRevision = stats.get("revision");
+        getRevision.onsuccess = () => guard(() => {
+          sequence = getRevision.result === undefined ? 0 : getRevision.result as number;
+          checkedRevision(sequence);
           ready();
         });
       });

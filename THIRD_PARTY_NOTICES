@@ -860,11 +860,12 @@ that crate's copyright notice in place of the template's.
 - **webpki-root-certs 1.0.11** — `CDLA-Permissive-2.0`; in the desktop app — (no copyright line in its licence files; authors: none listed)
 - **webpki-roots 1.0.11** — `CDLA-Permissive-2.0`; in `cadre`; in the desktop app — (no copyright line in its licence files; authors: none listed)
 
-### Under ISC (5 crates)
+### Under ISC (6 crates)
 
 - **inotify 0.11.5** — `ISC`; in `cadre` — Copyright (c) Hanno Braun and contributors
 - **inotify-sys 0.1.8** — `ISC`; in `cadre` — Copyright (c) Hanno Braun and contributors
 - **libloading 0.7.4** — `ISC`; in the desktop app — Copyright © 2015, Simonas Kazlauskas
+- **libloading 0.8.9** — `ISC`; in `cadre` — Copyright © 2015, Simonas Kazlauskas
 - **rustls-webpki 0.103.16** — `ISC`; in `cadre`; in the desktop app — Copyright 2015 Brian Smith.
 - **untrusted 0.9.0** — `ISC`; in `cadre`; in the desktop app — Copyright 2015-2016 Brian Smith.
 
@@ -1023,6 +1024,7 @@ that crate's copyright notice in place of the template's.
 - **errno 0.3.14** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2014 Chris Wong
 - **event-listener 5.4.2** — `Apache-2.0 OR MIT`; in `cadre`; in the desktop app — (no copyright line in its licence files; authors: Stjepan Glavina <stjepang@gmail.com>, John Nunley <dev@notgull.net>)
 - **event-listener-strategy 0.5.4** — `Apache-2.0 OR MIT`; in `cadre`; in the desktop app — (no copyright line in its licence files; authors: John Nunley <dev@notgull.net>)
+- **exacl 0.13.0** — `MIT`; in `cadre` — Copyright (c) 2020-2026 William W. Fisher
 - **fallible-iterator 0.3.0** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2015 The rust-openssl-verify Developers
 - **fallible-streaming-iterator 0.1.9** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2016 The fallible-streaming-iterator Developers
 - **fastrand 2.4.1** — `Apache-2.0 OR MIT`; in the desktop app — (no copyright line in its licence files; authors: Stjepan Glavina <stjepang@gmail.com>)
@@ -1580,9 +1582,10 @@ that crate's copyright notice in place of the template's.
 - **zvariant_derive 5.14.0** — `MIT`; build-time only for the desktop app — Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 - **zvariant_utils 4.0.0** — `MIT`; in the desktop app — (no copyright line in its licence files; authors: Zeeshan Ali Khan <zeeshanak@gnome.org>, turbocooler <turbocooler@cocaine.ninja>)
 
-### Under MIT AND Unicode-3.0 (1 crate)
+### Under MIT AND Unicode-3.0 (2 crates)
 
 - **unicode-ident 1.0.24** — `(MIT OR Apache-2.0) AND Unicode-3.0`; in `cadre`; in the desktop app — Copyright © 1991-2023 Unicode, Inc.
+- **unicode-normalization 0.1.26** — `(MIT OR Apache-2.0) AND Unicode-3.0`; in `cadre` — Copyright (c) 2015 The Rust Project Developers; Copyright © 1991-2023 Unicode, Inc.
 
 ### Under Unicode-3.0 (32 crates)
 

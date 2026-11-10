@@ -46,6 +46,7 @@ export interface DraftAttachment {
   name: string;
   /** `"image"` or `"file"`, from the MIME type. Decides which glyph the chip wears. */
   type: PendingAttachment["type"];
+  file?: File;
 }
 
 /** Why the paperclip is dead, or `undefined` when it is live. */
@@ -181,6 +182,7 @@ export function useDraftAttachments(deps: DraftAttachDeps): DraftAttachments {
       id: attachment.id,
       name: attachment.name,
       type: attachment.type,
+      file: attachment.file,
     })),
     blocker: deps.blocker ?? (adapter === undefined ? "unplaceable" : undefined),
     problem,

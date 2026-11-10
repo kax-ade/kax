@@ -1,0 +1,38 @@
+{
+  "pluginVersion": "0.1.8",
+  "runtimeCommit": "c4a9db62b9b7db3ecda1bf5079b9d583f236a30a",
+  "pluginCommit": "79921b7e959a0e8ba56fbf950566af217b1047ac",
+  "parentCore": "97d59e6b7a7a3cafd9e5e6fcd659f4b067c74c83",
+  "parentPlugin": "b62ce5b4e865d8a705431aa5c129240a9f57a046",
+  "binarySha256": "0302fc90307b5002e5ef6320ee5e7144f2e37a5e45f5c73d5c07cb738237fb75",
+  "sourceRecency": "no Rust source newer than immutable binary",
+  "checks": {
+    "productionClientAndPluginBuild": "passed after parent integration",
+    "allProjectTypecheck": "passed",
+    "eslint": "passed",
+    "pluginVersionCheck": "one changed package, raised 0.1.6 to 0.1.8",
+    "hostAndNativeCases": 16,
+    "actualNativeRoster": {
+      "version": "0.1.8",
+      "enabled": true
+    },
+    "finalMetadataBrowser": {
+      "passed": 3,
+      "failed": 0,
+      "seconds": 11.2,
+      "workers": 2,
+      "retries": 0
+    }
+  },
+  "initialBuildFailure": "shared target dependency/source mismatch; protocol and daemon package artifacts cleaned, identical sources rebuilt successfully",
+  "initialFocusedInvocation": "extra pnpm separator caused full Vitest collection with default workers; interrupted, then explicit direct two-worker selection passed",
+  "browserRuntime": {
+    "passed": 1146,
+    "skipped": 5,
+    "failed": 0,
+    "minutes": 19.8,
+    "workers": 2,
+    "retries": 0,
+    "titleFrameMs": 11.5
+  }
+}

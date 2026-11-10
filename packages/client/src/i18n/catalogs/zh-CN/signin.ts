@@ -1,5 +1,14 @@
 /** signin strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
 export const signin = {
+  clerk: {
+    checking: "正在检查登录方式……",
+    continue: "使用 AlayaLab 账号继续",
+    openBrowser: "打开浏览器",
+    waiting: "等待浏览器登录……",
+    failed: "登录未完成，请重试。",
+    unavailable: "登录方式暂时不可用，请重试。",
+    retry: "重试",
+  },
   dialog: {
     aria: "加入服务器",
     titleRelay: "加入服务器",

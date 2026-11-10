@@ -1,0 +1,31 @@
+   Compiling cadred v0.2.25 (/Users/liu/gear/wt/zero-build-landing-repair/crates/cadred)
+warning: function `parents` is never used
+  --> cadred/src/build_execution/landing_repair.rs:57:10
+   |
+57 | async fn parents(root: &Path, commit: &str) -> Result<Vec<String>> {
+   |          ^^^^^^^
+   |
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `cadred` (lib test) generated 1 warning
+    Finished `test` profile [unoptimized] target(s) in 19.36s
+     Running unittests src/lib.rs (/Users/liu/gear/wt/zero-reply-commands/crates/target/debug/deps/cadred-d6fa42464c85f0d2)
+
+running 1 test
+test build_execution::router::tests::landing_repair_merges_newer_owner_work_then_requires_fresh_checks_and_explicit_landing ... FAILED
+
+failures:
+
+---- build_execution::router::tests::landing_repair_merges_newer_owner_work_then_requires_fresh_checks_and_explicit_landing stdout ----
+
+thread 'build_execution::router::tests::landing_repair_merges_newer_owner_work_then_requires_fresh_checks_and_explicit_landing' (51072080) panicked at cadred/src/build_execution/router/tests.rs:1972:5:
+same tree cannot replace the retained exact two-parent merge
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    build_execution::router::tests::landing_repair_merges_newer_owner_work_then_requires_fresh_checks_and_explicit_landing
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1396 filtered out; finished in 10.13s
+
+error: test failed, to rerun pass `-p cadred --lib`

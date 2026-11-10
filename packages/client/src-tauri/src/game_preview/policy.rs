@@ -2,6 +2,144 @@ use serde::{Deserialize, Serialize};
 use tauri::Url;
 
 #[derive(Debug, Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ControlCommand {
+    Pause {
+        schema_revision: String,
+        paused: bool,
+    },
+    Rate {
+        schema_revision: String,
+        rate: u8,
+    },
+    Start {
+        schema_revision: String,
+        start_id: String,
+        seed: u32,
+    },
+    Reset {
+        schema_revision: String,
+        seed: u32,
+        clear_runtime_saves: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        save_scope: Option<SaveScope>,
+    },
+    SetValues {
+        schema_revision: String,
+        changes: Vec<ValueChange>,
+    },
+}
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveScope {
+    pub id: String,
+    pub revision: String,
+}
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValueChange {
+    pub id: String,
+    pub value: serde_json::Value,
+}
+fn control_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+impl ControlCommand {
+    pub fn checked_json(&self) -> Result<serde_json::Value, String> {
+        let schema = match self {
+            Self::Pause {
+                schema_revision, ..
+            }
+            | Self::Rate {
+                schema_revision, ..
+            }
+            | Self::Start {
+                schema_revision, ..
+            }
+            | Self::Reset {
+                schema_revision, ..
+            }
+            | Self::SetValues {
+                schema_revision, ..
+            } => schema_revision,
+        };
+        if !control_id(schema) {
+            return Err("Invalid Live schema revision".into());
+        }
+        match self {
+            Self::Rate { rate, .. } if ![1, 2, 4].contains(rate) => {
+                return Err("Unsupported simulation rate".into())
+            }
+            Self::Start { start_id, .. } if !control_id(start_id) => {
+                return Err("Invalid named start".into())
+            }
+            Self::Reset {
+                clear_runtime_saves,
+                save_scope,
+                ..
+            } => {
+                if *clear_runtime_saves != save_scope.is_some()
+                    || save_scope
+                        .as_ref()
+                        .is_some_and(|scope| !control_id(&scope.id) || !control_id(&scope.revision))
+                {
+                    return Err("Confirm the exact runtime save scope".into());
+                }
+            }
+            Self::SetValues { changes, .. } => {
+                let mut ids = std::collections::HashSet::new();
+                if changes.is_empty()
+                    || changes.len() > 32
+                    || changes.iter().any(|change| {
+                        !control_id(&change.id)
+                            || !ids.insert(&change.id)
+                            || !(change.value.is_boolean()
+                                || change
+                                    .value
+                                    .as_f64()
+                                    .is_some_and(|n| n.is_finite() && n.abs() <= 1e9)
+                                || change.value.as_str().is_some_and(|s| {
+                                    !s.is_empty() && s.len() <= 640 && !s.contains('\0')
+                                }))
+                    })
+                {
+                    return Err("Invalid Live value changes".into());
+                }
+            }
+            _ => {}
+        }
+        serde_json::to_value(self).map_err(|_| "Invalid Live control".into())
+    }
+}
+#[cfg(target_os = "macos")]
+pub fn controls_script(request: &serde_json::Value) -> String {
+    include_str!("controls.js").replace("__CADRE_CONTROL_REQUEST__", &request.to_string())
+}
+pub fn next_control_sequence(own: &mut u32, last: u64) -> Result<u32, String> {
+    let last = u32::try_from(last)
+        .ok()
+        .filter(|last| *last <= 0x7fff_ffff)
+        .ok_or("Invalid Live sequence")?;
+    let next = (*own)
+        .max(last)
+        .checked_add(1)
+        .filter(|next| *next <= 0x7fff_ffff)
+        .ok_or("Play a fresh run before sending more Live commands")?;
+    *own = next;
+    Ok(next)
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum InputAction {
     Key {
@@ -16,7 +154,7 @@ pub enum InputAction {
     },
     Reset {},
 }
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PointerPhase {
     Down,
@@ -31,7 +169,7 @@ pub fn input_script(actions: &[InputAction]) -> Result<String, String> {
     for action in actions {
         match action {
             InputAction::Key { key, .. }
-                if !matches!(
+                if !(matches!(
                     key.as_str(),
                     "ArrowUp"
                         | "ArrowDown"
@@ -40,7 +178,7 @@ pub fn input_script(actions: &[InputAction]) -> Result<String, String> {
                         | "Enter"
                         | "Escape"
                         | "Space"
-                ) && !(key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric()) =>
+                ) || key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric()) =>
             {
                 return Err("Unsupported game key".into())
             }
@@ -58,6 +196,103 @@ pub fn input_script(actions: &[InputAction]) -> Result<String, String> {
     }
     let json = serde_json::to_string(actions).map_err(|_| "Invalid game input")?;
     Ok(include_str!("input.js").replace("__CADRE_ACTIONS__", &json))
+}
+
+/// A bounded user-input tape captured by the native preview.  Timestamps are
+/// informational: replay preserves event order, but never claims deterministic
+/// timing or trusted game state.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum RecordedInput {
+    Key {
+        at_ms: u32,
+        key: String,
+        pressed: bool,
+    },
+    Pointer {
+        at_ms: u32,
+        phase: PointerPhase,
+        x: f64,
+        y: f64,
+        button: u8,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InputRecording {
+    pub schema_version: u8,
+    pub duration_ms: u32,
+    pub complete: bool,
+    pub events: Vec<RecordedInput>,
+}
+
+impl InputRecording {
+    pub fn checked_json(&self) -> Result<serde_json::Value, String> {
+        if self.schema_version != 1
+            || self.duration_ms > 10_000
+            || self.events.is_empty()
+            || self.events.len() > 256
+        {
+            return Err("Invalid input recording bounds".into());
+        }
+        let mut previous = 0;
+        for event in &self.events {
+            let at = match event {
+                RecordedInput::Key { at_ms, key, .. } => {
+                    if !matches!(
+                        key.as_str(),
+                        "ArrowUp"
+                            | "ArrowDown"
+                            | "ArrowLeft"
+                            | "ArrowRight"
+                            | "Enter"
+                            | "Escape"
+                            | "Space"
+                    ) && !(key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
+                    {
+                        return Err("Unsupported recorded game key".into());
+                    }
+                    *at_ms
+                }
+                RecordedInput::Pointer {
+                    at_ms,
+                    x,
+                    y,
+                    button,
+                    ..
+                } => {
+                    if !x.is_finite()
+                        || !y.is_finite()
+                        || !(0. ..=1.).contains(x)
+                        || !(0. ..=1.).contains(y)
+                        || *button > 2
+                    {
+                        return Err("Invalid recorded game pointer".into());
+                    }
+                    *at_ms
+                }
+            };
+            if at > self.duration_ms || at < previous {
+                return Err("Recorded input timestamps are out of order".into());
+            }
+            previous = at;
+        }
+        let value = serde_json::to_value(self).map_err(|_| "Invalid input recording")?;
+        if serde_json::to_vec(&value)
+            .map_err(|_| "Invalid input recording")?
+            .len()
+            > 64 * 1024
+        {
+            return Err("Input recording is too large".into());
+        }
+        Ok(value)
+    }
+}
+
+pub fn recording_replay_script(recording: &InputRecording) -> Result<String, String> {
+    let json = recording.checked_json()?.to_string();
+    Ok(include_str!("recording-replay.js").replace("__CADRE_RECORDING__", &json))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -125,6 +360,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_control_sequences_cover_own_attempts_and_game_attempts_without_wrap() {
+        let mut own = 0;
+        assert_eq!(next_control_sequence(&mut own, 8).unwrap(), 9);
+        assert_eq!(next_control_sequence(&mut own, 0).unwrap(), 10);
+        assert_eq!(next_control_sequence(&mut own, 20).unwrap(), 21);
+        assert!(next_control_sequence(&mut own, u64::MAX).is_err());
+        assert!(next_control_sequence(&mut own, 0x7fff_ffff).is_err());
+        own = 0x7fff_ffff;
+        assert!(next_control_sequence(&mut own, 0).is_err());
+    }
+
+    #[test]
+    fn live_controls_are_closed_bounded_and_do_not_accept_frame_sequences() {
+        let good = [
+            serde_json::json!({"kind":"pause","schemaRevision":"schema-1","paused":true}),
+            serde_json::json!({"kind":"rate","schemaRevision":"schema-1","rate":4}),
+            serde_json::json!({"kind":"start","schemaRevision":"schema-1","startId":"finish","seed":4294967295u32}),
+            serde_json::json!({"kind":"reset","schemaRevision":"schema-1","seed":42,"clearRuntimeSaves":false}),
+            serde_json::json!({"kind":"reset","schemaRevision":"schema-1","seed":42,"clearRuntimeSaves":true,"saveScope":{"id":"sample","revision":"v1"}}),
+            serde_json::json!({"kind":"setValues","schemaRevision":"schema-1","changes":[{"id":"speed","value":2.5}]}),
+        ];
+        for value in good {
+            let command: ControlCommand = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(command.checked_json().unwrap(), value);
+            for field in ["sequence", "commandId", "script"] {
+                let mut forged = value.clone();
+                forged[field] = serde_json::json!("frame-chosen");
+                assert!(serde_json::from_value::<ControlCommand>(forged).is_err());
+            }
+        }
+        let bad = [
+            serde_json::json!({"kind":"rate","schemaRevision":"schema-1","rate":8}),
+            serde_json::json!({"kind":"pause","schemaRevision":"bad/revision","paused":true}),
+            serde_json::json!({"kind":"reset","schemaRevision":"schema-1","seed":42,"clearRuntimeSaves":true}),
+            serde_json::json!({"kind":"setValues","schemaRevision":"schema-1","changes":[{"id":"speed","value":2},{"id":"speed","value":3}]}),
+            serde_json::json!({"kind":"setValues","schemaRevision":"schema-1","changes":[{"id":"speed","value":{}}]}),
+        ];
+        for value in bad {
+            assert!(serde_json::from_value::<ControlCommand>(value)
+                .unwrap()
+                .checked_json()
+                .is_err());
+        }
+    }
+
+    #[test]
     fn only_the_frozen_loopback_entry_and_fragments_can_navigate() {
         let entry = frozen_entry("http://127.0.0.1:17498/secret/build/index.html").unwrap();
         for target in [
@@ -183,6 +464,72 @@ mod tests {
             serde_json::json!({"kind":"reset","script":"forged()"})
         )
         .is_err());
+    }
+
+    #[test]
+    fn input_recordings_are_ordered_bounded_and_code_free() {
+        let recording = InputRecording {
+            schema_version: 1,
+            duration_ms: 100,
+            complete: true,
+            events: vec![
+                RecordedInput::Key {
+                    at_ms: 10,
+                    key: "ArrowLeft".into(),
+                    pressed: true,
+                },
+                RecordedInput::Pointer {
+                    at_ms: 50,
+                    phase: PointerPhase::Up,
+                    x: 0.25,
+                    y: 0.75,
+                    button: 0,
+                },
+            ],
+        };
+        let script = recording_replay_script(&recording).unwrap();
+        assert!(!script.contains("__CADRE_RECORDING__"));
+        assert!(script.contains("ArrowLeft"));
+        for value in [
+            InputRecording {
+                duration_ms: 10_001,
+                ..recording.clone()
+            },
+            InputRecording {
+                events: vec![],
+                ..recording.clone()
+            },
+            InputRecording {
+                events: vec![RecordedInput::Key {
+                    at_ms: 101,
+                    key: "a".into(),
+                    pressed: true,
+                }],
+                ..recording.clone()
+            },
+            InputRecording {
+                events: vec![RecordedInput::Key {
+                    at_ms: 2,
+                    key: "x');attack()".into(),
+                    pressed: true,
+                }],
+                ..recording.clone()
+            },
+        ] {
+            assert!(value.checked_json().is_err());
+        }
+        let too_many = InputRecording {
+            events: (0..257)
+                .map(|at_ms| RecordedInput::Key {
+                    at_ms,
+                    key: "a".into(),
+                    pressed: true,
+                })
+                .collect(),
+            duration_ms: 10_000,
+            ..recording
+        };
+        assert!(too_many.checked_json().is_err());
     }
 
     #[test]

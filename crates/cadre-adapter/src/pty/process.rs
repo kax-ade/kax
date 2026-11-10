@@ -280,6 +280,9 @@ pub struct PtyHandle {
     killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
     exit: tokio::sync::watch::Receiver<Option<PtyExit>>,
     exited: Arc<AtomicBool>,
+    reap_gate: Arc<Mutex<()>>,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    retain_pid_until_reader: bool,
 }
 
 impl PtyHandle {
@@ -316,8 +319,32 @@ impl PtyHandle {
         self.exit.clone()
     }
 
+    /// Signal a command group while the child PID is still owned and cannot be recycled.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn kill_command_group(&self) {
+        let _reap = self
+            .reap_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.retain_pid_until_reader || self.exited.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(pid) = i32::try_from(self.channel.pid())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            // spawn_command creates a new session/group. The unreaped child reserves its PID;
+            // waitid(NOWAIT) and this gate prevent the reaper freeing it before killpg returns.
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+    }
+
     /// Kill the child. Idempotent, and a no-op once it has exited.
     pub fn kill(&self) {
+        let _reap = self
+            .reap_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.exited.load(Ordering::SeqCst) {
             return;
         }
@@ -333,7 +360,7 @@ impl PtyHandle {
 
 /// The channel half: what the daemon hands to viewers.
 pub struct PtyProcess {
-    master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
+    master: Mutex<Option<Box<dyn portable_pty::MasterPty + Send>>>,
     /// Shared with the reader thread, which needs it for [`ANSWER_STARTUP_DSR`].
     writer: Arc<Mutex<Box<dyn std::io::Write + Send>>>,
     listeners: Listeners,
@@ -356,6 +383,8 @@ pub struct PtyProcess {
     rows: AtomicU16,
     paused: Arc<(Mutex<bool>, Condvar)>,
     exited: Arc<AtomicBool>,
+    /// Closing the console must drain even when wait failed and the child is still killable.
+    reader_closing: AtomicBool,
     pid: u32,
 }
 
@@ -371,6 +400,12 @@ impl std::fmt::Debug for PtyProcess {
 }
 
 impl PtyProcess {
+    #[cfg(any(windows, test))]
+    fn resume_for_close(&self) {
+        self.reader_closing.store(true, Ordering::SeqCst);
+        self.resume();
+    }
+
     /// Register a listener for live output only.
     fn on_live_data_arc(&self, id: u64, listener: Listener) -> Subscription {
         self.listeners
@@ -466,9 +501,13 @@ impl PtyChannel for PtyProcess {
 
     fn pause(&self) -> bool {
         let (lock, _) = &*self.paused;
-        *lock
+        let mut paused = lock
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.exited.load(Ordering::SeqCst) || self.reader_closing.load(Ordering::SeqCst) {
+            return false;
+        }
+        *paused = true;
         true
     }
 
@@ -489,6 +528,9 @@ impl PtyChannel for PtyProcess {
             .master
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(master) = master.as_ref() else {
+            return false;
+        };
         // A resize of a PTY whose child has just gone fails on some platforms. The terminal is
         // ending either way, and a failed resize is not a reason to take the caller down with it.
         if master
@@ -559,6 +601,26 @@ fn without_first(haystack: &[u8], needle: &[u8]) -> Option<Vec<u8>> {
 /// [`crate::pty::ClaudePtyAdapter::start`] has an approval token live at this point and retires it
 /// on failure.
 pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error> {
+    spawn_pty_inner(options, false)
+}
+
+/// Reply commands retain the child identity until all terminal output has drained.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub(crate) fn spawn_command_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error> {
+    spawn_pty_inner(options, true)
+}
+
+fn spawn_pty_inner(
+    options: &SpawnPtyOptions,
+    retain_pid_until_reader: bool,
+) -> Result<PtyHandle, std::io::Error> {
+    #[cfg(windows)]
+    if cadre_process::sandbox::enabled() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "the Windows sandbox runtime does not preserve PTY terminal handles; use a stdio adapter (SDK or ACP)",
+        ));
+    }
     if let Some(refusal) = batch_shim_refusal(&options.file, Platform::host()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -576,7 +638,19 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
         .openpty(size)
         .map_err(|e| std::io::Error::other(e.to_string()))?;
 
-    let mut cmd = CommandBuilder::new(&options.file);
+    let cwd = (!options.cwd.is_empty()).then(|| std::path::Path::new(&options.cwd));
+    let mut policy = cadre_process::sandbox::Policy::for_cwd(cwd);
+    policy.forward_env = options
+        .env
+        .as_ref()
+        .map(|env| env.keys().cloned().collect())
+        .unwrap_or_default();
+    let parts = cadre_process::sandbox::command_parts(&options.file, policy)
+        .map_err(std::io::Error::other)?;
+    let mut cmd = CommandBuilder::new(&parts.program);
+    for arg in parts.args {
+        cmd.arg(arg);
+    }
     for arg in &options.args {
         cmd.arg(arg);
     }
@@ -625,7 +699,7 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
     let writer = Arc::new(Mutex::new(writer));
     let answering = Arc::clone(&writer);
     let process = Arc::new(PtyProcess {
-        master: Mutex::new(pair.master),
+        master: Mutex::new(Some(pair.master)),
         writer: Arc::clone(&writer),
         listeners: Arc::clone(&listeners),
         next_listener: AtomicU64::new(0),
@@ -635,6 +709,7 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
         rows: AtomicU16::new(options.rows),
         paused: Arc::clone(&paused),
         exited: Arc::clone(&exited),
+        reader_closing: AtomicBool::new(false),
         pid,
     });
 
@@ -642,6 +717,8 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
     // blocking `Read` with no async form on either platform — `spawn_blocking` would occupy a
     // runtime worker for the whole life of the terminal, which is the one thing that pool must not
     // be used for.
+    let reader_done = Arc::new((Mutex::new(false), Condvar::new()));
+    let read_finished = Arc::clone(&reader_done);
     let on_reader_end = options.on_reader_end.clone();
     std::thread::Builder::new()
         .name(format!("cadre-pty-read-{pid}"))
@@ -728,6 +805,13 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
                     }
                 }
             };
+            {
+                let (done, changed) = &*read_finished;
+                *done
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+                changed.notify_all();
+            }
             if let Some(sink) = on_reader_end {
                 sink.report(end);
             }
@@ -736,6 +820,10 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
 
     let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
     let reaped = Arc::clone(&exited);
+    let reap_gate = Arc::new(Mutex::new(()));
+    let reaper_gate = Arc::clone(&reap_gate);
+    #[cfg(windows)]
+    let command_terminal = retain_pid_until_reader.then(|| Arc::clone(&process));
     std::thread::Builder::new()
         .name(format!("cadre-pty-wait-{pid}"))
         .spawn(move || {
@@ -753,9 +841,85 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
             // exit is still published, because [`PtyHandle::wait`]'s callers must not hang on a
             // reaper that has stopped waiting; it is marked as CADRE's. (Raised by an independent
             // review.)
-            match child.wait() {
+            // Keep the command's PID reserved while descendants still hold its terminal open.
+            // After EOF, wait without reaping first: taking the gate before a blocking child.wait
+            // would prevent Stop when a running command closes stdout/stderr itself.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if retain_pid_until_reader {
+                let (done, changed) = &*reader_done;
+                let mut finished = done
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                while !*finished {
+                    finished = changed
+                        .wait(finished)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                drop(finished);
+                if let Some(pid) = i32::try_from(pid)
+                    .ok()
+                    .and_then(rustix::process::Pid::from_raw)
+                {
+                    loop {
+                        match rustix::process::waitid(
+                            rustix::process::WaitId::Pid(pid),
+                            rustix::process::WaitIdOptions::EXITED
+                                | rustix::process::WaitIdOptions::NOWAIT,
+                        ) {
+                            Err(rustix::io::Errno::INTR) => continue,
+                            Ok(_) => break,
+                            Err(error) => {
+                                // A failed identity-preserving wait must not license another signal.
+                                reaped.store(true, Ordering::SeqCst);
+                                let _ = exit_tx.send(Some(PtyExit::unknown(format!(
+                                    "waiting for reply command identity failed: {error}"
+                                ))));
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            // Windows retains native process handles rather than a Unix PID. Do not take a gate
+            // before its blocking wait: Stop must still be able to terminate the supervisor.
+            let _reap = (retain_pid_until_reader && !cfg!(windows)).then(|| {
+                reaper_gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if retain_pid_until_reader && !reaped.load(Ordering::SeqCst) {
+                if let Some(pid) = i32::try_from(pid)
+                    .ok()
+                    .and_then(rustix::process::Pid::from_raw)
+                {
+                    // The shell exited and its output drained; don't leave same-group jobs that
+                    // redirected their terminal descriptors running after the command completes.
+                    let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+                }
+            }
+            let status = child.wait();
+            if status.is_ok() {
+                reaped.store(true, Ordering::SeqCst);
+            }
+            #[cfg(windows)]
+            if let Some(terminal) = &command_terminal {
+                if status.is_err() {
+                    let _ = child.kill();
+                }
+                // ClosePseudoConsole must run while another thread drains its output;
+                // keeping the master alive until after reader EOF deadlocks on Windows.
+                // Resume backpressure before closing, and drop outside the resize lock.
+                terminal.resume_for_close();
+                let master = terminal
+                    .master
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
+                drop(master);
+            }
+            match status {
                 Ok(status) => {
-                    reaped.store(true, Ordering::SeqCst);
                     let _ = exit_tx.send(Some(PtyExit::child(status.exit_code())));
                 }
                 Err(error) => {
@@ -774,12 +938,39 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
         killer: Mutex::new(killer),
         exit: exit_rx,
         exited,
+        reap_gate,
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        retain_pid_until_reader,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_sandboxed_windows_pty_refuses_before_allocating_a_terminal() {
+        const PROBE: &str = "CADRE_TEST_SANDBOX_PTY";
+        if std::env::var_os(PROBE).is_none() {
+            use std::os::windows::process::CommandExt as _;
+            let mut command = cadre_process::command(std::env::current_exe().unwrap());
+            command.creation_flags(0x0800_0000);
+            let output = command.args([
+                "--exact", "pty::process::tests::a_sandboxed_windows_pty_refuses_before_allocating_a_terminal", "--nocapture",
+            ]).env(PROBE, "1").env("CADRE_SANDBOX", "on").output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let error = spawn_pty(&echo()).expect_err("sandboxed Windows PTY must refuse");
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("SDK or ACP"));
+    }
 
     /// The fence, asserted for **both** platforms from whichever one is running the suite: a
     /// `.cmd` handed to a PTY spawn on Windows is refused with the reason, and the same name on
@@ -1192,10 +1383,37 @@ mod tests {
     async fn pause_and_resume_are_offered_by_a_real_channel() {
         // Presence is the capability: a daemon that finds `pause` absent bounds its own buffer
         // instead. A real PTY has to answer yes, or every viewer falls back to buffering.
-        let handle = spawn_pty(&echo()).expect("a PTY and a shell");
+        let handle = spawn_pty(&waiting_for_input()).expect("a PTY and a shell");
         let channel = handle.channel();
         assert!(channel.pause());
         assert!(channel.resume());
         handle.kill();
+    }
+
+    fn waiting_for_input() -> SpawnPtyOptions {
+        let args = if cfg!(windows) {
+            vec!["/c".into(), "set /p cadre=".into()]
+        } else {
+            vec!["-c".into(), "read cadre".into()]
+        };
+        SpawnPtyOptions { args, ..echo() }
+    }
+
+    #[tokio::test]
+    async fn closing_a_console_rejects_new_pauses_without_retiring_a_live_child() {
+        let handle = spawn_pty(&waiting_for_input()).expect("a PTY and a shell");
+        assert!(handle.channel.pause());
+        // A wait failure starts console closure without proving the child has exited.
+        handle.channel.resume_for_close();
+        assert!(!handle.exited.load(Ordering::SeqCst));
+        assert!(
+            !handle.channel.pause(),
+            "ClosePseudoConsole must keep draining"
+        );
+        assert!(!*handle.channel.paused.0.lock().unwrap());
+        handle.kill();
+        tokio::time::timeout(std::time::Duration::from_secs(10), handle.wait())
+            .await
+            .expect("closure must leave a live child's held killer usable");
     }
 }

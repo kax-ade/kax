@@ -10,6 +10,7 @@ import (
 	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/identity"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
@@ -79,6 +80,10 @@ service's startup path, so the flip does not take it away. See internal/accounts
 
 // AccountRoutes is what the account surface needs. Nil in Config leaves the group unmounted.
 type AccountRoutes struct {
+	Clerk *clerk.Client
+	// ClerkOnly withdraws every local password acquisition route. Device-key
+	// authentication, refresh and machine enrollment remain CADRE's own flows.
+	ClerkOnly bool
 	// Verifier authenticates the caller on the three device routes. The other six are
 	// unauthenticated by design -- they are how a caller gets a token in the first place.
 	Verifier *auth.Verifier
@@ -180,7 +185,9 @@ func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
 	// rather than served-and-useless otherwise: a client that gets 501 here knows registration
 	// wants no proof, which is a thing it can act on, where an unsigned challenge would be a
 	// puzzle whose solution nothing checks. See altcha.go.
-	if len(routes.AltchaHMACKey) > 0 {
+	if routes.ClerkOnly {
+		mux.HandleFunc("GET /auth/altcha/challenge", localLoginDisabled)
+	} else if len(routes.AltchaHMACKey) > 0 {
 		mux.HandleFunc("GET /auth/altcha/challenge", handlers.altchaChallenge)
 	} else {
 		mux.HandleFunc("GET /auth/altcha/challenge", notServedHere)
@@ -194,6 +201,7 @@ func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
 	mux.Handle("GET /auth/devices", routes.Verifier.RequireUser(http.HandlerFunc(handlers.listDevices)))
 
 	registerAccountWrites(mux, routes)
+	registerClerk(mux, routes)
 	// The two profile-picture writes. Their own file, and their own registration, because their
 	// refusal set is different -- 413 for an oversized image is not something the seven account
 	// writes can produce. See avatar.go.
@@ -212,6 +220,8 @@ type accountHandlers struct {
 // authConfigResponse is `AuthConfigResponse`.
 type authConfigResponse struct {
 	EmailVerificationRequired bool `json:"emailVerificationRequired"`
+	LocalLoginEnabled         bool `json:"localLoginEnabled"`
+	ClerkEnabled              bool `json:"clerkEnabled"`
 }
 
 // authConfig serves `GET /auth/config`: whether this deployment verifies email, which a public
@@ -219,7 +229,12 @@ type authConfigResponse struct {
 // withhold address reclaim (#880), which needs mail and is inert without verification. Nothing in
 // it is secret -- `POST /auth/register` states the same fact to anyone who registers.
 func (h *accountHandlers) authConfig(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, authConfigResponse{EmailVerificationRequired: h.routes.RequireEmailVerification})
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, authConfigResponse{
+		EmailVerificationRequired: h.routes.RequireEmailVerification,
+		LocalLoginEnabled:         !h.routes.ClerkOnly,
+		ClerkEnabled:              h.routes.Clerk != nil,
+	})
 }
 
 // --- response bodies -------------------------------------------------------------------------

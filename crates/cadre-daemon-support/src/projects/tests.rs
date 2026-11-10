@@ -1874,6 +1874,27 @@ async fn adding_a_linked_worktree_registers_its_repository() {
     assert_eq!(registry.list().len(), 1);
 }
 
+#[tokio::test]
+async fn inspecting_a_linked_worktree_previews_add_root_without_registration() {
+    let base = TempDir::new("cadre-inspect-linked");
+    let repo = base.join("cadre");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let outside = base.join("cadre-sidebar");
+    linked_worktree(&repo, &outside, "cadre-sidebar");
+    let registry = filing_registry();
+    let preview = registry
+        .inspect_root(&outside.display().to_string())
+        .await
+        .unwrap();
+    assert_eq!(preview.detect.root, repo);
+    assert!(registry.list().is_empty());
+    let added = registry
+        .add("m1", &outside.display().to_string())
+        .await
+        .unwrap();
+    assert_eq!(added.path, preview.detect.root.display().to_string());
+}
+
 fn stored(id: &str, path: &Path, parent: Option<&str>) -> ProjectInfo {
     ProjectInfo {
         project_id: id.into(),

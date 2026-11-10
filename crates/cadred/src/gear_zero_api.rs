@@ -61,6 +61,7 @@ impl Client {
             server,
             "https://zero-staging.alayalab.ai"
                 | "https://zero.alayalab.ai"
+                | "https://gearzero.ai"
                 | "http://127.0.0.1:8082"
         ) && !preview
         {

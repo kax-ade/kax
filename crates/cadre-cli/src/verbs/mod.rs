@@ -37,6 +37,7 @@ pub mod machine_verb;
 pub mod pair;
 pub mod plugin_publish;
 pub mod plugin_verb;
+pub mod provider_accounts_verb;
 pub mod ps;
 pub mod ps_verb;
 pub mod recovery_key_verb;

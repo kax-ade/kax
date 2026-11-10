@@ -157,6 +157,9 @@ export interface PluginBridgeMethodRegistration {
    * {@link PluginEffectClass}.
    */
   effect?: PluginEffectClass;
+  /** Host custody observer from confirmation through handler settlement. Revocation permanently aborts the
+   * prompt, even if access later returns. The observer is disposed on every call outcome. */
+  observeConfirmation?: (identity: PluginBridgeIdentity, revoke: () => void) => () => void;
   /**
    * Validate and normalise `params` **before** any confirmation is raised, and hand the result to
    * both the confirmation and the handler in place of what the frame sent.
@@ -951,11 +954,14 @@ export class PluginBridgeSession {
    * The identity on the request is the **bridge's**, so the surface names the plugin the call really
    * came from; `params` rides along for display only and decides nothing.
    */
-  private async confirmCall(request: PluginBridgeCallRequest, params: unknown, effect: "confirm" | "gesture"): Promise<boolean> {
+  private async confirmCall(request: PluginBridgeCallRequest, params: unknown, effect: "confirm" | "gesture", custody?: AbortSignal): Promise<boolean> {
     if (this.confirm === undefined || this.disposed) return false;
     const abort = new AbortController();
     this.confirmAborts.add(abort);
+    const revoke = () => abort.abort();
+    custody?.addEventListener("abort", revoke, { once: true });
     try {
+      if (custody?.aborted) return false;
       /*
         **Raced against the abort, not merely handed it.** The signal is offered to the surface so a
         well-behaved one can close its dialog, but the bridge does not *depend* on the surface
@@ -985,6 +991,7 @@ export class PluginBridgeSession {
       // A surface that threw cannot have asked anybody, so the answer is no.
       return false;
     } finally {
+      custody?.removeEventListener("abort", revoke);
       this.confirmAborts.delete(abort);
     }
   }
@@ -1178,81 +1185,88 @@ export class PluginBridgeSession {
         return this.reject(request, error instanceof PluginBridgeRefusal ? error.message : PLUGIN_BRIDGE_GENERIC_FAILURE);
       }
     }
-    let confirmed = false;
-    if (effect === "confirm" || effect === "gesture") {
-      const granted = await this.confirmCall(request, params, effect);
-      if (!granted) return this.reject(request, PLUGIN_BRIDGE_CONFIRM_DENIED);
-      confirmed = true;
-      /*
-        Re-read the authorization **after** the wait, which the gate above could not do because it
-        runs synchronously before the handler. A person can walk away from a dialog while the
-        machine's role changes underneath it, and the earlier read is exactly the one that goes
-        stale -- the same argument `canWrite`'s own doc comment makes for reading live.
-      */
-      if (registration.requiresWrite && !this.canWrite()) return this.reject(request, "this machine is read-only for you");
-    }
-    /*
-      **The gap between the answer and the handler, closed.** `confirmCall` deletes its abort
-      controller in its `finally`, which runs a microtask before the awaiting continuation resumes
-      here — so a frame disposed in that window would be past {@link dispose}'s sweep and would still
-      reach the handler. A confirmation that outlived its authority must not run its effect, so this
-      re-reads the two facts `dispose` sets rather than relying on having been cancelled.
-    */
-    if (confirmed && (this.disposed || this.reloading)) return undefined;
-
-    let result: unknown;
+    const custody = new AbortController();
+    let stopObserving: (() => void) | undefined;
     try {
-      result = await registration.handler(params, this.identity, {
-        canWrite,
-        bytes: request.bytes === undefined ? undefined : new Uint8Array(request.bytes),
-        takeBlob: (blobId) => this.takeBlob(blobId),
-        registerCleanup: (cleanup) => this.registerCleanup(cleanup),
-      });
-    } catch (error) {
-      // Never the error's own text, and never `String(err)`: a rejection may carry a provider
-      // token, a filesystem path or a stack frame, and this crosses into a sandboxed iframe's
-      // postMessage payload -- exactly the boundary provider secrets must not cross. The one
-      // exception is a `PluginBridgeRefusal`, whose message is a host constant by contract.
-      return this.reject(request, error instanceof PluginBridgeRefusal ? error.message : PLUGIN_BRIDGE_GENERIC_FAILURE);
-    }
+      let confirmed = false;
+      if (effect === "confirm" || effect === "gesture") {
+        stopObserving = registration.observeConfirmation?.(this.identity, () => custody.abort());
+        const granted = await this.confirmCall(request, params, effect, custody.signal);
+        if (!granted) return this.reject(request, PLUGIN_BRIDGE_CONFIRM_DENIED);
+        confirmed = true;
+        /*
+          Re-read the authorization **after** the wait, which the gate above could not do because it
+          runs synchronously before the handler. A person can walk away from a dialog while the
+          machine's role changes underneath it, and the earlier read is exactly the one that goes
+          stale -- the same argument `canWrite`'s own doc comment makes for reading live.
+        */
+        if (registration.requiresWrite && !this.canWrite()) return this.reject(request, "this machine is read-only for you");
+      }
+      /*
+        **The gap between the answer and the handler, closed.** `confirmCall` deletes its abort
+        controller in its `finally`, which runs a microtask before the awaiting continuation resumes
+        here — so a frame disposed in that window would be past {@link dispose}'s sweep and would still
+        reach the handler. A confirmation that outlived its authority must not run its effect, so this
+        re-reads the two facts `dispose` sets rather than relying on having been cancelled.
+      */
+      if (confirmed && (this.disposed || this.reloading)) return undefined;
+      if (custody.signal.aborted) return this.reject(request, PLUGIN_BRIDGE_CONFIRM_DENIED);
 
-    // Disposed mid-flight (the pane closed, or the frame reloaded onto a fresh session): the
-    // authority this call was answered under is gone, so the answer goes nowhere.
-    if (this.disposed || this.reloading) return undefined;
+      let result: unknown;
+      try {
+        result = await registration.handler(params, this.identity, {
+          canWrite,
+          bytes: request.bytes === undefined ? undefined : new Uint8Array(request.bytes),
+          takeBlob: (blobId) => this.takeBlob(blobId),
+          registerCleanup: (cleanup) => this.registerCleanup(cleanup),
+        });
+      } catch (error) {
+        // Never the error's own text, and never `String(err)`: a rejection may carry a provider
+        // token, a filesystem path or a stack frame, and this crosses into a sandboxed iframe's
+        // postMessage payload -- exactly the boundary provider secrets must not cross. The one
+        // exception is a `PluginBridgeRefusal`, whose message is a host constant by contract.
+        return this.reject(request, error instanceof PluginBridgeRefusal ? error.message : PLUGIN_BRIDGE_GENERIC_FAILURE);
+      }
 
-    const outcome: PluginBridgeCallResult = {
-      type: "cadre-plugin-bridge.result",
-      nonce: request.nonce,
-      pluginId: request.pluginId,
-      contributionId: request.contributionId,
-      instanceId: request.instanceId,
-      machineId: request.machineId,
-      sessionId: request.sessionId,
-      workspacePath: request.workspacePath,
-      contextId: request.contextId,
-      result: undefined,
-    };
+      // Disposed mid-flight (the pane closed, or the frame reloaded onto a fresh session): the
+      // authority this call was answered under is gone, so the answer goes nowhere.
+      if (this.disposed || this.reloading) return undefined;
+      if (custody.signal.aborted) return this.reject(request, PLUGIN_BRIDGE_CONFIRM_DENIED);
 
-    // The binary answer, held to its own two bounds -- see `binaryResultPayload`. A failure here is
-    // the same generic refusal an over-size JSON result gets, for the same reason: the frame learns
-    // that its call did not produce an answer, and nothing about why.
-    if (isPluginBridgeBinaryResult(result)) {
-      const payload = binaryResultPayload(result);
-      if (payload === undefined) return this.reject(request, PLUGIN_BRIDGE_GENERIC_FAILURE);
-      return { ...outcome, result: payload, transfer: [payload.bytes] };
-    }
+      const outcome: PluginBridgeCallResult = {
+        type: "cadre-plugin-bridge.result",
+        nonce: request.nonce,
+        pluginId: request.pluginId,
+        contributionId: request.contributionId,
+        instanceId: request.instanceId,
+        machineId: request.machineId,
+        sessionId: request.sessionId,
+        workspacePath: request.workspacePath,
+        contextId: request.contextId,
+        result: undefined,
+      };
 
-    // A result is measured before it is posted for the same reason a request is: a handler that
-    // returns a whole asset library, or a cyclic object the port cannot carry, must fail as a
-    // refusal rather than as an unbounded frame or a thrown `postMessage`. The failure is the same
-    // generic string as a thrown handler, so the iframe cannot tell the two apart and learns
-    // nothing about the host's state from which one it got.
-    const resultBytes = jsonByteLength(result);
-    if (resultBytes === undefined || resultBytes > PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES) {
-      return this.reject(request, PLUGIN_BRIDGE_GENERIC_FAILURE);
-    }
+      // The binary answer, held to its own two bounds -- see `binaryResultPayload`. A failure here is
+      // the same generic refusal an over-size JSON result gets, for the same reason: the frame learns
+      // that its call did not produce an answer, and nothing about why.
+      if (isPluginBridgeBinaryResult(result)) {
+        const payload = binaryResultPayload(result);
+        if (payload === undefined) return this.reject(request, PLUGIN_BRIDGE_GENERIC_FAILURE);
+        return { ...outcome, result: payload, transfer: [payload.bytes] };
+      }
 
-    return { ...outcome, result };
+      // A result is measured before it is posted for the same reason a request is: a handler that
+      // returns a whole asset library, or a cyclic object the port cannot carry, must fail as a
+      // refusal rather than as an unbounded frame or a thrown `postMessage`. The failure is the same
+      // generic string as a thrown handler, so the iframe cannot tell the two apart and learns
+      // nothing about the host's state from which one it got.
+      const resultBytes = jsonByteLength(result);
+      if (resultBytes === undefined || resultBytes > PLUGIN_BRIDGE_MAX_PAYLOAD_BYTES) {
+        return this.reject(request, PLUGIN_BRIDGE_GENERIC_FAILURE);
+      }
+
+      return { ...outcome, result };
+    } finally { stopObserving?.(); }
   }
 
   /**

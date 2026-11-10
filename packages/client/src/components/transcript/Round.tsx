@@ -29,6 +29,8 @@ export interface RoundState {
   expanded: boolean;
   /** The round is still going, so its work is what the reader is here for. */
   running: boolean;
+  /** The round has a lifecycle edge that establishes completion. */
+  settled?: boolean;
   /**
    * The message holding the round's answer, or `undefined` when it ended on work.
    *
@@ -184,6 +186,7 @@ export function RoundBlock({
           // A headless round never folds, so its messages must not read a fold state at all.
           expanded: round.collapsible ? expanded : true,
           running,
+          settled,
           tailMessageId: round.tailMessageId,
           closingMessageId: round.closingMessageId,
           lastMessageId: round.messageIds[round.messageIds.length - 1],

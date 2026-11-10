@@ -1,4 +1,6 @@
-import { installSpotEvidenceFixture } from "./spotEvidenceFixture.js";
+import { installBlenderSaveCardsFixture } from "./blenderSaveCardsFixture.js";
+import { installGameAssetsFixture } from "./gameAssetsFixture.js";
+import { installGameDesignFixture } from "./gameDesignFixture.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
@@ -46,7 +48,6 @@ import { setPluginFrameLoaderForTest, type PluginFrameLoaderState } from "../wor
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installPluginDataFixture } from "./pluginDataFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
-import { installGamePreviewFixture } from "./gamePreviewFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installPerforceFixture } from "./perforceFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
@@ -55,6 +56,8 @@ import { PANEL_FIXTURE_PLUGIN_ID, panelFixture } from "./pluginPanelFixture.js";
 import { createRegistryClient } from "../plugins/registryClient.js";
 import { pluginDataRegistration, type PluginDataDeps } from "../plugins/pluginDataBridge.js";
 import type { PluginBridgeCallRequest } from "../workbench/pluginBridge.js";
+import { installGameLibraryFixture } from "./gameLibraryFixture.js";
+import { installGameIdeasFixture } from "./gameIdeasFixture.js";
 import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
@@ -2536,6 +2539,7 @@ const ENHANCEMENT_ON = {
   settings: { enabled: true, vendor: "claude" as const, model: "claude-sonnet-5", instruction: "Prefer numbered steps." },
   version: "v1",
   ready: true,
+  planReview: true,
 };
 
 /** The machine this window's scenarios run on, with the model list its provider advertised. */
@@ -2581,7 +2585,7 @@ function scenarioEnhancePrompt(delayMs: number): Controller["enhancePrompt"] {
   return (machineId, _draft, options) =>
     new Promise((resolve) => {
       const timer = setTimeout(() => {
-        resolve({ type: "prompt.enhance.result", machineId, requestId: "scenario", outcome: "ok", text: ENHANCED_PROMPT, vendor: "claude", model: "claude-sonnet-5" });
+        resolve({ type: "prompt.enhance.result", machineId, requestId: "scenario", outcome: "ok", text: options?.purpose === "plan" ? (_draft.includes("Requested revision:") ? "## Revised plan\n\n1. Test the parser.\n2. Implement the fix.\n3. Roll back if validation fails." : "## Proposed plan\n\nAssumption: the written task identifies the parser failure. No files have been inspected.\n\n" + Array.from({ length: 12 }, (_, i) => `${i + 1}. Add a regression case, make the smallest parser change, and verify the affected behavior.`).join("\n") + "\n\n### Validation\nRun focused parser tests and lint.\n\n### Risks\nConfirm ambiguous input formats before implementation.") : ENHANCED_PROMPT, ...(options?.purpose === "plan" ? { purpose: "plan" as const } : {}), vendor: "claude", model: "claude-sonnet-5" });
       }, delayMs);
       options?.signal?.addEventListener("abort", () => {
         clearTimeout(timer);
@@ -3444,7 +3448,11 @@ function WorkbenchBoot({
       }
       if (openPlugin) {
         const target = PLUGIN_OPEN_TARGETS[openPlugin === true ? "cadre.asset-studio" : openPlugin];
-        if (openPlugin === "cadre.gear-zero-assets") {
+        if (openPlugin === "cadre.game-design.assets" && store.getState().sessions.has("session-editor")) {
+          const { openPlugin: openCatalogue } = await import("../components/openPlugin.js");
+          await openCatalogue({store},{pluginId:"cadre.game-design",contributionId:"cadre.game-design.assets",title:"Game Assets"},
+            {machineId:WORKBENCH_PROJECT.machineId,workspacePath:WORKBENCH_PROJECT.path,sessionId:"session-editor"},{contextId:store.getState().active.contextId});
+        } else if (openPlugin === "cadre.gear-zero-assets") {
           const { openPlugin: openAssets } = await import("../components/openPlugin.js");
           await openAssets({ store }, { pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", title: target.title },
             { machineId: WORKBENCH_PROJECT.machineId, ...(store.getState().projects.size ? { workspacePath: WORKBENCH_PROJECT.path } : {}) });
@@ -4093,6 +4101,8 @@ function workbenchScenario(
     uiStudioEnabled?: boolean;
     /** With `pluginEnabled`, turn cadre.3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
+    modelActionsEnabled?: boolean;
+    blenderSaveCardsEnabled?: boolean;
     /**
      * With `pluginEnabled`, report the client-owned panel fixture too: one Summary-card section and
      * one right-panel view. It is the only package here that exercises the two panel kinds, because
@@ -4111,15 +4121,16 @@ function workbenchScenario(
      * being seen (#1103).
      */
     corePluginEnabled?: boolean;
-    spotEvidenceEnabled?: boolean;
-    gamePreviewEnabled?: boolean;
-    gamePreviewUnsupported?: boolean;
     godotPlayEnabled?: boolean;
     /** Enable the Perforce plugin and answer its service in the page (`perforceFixture.ts`). */
     perforceEnabled?: boolean;
     gearZeroSyncEnabled?: boolean;
     gearZeroHelpEnabled?: boolean;
     gearZeroAssetsEnabled?: boolean;
+    gameIdeasEnabled?: boolean;
+    gameLibraryEnabled?: boolean;
+    gameDesignEnabled?: boolean;
+    gameAssetsEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -4211,10 +4222,12 @@ function workbenchScenario(
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "cadre.zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "cadre.ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "cadre.3d-previewer")
-        || (options.gamePreviewEnabled === true && plugin.manifest.id === "cadre.game-preview")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
+        || ((options.gameDesignEnabled === true || options.gameAssetsEnabled === true) && plugin.manifest.id === "cadre.game-design")
+        || (options.gameLibraryEnabled === true && plugin.manifest.id === "cadre.game-library")
+        || (options.gameIdeasEnabled === true && plugin.manifest.id === "cadre.game-ideas")
         || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
         || (options.gitPanelEnabled === true && plugin.manifest.id === "cadre.git-panel")
         || (options.perforceEnabled === true && plugin.manifest.id === "cadre.perforce")
@@ -4238,12 +4251,14 @@ function workbenchScenario(
     if (options.corePluginEnabled === true) installPluginDataFixture(store);
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
-    const evidence = options.spotEvidenceEnabled ? installSpotEvidenceFixture(store) : undefined;
-    if (options.pbrEnabled) installThreeDPreviewerFixture(store, evidence);
-    if (options.gamePreviewEnabled) installGamePreviewFixture(options.gamePreviewUnsupported, evidence);
+    if (options.pbrEnabled) installThreeDPreviewerFixture(store, options.modelActionsEnabled);
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
+    if (options.gameDesignEnabled) installGameDesignFixture();
+    if (options.gameAssetsEnabled) installGameAssetsFixture(store, controller);
+    if (options.gameLibraryEnabled) installGameLibraryFixture(store);
+    if (options.gameIdeasEnabled) installGameIdeasFixture(store);
     if (options.perforceEnabled === true) {
       installPerforceFixture();
       // Offered only when installed; `seedPluginRoster` has already written the set on this path.
@@ -4321,6 +4336,7 @@ function workbenchScenario(
         : {}),
     });
   }
+  if(options.blenderSaveCardsEnabled) installBlenderSaveCardsFixture();
   // The project is what the workspace roots come from now, so every workbench
   // scenario seeds one - and the roots are what the `cadre://` provider is allowed
   // to read, so a shell with sessions and no project can open no file at all.
@@ -4661,7 +4677,7 @@ function workbenchScenario(
     {
       [EDITOR_MARKDOWN_IMAGE_PATH]: markdownFixturePng(),
       ...(options.cjkLinkTranscript ? cjkLinkFiles().binary : {}),
-      ...(options.pbrEnabled ? threeDPreviewerFixtureFiles(EDITOR_CWD) : {}),
+      ...(options.pbrEnabled ? threeDPreviewerFixtureFiles(EDITOR_CWD, options.modelActionsEnabled) : {}),
     },
   );
   return (
@@ -5662,7 +5678,10 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
-  "cadre.game-preview": { action: "cadre.game-preview:cadre.game-preview.editor", title: "Game Preview" },
+  "cadre.game-design.assets": { action: "cadre.game-design:cadre.game-design.assets", title: "Game Assets", openTitle: "Game Assets" },
+  "cadre.game-design": { action: "cadre.game-design:cadre.game-design.editor", title: "Game Design", openTitle: "Game Design" },
+  "cadre.game-library": { action: "cadre.game-library:cadre.game-library.editor", title: "Game Library", openTitle: "Game Library" },
+  "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
   "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
   "cadre.godot-play": { action: "cadre.godot-play:cadre.godot-play.editor", title: "Godot Play" },
   "cadre.gear-zero-sync": { action: "cadre.gear-zero-sync:cadre.gear-zero-sync.editor", title: "Gear Zero Sync", openTitle: "Gear Zero Sync" },
@@ -9080,6 +9099,31 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
 }
 
 export const SCENARIOS: Scenario[] = [
+  {id:"game-assets-chat",title:"Game Assets in a chat",description:"Bound unsent composer insertion through the product host bridge.",render(){return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.game-design.assets"});}},
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `game-assets-${themeMode}`, title: `Game Assets ${themeMode}`,
+    description: "Requirements and asset evidence in the product frame, with explicit daemon file doubles.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameAssetsEnabled: true, noSession: true,
+      openPlugin: "cadre.game-design.assets" }); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `game-design-${themeMode}`, title: `Game Design ${themeMode}`,
+    description: "Product game design frame and host bridge with explicit daemon/file doubles.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameDesignEnabled: true, noSession: true,
+      openPlugin: "cadre.game-design" }); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `game-library-${themeMode}`, title: `Game Library ${themeMode}`,
+    description: "Product library frame/actions with real IndexedDB and explicit machine disk doubles.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameLibraryEnabled: true,
+      noSession: true, noProject: true, openPlugin: "cadre.game-library" }); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `game-ideas-${themeMode}`, title: `Projectless Game Ideas ${themeMode}`,
+    description: "Product frame, bridge and durable IndexedDB with explicit model and machine-file doubles.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameIdeasEnabled: true,
+      noSession: true, noProject: true, openPlugin: "cadre.game-ideas" }); },
+  })),
   {
     id: "plugin-sidebar-isolation",
     title: "Plugin checkout isolation",
@@ -9615,6 +9659,28 @@ export const SCENARIOS: Scenario[] = [
           <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />
         </ScenarioTypeaheadMenu>,
       );
+    },
+  },
+  {
+    id: "draft-plan-review",
+    title: "New chat — one-message plan review",
+    description: "A tool-free plan is reviewed before this draft can spawn. Only Approve starts work.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedEnhancementMachine(store);
+      seedDraft(store, { path: SIDEBAR_PROJECT.path, vendor: "claude", model: "default", text: "Fix the parser and add regression coverage.", permissionMode: "plan", runIn: "project" });
+      return renderComponent(store, { ...controller, enhancePrompt: scenarioEnhancePrompt(500) }, <DraftPanel machineId={SIDEBAR_PROJECT.machineId} />);
+    },
+  },
+  {
+    id: "session-plan-review",
+    title: "Chat — one-message plan review",
+    description: "Claude assists a Codex working chat; the native permission mode is preserved.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedEnhancementMachine(store);
+      seedSession(store, claudeSession("session-plan-review", SIDEBAR_PROJECT.path, { machineId: SIDEBAR_PROJECT.machineId, vendor: "codex", model: "gpt-5.6-luna", status: "running" }), { active: true });
+      return renderComponent(store, { ...controller, enhancePrompt: scenarioEnhancePrompt(500) }, <SessionPanel sessionId="session-plan-review" kind="chat" onOpenView={() => {}} />);
     },
   },
   {
@@ -17648,6 +17714,14 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id:"buddy-blender-save-cards",title:"Blender save cards in their original chat",description:"Product host cards with explicit export and put-back over a frontend service double; native save custody is checked separately.",
+    render(){return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,pbrEnabled:true,gameAssetsEnabled:true,blenderSaveCardsEnabled:true});},
+  },
+  {
+    id: "buddy-model-actions", title: "3D model actions", description: "Existing 3D renderer with explicit action mapping and retained model versions. File-service replies are scenario doubles.",
+    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,pbrEnabled:true,modelActionsEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.3d-previewer"}); },
+  },
+  {
     id: "buddy-3d-previewer-open",
     title: "Buddy - cadre.3d-previewer animation gallery",
     description: "Three original animated models: an orbital engine, neon robot, and prismatic mechanical flower, with clip selection and playback controls.",
@@ -17692,24 +17766,6 @@ export const SCENARIOS: Scenario[] = [
     title: "Gear Zero Sync - private staged version",
     description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, noSession: true, openPlugin: "cadre.gear-zero-sync" }); },
-  },
-  {
-    id: "buddy-spot-evidence",
-    title: "Spot evidence — capture, annotate, save and prepare an unsent draft",
-    description: "Real host review, codecs and storage; explicit daemon/native/staging doubles.",
-    render() { return workbenchScenario({themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, spotEvidenceEnabled: true, gamePreviewEnabled: true, pbrEnabled: true, openPlugin: "cadre.game-preview"}); },
-  },
-  {
-    id: "buddy-game-preview",
-    title: "Game Preview · frozen build controls",
-    description: "Packaged optional frame with explicit daemon/native test doubles.",
-    render() { return workbenchScenario({themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, noSession: true, gamePreviewEnabled: true, openPlugin: "cadre.game-preview"}); },
-  },
-  {
-    id: "buddy-game-preview-unsupported",
-    title: "Game Preview · unavailable desktop",
-    description: "Truthful local Mac requirement in the optional preview frame.",
-    render() { return workbenchScenario({themeMode: "light", layoutMode: "buddy", pluginEnabled: true, noSession: true, gamePreviewEnabled: true, gamePreviewUnsupported: true, openPlugin: "cadre.game-preview"}); },
   },
   {
     id: "buddy-godot-play",
