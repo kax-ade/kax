@@ -1,5 +1,7 @@
 use std::path::Path;
 
+mod core_plugins;
+
 /// `tauri.conf.json` with the CLI's `--config` overlay applied, which is the configuration
 /// `tauri-build` itself acts on: the Tauri CLI hands the overlay to cargo as `TAURI_CONFIG`, and
 /// `tauri_build::try_build` merges it as a JSON merge patch (RFC 7396). Reading only the file would
@@ -194,6 +196,24 @@ fn check_claude_host() {
     // warning on every `cargo test` would be noise about a file nothing there uses.
 }
 
+/// Every installer carries the package-owned core set; providers are embedded in its sidecar.
+fn check_core_plugins() {
+    let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let manifest_dir = Path::new(&manifest_dir);
+    println!("cargo:rerun-if-changed=../core-plugin-packages.json");
+    println!("cargo:rerun-if-changed=core_plugins.rs");
+    println!("cargo:rerun-if-changed=plugin-bundles");
+    println!("cargo:rerun-if-env-changed=CADRE_DESKTOP_PACKAGING");
+    let packaging = std::env::var("CADRE_DESKTOP_PACKAGING").as_deref() == Ok("1");
+    if std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some() && !packaging {
+        return;
+    }
+    let config = read_config(manifest_dir).expect("the effective Tauri config is valid JSON");
+    core_plugins::verify(manifest_dir, &config).unwrap_or_else(|error| {
+        panic!("{error}. Run `pnpm --filter @cadre/client build:sidecar` before packaging.")
+    });
+}
+
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let probe = std::env::var_os("CARGO_FEATURE_GODOT_EMBED_PROBE").is_some();
@@ -217,5 +237,6 @@ fn main() {
     prepare_dev_resource_dirs();
     check_external_bin();
     check_claude_host();
+    check_core_plugins();
     tauri_build::build()
 }

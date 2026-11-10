@@ -33,12 +33,12 @@ describe("navigate", () => {
 
 describe("signing in with an off-origin next", () => {
   it("lands on the welcome page, signed in, with no error", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({ token: "session-token", refreshToken: "r", userId: "u1" })));
+    vi.stubGlobal("fetch", vi.fn(async (path) => json(path === "/auth/config" ? { emailVerificationRequired: false } : { token: "session-token", refreshToken: "r", userId: "u1" })));
     window.history.replaceState(null, "", `/login?next=${encodeURIComponent("https://evil.example/steal")}`);
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Email"), "person@example.test");
+    await user.type(await screen.findByLabelText("Email"), "person@example.test");
     await user.type(screen.getByLabelText("Password"), "correct horse battery");
     await user.click(screen.getByRole("button", { name: "Log in" }));
 
@@ -51,12 +51,12 @@ describe("signing in with an off-origin next", () => {
   });
 
   it("follows a same-origin next through the real router", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({ token: "session-token", refreshToken: "r", userId: "u1" })));
+    vi.stubGlobal("fetch", vi.fn(async (path) => json(path === "/auth/config" ? { emailVerificationRequired: false } : { token: "session-token", refreshToken: "r", userId: "u1" })));
     window.history.replaceState(null, "", `/login?next=${encodeURIComponent("/device?user_code=ABCD-1234")}`);
     const user = userEvent.setup();
     render(<App />);
 
-    await user.type(screen.getByLabelText("Email"), "person@example.test");
+    await user.type(await screen.findByLabelText("Email"), "person@example.test");
     await user.type(screen.getByLabelText("Password"), "correct horse battery");
     await user.click(screen.getByRole("button", { name: "Log in" }));
 

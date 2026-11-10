@@ -1,0 +1,1 @@
+No concrete defects visible. Cancellation drops `PendingReply` and removes the entry; explicit cleanup occurs before timeout/error propagation. The insertion lock is released before guard creation, sending, and awaiting, so the guard introduces no nested lock acquisition. Reply and disconnect handlers can safely remove entries before the guard’s no-op removal.

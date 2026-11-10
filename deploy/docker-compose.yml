@@ -182,6 +182,10 @@ services:
       # public/private (see .env.example). No default here on purpose: an existing
       # deployment keeps the behaviour it had until its own .env says `public`.
       CADRE_API_DEPLOYMENT: ${CADRE_API_DEPLOYMENT:-}
+      CADRE_API_AUTH_MODE: ${CADRE_API_AUTH_MODE:-}
+      CADRE_CLERK_ISSUER: ${CADRE_CLERK_ISSUER:-}
+      CADRE_CLERK_CLIENT_ID: ${CADRE_CLERK_CLIENT_ID:-}
+      CADRE_CLERK_CLIENT_SECRET: ${CADRE_CLERK_CLIENT_SECRET:-}
       ALTCHA_HMAC_KEY: ${ALTCHA_HMAC_KEY:-}
       CADRE_API_REQUIRE_EMAIL_VERIFICATION: ${CADRE_API_REQUIRE_EMAIL_VERIFICATION}
       CADRE_API_REQUIRE_KEY_PROOF: ${CADRE_API_REQUIRE_KEY_PROOF:-}

@@ -1,0 +1,35 @@
+{
+  "evidenceKind": "complete standard client Playwright suite after production bundle build",
+  "runtimeCommit": "f0698da759ad89e59565db2afe2d3284d9b30554",
+  "laterTestOnlyCommit": "194b78fa57b132df81bd451b59d69047e539b72a",
+  "pluginCommit": "352389f63a1d8903a40af993b9e89d34223e472d",
+  "workers": 4,
+  "port": 3277,
+  "stats": {
+    "startTime": "2026-11-08T21:21:50.234Z",
+    "duration": 731662.015,
+    "expected": 1151,
+    "skipped": 5,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "titleFrameMs": 11.0,
+  "titleFrameCeilingMs": 30,
+  "prerequisiteProbe": {
+    "appEntryTestsPassed": 6,
+    "durationSeconds": 15.2
+  },
+  "earlierInterruptedRun": {
+    "appEntryFailures": 6,
+    "confirmedCause": "Missing packages/client/dist made built-entry HTTP server return 404",
+    "resolution": "Built production client, passed six app-entry tests, then reran complete suite",
+    "countedAsVerification": false
+  },
+  "skipped": [
+    "session-summary-card-wide at 1600px",
+    "session-queued-messages at 1600px",
+    "session-summary-card-narrow at 760px",
+    "the dock reserves the same gutter before and after overflow",
+    "the web build carries the policy itself, since the relay sends no header"
+  ]
+}

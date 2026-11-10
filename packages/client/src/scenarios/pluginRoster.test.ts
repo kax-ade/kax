@@ -15,7 +15,7 @@ describe("BUNDLED_PLUGIN_ROSTER", () => {
     // is why no scenario or screenshot could show the git section the plugin contributes, and
     // why the built-in-vs-plugin duplication went unseen. The two are kept level now.
     expect(BUNDLED_PLUGIN_ROSTER.map((plugin) => plugin.manifest.id).sort()).toEqual([
-      "cadre.3d-previewer", "cadre.asset-studio", "cadre.core", "cadre.desktop-pet", "cadre.game-build", "cadre.game-ideas", "cadre.gear-zero-assets", "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.git-panel", "cadre.github", "cadre.gitlab", "cadre.godot-play", "cadre.perforce", "cadre.ui-studio", "cadre.zero-theme",
+      "cadre.3d-previewer", "cadre.asset-studio", "cadre.core", "cadre.desktop-pet", "cadre.game-build", "cadre.game-design", "cadre.game-ideas", "cadre.game-preview", "cadre.gear-zero-assets", "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.git-panel", "cadre.github", "cadre.gitlab", "cadre.godot-play", "cadre.perforce", "cadre.phone-check", "cadre.project-coordinator", "cadre.ui-studio", "cadre.zero-theme",
     ]);
   });
 

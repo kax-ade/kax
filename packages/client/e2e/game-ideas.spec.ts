@@ -4,6 +4,76 @@ import type { Page } from "@playwright/test";
 
 async function allow(page: Page) { await page.getByRole("dialog").getByRole("button", { name: "Allow once", exact: true }).click(); }
 
+test("a failed final reply retries its saved question and retains a different composer draft", async ({ page }) => {
+  await gotoScenario(page, "game-ideas-light"); const view = page.frameLocator('iframe[title="Game Ideas"]');
+  await view.getByRole("button", { name: "New idea", exact: true }).click(); await expect(view.getByLabel("Idea title")).toHaveValue("Untitled idea");
+  await page.evaluate(async () => {
+    const path = "/src/plugins/gameIdeasStore.ts", { IndexedIdeasRepository } = await import(path);
+    const repo = new IndexedIdeasRepository(), scope = JSON.stringify(["local", "machine-studio", "fixture-viewer"]), [summary] = await repo.list(scope);
+    await repo.update(scope, summary.id, 0, (row: { idea: { messages: unknown[] } }) => {
+      row.idea.messages = Array.from({ length: 38 }, (_, index) => ({ id: `turn-${index}`, role: index % 2 ? "assistant" : "user", text: "Explore rain" })); return row;
+    });
+    window.__gameIdeasFixture!.failReplies = 1;
+  });
+  await view.getByRole("button", { name: "Save brief", exact: true }).click();
+  await view.getByRole("button", { name: "Reload saved idea", exact: true }).click();
+  await view.getByLabel("Idea message", { exact: true }).fill("My final question");
+  await view.getByRole("button", { name: "Send idea message", exact: true }).click(); await allow(page);
+  await expect(view.getByRole("button", { name: "Retry idea reply", exact: true })).toBeEnabled();
+  await view.getByLabel("Idea message", { exact: true }).fill("Another unsent thought");
+  await view.getByRole("button", { name: "Retry idea reply", exact: true }).click(); await allow(page);
+  await expect(view.getByText("Try collecting rain to grow a little rooftop garden.", { exact: true })).toBeVisible();
+  await expect(view.getByLabel("Idea message", { exact: true })).toHaveValue("Another unsent thought");
+  await expect(view.getByRole("button", { name: "Retry idea reply", exact: true })).toHaveCount(0);
+  expect(await view.locator("article.message").count()).toBe(40); expect(await view.locator("article.message").filter({ hasText: "My final question" }).count()).toBe(1);
+  expect(await page.evaluate(() => window.__gameIdeasFixture!.calls)).toBe(2);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await view.getByLabel("Idea message", { exact: true }).scrollIntoViewIfNeeded();
+  expect(await view.locator("body").evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: "screenshots/game-ideas-retry-mobile.png" });
+});
+
+test("handover retries display every incomplete folder beside the latest attempt", async ({ page }) => {
+  await gotoScenario(page, "game-ideas-dark"); const view = page.frameLocator('iframe[title="Game Ideas"]');
+  await view.getByRole("button", { name: "New idea", exact: true }).click();
+  await view.getByLabel("Idea message", { exact: true }).fill("A small rain garden");
+  await view.getByRole("button", { name: "Send idea message", exact: true }).click(); await allow(page);
+  await view.getByRole("button", { name: "Apply suggested brief", exact: true }).click();
+  await view.getByRole("button", { name: "Check design", exact: true }).click(); await allow(page);
+  await expect(view.getByText("Current check", { exact: true })).toBeVisible();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.evaluate(() => { window.__gameIdeasFixture!.failWrites = 1; });
+    await view.getByRole("button", { name: "Make it a game", exact: true }).click(); await allow(page);
+    await expect(view.getByText(/The new project folder was kept/).first()).toBeVisible();
+  }
+  const paths = await page.evaluate(() => window.__gameIdeasFixture!.writes);
+  expect(paths).toHaveLength(2); expect(paths[0]).not.toBe(paths[1]);
+  await expect(view.getByText(`Earlier project creation may be incomplete: ${paths[0]}`, { exact: true })).toBeVisible();
+  await expect(view.getByText(`Project creation may be incomplete: ${paths[1]}`, { exact: true })).toBeVisible();
+  await page.screenshot({ path: "screenshots/game-ideas-retained-paths.png" });
+});
+
+test("real IndexedDB rejects edits that consume a pending reply reservation", async ({ page }) => {
+  await page.goto("/scenarios.html");
+  const result = await page.evaluate(async () => {
+    const path = "/src/plugins/gameIdeasStore.ts", { IndexedIdeasRepository } = await import(path);
+    const repo = new IndexedIdeasRepository(), scope = "reply-reservation", id = "reserved-idea";
+    const brief: Record<string, string> = Object.fromEntries(["concept", "playerGoal", "coreLoop", "controls", "challenge", "progression", "artStyle", "firstPlayable"].map(key => [key, "Rain"]));
+    const idea = { id, revision: 0, title: "Rain", engine: "web", brief, references: [],
+      messages: Array.from({ length: 30 }, (_, index) => ({ id: `turn-${index}`, role: "user", text: "\u0001".repeat(800) })), pending: "inference", replyReserveBytes: 100_000 };
+    await repo.update(scope, id, undefined, () => ({ idea, images: {} }));
+    let error = "";
+    const edit = (row: { idea: { brief: Record<string, string> } }) => { for (const key of Object.keys(row.idea.brief)) row.idea.brief[key] = "\u0001".repeat(1200); return row; };
+    try { await repo.update(scope, id, 0, edit); }
+    catch (failure) { error = String(failure); }
+    const retained = await repo.read(scope, id);
+    await repo.update(scope, id, 0, (row: { idea: { replyReserveBytes?: number; pending?: string } }) => { delete row.idea.replyReserveBytes; delete row.idea.pending; return row; });
+    await repo.update(scope, id, 1, edit);
+    return { error, before: retained.idea.brief.concept, after: (await repo.read(scope, id)).idea.brief.concept.length };
+  });
+  expect(result.error).toContain("saved-text limit"); expect(result.before).toBe("Rain"); expect(result.after).toBe(1200);
+});
+
 test("projectless design preserves engine and references through an explicit prepared handover", async ({ page }) => {
   await gotoScenario(page, "game-ideas-dark");
   const view = page.frameLocator('iframe[title="Game Ideas"]');

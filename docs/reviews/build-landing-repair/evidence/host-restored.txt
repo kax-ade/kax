@@ -1,0 +1,10 @@
+
+ RUN  v1.6.1 /Users/you/gear/wt/zero-build-landing-repair/packages/client
+
+ ✓ src/plugins/gameBuildExecutionBridge.test.ts  (2 tests) 7ms
+
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+   Start at  16:59:47
+   Duration  666ms (transform 171ms, setup 0ms, collect 251ms, tests 7ms, environment 271ms, prepare 39ms)
+
