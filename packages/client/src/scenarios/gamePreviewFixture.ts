@@ -1,12 +1,16 @@
+import { spotFixtureCapture } from "./spotEvidenceFixture.js";
+import type { StaticEvidenceHostDeps } from "../plugins/imageEvidenceHost.js";
 import type {BuildStatus,Run} from "@cadre/game-preview-plugin/contract";
 import {registerGamePreviewBridge} from "../plugins/gamePreviewBridge.js";
 import type {GodotNativeApi} from "../plugins/godotPlayNative.js";
 import {pluginHostRuntime,setPluginHostRuntime,type PluginHostRuntime} from "../plugins/hostRuntime.js";
 
 /** Real packaged frame/bridge; daemon and native rendering are explicit test doubles. */
-export function installGamePreviewFixture(unsupported=false):void {
+export function installGamePreviewFixture(unsupported=false,evidence?:StaticEvidenceHostDeps):void {
   const previous=pluginHostRuntime(),runs=new Map<string,Run>();
-  let revision=1,counter=0,buildReady=false;
+  let revision=1,counter=0,paceCounter=0;
+  const measurements=new Map<string,{id:string;state:string;result?:unknown}>();
+  const targets={file:"data/pace.json",moments:[{id:"first_lap",name:"First lap",seconds:30,from:"start"},{id:"checkpoint",name:"Round checkpoint",seconds:10,from:"round"},{id:"missing",name:"Finish course",seconds:120,from:"start"}]};
   const calls:{method:string;params:unknown}[]=[],nativeCalls:{method:string;runId:string;visible?:boolean}[]=[];
   const capture=()=>({revision:String(revision).repeat(64),directory:"dist",entry:"index.html",files:3,bytes:18320});
   const descriptor={version:1,schemaRevision:"fixture-1",lastSequence:0,
@@ -26,12 +30,13 @@ export function installGamePreviewFixture(unsupported=false):void {
     async call(identity,method,params){
       if(identity.pluginId!=="cadre.game-preview"){if(previous)return previous.call(identity,method,params);throw new Error("No scenario service")}
       calls.push({method,params});const input=params as Record<string,unknown>;
-      if(method==="build.prepare")return {ok:true,value:{token:buildId,project:"/fixture/game",expiresInSeconds:60,plan:{command:"npm run build",executable:"/fixture/bin/npm",script:"node build.mjs "+"x".repeat(2600)+" END OF FIXTURE BUILD SCRIPT",directory:input.directory,entry:input.entry,fingerprint:"a".repeat(64)}}};
-      if(method==="build.poll")return {ok:true,value:{build:build(buildReady)}};
-      if(method==="build.cancel")return {ok:true,value:{cancelled:true}};
-      if(method==="build.finish"){
-        const previousRun=runs.get(input.replaceRunId as string);if(previousRun)previousRun.state="stopped";
-        const run:Run={id:builtRunId,state:"running",capture:build(true).capture!,stale:false};runs.set(run.id,run);return {ok:true,value:{run}};
+      if(method==="pace.inspect")return {ok:true,value:{capture:{...capture(),directory:String(input.directory),entry:"project.godot"},targets,profiles:["busy","normal","casual"],capSeconds:600,seed:123}};
+      if(method==="pace.start"){const measurement={id:`pace-${++paceCounter}`,state:"measuring"};measurements.set(measurement.id,measurement);return {ok:true,value:{measurement:{...measurement}}};}
+      if(method==="pace.poll"||method==="pace.cancel"){
+        const measurement=measurements.get(String(input.measurementId));if(!measurement)throw new Error("Unknown fixture measurement");
+        measurement.state=method==="pace.cancel"?"cancelled":"completed";
+        if(measurement.state==="completed")measurement.result={revision:capture().revision,engineVersion:"4.7.2.stable.official.fixture",seed:123,capSeconds:600,profiles:["busy","normal","casual"].map((profile,index)=>({profile,capped:index===2,frames:36000,moments:targets.moments.map((moment,n)=>({id:moment.id,observedSeconds:n===2?null:n===1?10:[20,30,45][index],verdict:n===2?"unreached":n===1?"met":["early","met","late"][index]}))}))};
+        return {ok:true,value:{measurement:{...measurement}}};
       }
       if(method==="inspect")return {ok:true,value:{capture:capture()}};
       if(method==="run.start"){const run:Run={id:`preview-${++counter}`,state:"running",capture:capture(),stale:false};runs.set(run.id,run);return {ok:true,value:{run:{...run}}}}
@@ -50,8 +55,7 @@ export function installGamePreviewFixture(unsupported=false):void {
     async detach(runId){nativeCalls.push({method:"detach",runId})},async onError(){return ()=>{}},
   };
   let sourceToken:string|undefined;
-  registerGamePreviewBridge({native,isLocal:()=>!unsupported,
-    start:async identity=>{calls.push({method:"fixture.build.start",params:{runId:identity.runId}});return {build:build()}},
+  registerGamePreviewBridge({native,isLocal:()=>!unsupported,confirmPacing:async(directory,revision)=>{calls.push({method:"fixture.pacing.confirm",params:{directory,revision}});return true;},
     sourcePrepare:async runId=>{
       calls.push({method:"game.source.prepare",params:{runId}});
       if(runs.get(runId)?.stale)throw new Error("Rebuild and reload before saving again");
@@ -65,7 +69,7 @@ export function installGamePreviewFixture(unsupported=false):void {
       return {status:"saved",path:"data/values.json",version:"b".repeat(64),durable:true,stale:true};
     },
     observe:async()=>({source:"untrusted-game",loaded:true,observation:{schemaVersion:1,contract:"available",gameReady:false,state:{score:12,note:"<img src=x onerror=alert(1)>"}}}),
-    capture:async()=>({mime:"image/png",width:1,height:1,base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDxQAAAAASUVORK5CYII="}),
+    capture:async()=>evidence ? spotFixtureCapture() : ({mime:"image/png",width:1,height:1,base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDxQAAAAASUVORK5CYII="}),
     controls:async(runId)=>{calls.push({method:"game.controls",params:{runId}});return {status:"available",descriptor:structuredClone(descriptor)}},
     control:async(runId,command)=>{
       calls.push({method:"game.control",params:{runId,command}});

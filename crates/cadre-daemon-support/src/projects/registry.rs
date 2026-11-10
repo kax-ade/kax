@@ -75,6 +75,29 @@ impl ProjectRegistry {
             .cloned()
     }
 
+    /// Resolve exactly what `add_filed` will register, without changing the registry or disk.
+    pub async fn inspect_root(
+        &self,
+        path: &str,
+    ) -> Result<cadre_vcs::registry::VcsDetection, ProjectError> {
+        // Checked on what was asked for *and* on what detection resolved it to: a subfolder of a
+        // repository whose root is the home directory (a dotfiles checkout) resolves to that root.
+        self.refuse_over_broad(std::path::Path::new(path))?;
+        let resolved = cadre_vcs::repo_root::main_checkout_root(std::path::Path::new(path))
+            .unwrap_or_else(|| std::path::PathBuf::from(path));
+        let detection = self.vcs.detect(&resolved).await?;
+        let detect = &detection.detect;
+        if let Err(ProjectError::Refused(message)) = self.refuse_over_broad(&detect.root) {
+            // Say *why* a folder the user did not name is being judged: it is inside a repository
+            // or workspace rooted there (a dotfiles checkout at home, a Perforce client root).
+            return Err(ProjectError::Refused(format!(
+                "{path} is inside a repository or workspace rooted at {}. {message}",
+                detect.root.display()
+            )));
+        }
+        Ok(detection)
+    }
+
     /// Detect what kind of repository `path` is, register it, and persist.
     ///
     /// **Idempotent per folder.** A folder already registered on this machine is returned as it
@@ -129,23 +152,10 @@ impl ProjectRegistry {
         path: &str,
         parent: Option<&str>,
     ) -> Result<AddOutcome, ProjectError> {
-        // Checked on what was asked for *and* on what detection resolved it to: a subfolder of a
-        // repository whose root is the home directory (a dotfiles checkout) resolves to that root.
-        self.refuse_over_broad(std::path::Path::new(path))?;
-        let resolved = cadre_vcs::repo_root::main_checkout_root(std::path::Path::new(path))
-            .unwrap_or_else(|| std::path::PathBuf::from(path));
-        let detection = self.vcs.detect(&resolved).await?;
+        let detection = self.inspect_root(path).await?;
         let provider = detection.provider;
         let detect = detection.detect;
         let config = detect.config.clone();
-        if let Err(ProjectError::Refused(message)) = self.refuse_over_broad(&detect.root) {
-            // Say *why* a folder the user did not name is being judged: it is inside a repository
-            // or workspace rooted there (a dotfiles checkout at home, a Perforce client root).
-            return Err(ProjectError::Refused(format!(
-                "{path} is inside a repository or workspace rooted at {}. {message}",
-                detect.root.display()
-            )));
-        }
 
         // `detect.defaultRef ?? (capabilities.branches ? await provider.defaultRef(...) : undefined)`
         // — a provider that has no branches is never asked for one, which is what keeps `none`

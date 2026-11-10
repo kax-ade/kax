@@ -14,6 +14,7 @@ mod host_ipc;
 mod loopback_token;
 // Installed on macOS only, but compiled into every test build: CI runs this crate's tests on
 // Windows, and `menu.rs`'s tests check data, not AppKit.
+mod blender_program_picker;
 #[cfg(any(target_os = "macos", test))]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod menu;
@@ -144,6 +145,8 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     // build packed with `CADRE_BUNDLE_CLAUDE_HOST=0`, and `None` is the honest answer there: the
     // daemon then reports a missing host rather than a host that is silently absent.
     let claude_host = paths::resolve_claude_host_bundle(is_dev, resource_dir.as_deref());
+    let sandbox_runtime =
+        paths::resolve_sandbox_runtime(is_dev, resource_dir.as_deref(), &|path| path.is_file());
 
     Ok(paths::Paths {
         native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),
@@ -151,6 +154,7 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
         is_dev,
         plugin_root: plugin_root.map(|root| root.to_string_lossy().into_owned()),
         claude_host: claude_host.map(|root| root.to_string_lossy().into_owned()),
+        sandbox_runtime: sandbox_runtime.map(|path| path.to_string_lossy().into_owned()),
         os_user: paths::os_user(),
     })
 }
@@ -200,6 +204,10 @@ fn cadre_exec(
     }
     if let Some(root) = &resolved.claude_host {
         plugin_env.push(("CADRE_CLAUDE_HOST".into(), root.into()));
+    }
+    plugin_env.push(("CADRE_SANDBOX".into(), "on".into()));
+    if let Some(runtime) = &resolved.sandbox_runtime {
+        plugin_env.push(("CADRE_SANDBOX_RUNTIME".into(), runtime.into()));
     }
     exec::run_engine(Path::new(native), &checked, &plugin_env, timeout)
 }
@@ -351,6 +359,11 @@ fn save_recovery_kit(
 /// `async` on a synchronous function is load-bearing, exactly as it is for `save_recovery_kit`:
 /// `blocking_pick_file` deadlocks if it runs on the main thread.
 #[tauri::command(async)]
+fn pick_blender_program(app: tauri::AppHandle) -> Option<String> {
+    blender_program_picker::pick(&app)
+}
+
+#[tauri::command(async)]
 fn pick_plugin_archive(app: tauri::AppHandle) -> Option<String> {
     plugin_archive::pick_plugin_archive(&app)
 }
@@ -455,6 +468,7 @@ fn main() {
             open_external_url,
             save_recovery_kit,
             pick_plugin_archive,
+            pick_blender_program,
             cadre_export_recovery_key,
             studio_export::studio_export_begin,
             studio_export::studio_export_chunk,
@@ -470,11 +484,15 @@ fn main() {
             game_preview::game_preview_detach,
             game_preview::game_preview_observe,
             game_preview::game_preview_controls,
+            game_preview::game_preview_telemetry,
             game_preview::game_preview_control,
             game_preview::game_preview_source_prepare,
             game_preview::game_preview_source_save,
             game_preview::game_preview_build_start,
             game_preview::game_preview_input,
+            game_preview::game_preview_record_start,
+            game_preview::game_preview_record_stop,
+            game_preview::game_preview_record_replay,
             game_preview::game_preview_capture,
             loopback_token::cadre_loopback_token,
             notify::cadre_notify,

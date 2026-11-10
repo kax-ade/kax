@@ -1,0 +1,101 @@
+{
+  "immutableCli": {
+    "path": "/tmp/cadre-blender-authoring-exact-cli",
+    "sha256": "988fbb7f7ad3b99c660dff6d3b29e496ee3484b36829c2ec67237721227757da"
+  },
+  "productionAndFocusedGui": [
+    {
+      "check": "production-types",
+      "exit": 0,
+      "seconds": 3.01,
+      "log": "/tmp/cadre-blender-authoring-production-types.log"
+    },
+    {
+      "check": "production-plugins",
+      "exit": 0,
+      "seconds": 7.45,
+      "log": "/tmp/cadre-blender-authoring-production-plugins.log"
+    },
+    {
+      "check": "production-build",
+      "exit": 0,
+      "seconds": 12.22,
+      "log": "/tmp/cadre-blender-authoring-production-build.log"
+    },
+    {
+      "check": "authoring-browser",
+      "exit": 0,
+      "seconds": 15.4,
+      "log": "/tmp/cadre-blender-authoring-authoring-browser.log"
+    },
+    {
+      "check": "authoring-screenshots",
+      "exit": 0,
+      "seconds": 13.8,
+      "log": "/tmp/cadre-blender-authoring-authoring-screenshots.log"
+    }
+  ],
+  "clientBeforeRecovery": {
+    "filesPassed": 547,
+    "filesFailed": 20,
+    "testsPassed": 8128,
+    "testsFailed": 23,
+    "testsSkipped": 32,
+    "seconds": 376.46,
+    "status": "failed; native executables hung before output; pnpm and icon subprocesses terminated after pre-main stalls. Separate complete recovery rerun passed; failed attempt retained."
+  },
+  "layoutMutation": {
+    "status": "observed red before wrapping; green after",
+    "expectedClientWidth": 264,
+    "oldScrollWidth": 366,
+    "review": "fresh inline Codex: no visible defects"
+  },
+  "nativeStartupIncident": {
+    "service": "system/com.apple.security.syspolicy",
+    "successiveCrashesObserved": 110,
+    "lastSignal": "SIGSEGV11",
+    "crashFrame": "Security::Universal::architecture() const",
+    "readOnlyEvidence": "No system settings, trust changes or services were modified. Same immutable CLI later returned --version exit0 in0.7s.",
+    "recoveryObserved": "2026-11-09T04:46Z"
+  },
+  "broadChromium": {
+    "testsPassed": 1147,
+    "testsSkipped": 5,
+    "seconds": 1184.67,
+    "status": "green; canonical repository source Vite harness, normal Chromium project, two workers, fixed HEAD and same immutable CLI",
+    "temporaryConfiguration": "Exact checkout plus linked dependency fs allowlist, absolute globalSetup and explicit webServer.cwd; no repository source changes for harness."
+  },
+  "isolatedTiming": {
+    "testsPassed": 1,
+    "titleFrameMs": 10.9,
+    "ceilingMs": 30,
+    "attributableRosterMsPerRow": 0.4,
+    "boundary": "Canonical source Vite timing project, no-deps, one worker; independent agents quiet.",
+    "playwrightSeconds": 22.8,
+    "runnerSeconds": 23.01
+  },
+  "clientAfterRecovery": {
+    "filesPassed": 567,
+    "testsPassed": 8249,
+    "testsSkipped": 32,
+    "seconds": 44.16,
+    "status": "green; same immutableCLI and unchangedHEAD"
+  },
+  "staticArtifactChromium": {
+    "testsPassed": 1127,
+    "testsFailed": 14,
+    "testsSkipped": 5,
+    "notRun": 6,
+    "minutes": 13.4,
+    "boundary": "Existing source-module imports and dev relay/icon expectations are incompatible with static artifact; initial daemon pre-main and git-row/tokenization timeouts also retained. Separate complete canonical source-harness rerun passed; this failed attempt stays failed."
+  },
+  "isolatedTimingProductionArtifact": {
+    "testsPassed": 1,
+    "seconds": 15.0,
+    "titleFrameMs": 9.8,
+    "ceilingMs": 30,
+    "attributableRosterMsPerRow": 0.37,
+    "boundary": "Separate quiet one-worker no-deps timing project."
+  },
+  "nativeSourceManifest": "native-source.json"
+}

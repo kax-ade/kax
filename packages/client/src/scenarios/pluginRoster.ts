@@ -1,3 +1,4 @@
+import gameDesignManifest from "../../../../plugins/game-design/manifest.json" with { type: "json" };
 /**
  * The bundled plugins as a daemon would report them, for the scenarios that have no daemon.
  *
@@ -19,6 +20,7 @@
 import { builtinProviderManifests, type MachinePluginStateMsg, type PluginInstalledMsg, type PluginManifestMsg } from "@cadre/protocol";
 import coordinatorManifest from "../../../../plugins/project-coordinator/manifest.json" with { type: "json" };
 import assetStudioManifest from "../../../../plugins/asset-studio/manifest.json" with { type: "json" };
+import gameLibraryManifest from "../../../../plugins/game-library/manifest.json" with { type: "json" };
 import gameBuildManifest from "../../../../plugins/game-build/manifest.json" with { type: "json" };
 import gameIdeasManifest from "../../../../plugins/game-ideas/manifest.json" with { type: "json" };
 import gitPanelManifest from "../../../../plugins/git-panel/manifest.json" with { type: "json" };
@@ -33,6 +35,7 @@ import gamePreviewManifest from "../../../../plugins/game-preview/manifest.json"
 import godotPlayManifest from "../../../../plugins/godot-play/manifest.json" with { type: "json" };
 import threeDPreviewerManifest from "../../../../plugins/3d-previewer/manifest.json" with { type: "json" };
 import uiStudioManifest from "../../../../plugins/ui-studio/manifest.json" with { type: "json" };
+import tripoManifest from "../../../../plugins/tripo/manifest.json" with { type: "json" };
 import zeroThemeManifest from "../../../../plugins/zero-theme/manifest.json" with { type: "json" };
 import coreManifest from "../../../../plugins/core/manifest.json" with { type: "json" };
 import perforceManifest from "../../../../plugins/perforce/manifest.json" with { type: "json" };
@@ -57,9 +60,9 @@ export const BUNDLED_PLUGIN_ROSTER: readonly MachinePluginStateMsg[] = [
   coreManifest,
   desktopPetManifest,
   gameBuildManifest,
+  gameDesignManifest,
   gameIdeasManifest,
   gamePreviewManifest,
-  phoneCheckManifest,
   gearZeroAssetsManifest,
   gearZeroHelpManifest,
   gearZeroSyncManifest,
@@ -68,7 +71,9 @@ export const BUNDLED_PLUGIN_ROSTER: readonly MachinePluginStateMsg[] = [
   gitlabManifest,
   godotPlayManifest,
   perforceManifest,
+  phoneCheckManifest,
   coordinatorManifest,
+  tripoManifest,
   uiStudioManifest,
   zeroThemeManifest,
 ].map(entry);

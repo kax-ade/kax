@@ -2374,7 +2374,6 @@ mod tests {
                 "cadre.desktop-pet",
                 "cadre.game-build",
                 "cadre.game-ideas",
-                "cadre.game-preview",
                 "cadre.gear-zero-assets",
                 "cadre.gear-zero-help",
                 "cadre.gear-zero-sync",
@@ -2387,6 +2386,7 @@ mod tests {
                 "cadre.perforce",
                 "cadre.phone-check",
                 "cadre.project-coordinator",
+                "cadre.tripo",
                 "cadre.ui-studio",
                 // **Twenty-four since the Unreal family** (AlayaGear/gear-cadre-plugins#15).
                 "cadre.unreal-assets",

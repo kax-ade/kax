@@ -399,7 +399,7 @@ fn projects() -> Arc<cadre_daemon_support::projects::ProjectManager> {
 fn search(manager: &SessionManager) -> Arc<crate::search::SearchService> {
     crate::search::SearchService::new(
         manager.clone(),
-        Arc::new(crate::transcripts::VendorTranscripts),
+        Arc::new(crate::transcripts::VendorTranscripts::default()),
         crate::search::MirrorIndex::new(),
     )
 }
@@ -407,7 +407,7 @@ fn search(manager: &SessionManager) -> Arc<crate::search::SearchService> {
 fn history(manager: &SessionManager) -> Arc<crate::history::HistoryService> {
     crate::history::HistoryService::new(
         manager.clone(),
-        Arc::new(crate::transcripts::VendorTranscripts),
+        Arc::new(crate::transcripts::VendorTranscripts::default()),
         crate::search::MirrorIndex::new(),
     )
 }
@@ -508,7 +508,7 @@ fn answered_by(wrapper: &str) -> &'static [&'static str] {
 /// Every type in this crate's sources that implements `ForwarderHost`, minus the test doubles.
 fn wrapper_impls_in_crate() -> BTreeSet<String> {
     /// Doubles defined inside `#[cfg(test)]` modules, which are not part of any chain.
-    const DOUBLES: &[&str] = &["InnerHost", "Passthrough", "Recorder"];
+    const DOUBLES: &[&str] = &["InnerHost", "Passthrough", "Recorder", "EmptyHost"];
     fn walk(dir: &std::path::Path, found: &mut BTreeSet<String>) {
         for entry in std::fs::read_dir(dir).expect("read src") {
             let path = entry.expect("dir entry").path();
@@ -679,6 +679,7 @@ async fn spawn_archived(manager: &SessionManager, binding_id: &str) {
         mcp_servers: None,
         mode: None,
         model: None,
+        profile_id: None,
         permission_mode: None,
         rows: None,
         extra: BTreeMap::new(),

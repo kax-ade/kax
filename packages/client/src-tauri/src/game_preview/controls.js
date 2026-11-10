@@ -90,7 +90,7 @@
   };
   const respond = value => {
     const text = JSON.stringify(value);
-    if (text.length > 61440) fail();
+    if (new TextEncoder().encode(text).byteLength > 61440) fail();
     return text;
   };
   try {
@@ -132,11 +132,11 @@
         if (!schema || !valueMatches(schema,change.value)) fail();
       }
     }
-    const receipt = copy(sync(apply.call(controls,command)));
+    const receipt = copy(sync(apply.call(controls,copy(command))));
     fields(receipt,['version','commandId','sequence','schemaRevision','accepted','source']);
     if (receipt.version !== 1 || receipt.commandId !== command.commandId || receipt.sequence !== command.sequence || receipt.schemaRevision !== command.schemaRevision || receipt.accepted !== true || receipt.source !== 'game-reported') fail();
     const after = validate(copy(sync(describe.call(controls))));
-    if (after.schemaRevision !== command.schemaRevision || after.lastSequence < command.sequence) fail();
+    if (!descriptorFits(after) || after.schemaRevision !== command.schemaRevision || after.lastSequence < command.sequence) fail();
     return respond({status:'applied',receipt,descriptor:after});
   } catch (_) { return JSON.stringify({status:'unavailable',reason:'The Live controls did not provide a valid synchronous response. No automatic retry was made; the game may have changed.'}); }
 // eslint-disable-next-line no-undef -- native policy replaces this marker with validated JSON

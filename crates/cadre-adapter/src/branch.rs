@@ -160,9 +160,9 @@ pub fn cut(entries: &[TranscriptEntry], anchor: &Anchor) -> Result<Cut, String> 
                 .copied()
                 .filter(|s| prompt_matches(&entries[*s], &wanted))
                 .collect();
-            let Some(start) = matches
-                .len()
-                .checked_sub(1 + later_matches)
+            let Some(start) = later_matches
+                .checked_add(1)
+                .and_then(|back| matches.len().checked_sub(back))
                 .map(|i| matches[i])
             else {
                 return Err(
@@ -184,7 +184,11 @@ pub fn cut(entries: &[TranscriptEntry], anchor: &Anchor) -> Result<Cut, String> 
             through(start, *side)
         }
         Anchor::TurnsFromEnd { later_turns, side } => {
-            let Some(start) = starts.len().checked_sub(1 + later_turns).map(|i| starts[i]) else {
+            let Some(start) = later_turns
+                .checked_add(1)
+                .and_then(|back| starts.len().checked_sub(back))
+                .map(|i| starts[i])
+            else {
                 return Err("could not find that message in the transcript".to_string());
             };
             through(start, *side)

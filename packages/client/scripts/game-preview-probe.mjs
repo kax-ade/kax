@@ -18,13 +18,14 @@ const binary=process.env.CADRE_TEST_BINARY;
 const probe=process.env.CADRE_GAME_PREVIEW_PROBE_BINARY;
 if(!binary||!probe)throw new Error('Provide freshly built CADRE_TEST_BINARY and CADRE_GAME_PREVIEW_PROBE_BINARY');
 const mode=process.argv[2]??'baseline';
-if(!['baseline','daemon-loss','window-close','live-controls','source-values','build-preview'].includes(mode))throw new Error('Unknown isolated native probe mode');
+if(!['baseline','daemon-loss','window-close','live-controls','source-values','build-preview','console-flood','console-flood-requests','console-flood-child','console-flood-document-replace','native-hang','early-hang'].includes(mode))throw new Error('Unknown isolated native probe mode');
 // The pinned-root policy independently checks the kernel path's grant. Use
 // the canonical temp root rather than macOS's /var -> /private/var alias.
 const base=await mkdtemp(join(await realpath(tmpdir()),'cadre-native-game-'));
 const project=join(base,'project');
 await mkdir(join(project,'dist'),{recursive:true});
 await writeFile(join(project,'dist','index.html'),`<!doctype html><html><head><meta charset="utf-8"><title>Original Cadre fixture</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas></canvas><script>
+const guardAtFirstScript=JSON.parse(window.__cadrePreviewGuard()).armed;
 let count=0,navigationAttempt=false,ipcDenied=false,coreDenied=false;
 const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d');
 function draw(){canvas.width=innerWidth;canvas.height=innerHeight;ctx.fillStyle=count?'#00c800':'#e00000';ctx.fillRect(0,0,canvas.width,canvas.height)}
@@ -34,8 +35,13 @@ if(!invoke){ipcDenied=true;coreDenied=true}else{
  invoke('probe_secret',{}).then(()=>{ipcDenied=false},()=>{ipcDenied=true});
  invoke('plugin:window|is_fullscreen',{label:'main'}).then(()=>{coreDenied=false},()=>{coreDenied=true});
 }
-window.cadreGame={version:1,ready:true,state:()=>({count,navigationAttempt,rtcBlocked:typeof RTCPeerConnection==='undefined'&&typeof webkitRTCPeerConnection==='undefined',ipcDenied,coreDenied}),input(action){if(action.kind==='key'){count++;draw()}if(action.kind==='reset'){navigationAttempt=true;location.href='data:text/html,escaped'}}};
+window.cadreGame={version:1,ready:true,state:()=>({count,navigationAttempt,guardAtFirstScript,rtcBlocked:typeof RTCPeerConnection==='undefined'&&typeof webkitRTCPeerConnection==='undefined',ipcDenied,coreDenied}),input(action){if(action.kind==='key'){count++;draw()}if(action.kind==='reset'){navigationAttempt=true;location.href='data:text/html,escaped'}}};
 </script></body></html>`);
+if(mode.startsWith('console-flood')||mode==='native-hang'||mode==='early-hang') {
+ const source=await readFile(join(project,'dist','index.html'),'utf8');
+ const trigger=mode==='console-flood-document-replace' ? "setTimeout(()=>{Document.prototype.open.call(document);document.write('<p>replacement</p>');document.close();setInterval(()=>{for(let i=0;i<20;i++)setTimeout(()=>{throw new Error('document replacement flood')},0)},20)},1800);" : mode==='console-flood-child' ? "setTimeout(()=>{const child=document.createElement('iframe');document.body.append(child);setTimeout(()=>{if(typeof child.contentWindow.__cadrePreviewGuard!=='function')throw Error('all-frame guard missing');setInterval(()=>{for(let i=0;i<1000;i++)child.contentWindow.console.error('child flood')},20)},250)},1800);" : mode.startsWith('console-flood') ? "setTimeout(()=>setInterval(()=>{for(let i=0;i<1000;i++)console.error('fixture flood')},20),1800);" : mode==='early-hang' ? "for(;;){}" : "setTimeout(()=>{for(;;){}},1800);";
+ await writeFile(join(project,'dist','index.html'),source.replace('</script>',trigger+'</script>'));
+}
 if(mode==='live-controls'||mode==='source-values'){
  const assets=new URL('../../../plugins/game-preview/skills/live-controls/assets/',import.meta.url);
  await copyFile(new URL(mode==='source-values'?'source-sample.html':'sample.html',assets),join(project,'dist','index.html'));
@@ -112,8 +118,13 @@ try{
  await writeFile(join(base,'probe.log'),transcript);
  if(code!==0||signal||!transcript.includes('NATIVE_GAME_PASS'))throw new Error(`Native fixture failed code=${code} signal=${signal}; evidence ${base}`);
  if(mode!=='daemon-loss'){
-  const status=await send({type:'plugin.call',...identity,method:'run.poll',params:{runId}});
-  if(status.result?.value?.run?.state!=='stopped')throw new Error('Native detach did not stop the real daemon listener');
+  const deadline=Date.now()+5000;
+  for(;;){
+   const status=await send({type:'plugin.call',...identity,method:'run.poll',params:{runId}});
+   if(status.result?.value?.run?.state==='stopped')break;
+   if(Date.now()>=deadline)throw new Error('Native detach did not stop the real daemon listener');
+   await new Promise(done=>setTimeout(done,20));
+  }
  }
  // Keep the tiny isolated fixture and PNGs as concrete review artifacts.
  console.log(`NATIVE_GAME_EVIDENCE ${base}`);

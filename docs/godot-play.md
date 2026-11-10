@@ -13,6 +13,10 @@ the current workspace and nested Git subdirectories. Cancel keeps the current ta
 stop a running game before choosing another directory. Select a Godot project and scene, and choose **运行**.
 **项目主场景** uses the project's own main-scene setting. **重启** stops the old process before starting a
 new run. The output drawer contains import and game stdout/stderr.
+When a project declares `data/values.json` (or `public/data/values.json`), the
+**游戏数值** drawer shows bounded, read-only tuning groups and marks values that
+take effect on a restart. Cadre reads primitive metadata only; it does not
+execute project code or modify the file.
 
 ## Supported environment
 
@@ -25,7 +29,7 @@ new run. The output drawer contains import and game stdout/stderr.
   its game keeps running. Menus and dialogs temporarily hide the native view.
 - **Option+Esc** releases mouse capture and returns focus to the workbench.
 
-The plugin does not change game scripts or `project.godot`. Godot performs its
+The plugin does not change game scripts, `project.godot`, or values files. Godot performs its
 normal resource import and may update `.godot` and the game's own save data.
 There is no Web export, remote streaming, multi-window support, or debugger UI.
 

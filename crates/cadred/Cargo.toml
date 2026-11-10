@@ -152,6 +152,8 @@ semver = "1"
 # Atomic O_NOFOLLOW opens for the private build journal/lock; already in the workspace lockfile.
 libc = "0.2"
 # Safe uid checks and unreaped process-group settlement on supported Unix hosts.
+# Descriptor-relative no-follow Blender snapshots and safe uid checks on Unix. Keep the exited
+# Godot leader unreaped until its process group is killed; this waitid wrapper supports Darwin.
 rustix = { version = "1.1.4", features = ["process", "fs", "time"] }
 
 # The footprint sampler (`src/bin/idle_footprint.rs`) measures the daemon **from outside**, so it

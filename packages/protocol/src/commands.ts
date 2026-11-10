@@ -1,3 +1,10 @@
+import { SessionContext } from "./context-controls.js";
+import { ReplyCommandInput, ReplyCommandResize, ReplyCommandRun, ReplyCommandAttach, ReplyCommandStop, ReplyCommandDetach } from "./reply-command.js";
+import {
+  MachineProviderAccountsReadCmd, MachineProviderAccountsCreateCmd,
+  MachineProviderAccountsSelectCmd, MachineProviderAccountsRetireCmd,
+  MachineProviderAccountsQuotaCmd,
+} from "./provider-accounts.js";
 import { z } from "./zod.js";
 import { PluginTurnOrigin } from "./events.js";
 import { BinaryEnvelope } from "./binary.js";
@@ -12,6 +19,7 @@ import { SessionSearchCmd } from "./search.js";
 import { SessionHistoryCmd } from "./history.js";
 import { SessionRoundsCmd } from "./round-history.js";
 import { SessionBranch, SessionBranchExport } from "./branch.js";
+import { SessionRewind } from "./rewind.js";
 import { SessionTaskOutputCmd } from "./task-output.js";
 import { VcsDiffCmd, VcsRemoteCmd, VcsStatusRequest, VcsSummaryCmd } from "./vcs.js";
 // `events.ts` does not import this module, so this direction forms no cycle. The two request enums
@@ -730,6 +738,11 @@ export const RoleGrant = z.object({
 export type RoleGrantMsg = z.infer<typeof RoleGrant>;
 
 export const ProjectListCmd = z.object({ type: z.literal("project.list") });
+/** Read-only owner-only preview of registration and game roots. Runs no project hooks. */
+export const ProjectInspectCmd = z.object({
+  type: z.literal("project.inspect"), machineId: MachineId,
+  path: z.string().min(1).max(32768), requestId: RequestId,
+});
 export const ProjectAddCmd = z.object({
   type: z.literal("project.add"),
   machineId: MachineId,
@@ -1324,6 +1337,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // this machine cannot branch — the source session is untouched either way.
   SessionBranch,
   SessionBranchExport,
+  SessionRewind,
   SessionSetModel,
   SessionResume,
   // Additive: a daemon that predates it drops what it cannot parse, and a client that never sees
@@ -1340,6 +1354,12 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // fresh `mcp_status` back learns this machine cannot re-query — which is the safe way round,
   // because the roster it could not refresh is the one it was already showing.
   SessionMcpRefresh,
+  SessionContext,
+  MachineProviderAccountsReadCmd,
+  MachineProviderAccountsCreateCmd,
+  MachineProviderAccountsSelectCmd,
+  MachineProviderAccountsRetireCmd,
+  MachineProviderAccountsQuotaCmd,
   SessionInput,
   // Additive: a daemon that predates them drops what it cannot parse, and a client whose
   // `queueWhenBusy` was likewise ignored never has a queue to remove anything from.
@@ -1380,6 +1400,12 @@ export const ClientCommand = z.discriminatedUnion("type", [
   // A plain shell terminal: its own family, because a shell is not a session and every one of these
   // is authorized independently. Additive — a daemon that predates them drops what it cannot parse,
   // and a client that gets no answer learns shells are unsupported there.
+  ReplyCommandInput,
+  ReplyCommandResize,
+  ReplyCommandRun,
+  ReplyCommandAttach,
+  ReplyCommandStop,
+  ReplyCommandDetach,
   ShellOpen,
   ShellList,
   ShellAttach,
@@ -1390,6 +1416,7 @@ export const ClientCommand = z.discriminatedUnion("type", [
   ShellClaim,
   ShellClose,
   ProjectListCmd,
+  ProjectInspectCmd,
   ProjectAddCmd,
   // Additive (#1382): a daemon that predates it answers nothing, and the import page's deadline
   // reads that as "no verdicts" — the list it drew before this command existed.

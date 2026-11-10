@@ -1,0 +1,16 @@
+{
+  "baseCoreCommit": "6dc37ec8d35cdd28b28464fcbf85f4d62439d2a5",
+  "basePluginCommit": "79921b7e959a0e8ba56fbf950566af217b1047ac",
+  "immutableCliSha256": "988fbb7f7ad3b99c660dff6d3b29e496ee3484b36829c2ec67237721227757da",
+  "boundary": "Native implementation and embedded helpers checked before later plugin pin/evidence commits; post-commit version metadata is not claimed to have been built into this CLI. Other crate files are unchanged from the base.",
+  "files": {
+    "crates/cadred/build.rs": "368f06c3fb9540f249daa2df9412c1d8ffa55f850d92cc7f7439f4f5a3e892d3",
+    "crates/cadred/src/blender_receipts.rs": "823f1a8b92ede9bba16d1a9dbe4659dd8650f97dd30f3b498beb701e61d72312",
+    "crates/cadred/src/blender_tools.rs": "1ed51ec00dd905c6e343f691bdad51d3653f99107c078ca3ea3096d4a5cc8e56",
+    "crates/cadred/src/blender_editors.rs": "9cf2454b17eb614a622b799ac5ad01cc55d68d205a4b11f43a8e92559aa9b871",
+    "crates/cadred/src/scene_assets.rs": "187d5dfaa70f96b9fc73e7503c8156d897e8502005e7c1d38d2f0535e8a083b1",
+    "crates/cadred/tests/no_console_flash.rs": "af968c0e17f53e710caf2a9ebc55cac1f71fe9947b8ed5485cf6110432f3cc5e",
+    "plugins/3d-previewer/blender-edit.py": "aace038b675ee7916e32ced03e5bcbcf4867f66306ef5fc42eb4daaa47c87c84",
+    "plugins/3d-previewer/blender-tools.py": "9cc9c1d5c0f6527ed65f2d50813dc9f578f10bb23d8528309acb1759a5e10eeb"
+  }
+}

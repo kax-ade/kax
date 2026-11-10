@@ -32,8 +32,9 @@ for (const width of [320, 720, 1280]) {
         return [...range.getClientRects()].every((r) => r.left >= box.left - 1 && r.right <= box.right + 1 && r.bottom <= box.bottom + 1);
       }), `${name} must paint its entire name within its available space`).toBe(true);
       const card = catalog.getByRole("listitem").filter({ has: page.getByRole("button", { name: `View details for ${name}`, exact: true }) });
+      const cardDetails = card.getByRole("button").first();
       const action = card.getByRole("button").last();
-      const detailBox = (await details.boundingBox())!;
+      const detailBox = (await cardDetails.boundingBox())!;
       const actionBox = (await action.boundingBox())!;
       expect(actionBox.y).toBeGreaterThanOrEqual(detailBox.y + detailBox.height);
       expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);

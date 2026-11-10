@@ -1,3 +1,5 @@
+import { registerModelEvidenceBridge } from "./modelEvidenceBridge.js";
+import type { StaticEvidenceHostDeps } from "./imageEvidenceHost.js";
 import { SCENE_METHODS } from "@cadre/3d-previewer-plugin/scene-contract";
 import { requirePluginHostRuntime } from "./hostRuntime.js";
 /**
@@ -72,6 +74,7 @@ export const THREE_D_PREVIEWER_NO_BYTES = "this machine's filesystem cannot read
 
 /** What the bridge needs from the page: the session's workspace and the machine's filesystem, read on every call. */
 export interface ThreeDPreviewerBridgeDeps {
+  evidence?: StaticEvidenceHostDeps;
   /** The absolute workspace of this exact machine/session pair, or `undefined` if it is not live. */
   workspaceFor(machineId: string, sessionId: string | undefined, workspacePath?: string, contextId?: string): string | undefined;
   /** The filesystem seam for a machine, or `undefined` for one the page cannot read. */
@@ -286,6 +289,7 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
    * goes when the cache is full.
    */
   type ModelAccess = {
+    token: string; hashes: Map<string, string>;
     references: ReadonlySet<string>;
     totalBytes: number;
     tail: Promise<void>;
@@ -370,6 +374,19 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
     return new Uint8Array(await response.arrayBuffer());
   });
 
+  const resourceHash = async (bytes: Uint8Array) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes))), n => n.toString(16).padStart(2, "0")).join("");
+  if (deps.evidence) disposers.push(registerModelEvidenceBridge({ ...deps.evidence,
+    resources(identity, model) {
+      try {
+        const live = resolve(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId);
+        if (!live) return;
+        const access = models.get(referenceKey(identity, fenceViewerPath(live.root, model)));
+        if (!access?.ready || access.pending || !access.hashes.has(model)) return;
+        return { token: access.token, resources: [...access.hashes].map(([path, sha256]) => ({ path, sha256 })) };
+      } catch { return; }
+    },
+  }));
+
   register(PBR_LIST, async (_params, identity): Promise<ViewerList | ViewerRefusal> => {
     const live = resolve(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId);
     if (live === undefined) return refuse("noWorkspace");
@@ -392,16 +409,18 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
     const key = referenceKey(identity, path);
     let access = models.get(key);
     if (access === undefined) {
-      access = { references: new Set(), totalBytes: 0, tail: Promise.resolve(), ready: false, pending: 0 };
+      access = { token: crypto.randomUUID(), hashes: new Map(), references: new Set(), totalBytes: 0, tail: Promise.resolve(), ready: false, pending: 0 };
       remember(key, access);
     }
     const modelAccess = access;
     return withModel(modelAccess, async () => {
+      modelAccess.token = crypto.randomUUID(); modelAccess.hashes.clear();
       modelAccess.ready = false;
       modelAccess.references = new Set();
       modelAccess.totalBytes = 0;
       const read = await readFenced(live, path);
       if (isViewerRefusal(read)) return read;
+      modelAccess.hashes.set(relative as string, await resourceHash(read.bytes));
       modelAccess.references = referencesOf(read.bytes);
       modelAccess.totalBytes = read.accountedBytes;
       modelAccess.ready = true;
@@ -435,6 +454,7 @@ export function registerThreeDPreviewerBridge(deps: ThreeDPreviewerBridgeDeps): 
       const read = await readFenced(live, path, MAX_MODEL_TOTAL_BYTES - access.totalBytes);
       if (isViewerRefusal(read)) return read;
       access.totalBytes += read.accountedBytes;
+      access.hashes.set(relative, await resourceHash(read.bytes)); access.token = crypto.randomUUID();
       return pluginBridgeBinaryResult(read.bytes, { path: relative, size: read.bytes.byteLength });
     });
   });

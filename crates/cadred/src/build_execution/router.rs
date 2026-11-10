@@ -29,6 +29,9 @@ const METHODS: &[&str] = &[
     "run.resume",
     "run.wrap",
     "run.land",
+    "run.repair",
+    "run.acceptRepair",
+    "run.observeLanding",
     "run.resolve",
     "run.recover",
     "run.abandon",
@@ -55,6 +58,7 @@ pub(super) struct Inner {
     pub services: Mutex<Option<Arc<Services>>>,
     pub serial: tokio::sync::Mutex<()>,
     pub admissions: tokio::sync::RwLock<()>,
+    pub funding_dispatch: Mutex<()>,
     pub actors: Mutex<HashMap<Uuid, Arc<AtomicBool>>>,
     #[cfg(target_os = "macos")]
     pub proofs: Option<super::proofs::Proofs>,
@@ -85,6 +89,7 @@ impl Router {
             services: Mutex::new(None),
             serial: tokio::sync::Mutex::new(()),
             admissions: tokio::sync::RwLock::new(()),
+            funding_dispatch: Mutex::new(()),
             actors: Mutex::new(HashMap::new()),
             #[cfg(target_os = "macos")]
             proofs: None,
@@ -189,6 +194,20 @@ impl Router {
         Ok(value)
     }
     pub(super) async fn guard(
+        &self,
+        record: &Record,
+        ctx: &dyn ReplyContext,
+        generation: u64,
+    ) -> Result<()> {
+        self.guard_identity(record, ctx, generation).await?;
+        self.services()?
+            .coordinator
+            .nested()
+            .owner(&record.root.canonical, &record.owner)
+    }
+    // Stop/wrap reduce work and must remain available while nested landing holds its
+    // exclusive authority lock. Identity, project and local-owner checks still apply.
+    async fn guard_identity(
         &self,
         record: &Record,
         ctx: &dyn ReplyContext,
@@ -345,9 +364,12 @@ impl Router {
         let revision = params["revision"]
             .as_u64()
             .ok_or_else(|| failure("Refresh the run before acting."))?;
-        self.guard(&record, ctx.as_ref(), generation)
-            .await
-            .map_err(|e| failure(&e))?;
+        if matches!(call.method.as_str(), "run.stop" | "run.wrap") {
+            self.guard_identity(&record, ctx.as_ref(), generation).await
+        } else {
+            self.guard(&record, ctx.as_ref(), generation).await
+        }
+        .map_err(|e| failure(&e))?;
         // Cancellation becomes visible before waiting for another durable action to settle.
         if call.method == "run.stop" {
             if let Some(cancel) = self.0.actors.lock().unwrap().get(&id) {
@@ -374,6 +396,7 @@ impl crate::plugins::ServicePlugin for Router {
         self.0.generation.load(Ordering::SeqCst)
     }
     fn set_enabled(&self, enabled: bool) {
+        let _dispatch = self.0.funding_dispatch.lock().unwrap();
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
         }
@@ -428,4 +451,4 @@ pub(super) fn uuid(value: &Value, key: &str) -> Result<Uuid> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

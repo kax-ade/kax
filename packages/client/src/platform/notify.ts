@@ -24,6 +24,11 @@ export function createTauriNotificationSink(): NotificationSink {
         onlyInBackground,
       });
     },
+    async setBadgeCount(count) {
+      if (!hasTauriBridge()) return fallback.setBadgeCount?.(count);
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      await getCurrentWindow().setBadgeCount(count > 0 ? count : undefined);
+    },
     async requestPermission() {
       // The host asks the OS itself, on the first notification it posts; there is no prompt to
       // raise from here.
@@ -68,6 +73,11 @@ export function createWebNotificationSink(): NotificationSink {
         notification.close();
         for (const handler of handlers) handler(request.id);
       };
+    },
+    async setBadgeCount(count) {
+      const badge = navigator as Navigator & { setAppBadge?(count: number): Promise<void>; clearAppBadge?(): Promise<void> };
+      if (count > 0) await badge.setAppBadge?.(count);
+      else await badge.clearAppBadge?.();
     },
     async requestPermission() {
       if (!supported() || Notification.permission !== "default") return;
