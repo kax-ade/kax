@@ -17,6 +17,7 @@ async fn preview(root: &std::path::Path) -> StaticPreview {
             ".",
             "index.html",
             &AtomicBool::new(false),
+            &|_| Ok(()),
         )
         .unwrap(),
     )
@@ -126,6 +127,14 @@ async fn get_ranges_and_head_follow_http_semantics() {
         ("bytes=-3", vec![0, 0, 0]),
         ("bytes=6-", vec![0, 0]),
         ("bytes=7-999", vec![0]),
+        (
+            "bytes=0-18446744073709551616",
+            vec![0, 97, 115, 109, 1, 0, 0, 0],
+        ),
+        (
+            "bytes=-18446744073709551616",
+            vec![0, 97, 115, 109, 1, 0, 0, 0],
+        ),
     ] {
         let response = get(&preview, "game.wasm", &format!("Range: {range}\r\n")).await;
         assert!(split(&response).0.starts_with("HTTP/1.1 206"));
@@ -141,6 +150,72 @@ async fn get_ranges_and_head_follow_http_semantics() {
     assert!(split(&response).0.contains("Content-Length: 13\r\n"));
     assert!(!split(&response).0.contains("Content-Range:"));
     assert!(split(&response).1.is_empty());
+    preview.stop().await;
+}
+
+#[tokio::test]
+async fn canonically_equivalent_unicode_asset_names_share_one_public_path() {
+    let root = fixture();
+    std::fs::write(root.path().join("cafe\u{301}.txt"), "canonical asset").unwrap();
+    let mut preview = preview(root.path()).await;
+    for name in ["caf%C3%A9.txt", "cafe%CC%81.txt"] {
+        let response = get(&preview, name, "").await;
+        assert!(split(&response).0.starts_with("HTTP/1.1 200"), "{name}");
+        assert_eq!(split(&response).1, b"canonical asset");
+    }
+    preview.stop().await;
+}
+
+#[tokio::test]
+async fn if_range_without_a_matching_validator_sends_the_complete_asset() {
+    let root = fixture();
+    let mut preview = preview(root.path()).await;
+    for validator in [
+        "\"old-revision\"",
+        "W/\"old-revision\"",
+        "Wed, 21 Oct 2015 07:28:00 GMT",
+    ] {
+        let response = get(
+            &preview,
+            "game.wasm",
+            &format!("Range: bytes=0-1\r\nIf-Range: {validator}\r\n"),
+        )
+        .await;
+        assert!(split(&response).0.starts_with("HTTP/1.1 200"));
+        assert!(!split(&response).0.contains("Content-Range:"));
+        assert_eq!(split(&response).1, &[0, 97, 115, 109, 1, 0, 0, 0]);
+    }
+    preview.stop().await;
+}
+
+#[tokio::test]
+async fn preconditions_precede_ranges_for_existing_assets() {
+    let root = fixture();
+    let mut preview = preview(root.path()).await;
+    let (address, _, prefix) = location(&preview);
+    for method in ["GET", "HEAD"] {
+        for (condition, status) in [
+            ("If-None-Match: *\r\n", "304"),
+            ("If-Match: \"absent\"\r\nIf-None-Match: *\r\n", "412"),
+        ] {
+            let response = raw(
+                address,
+                &format!("{method} {prefix}game.wasm HTTP/1.1\r\nHost: {address}\r\n{condition}Range: bytes=0-1\r\n\r\n"),
+            )
+            .await;
+            assert!(split(&response)
+                .0
+                .starts_with(&format!("HTTP/1.1 {status}")));
+            assert!(!split(&response).0.contains("Content-Range:"));
+            if status == "304" {
+                assert!(!split(&response).0.contains("Content-Length:"));
+            }
+            assert!(split(&response).1.is_empty());
+        }
+    }
+    let response = get(&preview, "game.wasm", "If-Match: *\r\nRange: bytes=0-1\r\n").await;
+    assert!(split(&response).0.starts_with("HTTP/1.1 206"));
+    assert_eq!(split(&response).1, &[0, 97]);
     preview.stop().await;
 }
 
@@ -379,6 +454,7 @@ async fn encoded_hash_entry_names_and_assets_at_depth_limit_are_served() {
         ".",
         "index#1.html",
         &AtomicBool::new(false),
+        &|_| Ok(()),
     )
     .unwrap();
     let mut preview = StaticPreview::start(capture).await.unwrap();

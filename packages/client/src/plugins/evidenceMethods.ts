@@ -13,6 +13,7 @@ const mark = EvidenceMarkSchema.optional();
 export const evidenceSchemas = {
   "evidence.capture": z.strictObject({}), "evidence.comment": z.strictObject({}), "evidence.retryStop": z.strictObject({}),
   "evidence.history": z.strictObject({ enabled: z.boolean().optional() }),
+  "evidence.film": z.strictObject({ id: identifier }),
   "evidence.retainSaved": z.strictObject({ id: identifier }),
   "evidence.select": z.strictObject({ id: identifier }), "evidence.release": z.strictObject({ id: identifier }),
   "evidence.begin": z.strictObject({ kind: z.enum(["frame", "comment", "comparison"]), ids: z.array(identifier).min(1).max(4), text: z.string().max(8192), mark }),
@@ -28,7 +29,7 @@ export const evidenceSchemas = {
 const publicDraft = (draft: EvidenceDraft | undefined) => draft && { document: draft.document, revision: draft.revision, saved: draft.saved };
 const idOf = (value: unknown) => (value as { id: string }).id;
 
-export const commonEvidenceMethods = Object.keys(evidenceSchemas).filter(method => !["evidence.capture", "evidence.comment", "evidence.retryStop", "evidence.history"].includes(method)) as (keyof typeof evidenceSchemas)[];
+export const commonEvidenceMethods = Object.keys(evidenceSchemas).filter(method => !["evidence.capture", "evidence.comment", "evidence.retryStop", "evidence.history", "evidence.film"].includes(method)) as (keyof typeof evidenceSchemas)[];
 export async function handleEvidenceMethod(method: keyof typeof evidenceSchemas, payload: unknown, identity: PluginMachineBridgeIdentity,
   deps: { surface: EvidenceSurface; current(): boolean; scope: EvidenceScope; repository: EvidenceRepository;
     prepare?: (identity: PluginMachineBridgeIdentity, draft: EvidenceDraft, current: () => boolean) => Promise<unknown> }): Promise<unknown> {

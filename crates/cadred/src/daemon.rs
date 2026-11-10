@@ -704,13 +704,58 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     );
     plugins_shared.set_service(crate::godot_play::PLUGIN_ID, Arc::new(godot_play));
     #[cfg(target_os = "macos")]
+    let hidden_store = crate::web_preview::hidden_playtest::Store::new(&config_dir);
+    #[cfg(target_os = "macos")]
+    let hidden_playtests = crate::web_preview::hidden_playtest::Router::new(
+        crate::asset_studio::StudioAuthorizer::new(
+            Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+            crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+        ),
+        hidden_store.clone(),
+        node_runtime.clone(),
+        {
+            let weak = Arc::downgrade(&plugins_shared);
+            Arc::new(move || weak.upgrade()?.service_entry("cadre.phone-check"))
+        },
+        stamped_machine_id.clone(),
+    );
+    #[cfg(target_os = "macos")]
+    plugins_shared.set_service("cadre.phone-check", Arc::new(hidden_playtests.clone()));
+    #[cfg(target_os = "macos")]
     plugins_shared.set_service(
         crate::web_preview::PLUGIN_ID,
-        Arc::new(crate::web_preview::Router::new(
+        Arc::new(
+            crate::web_preview::Router::new(crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            ))
+            .with_writer_manager(manager.clone())
+            .with_hidden_playtests(hidden_playtests.clone()),
+        ),
+    );
+    #[cfg(unix)]
+    {
+        let builds = crate::build_execution::router::Router::new(
             crate::asset_studio::StudioAuthorizer::new(
                 Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
                 crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
             ),
+            manager.clone(),
+            config_dir.clone(),
+        );
+        #[cfg(target_os = "macos")]
+        let builds = builds.with_proofs(hidden_store.clone(), registry.clone(), providers.clone());
+        plugins_shared.set_service(crate::build_execution::router::PLUGIN_ID, Arc::new(builds));
+    }
+    plugins_shared.set_service(
+        crate::coordinator::router::PLUGIN_ID,
+        Arc::new(crate::coordinator::router::Router::new(
+            crate::asset_studio::StudioAuthorizer::new(
+                Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
+                crate::fs::create_fs_authorizer(&projects, &manager, &state_dir),
+            ),
+            manager.clone(),
+            config_dir.clone(),
         )),
     );
     // Gear Zero Help and the Gear Zero asset library share Gear Zero Sync's credentials and

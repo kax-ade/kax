@@ -8,7 +8,7 @@ fn from_path(
     entry: &str,
     cancelled: &AtomicBool,
 ) -> io::Result<Capture> {
-    Capture::create(&File::open(root)?, directory, entry, cancelled)
+    Capture::create(&File::open(root)?, directory, entry, cancelled, &|_| Ok(()))
 }
 
 fn fixture() -> tempfile::TempDir {
@@ -162,6 +162,68 @@ fn visible_symlinks_and_hard_links_fail_without_reading_the_target() {
 }
 
 #[test]
+fn removing_a_public_hard_link_after_open_does_not_hide_its_original_link_count() {
+    let root = fixture();
+    let outside = root.path().join("outside.txt");
+    let public = root.path().join("dist/public.txt");
+    std::fs::write(&outside, "private outside bytes").unwrap();
+    std::fs::hard_link(&outside, &public).unwrap();
+    let directory = File::open(root.path().join("dist")).unwrap();
+    let observed = statat(&directory, "public.txt", AtFlags::SYMLINK_NOFOLLOW).unwrap();
+    let opened = openat(
+        &directory,
+        "public.txt",
+        OFlags::RDONLY | OFlags::NOFOLLOW,
+        Mode::empty(),
+    )
+    .unwrap();
+    std::fs::remove_file(public).unwrap();
+    let current = rustix::fs::fstat(&opened).unwrap();
+    assert_eq!(observed.st_nlink, 2);
+    assert_eq!(current.st_nlink, 1);
+    let error = validate_opened_asset(&observed, &current).unwrap_err();
+    assert!(error.to_string().contains("Hard-linked"));
+    let replacement = File::open(root.path().join("dist/game.js")).unwrap();
+    assert!(validate_opened_asset(&observed, &rustix::fs::fstat(replacement).unwrap()).is_err());
+}
+
+#[test]
+fn composed_entry_names_match_decomposed_directory_entries() {
+    let root = fixture();
+    std::fs::write(root.path().join("dist/cafe\u{301}.html"), "canonical entry").unwrap();
+    let capture = from_path(
+        root.path(),
+        "dist",
+        "caf\u{e9}.html",
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(capture.info.entry, "caf\u{e9}.html");
+    assert_eq!(contents(&capture, "caf\u{e9}.html"), "canonical entry");
+    assert!(!capture
+        .source_watch()
+        .changed(&AtomicBool::new(false))
+        .unwrap());
+}
+
+#[test]
+fn distinct_files_with_canonically_equivalent_names_are_refused() {
+    let root = fixture();
+    let composed = root.path().join("dist/caf\u{e9}.txt");
+    let decomposed = root.path().join("dist/cafe\u{301}.txt");
+    std::fs::write(&composed, "one").unwrap();
+    std::fs::write(&decomposed, "two").unwrap();
+    if rustix::fs::stat(&composed).unwrap().st_ino != rustix::fs::stat(&decomposed).unwrap().st_ino
+    {
+        assert!(capture(root.path())
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("collide"));
+    }
+}
+
+#[test]
 fn real_fifo_is_refused_without_waiting_for_a_writer() {
     let root = fixture();
     assert!(cadre_process::command("/usr/bin/mkfifo")
@@ -215,6 +277,7 @@ fn cancellation_precedes_source_inspection_and_drop_removes_private_bytes() {
         ".",
         "index.html",
         &cancelled,
+        &|_| Ok(()),
     )
     .err()
     .unwrap();
@@ -224,7 +287,8 @@ fn cancellation_precedes_source_inspection_and_drop_removes_private_bytes() {
         &File::open(root.path().join("dist/game.js")).unwrap(),
         ".",
         "index.html",
-        &AtomicBool::new(false)
+        &AtomicBool::new(false),
+        &|_| Ok(())
     )
     .is_err());
     let capture = capture(root.path()).unwrap();
@@ -265,11 +329,17 @@ fn an_authorized_directory_handle_survives_root_rename_symlink_and_directory_rep
     let pinned = File::open(&authorized).unwrap();
     std::fs::rename(&authorized, parent.path().join("original")).unwrap();
     symlink(&outside, &authorized).unwrap();
-    let first = Capture::create(&pinned, ".", "index.html", &AtomicBool::new(false)).unwrap();
+    let first = Capture::create(&pinned, ".", "index.html", &AtomicBool::new(false), &|_| {
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(contents(&first, "index.html"), "authorized bytes");
     std::fs::remove_file(&authorized).unwrap();
     std::fs::rename(&outside, &authorized).unwrap();
-    let second = Capture::create(&pinned, ".", "index.html", &AtomicBool::new(false)).unwrap();
+    let second = Capture::create(&pinned, ".", "index.html", &AtomicBool::new(false), &|_| {
+        Ok(())
+    })
+    .unwrap();
     assert_eq!(contents(&second, "index.html"), "authorized bytes");
     assert_eq!(first.info.revision, second.info.revision);
 }

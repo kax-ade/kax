@@ -54,6 +54,8 @@ use std::process::Command;
 
 fn main() {
     stage_scene_assets_helper();
+    stage_blender_helper();
+    stage_blender_edit_helper();
     let (commit, committed_at) = stamp().unwrap_or_default();
     // Always emitted, even empty: `env!` in lib.rs is a compile error for an unset variable, and a
     // build outside a checkout must still compile.
@@ -221,5 +223,41 @@ fn git(args: &[&str]) -> Option<String> {
         None
     } else {
         Some(trimmed.to_string())
+    }
+}
+
+fn stage_blender_helper() {
+    let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/3d-previewer/blender-tools.py");
+    println!("cargo:rerun-if-changed={}", helper.display());
+    let target = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("blender-tools.py");
+    match std::fs::read(&helper) {
+        Ok(bytes) if !bytes.is_empty() => {
+            std::fs::write(target, bytes).expect("stage Blender helper")
+        }
+        _ => {
+            if helper.with_file_name("manifest.json").is_file() {
+                panic!("plugins/ is checked out without the Blender helper. Run git submodule update --init --force plugins");
+            }
+            std::fs::write(target, "").expect("stage absent Blender helper");
+        }
+    }
+}
+
+fn stage_blender_edit_helper() {
+    let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/3d-previewer/blender-edit.py");
+    println!("cargo:rerun-if-changed={}", helper.display());
+    let target = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("blender-edit.py");
+    match std::fs::read(&helper) {
+        Ok(bytes) if !bytes.is_empty() => {
+            std::fs::write(target, bytes).expect("stage Blender editing helper")
+        }
+        _ => {
+            if helper.with_file_name("manifest.json").is_file() {
+                panic!("plugins/ is checked out without its Blender editing helper");
+            }
+            std::fs::write(target, "").expect("stage absent Blender editing helper");
+        }
     }
 }

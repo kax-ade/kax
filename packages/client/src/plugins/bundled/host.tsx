@@ -4,10 +4,20 @@
  * Moved here from `hostInstall.ts`, `main.tsx`, `PluginWidgetLayer.tsx` and `AppShell.tsx` so that
  * a checkout without `plugins/` swaps the whole of it for `host.none.ts` (#740).
  */
-import { registerImageEvidenceHost } from "../imageEvidenceHost.js";
-import { LocalEvidenceCustody } from "../../evidence/localCustody.js";
-import { selectViewerUserId } from "../../store/context.js";
-import { selectLocalMachineId } from "../../store/context.js";
+import { selectLocalMachineId, selectViewerUserId } from "../../store/context.js";
+import { pluginTargetWritable } from "../hostInstall.js";
+import { openDraftPane } from "../../workbench/openDraft.js";
+import { registerProjectCoordinatorBridge } from "../projectCoordinatorBridge.js";
+import { registerGameBuildProofBridge } from "../gameBuildProofBridge.js";
+import { registerGameBuildExecutionBridge } from "../gameBuildExecutionBridge.js";
+import { registerGameBuildBridge } from "../gameBuildBridge.js";
+import { observeBuildProject } from "../gameBuildObservations.js";
+import { observeNativeBuild } from "../gameBuildNativeObservations.js";
+import { requirePluginHostRuntime } from "../hostRuntime.js";
+import { readPluginAssetText } from "../../workbench/pluginAssets.js";
+import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
+import { isPluginInstalled } from "../../workbench/pluginScope.js";
+import { onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
 import { addFolder } from "../../components/addFolder.js";
 import { openPlugin } from "../../components/openPlugin.js";
 import { choosePluginTarget } from "../../components/pluginTarget.js";
@@ -15,8 +25,8 @@ import { registerAssetStudioBridge } from "../assetStudioBridge.js";
 import { registerThreeDPreviewerBridge } from "../threeDPreviewerBridge.js";
 import { registerUiStudioBridge } from "../uiStudioBridge.js";
 import { registerGodotPlayBridge } from "../godotPlayBridge.js";
+import { registerPhoneCheckBridge } from "../phoneCheckBridge.js";
 import { registerGamePreviewBridge } from "../gamePreviewBridge.js";
-import { registerGameExportBridge } from "../gameExportBridge.js";
 import { registerGearZeroSyncBridge } from "../gearZeroSyncBridge.js";
 import { registerGearZeroAssetsBridge } from "../gearZeroAssetsBridge.js";
 import { registerDesktopPetBridge } from "../desktopPetBridge.js";
@@ -25,9 +35,19 @@ import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProje
 import { GearZeroSyncNotice } from "../../components/GearZeroSyncNotice.js";
 import type { BundledPluginHost } from "./api.js";
 
-export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, makeDir, writeFile }) => {
+export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, build }) => {
+  const unregisterCoordinator = registerProjectCoordinatorBridge();
+  const unregisterProof = registerGameBuildProofBridge();
+  const unregisterExecution = registerGameBuildExecutionBridge();
+  const unregisterBuild = build ? registerGameBuildBridge(build) : () => {};
+  const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
+  const unregisterPhoneCheck = registerPhoneCheckBridge();
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
+  const unregisterPbr = registerThreeDPreviewerBridge({
+    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
+    fileSystemFor,
+  });
   const unregisterGodotPlay = registerGodotPlayBridge({
     workspaceFor(identity) { return pluginWorkspace(store.getState(), identity); },
     isLocal(identity) {
@@ -36,18 +56,14 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
         && pluginWorkspace(state, identity) !== undefined;
     },
   });
-  const unregisterGameExport = registerGameExportBridge({
-    isLocal(identity) {
-      const state = store.getState();
-      return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
-        && (identity.contextId === undefined || identity.contextId === "local")
-        && pluginWorkspace(state, identity) !== undefined;
-    },
-  });
   const unregister = () => {
-    unregisterGameExport();
-    unregisterImageEvidence();
     unregisterGamePreview();
+    unregisterCoordinator();
+    unregisterExecution();
+    unregisterProof();
+    unregisterBuild();
+    unregisterIdeas();
+    unregisterPhoneCheck();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();
@@ -55,26 +71,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterPbr();
     unregisterGodotPlay();
   };
-  let localCustody: LocalEvidenceCustody | undefined;
-  const scopeFor = (identity: import("../../workbench/pluginBridge.js").PluginMachineBridgeIdentity) => {
-      const state = store.getState();
-      const workspace = pluginWorkspace(state, identity);
-      if (state.active.contextId !== "local" || selectLocalMachineId(state) !== identity.machineId || !workspace) return undefined;
-      localCustody ??= new LocalEvidenceCustody(window.localStorage);
-      return localCustody.scope(selectViewerUserId(state), identity.machineId, workspace);
-  };
-  const prepare = async (identity: import("../../workbench/pluginBridge.js").PluginMachineBridgeIdentity, draft: import("../../evidence/controller.js").EvidenceDraft, sourceCurrent: () => boolean) => {
-    const { prepareEvidenceDelivery } = await import("../evidenceDelivery.js");
-    return prepareEvidenceDelivery({ store, scopeFor, sourceCurrent, ...(makeDir ? { makeDir } : {}), ...(writeFile ? { writeFile } : {}) }, identity, draft);
-  };
-  const unregisterPbr = registerThreeDPreviewerBridge({
-    evidence: { store, scopeFor, prepare },
-    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
-    fileSystemFor,
-  });
-  const unregisterImageEvidence = registerImageEvidenceHost({ store, scopeFor, prepare });
   const unregisterGamePreview = registerGamePreviewBridge({
-    evidenceScope: scopeFor, prepareEvidence: prepare,
     isLocal(identity) {
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
@@ -104,7 +101,53 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   return unregister;
 };
 
-export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = ({ store, controller }) => ({
+export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = ({ store, controller }) => {
+ const runtime: ReturnType<BundledPluginHost["bundledPluginRuntime"]> = {
+  ideas: {
+    scope: identity => JSON.stringify([identity.contextId, identity.machineId, selectViewerUserId(store.getState())]),
+    current(identity) {
+      const state = store.getState();
+      return identity.contextId === state.active.contextId && state.machines.has(identity.machineId)
+        && state.machines.get(identity.machineId)?.online !== false && pluginTargetWritable(state, identity)
+        && isPluginInstalled(state.installedPlugins, identity.pluginId)
+        && pluginContributionStatus(identity.machineId, identity.pluginId, identity.contributionId) === "enabled";
+    },
+    watch(listener) { const offState = store.subscribe(listener), offPlugins = onMachinePluginsChanged(listener); return () => { offState(); offPlugins(); }; },
+    readSettings: machineId => controller.readPromptEnhancement(machineId),
+    complete: (machineId, draft, options) => controller.enhancePrompt(machineId, draft, options),
+    async chooseParent(identity, signal) {
+      return await choosePluginTarget({ link: "project", pluginTitle: "Create a new game folder inside…", options: [],
+        contextId: identity.contextId ?? "local", directory: { machineId: identity.machineId } }, signal) ?? undefined;
+    },
+    createDirectory: (machineId, path, signal) => controller.makeDir(machineId, path, { signal, recursive: false }),
+    makeDirectory: (machineId, path, signal) => controller.makeDir(machineId, path, { signal }),
+    writeFile: (machineId, path, bytes, signal) => controller.writeFile(machineId, path, bytes, { signal }),
+    draftAvailable(machineId) {
+      const draft = store.getState().drafts[machineId];
+      return !draft?.path && !draft?.text?.trim();
+    },
+    async openDraft(identity, path, prompt, signal, beforeCommit) {
+      const owner = selectViewerUserId(store.getState());
+      const current = () => !signal.aborted && owner === selectViewerUserId(store.getState())
+        && runtime.ideas!.current(identity);
+      if (!current()) throw new Error("The game connection changed.");
+      if (store.getState().drafts[identity.machineId]?.path || store.getState().drafts[identity.machineId]?.text?.trim()) throw new Error("An unsent chat already exists.");
+      await controller.addDaemonProject(identity.machineId, path);
+      await beforeCommit?.();
+      if (!current() || store.getState().drafts[identity.machineId]?.path || store.getState().drafts[identity.machineId]?.text?.trim()) throw new Error("An unsent chat appeared or the connection changed.");
+      store.getState().setDraft(identity.machineId, { path, text: prompt });
+      await openDraftPane(identity.machineId);
+    },
+  },
+    async openBuildProofPlayer(identity, target) {
+      const current = () => store.getState().active.contextId === "local" && (identity.contextId ?? "local") === "local"
+        && selectLocalMachineId(store.getState()) === identity.machineId;
+      if (!current()) throw new Error("Exact builds require the local desktop.");
+      const opened = await openPlugin({ store }, { pluginId: "cadre.game-preview", contributionId: "cadre.game-preview.editor", title: "Exact captured build" },
+        { machineId: identity.machineId, workspacePath: target.workspacePath, ...(target.sessionId ? { sessionId: target.sessionId } : {}) },
+        { contextId: identity.contextId, input: `native-build-proof:${target.nonce}`, exact: true, stillWanted: current });
+      if (opened !== "opened") throw new Error("The exact captured build player could not be opened.");
+    },
     chooseGodotDirectory: (identity, signal) => chooseGodotPlayDirectory({ store, controller }, identity, signal),
   async chooseSyncFolder(identity, flow, environment, signal) {
     if (!identity.machineId || identity.contextId !== "local" || store.getState().active.contextId !== "local") throw new Error("请切回本机工作区。");
@@ -149,7 +192,37 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
       { machineId: identity.machineId }, { contextId: identity.contextId });
     if (opened !== "opened") throw new Error("请从插件商店打开接单助手。");
   },
-});
+ };
+ const ideas = runtime.ideas!;
+ runtime.build = {
+   observeNative: (identity, project, selectedRunId) => observeNativeBuild({ getState: store.getState, current: ideas.current, watch: ideas.watch, contributionEnabled: machine => pluginContributionStatus(machine, "cadre.game-build", "cadre.game-build.execution-service") === "enabled", call: (target, method, params) => requirePluginHostRuntime().call(target, method, params) }, identity, project, selectedRunId),
+   observe: (identity, project, selectedSessionId) => observeBuildProject({ getState: store.getState, readVcsSummary: sessionId => controller.readVcsSummary(sessionId) }, identity, project, selectedSessionId),
+   scope: ideas.scope, current: ideas.current, watch: ideas.watch, draftAvailable: ideas.draftAvailable, openDraft: ideas.openDraft,
+   async chooseProject(identity, signal) {
+     return await choosePluginTarget({ link: "project", pluginTitle: "Choose a game project for this prepared work", options: [],
+       contextId: identity.contextId ?? "local", directory: { machineId: identity.machineId } }, signal) ?? undefined;
+   },
+   async packaged(identity) {
+     const snapshot = await controller.readMachinePlugins(identity.machineId);
+     return snapshot.plugins.flatMap(plugin => (plugin.agentSkills ?? []).map(skill => ({
+       pluginId: plugin.manifest.id, pluginName: plugin.manifest.name, version: plugin.manifest.version,
+       name: skill.name, enabled: skill.enabled, available: plugin.enabled && !plugin.blocked?.length,
+     })));
+   },
+   async readPackaged(identity, pluginId, name) {
+     const snapshot = await controller.readMachinePlugins(identity.machineId), plugin = snapshot.plugins.find(item => item.manifest.id === pluginId);
+     if (!plugin?.agentSkills?.some(skill => skill.name === name)) throw new Error("This daemon does not expose that packaged skill. Update the daemon or reload its plugin roster.");
+     return readPluginAssetText(identity.machineId, pluginId, plugin.manifest.version, `skills/${name}/SKILL.md`);
+   },
+   async togglePackaged(identity, pluginId, name, enabled) {
+     const owner = selectViewerUserId(store.getState());
+     await controller.setMachineSkillEnabled(identity.machineId, pluginId, name, enabled, {
+       stillWanted: () => owner === selectViewerUserId(store.getState()) && ideas.current(identity),
+     });
+   },
+ };
+ return runtime;
+};
 
 export const registerBundledWidgetBridges: BundledPluginHost["registerBundledWidgetBridges"] = registerDesktopPetBridge;
 

@@ -879,6 +879,10 @@ struct PtySession {
 
 #[async_trait::async_trait]
 impl AgentSession for PtySession {
+    async fn wait_for_exit(&self) -> Result<(), AgentError> {
+        self.queue.wait_for_exit().await
+    }
+
     async fn send(&self, text: &str) -> Result<(), AgentError> {
         self.sent.lock().unwrap().push(text.to_string());
         match &self.send_error {

@@ -6,6 +6,7 @@ import { cn } from "../lib/utils.js";
 import { initials } from "../lib/initials.js";
 import { useT } from "../i18n/index.js";
 import { selectRailServer, type ContextId, type PinnedWorkspace, type RelayContext } from "../store/context.js";
+import { NotificationInbox } from "./NotificationInbox.js";
 import { ServerMenu } from "./ServerMenu.js";
 import { WorkspaceDialog } from "./WorkspaceDialog.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
@@ -21,7 +22,7 @@ import { useWindowChrome } from "../platform/windowChrome.js";
  * Required, not optional: the settings button is rendered unconditionally, so a rail mounted
  * without a handler would be an enabled control that silently does nothing.
  */
-export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }) {
+export function WorkspaceRail({ onOpenSettings, openNotificationEditor }: { onOpenSettings: () => void; openNotificationEditor?: (sessionId: string) => Promise<unknown> }) {
   const t = useT();
   const platform = usePlatform();
   const controller = useController();
@@ -36,7 +37,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
   // An auto-hidden rail stays out while the workspace dialog it opened is up (`RailHost`).
   useRailHold(addOpen);
   /*
-    Off (Settings › Experiments, the desktop default) leaves the rail as Local and Settings: no
+    Off (Settings › Experiments, the desktop default) keeps the rail local: no
     server corner, no `+`, no workspaces. Everything below the Local icon is a way to a server, and
     the first public release is local-only.
   */
@@ -82,7 +83,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
   return (
     <nav
       aria-label={t("project.workspaceRail.navAria")}
-      className="flex w-[60px] shrink-0 flex-col items-center bg-card py-2 text-xs"
+      className="flex w-[60px] shrink-0 flex-col items-center bg-transparent py-2 text-xs"
       // Its empty space moves the window (owner, 2026-10-28); a press on any control is left alone.
       data-rail-drag={chrome.active ? "" : undefined}
       onMouseDown={chrome.active ? (event) => onRailMouseDown(event, chrome.doubleClick) : undefined}
@@ -162,6 +163,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           which hid the one way in from every user who had not - a local-only user had no way to
           reach a server and no hint that servers existed. */}
       <div className="mt-auto flex w-full flex-col items-center pt-2">
+        <NotificationInbox openEditor={openNotificationEditor} />
         {remote ? (
           <>
             <ServerMenu />

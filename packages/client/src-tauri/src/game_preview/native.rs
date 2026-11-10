@@ -309,6 +309,16 @@ async fn evaluate(
     surface: Arc<Surface>,
     script: String,
 ) -> Result<Value, String> {
+    evaluate_bounded(app, surface, script, Duration::from_secs(2), 61_440).await
+}
+
+async fn evaluate_bounded(
+    app: &tauri::AppHandle,
+    surface: Arc<Surface>,
+    script: String,
+    limit: Duration,
+    max_chars: usize,
+) -> Result<Value, String> {
     let _permit = surface
         .requests
         .clone()
@@ -322,15 +332,17 @@ async fn evaluate(
     let callback_surface = surface.clone();
     view.eval_with_callback(script, move |value| {
         if let Some(tx) = tx.lock().unwrap().take() {
-            let _ = tx.send(if current(&callback_surface) && value.len() <= 131_072 {
-                Some(value)
-            } else {
-                None
-            });
+            let _ = tx.send(
+                if current(&callback_surface) && value.len() <= (max_chars * 6 + 2).min(131_072) {
+                    Some(value)
+                } else {
+                    None
+                },
+            );
         }
     })
     .map_err(|_| "Game request failed")?;
-    let result = tokio::time::timeout(Duration::from_secs(2), rx).await;
+    let result = tokio::time::timeout(limit, rx).await;
     if !current(&surface) {
         return Err("Preview attachment was cancelled".into());
     }
@@ -342,7 +354,7 @@ async fn evaluate(
         }
     };
     let text: String = serde_json::from_str(&encoded).map_err(|_| "Invalid game response")?;
-    if text.len() > 61_440 {
+    if text.len() > max_chars {
         return Err("Game response exceeded its limit".into());
     }
     serde_json::from_str(&text).map_err(|_| "Invalid game response".into())
@@ -380,6 +392,15 @@ pub async fn game_preview_capture(app: tauri::AppHandle, run_id: String) -> Resu
     use objc2_web_kit::{WKSnapshotConfiguration, WKWebView};
 
     let surface = get(&run_id)?;
+    let clock_at = std::time::Instant::now();
+    let clock = evaluate_bounded(
+        &app,
+        surface.clone(),
+        include_str!("film-clock.js").into(),
+        Duration::from_millis(250),
+        256,
+    )
+    .await?;
     let _permit = surface
         .requests
         .clone()
@@ -485,7 +506,7 @@ pub async fn game_preview_capture(app: tauri::AppHandle, run_id: String) -> Resu
         }
     };
     Ok(
-        json!({"source":"untrusted-game","mime":"image/png","width":width,"height":height,"base64":base64::engine::general_purpose::STANDARD.encode(png)}),
+        json!({"source":"untrusted-game","mime":"image/png","width":width,"height":height,"base64":base64::engine::general_purpose::STANDARD.encode(png),"clock":clock,"clockAgeMs":clock_at.elapsed().as_secs_f64()*1000.}),
     )
 }
 

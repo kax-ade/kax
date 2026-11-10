@@ -1,0 +1,30 @@
+{
+  "checks": [
+    {
+      "check": "clean-owned-source-cache",
+      "exit": 0,
+      "seconds": 0.37,
+      "log": "/tmp/cadre-blender-authoring-final-clean-owned-source-cache.log"
+    },
+    {
+      "check": "focused-current",
+      "exit": 0,
+      "seconds": 37.2,
+      "log": "/tmp/cadre-blender-authoring-final-focused-current.log"
+    },
+    {
+      "check": "real-router",
+      "exit": 0,
+      "seconds": 3.36,
+      "log": "/tmp/cadre-blender-authoring-final-real-router.log"
+    },
+    {
+      "check": "fresh-helper-cli",
+      "exit": 0,
+      "seconds": 27.96,
+      "log": "/tmp/cadre-blender-authoring-final-fresh-helper-cli.log"
+    }
+  ],
+  "binarySha256": "988fbb7f7ad3b99c660dff6d3b29e496ee3484b36829c2ec67237721227757da",
+  "helperSha256": "aace038b675ee7916e32ced03e5bcbcf4867f66306ef5fc42eb4daaa47c87c84"
+}

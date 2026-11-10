@@ -5,7 +5,7 @@ import type { SealedEvidence } from "../evidence/image.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Button } from "./ui/button.js";
 
-function EvidenceImage({ evidence, index, count }: { evidence: SealedEvidence; index: number; count: number }) {
+function EvidenceImage({ evidence, label }: { evidence: SealedEvidence; label: string }) {
   const receipt = evidence.receipt;
   const [url, setUrl] = useState<string>();
   useEffect(() => {
@@ -15,18 +15,21 @@ function EvidenceImage({ evidence, index, count }: { evidence: SealedEvidence; i
   const source = receipt.source;
   return <figure className="min-w-0 space-y-1 rounded border p-2">
     <figcaption className="text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">
-      {count === 2 ? index === 0 ? "Before" : "After" : `Evidence ${index + 1}`} · {receipt.image.width} × {receipt.image.height} · {receipt.representation}
-      {"\n"}{new Date(receipt.capturedAt).toLocaleString()} · elapsed {Math.round(receipt.elapsedMs)} ms
+      {label} · {receipt.image.width} × {receipt.image.height} · {receipt.representation}
+      {"\n"}{new Date(receipt.capturedAt).toLocaleString()} · {receipt.gameClock ? `${(receipt.gameClock.timeMs / 1000).toFixed(2)} s game-reported time` : `${Math.round(receipt.elapsedMs)} ms host elapsed`}
+      {receipt.source.kind === "native-game" && " · replay unavailable"}
+      {receipt.film && `\n${receipt.film.frames.length} retained frames · ${receipt.film.basis} · offsets relative to selected frame`}
       {"\n"}{source.kind === "native-game" ? `Game ${source.runId}\nBuild ${source.revision}\nEntry ${source.entry}` : source.kind === "image" ? `Image ${source.path}\nRevision ${source.revision}` : `Model view · viewer-supplied association, unverified\n${source.resources.map(r => `${r.path} · ${r.sha256}`).join("\n")}\nView settings (unverified): ${source.settings}`}
       {"\n"}SHA-256 {receipt.image.sha256}
     </figcaption>
-    {url && <img src={url} alt={count === 2 ? index === 0 ? "Before evidence" : "After evidence" : "Selected evidence"} style={{ imageOrientation: "none" }} className="max-h-80 w-full object-contain" />}
+    {url && <img src={url} alt={label === "Before" || label === "After" ? `${label} evidence` : label === "Selected frame" || label === "Sampled contact sheet" ? label : "Selected evidence"} style={{ imageOrientation: "none" }} className="max-h-80 w-full object-contain" />}
   </figure>;
 }
 
 /** The host presents complete text and sealed pixels; plugins cannot grant their own approval. */
 export function EvidenceReviewDialog() {
   const request = useSyncExternalStore(onEvidenceReview, evidenceReviewPending);
+  const hasFilm = request?.evidence.some(evidence => evidence.receipt.film);
   useEffect(() => () => request?.finish(false), [request]);
   return <Dialog open={request !== undefined} onOpenChange={open => { if (!open) request?.finish(false); }}>
     <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-4xl">
@@ -43,7 +46,8 @@ export function EvidenceReviewDialog() {
         }}>Download retained original</Button>}
       </div>)}
       <div className={request?.evidence.length === 2 ? "grid gap-3 sm:grid-cols-2" : "grid gap-3"}>
-        {request?.evidence.map((evidence, index) => <EvidenceImage key={evidence.receipt.id} evidence={evidence} index={index} count={request.evidence.length} />)}
+        {request?.evidence.map((evidence, index) => <EvidenceImage key={evidence.receipt.id} evidence={evidence}
+          label={evidence.receipt.film ? "Sampled contact sheet" : hasFilm ? "Selected frame" : request.evidence.length === 2 ? index === 0 ? "Before" : "After" : `Evidence ${index + 1}`} />)}
       </div>
       <DialogFooter><Button variant="ghost" onClick={() => request?.finish(false)}>Cancel</Button><Button onClick={() => request?.finish(true)}>{request?.confirmLabel}</Button></DialogFooter>
     </DialogContent>

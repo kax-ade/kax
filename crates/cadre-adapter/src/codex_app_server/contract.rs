@@ -512,6 +512,43 @@ pub const CONTRACT: &[MethodSpec] = &[
                on the params object.",
     },
     MethodSpec {
+        method: "thread/compact/start",
+        role: Role::ClientRequest,
+        provenance: Provenance::Inferred,
+        claims: &[Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::compact")],
+        note: "Explicit context compaction, verified against the pinned 0.164.0 generated schema. \
+               Its empty result acknowledges dispatch; the correlated native turn completion \
+               releases the operation reservation.",
+    },
+    MethodSpec {
+        method: "account/rateLimits/read",
+        role: Role::ClientRequest,
+        provenance: Provenance::Inferred,
+        claims: &[
+            Claim::reads(At::Result, "rateLimits", Shape::Object, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimitsByLimitId", Shape::Object, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimits.primary.usedPercent", Shape::Integer, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimits.primary.windowDurationMins", Shape::Integer, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimits.primary.resetsAt", Shape::Integer, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimits.secondary.usedPercent", Shape::Integer, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimits.secondary.windowDurationMins", Shape::Integer, "provider_quota.rs::codex"),
+            Claim::reads(At::Result, "rateLimits.secondary.resetsAt", Shape::Integer, "provider_quota.rs::codex"),
+        ],
+        note: "Provider quota snapshots, verified against the pinned 0.164.0 generated schema. \
+               The dynamic multi-bucket map uses the same RateLimitSnapshot definition as the \
+               legacy bucket; its keys cannot be addressed by this gate. Parser tests fence \
+               those entries and treat missing or invalid values as unknown.",
+    },
+    MethodSpec {
+        method: "thread/compacted",
+        role: Role::ServerNotification,
+        provenance: Provenance::Inferred,
+        claims: &[Claim::reads(At::Params, "threadId", Shape::Text, "normalize.rs::notification_thread")],
+        note: "Deprecated native occupancy invalidation, verified against the pinned 0.164.0 \
+               generated schema. It does not release compaction reservations because it can \
+               trail an earlier turn; turn/completed supplies the authoritative turn identity.",
+    },
+    MethodSpec {
         method: "config/read",
         role: Role::ClientRequest,
         provenance: Provenance::Recorded,

@@ -1,4 +1,6 @@
 import { withStudioWorkspace } from "./studioWorkspaceFixture.js";
+import { ASSET_STUDIO_FIXTURE_PROJECT_ID, ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "./assetStudioFixtureConstants.js";
+export { ASSET_STUDIO_FIXTURE_PROJECT_ID, ASSET_STUDIO_FIXTURE_PROJECT_NAME } from "./assetStudioFixtureConstants.js";
 /**
  * A deterministic Asset Studio back end for the scenario page.
  *
@@ -46,9 +48,6 @@ import type {
   AssetStudioProjectSummary,
   AssetVersion,
 } from "@cadre/asset-studio-plugin/browser";
-
-import { ASSET_STUDIO_FIXTURE_PROJECT_NAME, ASSET_STUDIO_FIXTURE_PROJECT_ID } from "./studioFixtureIds.js";
-export { ASSET_STUDIO_FIXTURE_PROJECT_NAME, ASSET_STUDIO_FIXTURE_PROJECT_ID } from "./studioFixtureIds.js";
 
 /**
  * The instant every timestamp on the base project is measured from.

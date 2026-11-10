@@ -2,7 +2,7 @@ import { EvidenceError, evidenceScopeKey, type EvidenceScope } from "./schema.js
 import { EvidenceOutbox, type EvidenceComposerAttachment } from "./outbox.js";
 
 export interface EvidenceComposerSnapshot { text: string; attachments: readonly EvidenceComposerAttachment[] }
-export interface EvidenceComposerRegistration { dispose(): void; retained(): boolean; beforeSend(text: string, attachments?: readonly EvidenceComposerAttachment[]): Promise<void> }
+export interface EvidenceComposerRegistration { dispose(): void; retained(): boolean; beforeSend(text: string, attachments?: readonly EvidenceComposerAttachment[]): Promise<(() => void) | void> }
 export interface EvidenceComposerPort {
   scope: EvidenceScope; sessionId: string;
   current(): boolean;
@@ -117,7 +117,7 @@ export class EvidenceComposers {
   }
 
   /** Called by ordinary Send immediately before its controller callback. Never sends on its own. */
-  private async guardSend(state: Registration, text: string, attachments: readonly EvidenceComposerAttachment[] = []): Promise<void> {
+  private async guardSend(state: Registration, text: string, attachments: readonly EvidenceComposerAttachment[] = []): Promise<(() => void) | void> {
     // Custody availability gates retained evidence, while ordinary chat drafts remain usable.
     if (!state.candidate && !state.operationId) return;
     if (state.disposed || !state.port.current()) throw new EvidenceError("unavailable", "This composer destination is no longer available");
@@ -155,8 +155,13 @@ export class EvidenceComposers {
       throw error;
     }
     if (state.disposed || !state.port.current()) throw new EvidenceError("revoked", "The evidence destination changed before Send");
-    if (state.candidate === candidate) state.candidate = undefined;
-    if (!state.operationId) state.port.blocked(false);
+    // The caller runs this synchronously beside dispatch, after the final await.
+    return () => {
+      if (state.disposed || !state.port.current()) throw new EvidenceError("revoked", "The evidence destination changed before Send");
+      if (state.candidate !== candidate) throw new EvidenceError("conflict", "The outgoing evidence draft changed before Send");
+      state.candidate = undefined;
+      if (!state.operationId) state.port.blocked(false);
+    };
   }
 }
 const stateText = new WeakMap<Registration, string>();
