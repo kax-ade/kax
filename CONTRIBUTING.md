@@ -112,7 +112,7 @@ contributor's clone has an empty `plugins/` (#740). That is supported. Install, 
 suites run without it, and the bundled plugins are left out, each with a line that starts
 `[cadre] plugins/ is not checked out` and names `git submodule update --init plugins`:
 
-- the client typechecks without the plugin-dependent files, and the build ships no bundled plugins
+- the client typechecks without the plugin-dependent files, and the frontend build includes no bundled plugin frames
   and no scenario harness;
 - vitest skips the plugin-dependent test files (it prints how many), and cases about the bundled
   plugins themselves are reported as skipped;
@@ -120,14 +120,22 @@ suites run without it, and the bundled plugins are left out, each with a line th
 - `cadred` builds without the 3D Previewer's scene helper, and its plugin-reading tests return
   early and report `ok` having checked nothing. A `cargo:warning` on every such build says so;
   `cargo test -- --nocapture` shows a `SKIPPED <test> … nothing was checked` line per test;
-- `pnpm check:third-party-notices` is skipped, and regenerating the file is refused;
-- a packaged app carries an empty `plugin-bundles/`.
+- `pnpm check:third-party-notices` is skipped, and regenerating the file is refused.
+
+Desktop packaging requires the complete core set, including local installers. Core, Git and GitHub
+must be present in `plugin-bundles/`; Claude, Codex and Gemini are embedded in the daemon. The
+packer refuses a missing core package, and the Tauri release build independently checks the resource
+mapping, manifests and declared core files. Debug installers also validate the core bundle before
+bundling, while ordinary debug development and tests can use empty resource placeholders.
+A checkout without the private submodule can develop
+and test the frontend, but cannot package a desktop installer.
 
 A skip is not a pass, so CI never takes this path. **`CADRE_REQUIRE_PLUGINS=1`** makes a missing
 `plugins/` fail every one of those steps instead. Every workflow that fetches the submodule sets
 it, and `pnpm check:env-gates` fails if no workflow does (it checks for an assignment, not one per
 workflow). Independently of the variable, a `plugins/` holding packages but no plugin manifest is
-refused as partly checked out; a checkout missing only *some* plugins is not detected. An **official build** — one
+refused as partly checked out; a populated checkout missing a core package is refused by the plugin
+builder and desktop packer. An **official build** — one
 with `CADRE_UPDATE_FEED_URL` set, as in #1401 — requires the plugins the same way. Maintainers
 should fetch the submodule; set the variable locally too if you want the old refusal back.
 

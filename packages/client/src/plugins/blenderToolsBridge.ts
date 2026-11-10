@@ -8,10 +8,10 @@ function value<T>(answer: unknown): T {
   return reply.value as T;
 }
 export function registerBlenderToolsBridge(): () => void {
-  const disposers = ['blender.editor.storage', 'blender.editor.forgetStored', 'blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.editor.history', 'blender.editor.forget', 'blender.probe', 'blender.run', 'blender.page', 'blender.discard', 'blender.cancel', 'blender.history', 'blender.restore', 'blender.forget', 'blender.storage', 'blender.forgetStored'].map(method =>
+  const disposers = ['blender.program.discover', 'blender.program.select', 'blender.program.reset', 'blender.editor.storage', 'blender.editor.forgetStored', 'blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.editor.history', 'blender.editor.forget', 'blender.probe', 'blender.run', 'blender.page', 'blender.discard', 'blender.cancel', 'blender.history', 'blender.restore', 'blender.forget', 'blender.storage', 'blender.forgetStored'].map(method =>
     registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', method, {
       requiresWrite: true,
-      effect: ['blender.editor.forgetStored', 'blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.editor.forget', 'blender.probe', 'blender.run', 'blender.restore', 'blender.forget', 'blender.forgetStored'].includes(method) ? 'confirm' : 'read',
+      effect: ['blender.program.select', 'blender.program.reset', 'blender.editor.forgetStored', 'blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.editor.forget', 'blender.probe', 'blender.run', 'blender.restore', 'blender.forget', 'blender.forgetStored'].includes(method) ? 'confirm' : 'read',
       async handler(params, identity, context) {
         const runtime = requirePluginHostRuntime();
         if (method === 'blender.editor.open' || method === 'blender.editor.export') {
@@ -26,7 +26,7 @@ export function registerBlenderToolsBridge(): () => void {
             return await runtime.call(identity, method, input);
           } finally { stop(); }
         }
-        const off = ['blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.run', 'blender.probe'].includes(method) ? context.registerCleanup(() => { void runtime.call(identity, 'blender.cancel', {}).catch(() => undefined); }) : undefined;
+        const off = ['blender.program.select', 'blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.run', 'blender.probe'].includes(method) ? context.registerCleanup(() => { void runtime.call(identity, 'blender.cancel', {}).catch(() => undefined); }) : undefined;
         try { return await runtime.call(identity, method, params ?? {}); } finally { off?.(); }
       },
     }));

@@ -1,6 +1,7 @@
 import { MAX_DOCUMENT_BYTES, MAX_CONVERSATION_BYTES, MAX_CHECK_BYTES, MAX_OPERATION_BYTES, MAX_IDEAS, MAX_IMAGE_BYTES, MAX_REFERENCES, type Idea } from "@cadre/game-ideas-plugin/model";
 
 export type StoredIdea = { idea: Idea; images: Record<string, Uint8Array> };
+export const MAX_IDEA_ERROR_CHARS = 512;
 export interface IdeasRepository {
   list(scope: string): Promise<Pick<Idea, "id" | "title" | "engine">[]>;
   read(scope: string, id: string): Promise<StoredIdea | undefined>;
@@ -8,11 +9,15 @@ export interface IdeasRepository {
   update(scope: string, id: string, expected: number | undefined, mutate: (current: StoredIdea | undefined) => StoredIdea): Promise<StoredIdea>;
 }
 
-function valid(document: StoredIdea): void {
-  const { check, pending, pendingUntil, error, handover, revision, ...conversation } = document.idea, encoder = new TextEncoder();
-  if (encoder.encode(JSON.stringify(conversation)).length > MAX_CONVERSATION_BYTES
+export function validateStoredIdea(document: StoredIdea): void {
+  const { check, pending, pendingUntil, error, handover, handoverHistory, revision, retryMessageId, replyReserveBytes, ...conversation } = document.idea, encoder = new TextEncoder();
+  const operation = { pending, pendingUntil, handover, handoverHistory, revision, retryMessageId, replyReserveBytes };
+  if ((replyReserveBytes !== undefined && (!Number.isSafeInteger(replyReserveBytes) || replyReserveBytes < 0))
+    || encoder.encode(JSON.stringify(conversation)).length + (replyReserveBytes ?? 0) > MAX_CONVERSATION_BYTES
     || (check && encoder.encode(JSON.stringify(check)).length > MAX_CHECK_BYTES)
-    || encoder.encode(JSON.stringify({ pending, pendingUntil, error, handover, revision })).length > MAX_OPERATION_BYTES
+    || encoder.encode(JSON.stringify({ ...operation, error })).length > MAX_OPERATION_BYTES
+    // Leave space for a terminal error, escaped at six bytes per code unit, and revision growth.
+    || ((pending || handover?.status === "writing") && encoder.encode(JSON.stringify({ ...operation, error: "\u0001".repeat(MAX_IDEA_ERROR_CHARS) })).length + 32 > MAX_OPERATION_BYTES)
     || encoder.encode(JSON.stringify(document.idea)).length > MAX_DOCUMENT_BYTES) throw new Error("This idea has reached its saved-text limit. Keep further discussion in its game chat.");
   if (document.idea.references.length > MAX_REFERENCES || Object.values(document.images).some(bytes => bytes.byteLength > MAX_IMAGE_BYTES)
     || Object.keys(document.images).length !== document.idea.references.length
@@ -83,7 +88,7 @@ export class IndexedIdeasRepository implements IdeasRepository {
             if (!current && expected !== undefined) throw new Error("This idea no longer exists.");
             if (!current && count.result >= MAX_IDEAS) throw new Error(`The saved idea limit is ${MAX_IDEAS}. Continue an existing idea.`);
             output = mutate(current); output.idea.revision = (current?.idea.revision ?? -1) + 1;
-            valid(output);
+            validateStoredIdea(output);
             store.put(output, key);
             summaries.put({ id: output.idea.id, title: output.idea.title, engine: output.idea.engine }, key);
           } catch (error) { failure = error; tx.abort(); }

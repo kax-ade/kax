@@ -93,10 +93,20 @@ pub struct BranchReadRequest {
     /// The seed is budgeted for this target.
     pub target_vendor: Vendor,
     pub target_model: Option<String>,
+    /// Original user inputs/media for a rewind preview/apply, never an ordinary branch read.
+    pub recover_inputs: bool,
+    pub recovery_caller: Option<BranchRecoveryCaller>,
+}
+
+/// The authenticated caller used for local-media authorization by the source reader.
+#[derive(Clone, Debug)]
+pub struct BranchRecoveryCaller {
+    pub connection_id: String,
+    pub identity: Option<cadre_protocol::generated::Viewer>,
 }
 
 /// A rendered seed. See `cadre_adapter::branch::render_seed`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RenderedSeed {
     pub text: String,
     pub turns: usize,
@@ -105,7 +115,7 @@ pub struct RenderedSeed {
 }
 
 /// A source transcript, read and cut.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BranchRead {
     /// Which vendor wrote the transcript.
     pub vendor: Vendor,
@@ -121,6 +131,8 @@ pub struct BranchRead {
     pub codex_turn: Option<String>,
     /// The carried part, rendered for the request's target.
     pub seed: RenderedSeed,
+    /// Canonical selected history seq plus original inputs. Present only when explicitly requested.
+    pub recovered_inputs: Option<(i64, Vec<cadre_protocol::generated::RewindInput>)>,
 }
 
 /// Reads and cuts a session's transcript. Implemented by the daemon's history service with the
@@ -144,6 +156,8 @@ pub fn normalize_prompt(text: &str) -> String {
 /// What a branch adds to the spawn it runs as. See [`SessionManager::spawn_inner`].
 #[derive(Clone, Debug)]
 pub(crate) struct BranchLaunch {
+    /// Durable rewind operation that owns this native continuation reservation.
+    pub rewind_request_id: Option<String>,
     /// Daemon-owned identity args: the fork's.
     pub args: BTreeMap<String, Value>,
     /// The carried conversation, for a `seeded` branch with history to carry.
@@ -154,13 +168,16 @@ pub(crate) struct BranchLaunch {
 }
 
 /// The source, looked up and cut.
-struct Resolved {
-    cwd: String,
-    title: Option<String>,
-    model: Option<String>,
-    machine_id: String,
-    idle: bool,
-    read: BranchRead,
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Resolved {
+    pub cwd: String,
+    pub title: Option<String>,
+    pub model: Option<String>,
+    pub machine_id: String,
+    pub idle: bool,
+    pub read: BranchRead,
+    pub permission_mode: Option<cadre_protocol::generated::PermissionMode>,
+    pub profile_id: Option<String>,
 }
 
 fn side_of(side: BranchSide) -> Side {
@@ -322,7 +339,7 @@ impl SessionManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(source);
     }
 
-    fn branch_source(&self) -> Option<Arc<dyn BranchSource>> {
+    pub(crate) fn branch_source(&self) -> Option<Arc<dyn BranchSource>> {
         self.inner
             .branch_source
             .read()
@@ -331,17 +348,19 @@ impl SessionManager {
     }
 
     /// Gate 1: may this caller read sessions on this machine?
-    fn may_read(&self, ctx: &ReplyContext) -> bool {
+    pub(crate) fn may_read(&self, ctx: &ReplyContext) -> bool {
         !matches!(self.relay_machine_role(ctx), Some(None))
     }
 
     /// Look the source up and cut it. Every refusal is a sentence for the user.
-    async fn resolve_source(
+    pub(crate) async fn resolve_source(
         &self,
         session_id: &str,
         at: Option<&BranchPoint>,
         target_vendor: Vendor,
         target_model: Option<&str>,
+        recover_inputs: bool,
+        recovery_caller: Option<BranchRecoveryCaller>,
     ) -> Result<Resolved, String> {
         let found = self.inner.with_state(|state| {
             let summary = state.summaries.get(session_id)?.clone();
@@ -386,6 +405,8 @@ impl SessionManager {
                 source_model: summary.model.clone(),
                 target_vendor,
                 target_model: target_model.map(str::to_owned),
+                recover_inputs,
+                recovery_caller,
             })
             .await?;
         // Somebody sent while the transcript was read: the file may now hold a turn the ring's
@@ -407,6 +428,8 @@ impl SessionManager {
             title,
             model: summary.model.clone(),
             machine_id: summary.machine_id.clone(),
+            permission_mode: summary.permission_mode,
+            profile_id: summary.profile_id.clone(),
             idle,
             read,
         })
@@ -421,6 +444,8 @@ impl SessionManager {
                     cmd.at.as_ref(),
                     cmd.vendor,
                     cmd.model.as_deref(),
+                    false,
+                    None,
                 )
                 .await
             {
@@ -457,7 +482,7 @@ impl SessionManager {
     /// Addressed to a session id nobody holds, as a spawn's refusal is (it names the id it minted):
     /// addressed to the *source*, the refusal would be drawn in the source's transcript, which a
     /// branch never touches.
-    fn refuse_branch(&self, cmd: &SessionBranch, ctx: &ReplyContext, reason: &str) {
+    pub(crate) fn refuse_branch(&self, cmd: &SessionBranch, ctx: &ReplyContext, reason: &str) {
         let address = format!("branch:{}", cmd.request_id);
         self.inner.with_state(|state| {
             state.reply_error(ctx, &address, reason, Some(&cmd.request_id));
@@ -467,8 +492,9 @@ impl SessionManager {
     /// `session.branch`.
     pub(crate) async fn branch(&self, cmd: SessionBranch, ctx: &ReplyContext) {
         let relay_role = self.relay_machine_role(ctx);
-        let args = SpawnArgs {
+        let mut args = SpawnArgs {
             adapter_id: None,
+            profile_id: None,
             cols: None,
             endpoint: None,
             env: None,
@@ -489,6 +515,10 @@ impl SessionManager {
         }
         if let Some(reason) = spawn_role_refusal(relay_role, &args) {
             self.refuse_branch(&cmd, ctx, &reason);
+            return;
+        }
+        if cmd.rewind_request_id.is_some() {
+            self.branch_rewind(cmd, ctx).await;
             return;
         }
         if cmd.provider_switch == Some(true)
@@ -577,6 +607,7 @@ impl SessionManager {
                 vendor: seed.source_vendor,
             };
             let launch = BranchLaunch {
+                rewind_request_id: None,
                 args: BTreeMap::new(),
                 defer_input: cmd.defer_input.unwrap_or(false),
                 seed: Some(seed.text.clone()),
@@ -591,6 +622,8 @@ impl SessionManager {
                     cmd.at.as_ref(),
                     cmd.vendor,
                     cmd.model.as_deref(),
+                    false,
+                    None,
                 )
                 .await
             {
@@ -601,7 +634,13 @@ impl SessionManager {
                 }
             };
             let cwd = cmd.cwd.clone().unwrap_or_else(|| src.cwd.clone());
-            let (method, native) = Self::plan(&cmd, &src, &cwd);
+            if cmd.provider_switch != Some(true)
+                && cmd.vendor == src.read.vendor
+                && src.machine_id == cmd.machine_id
+            {
+                args.profile_id = src.profile_id.clone();
+            }
+            let (method, native) = Self::plan(cmd.vendor, &src, &cwd);
             let carried = method == BranchMethod::Seeded;
             let origin = SessionBranchOrigin {
                 request_id: Some(cmd.request_id.clone()),
@@ -616,6 +655,7 @@ impl SessionManager {
                 vendor: src.read.vendor,
             };
             let launch = BranchLaunch {
+                rewind_request_id: None,
                 args: native,
                 defer_input: cmd.defer_input.unwrap_or(false),
                 seed: carried.then(|| src.read.seed.text.clone()),
@@ -656,7 +696,7 @@ impl SessionManager {
                 return Err("observer role is read-only".to_string());
             }
             if source.suspension.is_some() { return Err("this source is suspended; resume it before switching again".to_string()); }
-            if state.session_meta.records().iter().filter(|r| r.suspension.is_some() || r.pending_branch_seed.is_some()).count() >= state.deps.session_meta_cap.saturating_sub(1) {
+            if state.session_meta.records().iter().filter(|r| r.suspension.is_some() || r.pending_branch_seed.is_some() || r.rewind_ledger.is_some()).count() >= state.deps.session_meta_cap.saturating_sub(1) {
                 return Err("too many pending provider switches on this machine".to_string());
             }
             let now = state.now();
@@ -668,6 +708,7 @@ impl SessionManager {
                 "targetVendor": cmd.vendor, "at": now,
                 "source": { "summary": source, "nativeId": native_id, "roles": state.roles.get(&cmd.source_session_id) } });
             let suspension = serde_json::from_value(value.clone()).map_err(|e| format!("invalid suspension: {e}"))?;
+            state.invalidate_input(&cmd.source_session_id);
             state.session_meta.set_suspension(&cmd.source_session_id, Some(&value.to_string()), &now);
             if let Some(source) = state.summaries.get_mut(&cmd.source_session_id) { source.suspension = Some(suspension); }
             state.clear_pending_model(&cmd.source_session_id);
@@ -714,7 +755,9 @@ impl SessionManager {
         };
         // The pump may already be waiting to flush. Let it observe the barrier before awaiting it.
         drop(_delivery);
-        self.end_agent(&cmd.source_session_id).await;
+        if let Err(error) = self.end_agent(&cmd.source_session_id).await {
+            return Err(format!("could not stop the source agent: {error}"));
+        }
         self.inner.with_state(|state| {
             let mut saved: Value = serde_json::from_str(
                 state
@@ -756,12 +799,21 @@ impl SessionManager {
         request_id: &str,
         ctx: &ReplyContext,
     ) {
+        let gate = self.inner.with_state(|state| {
+            Arc::clone(
+                state
+                    .provider_switches
+                    .entry(session_id.to_owned())
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        });
+        let _serial = gate.lock_owned().await;
         let Some(_claim) = crate::ops::StopClaim::take(&self.inner, session_id) else {
             self.inner.with_state(|state| {
                 state.reply_error(
                     ctx,
                     session_id,
-                    "the provider switch is still in progress",
+                    "the source is still being suspended or stopped",
                     Some(request_id),
                 )
             });
@@ -773,12 +825,19 @@ impl SessionManager {
                 return None;
             }
             let previous = state.session_meta.get(session_id)?.suspension.clone()?;
+            let previous_ledger = match Self::cancel_pending_rewind(state, session_id) {
+                Ok(previous) => previous,
+                Err(error) => {
+                    state.reply_error(ctx, session_id, &error, Some(request_id));
+                    return None;
+                }
+            };
             let now = state.now();
             // Keep the published barrier up until persistence succeeds.
             state.session_meta.set_suspension(session_id, None, &now);
-            Some(previous)
+            Some((previous, previous_ledger))
         });
-        let Some(previous) = previous else {
+        let Some((previous, previous_ledger)) = previous else {
             return;
         };
         if !self.persist_session_meta(session_id).await {
@@ -787,6 +846,9 @@ impl SessionManager {
                 state
                     .session_meta
                     .set_suspension(session_id, Some(&previous), &now);
+                state
+                    .session_meta
+                    .set_rewind_ledger(session_id, previous_ledger.as_deref(), &now);
                 state.reply_error(
                     ctx,
                     session_id,
@@ -809,14 +871,14 @@ impl SessionManager {
     }
 
     /// The method, and the native identity args when it is `fork`.
-    fn plan(
-        cmd: &SessionBranch,
+    pub(crate) fn plan(
+        vendor: Vendor,
         src: &Resolved,
         cwd: &str,
     ) -> (BranchMethod, BTreeMap<String, Value>) {
         let mut native = BTreeMap::new();
         let read = &src.read;
-        if cmd.vendor != read.vendor || read.turns == 0 {
+        if vendor != read.vendor || read.turns == 0 {
             return (BranchMethod::Seeded, native);
         }
         match read.vendor {

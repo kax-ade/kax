@@ -1,6 +1,6 @@
 import { loadSessionPins, sessionPinKey } from "./sessionPins.js";
 import { parseQuickSetup, type QuickSetupProgress } from "./quickSetup.js";
-import { loadForkDrafts, type ForkDraft, type ForkDraftMap } from "./forkDrafts.js";
+import { durableForkDrafts, loadForkDrafts, type ForkDraft, type ForkDraftMap } from "./forkDrafts.js";
 import { loadPluginPins, loadProjectPins, pluginPinKey, projectPinKey } from "./pins.js";
 import { carryPromotedName, forgetLocalProjectName, loadLocalProjectNames, renameLocalProject, type LocalProjectNames } from "./localProjects.js";
 import { createStore, type StoreApi } from "zustand/vanilla";
@@ -78,6 +78,7 @@ import {
 } from "./selectionMemory.js";
 import { readPluginWidgetPrefs, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import { migratedPluginId, migratedPluginThemeId } from "../plugins/builtinPluginIds.js";
+import { CORE_PLUGIN_IDS } from "../plugins/corePlugins.js";
 import { clearWorkbenchProblem, reportWorkbenchProblem } from "../workbench/problems.js";
 import {
   clearDraft,
@@ -179,6 +180,8 @@ export interface TakeoverStop {
 
 export interface SendFailure {
   sessionId: string;
+  /** Correlates a single failed input; aggregate or command notices omit it. */
+  clientMsgId?: string;
   /** What did not take effect, in the user's terms ("Your message", "Your keystrokes"). */
   what: string;
   /** The exact text that was typed, when there was one. */
@@ -430,6 +433,8 @@ export interface SessionState {
   zeroPluginsSplitVersion?: number;
   /** `1` once the Git plugin has been added to an existing installed set (see the loader). */
   gitPanelDefaultVersion?: number;
+  /** `2` once the full core set, including providers, has been added to an existing installed set. */
+  corePluginDefaultVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   /**
@@ -1471,6 +1476,8 @@ export interface SessionState {
   setHistoryReading(sessionId: string, reading: boolean): void;
   /** Record whether a panel has this session open, for the history budget's eviction. */
   setHistoryOpen(sessionId: string, open: boolean): void;
+  /** Release a closed pane's payloads; the roster, drafts and send state remain available. */
+  releaseTranscript(sessionId: string, contextId: ContextId): void;
 
   setKeybindings(bindings: KeyBindings): void;
   /** Push a query onto the recent list, newest first, de-duplicated. Empty text is ignored. */
@@ -1656,6 +1663,8 @@ interface PersistedSettings {
   zeroPluginsSplitVersion?: number;
   /** `1` once the Git plugin has been added to an existing installed set (see the loader). */
   gitPanelDefaultVersion?: number;
+  /** `2` once the full core set, including providers, has been added to an existing installed set. */
+  corePluginDefaultVersion?: number;
   /** Installed app-level plugins temporarily turned off on this client. */
   disabledAppPlugins?: string[];
   pluginWidgets: Record<string, PluginWidgetPrefs>;
@@ -2021,6 +2030,8 @@ function parseSettings(raw: string | null | undefined): {
    * kept as though it predated the upgrade.
    */
   keptBeforeSet: boolean;
+  /** Missing core plugins were added and must be saved by either config target. */
+  corePluginsAdded?: boolean;
 } {
   const fallback = defaultSettings();
   if (raw === null || raw === undefined) return { settings: fallback, upgraded: false, keptBeforeSet: false };
@@ -2186,6 +2197,17 @@ function parseSettings(raw: string | null | undefined): {
     if ((parsed.gitPanelDefaultVersion ?? 0) < 1 && installedPlugins !== undefined && !installedPlugins.includes(GIT_PANEL_PLUGIN_ID)) {
       installedPlugins = [...installedPlugins, GIT_PANEL_PLUGIN_ID];
       upgraded = true;
+    }
+    // Daemon defaults cannot install plugins in an app that already recorded its installed set.
+    let corePluginsAdded = false;
+    if ((parsed.corePluginDefaultVersion ?? 0) < 2 && installedPlugins !== undefined) {
+      const installed = new Set(installedPlugins);
+      const missing = CORE_PLUGIN_IDS.filter((id) => !installed.has(id));
+      if (missing.length > 0) {
+        installedPlugins = [...installedPlugins, ...missing];
+        upgraded = true;
+        corePluginsAdded = true;
+      }
     }
     let selectionMemory = loadSelectionMemory(parsed.selectionMemory);
     const storedNothing = Object.keys(selectionMemory.projects).length === 0
@@ -2354,7 +2376,7 @@ function parseSettings(raw: string | null | undefined): {
       collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
       // Validated the same way: it is the same shape, a record of `true`.
       collapsedProjects: loadCollapsedMachines(parsed.collapsedProjects),
-      installedPlugins, disabledAppPlugins, zeroPluginsSplitVersion: 1, gitPanelDefaultVersion: 1,
+      installedPlugins, disabledAppPlugins, zeroPluginsSplitVersion: 1, gitPanelDefaultVersion: 1, corePluginDefaultVersion: 2,
       pluginWidgets: readPluginWidgetPrefs(parsed.pluginWidgets),
       roundMemory: loadRoundMemory(parsed.roundMemory),
       machineNames: loadMachineNames(parsed.machineNames),
@@ -2391,6 +2413,7 @@ function parseSettings(raw: string | null | undefined): {
       settings,
       upgraded: upgraded || Object.prototype.hasOwnProperty.call(parsed, "relayUser"),
       keptBeforeSet: settings.localKeptBefore !== undefined && parsed.localKeptBefore !== settings.localKeptBefore,
+      corePluginsAdded,
     };
   } catch (error) {
     // Said rather than swallowed. Falling back to the defaults is right - a client that cannot boot
@@ -2596,11 +2619,14 @@ function saveSettings(s: PersistedSettings): void {
     queueConfigWrite(externalConfig, body);
     return;
   }
-  if (typeof localStorage === "undefined") return;
+  if (typeof localStorage === "undefined") { lastConfigWriteFailed = true; return; }
   try {
     localStorage.setItem(STORAGE_KEY, body);
+    lastConfigWriteFailed = false;
   } catch {
-    /* ignore quota / disabled storage */
+    // Preferences stay usable in memory, but recovery must not stop its source until its reference
+    // is saved. Expose quota/disabled storage through the existing persistence gate.
+    lastConfigWriteFailed = true;
   }
 }
 
@@ -2623,7 +2649,7 @@ export interface ResolvedSettings {
    */
   migrated: boolean;
   /**
-   * The machine's document was read and this launch upgraded it past #944 (`localKeptBefore`), so
+   * The machine's document was read and this launch added core plugins or upgraded it past #944 (`localKeptBefore`), so
    * boot writes it back once. Not `migrated`, which also forgets the `localStorage` copy.
    */
   persist?: boolean;
@@ -2656,8 +2682,8 @@ export async function resolveSettings(config: ConfigStore): Promise<ResolvedSett
   try {
     const raw = await config.read(SETTINGS_DOC);
     if (raw !== undefined) {
-      const { settings, keptBeforeSet } = parseSettings(raw);
-      return { settings, external: true, migrated: false, ...(keptBeforeSet ? { persist: true } : {}) };
+      const { settings, keptBeforeSet, corePluginsAdded } = parseSettings(raw);
+      return { settings, external: true, migrated: false, ...(keptBeforeSet || corePluginsAdded ? { persist: true } : {}) };
     }
     return { settings: loadSettings(), external: true, migrated: true };
   } catch (error) {
@@ -2720,10 +2746,12 @@ export function resetConfigLocationForTests(): void {
 /**
  * Wait for the queued config writes, and answer whether the last one landed.
  *
- * The migration's gate. `saveSettings` is synchronous and only *queues* the write, so clearing the
- * `localStorage` copy on the next line meant a rejected `invoke`, or a process that exited first,
+ * The migration and recovery gate. `saveSettings` is synchronous and only *queues* the write, so
+ * clearing the `localStorage` copy on the next line meant a rejected `invoke`, or a process that exited first,
  * left **no** copy anywhere - the one failure a migration must not have. Raised by an independent
  * review.
+ * Recovery deliberately waits for the whole document queue: later snapshots also contain its
+ * reference, and any final write failure conservatively refuses a new apply.
  */
 export async function configWritesSettled(): Promise<boolean> {
   await pendingConfigWrite;
@@ -2855,6 +2883,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     installedPlugins: s.installedPlugins,
     zeroPluginsSplitVersion: 1,
     gitPanelDefaultVersion: 1,
+    corePluginDefaultVersion: 2,
     disabledAppPlugins: s.disabledAppPlugins,
     pluginWidgets: s.pluginWidgets,
     pluginConfirmationsOff: s.pluginConfirmationsOff,
@@ -2875,7 +2904,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
       the loss would look like a crash rather than a rule.
     */
     drafts: persistableDrafts(s.drafts),
-    forkDrafts: s.forkDrafts,
+    forkDrafts: durableForkDrafts(s.forkDrafts),
   };
 }
 
@@ -3122,21 +3151,22 @@ export const GIT_PANEL_PLUGIN_ID = "cadre.git-panel";
  * The bundled plugins a **fresh install** starts with (#752): the theme and the pet, which are
  * app-level, self-contained and run no service -- and Git (#1157), because the Summary card's git
  * section is that plugin's alone since the built-in copy was removed (#1226); leaving it out took
- * git away from every default user. The daemon turns it on to match (`migrate_git_default`). `frame-runtime` is not in the list because it is not
+ * git away from every default user. Core provides the Summary's session overview. The daemon turns
+ * both on to match (`migrate_git_default`, `migrate_core_default`). `frame-runtime` is not in the list because it is not
  * a plugin - it is the bridge library `desktop-pet` imports, and it ships inside that bundle.
  *
  * Everything else that is bundled - the studio plugins (`gear-zero-*`, `godot-play`, `ui-studio`,
- * `asset-studio`, `3d-previewer`) - stays bundled and starts **off**: the daemon's `plugins.json`
- * holds an enabled set that is empty on a machine that never wrote it, and the store page is where
- * somebody who wants one turns it on.
+ * `asset-studio`, `3d-previewer`) - stays bundled and starts **off**. The store page is where
+ * somebody who wants one turns it on. Built-in providers and GitHub are also installed app-wide
+ * by the core set, even when the first roster comes from an older daemon without them.
  *
  * **Only a fresh install.** This is read in exactly one place, {@link SessionState.seedInstalledPlugins},
  * which does nothing once `installedPlugins` has *any* recorded answer - including an empty one. So
  * an existing install keeps precisely the set it has: nothing it enabled is disabled, and nothing it
- * uninstalled comes back. The one exception is Git, added once to an existing set by the settings
- * loader (`gitPanelDefaultVersion`) for the reason above.
+ * uninstalled comes back. Git and the core set are added once to an existing set by the settings loader
+ * (`gitPanelDefaultVersion`, `corePluginDefaultVersion`) for the reasons above.
  */
-export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["cadre.zero-theme", "cadre.desktop-pet", GIT_PANEL_PLUGIN_ID];
+export const DEFAULT_INSTALLED_PLUGINS: readonly string[] = ["cadre.zero-theme", "cadre.desktop-pet", ...CORE_PLUGIN_IDS];
 
 export function createSessionStore(options: {
   servers?: JoinedServer[];
@@ -5125,6 +5155,19 @@ export function createSessionStore(options: {
       if (reading) next.add(sessionId);
       else next.delete(sessionId);
       set({ historyReading: next });
+    },
+    releaseTranscript: (sessionId, contextId) => {
+      get().patchContext(contextId, (ctx) => {
+        const transcript = ctx.transcripts.delete(sessionId);
+        const history = ctx.history.delete(sessionId);
+        return transcript || history ? undefined : UNCHANGED;
+      });
+      const key = JSON.stringify([contextId, sessionId]);
+      if (get().roundHistoryViews.has(key)) {
+        const views = new Map(get().roundHistoryViews);
+        views.delete(key);
+        set({ roundHistoryViews: views });
+      }
     },
     setHistoryOpen: (sessionId, open) => {
       const current = get().historyOpen;

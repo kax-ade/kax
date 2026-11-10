@@ -118,7 +118,7 @@ export function readPluginAsset(machineId: string, pluginId: string, version: st
   return pending;
 }
 
-/** {@link readPluginAsset}, decoded as UTF-8 -- a frame document, an SVG icon. */
+/** {@link readPluginAsset}, decoded as UTF-8 — a frame, SVG icon or checked skill Markdown. */
 export async function readPluginAssetText(machineId: string, pluginId: string, version: string, path: string): Promise<string> {
   return new TextDecoder().decode(await readPluginAsset(machineId, pluginId, version, path));
 }

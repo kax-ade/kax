@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { MachineProvider, ProviderProbe, Vendor } from "@cadre/protocol";
+import { builtinProviderManifest, type MachineProvider, type ProviderProbe, type Vendor } from "@cadre/protocol";
 import { vendorSelectable } from "./vendorSelectable.js";
 
 function provider(vendor: Vendor, probe?: ProviderProbe): MachineProvider {
@@ -9,6 +9,12 @@ function provider(vendor: Vendor, probe?: ProviderProbe): MachineProvider {
 const RUNS_CLAUDE = { capabilities: ["claude"] as Vendor[] };
 
 describe("vendorSelectable", () => {
+  it.each(["claude", "codex", "gemini"] as const)("refuses disabled %s even before capabilities refresh", (vendor) => {
+    const machine = { capabilities: [vendor], plugins: [{ manifest: builtinProviderManifest(vendor), enabled: false }] };
+    expect(vendorSelectable(machine, [provider(vendor, { state: "pass", route: "cli" })], vendor).selectable).toBe(false);
+    machine.plugins[0]!.enabled = true;
+    expect(vendorSelectable(machine, [provider(vendor, { state: "pass", route: "cli" })], vendor).selectable).toBe(true);
+  });
   it("allows a vendor whose probe passed", () => {
     const verdict = vendorSelectable(RUNS_CLAUDE, [provider("claude", { state: "pass", route: "cli" })], "claude");
     expect(verdict).toEqual({ selectable: true });

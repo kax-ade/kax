@@ -525,10 +525,19 @@ impl ProvidersStore {
 
     #[must_use]
     pub fn session_env(&self, vendor: Vendor) -> std::collections::BTreeMap<String, String> {
+        self.session_configuration(vendor).1
+    }
+
+    /// Route and environment from one file reading; account selection must use this same route.
+    #[must_use]
+    pub fn session_configuration(
+        &self,
+        vendor: Vendor,
+    ) -> (ProviderAuthMode, std::collections::BTreeMap<String, String>) {
         let mut env = std::collections::BTreeMap::new();
         let stored = crate::paths::read_providers_config(&self.state_dir);
         let Some(entry) = stored.get(vendor_wire_name(vendor)) else {
-            return env;
+            return (ProviderAuthMode::Cli, env);
         };
         /*
           **The route from the entry already in hand**, not from a second read of the file.
@@ -544,13 +553,13 @@ impl ProvidersStore {
             // The vendor resolves its own credentials and CADRE contributes nothing. Also the arm an
             // unknown mode from a newer build lands in: refusing to inject is the safe reading of a
             // word this build does not understand.
-            ProviderAuthMode::Cli => return env,
-            ProviderAuthMode::SettingsFile => return self.settings_file_env(vendor),
+            ProviderAuthMode::Cli => return (mode, env),
+            ProviderAuthMode::SettingsFile => return (mode, self.settings_file_env(vendor)),
             ProviderAuthMode::Profile => {}
-            _ => return env,
+            _ => return (mode, env),
         }
         let Some(profile) = active_profile(entry) else {
-            return env;
+            return (mode, env);
         };
         if let Some(base_url) = profile
             .base_url
@@ -563,7 +572,54 @@ impl ProvidersStore {
         if let Some(token) = profile.token.as_deref().filter(|token| !token.is_empty()) {
             env.insert(self.token_env_name(vendor), token.to_string());
         }
-        env
+        (mode, env)
+    }
+
+    /// Resolve the environment for one provider instance. An explicit profile id is
+    /// independent of the machine-wide active auth mode.
+    pub fn session_env_for(
+        &self,
+        vendor: Vendor,
+        profile_id: Option<&str>,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        let Some(id) = profile_id else {
+            let (mode, env) = self.session_configuration(vendor);
+            if mode == ProviderAuthMode::Profile && env.is_empty() {
+                return Err(format!(
+                    "active provider profile has no endpoint or token for {vendor:?}"
+                ));
+            }
+            return Ok(env);
+        };
+        let stored = crate::paths::read_providers_config(&self.state_dir);
+        let Some(entry) = stored.get(vendor_wire_name(vendor)) else {
+            return Err(format!(
+                "provider profile '{id}' is not configured for {vendor:?}"
+            ));
+        };
+        let Some(profile) = entry.profiles.iter().find(|profile| profile.id == id) else {
+            return Err(format!(
+                "provider profile '{id}' is not configured for {vendor:?}"
+            ));
+        };
+        let mut env = std::collections::BTreeMap::new();
+        if let Some(base_url) = profile
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        {
+            env.extend(cadre_protocol::binding::endpoint_env(vendor, base_url));
+        }
+        if let Some(token) = profile.token.as_deref().filter(|token| !token.is_empty()) {
+            env.insert(self.token_env_name(vendor), token.to_string());
+        }
+        if env.is_empty() {
+            return Err(format!(
+                "provider profile '{id}' has no endpoint or token for {vendor:?}"
+            ));
+        }
+        Ok(env)
     }
 
     /// Does CADRE read a settings file for this vendor at all?
@@ -3023,6 +3079,80 @@ mod tests {
 
         // The other vendors are untouched by claude's profile.
         assert!(store.session_env(Vendor::Codex).is_empty());
+    }
+
+    #[test]
+    fn an_explicit_session_profile_overrides_the_machine_auth_mode() {
+        let dir = temp_dir("session-env-explicit-profile");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Cli,
+                None,
+                &[profile_with(
+                    Some("https://proxy.example/v1"),
+                    Some("sk-session"),
+                )],
+                None,
+            )
+            .expect("write");
+
+        assert!(store.session_env(Vendor::Claude).is_empty());
+        let env = store
+            .session_env_for(Vendor::Claude, Some("p1"))
+            .expect("profile exists");
+        assert_eq!(
+            env.get("ANTHROPIC_BASE_URL").map(String::as_str),
+            Some("https://proxy.example/v1")
+        );
+        assert_eq!(
+            env.get("ANTHROPIC_AUTH_TOKEN").map(String::as_str),
+            Some("sk-session")
+        );
+    }
+
+    #[test]
+    fn an_explicit_empty_profile_is_rejected() {
+        let dir = temp_dir("session-env-empty-profile");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Cli,
+                Some("default-claude"),
+                &[profile_with(None, None)],
+                None,
+            )
+            .expect("write");
+
+        let error = store
+            .session_env_for(Vendor::Claude, Some("p1"))
+            .expect_err("an empty profile must never bypass native credentials");
+        assert!(error.contains("has no endpoint or token"));
+    }
+
+    #[test]
+    fn an_empty_active_profile_is_rejected() {
+        let dir = temp_dir("session-env-empty-active-profile");
+        let state = dir.join("state");
+        let store = ProvidersStore::with_home(&state, dir.join("home"));
+        store
+            .set(
+                Vendor::Claude,
+                &ProviderAuthMode::Profile,
+                Some("p1"),
+                &[profile_with(None, None)],
+                None,
+            )
+            .expect("write");
+
+        let error = store
+            .session_env_for(Vendor::Claude, None)
+            .expect_err("an empty active profile must not bypass native credentials");
+        assert!(error.contains("active provider profile has no endpoint or token"));
     }
 
     #[test]

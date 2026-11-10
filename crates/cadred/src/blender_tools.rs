@@ -16,13 +16,24 @@ pub const METHODS: &[&str] = &[
     "blender.editor.open",
     "blender.editor.reopen",
     "blender.editor.history",
+    "blender.editor.saves",
+    "blender.editor.bindChat",
+    "blender.editor.dismissSave",
+    "blender.editor.closeSave",
     "blender.editor.storage",
     "blender.editor.forgetStored",
     "blender.editor.export",
     "blender.editor.forget",
+    "blender.program.discover",
+    "blender.program.select",
+    "blender.program.reset",
+    "blender.program.installation",
+    "blender.program.install",
+    "blender.program.cancelInstall",
     "blender.probe",
     "blender.run",
     "blender.page",
+    "blender.thumbnail",
     "blender.discard",
     "blender.cancel",
     "blender.history",
@@ -31,6 +42,7 @@ pub const METHODS: &[&str] = &[
     "blender.imported",
     "blender.importing",
     "blender.bindIntent",
+    "blender.bindingEnded",
     "blender.importEnded",
     "blender.storage",
     "blender.forgetStored",
@@ -50,6 +62,10 @@ mod receipts;
 pub use receipts::Results;
 #[path = "blender_editors.rs"]
 pub mod editors;
+#[path = "blender_installer.rs"]
+pub mod installer;
+#[path = "blender_programs.rs"]
+pub mod programs;
 
 pub fn executable(params: &Value) -> StudioResult<PathBuf> {
     let selected = params["executable"]
@@ -404,7 +420,7 @@ pub async fn run(
     input: &[u8],
     options: &Value,
     check: &(dyn Fn() -> StudioResult<()> + Send + Sync),
-) -> StudioResult<(Vec<u8>, Value)> {
+) -> StudioResult<(Vec<u8>, Vec<u8>, Value)> {
     if HELPER.is_empty() {
         return Err(error(
             "This daemon was built without the Blender helper package.",
@@ -458,10 +474,19 @@ pub async fn run(
     }
     let output = bounded(&scratch.join("output.glb"), LIMIT as u64)?;
     validate(&output)?;
+    let thumbnail = bounded(&scratch.join("thumbnail.png"), 512 * 1024)?;
+    if thumbnail.len() < 24
+        || &thumbnail[..8] != b"\x89PNG\r\n\x1a\n"
+        || &thumbnail[12..16] != b"IHDR"
+        || u32::from_be_bytes(thumbnail[16..20].try_into().unwrap()) > 512
+        || u32::from_be_bytes(thumbnail[20..24].try_into().unwrap()) > 512
+    {
+        return Err(error("Blender returned an invalid thumbnail."));
+    }
     let report: Value =
         serde_json::from_slice(&bounded(&scratch.join("report.json"), 4096)?).map_err(io)?;
     check()?;
-    Ok((output, report))
+    Ok((output, thumbnail, report))
 }
 
 #[cfg(not(unix))]
@@ -471,7 +496,7 @@ pub async fn run(
     _: &[u8],
     _: &Value,
     _: &(dyn Fn() -> StudioResult<()> + Send + Sync),
-) -> StudioResult<(Vec<u8>, Value)> {
+) -> StudioResult<(Vec<u8>, Vec<u8>, Value)> {
     Err(error("Fixed Blender tools currently require macOS."))
 }
 
@@ -499,7 +524,9 @@ mod tests {
             Ok(script) => assert_eq!(HELPER, script, "Rebuild after changing the plugin helper."),
             Err(_) => {
                 assert!(HELPER.is_empty());
-                eprintln!("SKIPPED helper comparison: plugins/ was not checked out; no helper was checked.");
+                eprintln!(
+                    "SKIPPED helper comparison: plugins/ was not checked out; no helper was checked."
+                );
             }
         }
     }
@@ -580,12 +607,15 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let scratch = tempfile::tempdir().unwrap();
         // Apple's /usr/bin/python3 launcher adds SDK/locale variables after env_clear.
-        let engine=fake(root.path(), "import sys,os,json,shutil\nif '--version' in sys.argv:\n print('Blender 4.5.0');sys.exit(0)\nassert '--factory-startup' in sys.argv and '--disable-autoexec' in sys.argv\nassert os.path.realpath(os.environ.get('HOME')) == os.getcwd()\nassert set(os.environ) <= {'HOME','TMPDIR','PATH','BLENDER_USER_RESOURCES','LC_CTYPE','__CF_USER_TEXT_ENCODING','SDKROOT','CPATH','LIBRARY_PATH','MANPATH'}\nassert json.load(open('request.json')) == {'operation':'repair'}\nshutil.copyfile('input.glb','output.glb')\njson.dump({'before':{'height':1},'after':{'height':1}},open('report.json','w'))");
+        let engine = fake(
+            root.path(),
+            "import sys,os,json,shutil\nif '--version' in sys.argv:\n print('Blender 4.5.0');sys.exit(0)\nassert '--factory-startup' in sys.argv and '--disable-autoexec' in sys.argv\nassert os.path.realpath(os.environ.get('HOME')) == os.getcwd()\nassert set(os.environ) <= {'HOME','TMPDIR','PATH','BLENDER_USER_RESOURCES','LC_CTYPE','__CF_USER_TEXT_ENCODING','SDKROOT','CPATH','LIBRARY_PATH','MANPATH'}\nassert json.load(open('request.json')) == {'operation':'repair'}\nshutil.copyfile('input.glb','output.glb')\nopen('thumbnail.png','wb').write(__import__('base64').b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='))\njson.dump({'before':{'height':1},'after':{'height':1}},open('report.json','w'))",
+        );
         assert_eq!(
             probe(&engine, scratch.path(), &|| Ok(())).await.unwrap(),
             "Blender 4.5.0"
         );
-        let (output, _) = run(
+        let (output, _, _) = run(
             &engine,
             scratch.path(),
             &static_model(),

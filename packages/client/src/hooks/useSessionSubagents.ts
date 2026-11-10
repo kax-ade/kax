@@ -161,15 +161,13 @@ function liveOf(runs: readonly SubagentRun[]): LiveSubagents {
   return liveSubagents(eventsOfRuns.get(runs) ?? []);
 }
 
-type JoinInputs = {
-  runs: readonly SubagentRun[];
-  sessions: ReadonlyMap<string, SessionSummary>;
-  transcripts: ReadonlyMap<string, readonly SessionEventMsg[]>;
-  value: SessionSubagent[];
-};
-const joinCache = new Map<string, JoinInputs>();
-/** Bounded: one entry per parent that has been read, and a reader rarely holds more than a few. */
-const JOIN_CACHE_LIMIT = 32;
+// A strong per-parent cache pinned whole old transcript maps after panes closed. Weak keys let
+// replaced maps (and the run lists whose reverse lookup holds their events) be collected together.
+type RunJoins = WeakMap<readonly SubagentRun[], Map<string, SessionSubagent[]>>;
+const joinCache = new WeakMap<
+  ReadonlyMap<string, readonly SessionEventMsg[]>,
+  WeakMap<ReadonlyMap<string, SessionSummary>, RunJoins>
+>();
 
 function sharedJoin(
   parentSessionId: string,
@@ -177,12 +175,16 @@ function sharedJoin(
   sessions: ReadonlyMap<string, SessionSummary>,
   transcripts: ReadonlyMap<string, readonly SessionEventMsg[]>,
 ): SessionSubagent[] {
-  const hit = joinCache.get(parentSessionId);
-  if (hit && hit.runs === runs && hit.sessions === sessions && hit.transcripts === transcripts) return hit.value;
+  let bySessions = joinCache.get(transcripts);
+  if (bySessions === undefined) joinCache.set(transcripts, bySessions = new WeakMap());
+  let byRuns = bySessions.get(sessions);
+  if (byRuns === undefined) bySessions.set(sessions, byRuns = new WeakMap());
+  let byParent = byRuns.get(runs);
+  if (byParent === undefined) byRuns.set(runs, byParent = new Map());
+  const hit = byParent.get(parentSessionId);
+  if (hit !== undefined) return hit;
   const value = joinRuns(parentSessionId, runs, sessions.values(), transcripts, liveOf(runs));
-  joinCache.delete(parentSessionId);
-  if (joinCache.size >= JOIN_CACHE_LIMIT) joinCache.delete(joinCache.keys().next().value!);
-  joinCache.set(parentSessionId, { runs, sessions, transcripts, value });
+  byParent.set(parentSessionId, value);
   return value;
 }
 

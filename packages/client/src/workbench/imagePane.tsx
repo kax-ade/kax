@@ -19,12 +19,13 @@
 
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import { Maximize2, Minimize2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button.js";
 import { sourceKey, useImage, type GalleryImage } from "../components/chatImages/source.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { isWorkbenchStarted } from "./host.js";
+import { mountImageEvidence } from "./imageEvidence.js";
 import { IMAGE_PANE_SCHEME, IMAGE_PANE_TYPE_ID } from "./imageColumn.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import { fileTabDescription, fileTabTitle } from "./tabDescription.js";
@@ -63,6 +64,12 @@ function ImagePaneBody({ image }: { image: GalleryImage }) {
   const state = useImage(image.source);
   const [actual, setActual] = useState(false);
   const label = image.alt || image.name;
+  const readyImage = state.status === "ready" ? state.image : undefined;
+  const evidenceHost = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!readyImage || !evidenceHost.current) return;
+    return mountImageEvidence(evidenceHost.current, image, readyImage);
+  }, [image, readyImage]);
   return (
     <div
       data-image-pane=""
@@ -87,12 +94,14 @@ function ImagePaneBody({ image }: { image: GalleryImage }) {
           {actual ? t("session.images.fitToWindow") : t("session.images.actualSize")}
         </Button>
       </div>
+      <div ref={evidenceHost} className="max-h-[70%] shrink-0 overflow-auto" />
       <div className={cn("min-h-0 flex-1 p-4", actual ? "overflow-auto" : "flex items-center justify-center overflow-hidden")}>
         {state.status === "ready" ? (
           <img
             src={state.image.url}
             alt={label}
             data-image-pane-img=""
+            style={{ imageOrientation: "none" }}
             onError={() => state.markBroken()}
             onClick={() => setActual((value) => !value)}
             className={actual ? "m-auto block max-w-none cursor-zoom-out" : "max-h-full max-w-full cursor-zoom-in object-contain"}

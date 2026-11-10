@@ -7,6 +7,18 @@
     "ClientNotification|initialized|result": {
       "present": false
     },
+    "ClientRequest|account/rateLimits/read|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": []
+    },
+    "ClientRequest|account/rateLimits/read|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "rateLimits"
+      ]
+    },
     "ClientRequest|config/read|params": {
       "alternatives": 1,
       "present": true,
@@ -81,6 +93,18 @@
       ]
     },
     "ClientRequest|thread/archive|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": []
+    },
+    "ClientRequest|thread/compact/start|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "threadId"
+      ]
+    },
+    "ClientRequest|thread/compact/start|result": {
       "alternatives": 1,
       "present": true,
       "required": []
@@ -287,6 +311,17 @@
     "ServerNotification|thread/closed|result": {
       "present": false
     },
+    "ServerNotification|thread/compacted|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "threadId",
+        "turnId"
+      ]
+    },
+    "ServerNotification|thread/compacted|result": {
+      "present": false
+    },
     "ServerNotification|thread/started|params": {
       "alternatives": 1,
       "present": true,
@@ -450,6 +485,67 @@
     }
   },
   "paths": {
+    "ClientRequest|account/rateLimits/read|result|rateLimits": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "object"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimits.primary.resetsAt": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer",
+        "null"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimits.primary.usedPercent": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimits.primary.windowDurationMins": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer",
+        "null"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimits.secondary.resetsAt": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer",
+        "null"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimits.secondary.usedPercent": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimits.secondary.windowDurationMins": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "integer",
+        "null"
+      ]
+    },
+    "ClientRequest|account/rateLimits/read|result|rateLimitsByLimitId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "object"
+      ]
+    },
     "ClientRequest|config/read|params|cwd": {
       "present": true,
       "stringValues": [],
@@ -543,6 +639,13 @@
       ]
     },
     "ClientRequest|thread/archive|params|threadId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|thread/compact/start|params|threadId": {
       "present": true,
       "stringValues": [],
       "types": [
@@ -1263,6 +1366,13 @@
       ]
     },
     "ServerNotification|thread/closed|params|threadId": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerNotification|thread/compacted|params|threadId": {
       "present": true,
       "stringValues": [],
       "types": [

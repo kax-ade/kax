@@ -354,6 +354,8 @@ impl AgentAdapter for CodexAppServerAdapter {
         let notified_subagents = Arc::clone(&subagents);
         let (turns, _) = tokio::sync::watch::channel(TurnState::default());
         let notified_turns = turns.clone();
+        let pending_compaction = Arc::new(Mutex::new(CompactionState::Idle));
+        let notified_compaction = Arc::clone(&pending_compaction);
         let finished_turns: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
         let notified_finished = Arc::clone(&finished_turns);
         client.start(ClientHandlers {
@@ -449,6 +451,18 @@ impl AgentAdapter for CodexAppServerAdapter {
                     .zip(params["turn"]["id"].as_str());
                 if matches!(method, "turn/started" | "turn/completed") {
                     if let Some((thread, id)) = turn {
+                        // Drop an already-completed start before either tracker, so it
+                        // cannot overwrite a newer active turn or emit a phantom start.
+                        if method == "turn/started" && notified_finished.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(id) { return; }
+                        {
+                            let mut compact = notified_compaction.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if method == "turn/started" && matches!(*compact, CompactionState::AwaitingTurn)
+                            {
+                                *compact = CompactionState::Running(id.to_string());
+                            } else if method == "turn/completed" && matches!(&*compact, CompactionState::Running(active) if active == id) {
+                                *compact = CompactionState::Idle;
+                            }
+                        }
                         if method == "turn/completed" {
                             notified_finished
                                 .lock()
@@ -610,6 +624,7 @@ impl AgentAdapter for CodexAppServerAdapter {
             cwd: opts.cwd.clone(),
             started_turn: Mutex::default(),
             finished_turns,
+            pending_compaction,
         };
         /*
           **A failed or hung handshake closes the server it started.** The process and its read pump
@@ -986,6 +1001,7 @@ pub struct CodexAppServerSession {
     /// Ids of this thread's turns that completed since the last `turn/start` was written. Shared
     /// with the notification handler; emptied as each `turn/start` goes out.
     finished_turns: Arc<Mutex<std::collections::HashSet<String>>>,
+    pending_compaction: Arc<Mutex<CompactionState>>,
 }
 
 /// Whether a refused `turn/steer` means "there was no turn to steer" rather than a fault.
@@ -997,6 +1013,16 @@ fn is_no_turn_refusal(message: &str) -> bool {
     lower.contains("no active turn")
         || lower.contains("expectedturnid")
         || lower.contains("expected turn")
+}
+
+/// Only the compacting turn's terminal notification releases a reservation. The
+/// uncorrelated thread/compacted and error notifications can trail an earlier attempt.
+#[derive(Debug, Default)]
+enum CompactionState {
+    #[default]
+    Idle,
+    AwaitingTurn,
+    Running(String),
 }
 
 /// A turn `send` started and may still be running.
@@ -1360,24 +1386,7 @@ impl CodexAppServerSession {
     /// Refuse a switch that would loosen nothing but cannot reach a turn already running, then
     /// unload the subagents that would keep the old policy. Called under `turn_operation`.
     async fn refuse_while_working(&self, holding: &str, choose: &str) -> Result<(), AdapterError> {
-        let running = {
-            let finished = self
-                .finished_turns
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let started = self
-                .started_turn
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            self.turns.borrow().active.is_some()
-                || match started {
-                    None => false,
-                    Some(StartedTurn::Turn(id)) => !finished.contains(&id),
-                    // Written, answer unread: running until some turn of ours is seen to end.
-                    Some(StartedTurn::Pending) => finished.is_empty(),
-                }
-        };
+        let running = self.has_running_turn();
         if running {
             return Err(AdapterError::Other(format!(
                 "Codex is still replying with {holding}, and a running Codex turn cannot be \
@@ -1398,6 +1407,38 @@ impl CodexAppServerSession {
             )));
         }
         self.unload_subagents().await
+    }
+
+    fn compaction_in_progress(&self) -> bool {
+        !matches!(
+            *self
+                .pending_compaction
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            CompactionState::Idle
+        )
+    }
+
+    fn has_running_turn(&self) -> bool {
+        if self.compaction_in_progress() {
+            return true;
+        }
+        let finished = self
+            .finished_turns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let started = self
+            .started_turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        self.turns.borrow().active.is_some()
+            || match started {
+                None => false,
+                Some(StartedTurn::Turn(id)) => !finished.contains(&id),
+                // Written, answer unread: running until some turn of ours is seen to end.
+                Some(StartedTurn::Pending) => finished.is_empty(),
+            }
     }
 
     fn set_started_turn(&self, turn: Option<StartedTurn>) {
@@ -1585,6 +1626,75 @@ impl CodexAppServerSession {
 
 #[async_trait]
 impl AgentSession for CodexAppServerSession {
+    fn can_compact(&self) -> bool {
+        true
+    }
+    fn can_read_quota(&self) -> bool {
+        true
+    }
+    async fn compact(&self) -> Result<(), AdapterError> {
+        self.compact_authorized(&|| true).await
+    }
+    async fn compact_authorized(
+        &self,
+        authorized: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), AdapterError> {
+        let _operation = self.turn_operation.lock().await;
+        if !authorized() {
+            return Err(AdapterError::Other(
+                "context operation is no longer authorized".into(),
+            ));
+        }
+        if self.has_running_turn()
+            || !self
+                .subagents
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .working()
+                .is_empty()
+        {
+            return Err(AdapterError::Other(
+                "wait for the current turn before compacting".into(),
+            ));
+        }
+        let thread = self
+            .thread_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .ok_or_else(|| AdapterError::Other("Codex has no active thread".into()))?;
+        // The RPC acknowledges dispatch before the turn/item stream necessarily starts.
+        // Reserve before the write; only native completion/failure releases that gap.
+        *self
+            .pending_compaction
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = CompactionState::AwaitingTurn;
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            self.client.request("thread/compact/start", json!({"threadId":thread})),
+        ).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(error)) => {
+                *self.pending_compaction.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = CompactionState::Idle;
+                Err(AdapterError::Other(error))
+            }
+            // Timeout is an uncertain dispatch, so keep the reservation until the stream
+            // settles it. Clearing it would permit overlapping work the provider may accept.
+            Err(_) => Err(AdapterError::Other("Codex did not acknowledge compaction within 30 s; wait for its transcript outcome or restart the session".into())),
+        }
+    }
+
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, AdapterError> {
+        let raw = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            self.client.request("account/rateLimits/read", json!({})),
+        )
+        .await
+        .map_err(|_| AdapterError::Other("Codex did not report quota within 15 s".into()))?
+        .map_err(AdapterError::Other)?;
+        crate::provider_quota::codex(&raw).map_err(AdapterError::Other)
+    }
+
     /// Codex takes the level per turn (`turn/start`'s `effort`, which also holds for the turns
     /// after it), so this only records what the next `send` carries.
     ///
@@ -1656,6 +1766,11 @@ impl AgentSession for CodexAppServerSession {
 
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
         let _operation = self.turn_operation.lock().await;
+        if self.compaction_in_progress() {
+            return Err(AdapterError::Other(
+                "context compaction is still in progress".into(),
+            ));
+        }
         let thread_id = self
             .thread_id
             .lock()
@@ -1939,6 +2054,9 @@ impl AgentSession for CodexAppServerSession {
     /// steer as a `userMessage` item at once, so it is [`SteerOutcome::Delivered`] on acceptance.
     async fn steer(&self, _steer_id: &str, text: &str) -> Result<SteerOutcome, AdapterError> {
         let _operation = self.turn_operation.lock().await;
+        if self.compaction_in_progress() {
+            return Ok(SteerOutcome::NoTurn);
+        }
         let Some((thread_id, turn_id)) = self.turns.borrow().active.clone() else {
             return Ok(SteerOutcome::NoTurn);
         };
@@ -2017,6 +2135,13 @@ impl AgentSession for CodexAppServerSession {
         }).await.map_err(|_| AdapterError::Other(
             "Codex did not confirm interruption within 10s; the turn may still be running".into()
         ))?
+    }
+
+    async fn wait_for_exit(&self) -> Result<(), AdapterError> {
+        self.client
+            .wait_for_exit()
+            .await
+            .map_err(AdapterError::Other)
     }
 
     async fn stop(&self) -> Result<(), AdapterError> {
@@ -2172,19 +2297,26 @@ fn requested_profile(params: &Value) -> Option<&Value> {
 fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String), AdapterError> {
     let deps = PathSearchDeps::host();
     let resolved = resolve_codex_app_server_command(&deps).map_err(AdapterError::Unavailable)?;
-    let env = codex_app_server_env(
-        &resolved.path_dirs,
-        &std::env::vars().collect(),
-        Platform::host(),
-        &opts.env,
-    );
+    let inherited = if opts.isolated_provider_account {
+        crate::provider_auth::without_auth(Vendor::Codex, std::env::vars().collect())
+    } else {
+        std::env::vars().collect()
+    };
+    let env = codex_app_server_env(&resolved.path_dirs, &inherited, Platform::host(), &opts.env);
 
-    let mut command = cadre_process::tokio_command(&resolved.command);
+    let cwd = (!opts.cwd.is_empty()).then(|| std::path::Path::new(&opts.cwd));
+    let mut policy = cadre_process::sandbox::Policy::for_cwd(cwd);
+    policy.forward_env = opts.env.keys().cloned().collect();
+    let mut command = cadre_process::sandbox::tokio_command(&resolved.command, policy)
+        .map_err(AdapterError::Io)?;
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW: a GUI-launched daemon flashes a console per spawn without it, and this
         // one starts a long-lived child. See `cadre-vcs`'s git runner.
         command.creation_flags(0x0800_0000);
+    }
+    if opts.isolated_provider_account {
+        command.arg("-c").arg("cli_auth_credentials_store=\"file\"");
     }
     command
         .arg("app-server")
@@ -2280,7 +2412,7 @@ fn codex_spawn_error(
 struct ChildTransport {
     outbound: tokio::sync::mpsc::UnboundedSender<Value>,
     inbound: tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Value>>,
-    killer: Mutex<Option<tokio::process::Child>>,
+    lifetime: crate::child_lifetime::ChildLifetime,
 }
 
 impl ChildTransport {
@@ -2324,7 +2456,7 @@ impl ChildTransport {
         Self {
             outbound: outbound_tx,
             inbound: tokio::sync::Mutex::new(inbound_rx),
-            killer: Mutex::new(Some(child)),
+            lifetime: crate::child_lifetime::ChildLifetime::new(child),
         }
     }
 }
@@ -2339,17 +2471,12 @@ impl Transport for ChildTransport {
         self.inbound.lock().await.recv().await
     }
 
+    async fn wait_for_exit(&self) -> Result<(), String> {
+        self.lifetime.wait().await
+    }
+
     fn close(&self) {
-        if let Some(mut child) = self
-            .killer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            // `start_kill` rather than `kill().await`: `close` is called from a synchronous
-            // teardown path, and a child that has already exited makes this a no-op.
-            let _ = child.start_kill();
-        }
+        self.lifetime.close();
     }
 }
 
@@ -2392,6 +2519,214 @@ mod tests {
             .expect("the handshake to complete");
         driver.await.unwrap();
         (transport, session, events)
+    }
+
+    #[tokio::test]
+    async fn waiting_compaction_rechecks_authority_before_dispatch() {
+        let provider = codex(
+            answer("never", json!({"type":"dangerFullAccess"})),
+            Some(json!({"sandbox_mode":"read-only"})),
+            false,
+        );
+        let (transport, session, _events, _provider) =
+            started_against(bypassing("/repo"), move |method, params| match method {
+                "thread/unarchive" => None,
+                "thread/compact/start" => Some(Ok(json!({}))),
+                _ => provider(method, params),
+            })
+            .await;
+        idle_child(&transport, "child-1").await;
+        let session = Arc::new(session);
+        let switching = Arc::clone(&session);
+        let switch = tokio::spawn(async move { switching.set_approvals_bypassed(false).await });
+        let held = spin_for(|| frames(&transport, "thread/unarchive").pop())
+            .await
+            .unwrap();
+        let allowed = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let authorized = || allowed.load(std::sync::atomic::Ordering::SeqCst);
+        let attempt = session.compact_authorized(&authorized);
+        tokio::pin!(attempt);
+        assert!(futures::poll!(attempt.as_mut()).is_pending());
+        allowed.store(false, std::sync::atomic::Ordering::SeqCst);
+        transport.feed(json!({"id":held["id"],"result":{}}));
+        switch.await.unwrap().unwrap();
+        let outcome = attempt.await;
+        assert!(outcome.is_err(), "revoked operation was dispatched");
+        assert!(!transport
+            .sent()
+            .iter()
+            .any(|v| v["method"] == "thread/compact/start"));
+        session.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_compaction_turn_cannot_receive_steered_user_input() {
+        let (transport, session, mut events) =
+            started(SpawnOptions::new("/repo"), "our-thread").await;
+        let session = Arc::new(session);
+        let compact = Arc::clone(&session);
+        let task = tokio::spawn(async move { compact.compact().await });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "thread/compact/start")
+        })
+        .await
+        .unwrap();
+        transport.feed(json!({"id":request["id"],"result":{}}));
+        task.await.unwrap().unwrap();
+        transport.feed(json!({"method":"turn/started","params":{"threadId":"our-thread","turn":{"id":"compact-a"}}}));
+        tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let steer = Arc::clone(&session);
+        let task = tokio::spawn(async move { steer.steer("q-1", "ordinary input").await });
+        tokio::task::yield_now().await;
+        if let Some(request) = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "turn/steer")
+        })
+        .await
+        {
+            transport.feed(json!({"id":request["id"],"result":{}}));
+        }
+        assert_eq!(task.await.unwrap().unwrap(), SteerOutcome::NoTurn);
+        assert!(!transport.sent().iter().any(|v| v["method"] == "turn/steer"));
+        session.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn context_compaction_and_quota_use_native_rpcs_not_turn_prompts() {
+        let (transport, session, _events) = started(SpawnOptions::new("/repo"), "our-thread").await;
+        let task = tokio::spawn(async move {
+            session.compact().await.unwrap();
+            let quota = session.read_quota().await.unwrap();
+            assert_eq!(quota.windows[0].used_percent, Some(42.0));
+            session
+        });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "thread/compact/start")
+        })
+        .await
+        .unwrap();
+        assert_eq!(request["params"], json!({"threadId":"our-thread"}));
+        transport.feed(json!({"id":request["id"],"result":{}}));
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "account/rateLimits/read")
+        })
+        .await
+        .unwrap();
+        transport.feed(json!({"id":request["id"],"result":{"rateLimits":{"primary":{"usedPercent":42,"windowDurationMins":300}}}}));
+        let session = task.await.unwrap();
+        assert!(!transport.sent().iter().any(|v| v["method"] == "turn/start"));
+        session.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn compaction_reservation_survives_ack_until_its_own_turn_completes() {
+        let (transport, session, mut events) =
+            started(SpawnOptions::new("/repo"), "our-thread").await;
+        let session = Arc::new(session);
+        let compact = Arc::clone(&session);
+        let task = tokio::spawn(async move { compact.compact().await });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .find(|v| v["method"] == "thread/compact/start")
+        })
+        .await
+        .unwrap();
+        transport.feed(json!({"id":request["id"],"result":{}}));
+        task.await.unwrap().unwrap();
+        assert!(session.compact().await.is_err());
+        assert!(tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            session.send("a new prompt")
+        )
+        .await
+        .unwrap()
+        .is_err());
+        assert!(!transport.sent().iter().any(|v| v["method"] == "turn/start"));
+        for method in ["turn/started", "turn/completed"] {
+            transport.feed(json!({"method":method,"params":{"threadId":"our-thread","turn":{"id":"compact-a"}}}));
+        }
+        async fn completed(events: &mut Events) {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while let Some(event) = events.recv().await {
+                    if event.data["phase"] == "turn/completed" {
+                        return;
+                    }
+                }
+                panic!("stream ended before compaction completed");
+            })
+            .await
+            .unwrap();
+        }
+        completed(&mut events).await;
+        let compact = Arc::clone(&session);
+        let count = transport.sent().len();
+        let task = tokio::spawn(async move { compact.compact().await });
+        let request = spin_for(|| {
+            transport
+                .sent()
+                .into_iter()
+                .skip(count)
+                .find(|v| v["method"] == "thread/compact/start")
+        })
+        .await
+        .unwrap();
+        transport.feed(json!({"id":request["id"],"result":{}}));
+        task.await.unwrap().unwrap();
+        // A's redundant terminals do not settle B, even before B starts.
+        transport.feed(json!({"method":"thread/compacted","params":{"threadId":"our-thread"}}));
+        transport.feed(json!({"method":"turn/completed","params":{"threadId":"our-thread","turn":{"id":"compact-a"}}}));
+        completed(&mut events).await;
+        assert!(tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            session.send("must still wait for B")
+        )
+        .await
+        .unwrap()
+        .is_err());
+        for (method, id) in [
+            ("turn/started", "compact-b"),
+            ("turn/started", "compact-a"),
+            ("turn/completed", "compact-b"),
+        ] {
+            transport
+                .feed(json!({"method":method,"params":{"threadId":"our-thread","turn":{"id":id}}}));
+        }
+        completed(&mut events).await;
+        // Provider refusals release immediately, allowing another dispatch.
+        for _ in 0..2 {
+            let compact = Arc::clone(&session);
+            let count = transport.sent().len();
+            let task = tokio::spawn(async move { compact.compact().await });
+            let request = spin_for(|| {
+                transport
+                    .sent()
+                    .into_iter()
+                    .skip(count)
+                    .find(|v| v["method"] == "thread/compact/start")
+            })
+            .await
+            .unwrap();
+            transport
+                .feed(json!({"id":request["id"],"error":{"code":-32600,"message":"not ready"}}));
+            assert!(task.await.unwrap().is_err());
+        }
+        session.stop().await.unwrap();
     }
 
     /// Drain `events` to its end, or report that it never ended.

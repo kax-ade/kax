@@ -6,6 +6,15 @@
  * `typeof` this object (see catalogs/zh-CN/index.ts).
  */
 export const signin = {
+  clerk: {
+    checking: "Checking sign-in options...",
+    continue: "Continue with AlayaLab account",
+    openBrowser: "Open browser",
+    waiting: "Waiting for browser sign-in...",
+    failed: "Sign-in did not finish. Try again.",
+    unavailable: "Sign-in options are unavailable. Try again.",
+    retry: "Try again",
+  },
   dialog: {
     aria: "join a server",
     titleRelay: "Join a server",

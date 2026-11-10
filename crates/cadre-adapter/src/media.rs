@@ -24,6 +24,7 @@
 //! the history read does, so a rewind's abandoned draft contributes no media either.
 
 use std::collections::HashMap;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -262,7 +263,16 @@ fn claude_block(block: &Value) -> Option<MediaItem> {
 /// `base` is the rollout's directory, against which a relative `saved_path` is resolved.
 #[must_use]
 pub(crate) fn codex(lines: &[WindowLine], base: Option<&Path>) -> Vec<RecordMedia> {
+    codex_authorized(lines, base, None)
+}
+
+pub(crate) fn codex_authorized(
+    lines: &[WindowLine],
+    base: Option<&Path>,
+    authorize: Option<&dyn Fn(&Path) -> bool>,
+) -> Vec<RecordMedia> {
     let mut files = Files::new(base);
+    files.authorize = authorize;
     let mut out = Vec::new();
     for line in lines {
         let text = &line.text;
@@ -620,6 +630,7 @@ pub const MEDIA_FILE_READ_MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// Each resolved path is read at most once, and every mention of it shares the bytes.
 struct Files<'a> {
     base: Option<&'a Path>,
+    authorize: Option<&'a dyn Fn(&Path) -> bool>,
     seen: HashMap<PathBuf, Result<Arc<Blob>, MissingReason>>,
     spent: u64,
 }
@@ -628,6 +639,7 @@ impl<'a> Files<'a> {
     fn new(base: Option<&'a Path>) -> Self {
         Self {
             base,
+            authorize: None,
             seen: HashMap::new(),
             spent: 0,
         }
@@ -645,7 +657,14 @@ impl<'a> Files<'a> {
         if let Some(done) = self.seen.get(&resolved) {
             return done.clone();
         }
-        let result = self.read_new(&resolved, media_type);
+        let result = if self
+            .authorize
+            .is_some_and(|authorize| !authorize(&resolved))
+        {
+            Err(MissingReason::Unreadable)
+        } else {
+            self.read_new(&resolved, media_type)
+        };
         self.seen.insert(resolved, result.clone());
         result
     }
@@ -655,6 +674,11 @@ impl<'a> Files<'a> {
         if !meta.file_type().is_file() {
             return Err(MissingReason::Unreadable);
         }
+        let file = std::fs::File::open(path).map_err(|_| MissingReason::Unreadable)?;
+        let meta = file.metadata().map_err(|_| MissingReason::Unreadable)?;
+        if !meta.is_file() {
+            return Err(MissingReason::Unreadable);
+        }
         let size = meta.len();
         if size > MEDIA_ITEM_MAX_BYTES as u64 {
             return Err(MissingReason::TooLarge);
@@ -662,8 +686,27 @@ impl<'a> Files<'a> {
         if self.spent + size > MEDIA_FILE_READ_MAX_BYTES {
             return Err(MissingReason::OverBudget);
         }
-        self.spent += size;
-        let bytes = std::fs::read(path).map_err(|_| MissingReason::Unreadable)?;
+        self.read_bytes(file, media_type)
+    }
+
+    fn read_bytes(
+        &mut self,
+        reader: impl std::io::Read,
+        media_type: &str,
+    ) -> Result<Arc<Blob>, MissingReason> {
+        let remaining = MEDIA_FILE_READ_MAX_BYTES.saturating_sub(self.spent);
+        let limit = remaining.min(MEDIA_ITEM_MAX_BYTES as u64);
+        let mut bytes = Vec::new();
+        let read = reader.take(limit + 1).read_to_end(&mut bytes);
+        self.spent += bytes.len() as u64;
+        read.map_err(|_| MissingReason::Unreadable)?;
+        if bytes.len() as u64 > limit {
+            return Err(if remaining < MEDIA_ITEM_MAX_BYTES as u64 {
+                MissingReason::OverBudget
+            } else {
+                MissingReason::TooLarge
+            });
+        }
         if !has_image_signature(&bytes, media_type) {
             return Err(MissingReason::Malformed);
         }
@@ -848,6 +891,63 @@ mod tests {
         );
     }
 
+    #[test]
+    fn recovery_authorizes_resolved_local_media_before_reading_and_keeps_inline_media() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("allowed.png");
+        std::fs::write(&path, PNG).expect("image");
+        let records = [json!({"type":"event_msg","payload":{"type":"user_message",
+            "message":"look", "local_images":["allowed.png"],
+            "images":[format!("data:image/png;base64,{}", b64(PNG))]}})];
+        let visited = std::cell::RefCell::new(Vec::new());
+        let deny = |candidate: &Path| {
+            visited.borrow_mut().push(candidate.to_owned());
+            false
+        };
+        let denied = codex_authorized(&lines(&records), Some(dir.path()), Some(&deny));
+        assert_eq!(*visited.borrow(), vec![path.clone()]);
+        let items = &denied[0].items;
+        assert_eq!(
+            items.iter().filter(|item| item.content.is_ok()).count(),
+            1,
+            "inline bytes need no local read"
+        );
+        assert_eq!(
+            items
+                .iter()
+                .filter(|item| item.content == Err(MissingReason::Unreadable))
+                .count(),
+            1
+        );
+        let allowed = codex_authorized(
+            &lines(&records),
+            Some(dir.path()),
+            Some(&|candidate| candidate == path),
+        );
+        assert!(allowed[0]
+            .items
+            .iter()
+            .all(|item| item.content.as_ref().is_ok_and(|blob| blob.bytes == PNG)));
+        let remove_before_read = |candidate: &Path| {
+            std::fs::remove_file(candidate).expect("remove before IO");
+            true
+        };
+        let removed = codex_authorized(
+            &lines(&records),
+            Some(dir.path()),
+            Some(&remove_before_read),
+        );
+        assert_eq!(
+            removed[0]
+                .items
+                .iter()
+                .filter(|item| item.content == Err(MissingReason::Unreadable))
+                .count(),
+            1,
+            "authorization runs before any file bytes are read"
+        );
+    }
+
     /// A link is not followed into the archive: a symlink named `.png` is refused, and a hard link —
     /// a regular file, indistinguishable by its metadata — is refused by its content.
     #[cfg(unix)]
@@ -902,6 +1002,27 @@ mod tests {
         let mut files = Files::new(Some(dir.path()));
         files.spent = MEDIA_FILE_READ_MAX_BYTES;
         assert_eq!(files.read("a.png"), Err(MissingReason::OverBudget));
+    }
+
+    #[test]
+    fn growing_media_is_bounded_by_actual_bytes_and_the_remaining_total() {
+        let mut files = Files::new(None);
+        let mut input = std::io::Cursor::new(vec![0; MEDIA_ITEM_MAX_BYTES + 1024]);
+        assert_eq!(
+            files.read_bytes(&mut input, "image/png"),
+            Err(MissingReason::TooLarge)
+        );
+        assert_eq!(input.position(), MEDIA_ITEM_MAX_BYTES as u64 + 1);
+        assert_eq!(files.spent, MEDIA_ITEM_MAX_BYTES as u64 + 1);
+
+        files.spent = MEDIA_FILE_READ_MAX_BYTES - 4;
+        let mut input = std::io::Cursor::new(PNG);
+        assert_eq!(
+            files.read_bytes(&mut input, "image/png"),
+            Err(MissingReason::OverBudget)
+        );
+        assert_eq!(input.position(), 5);
+        assert_eq!(files.spent, MEDIA_FILE_READ_MAX_BYTES + 1);
     }
 
     /// Media in an `isMeta` record — content Claude Code injected under the user role — is not the

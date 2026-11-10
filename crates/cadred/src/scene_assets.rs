@@ -41,6 +41,12 @@ struct Inner {
     serial: tokio::sync::Semaphore,
     blender: crate::blender_tools::Results,
     editors: crate::blender_tools::editors::Editors,
+    programs: crate::blender_tools::programs::Programs,
+    installer: crate::blender_tools::installer::Toolchains,
+    install_commit: Mutex<()>,
+    #[allow(clippy::type_complexity)]
+    // The exact authenticated operation tuple stays local to this router.
+    install_pending: Mutex<HashMap<String, (String, String, String, Arc<AtomicBool>)>>,
 }
 struct Cleanup(PathBuf);
 impl Drop for Cleanup {
@@ -138,6 +144,10 @@ impl Router {
             authorizer,
             blender: crate::blender_tools::Results::new(state.clone()),
             editors: crate::blender_tools::editors::Editors::new(state.clone()),
+            programs: crate::blender_tools::programs::Programs::new(state.clone()),
+            installer: crate::blender_tools::installer::Toolchains::new(state.clone()),
+            install_commit: Mutex::new(()),
+            install_pending: Mutex::new(HashMap::new()),
             state,
             enabled: AtomicBool::new(false),
             generation: AtomicU64::new(0),
@@ -241,6 +251,7 @@ impl Router {
             return Err(error("Invalid scene parameters"));
         }
         if matches!(call.method.as_str(), "scene.cancel" | "blender.cancel") {
+            let _gate = self.0.install_commit.lock().unwrap();
             for (connection, tab, flag) in self.0.pending.lock().unwrap().values() {
                 if connection == ctx.connection_id()
                     && tab == instance
@@ -250,6 +261,15 @@ impl Router {
                 }
             }
             return Ok(json!({"cancelled":true}));
+        }
+        let install_scope =
+            serde_json::to_string(&(ctx.connection_id(), instance, &call.context)).map_err(io)?;
+        // Read progress before acquiring the work semaphore held by the transfer it describes.
+        if call.method == "blender.program.installation" {
+            return self
+                .0
+                .installer
+                .info(&install_scope, p["operationId"].as_str());
         }
         let _permit = self.0.serial.acquire().await.map_err(io)?;
         self.admitted(generation, &cancelled)?;
@@ -305,6 +325,86 @@ impl Router {
             ))
             .map_err(io)?;
             let scope = serde_json::to_string(&(ctx.connection_id(), instance)).map_err(io)?;
+            if call.method == "blender.program.discover" {
+                return self.0.programs.discover();
+            }
+            if call.method == "blender.program.reset" {
+                return self.0.programs.reset(&p);
+            }
+            if call.method == "blender.program.install" {
+                if call.contribution_id != "cadre.3d-previewer.editor" {
+                    return Err(error(
+                        "Install official Blender from its owner-confirmed program controls.",
+                    ));
+                }
+                if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+                    return Err(error(
+                        "Official Blender installation requires Apple Silicon macOS.",
+                    ));
+                }
+                let operation = text(&p, "operationId")?;
+                let registered = self
+                    .0
+                    .install_pending
+                    .lock()
+                    .unwrap()
+                    .get(operation)
+                    .is_some_and(|(_, _, _, flag)| Arc::ptr_eq(flag, &cancelled));
+                if !registered {
+                    return Err(error(
+                        "The original installation operation is no longer admitted.",
+                    ));
+                }
+                let mut install = {
+                    let _gate = self.0.install_commit.lock().unwrap();
+                    self.admitted(generation, &cancelled)?;
+                    self.0.installer.begin(&p, &install_scope)?
+                };
+                let router = self.clone();
+                let flag = cancelled.clone();
+                let deadline = std::time::Instant::now() + Duration::from_secs(2400);
+                let check: Arc<dyn Fn() -> StudioResult<()> + Send + Sync> = Arc::new(move || {
+                    router.admitted(generation, &flag)?;
+                    if std::time::Instant::now() > deadline {
+                        return Err(error(
+                            "Official Blender installation exceeded its total time limit.",
+                        ));
+                    }
+                    Ok(())
+                });
+                let result = async {
+                    let preparation = async {
+                        install.download(check.as_ref()).await?;
+                        self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
+                            .await?;
+                        install.mount_copy(check.clone()).await?;
+                        self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
+                            .await?;
+                        install.probe(check.as_ref()).await
+                    }
+                    .await;
+                    // Cleanup is supervised and independent of request cancellation.
+                    let cleanup = install.detach().await;
+                    match (preparation, cleanup) {
+                        (Err(task), Err(cleanup)) => {
+                            return Err(error(format!(
+                                "{} Cleanup also requires attention: {}",
+                                task.message, cleanup.message
+                            )))
+                        }
+                        (Err(task), _) => return Err(task),
+                        (_, Err(cleanup)) => return Err(cleanup),
+                        (Ok(()), Ok(())) => {}
+                    }
+                    self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
+                        .await?;
+                    let _commit = self.0.install_commit.lock().unwrap();
+                    install.publish(check.as_ref())
+                }
+                .await;
+                install.finish(&result);
+                return result;
+            }
             if call.method == "blender.editor.storage" {
                 return self.0.editors.storage();
             }
@@ -321,6 +421,41 @@ impl Router {
                     },
                 );
             }
+            if call.method == "blender.editor.saves" {
+                return self
+                    .0
+                    .editors
+                    .saves(&root_key, call.context.session_id.as_deref(), &p);
+            }
+            if call.method == "blender.editor.bindChat" {
+                return self
+                    .0
+                    .editors
+                    .bind_chat(&root_key, call.context.session_id.as_deref(), &p);
+            }
+            if call.method == "blender.editor.dismissSave" {
+                return self.0.editors.dismiss_save(
+                    &root_key,
+                    call.context.session_id.as_deref(),
+                    &p,
+                );
+            }
+            if call.method == "blender.editor.closeSave" {
+                return self.0.blender.close_save_review(
+                    &root_key,
+                    call.context.session_id.as_deref(),
+                    &root,
+                    &p,
+                    |status| {
+                        self.0.editors.close_save(
+                            &root_key,
+                            call.context.session_id.as_deref(),
+                            &p,
+                            status,
+                        )
+                    },
+                );
+            }
             if call.method == "blender.editor.forget" {
                 return self.0.editors.forget(&root_key, &p);
             }
@@ -334,10 +469,27 @@ impl Router {
                     | "blender.imported"
                     | "blender.importing"
                     | "blender.bindIntent"
+                    | "blender.bindingEnded"
                     | "blender.importEnded"
                     | "blender.storage"
                     | "blender.forgetStored"
             ) {
+                if matches!(
+                    call.method.as_str(),
+                    "blender.restore"
+                        | "blender.page"
+                        | "blender.importing"
+                        | "blender.imported"
+                        | "blender.importEnded"
+                        | "blender.bindIntent"
+                        | "blender.bindingEnded"
+                ) {
+                    self.0.blender.authorize_save_result(
+                        &root_key,
+                        call.context.session_id.as_deref(),
+                        &p,
+                    )?;
+                }
                 return self
                     .0
                     .blender
@@ -346,11 +498,30 @@ impl Router {
             if call.method == "blender.run" {
                 self.0.blender.admit()?;
             }
+            if call.method == "blender.program.select" {
+                text(&p, "executable")?;
+                self.0.programs.check(&p)?;
+            }
             let engine = blender::executable(&p)?;
+            let program_identity = if call.method == "blender.program.select" {
+                Some(blender::programs::identity(&engine)?)
+            } else {
+                None
+            };
             std::fs::create_dir_all(&self.0.state).map_err(io)?;
             let scratch = tempfile::tempdir_in(&self.0.state).map_err(io)?;
             let check = || self.admitted(generation, &cancelled);
             let version = blender::probe(&engine, scratch.path(), &check).await?;
+            if call.method == "blender.program.select" {
+                self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
+                    .await?;
+                if program_identity.as_ref() != Some(&blender::programs::identity(&engine)?) {
+                    return Err(error(
+                        "Blender changed during its version check. Check it again explicitly.",
+                    ));
+                }
+                return self.0.programs.select(&p, &engine, &version);
+            }
             if call.method == "blender.probe" {
                 return Ok(
                     json!({"version":version,"executable":engine,"operations":["simplify","repair","fit"],"notice":"Runs with your OS access. Fixed static-mesh tools only; no isolation or automatic installation."}),
@@ -392,7 +563,12 @@ impl Router {
                         {
                             return Err(error("The game model changed while creating its editor."));
                         }
-                        self.0.editors.create(&root_key, &p, &bytes)?
+                        self.0.editors.create_bound(
+                            &root_key,
+                            &p,
+                            &bytes,
+                            call.context.session_id.as_deref(),
+                        )?
                     };
                     self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
                         .await?;
@@ -400,7 +576,11 @@ impl Router {
                     blender::editors::open(&engine, &document).await?;
                     return Ok(editor);
                 }
-                let (blend, editor) = self.0.editors.export_snapshot(&root_key, &p)?;
+                let (blend, editor) = self.0.editors.export_snapshot_bound(
+                    &root_key,
+                    &p,
+                    call.context.session_id.as_deref(),
+                )?;
                 self.0.blender.admit()?;
                 let id = self.0.blender.begin(
                     root_key.clone(),
@@ -409,6 +589,18 @@ impl Router {
                     json!({"operation":"editor-export"}),
                     version,
                 )?;
+                if p.get("saveId").is_some() {
+                    self.0.blender.pin_save_review(&id, json!({"editor":editor,"exportChatId":call.context.session_id,"saveEventId":p["saveId"]}))?;
+                    if let Err(error) = self.0.editors.begin_save_review(
+                        &root_key,
+                        call.context.session_id.as_deref(),
+                        &p,
+                        &id,
+                    ) {
+                        let _ = self.0.blender.fail(&id);
+                        return Err(error);
+                    }
+                }
                 let execution = async {
                     let (bytes, mut report) =
                         blender::editors::convert(&engine, scratch.path(), &blend, true, &check)
@@ -440,8 +632,24 @@ impl Router {
                         return Err(error("The original game model changed during export."));
                     }
                     report["editor"] = editor;
+                    report["exportChatId"] = json!(call.context.session_id);
+                    if p.get("saveId").is_some() {
+                        report["saveEventId"] = p["saveId"].clone();
+                    }
                     check()?;
-                    self.0.blender.finish(&id, scope, generation, bytes, report)
+                    let result = self
+                        .0
+                        .blender
+                        .finish(&id, scope, generation, bytes, None, report)?;
+                    if p.get("saveId").is_some() {
+                        self.0.editors.finish_save_review(
+                            &root_key,
+                            call.context.session_id.as_deref(),
+                            &p,
+                            &id,
+                        )?;
+                    }
+                    Ok(result)
                 }
                 .await;
                 if execution.is_err() {
@@ -462,7 +670,7 @@ impl Router {
                 .blender
                 .begin(root_key, &p, source_hash, options.clone(), version)?;
             let execution = async {
-                let (bytes, report) =
+                let (bytes, thumbnail, report) =
                     blender::run(&engine, scratch.path(), &input, &options, &check).await?;
                 self.admitted(generation, &cancelled)?;
                 let current = self
@@ -486,7 +694,9 @@ impl Router {
                     }
                 }
                 self.admitted(generation, &cancelled)?;
-                self.0.blender.finish(&id, scope, generation, bytes, report)
+                self.0
+                    .blender
+                    .finish(&id, scope, generation, bytes, Some(thumbnail), report)
             }
             .await;
             if execution.is_err() {
@@ -725,10 +935,49 @@ impl Router {
 }
 
 impl crate::plugins::ServicePlugin for Router {
+    fn handle_owned_cancellation(&self, call: &PluginCall, ctx: &dyn ReplyContext) -> bool {
+        if call.plugin_id != PLUGIN_ID || call.method != "blender.program.cancelInstall" {
+            return false;
+        }
+        let result = (|| {
+            if is_relay_connection(ctx.connection_id())
+                || call.contribution_id != "cadre.3d-previewer.editor"
+            {
+                return Err(error(
+                    "Only the originating local Blender tab may cancel its installation.",
+                ));
+            }
+            let p = call
+                .params
+                .as_ref()
+                .ok_or_else(|| error("Missing installation cancellation identity."))?;
+            let operation = text(p, "operationId")?;
+            let context = serde_json::to_string(&call.context).map_err(io)?;
+            let _gate = self.0.install_commit.lock().unwrap();
+            let pending = self.0.install_pending.lock().unwrap();
+            let owned = pending
+                .get(operation)
+                .is_some_and(|(connection, tab, original, flag)| {
+                    if connection == ctx.connection_id()
+                        && Some(tab.as_str()) == call.instance_id.as_deref()
+                        && original == &context
+                    {
+                        flag.store(true, Ordering::SeqCst);
+                        true
+                    } else {
+                        false
+                    }
+                });
+            Ok(json!({"cancelled":owned}))
+        })();
+        crate::asset_studio::router::reply(ctx, call, result);
+        true
+    }
     fn generation(&self) -> u64 {
         self.0.generation.load(Ordering::SeqCst)
     }
     fn set_enabled(&self, enabled: bool) {
+        let _commit = self.0.install_commit.lock().unwrap();
         self.0.editors.set_enabled(enabled);
         if self.0.enabled.swap(enabled, Ordering::SeqCst) != enabled {
             self.0.generation.fetch_add(1, Ordering::SeqCst);
@@ -736,6 +985,14 @@ impl crate::plugins::ServicePlugin for Router {
         }
     }
     fn on_disconnect(&self, id: &str) {
+        let _commit = self.0.install_commit.lock().unwrap();
+        // Admission registers the exact operation before the ordinary pending-call map.
+        // Cover both maps under the same commit gate so disconnect cannot miss that boundary.
+        for (connection, _, _, flag) in self.0.install_pending.lock().unwrap().values() {
+            if connection == id {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
         for (connection, _, flag) in self.0.pending.lock().unwrap().values() {
             if connection == id {
                 flag.store(true, Ordering::SeqCst);
@@ -748,9 +1005,40 @@ impl crate::plugins::ServicePlugin for Router {
         ctx: Arc<dyn ReplyContext>,
         generation: u64,
     ) -> futures::future::BoxFuture<'static, ()> {
+        if self.handle_owned_cancellation(&call, ctx.as_ref()) {
+            return Box::pin(async {});
+        }
         let router = self.clone();
         let id = uuid::Uuid::new_v4().to_string();
         let flag = Arc::new(AtomicBool::new(false));
+        let installer = call.method == "blender.program.install";
+        let operation = call
+            .params
+            .as_ref()
+            .and_then(|p| p["operationId"].as_str())
+            .filter(|v| uuid::Uuid::parse_str(v).is_ok_and(|id| id.to_string() == *v))
+            .map(str::to_string);
+        if installer {
+            let _gate = self.0.install_commit.lock().unwrap();
+            if let Some(operation) = operation.as_ref() {
+                let mut pending = self.0.install_pending.lock().unwrap();
+                if pending.contains_key(operation) {
+                    flag.store(true, Ordering::SeqCst);
+                } else {
+                    pending.insert(
+                        operation.clone(),
+                        (
+                            ctx.connection_id().into(),
+                            call.instance_id.clone().unwrap_or_default(),
+                            serde_json::to_string(&call.context).unwrap_or_default(),
+                            flag.clone(),
+                        ),
+                    );
+                }
+            } else {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
         self.0.pending.lock().unwrap().insert(
             id.clone(),
             (
@@ -759,14 +1047,53 @@ impl crate::plugins::ServicePlugin for Router {
                 flag.clone(),
             ),
         );
-        Box::pin(async move {
-            let result = router.answer(&call, ctx.as_ref(), generation, flag).await;
+        let worker_flag = flag.clone();
+        let work = async move {
+            let result = router
+                .answer(&call, ctx.as_ref(), generation, worker_flag.clone())
+                .await;
             router.0.pending.lock().unwrap().remove(&id);
+            if installer {
+                if let Some(operation) = operation {
+                    let mut pending = router.0.install_pending.lock().unwrap();
+                    if pending
+                        .get(&operation)
+                        .is_some_and(|(_, _, _, token)| Arc::ptr_eq(token, &worker_flag))
+                    {
+                        pending.remove(&operation);
+                    }
+                }
+            }
             crate::asset_studio::router::reply(ctx.as_ref(), &call, result);
-        })
+        };
+        if installer {
+            // A dropped reply waiter revokes work but never aborts owned mount cleanup.
+            let waiter = tokio::spawn(work);
+            let guard = InstallWaiter {
+                router: self.clone(),
+                flag,
+            };
+            Box::pin(async move {
+                let _guard = guard;
+                let _ = waiter.await;
+            })
+        } else {
+            Box::pin(work)
+        }
     }
     fn refuse(&self, ctx: &dyn ReplyContext, call: &PluginCall, message: &str) {
         crate::asset_studio::router::reply_unroutable(ctx, call, message);
+    }
+}
+
+struct InstallWaiter {
+    router: Router,
+    flag: Arc<AtomicBool>,
+}
+impl Drop for InstallWaiter {
+    fn drop(&mut self) {
+        let _gate = self.router.0.install_commit.lock().unwrap();
+        self.flag.store(true, Ordering::SeqCst);
     }
 }
 
@@ -917,6 +1244,7 @@ mod tests {
         connection: &str,
         generation: u64,
         cancelled: bool,
+        method: &str,
     ) -> String {
         use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind};
         struct Sessions;
@@ -948,7 +1276,7 @@ mod tests {
             root.path().join("state"),
         );
         crate::plugins::ServicePlugin::set_enabled(&router, true);
-        let call: PluginCall = serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root.path().canonicalize().unwrap()},"method":"blender.probe","params":{"executable":"/does/not/exist/Blender"}})).unwrap();
+        let call: PluginCall = serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root.path().canonicalize().unwrap()},"method":method,"params":{"executable":"/does/not/exist/Blender"}})).unwrap();
         router
             .answer(
                 &call,
@@ -963,21 +1291,395 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn blender_requires_local_owner_and_current_lifecycle_before_any_program_probe() {
-        assert!(blender_refusal(Role::Collaborator, "local-one", 1, false)
+        assert!(
+            blender_refusal(Role::Collaborator, "local-one", 1, false, "blender.probe")
+                .await
+                .contains("local workspace owner")
+        );
+        assert!(
+            blender_refusal(Role::Observer, "local-one", 1, false, "blender.probe")
+                .await
+                .contains("read-only")
+        );
+        assert!(
+            blender_refusal(Role::Owner, "relay:remote", 1, false, "blender.probe")
+                .await
+                .contains("local Mac")
+        );
+        assert!(
+            blender_refusal(Role::Owner, "local-one", 0, false, "blender.probe")
+                .await
+                .contains("cancelled")
+        );
+        assert!(
+            blender_refusal(Role::Owner, "local-one", 1, true, "blender.probe")
+                .await
+                .contains("cancelled")
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn blender_program_changes_require_local_owner_and_current_lifecycle() {
+        for method in [
+            "blender.program.discover",
+            "blender.program.select",
+            "blender.program.reset",
+        ] {
+            assert!(
+                blender_refusal(Role::Collaborator, "local-one", 1, false, method)
+                    .await
+                    .contains("local workspace owner")
+            );
+            assert!(
+                blender_refusal(Role::Owner, "relay:remote", 1, false, method)
+                    .await
+                    .contains("local Mac")
+            );
+            assert!(blender_refusal(Role::Owner, "local-one", 0, false, method)
+                .await
+                .contains("cancelled"));
+            assert!(blender_refusal(Role::Owner, "local-one", 1, true, method)
+                .await
+                .contains("cancelled"));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    struct ProgramWire;
+    #[cfg(target_os = "macos")]
+    impl ReplyContext for ProgramWire {
+        fn connection_id(&self) -> &str {
+            "local-program"
+        }
+        fn reply(&self, _: cadre_protocol::generated::DaemonEvent) {}
+    }
+    #[cfg(target_os = "macos")]
+    fn program_fixture() -> (tempfile::TempDir, Router, Arc<AtomicBool>) {
+        use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind};
+        struct Sessions;
+        impl crate::asset_studio::SessionWorkspaces for Sessions {
+            fn cwd_of(&self, _: &str) -> Option<String> {
+                None
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let owner = Arc::new(AtomicBool::new(true));
+        let grant = Arc::clone(&owner);
+        let authorizer = FsAuthorizer::new(
+            Arc::new(move || vec![FsRootGrant::new("game", FsRootKind::Project, &path)]),
+            Arc::new(move |_| {
+                Some(if grant.load(Ordering::SeqCst) {
+                    Role::Owner
+                } else {
+                    Role::Collaborator
+                })
+            }),
+        );
+        let router = Router::new(
+            StudioAuthorizer::new(Arc::new(Sessions), Arc::new(authorizer)),
+            root.path().join("state"),
+        );
+        crate::plugins::ServicePlugin::set_enabled(&router, true);
+        (root, router, owner)
+    }
+    #[cfg(target_os = "macos")]
+    fn program_call(root: &Path, method: &str, params: Value) -> PluginCall {
+        serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"program-tab","context":{"machineId":"m","workspacePath":root.canonicalize().unwrap()},"method":method,"params":params})).unwrap()
+    }
+    #[cfg(target_os = "macos")]
+    async fn ask_program(
+        router: &Router,
+        root: &Path,
+        method: &str,
+        params: Value,
+    ) -> StudioResult<Value> {
+        router
+            .answer(
+                &program_call(root, method, params),
+                &ProgramWire,
+                1,
+                Arc::new(AtomicBool::new(false)),
+            )
             .await
-            .contains("local workspace owner"));
-        assert!(blender_refusal(Role::Observer, "local-one", 1, false)
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn installer_disconnect_covers_operation_registered_before_ordinary_pending_call() {
+        use crate::plugins::ServicePlugin;
+        let (root, router, _) = program_fixture();
+        let flag = Arc::new(AtomicBool::new(false));
+        let operation = uuid::Uuid::new_v4().to_string();
+        // Reproduce the admission boundary before the ordinary pending map is populated.
+        router.0.install_pending.lock().unwrap().insert(
+            operation,
+            (
+                "local-program".into(),
+                "program-tab".into(),
+                "scope".into(),
+                flag.clone(),
+            ),
+        );
+        assert!(router.0.pending.lock().unwrap().is_empty());
+        router.on_disconnect("other-connection");
+        assert!(!flag.load(Ordering::SeqCst));
+        router.on_disconnect("local-program");
+        assert!(flag.load(Ordering::SeqCst));
+        assert!(!root.path().join("state/blender-toolchains").exists());
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn exact_owned_install_cancellation_survives_scope_loss_and_plugin_disable() {
+        use crate::plugins::ServicePlugin;
+        let (root, router, owner) = program_fixture();
+        let operation = uuid::Uuid::new_v4().to_string();
+        let mut call = program_call(
+            root.path(),
+            "blender.program.cancelInstall",
+            json!({"operationId":operation}),
+        );
+        let flag = Arc::new(AtomicBool::new(false));
+        router.0.install_pending.lock().unwrap().insert(
+            operation,
+            (
+                "local-program".into(),
+                "program-tab".into(),
+                serde_json::to_string(&call.context).unwrap(),
+                flag.clone(),
+            ),
+        );
+        owner.store(false, Ordering::SeqCst);
+        router.set_enabled(false);
+        call.instance_id = Some("wrong-tab".into());
+        assert!(router.handle_owned_cancellation(&call, &ProgramWire));
+        assert!(!flag.load(Ordering::SeqCst));
+        call.instance_id = Some("program-tab".into());
+        let original_context = call.context.clone();
+        call.context.workspace_path = Some("/different".into());
+        assert!(router.handle_owned_cancellation(&call, &ProgramWire));
+        assert!(!flag.load(Ordering::SeqCst));
+        call.context = original_context;
+        assert!(router.handle_owned_cancellation(&call, &ProgramWire));
+        assert!(flag.load(Ordering::SeqCst));
+        assert!(!root.path().join("state/blender-toolchains").exists());
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn cancelling_an_admitted_waiting_install_never_downloads_or_allocates_private_storage() {
+        use crate::plugins::ServicePlugin;
+        let (root, router, _) = program_fixture();
+        let permit = router.0.serial.acquire().await.unwrap();
+        let operation = uuid::Uuid::new_v4().to_string();
+        let call = program_call(
+            root.path(),
+            "blender.program.install",
+            json!({"operationId":operation,"expectedInstall":null,"release":crate::blender_tools::installer::release()}),
+        );
+        let waiter = router.handle_authorized(call, Arc::new(ProgramWire), 1);
+        assert!(router
+            .0
+            .install_pending
+            .lock()
+            .unwrap()
+            .contains_key(&operation));
+        let cancellation = program_call(
+            root.path(),
+            "blender.program.cancelInstall",
+            json!({"operationId":operation}),
+        );
+        assert!(router.handle_owned_cancellation(&cancellation, &ProgramWire));
+        drop(permit);
+        tokio::time::timeout(Duration::from_secs(2), waiter)
             .await
-            .contains("read-only"));
-        assert!(blender_refusal(Role::Owner, "relay:remote", 1, false)
+            .unwrap();
+        assert!(router.0.install_pending.lock().unwrap().is_empty());
+        assert!(!root.path().join("state/blender-toolchains").exists());
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn routed_install_cancellation_closes_a_quiet_download_after_authority_is_lost() {
+        use crate::plugins::ServicePlugin;
+        use tokio::io::AsyncReadExt;
+        let (root, router, owner) = program_fixture();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        router.0.installer.set_test_download_url(format!(
+            "http://{}/official.dmg",
+            listener.local_addr().unwrap()
+        ));
+        let (ready, accepted) = tokio::sync::oneshot::channel();
+        let peer = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            assert!(stream.read(&mut request).await.unwrap() > 0);
+            ready.send(()).unwrap();
+            assert_eq!(
+                stream.read(&mut request).await.unwrap(),
+                0,
+                "cancel must close the quiet download socket"
+            );
+        });
+        let operation = uuid::Uuid::new_v4().to_string();
+        let call = program_call(
+            root.path(),
+            "blender.program.install",
+            json!({"operationId":operation,"expectedInstall":null,"release":crate::blender_tools::installer::release()}),
+        );
+        let waiter = router.handle_authorized(call, Arc::new(ProgramWire), 1);
+        tokio::time::timeout(Duration::from_secs(3), accepted)
             .await
-            .contains("local Mac"));
-        assert!(blender_refusal(Role::Owner, "local-one", 0, false)
+            .unwrap()
+            .unwrap();
+        owner.store(false, Ordering::SeqCst);
+        let cancellation = program_call(
+            root.path(),
+            "blender.program.cancelInstall",
+            json!({"operationId":operation}),
+        );
+        assert!(router.handle_owned_cancellation(&cancellation, &ProgramWire));
+        owner.store(true, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(3), waiter)
             .await
-            .contains("cancelled"));
-        assert!(blender_refusal(Role::Owner, "local-one", 1, true)
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), peer)
             .await
-            .contains("cancelled"));
+            .unwrap()
+            .unwrap();
+        let scope = serde_json::to_string(&("local-program", "program-tab", &cancellation.context))
+            .unwrap();
+        let info = router.0.installer.info(&scope, Some(&operation)).unwrap();
+        assert!(info["installed"].is_null());
+        assert_eq!(info["progress"]["phase"], "stopped");
+        assert!(
+            info["revision"].is_string(),
+            "the used confirmation stays consumed"
+        );
+        assert!(!info["interrupted"].as_bool().unwrap());
+    }
+    #[cfg(target_os = "macos")]
+    fn fake_program(root: &Path, code: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join("Blender");
+        std::fs::write(&path, format!("#!/usr/bin/python3\n{code}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        path
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn blender_program_probe_failure_keeps_previous_choice_and_discovery_never_executes() {
+        let (root, router, _) = program_fixture();
+        let engine = fake_program(root.path(), "print('Blender 4.5.3')");
+        let selected = ask_program(
+            &router,
+            root.path(),
+            "blender.program.select",
+            json!({"executable":engine,"expectedChoice":null}),
+        )
+        .await
+        .unwrap();
+        fake_program(
+            root.path(),
+            "from pathlib import Path; Path(__file__).with_suffix('.executed').write_text('ran'); print('invalid version')",
+        );
+        let discovered = ask_program(&router, root.path(), "blender.program.discover", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(selected["revision"], discovered["revision"]);
+        assert!(!engine.with_extension("executed").exists());
+        assert!(ask_program(
+            &router,
+            root.path(),
+            "blender.program.select",
+            json!({"executable":engine,"expectedChoice":selected["revision"]})
+        )
+        .await
+        .is_err());
+        assert_eq!(
+            ask_program(&router, root.path(), "blender.program.discover", json!({}))
+                .await
+                .unwrap()["revision"],
+            selected["revision"]
+        );
+        ask_program(
+            &router,
+            root.path(),
+            "blender.program.reset",
+            json!({"expectedChoice":selected["revision"]}),
+        )
+        .await
+        .unwrap();
+        assert!(engine.is_file());
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn blender_program_cancellation_or_owner_revocation_after_probe_cannot_publish_choice() {
+        for revoke in [false, true] {
+            let (root, router, owner) = program_fixture();
+            let engine = fake_program(
+                root.path(),
+                "from pathlib import Path; import time; Path(__file__).with_suffix('.started').write_text('started'); time.sleep(0.3); print('Blender 4.5.3')",
+            );
+            let flag = Arc::new(AtomicBool::new(false));
+            let cancel = Arc::clone(&flag);
+            let r = router.clone();
+            let call = program_call(
+                root.path(),
+                "blender.program.select",
+                json!({"executable":engine,"expectedChoice":null}),
+            );
+            let task = tokio::spawn(async move { r.answer(&call, &ProgramWire, 1, flag).await });
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !engine.with_extension("started").exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            if revoke {
+                owner.store(false, Ordering::SeqCst);
+            } else {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            assert!(task.await.unwrap().is_err());
+            assert!(router.0.programs.discover().unwrap()["selected"].is_null());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "requires explicit CADRE_TEST_BLENDER_PROGRAM official Blender path"]
+    async fn real_blender_program_choice_round_trip() {
+        let engine = PathBuf::from(
+            std::env::var_os("CADRE_TEST_BLENDER_PROGRAM").expect("set official Blender path"),
+        );
+        let (root, router, _) = program_fixture();
+        let saved = ask_program(
+            &router,
+            root.path(),
+            "blender.program.select",
+            json!({"executable":engine,"expectedChoice":null}),
+        )
+        .await
+        .unwrap();
+        assert!(saved["selected"]["version"]
+            .as_str()
+            .unwrap()
+            .starts_with("Blender "));
+        let restarted = crate::blender_tools::programs::Programs::new(root.path().join("state"));
+        assert_eq!(restarted.discover().unwrap()["revision"], saved["revision"]);
+        ask_program(
+            &router,
+            root.path(),
+            "blender.program.reset",
+            json!({"expectedChoice":saved["revision"]}),
+        )
+        .await
+        .unwrap();
+        assert!(engine.is_file());
     }
 
     /// Explicit external-runtime check; never pretend a fake process proves Blender integration.
@@ -1110,10 +1812,10 @@ mod tests {
     #[ignore = "requires CADRE_TEST_BLENDER and CADRE_TEST_BLENDER_GLB; see Blender review"]
     async fn real_blender_retained_save_exports_through_router_after_restart() {
         use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind};
-        struct Sessions;
+        struct Sessions(String);
         impl crate::asset_studio::SessionWorkspaces for Sessions {
-            fn cwd_of(&self, _: &str) -> Option<String> {
-                None
+            fn cwd_of(&self, session: &str) -> Option<String> {
+                (session == "blender-chat").then(|| self.0.clone())
             }
         }
         struct Wire;
@@ -1137,7 +1839,10 @@ mod tests {
             Arc::new(|_| Some(Role::Owner)),
         ));
         let router = Router::new(
-            StudioAuthorizer::new(Arc::new(Sessions), authorizer.clone()),
+            StudioAuthorizer::new(
+                Arc::new(Sessions(root.to_string_lossy().into_owned())),
+                authorizer.clone(),
+            ),
             root.join("state"),
         );
         crate::plugins::ServicePlugin::set_enabled(&router, true);
@@ -1160,7 +1865,7 @@ mod tests {
         let editor = router
             .0
             .editors
-            .create(&root_key, &params, &document)
+            .create_bound(&root_key, &params, &document, Some("blender-chat"))
             .unwrap();
         let id = editor["id"].as_str().unwrap();
         let path = router.0.editors.path(id).unwrap();
@@ -1185,7 +1890,7 @@ mod tests {
         .unwrap();
         router.0.editors.poll().unwrap();
         router.0.editors.poll().unwrap();
-        let mut call:PluginCall=serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root},"method":"blender.editor.history","params":{"expectedGameId":"real-blender-game"}})).unwrap();
+        let mut call:PluginCall=serde_json::from_value(json!({"type":"plugin.call","pluginId":PLUGIN_ID,"contributionId":"cadre.3d-previewer.editor","instanceId":"tab","context":{"machineId":"m","workspacePath":root,"sessionId":"blender-chat"},"method":"blender.editor.history","params":{"expectedGameId":"real-blender-game"}})).unwrap();
         let saved = router
             .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
             .await
@@ -1194,9 +1899,22 @@ mod tests {
         assert_eq!(saved["revision"], 1);
         assert_ne!(saved["savedVersion"], editor["savedVersion"]);
         assert!(!path.with_extension("blend1").exists());
+        call.method = "blender.editor.saves".into();
+        let feed = router
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        let save_event = feed["rows"][0]["save"].clone();
+        assert_eq!(feed["total"], 1);
+        assert_eq!(feed["rows"][0]["editor"]["chatId"], "blender-chat");
+        assert_eq!(save_event["version"], saved["savedVersion"]);
+        call.method = "blender.editor.history".into();
         crate::plugins::ServicePlugin::set_enabled(&router, false);
         let restarted = Router::new(
-            StudioAuthorizer::new(Arc::new(Sessions), authorizer),
+            StudioAuthorizer::new(
+                Arc::new(Sessions(root.to_string_lossy().into_owned())),
+                authorizer,
+            ),
             root.join("state"),
         );
         crate::plugins::ServicePlugin::set_enabled(&restarted, true);
@@ -1205,9 +1923,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(history["editors"][0]["savedVersion"], saved["savedVersion"]);
+        call.method = "blender.editor.saves".into();
+        let after_restart = restarted
+            .answer(&call, &Wire, 1, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        assert_eq!(after_restart["rows"][0]["save"], save_event);
         call.method = "blender.editor.export".into();
         let mut export = params;
         export["id"] = json!(id);
+        export["saveId"] = save_event["id"].clone();
         export["expectedSavedVersion"] = saved["savedVersion"].clone();
         export["executable"] = json!(executable);
         call.params = Some(export.clone());
@@ -1219,6 +1944,14 @@ mod tests {
             result["report"]["editor"]["savedVersion"],
             saved["savedVersion"]
         );
+        assert_eq!(result["report"]["saveEventId"], save_event["id"]);
+        let correlated = restarted
+            .0
+            .editors
+            .saves(&root_key, Some("blender-chat"), &json!({}))
+            .unwrap();
+        assert_eq!(correlated["rows"][0]["save"]["resultId"], result["id"]);
+        assert_eq!(correlated["rows"][0]["save"]["status"], "reviewed");
         assert_eq!(result["sourceVersion"], expected);
         assert_eq!(
             hash(&std::fs::read(root.join("assets/source.glb")).unwrap()),
@@ -1241,7 +1974,7 @@ mod tests {
         assert_eq!(retained["savedVersion"], saved["savedVersion"]);
         println!(
             "REAL_RETAINED_BLENDER {}",
-            json!({"savedRevision":saved["revision"],"savedVersion":saved["savedVersion"],"exportSha256":result["sha256"],"exportBytes":result["size"],"restartPreserved":true,"missingSourceExportRefused":true,"missingSourceCustodyReopen":true,"backgroundBackupsAbsent":true})
+            json!({"savedRevision":saved["revision"],"savedVersion":saved["savedVersion"],"exportSha256":result["sha256"],"exportBytes":result["size"],"restartPreserved":true,"missingSourceExportRefused":true,"missingSourceCustodyReopen":true,"backgroundBackupsAbsent":true,"originalChat":"blender-chat","saveEvent":save_event,"correlatedExport":result["id"],"durableSaveRestartPreserved":true})
         );
     }
 
@@ -1305,7 +2038,7 @@ mod tests {
     fn scene_snapshot_strips_scripts_fences_dependencies_and_changes_fingerprint() {
         let project = tempfile::tempdir().unwrap();
         std::fs::write(project.path().join("project.godot"), "config_version=5").unwrap();
-        let source="[gd_scene format=3]\n[ext_resource type=\"Script\" path=\"res://danger.gd\" id=\"1\"]\n[node name=\"Chest\" type=\"Node3D\"]\nscript = ExtResource(\"1\")\n";
+        let source = "[gd_scene format=3]\n[ext_resource type=\"Script\" path=\"res://danger.gd\" id=\"1\"]\n[node name=\"Chest\" type=\"Node3D\"]\nscript = ExtResource(\"1\")\n";
         std::fs::write(project.path().join("chest.tscn"), source).unwrap();
         let mut a = Snapshot::default();
         a.add(project.path(), "chest.tscn").unwrap();
@@ -1372,7 +2105,7 @@ mod tests {
             .expect("Set CADRE_SCENE_GODOT_BIN to run this explicit integration test");
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("project.godot"), "config_version=5\n").unwrap();
-        let source="[gd_scene format=3]\n[ext_resource type=\"Script\" path=\"res://danger.gd\" id=\"1\"]\n[sub_resource type=\"StandardMaterial3D\" id=\"mat\"]\nalbedo_color = Color(0.1,0.6,0.2,1)\n[sub_resource type=\"BoxMesh\" id=\"box\"]\n[node name=\"World\" type=\"Node3D\"]\nscript = ExtResource(\"1\")\n[node name=\"KeyChest\" type=\"StaticBody3D\" parent=\".\"]\n[node name=\"Lid\" type=\"MeshInstance3D\" parent=\"KeyChest\"]\nmesh = SubResource(\"box\")\nmaterial_override = SubResource(\"mat\")\n";
+        let source = "[gd_scene format=3]\n[ext_resource type=\"Script\" path=\"res://danger.gd\" id=\"1\"]\n[sub_resource type=\"StandardMaterial3D\" id=\"mat\"]\nalbedo_color = Color(0.1,0.6,0.2,1)\n[sub_resource type=\"BoxMesh\" id=\"box\"]\n[node name=\"World\" type=\"Node3D\"]\nscript = ExtResource(\"1\")\n[node name=\"KeyChest\" type=\"StaticBody3D\" parent=\".\"]\n[node name=\"Lid\" type=\"MeshInstance3D\" parent=\"KeyChest\"]\nmesh = SubResource(\"box\")\nmaterial_override = SubResource(\"mat\")\n";
         std::fs::write(root.path().join("scene.tscn"), source).unwrap();
         std::fs::write(root.path().join("danger.gd"),"extends Node3D\nfunc _init():\n\tFileAccess.open(\"res://executed.txt\",FileAccess.WRITE).store_string(\"bad\")\n").unwrap();
         let mut snapshot = Snapshot::default();
@@ -1414,9 +2147,11 @@ mod tests {
         let n = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let json: Value = serde_json::from_slice(&glb[20..20 + n]).unwrap();
         assert_eq!(json["meshes"].as_array().unwrap().len(), 1);
-        assert!(json["nodes"].as_array().unwrap().iter().any(|n| n["name"]
-            .as_str()
-            .is_some_and(|n| n.starts_with("CadreNode_"))));
+        assert!(json["nodes"].as_array().unwrap().iter().any(|n| {
+            n["name"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("CadreNode_"))
+        }));
         assert!(
             json["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"][1]
                 .as_f64()
