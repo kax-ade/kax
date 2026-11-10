@@ -86,9 +86,9 @@ impl Policy {
             allowed_domains: configured_domains(),
             forward_env: Vec::new(),
         };
-        let temp = security_path(&std::env::temp_dir());
-        if !policy.allow_write.iter().any(|path| path == &temp) {
-            policy.allow_write.push(temp);
+        let scratch = sandbox_scratch_dir();
+        if !policy.allow_write.iter().any(|path| path == &scratch) {
+            policy.allow_write.push(scratch);
         }
         policy
     }
@@ -283,18 +283,17 @@ fn windows_readiness(runtime: &Path) -> (bool, Option<String>) {
     let user_ready = value["user"]["user"]["exists"].as_bool().unwrap_or(false)
         && value["user"]["cred_present"].as_bool().unwrap_or(false);
     let wfp = value["wfp"]["state"].as_str().unwrap_or("unknown");
-    if user_ready && matches!(wfp, "installed" | "cannot-read") {
-        return (
-            true,
-            (wfp == "cannot-read").then_some(
-                "Windows sandbox account is ready; WFP status requires elevation to inspect".into(),
-            ),
-        );
+    if sandbox_network_ready(user_ready, wfp) {
+        return (true, None);
     }
     (
         false,
         Some("Windows sandbox setup is required; use `cadre sandbox setup` once".into()),
     )
+}
+
+fn sandbox_network_ready(user_ready: bool, wfp_state: &str) -> bool {
+    user_ready && wfp_state == "installed"
 }
 
 #[cfg(not(windows))]
@@ -338,6 +337,7 @@ pub fn command_parts(program: impl AsRef<OsStr>, policy: Policy) -> Result<Comma
         &policy,
     )?;
     let mut policy = policy;
+    ensure_private_dir(&sandbox_scratch_dir()).map_err(|err| err.to_string())?;
     #[cfg(windows)]
     policy.allow_read.push(security_path(&broker));
     let program = Path::new(program.as_ref());
@@ -444,6 +444,10 @@ fn sandbox_settings_dir() -> PathBuf {
             security_path(&std::env::temp_dir())
                 .join(format!("cadre-sandbox-{}", std::process::id()))
         })
+}
+
+fn sandbox_scratch_dir() -> PathBuf {
+    security_path(&std::env::temp_dir().join(format!("cadre-sandbox-{}", std::process::id())))
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<(), io::Error> {
@@ -910,6 +914,28 @@ mod tests {
         assert!(policy.deny_read.iter().any(|path| path.ends_with(".ssh")));
         assert!(policy.deny_write.iter().any(|path| path.ends_with(".ssh")));
         assert!(!configured_domains().is_empty());
+    }
+
+    #[test]
+    fn the_sandbox_uses_a_private_scratch_root_instead_of_global_temp() {
+        let value = Policy::for_cwd(None).settings();
+        let writes = value["filesystem"]["allowWrite"].as_array().unwrap();
+        let temp = super::security_path(&std::env::temp_dir());
+        let scratch = super::sandbox_scratch_dir();
+        assert!(writes
+            .iter()
+            .any(|path| path == scratch.to_string_lossy().as_ref()));
+        assert!(!writes
+            .iter()
+            .any(|path| path == temp.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn unreadable_network_filter_state_never_reports_sandbox_ready() {
+        assert!(super::sandbox_network_ready(true, "installed"));
+        assert!(!super::sandbox_network_ready(true, "cannot-read"));
+        assert!(!super::sandbox_network_ready(true, "unknown"));
+        assert!(!super::sandbox_network_ready(false, "installed"));
     }
 
     #[test]
