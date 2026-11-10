@@ -1,0 +1,14 @@
+{
+  "directory": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-modifier-proof-zilnwo9l",
+  "helperSha256": "aace038b675ee7916e32ced03e5bcbcf4867f66306ef5fc42eb4daaa47c87c84",
+  "subdivisionPreserved": true,
+  "exportedPositions": 150,
+  "evaluatedVertices": 98,
+  "evaluatedTriangles": 192,
+  "exportedTriangles": 192,
+  "arrayBudgetRefusedBeforeExport": true,
+  "arrayTestBudget": 100,
+  "excessiveSubdivisionRefusedBeforeEvaluation": true,
+  "textAndInstancesRefused": true,
+  "otherSceneExcluded": true
+}

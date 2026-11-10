@@ -1,0 +1,18 @@
+{
+  "interactiveBackupPreference": 0,
+  "backupsAbsent": true,
+  "savedTwice": true,
+  "windowScreenshot": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-gui-osgu5mu_/window.png",
+  "directory": "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-gui-osgu5mu_",
+  "exit": 0,
+  "documentSha256": "e9585ef95ce85a9b65585b581c08af62e9ff6729a8f6450cf84b32e2518fde79",
+  "screenshotSha256": "710ef243bc9fce3e51c83bad42417141cfabc7ce73792f0f61b3d46e2d4bbf74",
+  "fixedProductionStartupArguments": [
+    "--factory-startup",
+    "--disable-autoexec",
+    "--python-expr",
+    "import bpy; bpy.context.preferences.filepaths.save_version=0; bpy.context.preferences.view.show_splash=False",
+    "/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-blender-authoring-gui-osgu5mu_/project.blend"
+  ],
+  "testOnlyTrailingPythonScript": true
+}
