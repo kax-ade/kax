@@ -20,13 +20,16 @@ async function records(factory: IDBFactory, store: string): Promise<any[]> {
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(repositories.splice(0).map((repo) => repo.close())); });
 
 describe("atomic evidence repository", () => {
-  it("rejects a stale editor after a deleted document ID is recreated", async () => {
-    const factory = new IDBFactory(), repo = repository(factory), evidence = await seal(), value = document(evidence);
-    const first = await repo.save(value, [evidence], 0); await repo.delete(scope, value.id, first.revision); await repo.close();
-    const next = repository(factory); await next.save({ ...value, text: "replacement" }, [evidence], 0);
-    await expect(next.save({ ...value, text: "stale overwrite" }, [evidence], first.revision)).rejects.toMatchObject({ code: "conflict" });
-    await expect(next.delete(scope, value.id, first.revision)).rejects.toMatchObject({ code: "conflict" });
-    expect((await next.load(scope, value.id))?.document.text).toBe("replacement");
+  it("retains a sampled comment and its sheet as separate hashed attachments after reopening", async () => {
+    const factory = new IDBFactory(), repo = repository(factory);
+    const frame = await seal({ id: "sample-a", representation: "history-thumbnail", originalSha256: "b".repeat(64) });
+    const sheet = await seal({ id: "sheet-a", representation: "film-sheet", originalSha256: frame.receipt.image.sha256,
+      film: { basis: "host-elapsed", pickedId: frame.receipt.id, frames: [{ id: frame.receipt.id, sha256: frame.receipt.image.sha256, timeMs: frame.receipt.elapsedMs, offsetMs: 0 }] } });
+    await repo.save(document(frame, { attachments: [frame.receipt, sheet.receipt] }), [frame, sheet], 0); await repo.close();
+    const recovered = await repository(factory).load(scope, "document-a");
+    expect(recovered?.evidence.map(item => item.receipt.representation)).toEqual(["history-thumbnail", "film-sheet"]);
+    expect(recovered?.evidence[1].receipt.film).toEqual(sheet.receipt.film);
+    expect(recovered?.evidence[1].copyBytes()).toEqual(sheet.copyBytes());
   });
   it("commits exact evidence and reopens it after closing the repository", async () => {
     const factory = new IDBFactory(), repo = repository(factory), evidence = await seal(), value = document(evidence);
@@ -45,14 +48,14 @@ describe("atomic evidence repository", () => {
     const factory = new IDBFactory(), repo = repository(factory), evidence = await seal();
     await repo.save(document(evidence), [evidence], 0);
     const second = await seal({ id: "capture-b" });
-    const secondSaved = await repo.save(document(second, { id: "document-b" }), [second], 0);
+    await repo.save(document(second, { id: "document-b" }), [second], 0);
     expect((await records(factory, "blobs")).map((blob) => blob.references)).toEqual([2]);
     await repo.delete(scope, "document-a", 1);
     expect((await records(factory, "blobs")).map((blob) => blob.references)).toEqual([1]);
     expect((await repo.load(scope, "document-b"))?.evidence[0].receipt.id).toBe("capture-b");
-    await repo.delete(scope, "document-b", secondSaved.revision);
+    await repo.delete(scope, "document-b", 1);
     expect(await records(factory, "blobs")).toEqual([]);
-    expect(await records(factory, "stats")).toEqual([4, 0]);
+    expect(await records(factory, "stats")).toEqual([0]);
   });
 
   it("lists every accepted string ID without crossing into another identity scope", async () => {

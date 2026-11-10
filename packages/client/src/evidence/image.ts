@@ -3,6 +3,14 @@ import { EvidenceError, EvidenceReceiptSchema, EVIDENCE_LIMITS, type EvidenceRec
 export interface ImageHeader { mime: "image/png" | "image/jpeg" | "image/webp"; width: number; height: number }
 const invalid = (message: string): never => { throw new EvidenceError("invalid", message); };
 
+/** Native capture remains PNG; the host encodes sampled thumbnails and sheets as JPEG. */
+function checkNativeFormat(receipt: EvidenceReceipt, mime: ImageHeader["mime"]): void {
+  const sampled = receipt.representation === "history-thumbnail" || receipt.representation === "film-sheet";
+  if (receipt.source.kind === "native-game" && mime !== "image/png" && !(sampled && mime === "image/jpeg")) {
+    invalid("Native game evidence must be PNG unless it is a sampled JPEG derivative");
+  }
+}
+
 /** Bounded header admission happens before a decoder sees potentially huge dimensions. */
 export function inspectEvidenceImage(bytes: Uint8Array): ImageHeader {
   if (!bytes.byteLength || bytes.byteLength > EVIDENCE_LIMITS.sourceBytes) return invalid("Image byte limit exceeded");
@@ -70,7 +78,7 @@ export class SealedEvidence {
     const header = inspectEvidenceImage(bytes);
     // Validate provenance shape and representation-specific bounds before allocating a decoded bitmap.
     const admitted = EvidenceReceiptSchema.parse({ ...binding, image: { ...header, sha256: "0".repeat(64), byteLength: bytes.byteLength } });
-    if (admitted.source.kind === "native-game" && header.mime !== "image/png") return invalid("Native game evidence must be PNG");
+    checkNativeFormat(admitted, header.mime);
     const decoded = await decode(bytes.slice(), header.mime);
     if (decoded.width !== header.width || decoded.height !== header.height) return invalid("Decoded dimensions differ from image header");
     const receipt = { ...admitted, image: { ...admitted.image, sha256: await evidenceHash(bytes) } };
@@ -85,7 +93,7 @@ export class SealedEvidence {
     const header = inspectEvidenceImage(bytes);
     if (header.width !== receipt.image.width || header.height !== receipt.image.height || header.mime !== receipt.image.mime
       || await evidenceHash(bytes) !== receipt.image.sha256) return invalid("Saved evidence integrity check failed");
-    if (receipt.source.kind === "native-game" && header.mime !== "image/png") return invalid("Native game evidence must be PNG");
+    checkNativeFormat(receipt, header.mime);
     return new SealedEvidence(receipt, bytes);
   }
 }
