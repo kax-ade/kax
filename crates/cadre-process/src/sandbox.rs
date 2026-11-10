@@ -42,6 +42,7 @@ pub struct CommandParts {
 
 static SETTINGS_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static SCRATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const SCRATCH_RETENTION: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
@@ -469,6 +470,9 @@ fn sandbox_scratch_dir() -> PathBuf {
 }
 
 fn ensure_private_scratch_dir(dir: &Path) -> Result<(), io::Error> {
+    if let Some(parent) = dir.parent() {
+        cleanup_stale_scratch_dirs(parent);
+    }
     match std::fs::symlink_metadata(dir) {
         Ok(_) => {
             return Err(io::Error::new(
@@ -486,6 +490,38 @@ fn ensure_private_scratch_dir(dir: &Path) -> Result<(), io::Error> {
     #[cfg(unix)]
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
     Ok(())
+}
+
+fn cleanup_stale_scratch_dirs(parent: &Path) {
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(SCRATCH_RETENTION)
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().and_then(|name| name.to_str());
+        if !name.is_some_and(|name| name.starts_with("cadre-sandbox-")) {
+            continue;
+        }
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .map(|modified| modified < cutoff)
+            .unwrap_or(false);
+        if !old {
+            continue;
+        }
+        if metadata.file_type().is_symlink() {
+            let _ = std::fs::remove_file(path);
+        } else if metadata.is_dir() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<(), io::Error> {
