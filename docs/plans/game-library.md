@@ -25,7 +25,7 @@ opening a chat. A changed inspection must be reviewed again. This is folder trus
 an exclusively-created manifest and, if absent, NOTES.md; conflicting/invalid manifests
 are refused. Existing content, Git state and nested repositories are never overwritten,
 moved, removed, converted or executed. A partial write is recorded in a durable library operation record, retained and reported with its
-path; retry re-inspects and recognizes a valid manifest. Starter manifests are written last, and incomplete starter manifests are not openable. Duplicate IDs in distinct canonical folders, or a listed path whose manifest disappeared/changed identity, are refused. There is no automatic repair or destructive cleanup.
+path; retry re-inspects and recognizes a valid manifest. Starter manifests are written last; an interrupted creation without its manifest never becomes a listed game. Later development may replace template filenames while retaining the manifest identity. Duplicate IDs in distinct canonical folders, or a listed path whose manifest disappeared/changed identity, are refused. There is no automatic repair or destructive cleanup.
 
 Four starters (Godot 4 2D/3D, browser 2D/3D) create a new UUID-suffixed directory beneath
 the chosen default directory. All files use exclusive creation. Native ownership gates arbitrary inspection; the existing FS authorizer gates every write. The existing filesystem check-then-use symlink race is a platform limitation, not claimed to be fixed by this feature. Original templates are

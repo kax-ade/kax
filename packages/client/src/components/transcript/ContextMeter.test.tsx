@@ -60,3 +60,7 @@ describe("ContextMeter", () => {
     expect(contextUsageOf([before, at(2, "status", { phase: "compacted" }), usage(3, 30_000, 1_000_000)])?.used).toBe(30_000);
   });
 });
+
+ it("invalidates a Claude boundary reading after explicit compaction", () => {
+   expect(contextUsageOf([usage(1, 90_000, 200_000), at(2, "status", { phase: "compact_boundary" })])).toBeUndefined();
+ });

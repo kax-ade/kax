@@ -236,6 +236,35 @@ export function trimSnapshot(snapshot: RelaySnapshot): RelaySnapshot {
 }
 
 export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStore {
+  // One write in flight and one newest replacement per document. Queue only the bounded JSON,
+  // so closing panes quickly neither reorders their saved previews nor retains raw transcripts.
+  const transcriptWrites = new Map<string, { next?: string; done: Promise<void> }>();
+  function writeTranscriptBody(name: string, body: string): Promise<void> {
+    const pending = transcriptWrites.get(name);
+    if (pending !== undefined) {
+      pending.next = body;
+      return pending.done;
+    }
+    const job = { next: body as string | undefined, done: Promise.resolve() };
+    transcriptWrites.set(name, job);
+    job.done = (async () => {
+      try {
+        while (job.next !== undefined) {
+          const latest = job.next;
+          job.next = undefined;
+          try {
+            await config.write(name, latest);
+          } catch {
+            // A failed cache write must still let the newest replacement run.
+          }
+        }
+      } finally {
+        transcriptWrites.delete(name);
+      }
+    })();
+    return job.done;
+  }
+
   const snapshotDoc = (serverId: string) => `${SNAPSHOT_PREFIX}/${segment(serverId)}`;
 
   async function readJson<T>(name: string): Promise<T | undefined> {
@@ -311,9 +340,9 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
       return { takenAt: held.takenAt, events: held.events, ...(Array.isArray(held.rounds) ? { rounds: held.rounds } : {}) };
     },
 
-    async saveTranscript(serverId, machineId, sessionId, transcript) {
+    saveTranscript(serverId, machineId, sessionId, transcript) {
       // Browser mode caches metadata only. See the header.
-      if (!config.external) return;
+      if (!config.external) return Promise.resolve();
       let events = transcript.events.length > TRANSCRIPT_MAX_EVENTS
         ? transcript.events.slice(-TRANSCRIPT_MAX_EVENTS)
         : transcript.events;
@@ -341,12 +370,8 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
       }
       // A single event that is still too large is dropped rather than written: the shell would
       // refuse it anyway, and a `saveTranscript` that always fails is worth not attempting.
-      if (byteLength(body) > TRANSCRIPT_MAX_BYTES) return;
-      try {
-        await config.write(transcriptKey(serverId, machineId, sessionId), body);
-      } catch {
-        // As above.
-      }
+      if (byteLength(body) > TRANSCRIPT_MAX_BYTES) return Promise.resolve();
+      return writeTranscriptBody(transcriptKey(serverId, machineId, sessionId), body);
     },
 
     async prune(serverId, keep) {
@@ -392,6 +417,15 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
     },
 
     async clear(serverId) {
+      const prefix = `${TRANSCRIPT_PREFIX}/${digest(serverId)}-`;
+      const pending: Promise<void>[] = [];
+      for (const [name, job] of transcriptWrites) {
+        if (!name.startsWith(prefix)) continue;
+        job.next = undefined;
+        pending.push(job.done);
+      }
+      // A sign-out must not leave an older in-flight write able to recreate the deleted preview.
+      await Promise.all(pending);
       const names = [snapshotDoc(serverId), ...await ownTranscripts(serverId)];
       for (const name of names) {
         try {

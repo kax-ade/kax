@@ -925,6 +925,20 @@ await openModels(user);
     expect(rows).not.toContain("listed by");
   });
 
+  it("does not offer a Quick Setup placeholder as a live provider profile", async () => {
+    const user = userEvent.setup();
+    const providers = servingProfile(["claude-opus-5"]);
+    providers.providers[0]!.profiles = [
+      { id: "default-claude", name: "Claude", baseUrl: "", hasToken: false, models: [] },
+      { id: "proxy", name: "Proxy", baseUrl: "https://api.example.ai/v1", hasToken: true, models: [] },
+    ];
+    setup({ machine: ALIASES, summary: { model: "opus" }, providers });
+    await openModels(user);
+
+    expect(await screen.findByRole("button", { name: "Proxy" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Claude" })).toHaveLength(1);
+  });
+
   /**
    * **A newer reading reaches a menu that is already on screen.**
    *

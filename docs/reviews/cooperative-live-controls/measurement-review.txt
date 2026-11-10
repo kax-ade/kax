@@ -1,0 +1,7 @@
+Fresh same-harness subagent fallback after Claude timeout and inline Codex follow-up reconnect timeout. Source-only review; reviewer ran no native/browser commands.
+
+P2: native probe changed boolean/enum settings but did not assert their pixels. Confirmed; added blue/green sprite checks and a grid-only background-region comparison.
+
+Follow-up P2: raw grid stroke RGB misses antialiased/downscaled lines. Confirmed; replaced with a background comparison over canvas-source rows60..120 scaled by PNG width.
+
+Final source follow-up: no further concrete defects found. Pixel bounds and region avoid text/sprite; forced-grid-on and forced-green native mutations both subsequently failed at the intended pixel assertion. Source was restored and the entire actual-WebKit probe passed again.
