@@ -1059,3 +1059,10 @@ independent observation, physical-device measurement or tuning recommendation.
 Cancelling kills the managed process group; detached processes created by
 project code are outside that custody. No automatic tuning, source persistence,
 provider spending or registry publication is part of this workflow.
+
+## Runtime leaderboard preview
+
+Game Design validates the Gear Zero runtime board declaration and checks sample scores locally.
+It does not run the game, install a runtime leaderboard shim, prove that the build serves the
+file, submit scores or publish content. Authoring plans in `.cadre-game.json` remain separate.
+Oversized files up to 64 KiB remain readable for repair; larger files need an external editor.
