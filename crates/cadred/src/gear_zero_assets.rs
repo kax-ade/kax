@@ -129,6 +129,7 @@ struct Inner {
     input_manager: Option<cadre_daemon::SessionManager>,
     input_reviews: Mutex<HashMap<String, input_routes::Review>>,
     auto_reviews: Mutex<HashMap<String, auto_routes::Review>>,
+    tripo: Option<crate::tripo::Router>,
     #[cfg(unix)]
     builds: Option<crate::build_execution::router::Router>,
 }
@@ -146,6 +147,7 @@ impl Router {
             input_manager: None,
             input_reviews: Mutex::new(HashMap::new()),
             auto_reviews: Mutex::new(HashMap::new()),
+            tripo: None,
             #[cfg(unix)]
             builds: None,
             authorizer,
@@ -179,6 +181,12 @@ impl Router {
                         .is_some_and(|token| digest(token.as_bytes()) == receipt.authorization)
             })
         }));
+        self
+    }
+    pub(crate) fn with_tripo(mut self, tripo: crate::tripo::Router) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("attach Tripo gate before sharing assets")
+            .tripo = Some(tripo);
         self
     }
     #[cfg(unix)]
