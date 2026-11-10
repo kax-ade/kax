@@ -11,6 +11,22 @@ test.beforeAll(() => {
 });
 
 for (const width of [390, 1280]) {
+  for (const mode of ["light", "dark"]) {
+    test(`captures godot-pacing-${mode}-${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 1100 });
+      await gotoScenario(page, "buddy-game-preview", { query: { mode } });
+      const frame = page.locator('iframe[title="Game Preview"]').contentFrame();
+      await frame.getByRole("button", { name: "Read pace targets", exact: true }).click();
+      await expect(frame.locator(".pacing-status")).toContainText("Authored targets");
+      await frame.getByRole("button", { name: "Measure three profiles", exact: true }).click();
+      await expect(frame.locator(".pacing-status")).toContainText("Completed");
+      await frame.locator(".preview-pacing").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `screenshots/godot-pacing-${mode}-${width}.png`, animations: "disabled" });
+    });
+  }
+}
+
+for (const width of [390, 1280]) {
   for (const theme of ["light", "dark"]) {
     test(`captures effort-panel-${theme}-${width}`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });
@@ -159,6 +175,7 @@ for (const id of SCENARIO_IDS) {
     }
     // The notices arrive as their own chunk after the scenario's click; photograph the text, not "Loading...".
     if (id === "settings-about-notices") await page.getByLabel("third-party notices").waitFor();
+    if (id.startsWith("coordinated-build-")) await expect(page.frameLocator('iframe[title="Run Game Build"]').getByRole("heading", { name: "Accept a coordinated build", exact: true })).toBeVisible();
     if (id.startsWith("game-build-")) await expect(page.frameLocator('iframe[title="Game Build"]').getByRole("heading", { name: "Prepare game work", exact: true })).toBeVisible();
     // Chat images read asynchronously; photograph the images, not their loading tiles.
     await expect(page.locator("[data-chat-image=loading]")).toHaveCount(0);
@@ -357,26 +374,20 @@ for (const mode of ["light", "dark"]) for (const id of ["buddy-git-commit-review
 /**
  * The `cadre.core` section, in both themes and both languages.
  *
- * Four captures, one frame: light and dark in English, light and dark in Chinese. The scenario is a
+ * Four captures, one native panel: light and dark in English, light and dark in Chinese. The scenario is a
  * single id themed by the `mode` query (the `buddy-git-summary` shape) rather than four roster
  * entries, so nothing but the palette and the language can differ between them. Together they cover
- * what the theme and locale contract is for: **none of the frame's colour or text comes from the
- * host document**, so a frame that hard-coded a palette or an English string would look right in
- * exactly one of the four.
+ * the host's theme and locale contract for the native document published by Core.
  *
- * **The card is scrolled to the section first, and asserted inside the frame.** The section is
- * appended after every built-in, so at 1000px it is below the fold — and a top-level locator cannot
- * see into it at all, because the frame is an opaque origin. `frameLocator` is the only way to see
- * what the section actually drew; an assertion written against the page would pass on the chrome
- * while the frame showed nothing.
+ * Wait for Core's native goals, then scroll the card to its section before capturing it.
  */
 for (const mode of ["light", "dark"] as const) {
   test(`captures session-core-summary-${mode}`, async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1000 });
     await gotoScenario(page, "session-core-summary", { query: { mode } });
     await openSummaryCard(page);
-    const body = page.frameLocator("[data-cadre-plugin-section-body] iframe");
-    await expect(body.locator("[data-testid='core-plan-item']").first()).toBeVisible();
+    const body = page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary'] [data-cadre-native-panel]");
+    await expect(body.locator("li[aria-current='step']")).toBeVisible();
     await page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary']").scrollIntoViewIfNeeded();
     // **The card, not the page.** At 1600x1000 the section sits below the fold of a card that is
     // ~1368px of scroll, so a full-page shot photographs the chrome above it and nothing else. The
@@ -408,11 +419,8 @@ test.describe("the cadre.core section in Chinese", () => {
       await gotoScenario(page, "session-core-summary", { query: { mode } });
       await page.waitForFunction(() => document.documentElement.lang === "zh-CN", null, { timeout: 10_000 });
       await openSummaryCard(page);
-      // **The frame's own word, not the host's.** The host document being `zh-CN` says nothing about
-      // what the sandboxed frame drew: its strings are its own bundle, resolved from the tag the host
-      // pushed on `init`. Asserting the host's language would pass for a frame that never read it.
-      const body = page.frameLocator("[data-cadre-plugin-section-body] iframe");
-      await expect(body.locator("[data-testid='core-heading-subagents']")).toHaveText("子代理");
+      const body = page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary'] [data-cadre-native-panel]");
+      await expect(body.getByRole("heading", { name: "子代理", exact: true })).toBeVisible();
       await page.locator("[data-cadre-plugin-section='cadre.core:cadre.core.summary']").scrollIntoViewIfNeeded();
       await page.locator("[data-testid='summary-card']").first().screenshot({ path: `screenshots/session-core-summary-zh-${mode}.png` });
     });
@@ -575,5 +583,27 @@ for (const width of [390, 1280]) {
     await page.getByTestId("suspended-composer").click();
     await expect(page.getByRole("dialog", { name: "Resume chat", exact: true })).toBeVisible();
     await page.screenshot({ path: `screenshots/provider-resume-${width}.png`, animations: "disabled" });
+  });
+}
+
+for (const theme of ["light", "dark"]) {
+  test(`captures reply-commands-${theme}`, async ({ page }) => {
+    await page.setViewportSize({width:1000,height:800});
+    await gotoScenario(page, "reply-commands", {query:{mode:theme}});
+    await page.getByRole("button",{name:"Run",exact:true}).first().click();
+    await page.getByText("Command output",{exact:true}).click();
+    await page.screenshot({path:`screenshots/reply-commands-${theme}.png`,animations:"disabled"});
+    await page.getByRole("button",{name:"Open terminal",exact:true}).click();
+    await expect(page.locator("[data-reply-command-terminal] .xterm")).toBeVisible();
+    await page.screenshot({path:`screenshots/reply-command-terminal-${theme}.png`,animations:"disabled"});
+  });
+}
+
+for (const width of [390, 1280]) {
+  test(`captures provider-accounts-${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1100 });
+    await gotoScenario(page, "machine-provider-accounts");
+    await expect(page.getByText("Work", { exact: true })).toBeVisible();
+    await page.screenshot({ path: `screenshots/provider-accounts-${width}.png`, fullPage: true, animations: "disabled" });
   });
 }

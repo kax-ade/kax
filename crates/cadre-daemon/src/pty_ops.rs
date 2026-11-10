@@ -136,6 +136,10 @@ impl SessionManager {
             }
         });
         if !refused {
+            if !answered {
+                self.inner
+                    .with_state(|state| state.invalidate_input(&command.session_id));
+            }
             bridge.write(&bytes);
         }
     }

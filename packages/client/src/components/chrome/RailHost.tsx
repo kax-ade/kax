@@ -43,8 +43,7 @@ export function useRailHold(held: boolean): void {
 export function RailHost({ top, children }: { top: number; children: ReactNode }) {
   const autoHide = useSessionState((s) => s.workspaceRailAutoHide);
   if (!autoHide) {
-    // Today's layout: a card in the row, beside the chat list.
-    return <div data-rail-host="pinned" className="flex shrink-0 overflow-hidden rounded-lg">{children}</div>;
+    return <div data-rail-host="pinned" className="flex shrink-0">{children}</div>;
   }
   return <RailOverlay top={top}>{children}</RailOverlay>;
 }

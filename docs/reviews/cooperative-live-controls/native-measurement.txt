@@ -1,0 +1,6 @@
+LIVE_MEASURED rate=1 steps=41 wall_ms=704.6 steps_per_second=58.19
+LIVE_MEASURED rate=2 steps=84 wall_ms=706.3 steps_per_second=118.92
+LIVE_MEASURED rate=4 steps=164 wall_ms=707.0 steps_per_second=231.96
+LIVE_VERIFIED pause-render seeded-starts actual-tuned-motion scoped-saves unrelated-state
+NATIVE_GAME_PASS actual-webkit game-only-png input navigation isolation teardown
+NATIVE_GAME_EVIDENCE /private/var/folders/2t/pyhzy35x5x9_fh0f10tl7vjm0000gn/T/cadre-native-game-q6pd6c

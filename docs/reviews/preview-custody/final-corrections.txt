@@ -1,0 +1,3 @@
+No concrete defect is visible in the supplied corrections.
+
+The stop/detach paths recheck admission, generation, and owner role after shutdown; source scans check both cancellation flags; permits are retained across bounded blocking work and saturation returns immediately; native identity is only a routing marker; and the tests cover the stated races and limits. Native compilation remains unverified as requested.

@@ -85,6 +85,27 @@ pub fn normalize_claude(raw: &Value) -> Vec<NormalizedEvent> {
                 .get("subtype")
                 .and_then(Value::as_str)
                 .unwrap_or("system");
+            // A compact dispatch is only an acknowledgement. Surface the vendor's actual
+            // completion/failure instead of dropping the status frame's outcome fields.
+            if phase == "status" {
+                match msg.get("compact_result").and_then(Value::as_str) {
+                    Some("failed") => {
+                        return vec![NormalizedEvent::new(
+                            EventKind::Error,
+                            json!({
+                                "message": msg.get("compact_error").and_then(Value::as_str).unwrap_or("context compaction failed"),
+                            }),
+                        )]
+                    }
+                    Some("success") => {
+                        return vec![NormalizedEvent::new(
+                            EventKind::Status,
+                            json!({ "phase": "compacted" }),
+                        )]
+                    }
+                    _ => {}
+                }
+            }
             let mut data = json!({ "phase": phase });
             if phase == "init" {
                 for key in ["model", "reasoningEffort"] {
@@ -572,6 +593,19 @@ pub fn normalize_sdk_message(msg: &crate::claude::wire::Message) -> Vec<Normaliz
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_compaction_preserves_provider_completion_and_failure() {
+        let success = super::normalize_claude(
+            &serde_json::json!({"type":"system","subtype":"status","status":null,"compact_result":"success"}),
+        );
+        assert_eq!(success[0].data["phase"], "compacted");
+        let failure = super::normalize_claude(
+            &serde_json::json!({"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"not enough context"}),
+        );
+        assert_eq!(failure[0].kind, cadre_protocol::generated::EventKind::Error);
+        assert_eq!(failure[0].data["message"], "not enough context");
+    }
+
     use super::*;
 
     fn edit_patch_frame(tool_use_result: Value, blocks: usize) -> Value {

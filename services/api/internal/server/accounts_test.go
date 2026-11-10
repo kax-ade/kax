@@ -22,6 +22,7 @@ import (
 	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/challenge"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/clerk"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/dbtest"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/email"
@@ -136,6 +137,8 @@ func (h *accountHarness) assertTokenNotLogged(t *testing.T, rawToken string) {
 }
 
 type harnessOptions struct {
+	clerk     *clerk.Client
+	clerkOnly bool
 	// writesUnconfigured leaves Writes nil, which is the deployment shape whose six mutating
 	// routes are registered and answer 501 -- a service with no write pool at all.
 	writesUnconfigured       bool
@@ -270,6 +273,8 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 	logs := &logCapture{}
 	events := &recordingEvents{}
 	accountRoutes := &AccountRoutes{
+		Clerk:                    options.clerk,
+		ClerkOnly:                options.clerkOnly,
 		Verifier:                 verifier,
 		Identity:                 identity.NewRepository(database.Reader),
 		Issuer:                   issuer,
