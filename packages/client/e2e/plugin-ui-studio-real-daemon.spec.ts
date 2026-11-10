@@ -113,7 +113,7 @@ for (const projectOnly of [false, true]) test(`${projectOnly ? "project without 
   await page.getByRole("button", { name: "Plugin Store" }).click();
   const pluginStore = page.getByRole("dialog", { name: "Plugin Store" });
   await expect(pluginStore).toBeVisible();
-  await pluginStore.getByRole("button", { name: "Install UI Studio" }).click();
+  await pluginStore.getByRole("button", { name: "Enable UI Studio" }).click();
   await expect(pluginStore.getByRole("button", { name: "Open UI Studio" })).toBeVisible();
   await pluginStore.getByRole("button", { name: "Open UI Studio" }).click();
 
@@ -148,7 +148,7 @@ for (const projectOnly of [false, true]) test(`${projectOnly ? "project without 
 
   await page.getByRole("button", { name: "Plugin Store" }).click();
   await expect(pluginStore).toBeVisible();
-  await pluginStore.getByRole("button", { name: "Uninstall UI Studio" }).click();
-  await expect(pluginStore.getByRole("button", { name: "Install UI Studio" })).toBeVisible();
+  await pluginStore.getByRole("button", { name: "Disable UI Studio" }).click();
+  await expect(pluginStore.getByRole("button", { name: "Enable UI Studio" })).toBeVisible();
   await expect(frame).toHaveCount(0);
 });

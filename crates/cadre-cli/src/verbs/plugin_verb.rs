@@ -885,6 +885,7 @@ mod tests {
         enabled: bool,
     ) -> MachinePluginState {
         MachinePluginState {
+            agent_skills: None,
             blocked: None,
             enabled,
             icon_file: None,

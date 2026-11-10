@@ -51,7 +51,7 @@ export function isPluginInstalled(installed: InstalledPlugins, pluginId: string)
  * from, with `level` at or above the contribution's `min`.
  */
 export function contributionOffered(
-  plugin: Pick<MachinePluginStateMsg, "manifest"> & Partial<Pick<MachinePluginStateMsg, "enabled">>,
+  plugin: Pick<MachinePluginStateMsg, "manifest"> & Partial<Pick<MachinePluginStateMsg, "enabled" | "blocked">>,
   contributionId: string,
   level: PluginScopeLevelMsg,
   installed: InstalledPlugins,
@@ -60,5 +60,5 @@ export function contributionOffered(
   const scope = contributionScope(plugin.manifest, contributionId);
   if (scope === undefined || !pluginLevelAtLeast(level, scope.min)) return false;
   if (scope.min === "app" && level === "app") return true;
-  return plugin.enabled === true;
+  return plugin.enabled === true && !plugin.blocked?.length;
 }

@@ -320,7 +320,8 @@ impl AgentTools {
         let roster = shared.roster();
         let enabled = crate::paths::read_enabled_plugins(shared.state_dir());
         let blocked = crate::plugins::extensions::blocked_reasons(&roster, &enabled);
-        let skills = crate::agent_skills::skill_catalog(&roster, &enabled, &blocked);
+        let mut skills = crate::agent_skills::skill_catalog(&roster, &enabled, &blocked);
+        crate::agent_skills::apply_preferences(shared.state_dir(), &mut skills);
         crate::agent_skills::materialize(shared.state_dir(), &skills)
     }
 

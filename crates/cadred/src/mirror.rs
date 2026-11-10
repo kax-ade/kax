@@ -39,8 +39,11 @@ pub type Tail = cadre_daemon::StartedAgent;
 /// `~/.claude/projects`.
 #[must_use]
 pub fn claude_projects_root() -> std::path::PathBuf {
-    cadre_daemon_support::home::home_dir()
-        .join(".claude")
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map_or_else(
+            || cadre_daemon_support::home::home_dir().join(".claude"),
+            std::path::PathBuf::from,
+        )
         .join("projects")
 }
 
@@ -96,8 +99,11 @@ pub fn remove_empty_project_dirs(projects_root: &Path, scratch_name: &str) {
 /// `~/.codex/sessions`.
 #[must_use]
 pub fn codex_sessions_root() -> std::path::PathBuf {
-    cadre_daemon_support::home::home_dir()
-        .join(".codex")
+    std::env::var_os("CODEX_HOME")
+        .map_or_else(
+            || cadre_daemon_support::home::home_dir().join(".codex"),
+            std::path::PathBuf::from,
+        )
         .join("sessions")
 }
 
@@ -111,6 +117,9 @@ struct ManagerMirrors(SessionManager);
 
 #[async_trait::async_trait]
 impl MirrorManager<Tail> for ManagerMirrors {
+    fn vendor_enabled(&self, vendor: Vendor) -> bool {
+        self.0.provider_refusal(vendor).is_none()
+    }
     fn is_claimed(&self, id: &str) -> bool {
         self.0.is_claimed(id)
     }
@@ -488,6 +497,119 @@ mod tests {
     use super::*;
     use cadre_daemon_support::mirror::MirrorTuning;
     use cadre_protocol::generated::SessionSpawnSource;
+
+    #[tokio::test]
+    async fn disabled_provider_pauses_live_mirrors_without_losing_replay() {
+        use cadre_protocol::generated::ClientCommand;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("mirror.jsonl");
+        let id = "11111111-2222-3333-4444-888888888888";
+        std::fs::write(&path, "{\"uuid\":\"u1\",\"parentUuid\":null,\"cwd\":\"C:/repo\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"BEFORE-DISABLE\"}}\n").unwrap();
+        let gate = Arc::new(crate::provider_gate::ProviderGate::new());
+        let mut deps =
+            cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        let read = gate.clone();
+        deps.provider_refusal = Some(Arc::new(move |vendor| read.turned_off(vendor)));
+        let manager = SessionManager::new(deps);
+        manager.register_deferred_mirror(
+            id,
+            "local",
+            Vendor::Claude,
+            "C:/repo",
+            {
+                let path = path.clone();
+                Arc::new(move |offset| {
+                    let path = path.clone();
+                    Box::pin(async move {
+                        TailStarter {
+                            adapter: Arc::new(crate::adapters::BridgedAdapter::new(
+                                crate::adapters::tail_adapter(Vendor::Claude).unwrap(),
+                                false,
+                            )),
+                        }
+                        .start(MirrorStartOptions {
+                            cwd: "C:/repo".into(),
+                            transcript_path: path,
+                            poll: std::time::Duration::from_millis(20),
+                            backfill_bytes: None,
+                            start_offset: offset,
+                        })
+                        .await
+                        .map_err(cadre_daemon::AgentError::new)
+                    })
+                })
+            },
+            Some(id.into()),
+            None,
+            None,
+            None,
+            None,
+            SessionStatus::Ended,
+        );
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = seen.clone();
+        let _subscription = manager.on_event(move |event| {
+            sink.lock()
+                .unwrap()
+                .push(serde_json::to_string(&event).unwrap())
+        });
+        let sink = seen.clone();
+        let ctx = cadre_daemon::ReplyContext {
+            connection_id: "reader".into(),
+            reply: Arc::new(move |event| {
+                sink.lock()
+                    .unwrap()
+                    .push(serde_json::to_string(&event).unwrap())
+            }),
+            ..cadre_daemon::ReplyContext::direct()
+        };
+        let attach = || {
+            serde_json::from_value::<ClientCommand>(
+                serde_json::json!({"type":"session.attach", "sessionId":id, "fromSeq":0}),
+            )
+            .unwrap()
+        };
+        manager.handle(attach(), &ctx).await;
+        assert!(
+            wait_until(&seen, |events| events
+                .iter()
+                .any(|e| e.contains("BEFORE-DISABLE")))
+            .await
+        );
+        gate.set(vec![(Vendor::Claude, "off".into())]);
+        manager.settle_provider_plugins().await;
+        assert!(manager.is_deferred_mirror(id));
+        seen.lock().unwrap().clear();
+        manager.handle(attach(), &ctx).await;
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.contains("BEFORE-DISABLE")),
+            "cached CADRE replay was lost"
+        );
+        assert!(
+            manager.is_deferred_mirror(id),
+            "attaching restarted a disabled tailer"
+        );
+        {
+            use std::io::Write as _;
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            writeln!(file, "{{\"uuid\":\"u2\",\"parentUuid\":\"u1\",\"cwd\":\"C:/repo\",\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"AFTER-ENABLE\"}}}}").unwrap();
+        }
+        gate.set(vec![]);
+        manager.settle_provider_plugins().await;
+        assert!(
+            wait_until(&seen, |events| events
+                .iter()
+                .any(|e| e.contains("AFTER-ENABLE")))
+            .await
+        );
+        manager.stop_all().await;
+    }
 
     /// Poll a captured event log until `done`, or give up after ten seconds.
     ///

@@ -1,0 +1,1 @@
+No concrete defects are visible in the supplied module and tests. The workspace handle is validated and pinned before traversal; all source traversal uses descriptor-relative `openat` with `NOFOLLOW`; and the tests cover both symlink and ordinary-directory replacement while preserving the authorized bytes.
