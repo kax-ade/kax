@@ -46,6 +46,9 @@ impl cadre_daemon::PluginPrompts for Prompts {
     }
 
     fn expand(&self, text: &str) -> Option<String> {
+        if text == "/demo:compact" {
+            return Some("/compact".into());
+        }
         let args = text.strip_prefix("/demo:greet")?;
         Some(format!("Hello {}.", args.trim()))
     }
@@ -123,12 +126,44 @@ async fn a_prompt_reaches_the_agent_and_the_log_expanded() {
 async fn any_other_text_is_sent_as_typed() {
     let (h, _) = harness().await;
     h.manager
-        .handle(input("/compact now"), &ctx("c-a", Some(ALICE), &h.out))
+        .handle(input("/doctor now"), &ctx("c-a", Some(ALICE), &h.out))
         .await;
     h.settle().await;
     assert_eq!(
         h.adapter.sessions()[0].sent(),
-        vec!["/compact now".to_string()]
+        vec!["/doctor now".to_string()]
+    );
+}
+
+/// Reserved compaction syntax is a refusal, never a model prompt or plugin expansion.
+#[tokio::test]
+async fn raw_compact_input_is_refused_with_its_client_message_id() {
+    let (h, _) = harness().await;
+    h.manager
+        .handle(input("/compact now"), &ctx("c-a", Some(ALICE), &h.out))
+        .await;
+    h.settle().await;
+    assert!(h.adapter.sessions()[0].sent().is_empty());
+    let errors = h.out.session_events(EventKind::Error);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].request_id.as_deref(), Some("m-1"));
+    assert!(h.out.error_text().contains("explicit session.context"));
+}
+
+#[tokio::test]
+async fn plugin_expansion_cannot_turn_into_a_raw_compaction_prompt() {
+    let (h, _) = harness().await;
+    h.manager
+        .handle(input("/demo:compact"), &ctx("c-a", Some(ALICE), &h.out))
+        .await;
+    h.settle().await;
+    assert!(h.adapter.sessions()[0].sent().is_empty());
+    assert!(h.out.error_text().contains("explicit session.context"));
+    assert_eq!(
+        h.out.session_events(EventKind::Error)[0]
+            .request_id
+            .as_deref(),
+        Some("m-1")
     );
 }
 

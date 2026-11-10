@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { rowStatus } from "../store/sessionStatus.js";
+import { providerPluginOff } from "../store/providerPlugins.js";
 import { Trans } from "react-i18next";
 import { createPortal } from "react-dom";
 import { Key, Loader2 } from "lucide-react";
@@ -27,6 +28,7 @@ import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
 import { LongConversationHint } from "./transcript/LongConversationHint.js";
+import { ContextControls } from "./transcript/ContextControls.js";
 import { ContextMeter } from "./transcript/ContextMeter.js";
 import { useOpenNewChat } from "./newChat.js";
 import {
@@ -51,7 +53,8 @@ import { AgentQuestionCard } from "./AgentQuestionCard.js";
 import { agentQuestionState } from "./agentQuestions.js";
 import { LeaseCountdown } from "./LeaseCountdown.js";
 import { SessionHeader } from "./SessionHeader.js";
-import { BranchContext, type BranchIntent } from "./branch/BranchContext.js";
+import { BranchContext, RewindContext, type BranchIntent } from "./branch/BranchContext.js";
+import { RewindDialog } from "./branch/RewindDialog.js";
 import { BranchDialog } from "./branch/BranchDialog.js";
 import { SuspensionNotice } from "./branch/SuspensionNotice.js";
 import { branchPointFor } from "./branch/branchPoint.js";
@@ -70,6 +73,9 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { cn } from "../lib/utils.js";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { t as translate, useT, type MessageKey } from "../i18n/index.js";
+import { localEvidenceScope } from "../evidence/localCustody.js";
+import { evidenceScopeKey } from "../evidence/schema.js";
+import { pluginSessionWritable } from "../plugins/hostInstall.js";
 import { selectBoundLocalMachineId, selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import { useRelayOffline } from "./relayOffline.js";
 import { sessionTitle } from "./session-list.js";
@@ -724,7 +730,11 @@ export function SessionPanel({
    * before the command is sent rather than after. An observer is read-only, an occupied session
    * belongs to a process CADRE does not manage, and a session that is not running has no turn.
    */
-  const canStop = !isObserver && !occupied && status === "running";
+  const providerOff = useSessionState((s) => {
+    const row = s.sessions.get(sessionId);
+    return providerPluginOff(row ? s.machines.get(row.machineId) : undefined, row?.vendor);
+  });
+  const canStop = !providerOff && !isObserver && !occupied && status === "running";
   const turn = useSessionState((s) => s.turns.get(sessionId));
   const holder = turn?.holder ?? null;
   const iHoldIt = holder?.userId === userId;
@@ -853,7 +863,7 @@ export function SessionPanel({
    * forbids.
    */
   const adoptionRefused = dead && session !== undefined && takeoverRefusal(session.vendor) !== undefined;
-  const canRebind = !isObserver && status === "running" && (alive ? session?.mode !== undefined : dead);
+  const canRebind = !providerOff && !isObserver && status === "running" && (alive ? session?.mode !== undefined : dead);
   /**
    * Is a turn in flight - the one state the daemon refuses an in-place model change in (§4.2 makes a
    * rebind require an idle conversation).
@@ -1053,13 +1063,13 @@ export function SessionPanel({
    * ends up drawing the other's controls.
    */
   const question = useMemo(() => agentQuestionState(events), [events]);
-  const composerBlock = composerReason({
+  const composerBlock = (providerOff ? t("machine.providers.pluginOff", { vendor: vendorName }) : undefined) ?? composerReason({
     state: session?.state,
     adoptionRefused,
     isObserver,
     vendorName,
     relayOffline: relayOffline && !reachableLocally,
-  }) ?? (session?.suspension === undefined ? undefined : t("session.providerFork.suspended"));
+  }) ?? (session?.suspension === undefined ? undefined : t(session.suspension.reason === "rewound" ? "session.rewind.suspended" : "session.providerFork.suspended"));
   /**
    * **May this viewer write to this session at all** — a fact about their role and the session's
    * state, and deliberately *not* about whether a question happens to be open right now.
@@ -1076,7 +1086,7 @@ export function SessionPanel({
    * the only one of these a reader can act on from where they are standing — the others describe
    * what the session *is*.
    */
-  const composerNote = question.blocking
+  const composerNote = !providerOff && question.blocking
     ? translate("session.question.composerBlocked")
     : composerBlock;
   /*
@@ -1204,7 +1214,13 @@ export function SessionPanel({
    * cannot be true at once: a line beginning with a CADRE command never reaches the send that would
    * have carried an attachment.
    */
-  const [composerProblem, setComposerProblem] = useState<string | undefined>(undefined);
+  const [composerProblem, setComposerProblemState] = useState<string | undefined>(undefined);
+  const composerProblemGeneration = useRef(0);
+  const setComposerProblem = useCallback((problem: string | undefined) => {
+    composerProblemGeneration.current += 1;
+    setComposerProblemState(problem);
+  }, []);
+  useEffect(() => () => { composerProblemGeneration.current += 1; }, [sessionId]);
   /**
    * What this session's `/` menu may offer — the daemon's word, empty until it has given one.
    *
@@ -1290,9 +1306,16 @@ export function SessionPanel({
    */
   const runCommand = useCallback(
     (intent: SlashIntent): void => {
+      const operation = ++composerProblemGeneration.current;
       const refuse = (name: string): void =>
         setComposerProblem(t("session.commands.refusedOnSend", { name }));
       switch (intent.kind) {
+        case "compact":
+          void controller.contextControl(sessionId, "compact").then(
+            () => { if (operation === composerProblemGeneration.current) setComposerProblem(t("session.contextControls.requested")); },
+            (error: unknown) => { if (operation === composerProblemGeneration.current) setComposerProblem(error instanceof Error ? error.message : String(error)); },
+          );
+          return;
         case "model":
           controller.setModel(sessionId, intent.id);
           return;
@@ -1358,7 +1381,7 @@ export function SessionPanel({
     },
     // `localRefusal` carries the pane's own conditions, so `viewKinds` — a fresh array every
     // render — is not a dependency here and cannot rebuild this on every store notification.
-    [controller, sessionId, session?.worktreeId, localRefusal, openView, t],
+    [controller, sessionId, session?.worktreeId, localRefusal, openView, t, setComposerProblem],
   );
 
   const storeApi = useStoreApi();
@@ -1426,7 +1449,7 @@ export function SessionPanel({
             writeFile: (id, path, bytes, opts) => controller.writeFile(id, path, bytes, opts),
             onProblem: setComposerProblem,
           }),
-    [attachMachineId, attachCwd, attachPathStyle, controller],
+    [attachMachineId, attachCwd, attachPathStyle, controller, setComposerProblem],
   );
   useEffect(() => {
     if (!known) return;
@@ -1469,6 +1492,19 @@ export function SessionPanel({
   }, [composerSeed, panelElement, writable, readOnlyChild, sessionId, storeApi]);
   /** The transcript's scrollbar, which the dock gives up on the right so the two columns end together (#1085). */
   const transcriptGutter = useTranscriptGutter(panelElement);
+  const evidenceBinding = useMemo(() => {
+    const machineId = session?.machineId, cwd = session?.cwd;
+    if (!localContext || !machineId || !cwd || !writable) return undefined;
+    try {
+      const scope = localEvidenceScope(userId, machineId, cwd);
+      return { scope, current: () => {
+        const state = storeApi.getState(), live = state.sessions.get(sessionId);
+        if (state.active.contextId !== "local" || selectLocalMachineId(state) !== machineId || live?.machineId !== machineId || live.cwd !== cwd || !pluginSessionWritable(state, sessionId)) return false;
+        try { return evidenceScopeKey(localEvidenceScope(selectViewerUserId(state), machineId, cwd)) === evidenceScopeKey(scope); } catch { return false; }
+      } };
+    } catch { return undefined; }
+  }, [localContext, session?.machineId, session?.cwd, sessionId, userId, writable, storeApi]);
+
   const summaryContent = useSummaryContent(sessionId, events);
   const summary = useSummaryCard(kind === "chat" ? panelElement : null);
   const summaryToggle = useRef<HTMLButtonElement>(null);
@@ -1508,7 +1544,9 @@ export function SessionPanel({
     `seq` has to be resolved against (`branchPointFor`), and because the header's "Branch from here"
     and every message's button have to open the same dialog.
   */
-  const branchDialog = session && branchIntent ? (
+  const branchDialog = session && branchIntent ? branchIntent.intent.rewind ? (
+    <RewindDialog key={branchIntent.opening} source={session} at={branchIntent.point} onClose={() => setBranchIntent(undefined)} />
+  ) : (
     <BranchDialog
       key={branchIntent.opening}
       source={session}
@@ -1522,8 +1560,9 @@ export function SessionPanel({
     />
   ) : null;
   const branchAction = session && providerCan(session.vendor, "branching") ? openBranch : undefined;
+  const rewindAction = session?.tracked === true && writable && !readOnlyChild && session.suspension === undefined && branchAction ? openBranch : undefined;
   const header = session ? (
-    <BranchContext.Provider value={branchAction}>
+    <RewindContext.Provider value={rewindAction}><BranchContext.Provider value={branchAction}>
       <SessionHeader
         session={session}
         onClose={onClose}
@@ -1531,7 +1570,7 @@ export function SessionPanel({
         summaryToggle={kind === "chat" ? <SummaryToggle ref={summaryToggle} state={summary} controls={summaryId} reading={readingHistory} /> : undefined}
       />
       {branchDialog}
-    </BranchContext.Provider>
+    </BranchContext.Provider></RewindContext.Provider>
   ) : null;
   const placedHeader = header !== null && headerSlot ? createPortal(header, headerSlot) : header;
 
@@ -1698,7 +1737,7 @@ export function SessionPanel({
   }
 
   return (
-    <BranchContext.Provider value={branchAction}>
+    <RewindContext.Provider value={rewindAction}><BranchContext.Provider value={branchAction}>
     {/*
       `data-session-panel` is the scope `PermissionPrompt` will take focus within, and no wider: a
       pending request in *this* pane must not pull focus out of the composer of another one.
@@ -1827,7 +1866,7 @@ export function SessionPanel({
         wrote what. What the switch adds is asking the reader to manage a lease with a countdown
         before they type.
       */}
-      {turnLockExperiment && !occupied && !readOnlyChild && status === "running" ? (
+      {turnLockExperiment && !providerOff && !occupied && !readOnlyChild && status === "running" ? (
         <div
           ref={keyboardRow}
           role="status"
@@ -1958,6 +1997,7 @@ export function SessionPanel({
         events={roundHistory?.events ?? drawn}
         roundHistory={roundHistory}
         sessionId={sessionId}
+        evidenceBinding={evidenceBinding}
         onSend={sendInput}
         /*
           **Derived, never latched, and that is what keeps a failed answer from wedging the pane.**
@@ -2030,6 +2070,7 @@ export function SessionPanel({
           state={summary}
           toggle={summaryToggle}
           onOpenMcp={() => void openMcpPane()}
+          readOnly={providerOff}
           /*
             The loop's three controls (#1063), reached from the card's `Loop` section. Bound to this
             session here for the same reason the strip's were: the card is a view of `content` and
@@ -2082,7 +2123,9 @@ export function SessionPanel({
                   // needs the *most specific* true statement. "The session ended" explains more
                   // than "you are observing", which explains more than the generic read-only.
                   readOnlyReason:
-                    status !== "running"
+                    providerOff
+                      ? t("machine.providers.pluginOff", { vendor: vendorName })
+                      : status !== "running"
                       ? t("session.sessionPanel.decisionSessionEnded")
                       : occupied
                         ? t("session.sessionPanel.decisionOccupied")
@@ -2107,6 +2150,8 @@ export function SessionPanel({
               onDecide={() => {}}
               withdrawal={withdrawal}
             />
+          ) : providerOff ? (
+            null
           ) : status !== "running" ? (
             <div className="my-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
               {t("session.sessionPanel.decisionSessionEnded")}
@@ -2143,7 +2188,7 @@ export function SessionPanel({
           send, and the card is a summary of the conversation rather than a place to report a
           failure the reader just caused.
         */}
-        <SendFailureNotice sessionId={sessionId} onResend={(draft, mentions) => controller.sendInput(sessionId, draft, mentions)} />
+        <SendFailureNotice sessionId={sessionId} onResend={writable ? (draft, mentions) => controller.sendInput(sessionId, draft, mentions) : undefined} />
         {/*
           **`status` is gone from this gate, and its presence was a hole.** `occupied` means a
           process CADRE does not manage is executing this conversation — a fact about a *process*,
@@ -2176,7 +2221,7 @@ export function SessionPanel({
               {t("session.subagents.openParent", { title: parentTitle ?? parentSessionId })}
             </button>
           </p>
-        ) : occupied && !(relayOffline && !reachableLocally) ? (
+        ) : occupied && !providerOff && !(relayOffline && !reachableLocally) ? (
           /*
             **Not while the relay is unreachable**, which is the one case the overlay must yield.
 
@@ -2437,6 +2482,6 @@ export function SessionPanel({
       </TranscriptRuntimeProvider>
     </div>
     </SummaryPopoverRoot>
-    </BranchContext.Provider>
+    </BranchContext.Provider></RewindContext.Provider>
   );
 }

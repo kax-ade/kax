@@ -27,6 +27,7 @@ struct Harness {
     router: Router,
     adapter: Arc<FakeAdapter>,
     wire: Arc<Wire>,
+    role: Arc<Mutex<Option<Role>>>,
     _config: tempfile::TempDir,
 }
 impl Harness {
@@ -59,9 +60,14 @@ impl Harness {
             })
             .projects(move || vec![RootSource::new("project", root.clone())])
             .build();
+        let role = Arc::new(Mutex::new(Some(Role::Owner)));
+        let current_role = role.clone();
         let auth = StudioAuthorizer::new(
             Arc::new(crate::asset_studio::ManagerSessions(manager.clone())),
-            Arc::new(FsAuthorizer::new(sources, Arc::new(|_| Some(Role::Owner)))),
+            Arc::new(FsAuthorizer::new(
+                sources,
+                Arc::new(move |_| *current_role.lock().unwrap()),
+            )),
         );
         let router = Router::new(auth, manager, config.path().join("config"));
         router.set_enabled(true);
@@ -80,6 +86,7 @@ impl Harness {
             router,
             adapter,
             wire,
+            role,
             _config: config,
         }
     }
@@ -103,6 +110,18 @@ impl Harness {
         self.router
             .answer(
                 &self.call(method, params),
+                self.wire.clone(),
+                self.router.generation(),
+                Pending::new(self.router.0.clone(), self.wire.connection_id()),
+            )
+            .await
+    }
+    async fn answer_editor(&self, method: &str, params: Value) -> StudioResult<Value> {
+        let mut call = self.call(method, params);
+        call.contribution_id = "cadre.project-coordinator.editor".into();
+        self.router
+            .answer(
+                &call,
                 self.wire.clone(),
                 self.router.generation(),
                 Pending::new(self.router.0.clone(), self.wire.connection_id()),
@@ -512,4 +531,158 @@ async fn original_project_writer_blocks_landing_and_unique_worker_blocks_ordinar
         .await
         .unwrap();
     assert_eq!(landed["landing"]["applied"], true);
+}
+
+#[tokio::test]
+async fn nested_first_effect_rechecks_disconnect_disable_owner_role_and_native_writer() {
+    use super::super::tests::{commit, git_cmd};
+    for revoke in ["disconnect", "disable", "role", "writer"] {
+        let h = Harness::new(None);
+        let root = h.fixture.root.canonicalize().unwrap();
+        let child = root.join("game");
+        std::fs::create_dir(&child).unwrap();
+        git_cmd(&child, &["init", "-b", "nested-main"]);
+        git_cmd(&child, &["config", "user.email", "nested@example.test"]);
+        git_cmd(&child, &["config", "user.name", "Nested Test"]);
+        commit(&child, "index.html", "original nested files\n");
+        git_cmd(&root, &["add", "game"]);
+        git_cmd(&root, &["commit", "-m", "nested project"]);
+        let before = git_cmd(&root, &["rev-parse", "HEAD"]);
+        let reviewed = h.answer("nested.review", json!({})).await.unwrap();
+        h.answer_editor("nested.accept", json!({"id":reviewed["id"]}))
+            .await
+            .unwrap();
+        let t = h.create().await;
+        commit(&t.worktree, "game/index.html", "candidate nested files\n");
+        let t = h.mutate("thread.checkpoint", &t).await.unwrap();
+        let t = h.mutate("thread.preview", &t).await.unwrap();
+        let index = std::fs::read(root.join(".git/index")).unwrap();
+        let exclude = std::fs::read(root.join(".git/info/exclude")).unwrap();
+        let barrier =
+            super::super::git::test_barriers::Barrier::install_command(&root, "update-index", 1);
+        let router = h.router.clone();
+        let wire = h.wire.clone();
+        let mut call = h.call(
+            "thread.land",
+            json!({"id":t.id,"revision":t.revision,"ticket":t.landing.as_ref().unwrap().id}),
+        );
+        call.contribution_id = "cadre.project-coordinator.editor".into();
+        let pending = Pending::new(router.0.clone(), wire.connection_id());
+        let generation = router.generation();
+        let task =
+            tokio::spawn(async move { router.answer(&call, wire, generation, pending).await });
+        tokio::time::timeout(std::time::Duration::from_secs(30), barrier.reached())
+            .await
+            .unwrap();
+        match revoke {
+            "disconnect" => {
+                h.router.on_disconnect(h.wire.connection_id());
+            }
+            "disable" => {
+                h.router.set_enabled(false);
+            }
+            "role" => {
+                *h.role.lock().unwrap() = None;
+            }
+            "writer" => {
+                let command = serde_json::from_value(json!({"type":"session.spawn","machineId":"machine","vendor":"codex","cwd":root,"args":{}})).unwrap();
+                assert!(
+                    h.router
+                        .0
+                        .manager
+                        .spawn_correlated(command, &native_context(h.wire.clone()))
+                        .await
+                        .is_none(),
+                    "native writer must not enter an exclusively held original checkout"
+                );
+                h.router.on_disconnect(h.wire.connection_id());
+            }
+            _ => unreachable!(),
+        };
+        barrier.release();
+        assert!(task.await.unwrap().is_err(), "{revoke}");
+        assert_eq!(
+            std::fs::read(root.join(".git/index")).unwrap(),
+            index,
+            "{revoke}"
+        );
+        assert_eq!(
+            std::fs::read(root.join(".git/info/exclude")).unwrap(),
+            exclude,
+            "{revoke}"
+        );
+        assert_eq!(git_cmd(&root, &["rev-parse", "HEAD"]), before, "{revoke}");
+        assert!(child.join(".git").exists(), "{revoke}");
+        assert!(!child.join(".git.cadre-backup").exists(), "{revoke}");
+        assert!(!root.join(".git/index.lock").exists(), "{revoke}");
+    }
+}
+
+#[test]
+fn nested_inspection_has_read_only_native_service_metadata() {
+    let h = Harness::new(None);
+    assert_eq!(
+        crate::plugins::ServicePlugin::writes(&h.router, "nested.inspect"),
+        Some(false)
+    );
+    for method in ["nested.review", "nested.accept", "nested.reconcile"] {
+        assert_eq!(
+            crate::plugins::ServicePlugin::writes(&h.router, method),
+            Some(true)
+        );
+    }
+}
+
+#[tokio::test]
+async fn model_service_cannot_grant_nested_consent_reconcile_or_first_conversion() {
+    use super::super::tests::{commit, git_cmd};
+    let h = Harness::new(None);
+    let root = h.fixture.root.canonicalize().unwrap();
+    let child = root.join("game");
+    std::fs::create_dir(&child).unwrap();
+    git_cmd(&child, &["init", "-b", "nested-main"]);
+    git_cmd(&child, &["config", "user.email", "nested@example.test"]);
+    git_cmd(&child, &["config", "user.name", "Nested Test"]);
+    commit(&child, "index.html", "original nested files\n");
+    git_cmd(&root, &["add", "game"]);
+    git_cmd(&root, &["commit", "-m", "nested project"]);
+    let original = git_cmd(&root, &["rev-parse", "HEAD"]);
+    let index = std::fs::read(root.join(".git/index")).unwrap();
+    let reviewed = h.answer("nested.review", json!({})).await.unwrap();
+    let error = h
+        .answer("nested.accept", json!({"id":reviewed["id"]}))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("owner's interface"), "{error:?}");
+    let error = h.answer("nested.reconcile", json!({"id":reviewed["id"],"outcome":"original-restored","confirmation":"I inspected this nested landing and stopped every project worker"})).await.unwrap_err();
+    assert!(error.message.contains("owner's interface"), "{error:?}");
+    assert_eq!(
+        h.answer("nested.inspect", json!({})).await.unwrap()["snapshot"]["phase"],
+        "reviewed"
+    );
+    h.answer_editor("nested.accept", json!({"id":reviewed["id"]}))
+        .await
+        .unwrap();
+    let t = h.create().await;
+    commit(&t.worktree, "game/index.html", "candidate nested files\n");
+    let t = h.mutate("thread.checkpoint", &t).await.unwrap();
+    let t = h.mutate("thread.preview", &t).await.unwrap();
+    let params = json!({"id":t.id,"revision":t.revision,"ticket":t.landing.as_ref().unwrap().id});
+    let error = h.answer("thread.land", params.clone()).await.unwrap_err();
+    assert!(
+        error.message.contains("explicit owner-confirmed"),
+        "{error:?}"
+    );
+    assert_eq!(std::fs::read(root.join(".git/index")).unwrap(), index);
+    assert_eq!(git_cmd(&root, &["rev-parse", "HEAD"]), original);
+    assert!(child.join(".git").exists());
+    assert!(!child.join(".git.cadre-backup").exists());
+    let t = h.mutate("thread.preview", &t).await.unwrap();
+    h.answer_editor(
+        "thread.land",
+        json!({"id":t.id,"revision":t.revision,"ticket":t.landing.as_ref().unwrap().id}),
+    )
+    .await
+    .unwrap();
+    assert!(child.join(".git.cadre-backup").exists());
 }

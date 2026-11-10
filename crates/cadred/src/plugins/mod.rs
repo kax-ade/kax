@@ -775,6 +775,10 @@ fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) ->
 /// block per service plugin -- which is how the local host came to hold two identical ones -- and
 /// the two surfaces drift the first time a third plugin is added to one of them.
 pub trait ServicePlugin: Send + Sync {
+    /// Real supervised background activity, used by the keep-awake monitor.
+    fn has_active_work(&self) -> bool {
+        false
+    }
     /// A local connection disappeared. Most stateless plugins have nothing to release.
     fn on_disconnect(&self, _connection_id: &str) {}
     /// See `asset_studio::Router::generation`: read beside the enabled check, then carried into the
@@ -826,6 +830,10 @@ pub trait ServicePlugin: Send + Sync {
 }
 
 impl ServicePlugin for crate::asset_studio::Router {
+    fn has_active_work(&self) -> bool {
+        self.supervisor().has_active_work()
+    }
+
     fn generation(&self) -> u64 {
         crate::asset_studio::Router::generation(self)
     }
@@ -857,6 +865,10 @@ impl ServicePlugin for crate::asset_studio::Router {
 }
 
 impl ServicePlugin for node_service::Router {
+    fn has_active_work(&self) -> bool {
+        self.supervisor().has_active_work()
+    }
+
     fn generation(&self) -> u64 {
         node_service::Router::generation(self)
     }
@@ -1178,6 +1190,18 @@ impl PluginsShared {
             services.entry(plugin_id).or_insert(service);
         }
         self.settle_services();
+    }
+
+    /// Sample service activity without holding the registry lock during plugin work.
+    pub(crate) fn has_active_work(&self) -> bool {
+        let services: Vec<_> = self
+            .services
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        services.iter().any(|service| service.has_active_work())
     }
 
     /// Attach `service` under `plugin_id`, **settling whatever router was there**.
@@ -3060,7 +3084,7 @@ mod tests {
         let Some(store) = store_for("zero-theme-bundled") else {
             return;
         };
-        assert_eq!(store.list().plugins.len(), 32, "cadre.tripo, cadre.game-design, cadre.game-library, cadre.game-build, cadre.game-ideas, cadre.game-preview, cadre.phone-check, cadre.project-coordinator, cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
+        assert_eq!(store.list().plugins.len(), 27, "cadre.game-build, cadre.game-ideas, cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
         let zero = store
             .list()
             .plugins
@@ -3322,7 +3346,7 @@ mod tests {
         };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), listed.plugins.len());
+        assert_eq!(result.plugins.len(), 27);
     }
 
     #[test]
@@ -4348,8 +4372,7 @@ mod tests {
         shared.attach_node_services(authorizer, Arc::clone(&node));
         // The bundled packages whose service is `node`: each gets the generic router, and nothing
         // else in the roster does.
-        const NODE_SERVICES: [&str; 13] = [
-            "cadre.game-design",
+        const NODE_SERVICES: [&str; 12] = [
             "cadre.ui-studio",
             "cadre.perforce",
             // Its file-status service for `cadre.vcsStatusProvider@1` (owner, 2026-10-21).
@@ -4373,7 +4396,6 @@ mod tests {
         for daemon_or_none in [
             "cadre.asset-studio",
             "cadre.godot-play",
-            "cadre.game-preview",
             "cadre.3d-previewer",
             "cadre.gear-zero-sync",
             "cadre.desktop-pet",

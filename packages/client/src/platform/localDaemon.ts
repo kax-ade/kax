@@ -157,6 +157,14 @@ export interface MirrorSetting {
   changed?: boolean;
 }
 
+export interface SandboxStatus {
+  enabled: boolean;
+  ready: boolean;
+  runtime?: string | null;
+  reason?: string | null;
+  windowsSetupRequired?: boolean;
+}
+
 /**
  * What `cadre machine add --json` answers: this machine's new relay identity.
  *
@@ -216,6 +224,12 @@ export interface LocalDaemon {
   mirror(): Promise<MirrorSetting>;
   /** Write it. Rejects rather than reporting success when the engine refuses the write. */
   setMirror(enabled: boolean): Promise<MirrorSetting>;
+  /** Read whether the agent process sandbox is available on this machine. */
+  sandbox?(): Promise<SandboxStatus>;
+  /** Run the one-time elevated Windows sandbox setup. */
+  setupSandbox?(): Promise<void>;
+  /** Remove the shared Windows sandbox account and network filters through UAC. */
+  uninstallSandbox?(): Promise<void>;
   /**
    * Enrol this machine on a relay so the user's own hardware appears in the workspace roster (#51).
    *
@@ -273,6 +287,15 @@ export function createTauriLocalDaemon(): LocalDaemon {
   const exec = async (args: string[], timeoutMs?: number): Promise<ExecResult> =>
     invoke<ExecResult>("cadre_exec", { args, timeoutMs });
 
+  const successful = async (args: string[], what: string, timeoutMs?: number): Promise<ExecResult> => {
+    const result = await exec(args, timeoutMs);
+    if (result.timedOut) throw new Error(`${what} timed out`);
+    if (result.code !== 0) {
+      throw new Error(result.stderr.trim() || result.stdout.trim() || `${what} failed`);
+    }
+    return result;
+  };
+
   const portArgs = (port?: number) => (port === undefined ? [] : ["--port", String(port)]);
 
   // Every verb is asked for --json; the human-readable form exists for the terminal, not for us.
@@ -322,6 +345,15 @@ export function createTauriLocalDaemon(): LocalDaemon {
     },
     setMirror(enabled) {
       return readMirror([enabled ? "on" : "off"]);
+    },
+    async sandbox() {
+      return parseJson<SandboxStatus>(await exec(["sandbox", "status", "--json"]), "sandbox status");
+    },
+    async setupSandbox() {
+      await successful(["sandbox", "setup"], "sandbox setup", 180_000);
+    },
+    async uninstallSandbox() {
+      await successful(["sandbox", "uninstall"], "sandbox uninstall", 180_000);
     },
     async machineAdd(input) {
       // `invoke` rejects with the command's `Err` string, which is the CLI's own stderr sentence -- so

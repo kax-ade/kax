@@ -121,6 +121,7 @@ fn model_only(to: &RebindTarget) -> bool {
         && to.vendor.is_none()
         && to.mode.is_none()
         && to.endpoint.is_none()
+        && to.profile_id.is_none()
         && to.mcp_servers.is_none()
         && to.cols.is_none()
         && to.rows.is_none()
@@ -182,7 +183,8 @@ impl SessionManager {
         ctx: &ReplyContext,
     ) {
         /*
-          **`endpoint` and `mcpServers` are the machine owner's alone over the relay** (issue #867),
+          **`endpoint`, `mcpServers` and `profileId` are the machine owner's alone over the relay**
+          (issue #867),
           for the reason `ops::spawn_role_refusal` gives: an MCP server's `command` runs a program
           before any tool call is asked about, and an endpoint decides where the host's credentials
           go. Without this a collaborator could not set them on a spawn but could on the very next
@@ -190,7 +192,7 @@ impl SessionManager {
           chosen binding. Checked before the ticket, so a refusal queues behind nothing.
         */
         let relay_role = self.relay_machine_role(ctx);
-        if (to.endpoint.is_some() || to.mcp_servers.is_some())
+        if (to.endpoint.is_some() || to.mcp_servers.is_some() || to.profile_id.is_some())
             && relay_role.is_some()
             && relay_role != Some(Some(Role::Owner))
         {
@@ -198,7 +200,7 @@ impl SessionManager {
                 state.reply_error(
                     ctx,
                     session_id,
-                    "only this machine's owner may change a session's endpoint or MCP servers",
+                    "only this machine's owner may change a session's endpoint, MCP servers, or provider profile",
                     None,
                 );
             });
@@ -251,6 +253,7 @@ impl SessionManager {
                 model: Some(pending.model.clone()),
                 vendor: None,
                 mode: None,
+                profile_id: None,
                 permission_mode: None,
                 endpoint: None,
                 mcp_servers: None,
@@ -346,6 +349,7 @@ impl SessionManager {
         let registry = Arc::clone(&self.inner.deps.registry);
         // Read before the state lock below, which `relay_machine_role` would otherwise re-enter.
         let relay_role = self.relay_machine_role(ctx);
+        let native_account_authorized = self.native_account_permit(ctx);
         let plan = self.inner.with_state(|state| {
             // A rebind queued behind another one can arrive after shutdown began; starting an agent
             // then would outlive the daemon's own teardown.
@@ -357,7 +361,7 @@ impl SessionManager {
                 state.reply_error(ctx, session_id, "mirrored sessions cannot change model", None);
                 return Plan::Done;
             }
-            if state.stopping_all {
+            if state.stopping_all || state.stopping.contains(session_id) {
                 return Plan::Done;
             }
             // **Not while its CLI is being replaced (#1371).** A resting conversation CADRE
@@ -550,6 +554,10 @@ impl SessionManager {
             // be a rule about command lines applied where there is no command line. Refused before
             // the running agent is stopped, so the refusal costs the conversation nothing.
             if tier == RebindTier::T1 {
+                if agent.requires_native_account_owner() && !native_account_authorized {
+                    state.reply_error(ctx, session_id, "only this machine's owner may restart a protected coding-provider account", None);
+                    return Plan::Done;
+                }
                 /*
                   **A T1 starts a replacement process, so it takes the spawn rule's machine-role
                   half** (issue #867), as an awakening does: a per-session grant can raise a machine
@@ -725,6 +733,14 @@ impl SessionManager {
                 env.extend(endpoint_env(next.vendor, endpoint));
             }
             let mut args = live.args.clone();
+            match &next.profile_id {
+                Some(profile_id) => {
+                    args.insert("profileId".to_string(), Value::String(profile_id.clone()));
+                }
+                None => {
+                    args.remove("profileId");
+                }
+            }
             let resume_key = if next.vendor == Vendor::Claude {
                 "resume"
             } else {
@@ -946,6 +962,7 @@ impl SessionManager {
     ///    outgoing session, would consume the sequence number the replacement is about to start
     ///    from.
     async fn rebind_t1(&self, session_id: &str, mut plan: T1Plan, ctx: &ReplyContext) {
+        let _file_launch = self.inner.file_launch_gate.read().await;
         // Step 1. `rebinding` was set under the same lock that produced this plan, so the pump
         // cannot observe the stop as an ending even if it runs before this line.
         // Reserve the replacement before stopping the old process: Git custody cannot enter
@@ -1029,7 +1046,10 @@ impl SessionManager {
             .adapter
             .start(crate::adapter::SpawnOptions {
                 session_id: Some(session_id.to_owned()),
+                provider_account_source: None,
+                tool_free_planning: false,
                 owner_local,
+                native_account_authorized: self.native_account_permit(ctx),
                 cwd: plan.cwd.clone(),
                 args,
                 model: plan.next.model.clone(),
@@ -1097,7 +1117,7 @@ impl SessionManager {
                 .conversation_of
                 .get(session_id)
                 .is_some_and(|live| live.generation == plan.generation);
-            if state.stopping_all || !same {
+            if state.stopping_all || state.stopping.contains(session_id) || !same {
                 state.rebinding.remove(session_id);
                 return Some(started);
             }
@@ -1284,9 +1304,17 @@ impl Drop for RebindTicket {
 /// The binding a target produces from the live one — every field carried unless the target names it.
 fn next_binding(from: &BindingSpec, to: &RebindTarget) -> BindingSpec {
     let mode = to.mode.unwrap_or(from.mode);
+    let profile_id = if to.vendor.is_some() && to.vendor != Some(from.vendor) {
+        // Provider profiles belong to one base vendor. A cross-vendor rebind clears the old
+        // profile, but accepts an explicit profile for the destination vendor.
+        to.profile_id.clone()
+    } else {
+        to.profile_id.clone().or_else(|| from.profile_id.clone())
+    };
     BindingSpec {
         vendor: to.vendor.unwrap_or(from.vendor),
         mode,
+        profile_id,
         model: to.model.clone().or_else(|| from.model.clone()),
         permission_mode: to
             .permission_mode

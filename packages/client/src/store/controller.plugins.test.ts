@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { createSessionStore } from "./store.js";
+import { createSessionStore, DEFAULT_INSTALLED_PLUGINS } from "./store.js";
 import { createController, LOCAL_MACHINE } from "./controller.js";
 import { hasMachinePlugins, machinePlugin, resetPluginRegistry } from "../workbench/pluginRegistry.js";
 import { emptyContext } from "./context.js";
@@ -438,13 +438,13 @@ describe("controller machine.plugins", () => {
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }, { manifest: { ...ASSET_STUDIO_MANIFEST, id: "other" }, enabled: false }] });
     await p;
     // What the machine had enabled, after the fresh-install defaults (#752).
-    expect(store.getState().installedPlugins).toEqual(["cadre.zero-theme", "cadre.desktop-pet", "cadre.git-panel", "cadre.asset-studio"]);
+    expect(store.getState().installedPlugins).toEqual([...DEFAULT_INSTALLED_PLUGINS, "cadre.asset-studio"]);
     // A later roster with more enabled does not widen the recorded answer: that is the Store's job now.
     p = controller.readMachinePlugins("m-1");
     engine.emit({ type: "machine.plugins.result", machineId: "m-1", requestId: sent().requestId, revision: 2,
       plugins: [{ manifest: ASSET_STUDIO_MANIFEST, enabled: true }, { manifest: { ...ASSET_STUDIO_MANIFEST, id: "other" }, enabled: true }] });
     await p;
-    expect(store.getState().installedPlugins).toEqual(["cadre.zero-theme", "cadre.desktop-pet", "cadre.git-panel", "cadre.asset-studio"]);
+    expect(store.getState().installedPlugins).toEqual([...DEFAULT_INSTALLED_PLUGINS, "cadre.asset-studio"]);
   });
 
   it("writes the answer onto the machine's roster row, so the session header can see it turn on", async () => {
@@ -927,6 +927,21 @@ describe("toggling a provider plugin", () => {
 
   const plugin = (id: string, enabled: boolean) => ({ manifest: { ...ASSET_STUDIO_MANIFEST, id }, enabled });
   const ON = [plugin("cadre.claude", true), plugin("cadre.codex", true), plugin("cadre.asset-studio", true)];
+
+  it("retains the loaded roster when a provider toggle refreshes daemon info", () => {
+    const { engine, store } = harness();
+    store.getState().setMachines([{ ...LOCAL_MACHINE }], "local");
+    store.getState().setConnection("connected");
+    engine.emit({ type: "daemon.info.result", machineId: "local", capabilities: ["claude", "codex"] });
+    const plugins = [plugin("cadre.claude", true), plugin("cadre.codex", false)];
+    engine.emit({ type: "machine.plugins.result", machineId: "local", revision: 1, requestId: pluginReads(engine)[0].requestId, plugins });
+    engine.emit({ type: "daemon.info.result", machineId: "local", capabilities: ["claude"], unavailable: [{ vendor: "codex", reason: "Disabled" }] });
+    expect(store.getState().machines.get("local")?.plugins).toEqual(plugins);
+    expect(store.getState().machines.get("local")?.capabilities).toEqual(["claude"]);
+    engine.emit({ type: "daemon.info.result", machineId: "local", capabilities: ["claude", "codex"] });
+    expect(store.getState().machines.get("local")?.plugins).toEqual(plugins);
+    expect(store.getState().machines.get("local")?.unavailable).toBeUndefined();
+  });
 
   /**
    * How many `daemon.info` asks one roster broadcast causes, on a window that already held `ON`. The

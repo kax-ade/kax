@@ -15,12 +15,12 @@ describe("folder vetting through a real daemon", () => {
   it("refuses the home directory, cautions a deleted folder, and passes a project", async () => {
     const daemon = await startDaemon();
     const engine = createEngine();
+    const store = createSessionStore();
+    store.getState().setDaemonUrl(daemon.url);
+    const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
     try {
       const project = join(daemon.home, "work", "game");
       await mkdir(project, { recursive: true });
-      const store = createSessionStore();
-      store.getState().setDaemonUrl(daemon.url);
-      const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
       await controller.connect();
       const machineId = selectLocalMachineId(store.getState()) ?? "local";
       const deleted = join(daemon.home, "deleted-long-ago");
@@ -31,6 +31,8 @@ describe("folder vetting through a real daemon", () => {
         { path: project },
       ]);
     } finally {
+      // Stop reconnect subscriptions before engine teardown can publish a disconnect.
+      controller.dispose?.();
       await engine.disconnect();
       await daemon.stop();
     }

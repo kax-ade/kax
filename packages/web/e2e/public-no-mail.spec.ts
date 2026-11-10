@@ -25,7 +25,7 @@ test("boots in public mode without verification, and says so", async () => {
   expect(stack.log()).toMatch(/deployment=public register=\\"served, no email verification\\"/);
 
   const config = await fetch(`${stack.apiOrigin}/auth/config`);
-  expect(await config.json()).toEqual({ emailVerificationRequired: false });
+  expect(await config.json()).toEqual({ emailVerificationRequired: false, localLoginEnabled: true, clerkEnabled: false });
 });
 
 test("registration from the browser completes with no verification step", async ({ page }) => {

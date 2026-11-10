@@ -14,6 +14,26 @@ function fixture() {
   const command = (kind,fields={},sequence=1) => evaluate({kind:'apply',command:{kind,commandId:`cmd-${sequence}`,sequence,schemaRevision:'schema-1',...fields}});
   return {context,evaluate,command,read:code=>runInContext(code,context)};
 }
+test('game code cannot substitute the submitted command identity for receipt validation',()=>{
+  const {context,command}=fixture();
+  runInContext("window.cadreGame.controls.apply=command=>{command.commandId='substituted';command.sequence=44;return live.apply(command)}",context);
+  assert.equal(command('pause',{paused:true}).status,'unavailable');
+});
+
+test('Unicode descriptor budgets are measured in bytes before game-side effects',()=>{
+  const {context,command,read}=fixture();
+  runInContext("d.values=Array.from({length:64},(_,i)=>({id:'value-'+i,label:'雪'.repeat(160),kind:'enum',value:'one',options:['one','雪'.repeat(160)]}));",context);
+  assert.equal(command('pause',{paused:true}).status,'unavailable');
+  assert.equal(read('calls'),0);
+});
+
+test('an oversized post-apply descriptor reports unknown completion without claiming acceptance',()=>{
+  const {context,command,read}=fixture();
+  runInContext("window.cadreGame.controls.apply=command=>{const receipt=live.apply(command);d.values=Array.from({length:64},(_,i)=>({id:'value-'+i,label:'雪'.repeat(160),kind:'enum',value:'one',options:['one','雪'.repeat(160)]}));return receipt}",context);
+  const answer=command('pause',{paused:true});
+  assert.equal(answer.status,'unavailable');assert.match(answer.reason,/may have changed/);
+  assert.equal(read('d.simulation.paused'),true);
+});
 test('unintegrated and malformed controls stay unavailable without affecting play',()=>{
   const {context,evaluate}=fixture();
   runInContext('window.cadreGame.controls = undefined',context);

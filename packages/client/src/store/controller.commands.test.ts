@@ -167,3 +167,26 @@ describe("commands.list for a draft", () => {
     await expect(controller.listCommands("m-1", "claude", "/x")).rejects.toThrow(/not sent/);
   });
 });
+
+// Context actions are correlated RPCs. No synthetic /compact prompt is ever optimistic success.
+describe("context controls", () => {
+  it("routes compaction to its session and rejects a provider refusal", async () => {
+    const { engine, controller } = harness();
+    const answer = controller.contextControl("s-1", "compact");
+    const sent = engine.sent.at(-1)!;
+    expect(sent).toMatchObject({ type: "session.context", action: "compact", userId: "tester", sessionId: "s-1" });
+    if (sent.type !== "session.context") throw new Error("wrong command");
+    engine.fire({ type: "session.context.result", requestId: sent.requestId, sessionId: "s-1", ok: false, canCompact: false, canReadQuota: false, error: "unsupported vendor" });
+    await expect(answer).rejects.toThrow("unsupported vendor");
+    expect(engine.sent.some((command) => command.type === "session.input")).toBe(false);
+  });
+  it("rejects a response for another session and a disconnected dispatch", async () => {
+    const { engine, controller } = harness();
+    const answer = controller.contextControl("s-1", "quota");
+    const sent = engine.sent.at(-1)!;
+    if (sent.type !== "session.context") throw new Error("wrong command");
+    engine.fire({ type: "session.context.result", requestId: sent.requestId, sessionId: "s-2", ok: true, canCompact: true, canReadQuota: true });
+    await expect(answer).rejects.toThrow("another session");
+    await expect(harness(false).controller.contextControl("s-1", "compact")).rejects.toThrow("not sent");
+  });
+});

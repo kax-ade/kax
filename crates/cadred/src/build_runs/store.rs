@@ -143,6 +143,13 @@ impl RunStore {
         })
     }
 
+    // Windows exercises the cooperative state machine and real locks only. This test-only
+    // constructor cannot authorize production spending or establish machine-crash durability.
+    #[cfg(test)]
+    pub(super) fn open_for_test(authority: impl AsRef<Path>, runtime_owner: Uuid) -> Result<Self> {
+        Self::open(authority, runtime_owner)
+    }
+
     /// Read only committed validated state. Malformed or newer state is never treated as empty.
     ///
     /// # Errors

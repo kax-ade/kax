@@ -130,6 +130,7 @@ export function QueueStrip({
               wording is the same string, so a reader sees one attribution rather than two spellings
               of it — "reported by", because the daemon cannot verify it.
             */}
+            {entry.replyCommandRunId === undefined ? null : <span className="shrink-0 text-2xs text-muted-foreground">{t("misc.replyCommand.queuedResult")}</span>}
             {entry.pluginOrigin === undefined ? null : (
               <span className="min-w-0 max-w-[40%] shrink-0 truncate text-2xs text-muted-foreground" title={entry.pluginOrigin.pluginId}>
                 {t("session.transcript.composedByPlugin", { plugin: entry.pluginOrigin.name ?? entry.pluginOrigin.pluginId })}

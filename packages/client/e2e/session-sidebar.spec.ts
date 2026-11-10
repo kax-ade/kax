@@ -63,7 +63,7 @@ test("Cmd/Ctrl+B from the composer hides the column and brings it back, laid out
   await page.keyboard.press("ControlOrMeta+b");
   await expect(page.locator(FRAME)).toBeHidden();
   await expect.poll(() => width(page, EDITOR_PART)).toBeGreaterThan(editorBefore + 300);
-  await expect(page.getByRole("button", { name: "show chat list" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "show sidebar" })).toBeVisible();
 
   await page.keyboard.press("ControlOrMeta+b");
   await expect(page.locator(FRAME)).toBeVisible();

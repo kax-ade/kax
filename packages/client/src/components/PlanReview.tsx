@@ -122,11 +122,12 @@ export function usePlanReview({ machineId, request, identity, context, disabled,
       type="button"
       aria-label={t("session.planReview.toggle")}
       aria-pressed={armed}
-      aria-disabled={unavailable !== undefined}
       className={cn(COMPOSER_ICON_BUTTON, armed && "text-primary-ink")}
       onClick={() => {
+        if (armed) { cancel(); return; }
+        setArmed(true);
         if (unavailable !== undefined) { setNotice(unavailable); return; }
-        if (armed) cancel(); else { setArmed(true); setNotice(t("session.planReview.armed")); }
+        setNotice(t("session.planReview.armed"));
       }}
     ><Lightbulb className="size-3.5" aria-hidden /></button></Tooltip>
   );
@@ -145,7 +146,9 @@ export function usePlanReview({ machineId, request, identity, context, disabled,
     /** false consumes Send without staging attachments or dispatching work. */
     requestSend(): boolean {
       if (!armed && state === undefined) return true;
-      if (state?.phase !== "planning" && state?.phase !== "review") void generate();
+      if (state?.phase !== "planning" && state?.phase !== "review") {
+        void generate(state?.retry?.previous, state?.retry?.feedback);
+      }
       return false;
     },
   };

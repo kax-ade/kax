@@ -1,5 +1,9 @@
 # Cooperative Live controls review
 
+This is the author's historical review and measurement record. Current
+integration corrections and platform limits are recorded in
+[the November 9 integration review](../cooperative-live-controls-integration-2026-11-09.md).
+
 The implementer reviewed the original G18 spec before independent review.
 Claude did not complete within 60 seconds; a fresh inline Codex session reviewed
 the complete spec and G17 boundary context. Its specific finding is preserved

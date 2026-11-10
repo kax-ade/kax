@@ -173,7 +173,7 @@ export function registerGameBuildProofBridge(options: { confirm?: typeof confirm
         previous?.guard.dispose();
         previous?.targetGuard.dispose();
         ownedRunId = returnedRunId;
-        frame!.bind(ownedRunId, native, valid, runId => runtime.call(identity, "run.stop", {runId}));
+        frame!.bindCaptured(run as unknown as import("@cadre/game-preview-plugin/contract").Run, native, valid, runId => runtime.call(identity, "run.stop", {runId}));
         if (!valid() || frame!.failure) throw changed();
         playing.set(key(item.identity), {...item, frame: frame!, nativeRunId: ownedRunId});
         adopted = true;

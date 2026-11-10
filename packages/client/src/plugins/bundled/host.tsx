@@ -1,3 +1,5 @@
+import { registerBlenderToolsBridge } from "../blenderToolsBridge.js";
+import { registerGameModelBridge } from "../gameModelBridge.js";
 /**
  * `#bundled-plugins/host`: the bundled plugins' bridges, host callbacks and notices. See `api.ts`.
  *
@@ -37,8 +39,11 @@ import { chooseGodotPlayDirectory } from "../godotPlayDirectory.js";
 import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProject } from "../gearZeroSyncTasks.js";
 import { GearZeroSyncNotice } from "../../components/GearZeroSyncNotice.js";
 import type { BundledPluginHost } from "./api.js";
+import { normalize } from "../../fs/sandbox.js";
+import { LocalEvidenceCustody } from "../../evidence/localCustody.js";
+import { registerImageEvidenceHost } from "../imageEvidenceHost.js";
 
-export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, library, catalogue, build }) => {
+export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, makeDir, writeFile, ideas, library, catalogue, build }) => {
   const unregisterCatalogue = catalogue ? registerGameCatalogueBridge(catalogue) : () => {};
   const unregisterLibrary = library ? registerGameLibraryBridge(library, fileSystemFor) : () => {};
   const unregisterCoordinator = registerProjectCoordinatorBridge();
@@ -48,11 +53,9 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
   const unregisterPhoneCheck = registerPhoneCheckBridge();
   const unregisterStudio = registerAssetStudioBridge();
+  const unregisterModels = registerGameModelBridge();
+  const unregisterBlender = registerBlenderToolsBridge();
   const unregisterUiStudio = registerUiStudioBridge();
-  const unregisterPbr = registerThreeDPreviewerBridge({
-    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
-    fileSystemFor,
-  });
   const unregisterGodotPlay = registerGodotPlayBridge({
     workspaceFor(identity) { return pluginWorkspace(store.getState(), identity); },
     isLocal(identity) {
@@ -62,24 +65,39 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     },
   });
   const unregister = () => {
-    unregisterCatalogue();
-    unregisterIdeas();
-    unregisterLibrary();
     unregisterGamePreview();
-    unregisterCoordinator();
-    unregisterExecution();
-    unregisterProof();
-    unregisterBuild();
     unregisterPhoneCheck();
-    unregisterTripo();
+    unregisterBuild();
+    unregisterIdeas();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();
+    unregisterModels();
+    unregisterBlender();
     unregisterUiStudio();
     unregisterPbr();
     unregisterGodotPlay();
   };
+  let localCustody: LocalEvidenceCustody | undefined;
+  const scopeFor = (identity: import("../../workbench/pluginBridge.js").PluginMachineBridgeIdentity) => {
+      const state = store.getState();
+      const workspace = pluginWorkspace(state, identity);
+      if (state.active.contextId !== "local" || selectLocalMachineId(state) !== identity.machineId || !workspace) return undefined;
+      localCustody ??= new LocalEvidenceCustody(window.localStorage);
+      return localCustody.scope(selectViewerUserId(state), identity.machineId, workspace);
+  };
+  const prepare = async (identity: import("../../workbench/pluginBridge.js").PluginMachineBridgeIdentity, draft: import("../../evidence/controller.js").EvidenceDraft, sourceCurrent: () => boolean) => {
+    const { prepareEvidenceDelivery } = await import("../evidenceDelivery.js");
+    return prepareEvidenceDelivery({ store, scopeFor, sourceCurrent, ...(makeDir ? { makeDir } : {}), ...(writeFile ? { writeFile } : {}) }, identity, draft);
+  };
+  const unregisterPbr = registerThreeDPreviewerBridge({
+    evidence: { store, scopeFor, prepare },
+    workspaceFor: (machineId, sessionId, workspacePath, contextId) => pluginWorkspace(store.getState(), { machineId, sessionId, workspacePath, contextId }),
+    fileSystemFor,
+  });
+  const unregisterImageEvidence = registerImageEvidenceHost({ store, scopeFor, prepare });
   const unregisterGamePreview = registerGamePreviewBridge({
+    evidenceScope: scopeFor, prepareEvidence: prepare,
     isLocal(identity) {
       const state = store.getState();
       return state.active.contextId === "local" && selectLocalMachineId(state) === identity.machineId
@@ -237,18 +255,23 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
    state.seedComposer(identity.sessionId, next);
    return true;
   },
-  async open(identity, target) {
+  async open(identity, target, game, signal, expectedGameId) {
    const scope = runtime.catalogue!.scope(identity);
    const current = () => {
     const state = store.getState();
-    return identity.contextId === state.active.contextId && state.machines.get(identity.machineId)?.online === true
+    return !signal.aborted && identity.contextId === state.active.contextId && state.machines.get(identity.machineId)?.online === true
      && pluginWorkspace(state, identity) !== undefined && runtime.catalogue!.scope(identity) === scope
      && isPluginInstalled(state.installedPlugins, identity.pluginId)
      && pluginContributionStatus(identity.machineId, identity.pluginId, identity.contributionId) === "enabled";
    };
    if (!current()) throw new Error("The game connection changed.");
+   if (game || expectedGameId !== undefined) {
+    const result = await requirePluginHostRuntime().call(identity, "catalogue.read", { game }) as { ok?: boolean; value?: { gameId?: string } };
+    if (!current() || !result?.ok || result.value?.gameId !== expectedGameId) throw new Error("The selected game changed. Refresh before opening its tools.");
+   }
+   const workspacePath = normalize(pluginWorkspace(store.getState(), identity)! + (game ? "/" + game : ""));
    const opened = await openPlugin({ store }, CATALOGUE_TARGETS[target],
-    { machineId: identity.machineId, workspacePath: pluginWorkspace(store.getState(), identity), sessionId: identity.sessionId },
+    { machineId: identity.machineId, workspacePath, sessionId: game ? undefined : identity.sessionId },
     { contextId: identity.contextId, stillWanted: current });
    if (opened !== "opened") throw new Error("Enable this asset tool on the bound machine before opening it.");
    return true;

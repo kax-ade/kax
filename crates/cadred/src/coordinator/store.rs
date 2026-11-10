@@ -82,6 +82,11 @@ impl Store {
     pub fn runtime(&self) -> Uuid {
         self.runtime
     }
+    pub(crate) fn nested(&self) -> super::nested::Authority {
+        // Both native coordinators use sibling thread stores under the daemon's private
+        // configuration. Adoption consent/custody must be shared across those stores.
+        super::nested::Authority::new(self.authority.parent().unwrap().join("nested-repositories"))
+    }
     pub fn worktree(&self, id: Uuid) -> PathBuf {
         self.authority
             .join("worktrees")
@@ -262,7 +267,7 @@ impl Drop for Locked {
         let _ = self._lock.unlock();
     }
 }
-fn secure(options: &mut OpenOptions) {
+pub(super) fn secure(options: &mut OpenOptions) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -271,7 +276,7 @@ fn secure(options: &mut OpenOptions) {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
 }
-fn private(file: &File, directory: bool) -> Result<()> {
+pub(super) fn private(file: &File, directory: bool) -> Result<()> {
     let m = file.metadata().map_err(message)?;
     if if directory { !m.is_dir() } else { !m.is_file() } {
         return Err("Coordinator state must be a regular private file/directory.".into());

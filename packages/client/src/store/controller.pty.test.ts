@@ -568,6 +568,7 @@ describe("controller input refusals", () => {
       what: "Your message was not sent",
       reason: "ALICE holds the turn; acquire it before writing",
       draft: "this must not be retyped from memory",
+      clientMsgId: sentIdFor(engine),
     });
   });
 

@@ -29,6 +29,10 @@ const METHODS: &[&str] = &[
     "thread.repair",
     "thread.adopt",
     "thread.reconcile",
+    "nested.inspect",
+    "nested.review",
+    "nested.accept",
+    "nested.reconcile",
 ];
 #[derive(Clone)]
 pub struct Router(Arc<Inner>);
@@ -160,6 +164,11 @@ impl Router {
                 "Unknown coordinator operation.",
             ));
         }
+        let explicit_nested = call.contribution_id == "cadre.project-coordinator.editor";
+        if matches!(call.method.as_str(), "nested.accept" | "nested.reconcile") && !explicit_nested
+        {
+            return Err(StudioError::denied("owner-interface-required", "Open Project Coordinator and confirm this exact nested snapshot or recovery decision in the owner's interface. Model-facing tools cannot grant nested consent or reconcile landing."));
+        }
         let params = call.params.clone().unwrap_or_else(|| json!({}));
         if !params.is_object() {
             return Err(error("Coordinator parameters must be an object."));
@@ -170,7 +179,7 @@ impl Router {
             .resolve_context(
                 &call.context,
                 &requester_of(ctx.as_ref()),
-                if call.method == "thread.list" {
+                if matches!(call.method.as_str(), "thread.list" | "nested.inspect") {
                     FsAccess::Read
                 } else {
                     FsAccess::Write
@@ -192,7 +201,7 @@ impl Router {
                 .resolve_retained_root(
                     &root,
                     &requester_of(ctx.as_ref()),
-                    if call.method == "thread.list" {
+                    if matches!(call.method.as_str(), "thread.list" | "nested.inspect") {
                         FsAccess::Read
                     } else {
                         FsAccess::Write
@@ -201,6 +210,16 @@ impl Router {
                 .await?;
         }
         let engine = &services.engine;
+        if call.method == "nested.inspect" {
+            return serde_json::to_value(
+                engine
+                    .nested()
+                    .inspect(&root)
+                    .await
+                    .map_err(|e| error(&e))?,
+            )
+            .map_err(|e| error(&message(e)));
+        }
         if call.method == "thread.list" {
             return serde_json::to_value(engine.list(&root).await.map_err(|e| error(&e))?)
                 .map_err(|e| error(&message(e)));
@@ -218,6 +237,58 @@ impl Router {
                     .collect::<String>()
             )
         });
+        engine
+            .nested()
+            .owner(&root, &owner)
+            .map_err(|e| error(&e))?;
+        if call.method.starts_with("nested.") {
+            let _original = self
+                .0
+                .manager
+                .exclusive_worktree(&root)
+                .await
+                .map_err(|e| error(&e))?;
+            let requester = requester_of(ctx.as_ref());
+            let admitted = || -> Result<()> {
+                self.admitted(generation, &pending).map_err(|e| e.message)?;
+                if self.0.authorizer.role_of(&requester) != Some(Role::Owner) {
+                    return Err(
+                        "The local owner authorization changed before nested admission.".into(),
+                    );
+                }
+                Ok(())
+            };
+            let authority = engine.nested();
+            let result: Result<Value> = async {
+                if call.method == "nested.reconcile" {
+                    #[derive(Deserialize)]
+                    #[serde(rename_all="camelCase", deny_unknown_fields)]
+                    struct Reconcile { id: Uuid, outcome: String, confirmation: String }
+                    let request: Reconcile = decode(&params)?;
+                    if request.confirmation != "I inspected this nested landing and stopped every project worker" {
+                        return Err("Manual recovery requires the local owner's explicit assertion that every project worker is stopped and the recorded terminal state was inspected.".into());
+                    }
+                    return serde_json::to_value(authority.reconcile(&root, &owner, request.id, &request.outcome, &admitted).await?).map_err(message);
+                }
+                let custody = reserve(&services.journal, self.0.runtime, &root, Uuid::new_v4(), &owner, &conversation, &call.method)?;
+                let result = match call.method.as_str() {
+                    "nested.review" => {
+                        #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Empty {}
+                        let _: Empty = decode(&params)?;
+                        authority.review(&root, &owner, &admitted).await
+                    },
+                    "nested.accept" => {
+                        #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Accept { id: Uuid }
+                        let request: Accept = decode(&params)?;
+                        authority.accept(&root, &owner, request.id, &admitted).await
+                    },
+                    _ => Err("Unknown nested adoption operation.".into()),
+                };
+                close_settled(&services, &root, &custody).await?;
+                serde_json::to_value(result?).map_err(message)
+            }.await;
+            return result.map_err(|e| error(&e));
+        }
         let project = engine.list(&root).await.map_err(|e| error(&e))?;
         let method = call.method.as_str();
         let result:Result<Thread>=async {
@@ -303,7 +374,15 @@ impl Router {
                     let operation=uuid(&params,if method=="thread.land"{"ticket"}else{"operationId"})?;
                     let custody=reserve(&services.journal,self.0.runtime,&root,operation,&owner,&conversation,&format!("{method}: {id}:{revision}"))?;
                     self.admitted(generation,&pending).map_err(|e| e.message)?;
-                    let result=if method=="thread.land"{engine.land(&root,id,revision,operation,true).await}else{engine.repair(&root,id,revision,operation).await};
+                    let thread = thread.clone(); let router = self.clone(); let cancelled_landing = pending.cancelled.clone(); let requester = requester_of(ctx.as_ref());
+                    let admission: super::LandingAdmission = Arc::new(move || {
+                        if cancelled_landing.load(Ordering::SeqCst) { return Err("The connection closed before landing admission.".into()); }
+                        if !router.0.enabled.load(Ordering::SeqCst) || router.0.generation.load(Ordering::SeqCst) != generation { return Err("Project Coordinator was disabled before landing admission.".into()); }
+                        if router.0.authorizer.role_of(&requester) != Some(Role::Owner) { return Err("The local owner authorization changed before landing.".into()); }
+                        router.no_extra_writers(&thread, None)?;
+                        Ok(())
+                    });
+                    let result=if method=="thread.land"{engine.land_admitted(&root,id,revision,operation,true,Some(admission),explicit_nested).await}else{engine.repair(&root,id,revision,operation).await};
                     let _ = custody; result
                 },
                 _=>Err("Unknown coordinator operation.".into())
@@ -513,7 +592,9 @@ impl crate::plugins::ServicePlugin for Router {
         crate::asset_studio::router::reply_unroutable(ctx, call, message);
     }
     fn writes(&self, method: &str) -> Option<bool> {
-        METHODS.contains(&method).then_some(method != "thread.list")
+        METHODS
+            .contains(&method)
+            .then_some(!matches!(method, "thread.list" | "nested.inspect"))
     }
 }
 
