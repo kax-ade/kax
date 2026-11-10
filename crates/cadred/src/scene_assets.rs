@@ -640,7 +640,7 @@ impl Router {
                     let result = self
                         .0
                         .blender
-                        .finish(&id, scope, generation, bytes, report)?;
+                        .finish(&id, scope, generation, bytes, None, report)?;
                     if p.get("saveId").is_some() {
                         self.0.editors.finish_save_review(
                             &root_key,
@@ -670,7 +670,7 @@ impl Router {
                 .blender
                 .begin(root_key, &p, source_hash, options.clone(), version)?;
             let execution = async {
-                let (bytes, report) =
+                let (bytes, thumbnail, report) =
                     blender::run(&engine, scratch.path(), &input, &options, &check).await?;
                 self.admitted(generation, &cancelled)?;
                 let current = self
@@ -694,7 +694,9 @@ impl Router {
                     }
                 }
                 self.admitted(generation, &cancelled)?;
-                self.0.blender.finish(&id, scope, generation, bytes, report)
+                self.0
+                    .blender
+                    .finish(&id, scope, generation, bytes, Some(thumbnail), report)
             }
             .await;
             if execution.is_err() {
