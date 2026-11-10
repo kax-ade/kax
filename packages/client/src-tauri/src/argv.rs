@@ -64,6 +64,9 @@ const REJECTED_WITH_REASON: [(&str, &str); 1] = [(
 /// a caller can pass on to `Command`, so a future edit cannot accidentally spawn the unvalidated
 /// input while still "calling the validator".
 pub fn validate_engine_args(args: &[String]) -> Result<Vec<String>, String> {
+    if args.first().map(String::as_str) == Some("sandbox") {
+        return validate_sandbox_args(args);
+    }
     let verb = match (
         args.first().map(String::as_str),
         args.get(1).map(String::as_str),
@@ -122,6 +125,27 @@ pub fn validate_engine_args(args: &[String]) -> Result<Vec<String>, String> {
     Ok(args.to_vec())
 }
 
+fn validate_sandbox_args(args: &[String]) -> Result<Vec<String>, String> {
+    let verb = args
+        .get(1)
+        .map(String::as_str)
+        .ok_or("`sandbox` needs a subcommand")?;
+    match verb {
+        "status" => {
+            if args[2..].iter().all(|arg| arg == "--json") && args[2..].len() <= 1 {
+                Ok(args.to_vec())
+            } else {
+                Err("`sandbox status` accepts only --json".into())
+            }
+        }
+        "setup" | "uninstall" if args.len() == 2 => Ok(args.to_vec()),
+        "setup" | "uninstall" => Err(format!("`sandbox {verb}` takes no arguments")),
+        _ => Err(format!(
+            "`sandbox {verb}` is not allowed; expected status, setup or uninstall"
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::validate_engine_args;
@@ -157,6 +181,28 @@ mod tests {
         accepts(&["daemon", "logs", "--lines", "200", "--json"]);
         accepts(&["daemon", "start", "--no-mirror"]);
         accepts(&["daemon", "status"]);
+    }
+
+    #[test]
+    fn accepts_the_sandbox_status_and_setup_commands() {
+        accepts(&["sandbox", "status"]);
+        accepts(&["sandbox", "status", "--json"]);
+        accepts(&["sandbox", "setup"]);
+    }
+
+    #[test]
+    fn sandbox_uninstall_accepts_no_flags_paths_or_commands() {
+        accepts(&["sandbox", "uninstall"]);
+        for arg in [
+            "--force",
+            "--json",
+            "--",
+            "C:\\evil.exe",
+            "../evil",
+            "; whoami",
+        ] {
+            rejects(&["sandbox", "uninstall", arg]);
+        }
     }
 
     /// The mirror switch: the one verb in this allowlist that takes a **positional**, and the words

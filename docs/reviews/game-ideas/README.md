@@ -1,5 +1,9 @@
 # Game Ideas visual verification
 
+Integration review on 2026-11-09 confirmed and fixed failed final-turn retry, missing reply-space reservation, loss of earlier incomplete folder paths, overwritten recovery briefs after repeated reloads, and insufficient metadata room for failure transitions. Retry reuses the saved user question while preserving a different unsent draft. Every pending reply holds its maximum JSON-escaped storage cost against concurrent edits; pending operations also leave room for bounded failure status. Recovery drafts remain separate per idea until explicit restoration or deletion. The proposed autosave requirement was rejected against the documented explicit Save workflow.
+
+The final independent inline Codex followup reported no remaining concrete defects visible in supplied artifacts; Claude was unavailable. All 39 host regressions and 18 plugin tests passed, including failing-before-fix or disabled-guard probes for the confirmed defects. Seven real Chromium workflows passed with actual IndexedDB, with desktop light/dark and 390px mobile captures inspected. The merged plugin pin also retains the previously merged Insights fix; its ten tests passed. Broader current-tree results are recorded separately in the pull request, including their Windows/environment failures; the earlier author validation below describes its original tree.
+
 Chromium scenario captures for the G11 projectless Game Ideas editor. The sandboxed frame uses the real host bridge and IndexedDB; the paid assistance call, parent picker and machine filesystem are explicit scenario doubles.
 
 - [Dark workspace](./dark.png)

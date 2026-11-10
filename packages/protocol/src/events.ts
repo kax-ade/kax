@@ -1,3 +1,6 @@
+import { SessionContextResult } from "./context-controls.js";
+import { ReplyCommandState, ReplyCommandError } from "./reply-command.js";
+import { MachineProviderAccountsResult } from "./provider-accounts.js";
 import { z } from "./zod.js";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, ClientMsgId, QueuedMessageId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
 import { MachineCapabilitiesField, MachineModel, MachineModelDefaultsField, MachineModelHarvestField, MachineModelVersionsField, MachineModelsField, MachineProvider, MachineProviderVersionsField, ModeRefusalReason, PermissionMode, SessionMode, VendorUnavailable } from "./binding.js";
@@ -19,6 +22,7 @@ import { SessionSearchResult } from "./search.js";
 import { SessionHistoryResult } from "./history.js";
 import { SessionRoundsResult } from "./round-history.js";
 import { SessionBranchExportResult, SessionBranchOrigin } from "./branch.js";
+import { SessionRewindResult } from "./rewind.js";
 import { SessionTaskOutputResult } from "./task-output.js";
 import { MachinePluginsConfigResult, MachinePluginsResult, PluginContributionId, PluginError, PluginId, PluginResult } from "./plugins.js";
 import { MachineNodeResult } from "./node-runtime.js";
@@ -430,6 +434,8 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * defaulting would assert `sdk` for a mirror, which is the one value it is certainly not.
    */
   mode: SessionMode.optional(),
+  /** The selected CADRE provider instance, when the daemon knows one. */
+  profileId: z.string().min(1).optional(),
   model: z.string().min(1).optional(),
   /**
    * A model somebody chose **while a turn was running**, waiting for that turn to settle (#1418).
@@ -542,7 +548,7 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
   branchedFrom: SessionBranchOrigin.optional(),
   /** Explicit resume is required before sending to a source stopped by a provider switch. */
   suspension: z.object({
-    reason: z.literal("provider-switched"),
+    reason: z.enum(["provider-switched", "rewound"]),
     requestId: RequestId,
     targetVendor: Vendor,
     targetSessionId: SessionId.optional(),
@@ -692,7 +698,7 @@ export type InjectedSpan = z.infer<typeof InjectedSpan>;
  * automated round with no head, which is the defect this field exists to prevent. `origin` is what
  * lets a client draw them as machine-authored without throwing the structure away.
  */
-export const AutomationOrigin = openEnum(["goal_continuation", "loop_fire", "plugin"]);
+export const AutomationOrigin = openEnum(["goal_continuation", "loop_fire", "plugin", "reply_command"]);
 export type AutomationOrigin = z.infer<typeof AutomationOrigin>;
 
 /**
@@ -788,6 +794,8 @@ export const UserMessageData = z.object({
    * derivations working untouched and still lets a reader see the turn was not theirs.
    */
   origin: AutomationOrigin.optional(),
+  /** Daemon-owned command result; never accepted from session.input. */
+  replyCommandRunId: z.string().optional(),
   /**
    * The plugin that composed this turn, when one did — see {@link PluginTurnOrigin}.
    *
@@ -1729,6 +1737,8 @@ export const QueueEntry = z.object({
    * report and not something the daemon verified — see `SessionInput.pluginOrigin`.
    */
   pluginOrigin: PluginTurnOrigin.optional(),
+  /** Daemon-owned result waiting for the agent. */
+  replyCommandRunId: z.string().optional(),
   /**
    * Already handed to the agent as a steer, which has not read it yet (#1443).
    *
@@ -2529,6 +2539,8 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   MachineProviderModelsDiscovered,
   SessionEvent,
   SessionInputAccepted,
+  SessionContextResult,
+  MachineProviderAccountsResult,
   SessionListResult,
   SessionLifecycle,
   Presence,
@@ -2552,6 +2564,8 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   PtyActivity,
   // The shell terminal's own stream. Never `pty.*` with an absent session id: a shell's activity must
   // not be able to enter session bookkeeping, and a message that could name either object would.
+  ReplyCommandState,
+  ReplyCommandError,
   ShellOpened,
   ShellListResult,
   ShellSnapshot,
@@ -2585,6 +2599,7 @@ export const DaemonEvent = z.discriminatedUnion("type", [
   SessionRoundsResult,
   // Additive (#1027): only a client that asked for an export receives one.
   SessionBranchExportResult,
+  SessionRewindResult,
   // Additive for the same reason: a window of a shell's output nobody asked for is dropped.
   SessionTaskOutputResult,
   // Additive, and by the same argument: a git summary, a diff or a remote nobody asked for is

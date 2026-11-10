@@ -43,11 +43,14 @@
 //!
 //! So a protected root keeps the *user interface* out of the daemon's own state directory. It does
 //! not keep an agent out, and a reader who takes it for a sandbox will build on a guarantee that is
-//! not there. Only two things move that line, and neither belongs in this crate: giving the agent a
-//! different OS principal (a separate user, a container, a vendor sandbox), or taking the secrets
-//! off disk entirely so there is nothing there to read (an OS keychain). The state directory also
-//! carries a `CLAUDE.md`/`AGENTS.md` notice (`cadred`'s `write_agent_notices`), which is a signpost
-//! for a well-behaved agent and nothing more.
+//! not there. Desktop launches now add a second, complementary boundary around agent-originated
+//! child processes: `cadre-process::sandbox` runs those children under the OS sandbox. That still
+//! does not replace this authorizer: browser and relay callers, plugins, and the daemon itself use
+//! `fs.*` directly, and a child process can never constrain a request that did not start in that
+//! child. Keep both layers: the OS sandbox protects the agent process tree, while this authorizer
+//! protects the filesystem API and shared-machine access. The state directory also carries a
+//! `CLAUDE.md`/`AGENTS.md` notice (`cadred`'s `write_agent_notices`), which is a signpost for a
+//! well-behaved agent and nothing more.
 //!
 //! Refusals are decided **before any syscall**. That is what makes "outside every root"
 //! indistinguishable from "outside every root and also absent": the daemon never looked. It also

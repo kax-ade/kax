@@ -1,4 +1,4 @@
-import { EDITOR_ID, MAX_COVER_BYTES, MAX_GAMES, PLUGIN_ID, engine, folderName, inspectionKey, join, parseManifest, record, starter, starterFiles, text, type Game, type Library, type GameManifestV1, type Review, type Inspection } from "@cadre/game-library-plugin/model";
+import { EDITOR_ID, MAX_COVER_BYTES, MAX_GAMES, PLUGIN_ID, engine, folderName, inspectionKey, join, parseManifest, record, starter, starterFiles, text, visibleGames, type Game, type Library, type GameManifestV1, type Review, type Inspection } from "@cadre/game-library-plugin/model";
 import type { GameLibrarySupport } from "./bundled/api.js";
 import type { FileSystem } from "../fs/types.js";
 import { IndexedLibraryRepository, type LibraryRepository, type LibraryDocument } from "./gameLibraryStore.js";
@@ -80,11 +80,13 @@ export class GameLibraryActions {
         const kind = input.kind;
         const inspectionPath = text(input.path, 32768), inspection = await this.support.inspect(identity.machineId, inspectionPath); assert();
         const document = await this.repository.read(scope); assert();
-        let path = inspection.path, title = text(input.title ?? path.replace(/[\\/]+$/, "").split(/[\\/]/).pop()), selectedEngine = engine(inspection.candidates[0]?.engine === "unknown" ? input.engine : inspection.candidates[0]?.engine), dimension: "2d" | "3d" | undefined;
+        let path = inspection.path, title = "", selectedEngine = engine(inspection.candidates[0]?.engine === "unknown" ? input.engine : inspection.candidates[0]?.engine), dimension: "2d" | "3d" | undefined;
+        const basename = path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "Game";
         let selectedStarter: ReturnType<typeof starter> | undefined, existing: GameManifestV1 | undefined, manifest: string | undefined, notesExists = false;
         const newId = this.newId(); let gameId = newId, writes: string[];
         let displayed: Inspection = inspection;
         if (kind === "starter") {
+          title = text(input.title ?? basename);
           selectedStarter = starter(input.starter); selectedEngine = selectedStarter.startsWith("godot") ? "godot" : "web"; dimension = selectedStarter.endsWith("3d") ? "3d" : "2d";
           path = join(inspection.path, folderName(title, newId));
           existing = { version: 1, id: newId, title, engine: selectedEngine, dimension, notes: "NOTES.md", references: [], origin: { kind: "starter", starter: selectedStarter } };
@@ -98,12 +100,9 @@ export class GameLibraryActions {
           if (held && !existing) throw new Error("This listed folder no longer has its game manifest. Its identity cannot be verified; files and the retained library entry were kept.");
           if (held) { gameId = held.id; if (held.titleOverride !== false || !existing) title = held.title; }
           if (existing && document.library.games.some(game => game.id === existing!.id && game.path !== path)) throw new Error("Another folder has this game ID. Choose the original folder; copied manifests cannot share a library identity.");
-          if (existing?.origin.kind === "starter") {
-            for (const name of Object.keys(starterFiles(existing.origin.starter, existing))) {
-              if (!await this.exists(identity, join(path, name))) throw new Error(`This starter is incomplete: ${name} is missing. Its partial folder was retained.`);
-            }
-            assert();
-          }
+          // The manifest is written last at creation. Later development may replace
+          // any template file while retaining this game identity and provenance.
+          if (!existing && !held) title = text(input.title ?? basename.slice(0, 200));
           if (kind === "open" && !held) throw new Error("Add this folder to your library before opening a game chat.");
           if (held && existing && held.id !== existing.id) throw new Error("This folder's game identity changed. Its files were retained; review its manifest before reopening.");
           notesExists = await this.exists(identity, join(path, "NOTES.md")); assert();
@@ -129,6 +128,7 @@ export class GameLibraryActions {
         if (method === "default") { const path = text(input.path, 32768); const inspected = await this.support.inspect(identity.machineId, path); assert(); return update(document => { document.library.defaultDirectory = inspected.path; }); }
         if (method === "edit" || method === "cover") {
           const id = text(input.id), selected = original.library.games.find(game => game.id === id); if (!selected) throw new Error("This game is no longer listed.");
+          const presentation = method === "edit" && (input.action === "up" || input.action === "down") ? await this.present(identity, original) : undefined; assert();
           if (method === "cover") {
             if (input.remove === true) return update(document => { delete document.covers[id]; delete document.library.games.find(game => game.id === id)!.cover; });
             const bytes = context.bytes; if (!bytes || bytes.byteLength > MAX_COVER_BYTES) throw new Error("Choose a PNG, JPEG or WebP cover up to 512 KiB.");
@@ -143,7 +143,15 @@ export class GameLibraryActions {
             else if (input.action === "pin") game.pinned = !game.pinned;
             else if (input.action === "unlist") game.unlisted = true;
             else if (input.action === "restore") game.unlisted = false;
-            else if (input.action === "up" || input.action === "down") { const index = document.library.games.indexOf(game), other = index + (input.action === "up" ? -1 : 1); if (other >= 0 && other < document.library.games.length) [document.library.games[index], document.library.games[other]] = [document.library.games[other]!, game]; }
+            else if (input.action === "up" || input.action === "down") {
+              const group = visibleGames(presentation ?? document.library, typeof input.query === "string" ? input.query : "", game.unlisted).filter(candidate => candidate.pinned === game.pinned);
+              const position = group.findIndex(candidate => candidate.id === game.id);
+              const neighbor = position < 0 ? undefined : group[position + (input.action === "up" ? -1 : 1)];
+              if (neighbor) {
+                const index = document.library.games.indexOf(game), other = document.library.games.findIndex(candidate => candidate.id === neighbor.id);
+                [document.library.games[index], document.library.games[other]] = [document.library.games[other]!, game];
+              }
+            }
             else throw new Error("Unknown library edit.");
           });
         }
@@ -162,7 +170,7 @@ export class GameLibraryActions {
         if (review.kind === "open") {
           if (!this.support.draftAvailable(identity.machineId)) throw new Error("An unsent chat already exists. Finish it before opening a game chat.");
           await this.support.openReviewedDraft(identity, review.path, review.inspection.registrationRoot, `Work on the ${review.engine} game “${review.title}” in ${review.path}. Read its game notes before making changes.`, controller.signal); assert();
-          this.reviews.delete(review.token); return original.library;
+          this.reviews.delete(review.token); const library = await this.present(identity, original); assert(); return library;
         }
         if (!original.library.games.some(game => game.path === review.path) && original.library.games.length >= MAX_GAMES) throw new Error("The game library is full. Your folder was retained.");
         if (review.writes.length && original.library.operation && original.library.operation.path !== review.path) throw new Error(`Inspect the retained folder at ${original.library.operation.path} before starting another creation or adoption. Its recovery record was kept.`);

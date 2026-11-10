@@ -561,6 +561,10 @@ pub(crate) struct State {
     /// that emits the ended lifecycle runs against a `Session` the map no longer holds — it works
     /// because the closure captured the object. This is that capture, made explicit.
     pub closing: HashMap<String, Session>,
+    /// A failed adapter stop cannot become positive settlement merely because its pump vanished.
+    /// Once-only identities pre-recorded by internal durable callers.
+    pub reserved_spawn_ids: std::collections::HashSet<String>,
+    pub uncertain_stops: std::collections::HashSet<String>,
     /// **The seq a session id's next registration must start at, at the least.**
     ///
     /// A client keys a transcript on the session id and de-duplicates it on `seq`, so within one
@@ -759,6 +763,9 @@ pub(crate) struct State {
     /// one transcript. A mutex for the same reason [`State::materialising`] is one.
     pub awakening: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     pub provider_switches: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// Input and queue admissions settle before a rewind captures its durable delivery barrier.
+    pub rewind_deliveries: HashMap<String, Arc<tokio::sync::RwLock<()>>>,
+    pub file_restore_roots: HashSet<String>,
     /// Sessions whose occupying process a take-over is stopping right now. One stop per session at
     /// a time: a second `session.takeover` while the first is still waiting on the process is
     /// refused with `stopInProgress` rather than signalling it again - a second graceful request
@@ -894,6 +901,8 @@ impl State {
             me,
             sessions: OrderedMap::default(),
             closing: HashMap::new(),
+            reserved_spawn_ids: std::collections::HashSet::new(),
+            uncertain_stops: std::collections::HashSet::new(),
             seq_floor: HashMap::new(),
             summaries: OrderedMap::default(),
             deferred_mirrors: OrderedMap::default(),
@@ -931,6 +940,8 @@ impl State {
             pending_branch_seeds: HashMap::new(),
             awakening: HashMap::new(),
             provider_switches: HashMap::new(),
+            rewind_deliveries: HashMap::new(),
+            file_restore_roots: HashSet::new(),
             stopping: HashSet::new(),
             turns: HashMap::new(),
             last_broadcast_state: HashMap::new(),
@@ -1324,11 +1335,21 @@ impl State {
             || self
                 .summaries
                 .get(session_id)
+                .is_some_and(|summary| self.file_restore_busy(&summary.cwd))
+            || self
+                .summaries
+                .get(session_id)
                 .is_some_and(|s| s.suspension.is_some())
             || self
                 .session_meta
                 .get(session_id)
                 .is_some_and(|r| r.suspension.is_some())
+    }
+
+    pub(crate) fn file_restore_busy(&self, _cwd: &str) -> bool {
+        // Launch admission is global too. Refuse new inputs briefly rather than resolving
+        // arbitrary filesystem aliases while holding the session-state lock.
+        !self.file_restore_roots.is_empty()
     }
 
     pub(crate) fn is_tracked(&self, session_id: &str) -> bool {
@@ -1868,6 +1889,7 @@ impl State {
                 ..SessionOptions::default()
             },
         );
+        self.invalidate_input(session_id);
         self.sessions.insert(session_id.to_string(), session);
         if resumed.is_none() {
             // The success half of the spawn correlation. Consumed here for the same reason a refusal
@@ -1973,6 +1995,13 @@ impl State {
                                 inner: Arc::clone(&inner),
                             };
                             tokio::spawn(async move { manager.stop(&bogus).await });
+                        }
+                        if settled {
+                            crate::manager::SessionManager {
+                                inner: Arc::clone(&inner),
+                            }
+                            .checkpoint_after(&session_id)
+                            .await;
                         }
                         // Awaited, not spawned: two flushes of one session must not overlap, and
                         // the next event of the stream can wait for a send this stream's own
@@ -2657,6 +2686,7 @@ impl State {
                 &part.text,
                 message.plugin_origin.as_ref(),
                 message.client_msg_id.as_deref(),
+                message.reply_command_run_id.as_deref(),
             );
             if let Some(chars) = part.injected_chars() {
                 let reminded = index == last && reminder.is_some();
@@ -2768,12 +2798,14 @@ impl State {
         else {
             return;
         };
+        self.finish_input(message.input_delivery.as_ref(), true);
         let mut data = crate::automation::user_message_author(
             &message.user_id,
             &message.name,
             &message.text,
             message.plugin_origin.as_ref(),
             message.client_msg_id.as_deref(),
+            message.reply_command_run_id.as_deref(),
         );
         if !started_turn {
             data["steer"] = json!(true);
@@ -2858,6 +2890,7 @@ impl State {
                     text: message.text.clone(),
                     at: message.at.clone(),
                     plugin_origin: message.plugin_origin.clone(),
+                    reply_command_run_id: message.reply_command_run_id.clone(),
                     steering: message.steering.then_some(true),
                     client_msg_id: message.client_msg_id.clone(),
                 })
@@ -3049,6 +3082,7 @@ impl State {
         if known != Some(epoch) {
             return None;
         }
+        self.invalidate_input(session_id);
         // The CLI exited on its own — a human typing `/exit`, or a crash. Nothing else would retire
         // its terminal: `stop` is what disposes bridges, and a client that never calls it would be
         // left with a bridge holding subscribers for a process that is gone, and a spinner animating
@@ -3834,6 +3868,7 @@ pub(crate) fn apply_binding(
 ) {
     summary.conversation_id = Some(conversation_id.to_string());
     summary.mode = Some(binding.mode);
+    summary.profile_id.clone_from(&binding.profile_id);
     summary.model.clone_from(&binding.model);
     // The one field here whose flattening is a *security* requirement rather than a saved round
     // trip: this function runs on every spawn and every rebind, so it is what makes a session
@@ -4033,6 +4068,7 @@ pub(crate) fn discovered_summary(
         machine_id: machine_id.to_string(),
         vendor,
         cwd: cwd.to_string(),
+        profile_id: None,
         // **Supplied by the caller, and it used to be hardcoded `Running`.** Discovery knows the
         // transcript's mtime and the idle window, so it can answer this before the row is ever
         // published; hardcoding meant every discovered conversation went out live and was walked
@@ -4129,6 +4165,7 @@ pub(crate) fn spawned_summary(
         machine_id: machine_id.to_string(),
         vendor,
         cwd: cwd.to_string(),
+        profile_id: None,
         status: SessionStatus::Running,
         // Filled in by `apply_binding` a few lines after every call to this function, from the
         // binding the spawn actually produced. Left out here rather than taken as a ninth argument:

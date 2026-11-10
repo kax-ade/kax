@@ -191,12 +191,16 @@ describe("updatesFor", () => {
     )).toEqual([]);
   });
 
-  /**
-   * The catalog does not own a package it did not deliver. A bundled plugin is replaced by shipping
-   * a new app; a sideloaded one is the person's own to keep in step, and offering to overwrite it
-   * from a registry would silently take a build they chose away from them.
-   */
-  it.each(["bundled", "url", "path"] as const)("never offers an update for a %s package", (source) => {
+  it("offers an explicit registry update for a bundled package", () => {
+    expect(updatesFor([installed({ version: "1.0.0", source: "bundled" })], [entry({ version: "2.0.0" })], DAEMON)).toHaveLength(1);
+  });
+
+  it.each(["cadre.claude", "cadre.codex", "cadre.gemini"])("does not offer an external replacement for %s", (id) => {
+    const plugin = installed({ version: "1.0.0", source: "bundled" });
+    expect(updatesFor([{ ...plugin, manifest: { ...plugin.manifest, id } }], [entry({ id, version: "2.0.0" })], DAEMON)).toEqual([]);
+  });
+
+  it.each(["url", "path"] as const)("never offers an update for a %s package", (source) => {
     expect(updatesFor(
       [installed({ version: "1.0.0", source })],
       [entry({ version: "2.0.0" })],

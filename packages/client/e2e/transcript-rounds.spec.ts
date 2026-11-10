@@ -299,7 +299,10 @@ test.describe("transcript rounds", () => {
     await viewport(page).evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = 0; });
     await expect(rail.locator("[data-round-dot-active]")).toHaveCount(1);
     const first = await rail.locator("[data-round-dot]").first().getAttribute("data-round-dot");
-    expect(await rail.locator("[data-round-dot-active]").getAttribute("data-round-dot")).toBe(first);
+    // An existing marker can still describe the old scroll position until the observer runs.
+    await expect
+      .poll(async () => rail.locator("[data-round-dot-active]").getAttribute("data-round-dot"))
+      .toBe(first);
 
     // Scrolled into the fourth round, the marker has moved with the reader.
     const fourth = rounds(page).nth(3);

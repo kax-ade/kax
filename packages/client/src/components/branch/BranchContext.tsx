@@ -9,6 +9,7 @@ import type { BranchSide } from "@cadre/protocol";
 export interface BranchIntent {
   /** The transcript message id (`${sessionId}:${seq}:${partIndex}`). Absent: the latest message. */
   messageId?: string;
+  rewind?: boolean;
   side?: BranchSide;
   /** A user message's text, pre-filled as the follow-up — branching there means "edit and resend". */
   prefill?: string;
@@ -20,3 +21,6 @@ export const BranchContext = createContext<((intent: BranchIntent) => void) | un
 export function useBranchAction(): ((intent: BranchIntent) => void) | undefined {
   return useContext(BranchContext);
 }
+
+export const RewindContext = createContext<((intent: BranchIntent) => void) | undefined>(undefined);
+export function useRewindAction(): ((intent: BranchIntent) => void) | undefined { return useContext(RewindContext); }
