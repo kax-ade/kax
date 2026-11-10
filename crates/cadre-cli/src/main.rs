@@ -29,9 +29,17 @@ use std::process::ExitCode;
 use clap::Parser as _;
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    cadre_process::reply_command::dispatch_helper();
+    #[cfg(windows)]
+    cadre_process::sandbox::dispatch_helper();
     // The approval shim. Never returns.
     if cadre_cli::approve::is_exact_approval_shim_invocation(std::env::args()) {
         cadre_adapter::pty::run_approval_shim();
+    }
+
+    if let Some(code) = cadre_cli::plugin_job::dispatch(std::env::args_os()) {
+        return code;
     }
 
     // Every panic from here on prints a request to report it rather than Rust's raw message.

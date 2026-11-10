@@ -92,7 +92,13 @@ it.each([
 it("does not call old daemons that lack the explicit capability", () => {
   const h = harness({ ...READY, planReview: false }); h.start();
   expect(h.enhance).not.toHaveBeenCalled();
+  expect(h.dispatch).not.toHaveBeenCalled();
   expect(screen.getByText(/Configure Claude/)).toBeDefined();
+  fireEvent.click(screen.getByText("Send"));
+  expect(h.dispatch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Review next plan" }));
+  fireEvent.click(screen.getByText("Send"));
+  expect(h.dispatch).toHaveBeenCalledTimes(1);
 });
 
 it("aborts on unmount", () => {
@@ -101,7 +107,7 @@ it("aborts on unmount", () => {
 });
 
 
-it("retries a failed revision with the same feedback and requires fresh approval", async () => {
+it.each(["Retry", "Send"])("retries a failed revision through %s with the same feedback and fresh approval", async (action) => {
   const h = harness(); h.start(); await act(async () => h.pending.resolve());
   const revised = deferred(); h.enhance.mockReturnValueOnce(revised.promise);
   fireEvent.click(screen.getByText("Make changes"));
@@ -110,7 +116,7 @@ it("retries a failed revision with the same feedback and requires fresh approval
   await act(async () => revised.resolve(answer({ outcome: "error", error: { code: "failed", message: "network unavailable" } })));
   expect(screen.getByRole("alert").textContent).toBe("network unavailable");
   const retried = deferred(); h.enhance.mockReturnValueOnce(retried.promise);
-  fireEvent.click(screen.getByText("Retry"));
+  fireEvent.click(screen.getByText(action));
   expect(h.enhance.mock.calls[2]?.[1]).toBe(h.enhance.mock.calls[1]?.[1]);
   await act(async () => retried.resolve(answer({ text: "Test and roll back if needed." })));
   expect(h.dispatch).not.toHaveBeenCalled();

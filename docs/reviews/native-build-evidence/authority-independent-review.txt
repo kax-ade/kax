@@ -1,0 +1,7 @@
+Fresh independent Codex session; supplied inline artifacts only, no source reads or test execution.
+
+1. **P1 — `registerGameBuildProofBridge`: authority changes are sticky only in `judge.start`.** Other handlers and pending handoffs have no authority subscription or revocation latch. During `proof.play` or `host.receipt.play`’s asynchronous native call, change the viewer/project/root or revoke permission, then restore it before resolution. Every subsequent `authorized()`/`valid()` check passes, allowing the original handoff to launch and attach. The same transient change during `proof.read` permits publication. Production store notifications cannot invalidate these operations because they never subscribe.
+
+2. **P2 — `proof.frame` handler: verification creates an unchecked asynchronous gap.** The handler checks `authorized()` before `await verifyProofFrame(...)`, then returns the bytes without checking again. A viewer or registered-project change during verification therefore publishes the original authority’s image even when the change remains in effect.
+
+3. **P2 — `judge.start` handler: the final native response bypasses the cancellation latch.** After consent, the handler directly returns `binary(await runtime.call(...))`. If the viewer/project/root changes while that call is pending, the watcher aborts, but the response is still published because neither `abort.signal.aborted` nor `authorized()` is checked afterward. This also defeats sticky cancellation when authority changes and returns during that await.

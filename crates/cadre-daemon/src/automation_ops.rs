@@ -227,7 +227,11 @@ impl Inner {
         if self.with_state(|state| state.provider_suspended(&session_id)) {
             return;
         }
-        match agent.send(&text).await {
+        let input_delivery =
+            self.with_state(|state| state.begin_input(&session_id, &agent, &[None]));
+        let outcome = agent.send(&text).await;
+        self.with_state(|state| state.finish_input(input_delivery.as_ref(), outcome.is_ok()));
+        match outcome {
             Ok(()) => self.with_state(|state| {
                 // A loop's turn reads back from the transcript as a loop's, not a person's (#1133).
                 if let Some((attribution, sent_at)) = &attribution {

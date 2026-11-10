@@ -528,6 +528,46 @@ describe("installPluginHost", () => {
     return { fake, host, typed };
   }
 
+  it("binds native proof authority to the live local viewer, registered project and session workspace", () => {
+    const state = writeState({});
+    const machine = { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" };
+    state.connection = "connected";
+    state.machines = new Map([[MACHINE, machine]]);
+    state.contexts.get("local")!.machines.set(MACHINE, machine);
+    const project = { projectId: "p-1", machineId: MACHINE, name: "Game", path: "/workspace/game", vcs: { kind: "none", refKind: "branch", capabilities: { isolation: "none" as const, branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false } }, health: "ok" as const };
+    state.projects = new Map([[project.projectId, project]]);
+    const { host } = install(state);
+    try {
+      const identity = { ...IDENTITY, workspacePath: project.path, contextId: "local" };
+      const scope = () => pluginHostRuntime()!.buildProofScope!(identity);
+      const original = scope();
+      expect(original).toBeDefined();
+      state.userId = "another-local-viewer";
+      expect(scope()).not.toBe(original);
+      state.userId = LOCAL_USER;
+      state.projects!.set(project.projectId, { ...project, projectId: "p-replaced" });
+      expect(scope()).not.toBe(original);
+      state.projects!.clear();
+      expect(scope()).toBeUndefined();
+      state.projects!.set(project.projectId, project);
+      state.connection = "disconnected";
+      expect(scope()).toBeUndefined();
+      state.connection = "connected";
+      state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, cwd: "/another-checkout" });
+      expect(scope()).toBeUndefined();
+      const workerIdentity = { ...identity, workspacePath: "/another-checkout" };
+      expect(pluginHostRuntime()!.buildProofScope!(workerIdentity)).toBeUndefined();
+      expect(pluginHostRuntime()!.buildProofScope!(workerIdentity, project.path)).toBeDefined();
+      state.sessions.set(SESSION, { ...state.sessions.get(SESSION)!, cwd: project.path });
+      expect(scope()).toBe(original);
+      expect(pluginHostRuntime()!.buildProofScope!({ ...identity, machineId: "foreign" })).toBeUndefined();
+      state.active = { contextId: RELAY_CONTEXT };
+      expect(scope()).toBeUndefined();
+    } finally {
+      host.dispose();
+    }
+  });
+
   /**
    * The `open` family's wiring, from the seam outward: what a frame's call actually reaches.
    *

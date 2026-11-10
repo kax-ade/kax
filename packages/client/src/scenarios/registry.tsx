@@ -1,6 +1,9 @@
+import { PluginSleepPreventionScenario } from "./pluginSleepPrevention.js";
+import {installToolboxFixture} from "./toolboxFixture.js";
 import { installGameAssetsFixture } from "./gameAssetsFixture.js";
 import { installGameDesignFixture } from "./gameDesignFixture.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
+import { seedMemorySessions, SessionMemoryScenario } from "./sessionMemory.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
 import { pluginBridgeOpenRegistration } from "../plugins/pluginBridgeOpen.js";
 import { openPanelViewForFrame } from "../components/openPlugin.js";
@@ -21,7 +24,7 @@ import {
 import type { ArchiveContentsResponse, EnvironmentIssueMsg, MachineModel, MachineModelDefault, MachineModelHarvest, MachineModelVersion, MachinePluginStateMsg, MachineProvider, MachineProviderVersion, OrgTree, PluginCatalogEntryMsg, PluginScopeLevelMsg, OrgWorkspaceNode, ProjectInfo, SessionSummary, SessionSearchHitMsg, SlashCommand, VcsIsolation, Vendor, WorkspaceRole, WorktreeInfo, WorktreeState } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ClientCommandMsg } from "@cadre/protocol";
-import { PROTOCOL_VERSION } from "@cadre/protocol";
+import { PROTOCOL_VERSION, builtinProviderManifest } from "@cadre/protocol";
 import type { SessionEventMsg, SessionRoundSummaryMsg } from "@cadre/protocol";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -47,6 +50,8 @@ import { setPluginFrameLoaderForTest, type PluginFrameLoaderState } from "../wor
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
 import { installPluginDataFixture } from "./pluginDataFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
+import { installPhoneCheckFixture } from "./phoneCheckFixture.js";
+import { installGamePreviewFixture } from "./gamePreviewFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
 import { installPerforceFixture } from "./perforceFixture.js";
 import { installGearZeroSyncFixture } from "./gearZeroSyncFixture.js";
@@ -56,9 +61,20 @@ import { createRegistryClient } from "../plugins/registryClient.js";
 import { pluginDataRegistration, type PluginDataDeps } from "../plugins/pluginDataBridge.js";
 import type { PluginBridgeCallRequest } from "../workbench/pluginBridge.js";
 import { installGameLibraryFixture } from "./gameLibraryFixture.js";
+import { installProjectCoordinatorFixture } from "./projectCoordinatorFixture.js";
+import { installGameBuildExecutionFixture } from "./gameBuildExecutionFixture.js";
+import { installGameBuildFixture } from "./gameBuildFixture.js";
 import { installGameIdeasFixture } from "./gameIdeasFixture.js";
 import { installGearZeroAssetsFixture } from "./gearZeroAssetsFixture.js";
+import { installGearZeroAutomaticFixture } from "./gearZeroAutomaticFixture.js";
+import { PluginConfirmDialog } from "../components/PluginConfirmDialog.js";
+import { installGearZeroMessageCoinsFixture } from "./gearZeroMessageCoinsFixture.js";
 import { installThreeDPreviewerFixture, threeDPreviewerFixtureFiles } from "./threeDPreviewerFixture.js";
+import { notificationInbox } from "../notifications/inbox.js";
+import { ContextControlsContent } from "../components/transcript/ContextControls.js";
+import { replyCommandScenario } from "./replyCommands.js";
+import { ProviderAccounts } from "../components/machine/ProviderAccounts.js";
+import type { MachineProviderAccountsResultMsg } from "@cadre/protocol";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { ForkDraftPanel } from "../components/branch/ForkDraftPanel.js";
@@ -152,6 +168,7 @@ import { folderKey } from "../store/localProjects.js";
 import { startThemeBootstrap } from "../theme/bootstrap.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { startI18nBootstrap } from "../i18n/bootstrap.js";
+import type { LocaleSetting } from "../i18n/locale.js";
 import { t, type MessageKey } from "../i18n/index.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 import type { Theme } from "../theme/schema.js";
@@ -353,7 +370,7 @@ declare global {
        * the document, which is both what a newly-granted frame reads and what pushes a change to a
        * running one.
        */
-      setLocale(locale: "en" | "zh-CN"): void;
+      setLocale(locale: LocaleSetting): void;
       /**
        * Switch the layout mode, which nothing in the GUI does any more.
        *
@@ -1692,6 +1709,12 @@ function registryCatalogScenarios(): Scenario[] {
       {
         ...controller,
         readMachinePlugins: async () => ({ plugins: options.plugins, broken: [], unreadable: [], installing: [] }),
+        setMachinePluginEnabled: async (machineId, pluginId, enabled) => {
+          const plugins = (store.getState().machines.get(machineId)?.plugins ?? options.plugins)
+            .map((plugin) => plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin);
+          store.getState().setMachinePlugins(machineId, plugins);
+          return { plugins, broken: [], unreadable: [], installing: [] };
+        },
         /*
           Recorded, and answered with a roster that now contains the package -- which is what lets a
           spec assert the *outcome* of a Get rather than the call. The `installed` field is the
@@ -2902,6 +2925,7 @@ function WorkbenchBoot({
   openOutsideEdits = false,
   openGitDiff,
   openPlugin = false,
+  gearZeroGeneration = false,
 }: {
   machineId: string;
   openPath?: string;
@@ -2973,6 +2997,7 @@ function WorkbenchBoot({
    * settled: `true` is Asset Studio, or name the plugin.
    */
   openPlugin?: boolean | PluginOpenTarget;
+  gearZeroGeneration?: boolean;
 }) {
   const [ready, setReady] = useState(false);
   /** The loading marker below, so each wait can say on it what it is still waiting for. */
@@ -3447,14 +3472,19 @@ function WorkbenchBoot({
       }
       if (openPlugin) {
         const target = PLUGIN_OPEN_TARGETS[openPlugin === true ? "cadre.asset-studio" : openPlugin];
-        if (openPlugin === "cadre.game-design.assets" && store.getState().sessions.has("session-editor")) {
+        if ((openPlugin === "cadre.game-design.assets" || openPlugin === "cadre.game-design.toolbox") && store.getState().sessions.has("session-editor")) {
           const { openPlugin: openCatalogue } = await import("../components/openPlugin.js");
-          await openCatalogue({store},{pluginId:"cadre.game-design",contributionId:"cadre.game-design.assets",title:"Game Assets"},
+          await openCatalogue({store},{pluginId:"cadre.game-design",contributionId:openPlugin,title:target.title},
             {machineId:WORKBENCH_PROJECT.machineId,workspacePath:WORKBENCH_PROJECT.path,sessionId:"session-editor"},{contextId:store.getState().active.contextId});
         } else if (openPlugin === "cadre.gear-zero-assets") {
           const { openPlugin: openAssets } = await import("../components/openPlugin.js");
           await openAssets({ store }, { pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", title: target.title },
-            { machineId: WORKBENCH_PROJECT.machineId, ...(store.getState().projects.size ? { workspacePath: WORKBENCH_PROJECT.path } : {}) });
+            { machineId: WORKBENCH_PROJECT.machineId, ...(gearZeroGeneration ? { sessionId: store.getState().activeSessionId ?? "session-editor" } : store.getState().projects.size ? { workspacePath: WORKBENCH_PROJECT.path } : {}) });
+        } else if (openPlugin === "cadre.phone-check") {
+          const { openPlugin: openCheck } = await import("../components/openPlugin.js");
+          const outcome = await openCheck({ store }, { pluginId: "cadre.phone-check", contributionId: "cadre.phone-check.editor", title: target.title },
+            { machineId: WORKBENCH_PROJECT.machineId, ...(store.getState().sessions.has("session-editor") ? { sessionId: "session-editor" } : { workspacePath: WORKBENCH_PROJECT.path }) });
+          if (outcome !== "opened") throw new Error(`Phone Check did not open: ${JSON.stringify(outcome)}`);
         } else if (openPlugin === "gear-zero-delivery") {
           // Delivery is reached from a downloaded task, not offered in the store.
           const { openPlugin: openDelivery } = await import("../components/openPlugin.js");
@@ -4100,6 +4130,7 @@ function workbenchScenario(
     uiStudioEnabled?: boolean;
     /** With `pluginEnabled`, turn cadre.3d-previewer on too, answered by its in-page model fixture. */
     pbrEnabled?: boolean;
+    modelActionsEnabled?: boolean;
     /**
      * With `pluginEnabled`, report the client-owned panel fixture too: one Summary-card section and
      * one right-panel view. It is the only package here that exercises the two panel kinds, because
@@ -4118,16 +4149,25 @@ function workbenchScenario(
      * being seen (#1103).
      */
     corePluginEnabled?: boolean;
+    phoneCheckEnabled?: boolean;
+    gamePreviewEnabled?: boolean;
+    gamePreviewUnsupported?: boolean;
     godotPlayEnabled?: boolean;
     /** Enable the Perforce plugin and answer its service in the page (`perforceFixture.ts`). */
     perforceEnabled?: boolean;
     gearZeroSyncEnabled?: boolean;
     gearZeroHelpEnabled?: boolean;
     gearZeroAssetsEnabled?: boolean;
+    gearZeroMessageCoins?: boolean;
     gameIdeasEnabled?: boolean;
     gameLibraryEnabled?: boolean;
+    gameBuildEnabled?: boolean;
     gameDesignEnabled?: boolean;
+    toolboxEnabled?: boolean;
     gameAssetsEnabled?: boolean;
+    gearZeroGeneration?: boolean;
+    gameBuildExecutionEnabled?: boolean;
+    projectCoordinatorEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -4219,11 +4259,15 @@ function workbenchScenario(
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "cadre.zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "cadre.ui-studio")
         || (options.pbrEnabled === true && plugin.manifest.id === "cadre.3d-previewer")
+        || (options.phoneCheckEnabled === true && plugin.manifest.id === "cadre.phone-check")
+        || (options.gamePreviewEnabled === true && plugin.manifest.id === "cadre.game-preview")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
-        || ((options.gameDesignEnabled === true || options.gameAssetsEnabled === true) && plugin.manifest.id === "cadre.game-design")
+        || ((options.gameDesignEnabled === true || options.gameAssetsEnabled === true || options.toolboxEnabled === true) && plugin.manifest.id === "cadre.game-design")
         || (options.gameLibraryEnabled === true && plugin.manifest.id === "cadre.game-library")
+        || (options.projectCoordinatorEnabled === true && plugin.manifest.id === "cadre.project-coordinator")
+        || (options.gameBuildEnabled === true && plugin.manifest.id === "cadre.game-build")
         || (options.gameIdeasEnabled === true && plugin.manifest.id === "cadre.game-ideas")
         || (options.gearZeroAssetsEnabled === true && plugin.manifest.id === "cadre.gear-zero-assets")
         || (options.gitPanelEnabled === true && plugin.manifest.id === "cadre.git-panel")
@@ -4248,14 +4292,21 @@ function workbenchScenario(
     if (options.corePluginEnabled === true) installPluginDataFixture(store);
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
-    if (options.pbrEnabled) installThreeDPreviewerFixture(store);
+    if (options.pbrEnabled) installThreeDPreviewerFixture(store, options.modelActionsEnabled);
+    if (options.phoneCheckEnabled) installPhoneCheckFixture();
+    if (options.gamePreviewEnabled) installGamePreviewFixture(options.gamePreviewUnsupported);
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
     if (options.gearZeroAssetsEnabled) installGearZeroAssetsFixture();
+    if (options.gearZeroMessageCoins) installGearZeroMessageCoinsFixture();
     if (options.gameDesignEnabled) installGameDesignFixture();
     if (options.gameAssetsEnabled) installGameAssetsFixture(store, controller);
+    if (options.toolboxEnabled) installToolboxFixture(store,controller);
     if (options.gameLibraryEnabled) installGameLibraryFixture(store);
     if (options.gameIdeasEnabled) installGameIdeasFixture(store);
+    if (options.gameBuildEnabled) installGameBuildFixture(store);
+    if (options.gameBuildExecutionEnabled) installGameBuildExecutionFixture();
+    if (options.projectCoordinatorEnabled) installProjectCoordinatorFixture();
     if (options.perforceEnabled === true) {
       installPerforceFixture();
       // Offered only when installed; `seedPluginRoster` has already written the set on this path.
@@ -4673,7 +4724,7 @@ function workbenchScenario(
     {
       [EDITOR_MARKDOWN_IMAGE_PATH]: markdownFixturePng(),
       ...(options.cjkLinkTranscript ? cjkLinkFiles().binary : {}),
-      ...(options.pbrEnabled ? threeDPreviewerFixtureFiles(EDITOR_CWD) : {}),
+      ...(options.pbrEnabled ? threeDPreviewerFixtureFiles(EDITOR_CWD, options.modelActionsEnabled) : {}),
     },
   );
   return (
@@ -4722,6 +4773,7 @@ function workbenchScenario(
             searchQuery={options.searchQuery}
             workspacePage={options.workspacePage}
             openPlugin={options.openPlugin}
+            gearZeroGeneration={options.gearZeroGeneration}
           />
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
             <App />
@@ -5674,9 +5726,9 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 
 /** Which editor plugin `openPlugin` opens: the menu item's action key and the frame's title. */
 const PLUGIN_OPEN_TARGETS = {
-  "cadre.game-design.assets": { action: "cadre.game-design:cadre.game-design.assets", title: "Game Assets", openTitle: "Game Assets" },
-  "cadre.game-design": { action: "cadre.game-design:cadre.game-design.editor", title: "Game Design", openTitle: "Game Design" },
-  "cadre.game-library": { action: "cadre.game-library:cadre.game-library.editor", title: "Game Library", openTitle: "Game Library" },
+  "cadre.phone-check": { action: "cadre.phone-check:cadre.phone-check.editor", title: "Phone Check" },
+  "cadre.game-preview": { action: "cadre.game-preview:cadre.game-preview.editor", title: "Game Preview" },
+  "cadre.game-build": { action: "cadre.game-build:cadre.game-build.editor", title: "Game Build", openTitle: "Game Build" },
   "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
   "cadre.gear-zero-assets": { action: "cadre.gear-zero-assets:cadre.gear-zero-assets.editor", title: "Asset Library" },
   "cadre.godot-play": { action: "cadre.godot-play:cadre.godot-play.editor", title: "Godot Play" },
@@ -7177,6 +7229,8 @@ function homeScenario(
     /** `missing`: no Node runs on this machine, so the Node step is the one offered. Located by default. */
     node?: "located" | "missing";
     tutorial?: QuickSetupTarget;
+    /** Windows sandbox management without touching this machine's runtime. */
+    sandbox?: boolean;
     /** UI Studio enabled with no Godot path set, and what the daemon's Godot search found (#1384). */
     godotDetected?: string[];
     /** What `machine.environment.check` finds (#1380). A fix removes its issue, as a re-check would. */
@@ -7285,12 +7339,19 @@ function homeScenario(
       return runtime;
     },
   };
+  let sandboxReady = true;
   const daemon = scenarioDaemon(
     setup.daemonState === "running"
       ? daemonRunning("app", true)
       : { state: "stopped", url: DAEMON_URL, canStart: true },
+    setup.sandbox ? {
+      sandbox: async () => ({ enabled: true, ready: sandboxReady, runtime: "C:/Program Files/Cadre/runtime/cli.js" }),
+      setupSandbox: async () => { recordDaemonCall("sandbox.setup"); sandboxReady = true; },
+      uninstallSandbox: async () => { recordDaemonCall("sandbox.uninstall"); sandboxReady = false; },
+    } : {},
   );
-  return renderComponent(store, scenarioController, setup.tutorial ? <QuickSetupHost target={setup.tutorial} onExit={async () => {}} /> : <LocalHomePage />, daemon);
+  const content = setup.tutorial ? <QuickSetupHost target={setup.tutorial} onExit={async () => {}} /> : <LocalHomePage />;
+  return renderComponent(store, scenarioController, setup.sandbox ? <PlatformProvider value={{ ...scenarioPlatform(), localDaemon: daemon }}>{content}</PlatformProvider> : content, daemon);
 }
 
 function recoveryDeviceOptions(prefix: string, count: number): RecoveryDeviceOption[] {
@@ -9095,6 +9156,8 @@ function renderUpdateScenario(update: ReturnType<typeof scriptedUpdate>) {
 }
 
 export const SCENARIOS: Scenario[] = [
+ {id:"toolbox-execution-chat",title:"Toolbox execution",description:"Fake provider calls through real Toolbox host intent and callback controls.",render(){return workbenchScenario({themeMode:"light",layoutMode:"buddy",pluginEnabled:true,toolboxEnabled:true,gearZeroAssetsEnabled:true,openPlugin:"cadre.game-design.toolbox"});}},
+ {id:"toolbox-chat",title:"Toolbox",description:"Bound service discovery, durable drafts and immutable result versions.",render(){return workbenchScenario({themeMode:"light",layoutMode:"buddy",pluginEnabled:true,toolboxEnabled:true,openPlugin:"cadre.game-design.toolbox"});}},
   {id:"game-assets-chat",title:"Game Assets in a chat",description:"Bound unsent composer insertion through the product host bridge.",render(){return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.game-design.assets"});}},
   ...(["dark", "light"] as const).map(themeMode => ({
     id: `game-assets-${themeMode}`, title: `Game Assets ${themeMode}`,
@@ -9115,11 +9178,111 @@ export const SCENARIOS: Scenario[] = [
       noSession: true, noProject: true, openPlugin: "cadre.game-library" }); },
   })),
   ...(["dark", "light"] as const).map(themeMode => ({
+    id: `project-coordinator-${themeMode}`, title: `Project Coordinator ${themeMode}`,
+    description: "Product coordinator frame, host permissions and preserved results with deterministic daemon replies.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, projectCoordinatorEnabled: true,
+      openPlugin: "cadre.project-coordinator" }); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `coordinated-build-${themeMode}`, title: `Coordinated build execution ${themeMode}`,
+    description: "Real execution frame and host confirmation with explicit daemon reply doubles; no native build runs.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameBuildEnabled: true,
+      gameBuildExecutionEnabled: true, openPlugin: "coordinated-build" }); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `game-build-${themeMode}`, title: `Game Build library ${themeMode}`,
+    description: "Real Game Build frame, actions and durable library with explicit host custody and packaged-skill doubles.",
+    render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameBuildEnabled: true,
+      noSession: true, noProject: true, openPlugin: "cadre.game-build" }); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
     id: `game-ideas-${themeMode}`, title: `Projectless Game Ideas ${themeMode}`,
     description: "Product frame, bridge and durable IndexedDB with explicit model and machine-file doubles.",
     render() { return workbenchScenario({ themeMode, layoutMode: "buddy", pluginEnabled: true, gameIdeasEnabled: true,
       noSession: true, noProject: true, openPlugin: "cadre.game-ideas" }); },
   })),
+  {
+    id: "notification-inbox",
+    title: "Notification inbox",
+    description: "Waiting requests, an unfinished plan, background work and read activity in the workspace rail.",
+    render() {
+      const { store, controller } = createScenarioContext({ localOnly: true });
+      const sessionId = "inbox-garden";
+      seedMachines(store, [MACHINES[0]]);
+      seedSession(store, claudeSession(sessionId, "/projects/garden", { name: "Garden workshop", machineId: MACHINES[0].machineId }), { active: false });
+      seedTranscript(store, sessionId, [
+        { kind: "agent_question", data: { requestId: "garden-q", questions: [{ id: "flower", prompt: "Which flowers should grow beside the pond?", kind: "select", options: [], allowOther: true }], allowNotes: true } },
+        { kind: "permission_request", data: { requestId: "garden-p", tool: "Bash" } },
+        { kind: "plan", data: { entries: [{ content: "Add the pond and flower beds", status: "in_progress", priority: "medium" }] } },
+        { kind: "tool_call", data: { toolCallId: "garden-c", name: "mcp__cadre__assets__generate" } },
+        { kind: "tool_result", data: { toolCallId: "garden-c", output: { id: "garden-art", status: "running", label: "Paint the water lilies" } } },
+      ]);
+      const inbox = notificationInbox(store);
+      inbox.activity({ id: "garden-done", kind: "done", title: "Finished: Garden workshop", body: "The paths are ready to explore." }, { contextId: "local", sessionId });
+      inbox.activity({ id: "garden-missing", kind: "error", title: "Stopped: Earlier sketch", body: "This session is no longer available." }, { contextId: "local", sessionId: "missing-session" });
+      installStreamHook(store, sessionId);
+      return renderComponent(store, controller, <div className="flex h-full gap-6 p-3"><WorkspaceRail onOpenSettings={() => {}} /><main className="flex flex-1 flex-col justify-center gap-3 p-8"><h1 className="font-display text-2xl">Garden workshop</h1><p className="text-sm text-muted-foreground">The garden is taking shape. Check notifications for questions and background work.</p></main></div>);
+    },
+  },
+  {
+    id: "session-context-controls-popover",
+    title: "Session context controls popover",
+    description: "Live composer controls read capabilities, refresh limits and request compaction.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-claude", roundsTranscriptSample());
+      const send = mock.send.bind(mock);
+      mock.send = (command) => {
+        send(command);
+        if (command.type !== "session.context") return;
+        queueMicrotask(() => mock.emit({
+          type: "session.context.result", requestId: command.requestId, sessionId: command.sessionId,
+          ok: true, canCompact: true, canReadQuota: true,
+          ...(command.action === "quota" ? { quota: { measuredAt: new Date().toISOString(), available: true,
+            windows: [{ id: "5h", minutes: 300, usedPercent: 37 }] } } : {}),
+        }));
+      };
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-context-controls",
+    title: "Context and provider limits",
+    description: "Explicit compaction, measured 5-hour/weekly limits, unknown usage and a stale reading.",
+    startsWorkbench: false,
+    render() { return <div className="mx-auto my-10 w-80 rounded-md border border-border bg-background p-4 text-foreground"><ContextControlsContent writable busy={false} request={async (action) => ({
+      type: "session.context.result", requestId: "scenario-context", sessionId: "scenario-session", ok: true, canCompact: true, canReadQuota: true,
+      ...(action === "quota" ? { quota: { measuredAt: new Date(Date.now() - 90_000).toISOString(), available: true, windows: [
+        { id: "5h", minutes: 300, usedPercent: 37, resetsAt: new Date(Date.now() + 3_600_000).toISOString() },
+        { id: "week", minutes: 10_080 },
+      ] } } : {}),
+    })} /></div>; },
+  },
+  {
+    id:"reply-commands-transcript", title:"Reply commands in the live transcript", description:"The completed assistant message supplies execution context to its fences.",
+    render() {
+      const {store,controller,mock} = createScenarioContext({localOnly:true});
+      const sid = "reply-command-transcript";
+      const streaming = new URLSearchParams(location.search).get("streaming") === "1";
+      seedMachines(store,[{...MACHINES[0],pathStyle:"posix"}]);
+      seedSession(store,claudeSession(sid,"/workspace/cadre",{machineId:MACHINES[0].machineId,mode:"sdk",lastSeq:2}),{active:true});
+      seedTranscript(store,sid,[
+        {kind:"user_message",data:{userId:"u-1",name:"Ann",text:"Show me a command."}},
+        {kind:"assistant_text",data:{text:"Run this when ready:\n\n```sh\nprintf hello\n```"}},
+        {kind:"state_update",data:streaming ? {state:"running"} : {state:"idle",stopReason:"end_turn"}},
+      ]);
+      const send = mock.send.bind(mock);
+      mock.send = (command) => {
+        send(command);
+        if (command.type === "reply.command.run") queueMicrotask(() => {
+          mock.emit({type:"reply.command.state",run:{...command,terminalId:"reply-terminal",cwd:"/workspace/cadre",status:"exited",exitCode:0}});
+          mock.emit({type:"shell.snapshot",terminalId:"reply-terminal",dataB64:btoa("hello"),cols:100,rows:30} as never);
+        });
+      };
+      return renderComponent(store,controller,<SessionPanel sessionId={sid} />);
+    },
+  },
+  { id: "reply-commands", title: "Run commands from replies", description: "Explicit execution, folded output, stop and a shared command terminal.", render() { const {store,controller} = createScenarioContext({localOnly:true}); return replyCommandScenario(store,controller); } },
   {
     id: "plugin-sidebar-isolation",
     title: "Plugin checkout isolation",
@@ -9771,6 +9934,16 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "session-memory",
+    title: "Session Memory",
+    description: "Open, close and revisit long conversations through the real pane lifecycle.",
+    render() {
+      const { store, controller, mock } = createScenarioContext();
+      seedMemorySessions(store, mock);
+      return renderComponent(store, controller, <SessionMemoryScenario />);
+    },
+  },
+  {
     id: "session-transcript",
     title: "Session Transcript",
     description: "A running Claude session with transcript and composer.",
@@ -10216,7 +10389,7 @@ export const SCENARIOS: Scenario[] = [
     title: "Session - fixed gutters across empty, short and long conversations",
     description: "Switch between conversations without changing the transcript or composer column.",
     render() {
-      const { store, controller } = createScenarioContext();
+      const { store, controller, mock } = createScenarioContext();
       const ids = ["empty", "short", "long"].map((kind) => seedActiveTranscript(store, `gutter-${kind}`,
         kind === "empty" ? [] : [
           { kind: "user_message", data: { text: "Check the column edges." } },
@@ -10224,6 +10397,17 @@ export const SCENARIOS: Scenario[] = [
             Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1}: a longer answer with the same column edges.`).join("\n\n") } },
           { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
         ]));
+      // The fixture daemon keeps history after a pane releases its client-side payloads.
+      const history = new Map(ids.map((id) => [id, store.getState().transcripts.get(id) ?? []]));
+      const send = mock.send.bind(mock);
+      mock.send = (command) => {
+        send(command);
+        if (command.type === "session.history" && history.has(command.sessionId)) {
+          queueMicrotask(() => mock.emit({ type: "session.history.result", requestId: command.requestId,
+            sessionId: command.sessionId, machineId: command.machineId,
+            events: history.get(command.sessionId)!, hasMore: false }));
+        }
+      };
       function Switcher() {
         const [selected, select] = useState(0);
         return <div className="flex h-full min-h-0 flex-col">
@@ -12494,6 +12678,15 @@ export const SCENARIOS: Scenario[] = [
    * `recovery-config` is: the seams that decide which of the three row states appears are props, and
    * the modal (correctly) passes none.
    */
+  ...(["light", "dark"] as const).map(themeMode => ({
+    id: `settings-gear-zero-automatic-${themeMode}`, title: `Gear Zero automatic spending ${themeMode}`, description: "Production Account settings and mandatory financial dialog with an explicit native policy double.",
+    render() {
+      const {store,controller}=createScenarioContext({themeMode,localOnly:true});
+      store.getState().setMachines([MACHINES[0]],"local");
+      installGearZeroAutomaticFixture();
+      return renderComponent(store,controller,<PlatformProvider value={{...scenarioPlatform(),kind:"tauri",hasLocalDaemon:true}}><SettingsModal open initialSection="account" onClose={()=>{}}/><PluginConfirmDialog/></PlatformProvider>);
+    },
+  })),
   {
     id: "settings-account-local",
     title: "Settings - Local profile",
@@ -14421,6 +14614,42 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "machine-provider-accounts",
+    title: "Coding-provider accounts and quota",
+    description: "Private account defaults, explicit alternate selection, stale usage and reported resets. Existing chats retain their login.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      const a = "00000000-0000-4000-8000-000000000001";
+      const b = "00000000-0000-4000-8000-000000000002";
+      let snapshot: MachineProviderAccountsResultMsg = {
+        type: "machine.providerAccounts.result", machineId: "machine-studio", requestId: "fixture", revision: "1",
+        accounts: [
+          { id: a, name: "Work", vendor: "codex", retired: false, sealed: true, loginPending: false,
+            lastQuota: { measuredAt: new Date(Date.now() - 600_000).toISOString(), available: true, windows: [
+              { id: "five-hour", label: "Five hours", usedPercent: 100, resetsAt: "2026-11-06T05:00:00Z" },
+              { id: "weekly", label: "Weekly", usedPercent: 72, resetsAt: "2026-11-09T00:00:00Z" },
+            ] } },
+          { id: b, name: "Personal", vendor: "codex", retired: false, sealed: false, loginPending: false,
+            lastQuota: { measuredAt: new Date(Date.now() - 600_000).toISOString(), available: false, windows: [] } },
+        ], selected: [{ vendor: "codex", accountId: a }],
+      };
+      return renderComponent(store, { ...controller,
+        readMachineProviderAccounts: async () => snapshot,
+        selectMachineProviderAccount: async (_machineId, vendor, accountId) => {
+          snapshot = { ...snapshot, selected: [{ vendor, ...(accountId === undefined ? {} : { accountId }) }] }; return snapshot;
+        },
+        createMachineProviderAccount: async (_machineId, vendor, name) => {
+          snapshot = { ...snapshot, accounts: [...snapshot.accounts, { id: "00000000-0000-4000-8000-000000000003", name, vendor, sealed: false, retired: false, loginPending: false }] }; return snapshot;
+        },
+        retireMachineProviderAccount: async (_machineId, vendor, id) => {
+          snapshot = { ...snapshot, accounts: snapshot.accounts.map((account) => account.id === id ? { ...account, retired: true } : account), selected: snapshot.selected.map((selection) => selection.accountId === id ? { vendor } : selection) }; return snapshot;
+        },
+        refreshMachineProviderAccountQuota: async () => { throw new Error("Quota unavailable: no running CADRE chat for this account"); },
+      }, <div className="mx-auto max-w-3xl p-6"><ProviderAccounts machineId="machine-studio" machineName="Studio" vendor="codex" /></div>);
+    },
+  },
+  {
     id: "machine-settings-providers-file",
     title: "Machine Settings — the file option",
     description:
@@ -14748,6 +14977,28 @@ export const SCENARIOS: Scenario[] = [
         },
         <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />,
       );
+    },
+  },
+  {
+    id: "session-provider-plugin-disabled",
+    title: "Session - provider plugin disabled",
+    description: "Saved CADRE history stays readable while the provider and composer are disabled.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      store.getState().setMachinePlugins("machine-studio", [{ manifest: builtinProviderManifest("claude"), enabled: false }], true);
+      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "machine-settings-providers-plugin-disabled",
+    title: "Machine settings - disabled provider plugin",
+    description: "A disabled provider offers one status line and an Enable button.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      store.getState().setMachinePlugins("machine-studio", [{ manifest: builtinProviderManifest("claude"), enabled: false }], true);
+      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("providers", "claude")} />);
     },
   },
   {
@@ -16711,6 +16962,29 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
     },
   },
+  ...["wide", "narrow", "uncertain", "uncertain-light"].map((size) => ({
+    id: `rewind-draft-${size}`,
+    title: `Recovered rewind draft (${size})`,
+    description: "Frozen prior conversation, editable prompt, separately sent later inputs, and optional file restoration recorded separately.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: size === "uncertain-light" ? "light" : "dark" });
+      const sessionId = seedActiveTranscript(store);
+      const source = store.getState().sessions.get(sessionId)!;
+      const at = { space: "history" as const, seq: 42, side: "user" as const };
+      const seed = { text: "Earlier conversation\n\nYou: Review the migration plan.\nAssistant: The migration should preserve the existing asset IDs and validate each imported level before saving it.",
+        turns: 1, omittedTurns: 0, truncated: false, sourceVendor: source.vendor };
+      store.getState().setForkDraft("fork:rewind-scenario", { contextId: store.getState().active.contextId,
+        source, vendor: source.vendor, text: "Revise the migration plan to keep old asset IDs.", seed, events: [],
+        ...(size.startsWith("uncertain") ? { sessionId: "rewind-target", uncertain: true, clientMsgId: "uncertain-input" } : {}),
+        rewind: { requestId: "rewind-scenario", at, inputIndex: 0, recovery: { at, seed,
+          prompt: { text: "Revise the migration plan.", attachments: [], name: "Scenario User" },
+          followUps: [{ text: "Also include validation for imported levels.", attachments: [], name: "Scenario User" },
+            { text: "Keep the existing test fixtures.", attachments: [], name: "Scenario User" }],
+          files: "unavailable", retainedQueueCount: 0 } } });
+      const panel = <ForkDraftPanel id="fork:rewind-scenario" />;
+      return size === "narrow" ? renderPane(store, controller, panel) : renderComponent(store, controller, panel);
+    },
+  })),
   {
     id: "provider-fork-draft-narrow",
     title: "Provider fork in a narrow pane",
@@ -17710,6 +17984,10 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "buddy-model-actions", title: "3D model actions", description: "Existing 3D renderer with explicit action mapping and retained model versions. File-service replies are scenario doubles.",
+    render() { return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,pbrEnabled:true,modelActionsEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.3d-previewer"}); },
+  },
+  {
     id: "buddy-3d-previewer-open",
     title: "Buddy - cadre.3d-previewer animation gallery",
     description: "Three original animated models: an orbital engine, neon robot, and prismatic mechanical flower, with clip selection and playback controls.",
@@ -17738,6 +18016,14 @@ export const SCENARIOS: Scenario[] = [
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroHelpEnabled: true, noSession: true, openPlugin: "cadre.gear-zero-help" }); },
   },
   ...(["dark", "light"] as const).map(themeMode => ({
+    id: `buddy-gear-zero-generation-${themeMode}`, title: `Gear Zero chat generation ${themeMode}`, description: "Actual chat editor/frame/host confirmation with explicitly doubled native journal and billing.",
+    render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,gearZeroGeneration:true,openPlugin:"cadre.gear-zero-assets"}); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
+    id: `buddy-gear-zero-message-coins-${themeMode}`, title: `Message coins ${themeMode}`, description: "Production composer and owner review dialog, with explicit native receipt and billing doubles.",
+    render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,gearZeroMessageCoins:true}); },
+  })),
+  ...(["dark", "light"] as const).map(themeMode => ({
     id: `buddy-gear-zero-assets-${themeMode}`, title: `Gear Zero Assets ${themeMode}`, description: "Real library frame, bridge and animated renderer with explicit cloud/file doubles.",
     render() { return workbenchScenario({themeMode,layoutMode:"buddy",pluginEnabled:true,gearZeroAssetsEnabled:true,noSession:true,openPlugin:"cadre.gear-zero-assets"}); },
   })),
@@ -17754,6 +18040,30 @@ export const SCENARIOS: Scenario[] = [
     title: "Gear Zero Sync - private staged version",
     description: "Real plugin frame and bridge with a daemon double. Actual uploads are tested only in staging.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroSyncEnabled: true, noSession: true, openPlugin: "cadre.gear-zero-sync" }); },
+  },
+  {
+    id: "buddy-phone-check-report",
+    title: "Phone Check · saved desktop report",
+    description: "Project-scope desktop simulation report; Chrome service is a browser fixture.",
+    render() { return workbenchScenario({themeMode: "dark", layoutMode: "buddy", noSession: true, pluginEnabled: true, phoneCheckEnabled: true, openPlugin: "cadre.phone-check"}); },
+  },
+  {
+    id: "buddy-phone-check",
+    title: "Phone Check · desktop simulation",
+    description: "A persisted desktop performance report, its limits and an explicit agent fix request. Chrome service is a fixture.",
+    render() { return workbenchScenario({themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, phoneCheckEnabled: true, openPlugin: "cadre.phone-check"}); },
+  },
+  {
+    id: "buddy-game-preview",
+    title: "Game Preview · frozen build controls",
+    description: "Packaged optional frame with explicit daemon/native test doubles.",
+    render() { return workbenchScenario({themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, noSession: true, gamePreviewEnabled: true, openPlugin: "cadre.game-preview"}); },
+  },
+  {
+    id: "buddy-game-preview-unsupported",
+    title: "Game Preview · unavailable desktop",
+    description: "Truthful local Mac requirement in the optional preview frame.",
+    render() { return workbenchScenario({themeMode: "light", layoutMode: "buddy", pluginEnabled: true, noSession: true, gamePreviewEnabled: true, gamePreviewUnsupported: true, openPlugin: "cadre.game-preview"}); },
   },
   {
     id: "buddy-godot-play",
@@ -19487,6 +19797,16 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "quick-setup-sandbox",
+    title: "Quick setup - Windows sandbox",
+    description: "Manage the shared Windows sandbox with a removal confirmation.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      store.getState().setQuickSetup({ version: 1, state: "pending", lastPage: "engine" });
+      return homeScenario(store, controller, { daemonState: "stopped", capabilities: [], tutorial: "full", sandbox: true });
+    },
+  },
+  {
     id: "quick-setup-runtime",
     title: "Quick setup - Runtime",
     description: "One runtime task, with a missing Node.js executable.",
@@ -20204,6 +20524,13 @@ export const SCENARIOS: Scenario[] = [
     },
   },
 ];
+
+SCENARIOS.push({
+  id: "plugin-sleep-prevention",
+  title: "Unreal Build - sleep prevention unavailable",
+  description: "An active build warns that the machine may sleep; cancellation settles the existing run.",
+  render: () => <PluginSleepPreventionScenario />,
+});
 
 export const SCENARIO_IDS = SCENARIOS.map((scenario) => scenario.id);
 

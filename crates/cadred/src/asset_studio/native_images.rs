@@ -160,7 +160,7 @@ impl NativeImages {
             let mut wire = Wire::new(transport);
             let ready = wire.handshake().await?;
             return Ok(
-                json!({"ready":true,"provider":"codex-chatgpt","plan":ready["account"]["planType"],"notice":NOTICE}),
+                json!({"ready":true,"provider":"codex-chatgpt","plan":ready["account"]["planType"],"notice":NOTICE,"accountRevision":digest(&serde_json::to_vec(&ready["account"]).unwrap()),"accountLabel":ready["account"]["email"]}),
             );
         }
         let _guard = self.gate.lock().await;
@@ -173,6 +173,7 @@ impl NativeImages {
             return Ok(json!({"jobs":jobs,"notice":NOTICE}));
         }
         if method == "nativeImages.start" {
+            crate::toolbox_custody::check(Path::new(workspace), &params)?;
             if params["confirmed"] != true {
                 return Err(StudioError::new("USAGE_CONFIRMATION_REQUIRED", NOTICE));
             }
@@ -214,6 +215,17 @@ impl NativeImages {
                     };
                     let bytes = files::read(&root, relative, files::MAX_IMAGE)?;
                     files::png(&bytes)?;
+                    if params
+                        .get("expectedReferenceSha256")
+                        .is_some_and(|expected| {
+                            expected.as_str() != Some(crate::gear_zero_api::digest(&bytes).as_str())
+                        })
+                    {
+                        return Err(StudioError::recoverable(
+                            "REFERENCE_CHANGED",
+                            "The reviewed native image reference changed.",
+                        ));
+                    }
                     Some(bytes)
                 } else {
                     None
@@ -265,6 +277,7 @@ impl NativeImages {
                     .send_replace(true);
             }
             let this = Arc::clone(self);
+            let expected_account = params.get("expectedAccountRevision").cloned();
             let cancellation = cancelled.clone();
             tokio::spawn(async move {
                 let work = async {
@@ -281,7 +294,15 @@ impl NativeImages {
                         .map_err(files::io)?;
                     let transport = this.launcher.launch(&scratch)?;
                     let mut wire = Wire::new(transport);
-                    wire.handshake().await?;
+                    let account = wire.handshake().await?;
+                    if expected_account.as_ref().is_some_and(|expected| {
+                        expected.as_str()
+                            != Some(
+                                digest(&serde_json::to_vec(&account["account"]).unwrap()).as_str(),
+                            )
+                    }) {
+                        return Err(StudioError::recoverable("ACCOUNT_CHANGED", "The reviewed native Codex subscription changed. No image turn was started."));
+                    }
                     if !supervisor.admits(generation) {
                         return Err(StudioError::recoverable(
                             "CANCELLED",

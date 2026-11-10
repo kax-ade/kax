@@ -1,0 +1,22 @@
+[
+  {
+    "check": "clippy-final",
+    "exit": 0,
+    "seconds": 24.97
+  },
+  {
+    "check": "fmt-final",
+    "exit": 0,
+    "seconds": 1.65
+  },
+  {
+    "check": "targeted-final",
+    "exit": 0,
+    "seconds": 137.12
+  },
+  {
+    "check": "cli-build",
+    "exit": 0,
+    "seconds": 27.62
+  }
+]

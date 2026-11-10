@@ -1,0 +1,3 @@
+Fresh independent Codex session; supplied inline artifacts only, no source reads or test execution.
+
+- **P2 — `gameBuildProofBridge.ts`, `host.receipt.play`: `valid()` / `item.guard`**: The retained watcher tracks the original `proof.play` identity, while adoption additionally checks the preview identity’s writability only at snapshots. When the handoff selects a different session, that session can lose and regain write permission during `await runtime.call(..., "run.receipt", ...)` without invalidating the original guard. Adoption then attaches the native run and returns success across that transient revocation.

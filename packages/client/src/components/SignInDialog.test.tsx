@@ -106,6 +106,34 @@ async function signIn(): Promise<void> {
  */
 const OFFICIAL = "https://official.test";
 
+it("carries the browser-approved key into enrollment and shows a passwordless recovery code", async () => {
+ let approvedKey = "";
+ const fetchImpl: typeof fetch = async (input, init) => {
+  const path = new URL(String(input)).pathname;
+  if (path === "/auth/device/start") approvedKey = JSON.parse(String(init?.body)).devicePublicKey;
+  const bodies: Record<string, unknown> = {
+   "/version": { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" },
+   "/auth/config": { emailVerificationRequired: false, localLoginEnabled: false, clerkEnabled: true },
+   "/auth/challenge": { challengeId: "proof", nonce: Buffer.alloc(32, 7).toString("base64") },
+   "/auth/device/start": { deviceCode: "device-secret", userCode: "ABCD1234", verificationUrl: OFFICIAL+"/device?user_code=ABCD1234", interval: 1, expiresAt: new Date(Date.now()+60000).toISOString() },
+   "/auth/device/poll": { status: "ok", token: "tok", refreshToken: "rt", userId: "u1", deviceId: "d1" },
+  };
+  if (!(path in bodies)) throw new Error("unexpected request: "+path);
+  return new Response(JSON.stringify(bodies[path]));
+ };
+ const deps = enrolmentDeps();
+ const openExternal = vi.fn(async () => {});
+ const { onPersist } = renderDialog({ officialRelayUrl: OFFICIAL, fetchImpl, enrolmentDeps: deps }, { ...webPlatform, openExternal });
+ fireEvent.click(await screen.findByRole("button", { name: "Continue with AlayaLab account" }));
+ await waitFor(() => expect(onPersist).toHaveBeenCalled(), { timeout: 3000 });
+ expect(openExternal).toHaveBeenCalledWith(OFFICIAL+"/device?user_code=ABCD1234");
+ expect(approvedKey).not.toBe("");
+ expect(vi.mocked(deps.registerDevice).mock.calls[0]?.[2].publicKey).toBe(approvedKey);
+ expect(onPersist.mock.calls[0]?.[0].publicKey).toBe(approvedKey);
+ expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeTruthy();
+ expect(deps.adoptPasswordWrap).not.toHaveBeenCalled();
+});
+
 describe("SignInDialog relay choice", () => {
   it("opens on the official relay's own sign-in, with no chooser in front of it", async () => {
     renderDialog({ officialRelayUrl: OFFICIAL });

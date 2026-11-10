@@ -310,7 +310,7 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
       */}
       <SessionModeBadge session={session} />
       {session.suspension !== undefined ? <span role="status" className="shrink-0 text-xs text-muted-foreground"
-        title={t("session.providerFork.suspended")}>{t("session.providerFork.suspendedLabel")}</span> : null}
+        title={t(session.suspension.reason === "rewound" ? "session.rewind.suspended" : "session.providerFork.suspended")}>{t("session.providerFork.suspendedLabel")}</span> : null}
       <BranchedFrom session={session} />
       {isVcs && worktree ? (
         <span className="min-w-0 max-w-[16rem] truncate font-mono text-xs text-muted-foreground" title={`${project.vcs.refKind} ${worktree.ref}`}>

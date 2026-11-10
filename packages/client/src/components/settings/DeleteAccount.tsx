@@ -7,6 +7,8 @@ import { useController, useSessionState } from "../../react/context.js";
 import type { JoinedServer } from "../../store/context.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
+import { ExternalLink } from "lucide-react";
+import { usePlatform } from "../../platform/context.js";
 
 /**
  * Delete this membership's account on its relay (#747).
@@ -47,6 +49,7 @@ type Stage = { kind: "idle" } | { kind: "confirm" } | { kind: "blocked"; workspa
 
 export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAccount, onDeleted }: DeleteAccountProps) {
   const t = useT();
+  const platform = usePlatform();
   const controller = useController();
   const removeServer = useSessionState((s) => s.removeServer);
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
@@ -154,6 +157,13 @@ export function DeleteAccount({ server, token, fetchImpl, deleteImpl = deleteAcc
               onChange={(event) => setPassword(event.target.value)}
             />
           </label>
+          <Button type="button" size="sm" variant="link" onClick={() => {
+            void platform.openExternal(new URL("/account", server.relayUrl).href)
+              .catch((err: unknown) => setProblem(describeRelayError(err)));
+          }}>
+            <ExternalLink size={14} aria-hidden />
+            {t("settings.deleteAccount.openBrowser")}
+          </Button>
           <div className="flex gap-2">
             <Button
               type="submit"

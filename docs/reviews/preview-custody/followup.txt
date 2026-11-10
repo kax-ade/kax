@@ -1,0 +1,9 @@
+I found two confirmed defects.
+
+1. **P1 — `run.poll` can mutate and reply after disconnect, disable, or permission loss.**
+   In `crates/cadred/src/web_preview/router.rs`, `Router::answer`’s `"run.poll"` arm awaits `self.check_source(&run)`, then immediately returns the snapshot. `check_source` can await a blocking job and set `run.stale` after the request’s `Admission` has been cancelled. There is no post-await `admission.check()`, generation check, or pinned-context reauthorization. A disconnected or revoked owner can therefore still mutate `stale` and receive a successful poll result. Recheck admission and authorization after `check_source`, and prevent stale publication when cancellation is observed.
+
+2. **P1 — `run.start` has an authorization gap across `StaticPreview::start`.**
+   In `Router::answer`, the pinned context is authorized after capture, but `StaticPreview::start(capture).await` runs afterward. The code then checks only admission and generation before inserting the run. If role, session workspace, or pinned-root authorization changes during that await, the preview can still be inserted. Reauthorize the pinned root/context after `StaticPreview::start` and before publication, stopping the newly created preview on failure.
+
+The supplied evidence supports the existing mutex ordering, synchronous admission registration, and unbound native-caller cancellation behavior; I found no additional confirmed defect in those areas.

@@ -16,6 +16,18 @@ import type { TFunction } from "i18next";
  * - **Its own catalog.** Importing the client's would ship ~400 desktop strings to a login page.
  */
 const en = {
+ clerk: {
+  continue: "Continue with AlayaLab account",
+  loading: "Checking sign-in...",
+  unavailable: "Sign-in is unavailable right now. Try again in a moment.",
+  failed: "Sign-in did not finish. Please try again.",
+  conflict: "An existing relay account uses this email. Ask the relay operator to link your AlayaLab account.",
+  retry: "Try again",
+  confirmDeletion: "Confirm with AlayaLab account",
+  confirming: "Opening account confirmation...",
+  confirmationRequired: "Confirm with your AlayaLab account before deleting this account.",
+  accountMismatch: "That AlayaLab account belongs to a different CADRE account. Confirm with the account you are deleting.",
+ },
   app: {
     title: "cadre",
     tagline: "Sign in to approve devices or manage your relay account.",
@@ -168,6 +180,18 @@ const en = {
 /** Annotated `typeof en` for the same reason the client's zh barrel is: a missing key is a
  * typecheck failure rather than a silent English fallback. */
 const zhCN: typeof en = {
+ clerk: {
+  continue: "使用 AlayaLab 账号继续",
+  loading: "正在检查登录...",
+  unavailable: "登录暂时不可用，请稍后重试。",
+  failed: "登录未完成，请重试。",
+  conflict: "已有中继账号使用此邮箱，请联系中继管理员绑定 AlayaLab 账号。",
+  retry: "重试",
+  confirmDeletion: "使用 AlayaLab 账号确认",
+  confirming: "正在打开账号确认...",
+  confirmationRequired: "删除此账号前，请使用你的 AlayaLab 账号确认。",
+  accountMismatch: "该 AlayaLab 账号属于另一个 CADRE 账号，请使用要删除的账号确认。",
+ },
   app: {
     // Not translated: the product name is a proper noun.
     title: "cadre",

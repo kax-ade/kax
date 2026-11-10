@@ -24,6 +24,7 @@ const METHODS: &[&str] = &[
     "project.list",
     "directory.resolve",
     "scene.list",
+    "values.read",
     "run.start",
     "run.stop",
     "run.poll",
@@ -239,6 +240,14 @@ impl Router {
                     .await
                     .map_err(|_| internal())?
             }
+            "values.read" => {
+                let project_id = text(&params, "projectId")?.to_owned();
+                Ok(
+                    tokio::task::spawn_blocking(move || projects::values(&root, &project_id))
+                        .await
+                        .map_err(|_| internal())??,
+                )
+            }
             "run.start" => {
                 let project_id = text(&params, "projectId")?;
                 let project = projects::project(&root, project_id)?;
@@ -437,7 +446,7 @@ impl crate::plugins::ServicePlugin for Router {
     fn writes(&self, method: &str) -> Option<bool> {
         METHODS.contains(&method).then_some(!matches!(
             method,
-            "status" | "project.list" | "scene.list" | "directory.resolve"
+            "status" | "project.list" | "scene.list" | "values.read" | "directory.resolve"
         ))
     }
 }

@@ -43,6 +43,8 @@ pub const CONTRIBUTIONS: [&str; 2] = [
 
 /// The verbs the service implements, and which of them spend disk, credit or history.
 pub const METHODS: &[&str] = &[
+    "sprite.targets",
+    "sprite.import",
     "nativeImages.readiness",
     "nativeImages.start",
     "nativeImages.list",
@@ -82,6 +84,7 @@ pub const METHODS: &[&str] = &[
     "download",
 ];
 const WRITE_METHODS: &[&str] = &[
+    "sprite.import",
     "nativeImages.readiness",
     "nativeImages.start",
     "nativeImages.cancel",
@@ -432,17 +435,29 @@ impl Router {
         params: serde_json::Value,
         blob: Vec<u8>,
     ) -> StudioResult<ServiceReply> {
+        crate::toolbox_custody::check(Path::new(&caller.workspace.root), &params)?;
         let config = StudioConfig::read(&self.inner.state_dir);
-        let secret = hands_credential(op)
-            .then(|| self.inner.credentials.resolve(&config.credential_profile))
-            .flatten();
-        let present = secret.is_some()
-            || self
-                .inner
-                .credentials
-                .resolve(&config.credential_profile)
-                .is_some();
-        let body = serde_json::json!({ "config": config.for_service(present), "params": params });
+        let configured_secret = self.inner.credentials.resolve(&config.credential_profile);
+        let secret = if hands_credential(op) {
+            configured_secret.clone()
+        } else {
+            None
+        };
+        let mut service_config = config.for_service(configured_secret.is_some());
+        let revision = crate::gear_zero_api::digest(
+            &serde_json::to_vec(&(config, configured_secret.as_deref().map(str::trim))).unwrap(),
+        );
+        if params
+            .get("expectedProviderRevision")
+            .is_some_and(|expected| expected.as_str() != Some(revision.as_str()))
+        {
+            return Err(StudioError::recoverable(
+                "PROVIDER_CHANGED",
+                "The configured image provider or credential changed. Review the request again.",
+            ));
+        }
+        service_config["providerRevision"] = serde_json::json!(revision);
+        let body = serde_json::json!({"config":service_config,"params":params});
         self.inner
             .supervisor
             .call(
@@ -752,7 +767,10 @@ mod tests {
             .iter()
             .filter(|m| access_of(m) == FsAccess::Write)
             .count();
-        assert_eq!(writes, 21);
+        assert_eq!(writes, 22);
+        assert_eq!(access_of("sprite.targets"), FsAccess::Read);
+        assert_eq!(access_of("sprite.import"), FsAccess::Write);
+        assert!(!hands_credential("sprite.import"));
         assert_eq!(access_of("nativeImages.start"), FsAccess::Write);
         assert_eq!(access_of("nativeImages.read"), FsAccess::Read);
         assert_eq!(access_of("nativeImages.place"), FsAccess::Write);
