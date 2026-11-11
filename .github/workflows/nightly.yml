@@ -197,7 +197,7 @@ jobs:
     defaults:
       run:
         working-directory: crates
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command "& '{0}'"
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -207,7 +207,7 @@ jobs:
       # Git for Windows is installed, but its Bash directory need not be on a service's PATH.
       - name: Add Git for Windows Bash to PATH
         working-directory: ${{ github.workspace }}
-        shell: powershell
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command "& '{0}'"
         run: |
           $gitRoot = Split-Path (Split-Path (Get-Command git.exe -ErrorAction Stop).Source -Parent) -Parent
           $candidates = @((Join-Path $gitRoot 'bin/bash.exe'), (Join-Path $gitRoot '../bin/bash.exe'))

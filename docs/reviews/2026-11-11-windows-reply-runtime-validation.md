@@ -36,3 +36,8 @@ no `pwsh`, and the runner reported the configured workspace
 the built-in Windows PowerShell executable explicitly. If the configured workspace remains invalid,
 that is a runner registration/path failure requiring host maintenance or a hosted Windows runner;
 it is not product test evidence.
+
+The next retry reached the corrected `D:\actions-runner` workspace but the runner's PowerShell
+execution policy rejected every Actions temporary script. The job now invokes Windows PowerShell
+with `-ExecutionPolicy Bypass` for its own workflow scripts. This changes only the runner shell
+bootstrap; it does not change the product sandbox or command policy.
