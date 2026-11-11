@@ -17,6 +17,17 @@ fn powershell() -> String {
     format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe")
 }
 
+fn normalize_windows_path(value: &str) -> String {
+    let value = value
+        .split('\x1b')
+        .next()
+        .unwrap_or(value)
+        .trim()
+        .trim_matches(['\"', '\'']);
+    let value = value.strip_prefix(r"\\?\").unwrap_or(value);
+    value.replace('/', "\\").to_ascii_lowercase()
+}
+
 fn quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "''"))
 }
@@ -85,7 +96,15 @@ async fn powershell_preserves_exact_text_exit_code_cwd_and_final_output_after_a_
     let text = run.text();
     assert!(text.contains("quotes & | > % ! 雪"), "{text}");
     assert!(text.contains("FINAL-DRAIN-MARKER"));
-    assert!(text.contains(&format!("cwd:{}", dir.path().display())));
+    let actual_cwd = text
+        .lines()
+        .find_map(|line| line.split_once("cwd:").map(|(_, path)| path))
+        .unwrap_or_else(|| panic!("missing cwd marker: {text}"));
+    assert_eq!(
+        normalize_windows_path(actual_cwd),
+        normalize_windows_path(&dir.path().to_string_lossy()),
+        "PowerShell reported a different bound working directory: {text}"
+    );
     // A completed command must not become paused again while the console is being closed.
     assert!(!run.handle.channel().pause());
 }

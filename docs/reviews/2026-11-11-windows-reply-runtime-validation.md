@@ -41,3 +41,11 @@ The next retry reached the corrected `D:\actions-runner` workspace but the runne
 execution policy rejected every Actions temporary script. The job now invokes Windows PowerShell
 with `-ExecutionPolicy Bypass` for its own workflow scripts. This changes only the runner shell
 bootstrap; it does not change the product sandbox or command policy.
+
+Run `43073859021` then completed the explicit Windows reply target with **12 passed / 0 failed** in
+11.60 seconds. The target included the real ConPTY service, PowerShell input/resize, exact output and
+cwd, Stop, parent death and descendant cleanup cases. The surrounding workspace job stayed red from
+unrelated cadred warning/Clippy failures and the macOS job also stayed red; those results do not
+invalidate the separately green G02 target step. The target's cwd assertion now compares normalized
+Windows paths and prints the captured line on a mismatch, covering runner-specific temporary path
+representations.
