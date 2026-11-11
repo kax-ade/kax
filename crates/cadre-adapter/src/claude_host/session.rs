@@ -303,6 +303,8 @@ const MAX_TRACKED_TURNS: usize = 256;
 
 #[derive(Debug, Default)]
 struct TurnState {
+    /// Local commands have trailing results but never open conversation turns.
+    compactions: Vec<String>,
     /// The uuids of messages sent whose `result` has not arrived, oldest first.
     open: Vec<String>,
     /// Messages that were open when an interrupt was requested, whose `result` has not arrived.
@@ -333,6 +335,37 @@ fn bounded<T>(list: &mut Vec<T>, echoes: bool) {
 }
 
 impl Turns {
+    fn compacting(&self, uuid: &str) {
+        self.with(|state| {
+            state.compactions.push(uuid.to_string());
+            bounded(&mut state.compactions, state.echoes);
+        });
+    }
+
+    fn compaction_result(&self, message: &Value) -> bool {
+        if message.get("type").and_then(Value::as_str) != Some("result") {
+            return false;
+        }
+        let uuids: Vec<&str> = message
+            .get("user_message_uuids")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .chain(message.get("user_message_uuid").and_then(Value::as_str))
+            .collect();
+        self.with(|state| {
+            let local = !uuids.is_empty()
+                && uuids
+                    .iter()
+                    .all(|uuid| state.compactions.iter().any(|known| known == uuid));
+            state
+                .compactions
+                .retain(|known| !uuids.contains(&known.as_str()));
+            local
+        })
+    }
+
     fn with<T>(&self, f: impl FnOnce(&mut TurnState) -> T) -> T {
         f(&mut self
             .0
@@ -377,6 +410,7 @@ impl Turns {
     fn unsent(&self, uuid: &str, sent_since_interrupt: bool) {
         self.with(|state| {
             state.open.retain(|open| open != uuid);
+            state.compactions.retain(|open| open != uuid);
             for turn in &mut state.interrupted {
                 if turn.superseded_by.as_deref() == Some(uuid) {
                     turn.superseded_by = None;
@@ -597,6 +631,9 @@ impl VendorBypass {
 }
 
 pub struct ClaudeHostSession {
+    context_compaction: AtomicBool,
+    pending_compaction: Arc<AtomicBool>,
+    input_operation: tokio::sync::Mutex<()>,
     client: Arc<JsonRpcClient>,
     vendor_exit: tokio::sync::watch::Receiver<bool>,
     /// See [`VendorBypass`]. Shared with the handlers, which read it for `gate_disabled_report`.
@@ -670,6 +707,8 @@ impl ClaudeHostSession {
         let context_usage: Arc<Mutex<crate::claude::usage::ContextUsage>> = Arc::default();
         let turns: Arc<Turns> = Arc::default();
         let on_result = Arc::clone(&turns);
+        let pending_compaction = Arc::new(AtomicBool::new(false));
+        let on_compaction = Arc::clone(&pending_compaction);
         let bypass: Arc<VendorBypass> = Arc::default();
         let on_init = Arc::clone(&bypass);
         let steers: Arc<Steers> = Arc::default();
@@ -688,6 +727,17 @@ impl ClaudeHostSession {
             on_notification: Box::new(move |method, params| match method {
                 EVENT => {
                     if let Some(message) = params.get("message") {
+                        // A compact_result is the vendor's terminal outcome for the local command.
+                        // Ordinary results must not release a newer compaction reservation.
+                        if message["type"] == "system"
+                            && message["subtype"] == "status"
+                            && matches!(
+                                message["compact_result"].as_str(),
+                                Some("success" | "failed")
+                            )
+                        {
+                            on_compaction.store(false, Ordering::SeqCst);
+                        }
                         on_steers.observe_init(message);
                         observe_native_id(&on_native_id, message);
                         /*
@@ -699,6 +749,9 @@ impl ClaudeHostSession {
                             if let Some(delivered) = on_steers.replayed(message, &on_result) {
                                 event_sink.push(delivered);
                             }
+                            return;
+                        }
+                        if on_result.compaction_result(message) {
                             return;
                         }
                         // Every event this frame makes carries the mark, so the daemon keeps or
@@ -820,6 +873,9 @@ impl ClaudeHostSession {
 
         (
             Self {
+                context_compaction: AtomicBool::new(false),
+                pending_compaction,
+                input_operation: tokio::sync::Mutex::new(()),
                 client,
                 vendor_exit,
                 pending,
@@ -897,6 +953,98 @@ impl ClaudeHostSession {
         Ok(outcome)
     }
 
+    pub(super) fn observe_context_controls(&self, init: &Value) {
+        self.context_compaction.store(
+            crate::commands::claude_commands_from_initialize(init)
+                .iter()
+                .any(|command| command.name == "compact"),
+            Ordering::SeqCst,
+        );
+    }
+
+    async fn submit_input(
+        &self,
+        text: &str,
+        compact: bool,
+        authorized: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), AdapterError> {
+        let _operation = self.input_operation.lock().await;
+        let _steer_gate = if compact {
+            Some(self.steers.gate.lock().await)
+        } else {
+            None
+        };
+        if !authorized() {
+            return Err(AdapterError::Other(
+                "context operation is no longer authorized".into(),
+            ));
+        }
+        if self.pending_compaction.load(Ordering::SeqCst) {
+            return Err(AdapterError::Other(
+                "context compaction is still in progress".into(),
+            ));
+        }
+        if !compact && text.split_whitespace().next() == Some("/compact") {
+            return Err(AdapterError::Other(
+                "use the explicit compaction control".into(),
+            ));
+        }
+        if compact {
+            if !self.can_compact() {
+                return Err(AdapterError::Other(
+                    "this Claude build cannot apply that compaction command".into(),
+                ));
+            }
+            if !self.steers.pending().is_empty() || !self.turns.running().is_empty() {
+                return Err(AdapterError::Other(
+                    "wait for the current turn before compacting".into(),
+                ));
+            }
+        }
+
+        let uuid = uuid::Uuid::new_v4().to_string();
+        let previous = if compact {
+            self.turns.compacting(&uuid);
+            self.pending_compaction.store(true, Ordering::SeqCst);
+            None
+        } else {
+            Some(self.turns.sending(&uuid))
+        };
+        let request = self
+            .client
+            .request(INPUT, json!({ "text": text, "uuid": uuid }));
+        let reply = if compact {
+            match tokio::time::timeout(std::time::Duration::from_secs(30), request).await {
+                Ok(reply) => reply,
+                Err(_) => {
+                    return Err(AdapterError::Other(
+                        "Claude did not acknowledge compaction within 30 s; wait for its transcript outcome or restart the session".into(),
+                    ));
+                }
+            }
+        } else {
+            request.await
+        };
+        let refused = match reply {
+            Err(error) => error,
+            Ok(reply) if reply.get("accepted").and_then(Value::as_bool) == Some(false) => reply
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("the Claude host did not accept the message")
+                .to_string(),
+            Ok(_) => return Ok(()),
+        };
+        if let Some(previous) = previous {
+            self.turns.unsent(&uuid, previous);
+        }
+        if compact {
+            self.turns
+                .with(|state| state.compactions.retain(|open| open != &uuid));
+            self.pending_compaction.store(false, Ordering::SeqCst);
+        }
+        Err(AdapterError::Other(refused))
+    }
+
     async fn send_input(&self, mut input: Value) -> Result<(), AdapterError> {
         // A fresh uuid per message, which the CLI echoes on the `result` of the turn it starts — the
         // one way to tell an interrupted turn's late `result` from this turn's. Recorded before the
@@ -933,6 +1081,44 @@ impl ClaudeHostSession {
 
 #[async_trait]
 impl AgentSession for ClaudeHostSession {
+    fn can_compact(&self) -> bool {
+        self.context_compaction.load(Ordering::SeqCst)
+    }
+
+    fn can_read_quota(&self) -> bool {
+        true
+    }
+
+    async fn compact(&self) -> Result<(), AdapterError> {
+        self.compact_authorized(&|| true).await
+    }
+
+    async fn compact_authorized(
+        &self,
+        authorized: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<(), AdapterError> {
+        if !self.can_compact() {
+            return Err(AdapterError::Other(
+                "this Claude build does not advertise context compaction".into(),
+            ));
+        }
+        self.submit_input("/compact", true, authorized).await
+    }
+
+    async fn read_quota(&self) -> Result<cadre_protocol::generated::ProviderQuota, AdapterError> {
+        let value = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            self.control(
+                "getUsage",
+                json!({"control":"getUsage"}),
+                "read provider quota",
+            ),
+        )
+        .await
+        .map_err(|_| AdapterError::Other("Claude did not report quota within 15 s".into()))??;
+        crate::provider_quota::claude(&value).map_err(AdapterError::Other)
+    }
+
     /// **The id the transcript is filed under (#1476).** Missing from this driver since the port to
     /// the SDK host, so the daemon never knew which file was its own chat's: it could not claim it
     /// from discovery (the chat was listed twice), could not file its `artifact` row, and a history
@@ -945,7 +1131,7 @@ impl AgentSession for ClaudeHostSession {
     }
 
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
-        self.send_input(json!({ "text": text })).await
+        self.submit_input(text, false, &|| true).await
     }
 
     async fn send_pngs(&self, text: &str, images: &[&[u8]]) -> Result<(), AdapterError> {

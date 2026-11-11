@@ -225,6 +225,7 @@ fn to_adapter_options(opts: dm::SpawnOptions) -> ad::SpawnOptions {
         // Set by `BridgedAdapter::start` alone, for the computer-use server it injects.
         auto_allowed_tools: std::collections::BTreeMap::new(),
         replaces_vendor_computer_use: false,
+        isolated_provider_account: false,
     }
 }
 

@@ -270,6 +270,13 @@ pub fn validate(bytes: &[u8]) -> StudioResult<()> {
     Ok(())
 }
 
+#[cfg(not(unix))]
+pub fn validate(_bytes: &[u8]) -> StudioResult<()> {
+    Err(error(
+        "Blender model validation currently requires the macOS/Linux Blender service.",
+    ))
+}
+
 /// Every component opens relative to a held directory, refusing symlinks and special files.
 #[cfg(unix)]
 pub fn snapshot(root: &Path, relative: &str) -> StudioResult<Vec<u8>> {

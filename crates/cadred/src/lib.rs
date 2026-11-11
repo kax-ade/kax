@@ -405,6 +405,7 @@ mod build_stamp_tests {
 }
 
 mod blender_tools;
+mod game_export;
 pub mod scene_assets;
 
 mod toolbox_custody;

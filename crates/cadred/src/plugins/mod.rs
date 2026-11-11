@@ -813,6 +813,16 @@ pub trait ServicePlugin: Send + Sync {
         self.handle_authorized(call, ctx, generation)
     }
 
+    /// Handle a router-owned cancellation before the generic pending-call path.
+    /// Routers that do not own cancellable work have no action to take.
+    fn handle_owned_cancellation(
+        &self,
+        _call: &PluginCall,
+        _ctx: &dyn cadre_fs::ReplyContext,
+    ) -> bool {
+        false
+    }
+
     /// The `plugin.error` a call gets when it is not routed at all -- the plugin is off, or the call
     /// named another machine. Per plugin because each router builds its own envelope.
     fn refuse(&self, ctx: &dyn cadre_fs::ReplyContext, call: &PluginCall, message: &str);

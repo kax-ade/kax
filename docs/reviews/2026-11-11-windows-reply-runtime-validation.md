@@ -19,3 +19,13 @@ capability is implemented.
 The first post-change run must be green before treating the validation gap as closed. A red run is
 evidence about the actual Windows host or the current source and must be recorded with its job URL;
 cross-compilation and browser fixtures are insufficient evidence.
+
+The first Windows run of PR #1701 reached the explicit target but was blocked by a pre-existing
+main-branch integration gap: `ClaudeHostSession::observe_context_controls` was called from the
+adapter without the Claude session implementation. The fix restores the advertised Claude context
+capability tracking and bounded compaction/quota path, registers the cross-platform game-export
+module, supplies the Windows Blender refusal, restores the generic owned-cancellation hook, and
+updates stale default constructions. After these repairs, the local Windows host ran the actual
+reply-command target with **12 passed / 0 failed** in 11.62 seconds. The daemon context-control
+target also passed **5 / 5**. The remote Windows job must still rerun on the new commit before the
+validation gap is considered closed.
