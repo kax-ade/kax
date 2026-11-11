@@ -41,6 +41,8 @@ pub struct CommandParts {
 }
 
 static SETTINGS_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static SCRATCH_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+const SCRATCH_RETENTION: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Policy {
@@ -51,6 +53,7 @@ pub struct Policy {
     pub deny_write: Vec<PathBuf>,
     pub allowed_domains: Vec<String>,
     pub forward_env: Vec<String>,
+    scratch_dir: Option<PathBuf>,
 }
 
 impl Policy {
@@ -58,6 +61,7 @@ impl Policy {
     pub fn for_cwd(cwd: Option<&Path>) -> Self {
         let state_dirs = state_dirs();
         let cwd = cwd.map(security_path);
+        let scratch_dir = sandbox_scratch_dir();
         let cwd_in_worktree = cwd_in_worktree(cwd.as_deref(), &state_dirs);
         let mut deny_read = credential_paths();
         deny_read.extend(state_dirs.iter().cloned());
@@ -85,10 +89,10 @@ impl Policy {
             deny_write,
             allowed_domains: configured_domains(),
             forward_env: Vec::new(),
+            scratch_dir: Some(scratch_dir.clone()),
         };
-        let temp = security_path(&std::env::temp_dir());
-        if !policy.allow_write.iter().any(|path| path == &temp) {
-            policy.allow_write.push(temp);
+        if !policy.allow_write.iter().any(|path| path == &scratch_dir) {
+            policy.allow_write.push(scratch_dir);
         }
         policy
     }
@@ -283,18 +287,18 @@ fn windows_readiness(runtime: &Path) -> (bool, Option<String>) {
     let user_ready = value["user"]["user"]["exists"].as_bool().unwrap_or(false)
         && value["user"]["cred_present"].as_bool().unwrap_or(false);
     let wfp = value["wfp"]["state"].as_str().unwrap_or("unknown");
-    if user_ready && matches!(wfp, "installed" | "cannot-read") {
-        return (
-            true,
-            (wfp == "cannot-read").then_some(
-                "Windows sandbox account is ready; WFP status requires elevation to inspect".into(),
-            ),
-        );
+    if sandbox_network_ready(user_ready, wfp) {
+        return (true, None);
     }
     (
         false,
         Some("Windows sandbox setup is required; use `cadre sandbox setup` once".into()),
     )
+}
+
+#[cfg(any(windows, test))]
+fn sandbox_network_ready(user_ready: bool, wfp_state: &str) -> bool {
+    user_ready && wfp_state == "installed"
 }
 
 #[cfg(not(windows))]
@@ -338,6 +342,14 @@ pub fn command_parts(program: impl AsRef<OsStr>, policy: Policy) -> Result<Comma
         &policy,
     )?;
     let mut policy = policy;
+    let scratch_dir = policy
+        .scratch_dir
+        .clone()
+        .unwrap_or_else(sandbox_scratch_dir);
+    if !policy.allow_write.iter().any(|path| path == &scratch_dir) {
+        policy.allow_write.push(scratch_dir.clone());
+    }
+    ensure_private_scratch_dir(&scratch_dir).map_err(|err| err.to_string())?;
     #[cfg(windows)]
     policy.allow_read.push(security_path(&broker));
     let program = Path::new(program.as_ref());
@@ -444,6 +456,108 @@ fn sandbox_settings_dir() -> PathBuf {
             security_path(&std::env::temp_dir())
                 .join(format!("cadre-sandbox-{}", std::process::id()))
         })
+}
+
+fn sandbox_scratch_dir() -> PathBuf {
+    let sequence = SCRATCH_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    absolute_location(&std::env::temp_dir().join(format!(
+        "cadre-sandbox-{}-{now}-{sequence}",
+        std::process::id()
+    )))
+}
+
+fn ensure_private_scratch_dir(dir: &Path) -> Result<(), io::Error> {
+    if let Some(parent) = dir.parent() {
+        cleanup_stale_scratch_dirs(parent);
+    }
+    match std::fs::symlink_metadata(dir) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "sandbox scratch directory already exists: {}",
+                    dir.display()
+                ),
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    std::fs::create_dir(dir)?;
+    #[cfg(unix)]
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+fn cleanup_stale_scratch_dirs(parent: &Path) {
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(SCRATCH_RETENTION)
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = path.file_name().and_then(|name| name.to_str());
+        if !name.is_some_and(|name| name.starts_with("cadre-sandbox-")) {
+            continue;
+        }
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        let old = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .map(|modified| modified < cutoff)
+            .unwrap_or(false);
+        if !old {
+            continue;
+        }
+        let Some(pid) = name
+            .and_then(|name| name.strip_prefix("cadre-sandbox-"))
+            .and_then(|name| name.split('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if process_is_running(pid) {
+            continue;
+        }
+        if metadata.file_type().is_symlink() {
+            let _ = std::fs::remove_file(path);
+        } else if metadata.is_dir() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+fn process_is_running(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    let pid = pid.to_string();
+    #[cfg(windows)]
+    let output = crate::command("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+        .output();
+    #[cfg(unix)]
+    let output = crate::command("ps")
+        .args(["-p", &pid, "-o", "pid="])
+        .output();
+    match output {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+            .split_whitespace()
+            .any(|value| value == pid),
+        // Unix `ps` uses an empty-stderr nonzero status for a confirmed missing PID. Any
+        // diagnostic means that liveness is unknown and cleanup must preserve the directory.
+        Ok(output) if output.stderr.is_empty() => false,
+        Ok(_) => true,
+        Err(_) => true,
+    }
 }
 
 fn ensure_private_dir(dir: &Path) -> Result<(), io::Error> {
@@ -910,6 +1024,52 @@ mod tests {
         assert!(policy.deny_read.iter().any(|path| path.ends_with(".ssh")));
         assert!(policy.deny_write.iter().any(|path| path.ends_with(".ssh")));
         assert!(!configured_domains().is_empty());
+    }
+
+    #[test]
+    fn the_sandbox_uses_a_private_scratch_root_instead_of_global_temp() {
+        let value = Policy::for_cwd(None).settings();
+        let writes = value["filesystem"]["allowWrite"].as_array().unwrap();
+        let temp = super::security_path(&std::env::temp_dir());
+        assert!(writes.iter().any(|path| {
+            path.as_str()
+                .is_some_and(|path| path.contains("cadre-sandbox-"))
+        }));
+        assert!(!writes
+            .iter()
+            .any(|path| path == temp.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn scratch_root_creation_rejects_existing_paths_and_substitutions() {
+        let root = test_root("scratch-root");
+        let existing = root.join("existing");
+        std::fs::create_dir(&existing).unwrap();
+        assert!(super::ensure_private_scratch_dir(&existing).is_err());
+        let target = root.join("target");
+        std::fs::create_dir(&target).unwrap();
+        let link = root.join("link");
+        directory_link(&target, &link);
+        assert!(super::ensure_private_scratch_dir(&link).is_err());
+        let fresh = root.join("fresh");
+        super::ensure_private_scratch_dir(&fresh).unwrap();
+        assert!(fresh.is_dir());
+        assert!(super::ensure_private_scratch_dir(&fresh).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn scratch_cleanup_liveness_distinguishes_current_and_dead_processes() {
+        assert!(super::process_is_running(std::process::id()));
+        assert!(!super::process_is_running(4_000_000));
+    }
+
+    #[test]
+    fn unreadable_network_filter_state_never_reports_sandbox_ready() {
+        assert!(super::sandbox_network_ready(true, "installed"));
+        assert!(!super::sandbox_network_ready(true, "cannot-read"));
+        assert!(!super::sandbox_network_ready(true, "unknown"));
+        assert!(!super::sandbox_network_ready(false, "installed"));
     }
 
     #[test]
