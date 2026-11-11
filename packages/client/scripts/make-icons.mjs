@@ -21,7 +21,8 @@ import { copyFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
+export { tauriIcon } from "./tauri-icon.mjs";
+import { tauriIcon as runTauriIcon } from "./tauri-icon.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const packageDir = join(here, "..");
@@ -33,15 +34,7 @@ export const MASTER = join(tauri, "app-icon.svg");
  * very Node, so neither pnpm nor a shell has to be found (see `pnpm-command.mjs` for why that is
  * not a given on Windows).
  */
-export function tauriIcon(args, master = MASTER) {
-  const cli = createRequire(import.meta.url).resolve("@tauri-apps/cli/tauri.js");
-  const result = spawnSync(process.execPath, [cli, "icon", master, ...args], {
-    cwd: packageDir,
-    stdio: ["ignore", "ignore", "inherit"],
-  });
-  if (result.error !== undefined) throw result.error;
-  if (result.status !== 0) throw new Error(`tauri icon exited with ${result.status}`);
-}
+export function tauriIcon(args, master = MASTER) { return runTauriIcon(args, master); }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const work = mkdtempSync(join(tmpdir(), "cadre-icons-"));

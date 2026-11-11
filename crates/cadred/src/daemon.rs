@@ -41,7 +41,7 @@ use cadre_transport::{TransportServer, TransportServerOptions};
 
 #[cfg(test)]
 use crate::adapters::create_adapter_registry;
-use crate::adapters::create_adapter_registry_with;
+use crate::adapters::create_adapter_registry_with_accounts;
 use crate::host::DaemonHost;
 use crate::paths::Binding;
 
@@ -363,6 +363,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // shares. See `adapters::create_adapter_registry_with` and `providers::ProvidersStore::session_env`.
     crate::boot::enter(boot, "building the adapter registry");
     let providers = Arc::new(crate::providers::ProvidersStore::new(state_dir.clone()));
+    let provider_accounts = Arc::new(crate::provider_accounts::ProviderAccounts::new(
+        state_dir.clone(),
+    ));
     // **Before any adapter resolves anything**: the owner's choice of executable is what every
     // resolver consults, and an availability probe that ran first would memoise a program the owner
     // told this machine not to launch. See `crate::executables`.
@@ -410,12 +413,13 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     // session has used for a month are swept now, by age: an agent may outlive a crashed daemon.
     let agent_prompts = Arc::new(crate::agent_skills::AgentPrompts::default());
     crate::agent_skills::sweep(&state_dir, std::time::SystemTime::now());
-    let registry = Arc::new(create_adapter_registry_with(
+    let registry = Arc::new(create_adapter_registry_with_accounts(
         Some(Arc::clone(&providers)),
         Some(Arc::clone(&node_runtime)),
         Some(Arc::clone(&provider_gate)),
         Some(Arc::clone(&agent_tools)),
         Some(Arc::clone(&computer_use)),
+        Some(Arc::clone(&provider_accounts)),
     ));
     // One registry, shared with `vcs.status` below so a root is detected the way a project is.
     let vcs_registry = Arc::new(create_vcs_registry());

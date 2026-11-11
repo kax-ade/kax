@@ -28,7 +28,7 @@ export async function runBlenderSaveAction(identity: PluginMachineBridgeIdentity
   } finally { stop?.(); }
 }
 export function registerBlenderToolsBridge(): () => void {
-  const disposers = ['blender.program.discover', 'blender.program.select', 'blender.program.reset', 'blender.editor.storage', 'blender.editor.forgetStored', 'blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.editor.history', 'blender.editor.forget', 'blender.probe', 'blender.run', 'blender.page', 'blender.discard', 'blender.cancel', 'blender.history', 'blender.restore', 'blender.forget', 'blender.storage', 'blender.forgetStored'].map(method =>
+  const disposers = ['blender.program.discover', 'blender.program.select', 'blender.program.reset', 'blender.editor.storage', 'blender.editor.forgetStored', 'blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.editor.history', 'blender.editor.forget', 'blender.probe', 'blender.run', 'blender.page', 'blender.thumbnail', 'blender.discard', 'blender.cancel', 'blender.history', 'blender.restore', 'blender.forget', 'blender.storage', 'blender.forgetStored'].map(method =>
     registerMachinePluginBridgeMethod('cadre.3d-previewer', 'cadre.3d-previewer.editor', method, {
       requiresWrite: true,
       effect: ['blender.program.select', 'blender.program.reset', 'blender.editor.forgetStored', 'blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.editor.forget', 'blender.probe', 'blender.run', 'blender.restore', 'blender.forget', 'blender.forgetStored'].includes(method) ? 'confirm' : 'read',
@@ -126,9 +126,12 @@ export function registerBlenderToolsBridge(): () => void {
         const receipt = history.receipts.find(row => row.id === input.id && row.gameId === input.expectedGameId && row.status === 'ready' && row.options.operation === 'editor-export');
         const editor = receipt?.report.editor;
         if (!editor || editor.gameId !== input.expectedGameId || typeof editor.thing !== 'string' || typeof editor.sourcePath !== 'string' || !/^[a-f0-9]{64}$/.test(editor.sourceVersion)) throw new Error('Choose a reviewed saved-editor export for this game.');
+        if (receipt?.report && typeof (receipt.report as { exportChatId?: unknown }).exportChatId === 'string'
+          && (receipt.report as { exportChatId: string }).exportChatId !== identity.sessionId) throw new Error('Choose an export from the original chat.');
         const review = { thing: editor.thing, sourcePath: editor.sourcePath, sourceVersion: editor.sourceVersion, savedVersion: editor.savedVersion, resultSha256: receipt!.sha256 };
         if (JSON.stringify(input.review) !== JSON.stringify(review)) throw new Error('The confirmed saved revision or result changed. Review the saved export again.');
-        value(await runtime.call(identity, 'blender.bindIntent', { id: input.id, expectedGameId: input.expectedGameId, expectedThingsVersion: input.expectedThingsVersion, review }));
+        const intent = value<{ id: string; intentId?: string; settlementToken?: string }>(await runtime.call(identity, 'blender.bindIntent', { id: input.id, expectedGameId: input.expectedGameId, expectedThingsVersion: input.expectedThingsVersion, review }));
+        const intentId = intent.intentId ?? intent.id;
         if (cancelled) throw new Error('The original Blender tab changed.');
         const imported = value<{ path: string; version: string }>(await importMethod.handler({ id: input.id, expectedGameId: input.expectedGameId }, identity, context));
         // Import may have committed even after navigation or before a catalogue conflict.
@@ -138,9 +141,14 @@ export function registerBlenderToolsBridge(): () => void {
           const bound = value<{ id: string; path: string; version: string }>(await runtime.call({ ...identity, pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.assets' }, 'model.replace', {
             expectedGameId: editor.gameId, path: editor.sourcePath, expectedVersion: editor.sourceVersion,
             thing: editor.thing, expectedThingsVersion: input.expectedThingsVersion, source: imported.path, expectedSourceVersion: imported.version,
+            blenderResultId: input.id, blenderIntentId: intentId,
           }));
+          try { if (intentId && intent.settlementToken) await runtime.call(identity, 'blender.bindingEnded', { id: input.id, intentId, settlementToken: intent.settlementToken }); } catch { /* Native recovery retains the committed binding intent. */ }
           return { ok: true, value: { ...bound, bound: true } };
-        } catch (error) { return { ok: true, value: { ...imported, bound: false, bindError: error instanceof Error ? error.message : 'Game binding failed; imported asset kept.' } }; }
+        } catch (error) {
+          try { if (intentId && intent.settlementToken) await runtime.call(identity, 'blender.bindingEnded', { id: input.id, intentId, settlementToken: intent.settlementToken }); } catch { /* Preserve the imported result for explicit recovery. */ }
+          return { ok: true, value: { ...imported, bound: false, bindError: error instanceof Error ? error.message : 'Game binding failed; imported asset kept.' } };
+        }
       } finally { off(); }
     },
   }));

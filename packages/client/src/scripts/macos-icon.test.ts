@@ -1,29 +1,15 @@
 // @vitest-environment node
-/**
- * The macOS app icon (`src-tauri/icons/icon.icns`) must follow Apple's icon grid (#974): an
- * 824/1024 rounded body centred on a transparent margin, which is what every other app in the
- * Dock draws. A full-bleed icon, which is what `tauri icon` writes, sits visibly larger and
- * square-cornered beside them.
- *
- * And every platform's icon must be the engraved Gear Zero gear, slate on white, drawn from
- * `src-tauri/app-icon.svg` (#1030). A deprecated dark, AI-generated tile shipped on macOS because
- * the old raster master was never replaced when the other platforms moved to the Gear mark; the
- * palette and hash checks below fail on it.
- *
- * Regenerate everything with `pnpm icons` (from packages/client).
- *
- * Tested from `src/` because the vitest include glob stops there. The `.icns` and PNG parsing is
- * done here with `node:zlib` alone so that the check needs no image dependency.
- */
+// The macOS app icon follows Apple's grid; all platform assets use the engraved Gear Zero mark.
+// Keep this check dependency-free so CI can validate the committed raster assets directly.
 
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir } from "os";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 // @ts-expect-error plain ESM build helper, without a declaration file (as pnpm-command.test.ts).
-import { tauriIcon as untypedTauriIcon } from "../../scripts/make-icons.mjs";
+import { tauriIcon as untypedTauriIcon } from "../../scripts/tauri-icon.mjs";
 
 /** `tauri icon app-icon.svg ...args`, as `scripts/make-icons.mjs` runs it. */
 const tauriIcon = untypedTauriIcon as (args: string[]) => void;

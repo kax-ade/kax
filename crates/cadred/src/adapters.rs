@@ -78,6 +78,7 @@ use cadre_protocol::lifecycle::InterruptOutcome;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crate::provider_accounts::{AccountSource, ProviderAccounts};
 use cadre_adapter as ad;
 use cadre_daemon as dm;
 use futures::StreamExt as _;
@@ -106,6 +107,7 @@ pub struct BridgedAdapter {
     /// The machine's computer-use driver (`crate::computer_use`), which gives a session the owner
     /// started its `cua` MCP server. `None` in every registry built without it.
     computer_use: Option<Arc<crate::computer_use::ComputerUseStore>>,
+    accounts: Option<Arc<ProviderAccounts>>,
 }
 
 impl std::fmt::Debug for BridgedAdapter {
@@ -130,6 +132,7 @@ impl BridgedAdapter {
             gate: None,
             agent_tools: None,
             computer_use: None,
+            accounts: None,
         }
     }
 
@@ -137,6 +140,13 @@ impl BridgedAdapter {
     #[must_use]
     pub fn with_computer_use(mut self, store: Arc<crate::computer_use::ComputerUseStore>) -> Self {
         self.computer_use = Some(store);
+        self
+    }
+
+    /// Persist the immutable session/native account pins before launching the vendor.
+    #[must_use]
+    pub fn with_provider_accounts(mut self, store: Arc<ProviderAccounts>) -> Self {
+        self.accounts = Some(store);
         self
     }
 
@@ -364,8 +374,41 @@ impl dm::AgentAdapter for BridgedAdapter {
             return Err(dm::AgentError::new(reason));
         }
         let tool_session = opts.session_id.clone();
+        let account_launch = if let (Some(accounts), Some(session_id)) =
+            (&self.accounts, opts.session_id.as_deref())
+        {
+            let ambient = cadre_daemon_support::home::home_dir();
+            let source = opts
+                .provider_account_source
+                .as_deref()
+                .map(AccountSource::Cadre);
+            let launch = accounts
+                .prepare_with_source(
+                    self.inner.vendor(),
+                    session_id,
+                    source,
+                    &ambient,
+                    true,
+                    opts.native_account_authorized,
+                )
+                .map_err(|error| dm::AgentError::new(error.to_string()))?;
+            Some(launch)
+        } else {
+            None
+        };
         let owner_local = opts.owner_local;
         let mut opts = to_adapter_options(opts);
+        if let Some(launch) = &account_launch {
+            let key = match self.inner.vendor() {
+                cadre_protocol::generated::Vendor::Claude => Some("CLAUDE_CONFIG_DIR"),
+                cadre_protocol::generated::Vendor::Codex => Some("CODEX_HOME"),
+                cadre_protocol::generated::Vendor::Gemini => None,
+            };
+            if let Some(key) = key {
+                opts.env
+                    .insert(key.to_owned(), launch.home.display().to_string());
+            }
+        }
         // A paid internal image judge quotes the active provider route before owner consent.
         // Consume this host-only fence here; it is not a vendor CLI argument.
         let expected_provider = opts.args.remove("expectedProviderVersion");
@@ -504,6 +547,15 @@ impl dm::AgentAdapter for BridgedAdapter {
                 .and_then(|tools| tools.skills_dir());
         }
         let (session, events) = self.inner.start(opts).await.map_err(|e| agent_error(&e))?;
+        if let (Some(accounts), Some(launch), Some(native_id)) = (
+            &self.accounts,
+            account_launch.as_ref(),
+            session.vendor_session_id(),
+        ) {
+            accounts
+                .bind_native(launch, &native_id)
+                .map_err(|error| dm::AgentError::new(error.to_string()))?;
+        }
         let provider_worker = self.provider_worker;
         let session_tools = registration.as_ref().map(|r| Arc::clone(&r.tools));
         let injected = registration.as_mut().and_then(|r| r.injected.take());
@@ -921,6 +973,25 @@ pub fn create_adapter_registry_with(
     agent_tools: Option<Arc<crate::agent_tools::AgentTools>>,
     computer_use: Option<Arc<crate::computer_use::ComputerUseStore>>,
 ) -> dm::AdapterRegistry {
+    create_adapter_registry_with_accounts(
+        providers,
+        node_runtime,
+        gate,
+        agent_tools,
+        computer_use,
+        None,
+    )
+}
+
+#[must_use]
+pub fn create_adapter_registry_with_accounts(
+    providers: Option<Arc<crate::providers::ProvidersStore>>,
+    node_runtime: Option<Arc<crate::node_runtime::NodeRuntimeStore>>,
+    gate: Option<Arc<crate::provider_gate::ProviderGate>>,
+    agent_tools: Option<Arc<crate::agent_tools::AgentTools>>,
+    computer_use: Option<Arc<crate::computer_use::ComputerUseStore>>,
+    accounts: Option<Arc<ProviderAccounts>>,
+) -> dm::AdapterRegistry {
     let mut registry = dm::AdapterRegistry::new();
     /*
       The Claude driver's Node resolver, built from the store. `node_runtime.resolve()` answers with
@@ -960,10 +1031,19 @@ pub fn create_adapter_registry_with(
             Some(store) => adapter.with_computer_use(Arc::clone(store)),
             None => adapter,
         };
+        let adapter = match &accounts {
+            Some(store) => adapter.with_provider_accounts(Arc::clone(store)),
+            None => adapter,
+        };
         registry.register(Arc::new(adapter));
     }
     if let Some(fake) = fake_adapter_registration() {
-        registry.register(Arc::new(with_providers(fake, providers)));
+        let fake = with_providers(fake, providers);
+        let fake = match &accounts {
+            Some(store) => fake.with_provider_accounts(Arc::clone(store)),
+            None => fake,
+        };
+        registry.register(Arc::new(fake));
     }
     if let Some(worker) = provider_worker_registration() {
         registry.register(Arc::new(worker));
