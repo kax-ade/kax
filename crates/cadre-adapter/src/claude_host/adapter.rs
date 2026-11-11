@@ -1086,8 +1086,37 @@ mod tests {
         let adapter = ClaudeHostAdapter::new(&host, Arc::new(|| Err("unused".into())));
         let policy = adapter.sandbox_policy(&SpawnOptions::new("."));
         assert!(policy.allow_read.contains(&host));
-        assert!(!policy.allow_read.contains(&state));
-        assert!(policy.deny_read.contains(&state));
+        assert!(!policy.allow_read.contains(&normalized_missing_path(&state)));
+        assert!(policy.deny_read.contains(&normalized_missing_path(&state)));
+    }
+
+    fn normalized_existing_path(path: &std::path::Path) -> PathBuf {
+        let canonical = std::fs::canonicalize(path).expect("canonical home path");
+        #[cfg(windows)]
+        {
+            let text = canonical.to_string_lossy();
+            text.strip_prefix(r"\\?\")
+                .map(PathBuf::from)
+                .unwrap_or(canonical)
+        }
+        #[cfg(not(windows))]
+        {
+            canonical
+        }
+    }
+
+    fn normalized_missing_path(path: &std::path::Path) -> PathBuf {
+        let mut suffix = Vec::new();
+        let mut existing = path;
+        while !existing.exists() {
+            suffix.push(existing.file_name().expect("missing path component"));
+            existing = existing.parent().expect("existing path parent");
+        }
+        let mut normalized = normalized_existing_path(existing);
+        for component in suffix.iter().rev() {
+            normalized.push(component);
+        }
+        normalized
     }
 
     #[cfg(unix)]

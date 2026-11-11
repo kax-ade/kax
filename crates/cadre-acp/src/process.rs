@@ -353,11 +353,29 @@ mod sandbox_tests {
     #[test]
     fn acp_grants_its_project_and_forwards_configured_environment_names() {
         let project = std::env::temp_dir().join("cadre-acp-sandbox-project");
+        std::fs::create_dir_all(&project).expect("the test project");
+        let expected_project = normalized_existing_path(&project);
         let agent = AgentProcess::new(AcpAgentConfig::new("agent").env("ACP_SETTING", "value"))
             .with_cwd(project.to_str().unwrap());
         let policy = agent.sandbox_policy();
-        assert_eq!(policy.cwd, Some(project.clone()));
-        assert!(policy.allow_write.contains(&project));
+        assert_eq!(policy.cwd, Some(expected_project.clone()));
+        assert!(policy.allow_write.contains(&expected_project));
         assert_eq!(policy.forward_env, vec!["ACP_SETTING"]);
+        let _ = std::fs::remove_dir(&project);
+    }
+
+    fn normalized_existing_path(path: &std::path::Path) -> std::path::PathBuf {
+        let canonical = std::fs::canonicalize(path).expect("canonical test path");
+        #[cfg(windows)]
+        {
+            let text = canonical.to_string_lossy();
+            text.strip_prefix(r"\\?\")
+                .map(std::path::PathBuf::from)
+                .unwrap_or(canonical)
+        }
+        #[cfg(not(windows))]
+        {
+            canonical
+        }
     }
 }

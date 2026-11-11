@@ -71,7 +71,6 @@ pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
 }
 
 /// Build a child command whose working directory is an already-open directory handle.
-#[must_use]
 pub fn tokio_command_in_directory(
     program: impl AsRef<OsStr>,
     directory: &std::fs::File,
