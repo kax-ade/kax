@@ -100,9 +100,10 @@ async fn powershell_preserves_exact_text_exit_code_cwd_and_final_output_after_a_
         .lines()
         .find_map(|line| line.split_once("cwd:").map(|(_, path)| path))
         .unwrap_or_else(|| panic!("missing cwd marker: {text}"));
+    let expected_cwd = std::fs::canonicalize(dir.path()).unwrap_or_else(|_| dir.path().to_path_buf());
     assert_eq!(
         normalize_windows_path(actual_cwd),
-        normalize_windows_path(&dir.path().to_string_lossy()),
+        normalize_windows_path(&expected_cwd.to_string_lossy()),
         "PowerShell reported a different bound working directory: {text}"
     );
     // A completed command must not become paused again while the console is being closed.
