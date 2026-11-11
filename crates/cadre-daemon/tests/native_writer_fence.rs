@@ -290,7 +290,7 @@ mod child {
     use cadre_protocol::generated::Vendor;
     use std::sync::{
         atomic::{AtomicBool, Ordering},
-        Mutex,
+        Arc, Mutex,
     };
     use std::time::Duration;
     use tokio::sync::{watch, Notify};
