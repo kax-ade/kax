@@ -53,16 +53,22 @@ export function PluginConfirmDialog() {
   */
   const opensUrl = request?.effectLabel === "plugin.confirm.effectOpenUrl";
   const buildsPreview = request?.effectLabel === BUILD_CONFIRM_EFFECT;
+  const tripoReview = request?.effectLabel === "plugin.confirm.effectTripoMembership";
+  const purchase = request?.effectLabel === "plugin.confirm.effectPurchase";
+  const allowance = request?.effectLabel === "plugin.confirm.effectAllowance";
+  const automatic = request?.effectLabel === "plugin.confirm.effectAutomaticSpending";
+  const messageCoins = request?.effectLabel === "plugin.confirm.effectMessageCoins";
   const vision = request?.effectLabel === VISION_CONFIRM_EFFECT ? request.vision : undefined;
   const destination = opensUrl ? destinationOf(request.params) : undefined;
-  const payload = vision ? vision.text : opensUrl ? undefined : buildsPreview ? buildPayloadOf(request?.params) : payloadOf(request?.params);
+  const payload = vision ? vision.text : opensUrl ? undefined : buildsPreview ? buildPayloadOf(request?.params)
+    : tripoReview || messageCoins || automatic ? completePayloadOf(request?.params, messageCoins ? 40_000 : 65_536) : payloadOf(request?.params);
   const session = request?.sessionId === undefined ? undefined : state.sessions.get(request.sessionId);
   /*
     The effect sentence, from the closed set of templates. A `switch` on the key rather than a
     computed key, because the i18n layer wants the key as a literal — and because a `switch` that
     stops covering a template is a compile error, where a lookup would be a missing string at runtime.
   */
-  const effect = vision ? "Send these two exact native images and the complete prompt below to one paid Claude vision turn. Model scores are appraisals of the captured evidence." : buildsPreview ? `${BUILD_WARNING} Machine: ${machineName(state, request?.machineId)}.` : request === undefined ? "" : t(
+  const effect = vision ? "Send these two exact native images and the complete prompt below to one paid Claude vision turn. Model scores are appraisals of the captured evidence." : buildsPreview ? `${BUILD_WARNING} Machine: ${machineName(state, request?.machineId)}.` : tripoReview ? "This reviews one exact Tripo account operation. It may consume Tripo credits; it does not approve Tripo credits or Gear Zero coins." : purchase ? t("workspace.pluginConfirm.effectPurchase") : allowance ? t("workspace.pluginConfirm.effectAllowance") : automatic ? "Enable unlimited automatic Gear Zero spending without another coin-budget review. Existing agent approvals still apply." : messageCoins ? "Review the exact message and finite Gear Zero allowance shown below." : request === undefined ? "" : t(
     request.effectLabel === "plugin.confirm.effectSendInput" ? "workspace.pluginConfirm.effectSendInput"
       : request.effectLabel === "plugin.confirm.effectWriteFile" ? "workspace.pluginConfirm.effectWriteFile"
       : request.effectLabel === "plugin.confirm.effectOpenUrl" ? "workspace.pluginConfirm.effectOpenUrl"
@@ -73,7 +79,7 @@ export function PluginConfirmDialog() {
     <Dialog open={request !== undefined} onOpenChange={(open) => { if (!open) request?.finish(false); }}>
       <DialogContent className={vision ? "max-h-[90vh] overflow-y-auto font-sans" : undefined}>
         <DialogHeader>
-          <DialogTitle>{vision ? "Run this exact vision appraisal?" : buildsPreview ? "Build and preview this project?" : t(opensUrl ? "workspace.pluginConfirm.titleOpenUrl" : "workspace.pluginConfirm.title", { plugin: request?.pluginName ?? "" })}</DialogTitle>
+          <DialogTitle>{vision ? "Run this exact vision appraisal?" : buildsPreview ? "Build and preview this project?" : tripoReview ? "Review Tripo account work" : purchase ? `Confirm ${request?.pluginName ?? ""} purchase` : allowance ? `Confirm ${request?.pluginName ?? ""} generation allowance` : automatic ? "Enable unlimited Gear Zero spending?" : t(opensUrl ? "workspace.pluginConfirm.titleOpenUrl" : "workspace.pluginConfirm.title", { plugin: request?.pluginName ?? "" })}</DialogTitle>
           <DialogDescription>{effect}</DialogDescription>
         </DialogHeader>
         {/* The id, always: a display name can be anything, and the id is what an install screen and a
@@ -91,7 +97,7 @@ export function PluginConfirmDialog() {
         )}
         {/* The limit, stated where the decision is made rather than only in the docs: this answer is
             about this call, and turning it down is always available. */}
-        <p role="note" className="text-2xs text-muted-foreground">{vision ? "Cadre asks before every paid vision turn. This approval applies only to these images, provider configuration, requested model and complete prompt." : buildsPreview ? "Cadre asks before every build. This approval applies only to the project, command and script shown above." : t(request?.effect === "gesture" ? "workspace.pluginConfirm.limitEveryTime" : "workspace.pluginConfirm.limit")}</p>
+        <p role="note" className="text-2xs text-muted-foreground">{vision ? "Cadre asks before every paid vision turn. This approval applies only to these images, provider configuration, requested model and complete prompt." : buildsPreview ? "Cadre asks before every build. This approval applies only to the project, command and script shown above." : tripoReview ? "This cannot approve Tripo credits. Gear Zero coins remain separate." : purchase ? t("workspace.pluginConfirm.limitPurchase") : allowance ? t("workspace.pluginConfirm.limitAllowance") : automatic ? "This enables future spending without another coin-budget review; already admitted requests may still charge." : messageCoins ? "standing plugin consent does not skip this exact financial review." : t(request?.effect === "gesture" ? "workspace.pluginConfirm.limitEveryTime" : "workspace.pluginConfirm.limit")}</p>
         <DialogFooter>
           <Button variant="ghost" onClick={() => request?.finish(false)}>{t("workspace.pluginConfirm.deny")}</Button>
           {/*
@@ -105,9 +111,9 @@ export function PluginConfirmDialog() {
           )}
           {/* An address this dialog cannot describe is an address it does not offer to open. */}
           <Button
-            disabled={request?.effectLabel === VISION_CONFIRM_EFFECT && (!vision || vision.images.length !== 2 || vision.text.length > 65536 || request.effect !== "gesture") || opensUrl && destination === undefined || buildsPreview && (payload === undefined || request?.effect !== "gesture")}
+            disabled={request?.effectLabel === VISION_CONFIRM_EFFECT && (!vision || vision.images.length !== 2 || vision.text.length > 65536 || request.effect !== "gesture") || opensUrl && destination === undefined || buildsPreview && (payload === undefined || request?.effect !== "gesture") || messageCoins && (!payload || payload.length > 40_000) || tripoReview && !payload}
             onClick={() => request?.finish(true)}
-          >{vision ? "Send one paid vision turn" : buildsPreview ? "Build and preview" : t(opensUrl ? "workspace.pluginConfirm.openUrl" : "workspace.pluginConfirm.allow")}</Button>
+          >{vision ? "Send one paid vision turn" : buildsPreview ? "Build and preview" : allowance ? "Set allowance" : automatic ? "Enable unlimited automatic spending" : messageCoins ? (request?.method === "message.spokenGrant" ? "Set message allowance" : "Send with message allowance") : purchase ? "Confirm purchase" : t(opensUrl ? "workspace.pluginConfirm.openUrl" : "workspace.pluginConfirm.allow")}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -132,6 +138,13 @@ export function payloadOf(params: unknown): string | undefined {
   const text = typeof params === "string" ? params : textFieldOf(params) ?? JSON.stringify(params);
   if (text === undefined) return undefined;
   return text.length > PAYLOAD_DISPLAY_LIMIT ? `${text.slice(0, PAYLOAD_DISPLAY_LIMIT)}\n… (truncated)` : text;
+}
+
+/** Financial and provider reviews must show the complete host-supplied disclosure or refuse. */
+function completePayloadOf(params: unknown, limit: number): string | undefined {
+  if (params === null || params === undefined || typeof params !== "object" || Array.isArray(params)) return undefined;
+  const value = (params as { text?: unknown }).text;
+  return Object.keys(params).join() === "text" && typeof value === "string" && value.length > 0 && value.length <= limit && !value.includes("\0") ? value : undefined;
 }
 
 /** Only the host's bounded complete build quote may use the expanded review surface. */

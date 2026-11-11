@@ -17,7 +17,7 @@ import { requirePluginHostRuntime } from "../hostRuntime.js";
 import { readPluginAssetText } from "../../workbench/pluginAssets.js";
 import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
 import { isPluginInstalled } from "../../workbench/pluginScope.js";
-import { onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
+import { machinePlugin, onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
 import { addFolder } from "../../components/addFolder.js";
 import { openPlugin } from "../../components/openPlugin.js";
 import { choosePluginTarget } from "../../components/pluginTarget.js";
@@ -27,6 +27,8 @@ import { registerUiStudioBridge } from "../uiStudioBridge.js";
 import { registerGodotPlayBridge } from "../godotPlayBridge.js";
 import { registerPhoneCheckBridge } from "../phoneCheckBridge.js";
 import { registerGamePreviewBridge } from "../gamePreviewBridge.js";
+import { registerGameCatalogueBridge } from "../gameCatalogueBridge.js";
+import { registerGameModelBridge } from "../gameModelBridge.js";
 import { registerGearZeroSyncBridge } from "../gearZeroSyncBridge.js";
 import { registerGearZeroAssetsBridge } from "../gearZeroAssetsBridge.js";
 import { registerDesktopPetBridge } from "../desktopPetBridge.js";
@@ -35,13 +37,15 @@ import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProje
 import { GearZeroSyncNotice } from "../../components/GearZeroSyncNotice.js";
 import type { BundledPluginHost } from "./api.js";
 
-export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, build }) => {
+export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, build, catalogue }) => {
   const unregisterCoordinator = registerProjectCoordinatorBridge();
   const unregisterProof = registerGameBuildProofBridge();
   const unregisterExecution = registerGameBuildExecutionBridge();
   const unregisterBuild = build ? registerGameBuildBridge(build) : () => {};
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
   const unregisterPhoneCheck = registerPhoneCheckBridge();
+  const unregisterCatalogue = catalogue ? registerGameCatalogueBridge(catalogue) : () => {};
+  const unregisterModel = registerGameModelBridge();
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
   const unregisterPbr = registerThreeDPreviewerBridge({
@@ -64,6 +68,8 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterBuild();
     unregisterIdeas();
     unregisterPhoneCheck();
+    unregisterCatalogue();
+    unregisterModel();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
     unregisterStudio();
@@ -194,6 +200,67 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
   },
  };
  const ideas = runtime.ideas!;
+ runtime.catalogue = {
+   current(identity) {
+     if (!ideas.current(identity)) return false;
+     const state = store.getState();
+     if (identity.sessionId) {
+       const session = state.sessions.get(identity.sessionId);
+       if (!session || session.machineId !== identity.machineId || session.cwd !== identity.workspacePath) return false;
+     }
+     return true;
+   },
+   scope: ideas.scope,
+   prepare(identity, text) {
+     if (!identity.sessionId) throw new Error("Open this catalogue from a writable chat.");
+     const existing = store.getState().composerSeeds.get(identity.sessionId) ?? "";
+     if (existing === text || existing.endsWith(`\n\n${text}`)) return true;
+     const next = existing ? `${existing}\n\n${text}` : text;
+     if (next.length > 48_000) throw new Error("The pending draft is full.");
+     store.getState().seedComposer(identity.sessionId, next);
+     return true;
+   },
+   shelves: {
+     current: identity => runtime.catalogue!.current(identity),
+     scope: ideas.scope,
+     libraryScope: identity => JSON.stringify(["library", selectViewerUserId(store.getState()), identity.machineId]),
+     watch(listener) { const offState = store.subscribe(listener), offPlugins = onMachinePluginsChanged(listener); return () => { offState(); offPlugins(); }; },
+     async openOrigin(identity, path, current, validate) {
+       if (!current()) return false;
+       await validate();
+       const opened = await openPlugin({ store }, { pluginId: "cadre.game-design", contributionId: "cadre.game-design.assets", title: "Game Assets" }, { machineId: identity.machineId, workspacePath: path }, { contextId: identity.contextId, stillWanted: current });
+       return opened === "opened";
+     },
+   },
+   services(identity) {
+     if (!ideas.current(identity)) throw new Error("The catalogue connection changed.");
+     const image = machinePlugin(identity.machineId, "cadre.asset-studio");
+     const model = machinePlugin(identity.machineId, "cadre.3d-previewer");
+     return [
+       { id: "image", status: image?.enabled === false ? "disabled" : image ? "available" : "unknown", message: "provider readiness" },
+       { id: "model", status: model?.enabled === false ? "disabled" : "unknown" },
+     ];
+   },
+   providerReady(identity, pluginId, contributionId) {
+     return pluginContributionStatus(identity.machineId, pluginId, contributionId) === "enabled";
+   },
+   async open(identity, target, game, signal, expectedGameId) {
+     if (signal.aborted || !ideas.current(identity)) throw new Error("The catalogue connection changed.");
+     const targets = {
+       toolbox: { pluginId: "cadre.game-design", contributionId: "cadre.game-design.toolbox", title: "Toolbox" },
+       catalogue: { pluginId: "cadre.game-design", contributionId: "cadre.game-design.assets", title: "Game Assets" },
+       design: { pluginId: "cadre.game-design", contributionId: "cadre.game-design.editor", title: "Game Design" },
+       image: { pluginId: "cadre.asset-studio", contributionId: "cadre.asset-studio.editor", title: "Asset Studio" },
+       model: { pluginId: "cadre.3d-previewer", contributionId: "cadre.3d-previewer.editor", title: "3D Previewer" },
+     } as const;
+     const selected = targets[target as keyof typeof targets];
+     if (!selected) throw new Error("Choose a catalogue or asset studio.");
+     const opened = await openPlugin({ store }, selected, {
+       machineId: identity.machineId, workspacePath: identity.workspacePath, sessionId: identity.sessionId,
+     }, { contextId: identity.contextId, input: game || expectedGameId, stillWanted: () => !signal.aborted && ideas.current(identity) });
+     return opened === "opened";
+   },
+ };
  runtime.build = {
    observeNative: (identity, project, selectedRunId) => observeNativeBuild({ getState: store.getState, current: ideas.current, watch: ideas.watch, contributionEnabled: machine => pluginContributionStatus(machine, "cadre.game-build", "cadre.game-build.execution-service") === "enabled", call: (target, method, params) => requirePluginHostRuntime().call(target, method, params) }, identity, project, selectedRunId),
    observe: (identity, project, selectedSessionId) => observeBuildProject({ getState: store.getState, readVcsSummary: sessionId => controller.readVcsSummary(sessionId) }, identity, project, selectedSessionId),

@@ -319,6 +319,7 @@ async function main(): Promise<void> {
    * The disposer is deliberately dropped. See that module's header: the engine, the store and the
    * controller beside it have no teardown either, and `pagehide` is not one.
    */
+  const bundledRuntime = bundledPluginRuntime({ store, controller });
   installPluginHost({
     engine,
     store,
@@ -326,6 +327,7 @@ async function main(): Promise<void> {
     fileSystemFor: machineFileSystem,
     makeDir: (machineId, path) => controller.makeDir(machineId, path),
     writeFile: (machineId, path, bytes, opts) => controller.writeFile(machineId, path, bytes, opts),
+    catalogue: bundledRuntime.catalogue,
     data: pluginDataReaders(controller),
     open: {
       ...pluginOpeners(),
@@ -337,7 +339,7 @@ async function main(): Promise<void> {
       openExternal: (url) => platform.openExternal(url),
     },
     // The host callbacks only the bundled plugins call (`plugins/bundled/host.ts`); none without `plugins/` (#740).
-    ...bundledPluginRuntime({ store, controller }),
+    ...bundledRuntime,
   });
 
   // Built-ins apply immediately; user themes merge in once disk read resolves.

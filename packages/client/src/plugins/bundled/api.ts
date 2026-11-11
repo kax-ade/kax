@@ -39,6 +39,7 @@ export interface BundledBridgeDeps {
   pluginWorkspace: PluginWorkspaceOf;
   ideas?: GameIdeasSupport;
   build?: GameBuildSupport;
+  catalogue?: GameCatalogueSupport;
 }
 
 /** Host decisions for a projectless idea; the plugin never supplies a credential or destination. */

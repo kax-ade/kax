@@ -37,6 +37,7 @@ export class NativeEvidenceSurface extends EvidenceSurface {
   #recordingEpoch = 0;
   #freezePending = false;
   #uncertain?: { runId: string; evidence: SealedEvidence };
+  #pendingReleased = false;
   #historyProblem?: string;
   #nextSample = 0;
   constructor(protected override readonly deps: NativeSurfaceDeps) { super(deps); }
@@ -76,6 +77,7 @@ export class NativeEvidenceSurface extends EvidenceSurface {
   }
   async capture(): Promise<SealedEvidence> {
     const lease = this.lease(), binding = this.binding();
+    if (this.#pendingReleased) throw new EvidenceError("revoked", "Native evidence frame was closed");
     if (this.#freezePending || this.#uncertain) throw new EvidenceError("busy", "Resolve the pending stop before capturing");
     const evidence = (await binding.calls.user(() => this.take(lease, binding)))!;
     this.check(lease); this.remember(evidence); return evidence;
@@ -104,11 +106,13 @@ export class NativeEvidenceSurface extends EvidenceSurface {
       if (this.#uncertain !== pending) throw new EvidenceError("revoked", "The pending still changed");
       this.remember(pending.evidence);
       this.#uncertain = undefined;
+      this.#pendingReleased = false;
       return { evidence: pending.evidence, stopped: true };
     } catch (error) {
       this.check(lease);
       if (this.#uncertain !== pending) throw new EvidenceError("revoked", "The pending still changed");
       this.remember(pending.evidence);
+      this.#pendingReleased = false;
       return { evidence: pending.evidence, stopped: false, problem: error instanceof Error ? error.message : "Stop could not be confirmed" };
     }
   }
@@ -116,6 +120,7 @@ export class NativeEvidenceSurface extends EvidenceSurface {
     const lease = this.lease();
     this.#recording = false; this.#recordingEpoch++;
     if (enabled) {
+      if (this.#pendingReleased) return;
       const binding = this.binding();
       if (this.#uncertain) throw new EvidenceError("busy", "Stop is unconfirmed");
       this.deps.history.activate(this.deps.surfaceId, lease.generation, evidenceScopeKey(lease.scope), binding.runId);
@@ -169,6 +174,13 @@ export class NativeEvidenceSurface extends EvidenceSurface {
     return { recording: this.#recording, ...(this.#historyProblem ? { problem: this.#historyProblem } : {}), receipts: this.deps.history.frames(this.deps.surfaceId).map(frame => frame.receipt) };
   }
   protected override historical(id: string) { return this.deps.history.pin(this.deps.surfaceId, id); }
+  override release(id: string): void {
+    const pending = this.#uncertain;
+    super.release(id);
+    if (pending?.evidence.receipt.id === id) {
+      this.#pendingReleased = true;
+    }
+  }
   override async begin(kind: EvidenceDocument["kind"], ids: string[], text: string, mark?: EvidenceDocument["mark"]): Promise<boolean> {
     if (this.#uncertain && kind !== "frame" && ids.includes(this.#uncertain.evidence.receipt.id)) throw new EvidenceError("busy", "Confirm the stop or save the unmarked still first");
     return super.begin(kind, ids, text, mark);
@@ -176,6 +188,7 @@ export class NativeEvidenceSurface extends EvidenceSurface {
   override clear(): void {
     super.clear();
     this.#recording = false; this.#recordingEpoch++; this.#runId = undefined;
+    this.#pendingReleased = false;
     this.deps.history.clearSurface(this.deps.surfaceId);
     this.#uncertain = undefined;
   }
