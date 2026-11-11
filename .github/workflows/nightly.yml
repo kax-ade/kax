@@ -34,8 +34,9 @@ name: Nightly platforms
 #
 # - nightly, at a minute that is not :00 (GitHub's scheduled queue is longest on the hour);
 # - on demand, which is also how to run the Windows job before a release;
-# - on a pull request that touches the macOS-only code the issue names, macOS job only - the one
-#   place a per-PR run is worth its runner, because nothing else would see that code break.
+# - on a pull request that touches the platform-specific paths named below, the matching platform
+#   job runs. The Windows reply-command paths are included so a real ConPTY host check is visible
+#   before merge when the repository's self-hosted Windows runner is enabled.
 #
 # ## How a red night reaches a human
 #
@@ -47,6 +48,14 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - 'crates/cadre-adapter/src/pty/**'
+      - 'crates/cadre-cli/tests/reply_commands_windows.rs'
+      - 'crates/cadre-process/src/reply_command.rs'
+      - 'crates/cadre-shell/src/reply_commands.rs'
+      - 'packages/client/e2e/reply-commands.spec.ts'
+      - 'packages/client/src/components/transcript/replyCommands*'
+      - 'packages/client/src/replyCommands/**'
+      - 'packages/client/src/scenarios/replyCommands.tsx'
       - 'crates/cadred/src/gear_zero*/**'
       - 'crates/cadred/src/gear_zero*.rs'
       - 'crates/cadred/src/godot_play/**'
@@ -181,9 +190,8 @@ jobs:
   crates-windows:
     name: rust (daemon crates, windows)
     # **No GitHub-hosted runners in this project**: Windows jobs run on a self-hosted Windows runner
-    # only, and are skipped until one is registered and the repository variable
-    # `SELF_HOSTED_WINDOWS` is set to `true`.
-    if: github.event_name != 'pull_request' && vars.SELF_HOSTED_WINDOWS == 'true'
+    # only. The repository variable keeps this opt-in for installations without that runner.
+    if: vars.SELF_HOSTED_WINDOWS == 'true'
     runs-on: [self-hosted, Windows, X64, build]
     timeout-minutes: 45
     defaults:
@@ -280,6 +288,14 @@ jobs:
         env:
           CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay.exe
         run: cargo test --workspace --locked --no-fail-fast
+
+      # The workspace suite includes this target, but keeping the real Windows reply-command
+      # service test explicit makes the ConPTY/Job Object evidence visible in the job log. `always`
+      # preserves that evidence when an unrelated workspace target fails first.
+      - name: Test Windows reply-command runtime
+        if: ${{ always() }}
+        timeout-minutes: 15
+        run: cargo test -p cadre-cli --test reply_commands_windows --locked -- --nocapture
 
       # The Windows half of the macOS job's `Clippy (macOS)`: code under `cfg(windows)` is linted
       # nowhere else (#993).
