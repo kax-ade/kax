@@ -314,7 +314,7 @@ impl Router {
             let cancelled = admission.cancelled.clone();
             let capture_job = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                Capture::create(&capture_root, &directory, &entry, &cancelled)
+                Capture::create(&capture_root, &directory, &entry, &cancelled, &|_| Ok(()))
             });
             // Timing out releases the request, not a kernel syscall stuck on
             // network/FUSE storage. That job keeps its permit until it exits;

@@ -291,7 +291,7 @@ impl Router {
                 job.progress.lock().unwrap().state = "capturing";
                 #[cfg(test)]
                 runtime.block_on(tests::pause(&router.0.before_build_capture));
-                let capture = Capture::create(build_root, &job.quote.plan.directory, &job.quote.plan.entry, &job.quote.cancelled).map_err(|_| StudioError::recoverable("BUILD_OUTPUT_REFUSED", "The build succeeded, but its selected output could not be captured. Choose a bounded public HTML export without links or special files. The current preview was kept."))?;
+                let capture = Capture::create(build_root, &job.quote.plan.directory, &job.quote.plan.entry, &job.quote.cancelled, &|_| Ok(())).map_err(|_| StudioError::recoverable("BUILD_OUTPUT_REFUSED", "The build succeeded, but its selected output could not be captured. Choose a bounded public HTML export without links or special files. The current preview was kept."))?;
                 runtime.block_on(router.build_lifecycle(&job))?;
                 if let (Some(checkout),Some(commit))=(&exact_checkout,&job.quote.exact_commit){runtime.block_on(checkout.verify(commit))?;}
                 let requested_root=rustix::fs::getpath(&job.quote.root).map_err(|_|unavailable())?.to_string_lossy().into_owned();

@@ -59,7 +59,7 @@ go 1.26.0
 
 // Bump together with the `golang:1.xx-alpine` base in deploy/cadre-api.Dockerfile and
 // deploy/cadre-relay.Dockerfile (same major.minor; the image floats the patch).
-toolchain go1.26.10
+toolchain go1.26.11
 
 require (
 	filippo.io/edwards25519 v1.2.0

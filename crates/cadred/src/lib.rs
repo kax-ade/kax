@@ -405,7 +405,11 @@ mod build_stamp_tests {
 }
 
 mod blender_tools;
+#[cfg(target_os = "macos")]
+mod font_subset;
 mod game_export;
 pub mod scene_assets;
+#[cfg(target_os = "macos")]
+mod touch_controls;
 
 mod toolbox_custody;

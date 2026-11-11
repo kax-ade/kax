@@ -7,6 +7,8 @@ mod bundle_tests;
 mod download;
 #[cfg(test)]
 mod download_tests;
+#[cfg(target_os = "macos")]
+mod godot_fonts;
 pub(crate) mod ignore;
 #[cfg(test)]
 mod ignore_tests;

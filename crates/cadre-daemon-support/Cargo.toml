@@ -64,7 +64,7 @@ uuid = { workspace = true }
 # `jsonschema`: no other crate watches the filesystem, and a shared pin implies a shared
 # dependency that does not exist.
 notify = { workspace = true }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 # `defaultProcessProbe` is four OS questions (`process.kill(pid, 0)`, `os.uptime()`,
 # `process.kill(pid, "SIGTERM")`), and Node answers them from libuv. There is no portable Rust

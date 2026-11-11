@@ -7,10 +7,14 @@
 //! deliberate reload. The HTTP origin is not a browser sandbox; its consumer must
 //! isolate game content from Cadre's commands and deny external navigation.
 
+pub mod hidden_playtest;
+mod pacing;
+mod package_build;
 mod phone;
 pub mod router;
 mod server;
 mod snapshot;
+mod values_file;
 
 pub use router::{Router, PLUGIN_ID};
 pub use server::StaticPreview;

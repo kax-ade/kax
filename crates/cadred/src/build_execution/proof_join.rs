@@ -170,6 +170,7 @@ mod tests {
                 git_dir: None,
                 repository: record.repository.clone(),
                 base: record.origin_head.clone(),
+                requested_base: None,
                 vendor: "claude".into(),
                 model: None,
                 turns: vec![],

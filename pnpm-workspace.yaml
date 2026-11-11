@@ -30,13 +30,13 @@ overrides:
   #   moderates), pinned exactly by @codingame/monaco-vscode-api@36.
   # - @modelcontextprotocol/sdk < 1.32.0 (GHSA-22jm-h49p-29qw, GHSA-46jr-4wx8-v453, high), the
   #   Claude Agent SDK's auto-installed peer (`^1.29.0`).
-  # - zod 4 < 4.6.6 (GHSA-mrhx-c7xc-m3w5, high), the Agent SDK's and dsh-game-asset-studio's.
+  # - zod < 4.6.6 (GHSA-mrhx-c7xc-m3w5, high), including the sandbox runtime's zod 3 range.
   #   Our own @cadre/protocol and @cadre/client ask for ^4.6.7 directly since #1459.
   # Drop an entry once its parent's own range already resolves to a fixed version.
   'nanoid@<3.3.18': 3.3.19
   'dompurify@<3.4.17': 3.4.17
   '@modelcontextprotocol/sdk@<1.32.0': 1.32.1
-  'zod@>=4.0.0 <4.6.6': 4.6.7
+  'zod@<4.6.6': 4.6.7
 allowBuilds:
   esbuild: true
   node-datachannel: true

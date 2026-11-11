@@ -155,7 +155,17 @@ libc = "0.2"
 # Safe uid checks and unreaped process-group settlement on supported Unix hosts.
 # Descriptor-relative no-follow Blender snapshots and safe uid checks on Unix. Keep the exited
 # Godot leader unreaped until its process group is killed; this waitid wrapper supports Darwin.
-rustix = { version = "1.1.4", features = ["process", "fs", "time"] }
+rustix = { version = "1.1.6", features = ["process", "fs", "time"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+caseless = "0.2.2"
+exacl = "0.13"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+read-fonts = "0.46"
+regex = "1"
+security-framework = "3"
+skera = "0.9"
+unicode-normalization = "0.1"
 
 # The footprint sampler (`src/bin/idle_footprint.rs`) measures the daemon **from outside**, so it
 # needs `OpenProcess` + `GetProcessMemoryInfo`. Same pin and same features as

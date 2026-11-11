@@ -234,8 +234,13 @@ impl Router {
         let cancelled = Arc::new(AtomicBool::new(false));
         let copy_cancel = cancelled.clone();
         let capture_job = tokio::task::spawn_blocking(move || {
-            let capture =
-                crate::web_preview::Capture::create(&copy_file, &directory, &entry, &copy_cancel);
+            let capture = crate::web_preview::Capture::create(
+                &copy_file,
+                &directory,
+                &entry,
+                &copy_cancel,
+                &|_| Ok(()),
+            );
             (capture, quota)
         });
         let capture = tokio::time::timeout(Duration::from_secs(15), capture_job).await;
