@@ -1,8 +1,6 @@
 //! Git custody follows native process evidence, including after the roster/pump has ended.
 mod common;
 
-use std::sync::Arc;
-
 use cadre_protocol::generated::{ClientCommand, EventKind};
 use common::{quiet_ctx, spawn_command, Harness, HarnessOptions};
 use serde_json::json;
