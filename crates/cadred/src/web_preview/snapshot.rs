@@ -125,7 +125,7 @@ impl Capture {
             authorize,
         };
         builder.visit(&source, "", 0)?;
-        if !builder.assets.contains_key(&entry) {
+        if !builder.assets.contains_key(entry) {
             return Err(invalid(
                 "The built directory does not contain that HTML entry",
             ));
@@ -149,7 +149,7 @@ impl Capture {
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
             directory: directory.into(),
-            entry,
+            entry: entry.to_string(),
             files: builder.assets.len(),
             bytes: builder.bytes,
         };
