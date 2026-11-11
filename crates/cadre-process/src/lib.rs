@@ -78,10 +78,10 @@ pub fn tokio_command_in_directory(
 ) -> std::io::Result<tokio::process::Command> {
     #[cfg(unix)]
     {
-    use std::os::fd::AsRawFd;
-    let mut command = tokio_command(program);
-    command.current_dir(format!("/dev/fd/{}", directory.as_raw_fd()));
-    Ok(command)
+        use std::os::fd::AsRawFd;
+        let mut command = tokio_command(program);
+        command.current_dir(format!("/dev/fd/{}", directory.as_raw_fd()));
+        Ok(command)
     }
     #[cfg(not(unix))]
     {

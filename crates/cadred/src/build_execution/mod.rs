@@ -8,7 +8,7 @@ mod git_actions;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 // Vision execution requires the native Mac capture producer.
 mod judge;
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 mod landing_repair;
 mod model;
 mod native;
