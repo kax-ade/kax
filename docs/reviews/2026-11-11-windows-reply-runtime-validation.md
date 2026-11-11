@@ -29,3 +29,10 @@ updates stale default constructions. After these repairs, the local Windows host
 reply-command target with **12 passed / 0 failed** in 11.62 seconds. The daemon context-control
 target also passed **5 / 5**. The remote Windows job must still rerun on the new commit before the
 validation gap is considered closed.
+
+The first rerun did not reach checkout or compilation on runner `tokyo-win-fengbo-02`: its image had
+no `pwsh`, and the runner reported the configured workspace
+`C:\actions-runner\_work\gear-cadre\gear-cadre` as an invalid directory. The Windows job now selects
+the built-in Windows PowerShell executable explicitly. If the configured workspace remains invalid,
+that is a runner registration/path failure requiring host maintenance or a hosted Windows runner;
+it is not product test evidence.
