@@ -123,6 +123,7 @@ jobs:
     defaults:
       run:
         working-directory: packages/client/src-tauri
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command "& '{0}'"
     env:
       # Debug info is the bulk of a Rust target dir and nothing here reads a
       # backtrace symbol; dropping it shrinks the cache and the compile. Both
@@ -139,7 +140,7 @@ jobs:
       # Git for Windows is installed, but its Bash directory need not be on a service's PATH.
       - name: Add Git for Windows Bash to PATH
         working-directory: ${{ github.workspace }}
-        shell: pwsh
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -Command "& '{0}'"
         run: |
           $gitRoot = Split-Path (Split-Path (Get-Command git.exe -ErrorAction Stop).Source -Parent) -Parent
           $candidates = @((Join-Path $gitRoot 'bin/bash.exe'), (Join-Path $gitRoot '../bin/bash.exe'))
