@@ -470,6 +470,10 @@ impl Journal {
         self.directory()?;
         self.publish(&format!("{}.glb", job.id), bytes)
     }
+    #[allow(
+        dead_code,
+        reason = "Exception lookup is retained for reconciliation callers"
+    )]
     pub fn exception(&self, id: &str) -> Result<CoinReceipt> {
         self.with(
             |data| {

@@ -54,6 +54,11 @@
     "plugin": "cadre.gear-zero-sync",
     "entry": "gear-zero-sync.html"
   },
+  "cadre.gear-zero-sync.arcade": {
+    "plugin": "cadre.gear-zero-sync",
+    "entry": "gear-zero-sync.arcade.html",
+    "package": "@cadre/gear-zero-sync-plugin"
+  },
   "cadre.gear-zero-help.editor": {
     "plugin": "cadre.gear-zero-help",
     "entry": "gear-zero-help.html"
@@ -117,6 +122,11 @@
     "entry": "game-preview.html",
     "package": "@cadre/game-preview-plugin"
   },
+  "cadre.game-export.editor": {
+    "plugin": "cadre.game-export",
+    "entry": "game-export.html",
+    "package": "@cadre/game-export-plugin"
+  },
   "cadre.project-coordinator.editor": {
     "plugin": "cadre.project-coordinator",
     "entry": "project-coordinator.html",
@@ -131,5 +141,10 @@
     "plugin": "cadre.phone-check",
     "entry": "phone-check.html",
     "package": "@cadre/phone-check-plugin"
+  },
+  "cadre.tripo.editor": {
+    "plugin": "cadre.tripo",
+    "entry": "tripo.html",
+    "package": "@cadre/tripo-plugin"
   }
 }

@@ -259,6 +259,8 @@ async fn command(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
     // The process-construction crate owns the audited pre-exec hook. These
     // limits bound the managed process; project code still has owner access.
     cadre_process::set_child_resource_limits(

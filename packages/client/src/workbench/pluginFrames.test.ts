@@ -129,7 +129,7 @@ describe("the bundled packages and the data family (#1113)", () => {
       somebody decides which side it is on.
     */
     const refused = [
-      "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.game-build", "cadre.game-design", "cadre.game-ideas", "cadre.game-library", "cadre.gear-zero-assets",
+      "cadre.3d-previewer", "cadre.asset-studio", "cadre.desktop-pet", "cadre.game-build", "cadre.game-design", "cadre.game-export", "cadre.game-ideas", "cadre.game-library", "cadre.gear-zero-assets",
       "cadre.gear-zero-help", "cadre.gear-zero-sync", "cadre.godot-play", "cadre.ui-studio", "cadre.zero-theme",
       // Game Preview uses its scoped native service, never the data family.
       "cadre.game-preview", "cadre.phone-check",
@@ -142,6 +142,7 @@ describe("the bundled packages and the data family (#1113)", () => {
       "cadre.perforce",
       // Project Coordinator reads its native service and declares no data-family access.
       "cadre.project-coordinator",
+      "cadre.tripo",
       // The Unreal plugins read the project through their own Node services, fenced to the
       // workspace the daemon hands over, because `data:files` is not served; their panel sections
       // call only those services. Nothing in them asks the data family for anything.

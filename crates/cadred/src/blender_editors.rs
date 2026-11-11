@@ -160,6 +160,10 @@ impl Editors {
         let folder = self.folder(id)?;
         let path = folder.join("snapshots");
         if !path.try_exists().map_err(io)? {
+            #[cfg_attr(
+                not(unix),
+                allow(unused_mut, reason = "Directory mode is only configurable on Unix")
+            )]
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {
@@ -472,6 +476,7 @@ impl Editors {
         Ok(Self::view(&r))
     }
     #[cfg(test)]
+    #[allow(dead_code, reason = "Blender editor tests are disabled on Windows")]
     pub fn create(&self, root: &str, p: &Value, bytes: &[u8]) -> StudioResult<Value> {
         self.create_bound(root, p, bytes, None)
     }
@@ -525,6 +530,7 @@ impl Editors {
         Ok(self.folder(id)?.join("project.blend"))
     }
     #[cfg(test)]
+    #[allow(dead_code, reason = "Blender editor tests are disabled on Windows")]
     pub fn export_snapshot(&self, root: &str, p: &Value) -> StudioResult<(Vec<u8>, Value)> {
         self.export_snapshot_bound(root, p, None)
     }
@@ -1181,7 +1187,7 @@ pub async fn convert(
     Err(error("Blender editing currently requires a local Mac."))
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
     fn input() -> Value {

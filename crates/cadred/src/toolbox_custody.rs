@@ -1,13 +1,27 @@
 //! Optional Toolbox origin checks at native side-effect admission. Not an OS sandbox.
-use crate::asset_studio::{native_files, StudioError};
+#[cfg(unix)]
+use crate::asset_studio::native_files;
+use crate::asset_studio::StudioError;
 use serde_json::Value;
-use std::path::{Component, Path};
+#[cfg(unix)]
+use std::path::Component;
+use std::path::Path;
+#[cfg(unix)]
 fn changed() -> StudioError {
     StudioError::new(
         "TOOLBOX_SOURCE_CHANGED",
         "The reviewed physical game or manifest changed. Review the request again.",
     )
 }
+#[cfg(not(unix))]
+pub(crate) fn check(_workspace: &Path, _params: &Value) -> Result<(), StudioError> {
+    Err(StudioError::new(
+        "TOOLBOX_PLATFORM_UNSUPPORTED",
+        "Toolbox physical-origin dispatch is currently supported on macOS and Linux.",
+    ))
+}
+
+#[cfg(unix)]
 pub(crate) fn check(workspace: &Path, params: &Value) -> Result<(), StudioError> {
     let Some(expected) = params.get("expectedToolboxCustody") else {
         return Ok(());
@@ -43,24 +57,13 @@ pub(crate) fn check(workspace: &Path, params: &Value) -> Result<(), StudioError>
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
             return Err(changed());
         }
-        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        let device = metadata.dev().to_string();
+        let inode = metadata.ino().to_string();
+        if expected[key]["dev"].as_str() != Some(device.as_str())
+            || expected[key]["ino"].as_str() != Some(inode.as_str())
         {
-            use std::os::unix::fs::MetadataExt;
-            let device = metadata.dev().to_string();
-            let inode = metadata.ino().to_string();
-            if expected[key]["dev"].as_str() != Some(device.as_str())
-                || expected[key]["ino"].as_str() != Some(inode.as_str())
-            {
-                return Err(changed());
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (metadata, key);
-            return Err(StudioError::new(
-                "TOOLBOX_PLATFORM_UNSUPPORTED",
-                "Toolbox physical-origin dispatch is currently supported on macOS and Linux.",
-            ));
+            return Err(changed());
         }
     }
     let manifest = native_files::read(&canonical, &relative.join(".cadre-game.json"), 128 * 1024)?;

@@ -10,14 +10,14 @@ export function installGameBuildExecutionFixture(): void {
   const previous = pluginHostRuntime(); if (!previous) throw new Error("Install the host runtime first");
   const commit = "b".repeat(40);
   const part = { id: "movement", title: "Player movement", prompt: "Implement and commit keyboard movement", owns: ["player/"], outcomes: ["Player moves with keyboard controls"] };
-  const run: Run = {
+  const run = {
     id: "f948a03f-783c-48ce-89d9-fb6c461155b8", revision: 7, phase: "ready-to-land", message: "All required parts integrated; settled lead review and configured checks passed on this exact revision.", workedMs: 2500,
     request: { title: "Improve player movement", prompt: "Add keyboard movement", vendor: "codex", model: "gpt-5.4", totalMs: 600000, wrapMs: 60000, parallelWorkers: 2, mode: "goal", automaticLanding: false, checks: [{ id: "smoke", title: "Headless smoke", program: "godot", args: ["--headless", "--quit"], timeoutMs: 60000 }] },
     root: { canonical: "/games/puzzle-garden" }, originHead: "a".repeat(40), originBranch: "refs/heads/main", plan: { summary: "Implement movement within the player ownership seam", outcomes: part.outcomes, parts: [part] },
     tasks: [{ id: "worker", role: "worker", phase: "integrated", part, sessionId: "movement-native", thread: { worktree: "/games/worktrees/movement", base: "a".repeat(40) } }],
     evidence: [{ commit, checkId: "smoke", exitCode: 0, timedOut: false, unchanged: true, output: "Headless smoke passed", outputSha256: "c".repeat(64), commandSha256: "d".repeat(64), omittedBytes: 0, elapsedMs: 32 }],
     firstPassing: commit, latestPassing: commit, reviewedCommit: commit, review: { complete: true, summary: "Required keyboard movement implemented", repairs: [] }, integration: { worktree: "/games/worktrees/integration" }, events: ["Owner accepted the original limits", "Owner approved required outcomes and ownership", "Worker settled before integration", "Every configured check passed on the exact integration revision"], omittedEvents: 0,
-  };
+  } as Run & { landingRepairs?: { operationId: string; source: string; destination: string; destinationBranch: string; stage: string; result?: string; thread: { worktree: string; phase: string } }[] };
   const proofs=buildProofFixture(run.id,run.revision);
   void proofs.then(evidence=>{run.judgments=evidence.report.judgments;});
   run.tasks.push({id:proofWorkerId,role:"worker",phase:"running",part:{...part,title:"Interaction polish"},sessionId:"native-fixture-worker",thread:{worktree:"/games/worktrees/polish",base:commit}});

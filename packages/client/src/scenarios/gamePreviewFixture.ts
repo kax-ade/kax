@@ -41,6 +41,6 @@ export function installGamePreviewFixture(unsupported=false,evidence?:StaticEvid
     observe:async()=>({source:"untrusted-game",loaded:true,observation:{schemaVersion:1,contract:"available",gameReady:false,state:{score:12,note:"<img src=x onerror=alert(1)>"}}}),
     capture:async()=>evidence ? spotFixtureCapture() : ({mime:"image/png",width:1,height:1,base64:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aDxQAAAAASUVORK5CYII="}),
   });
-  window.__cadreGamePreviewFixture={calls,nativeCalls,changeSource(){revision++;for(const run of runs.values())run.stale=true}};
+  window.__cadreGamePreviewFixture={calls,nativeCalls,changeSource(){revision++;for(const run of runs.values())run.stale=true},completeBuild(){calls.push({method:"fixture.build.start",params:{}})},enableSourceBinding(){calls.push({method:"game.source.enable",params:{}})}};
 }
-declare global {interface Window{__cadreGamePreviewFixture?:{calls:readonly{method:string;params:unknown}[];nativeCalls:readonly{method:string;runId:string;visible?:boolean}[];changeSource():void}}}
+declare global {interface Window{__cadreGamePreviewFixture?:{calls:readonly{method:string;params:unknown}[];nativeCalls:readonly{method:string;runId:string;visible?:boolean}[];changeSource():void;completeBuild():void;enableSourceBinding():void}}}

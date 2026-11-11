@@ -59,6 +59,8 @@ pub(super) async fn run(
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     // Inherit kernel locks into the fixed supervisor. If the daemon crashes its
     // stdin closes; the supervisor closes Chrome before exiting/releasing quota.
     quota.inherit(&mut command)?;

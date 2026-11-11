@@ -653,6 +653,7 @@ fn index_barriers() -> &'static Mutex<HashMap<PathBuf, std::sync::Arc<IndexBarri
         OnceLock::new();
     BARRIERS.get_or_init(Mutex::default)
 }
+#[cfg(unix)]
 pub(super) async fn before_index_lock(root: &Path) {
     let barrier = index_barriers().lock().unwrap().get(root).cloned();
     if let Some(barrier) = barrier {
@@ -878,6 +879,7 @@ async fn child_commit_before_writer_custody_is_retained_and_refuses_conversion()
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn nested_writer_lock_cleanup_follows_moved_metadata_without_unlinking_a_recreated_path() {
     let f = Fixture::new();

@@ -1,5 +1,7 @@
 import { registerProjectCoordinatorBridge } from "../plugins/projectCoordinatorBridge.js";
-import type { NestedInspection, NestedSnapshot, Thread } from "@cadre/project-coordinator-plugin/model";
+import type { Thread } from "@cadre/project-coordinator-plugin/model";
+type NestedSnapshot = { id: string; phase: string; before: string; branch: string; commit: string; worktree: string; repositories: { path: string; head: string; branch: string; gitlink: string }[] };
+type NestedInspection = { classification: string; detail: string; snapshot?: NestedSnapshot; backups: unknown[] };
 import { pluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 let installed = false;
 /** Product frame and host permissions, with explicit deterministic daemon replies. */

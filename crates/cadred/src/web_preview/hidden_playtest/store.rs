@@ -710,6 +710,8 @@ mod tests {
         command
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null());
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
         quota.inherit(&mut command).unwrap();
         let mut child = command.spawn().unwrap();
         let stdin = child.stdin.take();

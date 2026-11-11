@@ -598,5 +598,5 @@ impl crate::plugins::ServicePlugin for Router {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests;

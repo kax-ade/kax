@@ -145,6 +145,7 @@ impl Toolchains {
         }
     }
     #[cfg(test)]
+    #[allow(dead_code, reason = "Test-only download endpoint injection")]
     pub(crate) fn set_test_download_url(&self, url: String) {
         *self.download_url.lock().unwrap() = Some(url);
     }

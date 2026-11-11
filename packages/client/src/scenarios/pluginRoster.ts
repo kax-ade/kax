@@ -61,6 +61,7 @@ export const BUNDLED_PLUGIN_ROSTER: readonly MachinePluginStateMsg[] = [
   coreManifest,
   desktopPetManifest,
   gameBuildManifest,
+  gameLibraryManifest,
   gameDesignManifest,
   gameIdeasManifest,
   gamePreviewManifest,

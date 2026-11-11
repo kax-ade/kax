@@ -256,6 +256,10 @@ impl ProviderAccounts {
     }
 
     /// The account is the immutable launch decision, never whichever default is selected now.
+    #[allow(
+        dead_code,
+        reason = "Quota recording is exercised by provider-account reconciliation tests"
+    )]
     pub(crate) fn record_quota(
         &self,
         launch: &AccountLaunch,

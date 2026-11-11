@@ -2,6 +2,7 @@ import gameDesignManifest from "../../../../../plugins/game-design/manifest.json
 /** `#bundled-plugins/manifests`: the manifests this build ships packages for. See `api.ts`. */
 import type { PluginManifestMsg } from "@cadre/protocol";
 import gameLibraryManifest from "../../../../../plugins/game-library/manifest.json" with { type: "json" };
+import gameExportManifest from "../../../../../plugins/game-export/manifest.json" with { type: "json" };
 import coordinatorManifest from "../../../../../plugins/project-coordinator/manifest.json" with { type: "json" };
 import gameBuildManifest from "../../../../../plugins/game-build/manifest.json" with { type: "json" };
 import gameIdeasManifest from "../../../../../plugins/game-ideas/manifest.json" with { type: "json" };
@@ -35,7 +36,12 @@ import unrealFarmManifest from "../../../../../plugins/unreal-farm/manifest.json
 import type { BundledManifests } from "./api.js";
 
 export const BUNDLED_MANIFESTS: BundledManifests = [
+  gameDesignManifest,
+  gameLibraryManifest,
+  gameExportManifest,
+  coordinatorManifest,
   gameBuildManifest,
   gameIdeasManifest,
   assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, gamePreviewManifest, phoneCheckManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest, unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest, unrealFarmManifest,
+  tripoManifest,
 ].map((manifest) => manifest as PluginManifestMsg);

@@ -7,7 +7,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests;
 
 const BACKUP: &str = ".git.cadre-backup";
@@ -155,10 +155,12 @@ impl Drop for Locked {
         let _ = self._lock.unlock();
     }
 }
+#[cfg(unix)]
 struct OriginalIndexLock {
     file: File,
     path: Option<PathBuf>,
 }
+#[cfg(unix)]
 impl Drop for OriginalIndexLock {
     fn drop(&mut self) {
         if let Some(path) = &self.path {
@@ -168,13 +170,21 @@ impl Drop for OriginalIndexLock {
 }
 // Git writer locks plus a regular-file worktrees namespace gate, held through relocation.
 // Directory descriptors follow a renamed .git, so cleanup never targets a recreated path.
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "Nested Git custody is unavailable on Windows")
+)]
 struct NestedGitLock {
     _file: File,
     directory: File,
     name: std::ffi::OsString,
 }
 impl NestedGitLock {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
+    #[allow(
+        dead_code,
+        reason = "Kept as a test harness hook for nested custody races"
+    )]
     fn acquire(path: &Path) -> Result<Self> {
         let parent = path.parent().ok_or("A nested Git lock has no parent.")?;
         let mut options = OpenOptions::new();
@@ -205,6 +215,7 @@ impl NestedGitLock {
             false
         }
     }
+    #[cfg(unix)]
     fn acquire_in(path: &Path, directory: File) -> Result<Self> {
         let name = path
             .file_name()
@@ -242,6 +253,7 @@ impl Drop for NestedGitLock {
         let _ = rustix::fs::unlinkat(&self.directory, &self.name, rustix::fs::AtFlags::empty());
     }
 }
+#[cfg(unix)]
 fn nested_lock_parent(
     snapshot: &Snapshot,
     path: &Path,
@@ -410,6 +422,10 @@ impl Authority {
         Self { path }
     }
     #[cfg(test)]
+    #[allow(
+        dead_code,
+        reason = "Kept as a test harness hook for nested custody races"
+    )]
     pub(crate) fn hold_for_test(&self, root: &Path) -> Result<Locked> {
         self.lock(root)
     }
@@ -937,6 +953,7 @@ impl Landing {
         )
         .await
     }
+    #[cfg(unix)]
     pub async fn install_conversion(
         &mut self,
         root: &Path,
@@ -1014,7 +1031,6 @@ impl Landing {
         if let Some(admit) = admission {
             admit()?;
         }
-        #[cfg(unix)]
         let mut file = {
             use std::os::unix::fs::MetadataExt as _;
             let descriptor = rustix::fs::openat(
@@ -1037,13 +1053,6 @@ impl Landing {
                 return Err("The Git exclusion file must be an owner-controlled regular file with one link.".into());
             }
             file
-        };
-        #[cfg(not(unix))]
-        let mut file = {
-            return Err("Nested conversion requires macOS or Linux.".into());
-            #[allow(unreachable_code)]
-            // Preserve the File type for unsupported-platform compilation; native admission already refuses there.
-            File::open(exclude).map_err(message)?
         };
         snapshot.root.check()?;
         snapshot.administration.check()?;
@@ -1068,7 +1077,6 @@ impl Landing {
             if let Some(admit) = admission {
                 admit()?;
             }
-            #[cfg(unix)]
             rustix::fs::renameat_with(
                 rustix::fs::CWD,
                 directory.join(".git"),
@@ -1077,8 +1085,6 @@ impl Landing {
                 rustix::fs::RenameFlags::NOREPLACE,
             )
             .map_err(message)?;
-            #[cfg(not(unix))]
-            return Err("Nested metadata conversion requires macOS or Linux.".into());
             File::open(&directory)
                 .and_then(|f| f.sync_all())
                 .map_err(message)?;
@@ -1103,6 +1109,14 @@ impl Landing {
         fault(root, "index-read")?;
         self.locked.phase(Phase::IndexConverted)?;
         fault(root, "index-converted")
+    }
+    #[cfg(not(unix))]
+    pub async fn install_conversion(
+        &mut self,
+        _root: &Path,
+        _admission: Option<&(dyn Fn() -> Result<()> + Send + Sync)>,
+    ) -> Result<()> {
+        Err("Nested conversion requires macOS or Linux.".into())
     }
     pub fn files_installed(&mut self) -> Result<()> {
         self.locked.phase(Phase::FilesInstalled)?;
@@ -1863,11 +1877,11 @@ async fn verify_entry(root: &Path, entry: &TreeEntry) -> Result<()> {
 // Faults are keyed by the disposable checkout; concurrent tests never share a process-wide
 // environment switch. Each models loss of the caller immediately after a durable effect.
 pub(super) fn fault(root: &Path, boundary: &str) -> Result<()> {
-    #[cfg(test)]
+    #[cfg(all(test, not(windows)))]
     {
         tests::fault(root, boundary)
     }
-    #[cfg(not(test))]
+    #[cfg(any(not(test), windows))]
     {
         let _ = (root, boundary);
         Ok(())

@@ -29,7 +29,6 @@ import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
 import { LongConversationHint } from "./transcript/LongConversationHint.js";
-import { ContextControls } from "./transcript/ContextControls.js";
 import { ContextMeter } from "./transcript/ContextMeter.js";
 import { useOpenNewChat } from "./newChat.js";
 import {
@@ -1417,7 +1416,7 @@ export function SessionPanel({
       if (!reviewable || mentions.length > 0 || !sendWithMessageCoins(text)) controller.sendInput(sessionId, text, mentions);
       setPicked([]);
     },
-    [controller, sessionId, picked, slashCommands, runCommand, sendWithMessageCoins],
+    [controller, sessionId, picked, slashCommands, runCommand, sendWithMessageCoins, setComposerProblem],
   );
 
   const attachMachineId = session?.machineId;

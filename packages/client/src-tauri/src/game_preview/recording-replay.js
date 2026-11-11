@@ -2,6 +2,7 @@
 // synthetic events in order; they remain untrusted and are never scored.
 (() => {
   try {
+    // eslint-disable-next-line no-undef -- native replay injects this validated recording marker.
     const recording = __CADRE_RECORDING__;
     const target = () => document.activeElement || document.body || document;
     let delivered = 0;

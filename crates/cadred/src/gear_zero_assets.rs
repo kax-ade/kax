@@ -129,6 +129,10 @@ struct Inner {
     input_manager: Option<cadre_daemon::SessionManager>,
     input_reviews: Mutex<HashMap<String, input_routes::Review>>,
     auto_reviews: Mutex<HashMap<String, auto_routes::Review>>,
+    #[allow(
+        dead_code,
+        reason = "Optional Tripo router is retained for the provider-backed asset path"
+    )]
     tripo: Option<crate::tripo::Router>,
     #[cfg(unix)]
     builds: Option<crate::build_execution::router::Router>,
@@ -161,6 +165,10 @@ impl Router {
             purchases: purchases::Purchases::default(),
         }))
     }
+    #[allow(
+        dead_code,
+        reason = "Builder is used by the message-funded asset test harness"
+    )]
     pub(crate) fn with_inputs(
         mut self,
         inputs: Arc<crate::gear_zero_input::Controller>,
@@ -183,6 +191,7 @@ impl Router {
         }));
         self
     }
+    #[allow(dead_code, reason = "Builder is used by the optional Tripo asset path")]
     pub(crate) fn with_tripo(mut self, tripo: crate::tripo::Router) -> Self {
         Arc::get_mut(&mut self.0)
             .expect("attach Tripo gate before sharing assets")

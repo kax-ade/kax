@@ -6,6 +6,7 @@ pub(crate) fn sha(value: &str) -> bool {
 pub(crate) async fn run(root: &Path, args: &[&str]) -> Result<String> {
     run_with_index(root, args, None).await
 }
+#[cfg(unix)]
 pub(crate) async fn run_index(root: &Path, index: &Path, args: &[&str]) -> Result<String> {
     run_with_index(root, args, Some(index)).await
 }
@@ -275,6 +276,10 @@ pub(crate) async fn no_nested(root: &Path) -> Result<()> {
 /// symbolic HEAD changes as well as ref updates; cancellation aborts the transaction and retains
 /// the durable uncertainty marker. A failed index update never publishes a new commit.
 #[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "Unix-only coordinator tests are disabled on Windows"
+)]
 pub(crate) async fn fast_forward(
     root: &Path,
     before: &str,
@@ -284,6 +289,10 @@ pub(crate) async fn fast_forward(
     fast_forward_admitted(root, before, after, expected_branch, None).await
 }
 #[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "Unix-only coordinator tests are disabled on Windows"
+)]
 pub(crate) async fn fast_forward_admitted(
     root: &Path,
     before: &str,
@@ -476,6 +485,10 @@ pub(crate) mod test_barriers {
         state: Arc<State>,
     }
     impl Barrier {
+        #[allow(
+            dead_code,
+            reason = "Available to targeted race tests that need status barriers"
+        )]
         pub fn install(root: &Path, nth_status: usize) -> Self {
             Self::install_command(root, "status", nth_status)
         }
@@ -495,6 +508,10 @@ pub(crate) mod test_barriers {
                 .is_none());
             Self { root, state }
         }
+        #[allow(
+            dead_code,
+            reason = "Unix-only coordinator tests are disabled on Windows"
+        )]
         pub async fn reached(&self) {
             self.state.reached.notified().await;
         }

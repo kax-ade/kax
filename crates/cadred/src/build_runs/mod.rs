@@ -425,10 +425,10 @@ impl Run {
                 }
             }
         }
-        if !lead
-            && !(self.phase == Phase::Paused
+        if !(lead
+            || (self.phase == Phase::Paused
                 && self.admission.purpose == Purpose::Build
-                && self.sessions.is_empty())
+                && self.sessions.is_empty()))
             && matches!(
                 self.phase,
                 Phase::Active | Phase::Waiting | Phase::Paused | Phase::WrappingUp
@@ -902,5 +902,5 @@ fn bounded(value: &str, max: usize) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests;

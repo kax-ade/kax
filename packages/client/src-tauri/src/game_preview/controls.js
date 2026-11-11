@@ -88,6 +88,7 @@
     if (value && typeof value.then === 'function') { Promise.resolve(value).catch(() => {}); fail(); }
     return value;
   };
+  const descriptorFits = descriptor => JSON.stringify(descriptor).length <= 49152;
   const respond = value => {
     const text = JSON.stringify(value);
     if (new TextEncoder().encode(text).byteLength > 61440) fail();

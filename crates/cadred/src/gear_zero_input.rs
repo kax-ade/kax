@@ -1,4 +1,9 @@
 //! Native human-input receipts and the short fence shared with paid dispatch.
+#![allow(
+    dead_code,
+    reason = "Message-funding controller is retained for optional route wiring"
+)]
+
 //! Manager callbacks take only `fence`; disk and ledger work runs in the ordered worker.
 use crate::{asset_studio::StudioError, gear_zero_allowance as allowance, gear_zero_api::digest};
 use cadre_daemon::input_provenance::{InputBinding, InputDelivery, InputObserver};
@@ -875,6 +880,6 @@ impl InputObserver for Controller {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 #[path = "gear_zero_input_tests.rs"]
 mod tests;

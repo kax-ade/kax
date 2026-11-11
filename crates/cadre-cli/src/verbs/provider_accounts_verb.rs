@@ -1,6 +1,8 @@
 //! Local native-provider account management. Relay accounts use `cadre accounts` instead.
 
 use std::io;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt as _;
 use std::path::Path;
 
 use cadre_protocol::generated::Vendor;
@@ -162,6 +164,8 @@ fn login_command(
         .unwrap_or(env);
     }
     command.current_dir(home).env_clear().envs(env);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     if provider == Vendor::Claude {
         command.args(["--setting-sources", "", "auth", "login"]);
     } else {

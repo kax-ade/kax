@@ -18,6 +18,7 @@ import type { SessionState } from "../../store/store.js";
 import type { PluginBridgeIdentity, PluginMachineBridgeIdentity } from "../../workbench/pluginBridge.js";
 import type { PromptEnhancementSnapshot } from "../../store/context.js";
 import type { PluginHostDeps, PluginWorkspaceOf, PluginWriteState } from "../hostInstall.js";
+import type { ToolboxShelvesSupport } from "../toolboxShelvesBridge.js";
 
 /** `#bundled-plugins/manifests`: the manifests this build ships packages for. */
 export type BundledManifests = readonly PluginManifestMsg[];
@@ -67,8 +68,24 @@ export interface GameBuildSupport extends Pick<GameIdeasSupport, "scope" | "curr
   togglePackaged(identity: PluginMachineBridgeIdentity, pluginId: string, name: string, enabled: boolean): Promise<void>;
 }
 
+// These two seams are intentionally open while the corresponding bundled plugins evolve. The
+// host owns the callbacks; plugin packages provide the concrete method shapes at runtime.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- versioned plugin seam
+export type GameLibrarySupport = Record<string, (...args: any[]) => any>;
+export interface GameCatalogueSupport {
+  current(identity: PluginMachineBridgeIdentity): boolean;
+  scope(identity: PluginMachineBridgeIdentity): string;
+  prepare(identity: PluginMachineBridgeIdentity, text: string): unknown;
+  services?(identity: PluginMachineBridgeIdentity): unknown;
+  open(identity: PluginMachineBridgeIdentity, target: string, game: string, signal: AbortSignal, expectedGameId?: string): Promise<unknown>;
+  providerReady?(identity: PluginMachineBridgeIdentity, pluginId: string, contributionId: string): boolean;
+  shelves?: ToolboxShelvesSupport;
+}
+
 /** The host callbacks only bundled plugins call, built from the boot path's store and controller. */
-export type BundledPluginRuntime = Pick<PluginHostDeps, "openBuildProofPlayer" | "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "build">;
+export type BundledPluginRuntime = Pick<PluginHostDeps, "openBuildProofPlayer" | "chooseGodotDirectory" | "chooseSyncFolder" | "helpProjectRoots" | "openHelpProject" | "openHelpLobby" | "ideas" | "build"> & {
+  catalogue?: GameCatalogueSupport;
+};
 
 /** `#bundled-plugins/host`. */
 export interface BundledPluginHost {

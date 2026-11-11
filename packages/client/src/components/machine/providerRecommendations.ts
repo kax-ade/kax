@@ -1,11 +1,11 @@
 import { PROVIDERS, type Vendor } from "@cadre/protocol";
 import { compareVersions } from "../../plugins/pluginUpdates.js";
 
-// Claude: claudeCodeVersion in the pinned SDK 0.3.310's package.json.
+// Claude: claudeCodeVersion in the pinned SDK 0.3.316's package.json.
 // Codex: cadre-adapter/src/codex_app_server/contract.rs RECORDED_AGAINST.
 // Gemini: cadre-acp/src/interop.rs's live ACP v1 reference.
 export const RECOMMENDED_CLI_VERSIONS: Record<Vendor, string> = {
-  claude: "2.1.310",
+  claude: "2.1.316",
   codex: "0.164.0",
   gemini: "0.55.1",
 };

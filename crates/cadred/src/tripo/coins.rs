@@ -39,6 +39,10 @@ fn request(p: &Value, server: &str, account: &str) -> Result<Value> {
         p.get("expectedFunding")
     ]))
 }
+#[allow(
+    dead_code,
+    reason = "Coin-gating state is consumed by the optional Tripo submission path"
+)]
 pub(crate) struct CoinGate {
     router: Router,
     generation: u64,
@@ -75,6 +79,10 @@ impl CoinGate {
     }
 }
 impl Router {
+    #[allow(
+        dead_code,
+        reason = "Coin-gating entry point is consumed by the optional Tripo submission path"
+    )]
     pub(crate) async fn coin_gate(
         &self,
         call: &PluginCall,

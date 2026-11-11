@@ -344,6 +344,10 @@ impl Journal {
     }
     fn transact<T>(&self, write: bool, action: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
         let _gate = self.gate.lock().map_err(|_| invalid())?;
+        #[cfg_attr(
+            not(unix),
+            allow(unused_mut, reason = "Directory mode is only configurable on Unix")
+        )]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -696,6 +700,10 @@ impl Journal {
         Ok(None)
     }
     #[cfg(test)]
+    #[allow(
+        dead_code,
+        reason = "Test-only convenience wrapper around automatic reservation"
+    )]
     pub fn reserve(&self, scope: &Scope, request: Request, wallet_balance: u64) -> Result<Request> {
         self.reserve_automatic(scope, request, wallet_balance, None)
     }
@@ -722,6 +730,10 @@ impl Journal {
     }
     /// The closure must synchronously verify current native authority. No provider IO here.
     #[cfg(test)]
+    #[allow(
+        dead_code,
+        reason = "Test-only convenience wrapper around automatic dispatch"
+    )]
     pub fn dispatch(
         &self,
         scope: &Scope,

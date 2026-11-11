@@ -11,8 +11,11 @@ type Options = { isLocal(identity: PluginMachineBridgeIdentity): boolean; native
   phone?: Omit<GamePhoneOptions,"supported">;
   evidenceScope?(identity: PluginMachineBridgeIdentity): EvidenceScope | undefined;
   prepareEvidence?(identity: PluginMachineBridgeIdentity, draft: EvidenceDraft, current: () => boolean): Promise<unknown>;
-  observe?(runId: string): Promise<unknown>; capture?(runId: string): Promise<unknown>;
-  input?(runId: string, actions: unknown[]): Promise<unknown> };
+  observe?(runId: string): Promise<unknown>; telemetry?(runId: string): Promise<unknown>; capture?(runId: string): Promise<unknown>;
+  input?(runId: string, actions: unknown[]): Promise<unknown>; controls?(runId: string): Promise<unknown>; control?(runId: string): Promise<unknown>;
+  sourcePrepare?(runId: string): Promise<unknown>; sourceSave?(runId: string, token: string): Promise<unknown>;
+  recordStart?(runId: string): Promise<unknown>; recordStop?(runId: string): Promise<unknown>; recordReplay?(runId: string, recording: unknown): Promise<unknown>;
+  confirmPacing?(directory: string, revision: string): Promise<boolean> };
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 4096 && !value.includes("\0");
 function paramsFor(method: string, value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || !value || Array.isArray(value)) throw new Error("Invalid game preview parameters");

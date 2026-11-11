@@ -1,11 +1,31 @@
-import { registerMachinePluginBridgeMethod } from '../workbench/pluginBridge.js';
+import { registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from '../workbench/pluginBridge.js';
 import { requirePluginHostRuntime } from './hostRuntime.js';
 import { machinePlugin } from '../workbench/pluginRegistry.js';
+import { confirmPluginAction, pluginEffectLabelKey } from './pluginConfirm.js';
 
 function value<T>(answer: unknown): T {
   const reply = answer as { ok?: boolean; value?: T; error?: { message?: string } };
   if (!reply?.ok) throw new Error(reply?.error?.message ?? 'Blender operation failed.');
   return reply.value as T;
+}
+export async function runBlenderSaveAction(identity: PluginMachineBridgeIdentity, method: string, params: unknown, signal: AbortSignal): Promise<unknown> {
+  if (signal.aborted) throw new Error("The original Blender tab changed.");
+  const runtime = requirePluginHostRuntime();
+  if (method !== 'blender.editor.export') return runtime.call(identity, method, params);
+  if (!machinePlugin(identity.machineId, 'cadre.game-design')?.enabled) throw new Error('Enable Game Design for retained Blender editing.');
+  const input = structuredClone(params) as Record<string, unknown>;
+  let revoked = false;
+  const stop = runtime.onAnchorStateChanged?.(() => {
+    if (!runtime.canWrite(identity.machineId, identity.sessionId, identity.workspacePath, identity.contextId)) revoked = true;
+  });
+  try {
+    const approved = await confirmPluginAction({ nonce: crypto.randomUUID(), ...identity, method, effect: 'confirm', params }, { pluginName: machinePlugin(identity.machineId, identity.pluginId)?.manifest.name ?? identity.pluginId, effectLabel: pluginEffectLabelKey(method) }, signal);
+    if (!approved || signal.aborted || revoked) throw new Error("The original Blender tab was not confirmed.");
+    const model = value<{ gameId: string; path: string; version: string; things: { id: string; file: string | null; final: boolean }[] }>(await runtime.call({ ...identity, pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.assets' }, 'model.read', { path: input.path }));
+    if (signal.aborted || revoked) throw new Error("The original Blender tab changed.");
+    if (model.gameId !== input.expectedGameId || model.path !== input.path || model.version !== input.expectedVersion || !model.things.some(row => row.id === input.thing && row.file === model.path && !row.final)) throw new Error('Choose the exact non-Final game thing currently wearing this model.');
+    return runtime.call(identity, method, input);
+  } finally { stop?.(); }
 }
 export function registerBlenderToolsBridge(): () => void {
   const disposers = ['blender.program.discover', 'blender.program.select', 'blender.program.reset', 'blender.editor.storage', 'blender.editor.forgetStored', 'blender.editor.open', 'blender.editor.reopen', 'blender.editor.export', 'blender.editor.history', 'blender.editor.forget', 'blender.probe', 'blender.run', 'blender.page', 'blender.discard', 'blender.cancel', 'blender.history', 'blender.restore', 'blender.forget', 'blender.storage', 'blender.forgetStored'].map(method =>

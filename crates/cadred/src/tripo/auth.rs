@@ -70,6 +70,7 @@ impl Auth {
     pub fn invalidate(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }
+    #[allow(dead_code, reason = "Exposed for provider-auth reconciliation tests")]
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
     }

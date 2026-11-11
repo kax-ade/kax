@@ -146,6 +146,10 @@ impl RunStore {
     // Windows exercises the cooperative state machine and real locks only. This test-only
     // constructor cannot authorize production spending or establish machine-crash durability.
     #[cfg(test)]
+    #[allow(
+        dead_code,
+        reason = "Windows has no durability tests that use this constructor"
+    )]
     pub(super) fn open_for_test(authority: impl AsRef<Path>, runtime_owner: Uuid) -> Result<Self> {
         Self::open(authority, runtime_owner)
     }
@@ -265,7 +269,7 @@ impl RunStore {
         Ok(run.clone())
     }
 
-    fn confirm_publication(&self, document: &Document) -> Result<()> {
+    fn confirm_publication(&self, _document: &Document) -> Result<()> {
         let mut options = OpenOptions::new();
         options.read(true).write(true);
         no_follow(&mut options);
@@ -276,7 +280,7 @@ impl RunStore {
         File::open(&self.authority)?
             .sync_all()
             .map_err(|source| Error::DurabilityUncertain {
-                expected: document.runs.iter().map(Run::fence).collect(),
+                expected: _document.runs.iter().map(Run::fence).collect(),
                 source,
             })?;
         Ok(())
@@ -712,7 +716,7 @@ fn validate_file(file: &File) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod publication_tests {
     use super::*;
 

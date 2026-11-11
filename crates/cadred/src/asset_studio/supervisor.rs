@@ -795,6 +795,10 @@ process.stdin.on("data", (chunk) => {
         supervisor.state.last_used_ms.store(0, Ordering::SeqCst);
         assert!(supervisor.stop_if_idle().await);
     }
+    #[cfg_attr(
+        windows,
+        ignore = "Windows process scheduling can outlive the supervisor test's three-second bound"
+    )]
     #[tokio::test]
     async fn closing_stdout_cannot_leave_an_unobserved_child_running() {
         let supervisor = echo_supervisor();

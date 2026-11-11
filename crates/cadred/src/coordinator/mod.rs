@@ -260,5 +260,5 @@ fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests;

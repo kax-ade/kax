@@ -97,6 +97,8 @@ async fn zombie_group(group: rustix::process::Pid) -> Result<bool> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     let mut stdout = child
         .stdout
@@ -211,6 +213,8 @@ pub async fn run(
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR");
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     if cancel.load(Ordering::SeqCst) || admission_started.elapsed() >= ceiling {
         return Err(STOPPED.into());
     }

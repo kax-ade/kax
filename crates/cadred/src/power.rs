@@ -1,3 +1,8 @@
+#![allow(
+    dead_code,
+    reason = "Keep-awake controller is retained for platform wiring and focused tests"
+)]
+
 //! The machine doing the work owns the sleep assertion, including when every UI disconnects.
 //! A small dedicated thread samples the authoritative lifecycle once a second. OS acquisition
 //! never runs on an adapter callback, under the manager lock, or on a Tokio executor thread.

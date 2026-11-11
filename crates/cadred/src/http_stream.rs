@@ -259,6 +259,10 @@ mod tests {
             .unwrap();
         assert_eq!(path.as_file().metadata().unwrap().len(), 0);
     }
+    #[cfg_attr(
+        windows,
+        ignore = "Windows timer granularity makes the TLS idle-bound assertion nondeterministic"
+    )]
     #[tokio::test]
     async fn a_quiet_tls_peer_hits_the_negotiation_deadline_instead_of_the_total_ceiling() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

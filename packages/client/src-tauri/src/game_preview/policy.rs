@@ -240,7 +240,7 @@ impl InputRecording {
         for event in &self.events {
             let at = match event {
                 RecordedInput::Key { at_ms, key, .. } => {
-                    if !matches!(
+                    if !(matches!(
                         key.as_str(),
                         "ArrowUp"
                             | "ArrowDown"
@@ -249,7 +249,7 @@ impl InputRecording {
                             | "Enter"
                             | "Escape"
                             | "Space"
-                    ) && !(key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
+                    ) || key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())
                     {
                         return Err("Unsupported recorded game key".into());
                     }

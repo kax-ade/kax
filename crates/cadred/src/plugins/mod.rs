@@ -1203,6 +1203,10 @@ impl PluginsShared {
     }
 
     /// Sample service activity without holding the registry lock during plugin work.
+    #[allow(
+        dead_code,
+        reason = "Keep-awake integration will query this when the monitor is wired"
+    )]
     pub(crate) fn has_active_work(&self) -> bool {
         let services: Vec<_> = self
             .services
@@ -3094,7 +3098,11 @@ mod tests {
         let Some(store) = store_for("zero-theme-bundled") else {
             return;
         };
-        assert_eq!(store.list().plugins.len(), 27, "cadre.game-build, cadre.game-ideas, cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
+        assert_eq!(
+            store.list().plugins.len(),
+            33,
+            "the bundled game, Gear Zero, desktop, UI, VCS, Unreal, and theme plugins"
+        );
         let zero = store
             .list()
             .plugins
@@ -3356,7 +3364,7 @@ mod tests {
         };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), 27);
+        assert_eq!(result.plugins.len(), 33);
     }
 
     #[test]
@@ -4382,7 +4390,8 @@ mod tests {
         shared.attach_node_services(authorizer, Arc::clone(&node));
         // The bundled packages whose service is `node`: each gets the generic router, and nothing
         // else in the roster does.
-        const NODE_SERVICES: [&str; 12] = [
+        const NODE_SERVICES: [&str; 13] = [
+            "cadre.game-design",
             "cadre.ui-studio",
             "cadre.perforce",
             // Its file-status service for `cadre.vcsStatusProvider@1` (owner, 2026-10-21).
