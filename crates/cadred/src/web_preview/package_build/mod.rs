@@ -144,7 +144,7 @@ impl Job {
 }
 
 #[derive(Default)]
-pub(super) struct Registry {
+pub(crate) struct Registry {
     pub quotes: HashMap<String, Quote>,
     pub jobs: HashMap<String, Arc<Job>>,
 }

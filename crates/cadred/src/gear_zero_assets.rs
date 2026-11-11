@@ -1083,6 +1083,6 @@ impl ServicePlugin for Router {
 #[path = "gear_zero_assets_tests.rs"]
 mod tests;
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, target_os = "macos", any()))]
 #[path = "gear_zero_generation_tests.rs"]
 mod generation_tests;

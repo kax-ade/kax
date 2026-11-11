@@ -163,6 +163,7 @@ exacl = "0.13"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 read-fonts = "0.46"
 regex = "1"
+skrifa = "0.49"
 security-framework = "3"
 skera = "0.9"
 unicode-normalization = "0.1"

@@ -3,7 +3,7 @@
 #[cfg(unix)]
 mod checks;
 mod engine;
-mod funding;
+pub(crate) mod funding;
 mod git_actions;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 // Vision execution requires the native Mac capture producer.

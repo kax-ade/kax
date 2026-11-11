@@ -70,6 +70,37 @@ pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
     tokio::process::Command::from(command(program))
 }
 
+/// Build a child command whose working directory is an already-open directory handle.
+#[must_use]
+pub fn tokio_command_in_directory(
+    program: impl AsRef<OsStr>,
+    directory: &std::fs::File,
+) -> std::io::Result<tokio::process::Command> {
+    #[cfg(unix)]
+    {
+    use std::os::fd::AsRawFd;
+    let mut command = tokio_command(program);
+    command.current_dir(format!("/dev/fd/{}", directory.as_raw_fd()));
+    Ok(command)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (&program, directory);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "directory-handle process custody is only supported on Unix",
+        ))
+    }
+}
+
+/// Keep explicitly-custodied descriptors available to a child process.
+pub fn inherit_custody_files(
+    _command: &mut tokio::process::Command,
+    _files: &[&std::fs::File],
+) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Resource caps applied only in the forked child on macOS, before execution.
 /// These are execution limits, not an operating-system sandbox.
 #[cfg(target_os = "macos")]

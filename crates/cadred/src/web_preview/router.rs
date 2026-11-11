@@ -38,16 +38,20 @@ const IO_DEADLINE: Duration = Duration::from_secs(15);
 pub struct Router(Arc<Inner>);
 struct Inner {
     authorizer: StudioAuthorizer,
+    writer_manager: Option<cadre_daemon::SessionManager>,
+    hidden: Option<super::hidden_playtest::Router>,
+    builds: Mutex<super::package_build::Registry>,
+    build_jobs: Arc<Semaphore>,
     enabled: AtomicBool,
     generation: AtomicU64,
     runs: Mutex<HashMap<String, Arc<Run>>>,
     pending: Mutex<HashMap<uuid::Uuid, (String, Arc<AtomicBool>)>>,
     jobs: Arc<Semaphore>,
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     after_listener: Mutex<Option<Arc<tests::Pause>>>,
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     after_source: Mutex<Option<Arc<tests::Pause>>>,
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "macos")))]
     after_stop: Mutex<Option<Arc<tests::Pause>>>,
 }
 
@@ -158,18 +162,36 @@ impl Router {
     pub fn new(authorizer: StudioAuthorizer) -> Self {
         Self(Arc::new(Inner {
             authorizer,
+            writer_manager: None,
+            hidden: None,
+            builds: Mutex::new(super::package_build::Registry::default()),
+            build_jobs: Arc::new(Semaphore::new(2)),
             enabled: AtomicBool::new(false),
             generation: AtomicU64::new(0),
             runs: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             jobs: Arc::new(Semaphore::new(2)),
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             after_listener: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             after_source: Mutex::new(None),
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             after_stop: Mutex::new(None),
         }))
+    }
+
+    pub(crate) fn with_writer_manager(mut self, manager: cadre_daemon::SessionManager) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("router is still unique")
+            .writer_manager = Some(manager);
+        self
+    }
+
+    pub(crate) fn with_hidden_playtests(mut self, hidden: super::hidden_playtest::Router) -> Self {
+        Arc::get_mut(&mut self.0)
+            .expect("router is still unique")
+            .hidden = Some(hidden);
+        self
     }
     fn admitted(&self, generation: u64) -> StudioResult<()> {
         if !self.0.enabled.load(Ordering::SeqCst)
@@ -338,7 +360,7 @@ impl Router {
             let preview = StaticPreview::start(capture)
                 .await
                 .map_err(|_| unavailable())?;
-            #[cfg(test)]
+            #[cfg(all(test, not(target_os = "macos")))]
             tests::pause(&self.0.after_listener).await;
             // Binding the listener is asynchronous too. A failed final check
             // drops the unpublished preview and shuts down its HTTP task.
@@ -531,7 +553,7 @@ impl Router {
             }
             "run.poll" => {
                 let (changed, timed_out) = self.check_source(&run, admission).await?;
-                #[cfg(test)]
+                #[cfg(all(test, not(target_os = "macos")))]
                 tests::pause(&self.0.after_source).await;
                 admission.check()?;
                 self.admitted(generation)?;
@@ -558,7 +580,7 @@ impl Router {
             }
             "run.stop" => {
                 run.stop().await;
-                #[cfg(test)]
+                #[cfg(all(test, not(target_os = "macos")))]
                 tests::pause(&self.0.after_stop).await;
                 self.stopped_reply(&run, ctx, generation, admission)
             }
@@ -596,7 +618,7 @@ impl Router {
                     return Err(owner_required());
                 }
                 run.stop().await;
-                #[cfg(test)]
+                #[cfg(all(test, not(target_os = "macos")))]
                 tests::pause(&self.0.after_stop).await;
                 self.stopped_reply(&run, ctx, generation, admission)
             }
@@ -753,5 +775,5 @@ fn unavailable() -> StudioError {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests;

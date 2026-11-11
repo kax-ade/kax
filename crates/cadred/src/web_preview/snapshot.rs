@@ -66,7 +66,7 @@ impl Capture {
         cancelled: &AtomicBool,
         authorize: &dyn Fn(BorrowedFd<'_>) -> io::Result<()>,
     ) -> io::Result<Self> {
-        Self::capture_entries(workspace, directory, entry, cancelled, false)
+        Self::capture_entries(workspace, directory, entry, cancelled, false, authorize)
     }
 
     /// A Godot project uses the same confined, bounded source custody. It is
@@ -76,7 +76,14 @@ impl Capture {
         directory: &str,
         cancelled: &AtomicBool,
     ) -> io::Result<Self> {
-        Self::capture_entries(workspace, directory, "project.godot", cancelled, true)
+        Self::capture_entries(
+            workspace,
+            directory,
+            "project.godot",
+            cancelled,
+            true,
+            &|_| Ok(()),
+        )
     }
 
     fn capture_entries(
@@ -85,6 +92,7 @@ impl Capture {
         entry: &str,
         cancelled: &AtomicBool,
         project: bool,
+        authorize: &dyn Fn(BorrowedFd<'_>) -> io::Result<()>,
     ) -> io::Result<Self> {
         check_cancelled(cancelled)?;
         let components = relative(directory, true)?;
