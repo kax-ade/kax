@@ -1,4 +1,4 @@
-//! A capability authenticated over the runtime's private stdout binds the input reader.
+//! A capability authenticated over the broker's private control stream binds the input reader.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -13,9 +13,6 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
-use windows_sys::Win32::Security::Cryptography::{
-    BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -173,6 +170,12 @@ pub(super) fn serve(args: Vec<OsString>) -> io::Result<()> {
             }
         }
         if authenticate(&mut pipe, &expected)? {
+            writeln!(
+                io::stdout().lock(),
+                "CADRE_SANDBOX_INPUT:{}",
+                String::from_utf8_lossy(&expected)
+            )?;
+            io::stdout().flush()?;
             break;
         }
         disconnect(&pipe)?;
@@ -201,26 +204,13 @@ fn disconnect(pipe: &File) -> io::Result<()> {
 
 pub(super) fn connect(name: &std::ffi::OsStr) -> io::Result<File> {
     let name = pipe_name(name)?;
-    let mut random = [0_u8; TOKEN_LEN / 2];
-    // SAFETY: random is writable; the preferred RNG needs no algorithm handle.
-    let status = unsafe {
-        BCryptGenRandom(
-            std::ptr::null_mut(),
-            random.as_mut_ptr(),
-            random.len() as u32,
-            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
-        )
-    };
-    if status < 0 {
-        return Err(io::Error::other(format!(
-            "sandbox capability RNG failed: {status}"
-        )));
+    let token = std::env::var("CADRE_SANDBOX_INPUT_TOKEN")
+        .map_err(|_| io::Error::other("sandbox input capability is missing"))?;
+    if token.len() != TOKEN_LEN || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(io::Error::other("invalid sandbox input capability"));
     }
-    let token: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-    // This frame precedes agent output, on the runtime-owned output pipe. The broker consumes
-    // it privately and sends the capability to the pipe server through its inherited stdin.
-    writeln!(io::stdout().lock(), "CADRE_SANDBOX_INPUT:{token}")?;
-    io::stdout().flush()?;
+    // The broker supplies this capability through the private input bridge. Keeping it out of
+    // stdout is required when the sandboxed process inherits a user's ConPTY.
     let deadline = Instant::now() + Duration::from_secs(30);
     let handle = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());

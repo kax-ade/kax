@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { SandboxRuntimeConfigSchema } from '@anthropic-ai/sandbox-runtime';
 import { wrapCommandWithSandboxWindows } from '@anthropic-ai/sandbox-runtime/dist/sandbox/windows-sandbox-utils.js';
 import { Readable, Writable } from 'node:stream';
-import { launchRequest, relayRuntimeOutput, selectedEnvironment } from '../../../crates/cadre-process/src/windows-sandbox.mjs';
+import { launchRequest, relayRuntimeOutput, selectedEnvironment, usesInheritedPty } from '../../../crates/cadre-process/src/windows-sandbox.mjs';
 
 const settings = {
   cadre: { forwardEnv: ['CUSTOM_SETTING', 'OPENAI_API_KEY', 'USERPROFILE', 'HTTPS_PROXY'] },
@@ -43,6 +43,13 @@ describe('Windows sandbox launch', () => {
     expect(wrapped.argv.join(' ')).not.toContain(source.CUSTOM_SETTING);
     expect(SandboxRuntimeConfigSchema.parse(request.config).credentials.envVars)
       .toContainEqual({ name: 'OPENAI_API_KEY', mode: 'mask', injectHosts: ['api.openai.com'] });
+  });
+
+  it('selects inherited ConPTY handles only for an explicit PTY policy', () => {
+    expect(usesInheritedPty(settings)).toBe(false);
+    expect(usesInheritedPty({ ...settings, cadre: { ...settings.cadre, pty: true } })).toBe(true);
+    expect(launchRequest(['agent'], { ...settings, cadre: { ...settings.cadre, pty: true } }).config)
+      .not.toHaveProperty('cadre');
   });
 
   it('scopes a provider credential to its configured endpoint', () => {

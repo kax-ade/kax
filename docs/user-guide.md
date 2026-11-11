@@ -155,8 +155,9 @@ the UAC prompt and checks the result when it completes. The button is shown agai
 is missing. A failed or missing setup is reported instead of silently launching an unsandboxed
 agent. `CADRE_SANDBOX=off` is reserved for local diagnostics and test doubles.
 
-Windows sandboxed agents use the SDK or ACP stdio adapters. PTY mode refuses to start because
-the runtime does not preserve terminal handles. Configured environment settings are forwarded
+Windows sandboxed agents support SDK, ACP, and PTY adapters. PTY mode keeps the broker's ConPTY
+output handles attached to the sandboxed child and forwards keyboard input through an authenticated
+named pipe, so the capability never appears in terminal output. Configured environment settings are forwarded
 without replacing the isolated account's profile or the sandbox's proxy settings. Provider API
 keys use runtime credential sentinels scoped to their provider endpoint, including a configured
 Anthropic or OpenAI base URL. Other configured keys/tokens require explicit destination hosts
@@ -1303,8 +1304,9 @@ Bash (machine installation, then user installation), or system Windows PowerShel
 when Git Bash is absent. The fence label does not translate the command; use syntax that shell accepts.
 The displayed exit code is the shell's status. PowerShell normally reports `1` for a failed native
 command; use an explicit `exit $LASTEXITCODE` when its original native code is needed.
-Windows requires the daemon's sandbox to be explicitly off: the current sandbox runtime does not
-preserve PTY handles, so a sandboxed Windows command refuses. **Stop** ends the process group
+Windows commands can run with the daemon's default sandbox, including PTY terminal input and output.
+The broker keeps the command in the Windows job and forwards keyboard input through its authenticated
+named pipe. **Stop** ends the process group
 on macOS/Linux or the command's Windows job, **Run again**
 starts a new run, and **Command output** unfolds the retained output. **Open terminal** opens
 that same command, with keyboard input while it is running; closing the view leaves it running.

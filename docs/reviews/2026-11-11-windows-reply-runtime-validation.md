@@ -12,9 +12,20 @@ workspace test with `if: always()`, so a failure in another crate cannot hide wh
 was attempted. The job remains opt-in because this repository does not use a GitHub-hosted Windows
 runner.
 
-This validation does not make sandboxed Windows PTY execution available. The Windows sandbox still
-uses pipe-based stdio and refuses PTY adapters; G02 therefore remains partial until that separate
-capability is implemented.
+G02-C now carries the PTY bit through the Windows sandbox policy. The broker keeps a sandboxed
+PTY child's stdout/stderr on the inherited ConPTY handles and forwards stdin through the existing
+authenticated named pipe. The capability frame stays on the broker's private control stream; it is
+never written to the user's terminal. The broker fixture test exercises both ordinary and PTY
+stdio paths, including the no-leak assertion:
+
+```text
+cargo test -p cadre-cli --test sandbox_management --locked
+```
+
+The real installed sandbox runtime remains host-dependent. On a configured Windows machine, run
+the focused integration target with `CADRE_SANDBOX=on` and
+`CADRE_TEST_SANDBOX_PTY_RUNTIME=1`; an unconfigured machine deliberately skips that runtime-only
+test instead of claiming PTY evidence it cannot provide.
 
 The first post-change run must be green before treating the validation gap as closed. A red run is
 evidence about the actual Windows host or the current source and must be recorded with its job URL;

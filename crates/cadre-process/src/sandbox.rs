@@ -53,6 +53,8 @@ pub struct Policy {
     pub deny_write: Vec<PathBuf>,
     pub allowed_domains: Vec<String>,
     pub forward_env: Vec<String>,
+    /// Preserve the broker's terminal output handles for a sandboxed ConPTY child.
+    pub pty: bool,
     scratch_dir: Option<PathBuf>,
 }
 
@@ -89,6 +91,7 @@ impl Policy {
             deny_write,
             allowed_domains: configured_domains(),
             forward_env: Vec::new(),
+            pty: false,
             scratch_dir: Some(scratch_dir.clone()),
         };
         if !policy.allow_write.iter().any(|path| path == &scratch_dir) {
@@ -102,6 +105,7 @@ impl Policy {
             "cadre": {
                 "forwardEnv": self.forward_env,
                 "credentialHosts": std::env::var("CADRE_SANDBOX_CREDENTIAL_HOSTS").ok(),
+                "pty": self.pty,
             },
             "network": {
                 "allowedDomains": self.allowed_domains,
@@ -1080,6 +1084,14 @@ mod tests {
         assert!(value["filesystem"]["allowRead"].is_array());
         assert!(value["network"]["allowedDomains"].is_array());
         assert!(value["network"].get("strictAllowlist").is_none());
+    }
+
+    #[test]
+    fn the_policy_marks_pty_output_in_the_cadre_settings() {
+        let mut policy = Policy::for_cwd(None);
+        assert_eq!(policy.settings()["cadre"]["pty"], false);
+        policy.pty = true;
+        assert_eq!(policy.settings()["cadre"]["pty"], true);
     }
 
     #[test]

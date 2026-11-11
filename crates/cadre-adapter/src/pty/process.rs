@@ -614,13 +614,6 @@ fn spawn_pty_inner(
     options: &SpawnPtyOptions,
     retain_pid_until_reader: bool,
 ) -> Result<PtyHandle, std::io::Error> {
-    #[cfg(windows)]
-    if cadre_process::sandbox::enabled() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "the Windows sandbox runtime does not preserve PTY terminal handles; use a stdio adapter (SDK or ACP)",
-        ));
-    }
     if let Some(refusal) = batch_shim_refusal(&options.file, Platform::host()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -640,6 +633,10 @@ fn spawn_pty_inner(
 
     let cwd = (!options.cwd.is_empty()).then(|| std::path::Path::new(&options.cwd));
     let mut policy = cadre_process::sandbox::Policy::for_cwd(cwd);
+    #[cfg(windows)]
+    {
+        policy.pty = true;
+    }
     policy.forward_env = options
         .env
         .as_ref()
@@ -949,27 +946,26 @@ mod tests {
     use super::*;
 
     #[cfg(windows)]
-    #[test]
-    fn a_sandboxed_windows_pty_refuses_before_allocating_a_terminal() {
-        const PROBE: &str = "CADRE_TEST_SANDBOX_PTY";
-        if std::env::var_os(PROBE).is_none() {
-            use std::os::windows::process::CommandExt as _;
-            let mut command = cadre_process::command(std::env::current_exe().unwrap());
-            command.creation_flags(0x0800_0000);
-            let output = command.args([
-                "--exact", "pty::process::tests::a_sandboxed_windows_pty_refuses_before_allocating_a_terminal", "--nocapture",
-            ]).env(PROBE, "1").env("CADRE_SANDBOX", "on").output().unwrap();
-            assert!(
-                output.status.success(),
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+    #[tokio::test]
+    async fn a_sandboxed_windows_pty_runs_when_runtime_validation_is_enabled() {
+        if std::env::var_os("CADRE_TEST_SANDBOX_PTY_RUNTIME").is_none() {
             return;
         }
-        let error = spawn_pty(&echo()).expect_err("sandboxed Windows PTY must refuse");
-        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
-        assert!(error.to_string().contains("SDK or ACP"));
+        let handle = spawn_pty(&echo()).expect("the configured Windows sandbox must start a PTY");
+        let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = Arc::clone(&seen);
+        let _sub = handle.channel().on_data(Box::new(move |chunk| {
+            sink.lock().unwrap().extend_from_slice(chunk);
+        }));
+        let exit = tokio::time::timeout(std::time::Duration::from_secs(20), handle.wait())
+            .await
+            .expect("the sandboxed PTY child must exit");
+        assert_eq!(exit.exit_code, 0);
+        let text = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+        assert!(
+            text.contains("cadre-pty-ok"),
+            "the sandboxed PTY produced {text:?}"
+        );
     }
 
     /// The fence, asserted for **both** platforms from whichever one is running the suite: a

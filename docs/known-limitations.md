@@ -838,11 +838,12 @@ On Windows, **Uninstall sandbox** in Quick Setup (or `cadre sandbox uninstall`) 
 shared account and network filters, so it also affects Gear Zero and other apps using the runtime.
 Stop agents first. Runtime CA files remain, and agents require **Enable sandbox** again afterward.
 
-The pinned Windows sandbox uses pipe-based stdio, so sandboxed PTY adapters refuse to launch;
-use SDK or ACP mode. Windows cancellation terminates the supervised process tree. Abrupt death
+The pinned Windows sandbox supports PTY adapters by inheriting the broker's ConPTY output handles
+and forwarding input through an authenticated named pipe; SDK and ACP continue to use ordinary
+stdio. Windows cancellation terminates the supervised process tree. Abrupt death
 cannot run the JavaScript cleanup callback; the runtime's next initialization performs its
 documented ACL crash recovery. This change does not add a provider login/profile-copy flow.
-SDK and ACP input uses a local named pipe because the native runner consumes its own stdin.
+SDK, ACP, and PTY input use a local named pipe because the native runner consumes its own stdin.
 The pipe limits access to its owner and sandbox account and requires a random capability before
 forwarding environment or protocol bytes. The inner executor generates that capability and returns
 it through the runtime's private output channel; it is absent from command lines and files.

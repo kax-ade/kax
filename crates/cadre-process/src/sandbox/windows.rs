@@ -183,6 +183,9 @@ fn run_exec(args: Vec<OsString>) -> io::Result<i32> {
     if let Some(input) = input {
         command.stdin(input);
     }
+    // The broker-only capability is needed by this executor to bind the authenticated input
+    // stream, but it must not be inherited by the agent itself.
+    command.env_remove("CADRE_SANDBOX_INPUT_TOKEN");
     // Ordinary explicit settings override account defaults. Isolation/proxy/trust values and
     // credential sentinels belong to the runtime and are never accepted from the prefix.
     for (key, value) in env {

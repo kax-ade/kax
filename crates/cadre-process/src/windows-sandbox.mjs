@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { createInterface } from 'node:readline';
 
 const providerEnv = [
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
@@ -20,6 +21,10 @@ export function selectedEnvironment(requested, source = process.env) {
     if (source[name] !== undefined) values[name.toUpperCase()] = source[name];
   }
   return values;
+}
+
+export function usesInheritedPty(settings) {
+  return settings.cadre?.pty === true;
 }
 
 function injectionHosts(name, selected, source, settings) {
@@ -90,6 +95,7 @@ export async function main([runtime, settingsFile, executable, ...argv]) {
   let child;
   let input;
   let inputFailure;
+  let inputLines;
   try {
     const api = await import(pathToFileURL(join(dirname(runtime), 'index.js')).href);
     manager = api.SandboxManager;
@@ -97,17 +103,24 @@ export async function main([runtime, settingsFile, executable, ...argv]) {
     const pipe = `\\\\.\\pipe\\cadre-sandbox-${randomUUID()}`;
     const account = await api.getWindowsSandboxUserStatusAsync?.({ srtWin: { exe: api.VENDORED_SRT_WIN_EXE, prependArgs: [] } });
     const request = launchRequest(argv, settings, process.env, executable, pipe);
+    const inputToken = randomBytes(32).toString('hex');
     input = spawn(executable, ['--cadre-sandbox-pipe-server', pipe, account?.sid ?? ''], {
       shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'],
     });
-    await new Promise((resolve, reject) => {
+    inputLines = createInterface({ input: input.stdout });
+    const inputIterator = inputLines[Symbol.asyncIterator]();
+    const nextInputLine = async () => {
+      const result = await inputIterator.next();
+      if (result.done) throw new Error('sandbox input bridge exited before launch');
+      return result.value;
+    };
+    const ready = await new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('sandbox input bridge did not start')), 10000);
-      const finish = (error) => { clearTimeout(timeout); if (error) reject(error); else resolve(); };
-      input.once('error', finish);
-      input.once('exit', () => finish(new Error('sandbox input bridge exited before launch')));
-      input.stdout.once('data', (data) => finish(data.toString() === 'ready\n' ? undefined : new Error('invalid sandbox input bridge response')));
+      nextInputLine().then(value => { clearTimeout(timeout); resolve(value); }, error => { clearTimeout(timeout); reject(error); });
     });
+    if (ready !== 'ready') throw new Error('invalid sandbox input bridge response');
     input.stdin.on('error', () => {});
+    input.stdin.write(inputToken);
     input.once('exit', (code) => {
       if (code !== 0) { inputFailure = new Error('sandbox input bridge failed'); child?.kill(); }
     });
@@ -120,18 +133,33 @@ export async function main([runtime, settingsFile, executable, ...argv]) {
     const wrapped = await manager.wrapWithSandboxArgv(
       request.command, request.shell, undefined, undefined, process.cwd(),
     );
+    const pty = usesInheritedPty(settings);
     child = spawn(wrapped.argv[0], wrapped.argv.slice(1), {
-      shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'], env: wrapped.env,
+      shell: false,
+      windowsHide: true,
+      stdio: pty ? ['inherit', 'inherit', 'inherit'] : ['ignore', 'pipe', 'inherit'],
+      env: { ...wrapped.env, CADRE_SANDBOX_INPUT_TOKEN: inputToken },
     });
-    const output = relayRuntimeOutput(child.stdout, process.stdout, token => {
-      input.stdin.write(token);
-      input.stdin.write(request.prefix);
-      process.stdin.pipe(input.stdin);
-    }).catch(error => { child.kill(); throw error; });
     const exited = new Promise((resolve, reject) => {
       child.once('error', reject);
       child.once('exit', (code) => resolve(code ?? 1));
     });
+    const authenticated = await Promise.race([
+      nextInputLine(),
+      exited.then(() => { throw new Error('sandbox child exited before authenticating input'); }),
+    ]);
+    if (authenticated !== `CADRE_SANDBOX_INPUT:${inputToken}`) {
+      throw new Error('invalid sandbox input capability frame');
+    }
+    input.stdin.write(request.prefix);
+    process.stdin.pipe(input.stdin);
+    const output = pty
+      ? Promise.resolve()
+      : (async () => {
+        for await (const chunk of child.stdout) {
+          if (chunk.length && !process.stdout.write(chunk)) await once(process.stdout, 'drain');
+        }
+      })();
     for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal));
     [process.exitCode] = await Promise.all([exited, output]);
     if (inputFailure) throw inputFailure;
@@ -142,6 +170,7 @@ export async function main([runtime, settingsFile, executable, ...argv]) {
     if (input?.stdin) process.stdin.unpipe(input.stdin);
     child?.kill();
     input?.kill();
+    inputLines?.close();
     process.stdin.pause();
     manager?.cleanupAfterCommand();
     await manager?.reset();

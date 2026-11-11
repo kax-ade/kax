@@ -33,13 +33,15 @@ fn sandbox_management_preserves_runtime_paths_and_propagates_failure() {
 
 #[cfg(windows)]
 #[test]
-fn real_cli_broker_preserves_argv_environment_binary_stdin_and_exit_status() {
-    check_broker(false);
-    check_broker(true);
+fn real_cli_broker_preserves_argv_environment_binary_stdin_and_pty_stdio() {
+    for pty in [false, true] {
+        check_broker(false, pty);
+        check_broker(true, pty);
+    }
 }
 
 #[cfg(windows)]
-fn check_broker(close_early: bool) {
+fn check_broker(close_early: bool, pty: bool) {
     use std::io::{Read as _, Write as _};
     use std::process::Stdio;
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -51,7 +53,7 @@ fn check_broker(close_early: bool) {
     let pipe_gate = temp.join("gate.txt");
     std::fs::write(
         &settings,
-        r#"{"cadre":{"forwardEnv":["FIXTURE_SETTING","HTTPS_PROXY"]}}"#,
+        format!(r#"{{"cadre":{{"forwardEnv":["FIXTURE_SETTING","HTTPS_PROXY"],"pty":{pty}}}}}"#),
     )
     .unwrap();
     let args = [
