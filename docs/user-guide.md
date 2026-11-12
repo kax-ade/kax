@@ -2782,7 +2782,7 @@ excludes hidden entries.
 
 ## Phone Check (desktop simulation)
 
-### Drawing with the native Codex ChatGPT sign-in
+### Draw with the native Codex ChatGPT sign-in
 
 In **2D Asset Studio → AI & History → Run with**, choose **Native Codex · ChatGPT limits**.
 Use **Check native Codex** to verify the local CLI's ChatGPT sign-in and advertised image
