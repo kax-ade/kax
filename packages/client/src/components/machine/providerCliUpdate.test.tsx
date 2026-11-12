@@ -131,7 +131,8 @@ describe("updating a provider's CLI", () => {
     await waitFor(() => expect(controller.updateProviderCli).toHaveBeenCalledWith("m-1", PLAN, expect.any(Function)));
     // The dialog stays open with the command's own output, streamed, then the outcome under it.
     const log = await screen.findByRole("log", { name: "Update output" });
-    await waitFor(() => expect(log.textContent).toBe("Checking for updates...\nSuccessfully updated from 2.1.251 to version 2.1.290\n"));
+    expect((log as HTMLTextAreaElement).readOnly).toBe(true);
+    await waitFor(() => expect((log as HTMLTextAreaElement).value).toBe("Checking for updates...\nSuccessfully updated from 2.1.251 to version 2.1.290\n"));
     expect(await screen.findByText(/Claude updated\. Closed 2 process/)).toBeTruthy();
     await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -157,7 +158,7 @@ describe("updating a provider's CLI", () => {
     await user.click(await screen.findByRole("button", { name: "Update Claude" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Close and update" }));
     const log = await screen.findByRole("log", { name: "Update output" });
-    await waitFor(() => expect(log.textContent).toBe("Claude is up to date"));
+    await waitFor(() => expect((log as HTMLTextAreaElement).value).toBe("Claude is up to date"));
   });
 
   it("does nothing when cancelled", async () => {
