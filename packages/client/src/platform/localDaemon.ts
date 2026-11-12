@@ -226,6 +226,8 @@ export interface LocalDaemon {
   setMirror(enabled: boolean): Promise<MirrorSetting>;
   /** Read whether the agent process sandbox is available on this machine. */
   sandbox?(): Promise<SandboxStatus>;
+  /** Read the persisted output from the last elevated sandbox setup/removal command. */
+  sandboxLogs?(): Promise<string>;
   /** Run the one-time elevated Windows sandbox setup, returning any CLI output for the UI log. */
   setupSandbox?(): Promise<string | void>;
   /** Remove the shared Windows sandbox account and network filters through UAC. */
@@ -348,6 +350,9 @@ export function createTauriLocalDaemon(): LocalDaemon {
     },
     async sandbox() {
       return parseJson<SandboxStatus>(await exec(["sandbox", "status", "--json"]), "sandbox status");
+    },
+    async sandboxLogs() {
+      return invoke<string>("cadre_sandbox_logs", {});
     },
     async setupSandbox() {
       const result = await successful(["sandbox", "setup"], "sandbox setup", 180_000);

@@ -113,7 +113,10 @@ export const settings = {
     sandboxUninstalling: "サンドボックスを削除中…",
     sandboxUninstallCancel: "キャンセル",
     sandboxUninstallConfirm: "先に実行中のエージェントを停止してください。共有のWindowsサンドボックス用アカウントとネットワークフィルターを削除しますか？ Gear Zeroと、このランタイムを使う他のアプリにも影響します。新しいエージェントセッションを開始するには、サンドボックスを設定し直す必要があります。",
-    sandboxSettingUp: "Windowsの設定を開いています…"
+    sandboxSettingUp: "Windowsの設定を開いています…",
+    sandboxShowLogs: "詳細ログを表示",
+    sandboxLogAria: "サンドボックス設定ログ",
+    sandboxSuccess: "サンドボックスの設定が完了しました。"
   },
   localProfile: {
     heading: "ローカルワークスペース",
