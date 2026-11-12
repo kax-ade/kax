@@ -226,10 +226,10 @@ export interface LocalDaemon {
   setMirror(enabled: boolean): Promise<MirrorSetting>;
   /** Read whether the agent process sandbox is available on this machine. */
   sandbox?(): Promise<SandboxStatus>;
-  /** Run the one-time elevated Windows sandbox setup. */
-  setupSandbox?(): Promise<void>;
+  /** Run the one-time elevated Windows sandbox setup, returning any CLI output for the UI log. */
+  setupSandbox?(): Promise<string | void>;
   /** Remove the shared Windows sandbox account and network filters through UAC. */
-  uninstallSandbox?(): Promise<void>;
+  uninstallSandbox?(): Promise<string | void>;
   /**
    * Enrol this machine on a relay so the user's own hardware appears in the workspace roster (#51).
    *
@@ -350,10 +350,12 @@ export function createTauriLocalDaemon(): LocalDaemon {
       return parseJson<SandboxStatus>(await exec(["sandbox", "status", "--json"]), "sandbox status");
     },
     async setupSandbox() {
-      await successful(["sandbox", "setup"], "sandbox setup", 180_000);
+      const result = await successful(["sandbox", "setup"], "sandbox setup", 180_000);
+      return [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n") || undefined;
     },
     async uninstallSandbox() {
-      await successful(["sandbox", "uninstall"], "sandbox uninstall", 180_000);
+      const result = await successful(["sandbox", "uninstall"], "sandbox uninstall", 180_000);
+      return [result.stdout.trim(), result.stderr.trim()].filter(Boolean).join("\n") || undefined;
     },
     async machineAdd(input) {
       // `invoke` rejects with the command's `Err` string, which is the CLI's own stderr sentence -- so

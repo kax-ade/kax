@@ -15,6 +15,7 @@ export function SandboxSection({ onBusyChange }: { onBusyChange?: (busy: boolean
   const [removing, setRemoving] = useState(false);
   const [confirmRemoval, setConfirmRemoval] = useState(false);
   const [error, setError] = useState<string>();
+  const [log, setLog] = useState<string>();
   const windows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
   const daemon = platform.localDaemon;
 
@@ -39,8 +40,11 @@ export function SandboxSection({ onBusyChange }: { onBusyChange?: (busy: boolean
     setBusy(true);
     onBusyChange?.(true);
     setError(undefined);
+    setLog(undefined);
     try {
-      await daemon.setupSandbox();
+      setLog("Starting sandbox setup…");
+      const output = await daemon.setupSandbox();
+      setLog(output || "Sandbox setup finished. Checking readiness…");
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -56,8 +60,11 @@ export function SandboxSection({ onBusyChange }: { onBusyChange?: (busy: boolean
     onBusyChange?.(true);
     setRemoving(true);
     setError(undefined);
+    setLog(undefined);
     try {
-      await daemon.uninstallSandbox();
+      setLog("Removing sandbox…");
+      const output = await daemon.uninstallSandbox();
+      setLog(output || "Sandbox removal finished. Checking readiness…");
       setStatus((current) => current ? { ...current, ready: false, reason: undefined } : current);
       setConfirmRemoval(false);
       await refresh();
@@ -92,6 +99,10 @@ export function SandboxSection({ onBusyChange }: { onBusyChange?: (busy: boolean
             <Button variant="destructive" disabled={busy} onClick={() => void uninstall()}><Trash2 className="size-4" aria-hidden />{removing ? t("settings.quickSetup.sandboxUninstalling") : t("settings.quickSetup.sandboxUninstall")}</Button>
           </div>
         </div>}
+        {busy || log ? <div className="w-full basis-full border-t border-divider pt-3 text-xs text-muted-foreground">
+          {busy ? <p role="status" aria-live="polite">{removing ? t("settings.quickSetup.sandboxUninstalling") : t("settings.quickSetup.sandboxSettingUp")}</p> : null}
+          {log ? <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-2xs">{log}</pre> : null}
+        </div> : null}
       </div>
     </section>
   );
