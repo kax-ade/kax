@@ -291,7 +291,20 @@ fn windows_readiness(runtime: &Path) -> (bool, Option<String>) {
     let user_ready = value["user"]["user"]["exists"].as_bool().unwrap_or(false)
         && value["user"]["cred_present"].as_bool().unwrap_or(false);
     let wfp = value["wfp"]["state"].as_str().unwrap_or("unknown");
-    if sandbox_network_ready(user_ready, wfp) {
+    return sandbox_readiness(user_ready, wfp);
+}
+
+#[cfg(any(windows, test))]
+fn sandbox_readiness(user_ready: bool, wfp_state: &str) -> (bool, Option<String>) {
+    if user_ready && wfp_state == "cannot-read" {
+        return (
+            true,
+            Some(
+                "Windows sandbox account is ready; WFP status requires elevation to inspect".into(),
+            ),
+        );
+    }
+    if sandbox_network_ready(user_ready, wfp_state) {
         return (true, None);
     }
     (
@@ -1073,11 +1086,20 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_network_filter_state_never_reports_sandbox_ready() {
-        assert!(super::sandbox_network_ready(true, "installed"));
-        assert!(!super::sandbox_network_ready(true, "cannot-read"));
-        assert!(!super::sandbox_network_ready(true, "unknown"));
-        assert!(!super::sandbox_network_ready(false, "installed"));
+    fn unreadable_network_filter_state_reports_ready_with_a_warning() {
+        assert_eq!(super::sandbox_readiness(true, "installed"), (true, None));
+        assert_eq!(
+            super::sandbox_readiness(true, "cannot-read"),
+            (
+                true,
+                Some(
+                    "Windows sandbox account is ready; WFP status requires elevation to inspect"
+                        .into()
+                ),
+            )
+        );
+        assert!(!super::sandbox_readiness(true, "unknown").0);
+        assert!(!super::sandbox_readiness(false, "installed").0);
     }
 
     #[test]

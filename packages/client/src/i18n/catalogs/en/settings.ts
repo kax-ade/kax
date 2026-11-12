@@ -128,6 +128,9 @@ export const settings = {
     sandboxUninstallCancel: "Cancel",
     sandboxUninstallConfirm: "Stop running agents first. Remove the shared Windows sandbox account and network filters? This also affects Gear Zero and other apps using this runtime. New agent sessions will require sandbox setup again.",
     sandboxSettingUp: "Opening Windows setup…",
+    sandboxShowLogs: "Show detailed logs",
+    sandboxLogAria: "Sandbox setup logs",
+    sandboxSuccess: "Sandbox setup completed.",
   },
   localProfile: {
     heading: "Local workspace",

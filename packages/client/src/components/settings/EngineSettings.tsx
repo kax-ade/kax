@@ -1,5 +1,5 @@
 /**
- * Settings › This machine › Engine — the daemon on this box, and the two fields that address it.
+ * Machine settings › Daemon — the daemon on this box, and the fields that address it.
  *
  * # What this replaced
  *
