@@ -360,7 +360,7 @@ describe("MachineSettingsPage - the rail", () => {
     renderModal(seed(), stubController());
     const rail = screen.getByLabelText("machine settings sections");
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "General", "Permissions", "Node runtime", "Providers", "Prompt enhancement", "Computer use", "View",
+      "Daemon", "Sandbox", "General", "Permissions", "Node runtime", "Providers", "Prompt enhancement", "Computer use", "View",
     ]);
     expect(within(rail).getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
     expect(within(rail).queryByRole("button", { name: "Local folders" })).toBeNull();
@@ -371,7 +371,7 @@ describe("MachineSettingsPage - the rail", () => {
     renderModal(seed({ remote: false }), stubController());
     const rail = screen.getByLabelText("machine settings sections");
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "General", "Node runtime", "Providers", "Prompt enhancement", "Computer use", "View",
+      "Daemon", "Sandbox", "General", "Node runtime", "Providers", "Prompt enhancement", "Computer use", "View",
     ]);
   });
 

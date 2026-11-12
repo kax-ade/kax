@@ -368,15 +368,16 @@ describe("App mount", () => {
     const store = createSessionStore();
     store.getState().setQuickSetup({ version: 1, state: "legacy" });
     store.getState().setConnection("error");
+    store.getState().setMachines([{ machineId: "local", name: "This machine", online: true, capabilities: [], lastSeenAt: "" }], "local");
     render(
       <AppProvider value={{ store, controller: noopController() }}>
         <LocalDaemonProvider daemon={unstartableDaemon()}><App /></LocalDaemonProvider>
       </AppProvider>,
     );
 
-    // Opened by the app, on Connection: the section that carries the local daemon block.
+    // Opened by the app in the local machine settings dialog, on the Daemon section.
     const close = await screen.findByLabelText("close settings");
-    expect(screen.getByLabelText("local daemon")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Daemon" })).toBeDefined();
     fireEvent.click(close);
     expect(screen.queryByLabelText("close settings")).toBeNull();
 
@@ -412,6 +413,7 @@ describe("App mount", () => {
     const store = createSessionStore();
     store.getState().setQuickSetup({ version: 1, state: "legacy" });
     store.getState().setConnection("error");
+    store.getState().setMachines([{ machineId: "local", name: "This machine", online: true, capabilities: [], lastSeenAt: "" }], "local");
     sectionsMounted.length = 0;
 
     render(
@@ -419,9 +421,9 @@ describe("App mount", () => {
         <LocalDaemonProvider daemon={unstartableDaemon()}><App /></LocalDaemonProvider>
       </AppProvider>,
     );
-    await screen.findByLabelText("local daemon");
+    await screen.findByRole("button", { name: "Daemon" });
 
-    expect(sectionsMounted).toEqual(["connection"]);
+    expect(sectionsMounted).toEqual([]);
   });
 
   /**

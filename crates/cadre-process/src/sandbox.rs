@@ -291,7 +291,7 @@ fn windows_readiness(runtime: &Path) -> (bool, Option<String>) {
     let user_ready = value["user"]["user"]["exists"].as_bool().unwrap_or(false)
         && value["user"]["cred_present"].as_bool().unwrap_or(false);
     let wfp = value["wfp"]["state"].as_str().unwrap_or("unknown");
-    return sandbox_readiness(user_ready, wfp);
+    sandbox_readiness(user_ready, wfp)
 }
 
 #[cfg(any(windows, test))]
