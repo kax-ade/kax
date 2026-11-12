@@ -612,6 +612,9 @@ async fn a_managed_account_restart_is_refused_before_stopping_the_live_agent() {
         async fn stop(&self) -> Result<(), cadre_daemon::AgentError> {
             self.0.stop().await
         }
+        async fn wait_for_exit(&self) -> Result<(), cadre_daemon::AgentError> {
+            self.0.wait_for_exit().await
+        }
         fn requires_native_account_owner(&self) -> bool {
             true
         }
