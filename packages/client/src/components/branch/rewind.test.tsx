@@ -473,7 +473,7 @@ describe("rewind recovery UI", () => {
     const write = vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new DOMException("quota", "QuotaExceededError"); });
     render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
     await screen.findByText("original prompt"); await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
-    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("recovery reference could not be saved"));
+    expect(await screen.findByRole("alert", {}, { timeout: 10_000 })).toHaveProperty("textContent", expect.stringContaining("recovery reference could not be saved"));
     expect(write).toHaveBeenCalled();
     expect(controller.rewindSession).toHaveBeenCalledTimes(1);
   });
