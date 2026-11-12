@@ -6,7 +6,7 @@ import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog.js";
 import { Item, ItemActions, ItemGroup } from "../ui/item.js";
-import { FOCUS_RING_FIELD } from "../ui/focus.js";
+import { TerminalOutput } from "../ui/TerminalOutput.js";
 import { ProviderIcon } from "../ProviderIcon.js";
 import { VENDOR_LABELS } from "./sections.js";
 import { CLI_COMMANDS, describeCliProcess } from "./cliProcess.js";
@@ -45,7 +45,7 @@ export function ProviderCliUpdate({
   const [result, setResult] = useState<{ ok: boolean; message: string }>();
   /** The command's output, once one ran: the dialog shows it until the reader closes it. */
   const [log, setLog] = useState<{ command: string; text: string }>();
-  const logView = useRef<HTMLPreElement>(null);
+  const logView = useRef<HTMLTextAreaElement>(null);
   /** Whether the log follows new output: until the reader scrolls up to read something earlier. */
   const following = useRef(true);
   const sessions = useSessionState((s) => s.sessions);
@@ -232,20 +232,19 @@ export function ProviderCliUpdate({
           {log === undefined ? null : (
             <div className="flex min-w-0 flex-col gap-3 text-sm">
               <code className="break-all rounded-md bg-accent px-2 py-1 font-mono text-xs">{log.command}</code>
-              <pre
+              <TerminalOutput
                 ref={logView}
                 role="log"
-                // Focusable, so the output can be scrolled from the keyboard while the update runs.
                 tabIndex={0}
                 onScroll={(event) => {
-                  const pre = event.currentTarget;
-                  following.current = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 8;
+                  const output = event.currentTarget;
+                  following.current = output.scrollHeight - output.scrollTop - output.clientHeight < 8;
                 }}
                 aria-label={t("machine.providers.cliUpdate.output")}
-                className={`max-h-64 min-h-24 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/60 bg-muted/40 p-2 font-mono text-xs ${FOCUS_RING_FIELD}`}
-              >
-                {log.text === "" && phase === "updating" ? t("machine.providers.cliUpdate.waiting") : log.text}
-              </pre>
+                rows={12}
+                className="min-h-48 flex-1"
+                value={log.text === "" && phase === "updating" ? t("machine.providers.cliUpdate.waiting") : log.text}
+              />
               {result ? (
                 <p
                   role={result.ok ? "status" : "alert"}
