@@ -88,7 +88,7 @@
     if (value && typeof value.then === 'function') { Promise.resolve(value).catch(() => {}); fail(); }
     return value;
   };
-  const descriptorFits = descriptor => JSON.stringify(descriptor).length <= 49152;
+  const descriptorFits = descriptor => new TextEncoder().encode(JSON.stringify(descriptor)).byteLength <= 49152;
   const respond = value => {
     const text = JSON.stringify(value);
     if (new TextEncoder().encode(text).byteLength > 61440) fail();
@@ -100,7 +100,7 @@
     const describe = controls.describe, apply = controls.apply;
     const descriptor = validate(copy(sync(describe.call(controls))));
     // Reserve enough budget for the receipt before any game-side effect.
-    if (JSON.stringify(descriptor).length > 49152) fail();
+    if (!descriptorFits(descriptor)) fail();
     if (request.kind === 'sourceDescribe') {
       // JSON cannot carry -0 faithfully. Refuse persistence before serialization;
       // ordinary temporary controls remain available through describe/apply.

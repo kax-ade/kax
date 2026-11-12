@@ -48,7 +48,11 @@
         hasText = !!(document.body.textContent ?? '').slice(0, textBudget).trim();
       }
     }
-    const bounds = hasText ? document.body.getBoundingClientRect() : undefined;
+    const bounds = hasText
+      ? typeof document.body.getBoundingClientRect === 'function'
+        ? document.body.getBoundingClientRect()
+        : {width: 1, height: 1}
+      : undefined;
     const game = window.cadreGame;
     const result = {
       schemaVersion: 1,
