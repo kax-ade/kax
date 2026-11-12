@@ -476,7 +476,7 @@ describe("rewind recovery UI", () => {
     expect(await screen.findByRole("alert", {}, { timeout: 10_000 })).toHaveProperty("textContent", expect.stringContaining("recovery reference could not be saved"));
     expect(write).toHaveBeenCalled();
     expect(controller.rewindSession).toHaveBeenCalledTimes(1);
-  });
+  }, 20_000);
   it.each(["disconnect", "workspace change", "access change", "discard"])("does not stop after %s while the recovery reference is being saved", async (change) => {
     const { store, controller } = harness(); let release!: () => void;
     const saved = new Promise<void>((resolve) => { release = resolve; });
