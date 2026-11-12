@@ -10,7 +10,7 @@
 //! is never a child of the GUI and outlives it (D3).
 
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -32,6 +32,85 @@ pub struct ExecResult {
     /// `true` when the deadline expired and the child was killed. The caller renders a timeout rather
     /// than trying to parse a truncated `--json` body.
     pub timed_out: bool,
+}
+
+/// Persist the output of the elevated sandbox commands so a failed setup remains diagnosable after
+/// the one-shot UAC process closes. This is deliberately separate from the daemon log: setup runs
+/// in the desktop client's CLI child and can fail before a daemon is involved.
+pub fn record_sandbox_log(
+    state_dir: &Path,
+    args: &[String],
+    result: &ExecResult,
+) -> Result<(), String> {
+    if args.first().map(String::as_str) != Some("sandbox")
+        || !matches!(args.get(1).map(String::as_str), Some("setup" | "uninstall"))
+    {
+        return Ok(());
+    }
+    let logs_dir = state_dir.join("logs");
+    std::fs::create_dir_all(&logs_dir)
+        .map_err(|err| format!("could not create sandbox log directory: {err}"))?;
+    let path = logs_dir.join("sandbox.log");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|err| format!("could not open sandbox log: {err}"))?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    writeln!(file, "=== {timestamp} cadre sandbox {} ===", args[1])
+        .map_err(|err| err.to_string())?;
+    if !result.stdout.is_empty() {
+        file.write_all(result.stdout.as_bytes())
+            .map_err(|err| err.to_string())?;
+        if !result.stdout.ends_with('\n') {
+            writeln!(file).map_err(|err| err.to_string())?;
+        }
+    }
+    if !result.stderr.is_empty() {
+        writeln!(file, "[stderr]").map_err(|err| err.to_string())?;
+        file.write_all(result.stderr.as_bytes())
+            .map_err(|err| err.to_string())?;
+        if !result.stderr.ends_with('\n') {
+            writeln!(file).map_err(|err| err.to_string())?;
+        }
+    }
+    writeln!(
+        file,
+        "exitCode={:?} timedOut={}",
+        result.code, result.timed_out
+    )
+    .map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+/// Record failures that happen before the CLI child can produce an [`ExecResult`], such as a
+/// missing executable or a process creation refusal.
+pub fn record_sandbox_error(state_dir: &Path, args: &[String], error: &str) -> Result<(), String> {
+    if args.first().map(String::as_str) != Some("sandbox")
+        || !matches!(args.get(1).map(String::as_str), Some("setup" | "uninstall"))
+    {
+        return Ok(());
+    }
+    let logs_dir = state_dir.join("logs");
+    std::fs::create_dir_all(&logs_dir)
+        .map_err(|err| format!("could not create sandbox log directory: {err}"))?;
+    let path = logs_dir.join("sandbox.log");
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|err| format!("could not open sandbox log: {err}"))?;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    writeln!(file, "=== {timestamp} cadre sandbox {} ===", args[1])
+        .map_err(|err| err.to_string())?;
+    writeln!(file, "[desktop error] {error}").map_err(|err| err.to_string())?;
+    Ok(())
 }
 
 /// Run `node <engine> <args…>` and collect its output.
@@ -159,7 +238,10 @@ pub fn clamp_timeout(timeout_ms: u64) -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_timeout, run_engine, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS};
+    use super::{
+        clamp_timeout, record_sandbox_error, record_sandbox_log, run_engine, ExecResult,
+        DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS,
+    };
     use std::path::Path;
     use std::time::Duration;
 
@@ -186,5 +268,35 @@ mod tests {
             err.contains("could not run the engine"),
             "unexpected: {err}"
         );
+    }
+
+    #[test]
+    fn records_sandbox_command_output_under_the_state_directory() {
+        let state = std::env::temp_dir().join(format!("cadre-exec-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&state);
+        std::fs::create_dir_all(&state).unwrap();
+        record_sandbox_log(
+            &state,
+            &["sandbox".into(), "setup".into()],
+            &ExecResult {
+                code: Some(0),
+                stdout: "Installed.\n".into(),
+                stderr: String::new(),
+                timed_out: false,
+            },
+        )
+        .unwrap();
+        let log = std::fs::read_to_string(state.join("logs").join("sandbox.log")).unwrap();
+        assert!(log.contains("cadre sandbox setup"));
+        assert!(log.contains("Installed."));
+        record_sandbox_error(
+            &state,
+            &["sandbox".into(), "setup".into()],
+            "could not spawn helper",
+        )
+        .unwrap();
+        let log = std::fs::read_to_string(state.join("logs").join("sandbox.log")).unwrap();
+        assert!(log.contains("could not spawn helper"));
+        let _ = std::fs::remove_dir_all(state);
     }
 }
