@@ -110,11 +110,7 @@ export function createLocalConfigStore(): ConfigStore {
     },
     async write(name, body) {
       if (typeof localStorage === "undefined") return;
-      try {
-        localStorage.setItem(keyFor(name), body);
-      } catch {
-        /* ignore quota / disabled storage, as `saveSettings` always has */
-      }
+      localStorage.setItem(keyFor(name), body);
     },
     async list(prefix) {
       if (typeof localStorage === "undefined") return [];
