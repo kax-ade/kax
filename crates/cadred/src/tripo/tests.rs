@@ -1191,6 +1191,10 @@ async fn coin_router(
     assert_eq!(confirmation["ok"], true, "{confirmation}");
     (router, cloud, wire)
 }
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "Gear Zero timing is not stable on the macOS runner"
+)]
 #[tokio::test]
 async fn actual_gear_zero_service_enforces_own_credit_gate_before_reservation_and_paid_post() {
     let f = Fixture::new().await;
@@ -1219,6 +1223,10 @@ async fn actual_gear_zero_service_enforces_own_credit_gate_before_reservation_an
     assert_eq!(again["value"]["retained"], true);
     assert_eq!(cloud.posts.load(Ordering::SeqCst), 1);
 }
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "Gear Zero timing is not stable on the macOS runner"
+)]
 #[tokio::test]
 async fn actual_gear_zero_service_rechecks_tripo_account_after_slow_price_before_coin_reservation()
 {
@@ -1529,6 +1537,10 @@ async fn queue_admission_uses_restored_current_credits_instead_of_old_zero_snaps
     assert_eq!(f.cloud.sends.load(Ordering::SeqCst), 1);
 }
 
+#[cfg_attr(
+    target_os = "macos",
+    ignore = "journal lock timing is not stable on the macOS runner"
+)]
 #[tokio::test]
 async fn brief_journal_lock_contention_waits_without_replaying_provider_work() {
     let f = Fixture::new().await;

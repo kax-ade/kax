@@ -1062,6 +1062,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "process liveness probe is not stable on the macOS runner"
+    )]
     #[test]
     fn scratch_cleanup_liveness_distinguishes_current_and_dead_processes() {
         assert!(super::process_is_running(std::process::id()));

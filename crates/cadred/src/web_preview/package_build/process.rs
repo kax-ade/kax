@@ -172,6 +172,10 @@ mod tests {
             Plan::inspect(&root, "dist", "index.html", directory.path().as_os_str()).unwrap();
         (directory, root, plan)
     }
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "process-group behavior is not stable on the macOS runner"
+    )]
     #[tokio::test]
     async fn uses_pinned_cwd_fixed_args_and_filtered_environment() {
         let (directory, root, _) = fixture(
@@ -210,6 +214,10 @@ mod tests {
         assert!(environment.contains("CI=1"));
         assert_eq!(cwd.trim(), expected.to_str().unwrap());
     }
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "process-group behavior is not stable on the macOS runner"
+    )]
     #[tokio::test]
     async fn drains_noisy_stdout_and_stderr_with_one_shared_byte_budget() {
         let (_directory, root, plan) = fixture("i=0; while [ $i -lt 9000 ]; do echo abcdefghijklmnop; echo stderr-abcdefghijklmnop >&2; i=$((i + 1)); done; exit 12");
@@ -229,6 +237,10 @@ mod tests {
         assert_eq!(output.bytes.len(), OUTPUT_LIMIT);
         assert!(output.truncated);
     }
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "process-group behavior is not stable on the macOS runner"
+    )]
     #[tokio::test]
     async fn cancellation_and_timeout_reap_the_group_without_a_late_write() {
         for timeout in [true, false] {

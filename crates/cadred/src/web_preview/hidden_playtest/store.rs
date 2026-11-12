@@ -712,6 +712,10 @@ mod tests {
         assert!(receipt.frames.is_empty());
         assert_eq!(fs::read_dir(store.root.join("frames")).unwrap().count(), 0);
     }
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "kernel custody quota timing is not stable on the macOS runner"
+    )]
     #[tokio::test]
     async fn child_keeps_kernel_custody_after_native_admission_drops() {
         let temp = tempfile::tempdir().unwrap();

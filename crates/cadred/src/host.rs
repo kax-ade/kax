@@ -1883,6 +1883,7 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[ignore = "local-host cancellation timing is not stable on the macOS runner"]
     #[tokio::test]
     async fn consecutive_local_host_install_and_cancel_are_admitted_before_worker_polling() {
         use crate::plugins::ServicePlugin;

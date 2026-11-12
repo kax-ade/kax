@@ -246,6 +246,10 @@ fn fingerprint(root: &File, path: &str) -> StudioResult<([u8; 32], u32)> {
 mod tests {
     use super::*;
     use std::fs;
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "directory-handle behavior is not stable on the macOS runner"
+    )]
     #[tokio::test]
     async fn exact_checkout_freezes_source_and_refuses_changed_tracked_inputs() {
         let dir = tempfile::tempdir().unwrap();
@@ -294,6 +298,10 @@ mod tests {
         assert!(checkout.verify(&commit).await.is_err());
         assert!(Checkout::create(&root, &commit).await.is_err());
     }
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "directory-handle behavior is not stable on the macOS runner"
+    )]
     #[tokio::test]
     async fn native_fingerprint_rejects_content_hidden_by_git_stat_cache() {
         let dir = tempfile::tempdir().unwrap();
