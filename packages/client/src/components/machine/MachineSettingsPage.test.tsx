@@ -375,6 +375,21 @@ describe("MachineSettingsPage - the rail", () => {
     ]);
   });
 
+  it("adds Daemon and Sandbox for the local machine", () => {
+    const store = seed();
+    store.getState().setMachines([{ machineId: "m-local", name: "This machine", online: true, capabilities: [], lastSeenAt: "" }], "local");
+    render(
+      <AppProvider value={{ store, controller: stubController() }}>
+        <MachineSettingsPage route={{ page: "machine", machineId: "local", machineName: "This machine", section: "daemon", nonce: 1 }} />
+      </AppProvider>,
+    );
+    const rail = screen.getByLabelText("machine settings sections");
+    expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Daemon", "Sandbox", "General", "Permissions", "Node runtime", "Providers", "Prompt enhancement", "Computer use", "View",
+    ]);
+    expect(within(rail).getByRole("button", { name: "Daemon" }).getAttribute("aria-current")).toBe("page");
+  });
+
   it("puts the machine's name and its folders on the one General page", () => {
     renderModal(seed({ projects: [project()] }), stubController());
     expect(screen.getByLabelText("machine name")).toBeTruthy();

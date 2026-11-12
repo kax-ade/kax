@@ -32,7 +32,7 @@ import type { MessageKey } from "../../i18n/index.js";
  * which is where every caller that used to land on them lands now. Deleted rather than aliased,
  * because the route lives in memory and nothing persisted could still name the old value.
  */
-export type MachineSettingsSection = "general" | "permissions" | "providers" | "promptEnhancement" | "computerUse" | "node" | "view";
+export type MachineSettingsSection = "daemon" | "general" | "permissions" | "providers" | "promptEnhancement" | "computerUse" | "node" | "sandbox" | "view";
 
 /** Who stores what a section edits. See the header for why this is what the dialog filters on. */
 export type SettingOwner = "daemon" | "relay" | "gui";
@@ -45,6 +45,8 @@ export interface MachineSectionDef {
    */
   readonly labelKey: MessageKey;
   readonly owner: SettingOwner;
+  /** Only the desktop's own machine exposes controls for this app's local process. */
+  readonly localOnly?: boolean;
 }
 
 /**
@@ -53,6 +55,8 @@ export interface MachineSectionDef {
  * window shows of it.
  */
 export const MACHINE_SECTIONS: readonly MachineSectionDef[] = [
+  { id: "daemon", labelKey: "machine.settings.daemon", owner: "daemon", localOnly: true },
+  { id: "sandbox", labelKey: "machine.settings.sandbox", owner: "daemon", localOnly: true },
   { id: "general", labelKey: "machine.settings.general", owner: "daemon" },
   { id: "permissions", labelKey: "machine.settings.permissions", owner: "relay" },
   { id: "node", labelKey: "machine.settings.node", owner: "daemon" },
@@ -64,7 +68,7 @@ export const MACHINE_SECTIONS: readonly MachineSectionDef[] = [
   { id: "view", labelKey: "machine.settings.view", owner: "gui" },
 ];
 
-/** The sections App Settings › This machine offers: the daemon's configuration and nothing else. */
+/** Machine settings includes the local daemon and sandbox controls when this is the local machine. */
 
 /**
  * The agents, in the order the rail lists them — and *all three* even where a machine cannot run

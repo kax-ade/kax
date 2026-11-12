@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/react";
 import { normalizeSection, SettingsModal, type SettingsSection } from "./SettingsModal.js";
-import { getMachineSettingsDialog, resetMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
+import { resetMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller, MachineNameSnapshot } from "../store/controller.js";
@@ -21,8 +21,8 @@ function renderModal(open: boolean, onClose = vi.fn()) {
 const NAME: MachineNameSnapshot = { name: null, hostname: "DESKTOP-4K7QH2", version: "v1" };
 
 /**
- * The dialog with a local machine to be about: the local roster's one row, which is what This
- * machine's sections address. `"local"` is the seed id a daemon carries until `daemon.info.result`
+ * The dialog with a local machine to be about: the local roster's one row, which is what machine
+ * settings address. `"local"` is the seed id a daemon carries until `daemon.info.result`
  * states a real one, and both are addressable.
  */
 function renderWithLocalMachine(overrides: Partial<Controller> = {}, initialSection?: SettingsSection) {
@@ -60,20 +60,11 @@ describe("SettingsModal", () => {
   beforeEach(() => { localStorage.clear(); resetMachineSettingsDialog(); });
   afterEach(() => localStorage.clear());
 
-  it("defaults to Daemon, keeps only the engine and a door under This machine, and switches pages via the rail", () => {
+  it("keeps app settings focused on app-wide pages", () => {
     renderModal(true);
-    expect(shownSection()).toBe("Daemon");
-    expect(screen.getByLabelText("daemon url")).toBeDefined();
-    /*
-      This machine's own sections are the Machine settings dialog's alone now (owner, 2026-10-20):
-      the group keeps the engine, which is this app's, and a door to that dialog. "This machine"
-      itself is a heading rather than a destination.
-    */
     const rail = [...document.querySelectorAll("[aria-label='settings sections'] button")].map((b) => b.textContent);
-    expect(rail).toEqual(["Daemon", "Machine settings…", "Appearance", "Notifications", "Keybindings", "Account", "Experiments", "About"]);
-    expect(screen.getByText("This machine").tagName).not.toBe("BUTTON");
-    const group = document.querySelector("[aria-label='settings sections'] [role='group']");
-    expect([...(group?.querySelectorAll("button") ?? [])].map((b) => b.textContent)).toEqual(["Daemon", "Machine settings…"]);
+    expect(rail).toEqual(["Appearance", "Notifications", "Keybindings", "Account", "Experiments", "About"]);
+    expect(screen.queryByText("This machine")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Appearance" }));
     expect(screen.getByLabelText("theme")).toBeDefined();
@@ -95,7 +86,7 @@ describe("SettingsModal", () => {
   it("offers no display-name field anywhere in the dialog", () => {
     renderModal(true);
     expect(screen.queryByLabelText("display name")).toBeNull();
-    for (const name of ["Daemon", "Appearance", "Keybindings", "Account", "About"]) {
+    for (const name of ["Appearance", "Keybindings", "Account", "About"]) {
       fireEvent.click(screen.getByRole("button", { name }));
       expect(screen.queryByLabelText("display name")).toBeNull();
     }
@@ -127,7 +118,7 @@ describe("SettingsModal", () => {
     rerender(view(true, "appearance"));
     expect(shownSection()).toBe("About");
     rerender(view(true, "connection"));
-    expect(shownSection()).toBe("Daemon");
+    expect(shownSection()).toBe("Appearance");
 
     // And a reopen starts where the caller asked *even when it asks for the same section as last
     // time*: it is `open` changing that re-arms this, which is why both halves are remembered.
@@ -135,7 +126,7 @@ describe("SettingsModal", () => {
     rerender(view(false, "connection"));
     expect(shownSection()).toBeNull();
     rerender(view(true, "connection"));
-    expect(shownSection()).toBe("Daemon");
+    expect(shownSection()).toBe("Appearance");
   });
 
   it("reaches the Account section, which is where recovery lives", () => {
@@ -148,31 +139,9 @@ describe("SettingsModal", () => {
     expect(screen.queryByText(/No servers joined/)).toBeNull();
   });
 
-  /**
-   * With no local machine on the roster (the web build, a daemon that has not connected) there is no
-   * machine for the door to open: refused, reachably, rather than a click that does nothing.
-   */
-  it("refuses the Machine settings door when there is no local machine", () => {
-    renderModal(true);
-    const door = screen.getByRole("button", { name: "Machine settings…" });
-    expect(door.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.click(door);
-    expect(getMachineSettingsDialog()).toBeUndefined();
-  });
-
-  /**
-   * **This machine's settings are their own dialog** (owner, 2026-10-20). The door opens it for the
-   * local machine; `AppShell` closes this one when it does, so only one dialog is ever up.
-   */
-  it("opens this machine's Machine settings dialog from the door", () => {
-    renderWithLocalMachine();
-    fireEvent.click(screen.getByRole("button", { name: "Machine settings…" }));
-    expect(getMachineSettingsDialog()).toMatchObject({ machineId: "local", machineName: "This machine", section: "general" });
-  });
-
-  it("no longer draws this machine's sections itself", () => {
+  it("no longer draws machine sections itself", () => {
     renderWithLocalMachine({}, "node");
-    expect(shownSection()).toBe("Daemon");
+    expect(shownSection()).toBe("Appearance");
     expect(screen.queryByTestId("node-runtime-settings")).toBeNull();
     expect(screen.queryByRole("button", { name: "Claude" })).toBeNull();
   });
@@ -197,30 +166,29 @@ describe("SettingsModal", () => {
  */
 describe("normalizeSection", () => {
   it("resolves the retired name to the page that replaced it", () => {
-    expect(normalizeSection("connection")).toEqual({ page: "engine" });
+    expect(normalizeSection("connection")).toEqual({ page: "appearance" });
   });
 
-  /** This machine's sections left App settings; the old aliases land on the group's one page. */
-  it("resolves the This machine aliases to Engine", () => {
+  /** Machine-scoped aliases no longer create App Settings pages. */
+  it("resolves machine aliases to Appearance", () => {
     for (const alias of ["machine", "node", "providers"] as const) {
-      expect(normalizeSection(alias).page).toBe("engine");
+      expect(normalizeSection(alias).page).toBe("appearance");
     }
   });
 
   it("passes every real page through untouched", () => {
-    for (const page of ["engine", "appearance", "notifications", "keybindings", "account", "about"] as const) {
+    for (const page of ["appearance", "notifications", "keybindings", "account", "about"] as const) {
       expect(normalizeSection(page).page).toBe(page);
     }
   });
 
-  it("still opens the daemon page for a caller that asks for connection", () => {
+  it("keeps an old connection request inside app settings without a machine dialog", () => {
     const store = createSessionStore();
     render(
       <AppProvider value={{ store, controller: noop() }}>
         <SettingsModal open initialSection="connection" onClose={vi.fn()} />
       </AppProvider>,
     );
-    expect(shownSection()).toBe("Daemon");
-    expect(screen.getByLabelText("daemon url")).toBeDefined();
+    expect(shownSection()).toBe("Appearance");
   });
 });
