@@ -34,6 +34,7 @@ import type { DaemonStatus } from "../platform/localDaemon.js";
 import { Button } from "./ui/button.js";
 import { Label } from "./ui/label.js";
 import { Switch } from "./ui/switch.js";
+import { TerminalOutput } from "./ui/TerminalOutput.js";
 
 function isStarting(daemon: LocalDaemonControls): boolean {
   return daemon.busy === "start" || daemon.busy === "restart" || daemon.status?.state === "starting";
@@ -95,14 +96,14 @@ function RestartButton({ daemon, size }: { daemon: LocalDaemonControls; size?: "
 function LogTail({ lines }: { lines: string[] }): ReactElement {
   const tr = useT();
   return (
-    // The height is load-bearing: 8px of top padding plus nine whole 16px (`leading-4`) lines, so a
-    // tail longer than the box scrolls without ever ending on a half-clipped line.
-    <pre
+    // Keep the tail in the same editor-like output control used by other command logs.
+    <TerminalOutput
+      role="log"
       aria-label={tr("connection.daemonControls.logTailAria")}
-      className="mt-2 max-h-[152px] overflow-auto whitespace-pre-wrap break-all rounded-md bg-accent px-3 py-2 font-mono text-xs leading-4 text-muted-foreground"
-    >
-      {lines.join("\n")}
-    </pre>
+      rows={9}
+      className="mt-2 min-h-24 text-muted-foreground"
+      value={lines.join("\n")}
+    />
   );
 }
 

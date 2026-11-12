@@ -4,6 +4,7 @@ import { selectViewerUserId } from "../../store/context.js";
 import { useTranscriptSessionId } from "./transcriptSession.js";
 import { useT } from "../../i18n/index.js";
 import { FOCUS_RING } from "../ui/focus.js";
+import { TerminalOutput } from "../ui/TerminalOutput.js";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../ui/dialog.js";
 import { TerminalFocusHint, useTerminalFocusEscape } from "../terminal/focusEscape.js";
 import type { TerminalSink, TerminalSinkFactory } from "../terminal/sink.js";
@@ -53,7 +54,7 @@ export function ReplyCommandActions({ code, language, line }: { code: string; la
     {!capacity ? <p role="alert" className="px-2 text-xs text-destructive">{tr("misc.replyCommand.limit")}</p> : null}
     {current?.problem ? <p role="alert" className="px-2 text-xs text-destructive">{tr(`misc.replyCommand.${current.problem}`)}</p> : null}
     {current?.error ? <p role="alert" className="px-2 text-xs text-destructive">{current.error}</p> : null}
-    {current?.output ? <details className="px-2 pt-1 text-xs"><summary className={`cursor-pointer rounded ${FOCUS_RING}`}>{tr("misc.replyCommand.output")}</summary><pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono" tabIndex={0}>{plainCommandOutput(current.output)}</pre></details> : null}
+    {current?.output ? <details className="px-2 pt-1 text-xs"><summary className={`cursor-pointer rounded ${FOCUS_RING}`}>{tr("misc.replyCommand.output")}</summary><TerminalOutput className="mt-1 min-h-16" aria-label={tr("misc.replyCommand.output")} tabIndex={0} value={plainCommandOutput(current.output)} /></details> : null}
     {current && terminal ? <Dialog open onOpenChange={setTerminal}><DialogContent className="max-w-4xl">
       <DialogTitle>{tr("misc.replyCommand.terminal")}</DialogTitle>
       <DialogDescription className="break-all font-mono">{current.command}</DialogDescription>

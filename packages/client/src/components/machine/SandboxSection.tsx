@@ -4,6 +4,7 @@ import { useT } from "../../i18n/index.js";
 import { usePlatform } from "../../platform/context.js";
 import type { SandboxStatus } from "../../platform/localDaemon.js";
 import { Button } from "../ui/button.js";
+import { TerminalOutput } from "../ui/TerminalOutput.js";
 import { Tooltip } from "../ui/tooltip.js";
 
 /** The local machine's Windows agent-process sandbox controls. */
@@ -78,15 +79,15 @@ export function SandboxSection({ onBusyChange }: { onBusyChange?: (busy: boolean
   };
 
   return (
-    <section aria-labelledby="machine-sandbox-heading" className="flex flex-col gap-3 text-sm">
-      <div className="flex flex-wrap items-start gap-3 border border-divider p-4">
+    <section aria-labelledby="machine-sandbox-heading" className="flex h-full min-h-0 flex-col gap-3 text-sm">
+      <div className={`flex min-h-0 flex-1 flex-wrap items-start gap-3 border border-divider p-4 ${busy || log ? "content-start" : ""}`}>
         <ShieldCheck className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden />
         <div className="min-w-0 flex-1">
           <h2 id="machine-sandbox-heading" className="font-medium">{t("settings.quickSetup.sandbox")}</h2>
           <p className="mt-1 text-xs text-muted-foreground">
             {status?.ready ? t("settings.quickSetup.sandboxReady") : t("settings.quickSetup.sandboxNeedsSetup")}
           </p>
-          {status?.reason || error ? <p role="alert" className="mt-1 break-words text-xs text-destructive">{error ?? status?.reason}</p> : null}
+          {status?.reason || error ? <p role={error || !status?.ready ? "alert" : "status"} className={`mt-1 break-words text-xs ${error || !status?.ready ? "text-destructive" : "text-warn"}`}>{error ?? status?.reason}</p> : null}
         </div>
         {error ? <Tooltip label={t("settings.quickSetup.refresh")}><Button variant="ghost" size="icon" aria-label={t("settings.quickSetup.refresh")} disabled={busy} onClick={() => void refresh()}><RefreshCw className="size-4" aria-hidden /></Button></Tooltip> : null}
         {!confirmRemoval ? <>
@@ -99,9 +100,9 @@ export function SandboxSection({ onBusyChange }: { onBusyChange?: (busy: boolean
             <Button variant="destructive" disabled={busy} onClick={() => void uninstall()}><Trash2 className="size-4" aria-hidden />{removing ? t("settings.quickSetup.sandboxUninstalling") : t("settings.quickSetup.sandboxUninstall")}</Button>
           </div>
         </div>}
-        {busy || log ? <div className="w-full basis-full border-t border-divider pt-3 text-xs text-muted-foreground">
+        {busy || log ? <div className="flex min-h-0 w-full basis-full flex-1 flex-col border-t border-divider pt-3 text-xs text-muted-foreground">
           {busy ? <p role="status" aria-live="polite">{removing ? t("settings.quickSetup.sandboxUninstalling") : t("settings.quickSetup.sandboxSettingUp")}</p> : null}
-          {log ? <pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap break-words font-mono text-2xs">{log}</pre> : null}
+          {log ? <TerminalOutput role="log" className="mt-2 min-h-0 flex-1" aria-label={t("misc.replyCommand.output")} value={log} /> : null}
         </div> : null}
       </div>
     </section>
