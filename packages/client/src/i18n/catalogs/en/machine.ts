@@ -21,6 +21,9 @@ export const machine = {
     pageTitle: "Machine settings — {{machine}}",
     navAria: "machine settings sections",
     closeAria: "close machine settings",
+    daemon: "Daemon",
+    sandbox: "Sandbox",
+    sandboxUnsupported: "Agent process sandbox controls are available in the desktop app on Windows.",
     /**
      * The machine's identity: what this workspace calls it, over what its daemon advertises.
      *

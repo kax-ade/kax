@@ -7,8 +7,7 @@ import type { MachineSettingsRoute } from "./route.js";
 import { NAV_ROW, navRowState } from "../ui/nav.js";
 import { SettingsSectionPicker } from "../settings/SettingsSectionPicker.js";
 import { useRemoteFeatures } from "../use-remote-features.js";
-
-const LOCAL_ONLY_SECTIONS = MACHINE_SECTIONS.filter((s) => s.owner !== "relay");
+import { useLocalMachineId } from "../../store/localMachine.js";
 
 /** Per-machine settings, with Providers as one destination containing its own provider list. */
 export function MachineSettingsPage({
@@ -20,6 +19,7 @@ export function MachineSettingsPage({
 }) {
   const t = useT();
   const remote = useRemoteFeatures();
+  const localMachineId = useLocalMachineId();
   const { machineId, machineName } = route;
   const [section, setSection] = useState<MachineSettingsSection>(route.section);
   const [providerVendor, setProviderVendor] = useState(route.section === "providers" ? route.vendor : undefined);
@@ -30,7 +30,9 @@ export function MachineSettingsPage({
     setProviderVendor(route.section === "providers" ? route.vendor : undefined);
   }
 
-  const sections = remote ? MACHINE_SECTIONS : LOCAL_ONLY_SECTIONS;
+  const sections = MACHINE_SECTIONS.filter((section) =>
+    (remote || section.owner !== "relay") && (!section.localOnly || machineId === localMachineId || machineId === "local" || localMachineId === "local"),
+  );
   const current = sections.find((s) => s.id === section) ?? sections[0];
   const providers = current.id === "providers";
   const choices = sections.map((s) => ({

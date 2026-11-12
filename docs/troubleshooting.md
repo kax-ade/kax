@@ -120,7 +120,7 @@ Which enrolment depends on which file: a binding comes back with
 
 Sessions do not use Node: the daemon launches the `claude` and `codex` executables directly.
 Node 22 or newer is needed only by plugins that run a background service. The daemon finds it
-from, in order, the path set under **Settings → This machine → Node runtime**, then `node` on
+from, in order, the path set under **Machine settings → Node runtime**, then `node` on
 `PATH` and the usual Homebrew, `/usr/local/bin`, Volta and nvm locations, then a Node the app
 downloaded for you from that same page. **Fix:** install Node 22+, or use the download on that
 page. `CADRE_NODE` no longer does anything.
@@ -344,7 +344,7 @@ reports the data path, so this is the one question you cannot answer from a term
 If it says `Relay` when you expect `P2P`:
 
 1. **Check you did not ask for it.** The chip adds `relay-only` when the privacy mode is
-   on — **Relay-only (hide IP from peers)** under Settings → This machine → Engine, or
+   on — **Relay-only (hide IP from peers)** under Machine settings → Daemon, or
    `--relay-only` on `cadre spawn`/`cadre attach`. That is a setting, not a fault.
 2. **There is no WebRTC library to install.** The daemon's WebRTC stack is compiled into the
    `cadre` binary (`crates/cadre-webrtc`), and the app uses the platform web view's own

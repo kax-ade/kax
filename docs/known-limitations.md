@@ -332,7 +332,7 @@ point into any reserved `provider-accounts` tree, including another state direct
 without it (#1366), so on those versions Claude is unavailable and only Codex can start a chat.
 Reinstall from a later installer. When the engine cannot use a vendor, the new-chat provider menu
 lists it as **unavailable**, with the engine's reason and fix, and the vendor's page under
-**Settings → This machine → Agents** says the same at the top; neither hides it. The reason is not
+**Machine settings → Providers** says the same at the top; neither hides it. The reason is not
 carried over a relay, so for another machine the menu says only that it cannot run the vendor.
 
 **Gemini is experimental.** It appears in the provider list, marked **Experimental**, but:

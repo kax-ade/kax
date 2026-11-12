@@ -1,5 +1,7 @@
 import type { Vendor } from "@cadre/protocol";
+import { usePlatform } from "../../platform/context.js";
 import { NodeRuntimeSettings } from "../settings/NodeRuntimeSettings.js";
+import { EngineSettings } from "../settings/EngineSettings.js";
 import { ComputerUseSection } from "./ComputerUseSection.js";
 import { GeneralSection } from "./GeneralSection.js";
 import { LocalFoldersSection } from "./LocalFoldersSection.js";
@@ -8,6 +10,8 @@ import { PromptEnhancementSection } from "./PromptEnhancementSection.js";
 import { ProvidersSection } from "./ProvidersSection.js";
 import type { MachineSettingsSection } from "./sections.js";
 import { ViewSection } from "./ViewSection.js";
+import { SandboxSection } from "./SandboxSection.js";
+import { QuickSetupButton } from "../settings/QuickSetupButton.js";
 
 /**
  * One machine settings section's content, for whichever rail is standing on it.
@@ -46,8 +50,13 @@ export function MachineSectionBody({
   /** A test seam, forwarded to the one section that talks to the relay over REST. */
   fetchImpl?: typeof fetch;
 }) {
+  const platform = usePlatform();
   return (
     <>
+      {section === "daemon" ? <>
+        <EngineSettings />
+        {platform.hasLocalDaemon ? <div className="mt-6 border-t pt-4"><QuickSetupButton /></div> : null}
+      </> : null}
       {section === "general" ? (
         <div className="flex flex-col gap-6">
           <GeneralSection machineId={machineId} machineName={machineName} />
@@ -68,6 +77,7 @@ export function MachineSectionBody({
       ) : null}
       {section === "computerUse" ? <ComputerUseSection machineId={machineId} machineName={machineName} /> : null}
       {section === "node" ? <NodeRuntimeSettings machineId={machineId} standalone /> : null}
+      {section === "sandbox" ? <SandboxSection /> : null}
       {section === "permissions" ? (
         <PermissionsSection machineId={machineId} machineName={machineName} fetchImpl={fetchImpl} />
       ) : null}

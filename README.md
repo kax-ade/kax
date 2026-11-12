@@ -54,7 +54,7 @@ Then:
    Agent → Import sessions**. It recognizes existing configuration. Check engine and runtime
    versions, choose your language and theme, connect your agent, and choose whether detected local session folders become projects
    automatically (**Auto register**, on for a new install) or only the ones you import. **Set up later** keeps applied changes;
-   reopen the tutorial with the setup button in **Settings → This machine → General**.
+   reopen the tutorial with the setup button in **Machine settings → Daemon**.
    Set your local display name under **Settings → Account → Local workspace**.
 3. **Start a chat.** Press **New chat**. Pick the **Folder** and **Provider** (Claude or Codex),
    type what you want, and send. With the default **Ask for approval** approval mode, every tool call
@@ -80,10 +80,13 @@ mirrored terminal sessions and take-over, sharing and roles, relay-only mode, an
 the encryption does and does not cover.
 
 Machine settings also let you choose the Node.js executable and restart Codex's managed
-app-server daemon under **Machine settings → Agents → Codex** (the sidebar's **Machine settings**
+app-server daemon under **Machine settings → Providers → Codex** (the sidebar's **Machine settings**
 row, for the machine picked in the switcher).
 
-## Documentation
+Windows sandbox controls are in **Machine settings → Sandbox**:
+**Enable sandbox** provisions it through UAC; **Uninstall sandbox** confirms removal of the
+shared runtime setup, which also affects Gear Zero. Agents require setup again after removal.
+Sandboxed Windows agents use SDK or ACP mode; the runtime does not support PTY terminal handles.`r`n## Documentation
 
 | | |
 | --- | --- |
