@@ -56,11 +56,11 @@ Agent SDK, which runs on Node, and plugins need it too. Codex sessions do not. T
 ships the SDK itself (as `claude-host/host.mjs`, beside the app), so there is nothing else to
 install for Claude beyond Claude Code and Node. CADRE does not bundle Node. It uses the one on your `PATH`, or the setup tutorial's **Node runtime** page fetches
 one into CADRE's own state directory for CADRE alone, leaving your system untouched. You can change
-which Node it uses at any time under **Settings → This machine → Node runtime**.
+which Node it uses at any time under **Machine settings → Node runtime**.
 Its executable selector follows the same format as the agent providers: choose automatic
 discovery, CADRE's downloaded runtime, or a custom executable path.
 
-For a Codex CLI with managed-daemon support, **Settings → This machine → Agents → Codex**
+For a Codex CLI with managed-daemon support, **Machine settings → Providers → Codex**
 offers **Restart Codex app-server daemon**. It uses the Codex executable selected for that machine.
 
 The notification inbox in the workspace rail works without OS notification permission. Desktop
@@ -73,7 +73,7 @@ with System. Choose mode and theme on that first page too; other appearance pref
 agent on the left and configure its connection on the right. Import sessions has an **Auto
 register** switch, on for a new install and off for one upgraded from an earlier version: on, every detected local session folder becomes a project when
 setup closes, and so does any detected later; off, import only the folders you select, or none. Existing resources are recognized.
-Close it to set up later; the setup button in **Settings → This machine → General**
+Close it to set up later; the setup button in **Machine settings → Daemon**
 reopens the full tutorial. Local Home offers a setup entry between chats. Upgrading an
 existing installation does not automatically open the tutorial over your work.
 
@@ -411,8 +411,7 @@ line, with the reason.
 
 If Claude is reported unavailable because "the Claude host script was not found", the install is missing the part of CADRE that drives Claude. Installers 0.2.20 to 0.2.22
 shipped without it; reinstall from a newer installer. The desktop app shows the same reason under
-**Claude unavailable** in the new-chat provider menu and at the top of **Settings → This machine →
-Agents → Claude**.
+**Claude unavailable** in the new-chat provider menu and at the top of **Machine settings → Providers → Claude**.
 
 **Nothing supervises an engine started this way.** If it dies, it stays dead. `cadre daemon
 enable` registers it to start at login. Read the `restarts` line it prints, because what it
@@ -431,7 +430,7 @@ pnpm --filter @cadre/client dev          # the GUI in a browser, at http://local
 pnpm --filter @cadre/client tauri dev    # the native window (needs the Tauri prerequisites)
 ```
 
-Point a browser build at your engine under **Settings → This machine → Daemon → Daemon URL**
+Point a browser build at your engine under **Machine settings → Daemon → Daemon URL**
 (default `ws://127.0.0.1:7878`). The engine's start/stop/restart controls exist only in the
 native app. In the browser build you manage the engine from a terminal.
 

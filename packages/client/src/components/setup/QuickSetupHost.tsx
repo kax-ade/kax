@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeft, ArrowRight, CircleAlert, Check, RefreshCw, ShieldCheck, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, CircleAlert, Check, X } from "lucide-react";
 import type { Vendor } from "@cadre/protocol";
 import { AppProvider, useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog.js";
 import { Button } from "../ui/button.js";
-import { Tooltip } from "../ui/tooltip.js";
 import { Item, ItemGroup } from "../ui/item.js";
 import { Stepper, StepperNav, StepperItem, StepperTrigger } from "../ui/stepper.js";
 import { AppearanceSettings } from "../settings/AppearanceSettings.js";
@@ -29,7 +28,7 @@ import { LeftControlsHost } from "../chrome/LeftControlsHost.js";
 import { WindowControls } from "../chrome/WindowControls.js";
 import { useWindowChrome } from "../../platform/windowChrome.js";
 import { usePlatform } from "../../platform/context.js";
-import type { SandboxStatus } from "../../platform/localDaemon.js";
+import { SandboxSection } from "../machine/SandboxSection.js";
 
 const TITLES: Record<QuickSetupPage, MessageKey> = {
   appearance: "settings.quickSetup.appearance",
@@ -64,8 +63,8 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
   const t = useT();
   const controller = useController();
   const chrome = useWindowChrome();
-  const store = useStoreApi();
   const platform = usePlatform();
+  const store = useStoreApi();
   const state = useSetupMachine(true, { node: target !== "import", providers: target === "full" || target === "agent" });
   const progress = useSessionState((s) => s.quickSetup);
   const existingDraft = useSessionState((s) => state.machineId !== undefined && s.drafts[state.machineId] !== undefined);
@@ -80,13 +79,9 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
   const [closing, setClosing] = useState(false);
   const exitStarted = useRef(false);
   const [error, setError] = useState<string>();
+  const [sandboxBusy, setSandboxBusy] = useState(false);
   const importer = useLocalImport();
   const [importVisited, setImportVisited] = useState(false);
-  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus>();
-  const [sandboxBusy, setSandboxBusy] = useState(false);
-  const [sandboxRemoving, setSandboxRemoving] = useState(false);
-  const [confirmSandboxRemoval, setConfirmSandboxRemoval] = useState(false);
-  const [sandboxError, setSandboxError] = useState<string>();
   const [probing, setProbing] = useState(false);
   const probed = useRef(new Set<Vendor>());
   const defaultProfilesInitialized = useRef(false);
@@ -111,54 +106,6 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
   const runtimeError = page === "node" && state.node !== undefined && !done.node
     ? state.node.configured?.error || state.node.systemError || t("settings.connection.nodeNotFound") : undefined;
   const windows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
-  const refreshSandbox = useCallback(async () => {
-    const daemon = platform.localDaemon;
-    if (!windows || daemon?.sandbox === undefined) return;
-    try {
-      setSandboxError(undefined);
-      setSandboxStatus(await daemon.sandbox());
-    } catch (cause) {
-      setSandboxError(cause instanceof Error ? cause.message : String(cause));
-    }
-  }, [platform.localDaemon, windows]);
-
-  useEffect(() => {
-    if (page === "engine") void refreshSandbox();
-  }, [page, refreshSandbox]);
-
-  const setupSandbox = async () => {
-    const daemon = platform.localDaemon;
-    if (sandboxBusy || daemon?.setupSandbox === undefined) return;
-    setSandboxBusy(true);
-    setSandboxError(undefined);
-    try {
-      await daemon.setupSandbox();
-      await refreshSandbox();
-    } catch (cause) {
-      setSandboxError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSandboxBusy(false);
-    }
-  };
-
-  const uninstallSandbox = async () => {
-    const daemon = platform.localDaemon;
-    if (sandboxBusy || daemon?.uninstallSandbox === undefined) return;
-    setSandboxBusy(true);
-    setSandboxRemoving(true);
-    setSandboxError(undefined);
-    try {
-      await daemon.uninstallSandbox();
-      setSandboxStatus((status) => status ? { ...status, ready: false, reason: undefined } : status);
-      setConfirmSandboxRemoval(false);
-      await refreshSandbox();
-    } catch (cause) {
-      setSandboxError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setSandboxBusy(false);
-      setSandboxRemoving(false);
-    }
-  };
 
   useEffect(() => {
     if (!ready) return;
@@ -330,25 +277,7 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
             {page === "appearance" ? <AppearanceSettings setupOnly /> : null}
             {page === "engine" ? <>
               <EngineSettings setup />
-              {windows && platform.localDaemon?.sandbox !== undefined ? <div className="flex flex-wrap items-center gap-3 border border-divider p-4 text-sm">
-                <ShieldCheck className="size-5 shrink-0 text-muted-foreground" aria-hidden />
-                <div className="min-w-0 flex-1">
-                  <p className="font-medium">{t("settings.quickSetup.sandbox")}</p>
-                  <p className="mt-1 text-xs text-muted-foreground">{sandboxStatus?.ready ? t("settings.quickSetup.sandboxReady") : t("settings.quickSetup.sandboxNeedsSetup")}</p>
-                  {sandboxStatus?.reason || sandboxError ? <p role="alert" className="mt-1 break-words text-xs text-destructive">{sandboxError ?? sandboxStatus?.reason}</p> : null}
-                </div>
-                {sandboxError ? <Tooltip label={t("settings.quickSetup.refresh")}><Button variant="ghost" size="icon" aria-label={t("settings.quickSetup.refresh")} disabled={sandboxBusy} onClick={() => void refreshSandbox()}><RefreshCw className="size-4" aria-hidden /></Button></Tooltip> : null}
-                {!confirmSandboxRemoval ? <>
-                  {!sandboxStatus?.ready ? <Button variant="outline" disabled={sandboxBusy} onClick={() => void setupSandbox()}>{sandboxBusy ? t("settings.quickSetup.sandboxSettingUp") : t("settings.quickSetup.sandboxSetup")}</Button> : null}
-                  {sandboxStatus?.runtime && platform.localDaemon?.uninstallSandbox ? <Button variant="outline" disabled={sandboxBusy} onClick={() => setConfirmSandboxRemoval(true)}><Trash2 className="size-4" aria-hidden />{t("settings.quickSetup.sandboxUninstall")}</Button> : null}
-                </> : <div className="w-full space-y-3">
-                  <p>{t("settings.quickSetup.sandboxUninstallConfirm")}</p>
-                  <div className="flex flex-wrap gap-2">
-                    <Button variant="outline" disabled={sandboxBusy} onClick={() => setConfirmSandboxRemoval(false)}>{t("settings.quickSetup.sandboxUninstallCancel")}</Button>
-                    <Button variant="destructive" disabled={sandboxBusy} onClick={() => void uninstallSandbox()}><Trash2 className="size-4" aria-hidden />{sandboxRemoving ? t("settings.quickSetup.sandboxUninstalling") : t("settings.quickSetup.sandboxUninstall")}</Button>
-                  </div>
-                </div>}
-              </div> : null}
+              {windows && platform.localDaemon?.sandbox !== undefined ? <SandboxSection onBusyChange={setSandboxBusy} /> : null}
             </> : null}
             {page === "node" && state.machineId && state.connected ? <NodeRuntimeSettings machineId={state.machineId} standalone /> : null}
             {page === "agent" ? <div className="grid min-w-0 gap-4 md:grid-cols-[176px_minmax(0,1fr)]"><div className="space-y-1"><ItemGroup role="radiogroup" aria-label={t(TITLES.agent)} className="gap-1">{SETUP_VENDORS.map((candidate) => {
