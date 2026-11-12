@@ -71,12 +71,12 @@ describe("the local config store", () => {
     expect(await store.read(`${THEMES_PREFIX}/stays`)).toBe("{}");
   });
 
-  it("survives storage that refuses to write, as saveSettings always has", async () => {
+  it("reports storage that refuses to write so saveSettings can preserve the draft", async () => {
     const store = createLocalConfigStore();
     const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new Error("QuotaExceededError");
     });
-    await expect(store.write(SETTINGS_DOC, "{}")).resolves.toBeUndefined();
+    await expect(store.write(SETTINGS_DOC, "{}")).rejects.toThrow("QuotaExceededError");
     setItem.mockRestore();
   });
 });
