@@ -376,10 +376,7 @@ async fn request_deadline_reclaims_all_eight_slow_header_slots() {
     preview.stop().await;
 }
 
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "listener lease timing is not stable on the macOS runner"
-)]
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn stop_drop_and_lease_expiry_close_listener_and_pending_connections() {
     let root = fixture();

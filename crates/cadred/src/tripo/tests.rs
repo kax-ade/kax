@@ -1259,10 +1259,7 @@ async fn actual_gear_zero_service_rechecks_tripo_account_after_slow_price_before
     assert_eq!(state["value"]["allowance"]["held"], 0);
 }
 
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "native lease timing is not stable on the macOS runner"
-)]
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn independent_native_routers_hold_one_operation_lease_through_export() {
     let f = Fixture::new().await;
