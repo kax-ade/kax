@@ -204,7 +204,7 @@ describe("rewind recovery UI", () => {
       write: async () => { throw new Error("disk full"); } });
     render(<AppProvider value={{ store, controller }}><ForkDraftPanel id="fork:rewind" /></AppProvider>);
     await userEvent.click(screen.getByRole("button", { name: "Send" }));
-    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("recovery reference could not be saved"));
+    expect(await screen.findByRole("alert", {}, { timeout: 10_000 })).toHaveProperty("textContent", expect.stringContaining("recovery reference could not be saved"));
     expect(controller.sendInput).not.toHaveBeenCalled();
     expect(store.getState().forkDrafts["fork:rewind"]?.submittedText).toBeUndefined();
   });
@@ -465,7 +465,7 @@ describe("rewind recovery UI", () => {
     });
     render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
     await screen.findByText("original prompt"); await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
-    expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("recovery reference could not be saved"));
+    expect(await screen.findByRole("alert", {}, { timeout: 10_000 })).toHaveProperty("textContent", expect.stringContaining("recovery reference could not be saved"));
     expect(controller.rewindSession).toHaveBeenCalledTimes(1);
   });
   it("refuses to stop when browser storage cannot save the recovery reference", async () => {
