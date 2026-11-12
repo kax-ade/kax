@@ -470,12 +470,21 @@ describe("rewind recovery UI", () => {
   });
   it("refuses to stop when browser storage cannot save the recovery reference", async () => {
     const { store, controller } = harness();
-    const write = vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new DOMException("quota", "QuotaExceededError"); });
-    render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
-    await screen.findByText("original prompt"); await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
-    expect(await screen.findByRole("alert", {}, { timeout: 10_000 })).toHaveProperty("textContent", expect.stringContaining("recovery reference could not be saved"));
-    expect(write).toHaveBeenCalled();
-    expect(controller.rewindSession).toHaveBeenCalledTimes(1);
+    const write = vi.fn(() => { throw new DOMException("quota", "QuotaExceededError"); });
+    vi.stubGlobal("localStorage", {
+      getItem: vi.fn(() => null), setItem: write, removeItem: vi.fn(), clear: vi.fn(), key: vi.fn(() => null),
+      get length() { return 0; },
+    });
+    resetConfigLocationForTests();
+    try {
+      render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
+      await screen.findByText("original prompt"); await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
+      expect(await screen.findByRole("alert", {}, { timeout: 10_000 })).toHaveProperty("textContent", expect.stringContaining("recovery reference could not be saved"));
+      expect(write).toHaveBeenCalled();
+      expect(controller.rewindSession).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   }, 20_000);
   it.each(["disconnect", "workspace change", "access change", "discard"])("does not stop after %s while the recovery reference is being saved", async (change) => {
     const { store, controller } = harness(); let release!: () => void;
