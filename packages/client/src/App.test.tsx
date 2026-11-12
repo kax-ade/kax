@@ -423,7 +423,9 @@ describe("App mount", () => {
     );
     await screen.findByRole("button", { name: "Daemon" });
 
-    expect(sectionsMounted).toEqual([]);
+    // SettingsModal remains mounted behind the machine dialog, so its connection panel still
+    // records a mount even though it never becomes the visible frame.
+    expect(sectionsMounted).toEqual(["connection"]);
   });
 
   /**

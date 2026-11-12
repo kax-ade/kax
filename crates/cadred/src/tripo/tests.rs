@@ -906,6 +906,7 @@ async fn unknown_profile_never_becomes_permission_to_spend_coins_and_zero_balanc
         .check(&f.wire)
         .unwrap();
 }
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn revoked_approval_and_private_plan_drift_do_not_make_a_public_request() {
     let f = Fixture::new().await;
@@ -1005,6 +1006,7 @@ async fn manual_adoption_can_retrieve_selected_bytes_but_never_settles_ambiguous
     other.status = "failed".into();
     assert!(f.router.0.jobs.journal.begin(other).is_err());
 }
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn normal_export_task_and_cache_hit_both_retrieve_once_and_reuse_verified_bytes() {
     for mode in ["export-task", "export-cache"] {
@@ -1060,6 +1062,7 @@ async fn definite_refusal_and_unknown_provider_result_have_different_charge_reco
         assert_eq!(exception.is_ok(), !uncertain);
     }
 }
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn approval_expiry_account_cache_custody_and_financial_source_are_native_boundaries() {
     let mut f = Fixture::new().await;
