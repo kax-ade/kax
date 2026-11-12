@@ -25,7 +25,7 @@ import { DaemonActions } from "./DaemonControls.js";
 import { EngineStarting } from "./EngineStarting.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { canOfferStart } from "../daemon/status.js";
-import { closeWorkspacePageIf, openLocalHome, useWorkspaceRoute } from "./workspacePages/route.js";
+import { closeWorkspacePageIf, openLocalHome, openMachineSettings, useWorkspaceRoute } from "./workspacePages/route.js";
 import { WorkspaceDialogHost } from "./workspacePages/WorkspaceDialogHost.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
 import { useRememberedSession } from "../hooks/useRememberedSession.js";
@@ -67,6 +67,8 @@ import { useT } from "../i18n/index.js";
 import { useRemoteFeatures } from "./use-remote-features.js";
 import { MachineSettingsDialog } from "./machine/MachineSettingsDialog.js";
 import { closeMachineSettingsDialog, useMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
+import { useLocalMachineId } from "../store/localMachine.js";
+import { LOCAL_CONTEXT_ID } from "../store/store.js";
 import { RailHost } from "./chrome/RailHost.js";
 import { cn } from "../lib/utils.js";
 import { EditorChromeLayers } from "./chrome/EditorChromeLayers.js";
@@ -136,15 +138,27 @@ export function AppShell() {
   }, [controller, platform.hasLocalDaemon, store]);
   useEffect(() => onQuickSetup(beginSetup), [beginSetup]);
   useEffect(() => () => { setupLifetime.current += 1; store.getState().setQuickSetupActive(false); }, [store]);
-  // Which section a caller wants. The daemon routes below open Connection, where the local-daemon
-  // block lives; everything else keeps the dialog's own default.
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>("engine");
-  const openSettings = useCallback((section: SettingsSection = "engine") => {
-    // One dialog at a time (owner, 2026-10-20): App settings replaces Machine settings.
+  // App settings owns app-wide preferences. Daemon controls belong to the local machine's dialog.
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("appearance");
+  const localMachineId = useLocalMachineId();
+  const localMachineName = useSessionState((s) =>
+    localMachineId === undefined ? undefined : s.contexts.get(LOCAL_CONTEXT_ID)?.machines.get(localMachineId)?.name,
+  );
+  const openSettings = useCallback((section: SettingsSection = "appearance") => {
+    const machineSection = section === "connection" || section === "engine"
+      ? "daemon"
+      : section === "machine" ? "general" : section === "node" || section === "providers" ? section : undefined;
+    if (machineSection !== undefined) {
+      if (localMachineId !== undefined) {
+        setSettingsOpen(false);
+        openMachineSettings({ machineId: localMachineId, machineName: localMachineName ?? localMachineId, section: machineSection });
+        return;
+      }
+    }
     closeMachineSettingsDialog();
     setSettingsSection(section);
     setSettingsOpen(true);
-  }, []);
+  }, [localMachineId, localMachineName]);
   /*
     And the other way round: whatever opened Machine settings -- the sidebar row, the home page,
     App settings' own entry, a project or the Plugin Store -- App settings closes. Watched here rather
