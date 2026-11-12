@@ -9,6 +9,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization as _;
 
+use crate::touch_controls as touch;
+
 mod source;
 pub use source::SourceWatch;
 
@@ -130,6 +132,13 @@ impl Capture {
             return Err(invalid(
                 "The built directory does not contain that HTML entry",
             ));
+        }
+        if !project {
+            builder.apply_touch_controls(entry)?;
+        }
+        builder.bytes = builder.assets.values().map(|asset| asset.bytes).sum();
+        if builder.bytes > MAX_TOTAL {
+            return Err(invalid("Preview capture exceeds its byte limit"));
         }
         let mut hash = Sha256::new();
         // Length-prefix names and fields to make the content identity unambiguous.
@@ -283,6 +292,67 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    fn apply_touch_controls(&mut self, entry: &str) -> io::Result<()> {
+        let Some(layout) = self.read_asset(touch::LAYOUT, touch::MAX_LAYOUT)? else {
+            return Ok(());
+        };
+        if self
+            .assets
+            .keys()
+            .any(|path| path.eq_ignore_ascii_case(touch::SCRIPT) && path != touch::SCRIPT)
+        {
+            return Err(invalid(
+                "Touch runtime filename conflicts with an existing output entry.",
+            ));
+        }
+        let words = self.read_asset(touch::WORDS, touch::MAX_WORDS)?;
+        let html = self
+            .read_asset(entry, touch::MAX_HTML)?
+            .ok_or_else(|| invalid("The built directory does not contain that HTML entry"))?;
+        let existing = self.read_asset(touch::SCRIPT, 128 * 1024)?;
+        let patch = touch::prepare(&layout, words.as_deref(), &html, entry, existing.as_deref())?;
+        if let Some(asset) = self.assets.get_mut(entry) {
+            replace_asset(&self.root, asset, &patch.html)?;
+        }
+        if let Some(asset) = self.assets.get_mut(touch::SCRIPT) {
+            replace_asset(&self.root, asset, &patch.script)?;
+        } else {
+            if self.assets.len() >= MAX_FILES {
+                return Err(invalid("Touch runtime exceeds the 4096-file limit"));
+            }
+            let slot = self.assets.len().to_string();
+            write_new_asset(&self.root, &slot, &patch.script)?;
+            self.assets.insert(
+                touch::SCRIPT.into(),
+                Asset {
+                    slot,
+                    bytes: patch.script.len() as u64,
+                    digest: digest(&patch.script),
+                },
+            );
+        }
+        Ok(())
+    }
+
+    fn read_asset(&self, path: &str, maximum: u64) -> io::Result<Option<Vec<u8>>> {
+        let Some(asset) = self.assets.get(path) else {
+            return Ok(None);
+        };
+        if asset.bytes > maximum {
+            return Err(invalid("A touch controls asset exceeds its size limit"));
+        }
+        let mut input: File = openat(
+            self.root,
+            &asset.slot,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?
+        .into();
+        let mut bytes = Vec::with_capacity(asset.bytes as usize);
+        input.read_to_end(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+
     fn visit(&mut self, directory: &OwnedFd, prefix: &str, depth: usize) -> io::Result<()> {
         if depth > MAX_DEPTH {
             return Err(invalid("The built directory is too deeply nested"));
@@ -397,6 +467,38 @@ impl Builder<'_> {
         }
         Ok(())
     }
+}
+
+fn digest(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn write_new_asset(root: &OwnedFd, slot: &str, bytes: &[u8]) -> io::Result<()> {
+    let mut output: File = openat(
+        root,
+        slot,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?
+    .into();
+    output.write_all(bytes)
+}
+
+fn replace_asset(root: &OwnedFd, asset: &mut Asset, bytes: &[u8]) -> io::Result<()> {
+    let mut output: File = openat(
+        root,
+        &asset.slot,
+        OFlags::WRONLY | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?
+    .into();
+    output.write_all(bytes)?;
+    asset.bytes = bytes.len() as u64;
+    asset.digest = digest(bytes);
+    Ok(())
 }
 
 fn validate_opened_asset(observed: &Stat, opened: &Stat) -> io::Result<()> {

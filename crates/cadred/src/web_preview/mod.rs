@@ -7,6 +7,8 @@
 //! deliberate reload. The HTTP origin is not a browser sandbox; its consumer must
 //! isolate game content from Cadre's commands and deny external navigation.
 
+#![cfg_attr(target_os = "macos", allow(dead_code, unused_imports))]
+
 pub mod hidden_playtest;
 mod pacing;
 mod package_build;
