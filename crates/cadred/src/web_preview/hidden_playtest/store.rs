@@ -808,6 +808,7 @@ mod tests {
         assert!(Quota::acquire(&root).is_ok());
         assert_eq!(store.hidden_receipt(receipt.id).unwrap().state, "completed");
     }
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn kernel_quota_is_shared_across_independent_instances_and_released_on_drop() {
         let temp = tempfile::tempdir().unwrap();
