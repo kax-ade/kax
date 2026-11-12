@@ -1247,9 +1247,9 @@ jobs:
   e2e:
     name: client e2e (playwright)
     runs-on: [self-hosted, Linux, X64, build]
-    # 30m for client tests, 10m for web sign-in, and 10m for setup/reporting/cleanup.
+      # 95m for client tests, 10m for web sign-in, and 15m for setup/reporting/cleanup.
     # See the `Test` step for the measured suite duration and timeout ordering.
-    timeout-minutes: 50
+      timeout-minutes: 120
     # Three of these specs drive the real daemon; the binary comes from one job rather than from here.
     needs: daemon-binary
     env:
@@ -1567,16 +1567,17 @@ jobs:
       # spec are lost precisely when they are needed.
       #
       # Three bounds, and the order they fire in is the point: `globalTimeout`
-      # (25m, playwright.config.ts) writes a report, then this step (30m) fails
-      # with the log, then the job (50m) cancels with neither.
+      # (90m, playwright.config.ts) writes a report, then this step (95m) fails
+      # with the log, then the job (120m) cancels with neither.
       #
       # The five latest green main runs on 2026-10-05 took 12m26s-14m50s.
       # Both attempts of run 37446997456 then hit 15m while making progress,
-      # leaving 63 and 76 tests unrun out of 833. The old 171-206s sample no
-      # longer describes this suite. 25m gives 1.7x the recent green maximum;
-      # the five-minute step margin lets Playwright finish its report.
-      # The job also reserves the web sign-in step's full 10m budget plus 10m
-      # for setup, report upload and cleanup, so those do not preempt this step.
+      # leaving 63 and 76 tests unrun out of 833. The suite now enumerates 1,325
+      # tests: run 43197986565 completed 431 in 25m before the old bound and left
+      # 826 unrun. At that measured rate, 90m covers the current suite with room
+      # for runner variance; the five-minute step margin lets Playwright finish
+      # its report. The job reserves the web sign-in step's full 10m budget plus
+      # 15m for setup, report upload and cleanup, so those do not preempt this step.
       #
       # **Four browsers, pinned, rather than `cores / 2`.** Four runner agents of this fleet share
       # one host (`desktopshanda-runner-01/02/03/06`, all under `/home/<name>/actions-runner*`),
@@ -1587,7 +1588,7 @@ jobs:
       # runners, which compute four on their own, averaged 0.2 and 0.5 with none. So four is
       # what the healthy runners already use, and pinning it changes only the shared host.
       - name: Test
-        timeout-minutes: 30
+        timeout-minutes: 95
         env:
           CADRE_TEST_BINARY: ${{ runner.temp }}/cadre-bin/cadre
           CADRE_E2E_WORKERS: '4'

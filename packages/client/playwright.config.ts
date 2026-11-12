@@ -198,11 +198,13 @@ export default defineConfig({
    * The five latest green main runs on 2026-10-05 took 12m26s-14m50s (runs 37308685081,
    * 37323207297, 37327161759, 37345325184, 37352540927). Both attempts of run 37446997456
    * hit the old 15-minute limit while progressing, leaving 63 and 76 tests unrun out of 833.
-   * 25 minutes gives 1.7x the recent green maximum. This bounds hangs, not performance.
-   * It remains below the workflow's step (30m) and job (50m) limits so Playwright can write
-   * its report before an outer timeout discards the evidence.
+   * The suite now enumerates 1,325 tests. Run 43197986565 completed 431 in 25 minutes and
+   * left 826 unrun, so the former bound described an older 833-test suite rather than this one.
+   * Ninety minutes covers the measured current workload with runner variance. This bounds hangs,
+   * not performance, and remains below the workflow step (95m) and job (120m) limits so Playwright
+   * can write its report before an outer timeout discards the evidence.
    */
-  globalTimeout: 25 * 60_000,
+  globalTimeout: 90 * 60_000,
   /**
    * **`timing` runs alone, after everything else.** It holds the one spec that asserts a wall-clock
    * budget (`chat-list-roster-size`, 30ms per title frame), and a wall-clock budget measured beside
