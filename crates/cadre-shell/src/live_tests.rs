@@ -397,7 +397,9 @@ async fn a_real_shell_runs_a_command_gives_the_output_back_resizes_and_closes() 
         |screen| {
             let fresh = &screen[before.min(screen.len())..];
             if cfg!(windows) {
-                fresh.contains("Columns:") && fresh.contains("132")
+                // `mode con` localizes its labels (the self-hosted runner uses Chinese), but
+                // the reported row and column counts remain numeric on every Windows locale.
+                fresh.contains("43") && fresh.contains("132")
             } else {
                 fresh.contains("43 132")
             }
