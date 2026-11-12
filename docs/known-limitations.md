@@ -788,6 +788,15 @@ configuration on the machine that runs it. The details are in the
 - **The permission status can read "Unknown"** on macOS until CuaDriver's own background app is
   running. **Grant access** starts it; **Check again** then shows the real state.
 
+## Commands run from replies
+
+Reply commands depend on the local daemon, the selected shell and the host's
+permission mode. They run only after an explicit click, use the session's folder,
+and retain output in the transcript. A stopped command submits no result; a lost
+connection leaves its status unknown until **Check status** reattaches it. Commands
+can still access anything available to the chosen local account, and a terminal or
+external process started outside CADRE is not covered by the app's command state.
+
 ## Local security boundary
 
 The engine listens only on `127.0.0.1`. It refuses connections from web pages. Until a

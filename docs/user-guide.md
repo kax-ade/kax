@@ -2290,6 +2290,23 @@ restricted navigation, CSP and denied OS permissions; it has no OS network sandb
 or CPU/memory quota. Build scripts run separately with owner access. Development
 servers, hot reload and hidden automated playtests remain separate work. See [limitations](known-limitations.md#game-preview).
 
+#### Game export
+
+Use the **Game Export** plugin on macOS to review an existing static Web output.
+Choose the output folder and HTML entry, inspect the captured files, and optionally
+slim the disposable copy before saving its ZIP locally. The reviewed ZIP may add
+early phone tap/frame compatibility to supported pages; warnings identify pages
+left unchanged. A declarative `data/touch.json` in the output adds touch controls
+to the preview and reviewed ZIP. Export only public files, and inspect the review
+warnings before sharing the archive.
+
+#### Godot fonts before web export
+
+Godot Web uploads may subset large supported fonts in the disposable build copy
+before import. The task log reports the savings or a conservative fallback; the
+project and source fonts remain unchanged. Review the build output and warnings
+before using the resulting Web export.
+
 ## 3. Working with other people
 
 Everything in this section needs **Settings › Experiments › Remote workspaces** switched on in the
@@ -2764,6 +2781,8 @@ capture permits up to 4,096 files and 256 MiB, rejects links, special files and 
 excludes hidden entries.
 
 ## Phone Check (desktop simulation)
+
+### Drawing with the native Codex ChatGPT sign-in
 
 In **2D Asset Studio → AI & History → Run with**, choose **Native Codex · ChatGPT limits**.
 Use **Check native Codex** to verify the local CLI's ChatGPT sign-in and advertised image
