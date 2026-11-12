@@ -199,6 +199,10 @@ impl Router {
         self
     }
     #[cfg(unix)]
+    #[allow(
+        dead_code,
+        reason = "Builder is used by the optional build execution test harness"
+    )]
     pub(crate) fn with_builds(mut self, builds: crate::build_execution::router::Router) -> Self {
         Arc::get_mut(&mut self.0)
             .expect("attach build funding before sharing assets")
