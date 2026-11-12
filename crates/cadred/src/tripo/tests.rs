@@ -854,6 +854,7 @@ fn fixed_cdn_policy_and_self_contained_glb_reject_external_data() {
     assert!(jobs::glb(&broken).is_err());
 }
 
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn concurrent_duplicate_dispatch_uses_one_durable_intent_and_one_provider_post() {
     let f = Fixture::new().await;

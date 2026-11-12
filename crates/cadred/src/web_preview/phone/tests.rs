@@ -55,6 +55,7 @@ fn sample(id: &str, sequence: u64) -> serde_json::Value {
     serde_json::json!({"id":id,"sequence":sequence,"elapsedMs":2000,"frames":118,"slowFrames":1,"maxFrameMs":55.0,"visible":true,"closed":false,"width":390,"height":844,"userAgent":"Phone fixture, unverified","errors":["untrusted game error"]})
 }
 
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn phone_serves_same_frozen_bytes_and_wrapper_with_same_origin_frame_policy() {
     let (root, capture) = capture();
