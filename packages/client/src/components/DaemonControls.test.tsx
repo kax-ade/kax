@@ -146,7 +146,8 @@ describe("DaemonActions (the DaemonUnavailable actions seam)", () => {
     }));
 
     const tail = screen.getByLabelText("daemon log tail");
-    expect(tail.textContent).toContain("FATAL daemon boom");
+    expect((tail as HTMLTextAreaElement).readOnly).toBe(true);
+    expect((tail as HTMLTextAreaElement).value).toContain("FATAL daemon boom");
 
     fireEvent.click(screen.getByLabelText("show full daemon log"));
     expect(loadLogs).toHaveBeenCalledTimes(1);
