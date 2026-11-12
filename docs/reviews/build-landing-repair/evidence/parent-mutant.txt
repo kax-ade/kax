@@ -1,4 +1,4 @@
-   Compiling cadred v0.2.25 (/Users/liu/gear/wt/zero-build-landing-repair/crates/cadred)
+   Compiling cadred v0.2.25 (/Users/<you>/gear/wt/zero-build-landing-repair/crates/cadred)
 warning: function `parents` is never used
   --> cadred/src/build_execution/landing_repair.rs:57:10
    |
@@ -9,7 +9,7 @@ warning: function `parents` is never used
 
 warning: `cadred` (lib test) generated 1 warning
     Finished `test` profile [unoptimized] target(s) in 19.36s
-     Running unittests src/lib.rs (/Users/liu/gear/wt/zero-reply-commands/crates/target/debug/deps/cadred-d6fa42464c85f0d2)
+     Running unittests src/lib.rs (/Users/<you>/gear/wt/zero-reply-commands/crates/target/debug/deps/cadred-d6fa42464c85f0d2)
 
 running 1 test
 test build_execution::router::tests::landing_repair_merges_newer_owner_work_then_requires_fresh_checks_and_explicit_landing ... FAILED

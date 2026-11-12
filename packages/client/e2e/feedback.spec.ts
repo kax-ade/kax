@@ -9,7 +9,7 @@ for (const [width, mode] of [[390, "light"], [1280, "light"], [1280, "dark"]] as
     await page.getByRole("button", { name: "Prepare feedback", exact: true }).click();
     const dialog = page.getByTestId("feedback-dialog");
     await dialog.getByLabel("Subject", { exact: true }).fill("View failed password=private-fixture");
-    await dialog.getByLabel("What happened? What did you expect?", { exact: true }).fill("Expected the preview at /Users/private-person/project to open.");
+    await dialog.getByLabel("What happened? What did you expect?", { exact: true }).fill("Expected the preview at /Users/<you>/project to open.");
     await expect(dialog.getByRole("button", { name: "Save report (.json)", exact: true })).toBeDisabled();
     // A real raster made in the browser, through the production decoder/canvas path.
     const data = await page.evaluate(() => {

@@ -733,6 +733,6 @@
     "packages/protocol/schema/generated/provider-plugins/gemini.json": "3ed1d12497a09975754ef3c21a56c0f0d8534fb25d7f2339cec62d63d11f3a4d",
     "plugins/3d-previewer/scene-assets.gd": "c8bf6a23590ee93cb8c59bbba4d616115360c07ac1d024006b54c3c359cb357c"
   },
-  "root": "/Users/liu/gear/wt/zero-godot-pacing",
+  "root": "/Users/<you>/gear/wt/zero-godot-pacing",
   "scope": "Tracked crates and Tauri sources/configuration plus externally included provider JSON, Godot helper and shared test vectors/fixtures. Production external includes verified byte-for-byte inside immutable CLI."
 }

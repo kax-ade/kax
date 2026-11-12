@@ -1,5 +1,5 @@
 
- RUN  v1.6.1 /Users/liu/gear/wt/zero-build-landing-repair/packages/client
+ RUN  v1.6.1 /Users/<you>/gear/wt/zero-build-landing-repair/packages/client
 
  ✓ src/plugins/gameBuildExecutionBridge.test.ts  (2 tests) 7ms
 

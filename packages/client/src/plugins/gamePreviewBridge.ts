@@ -4,7 +4,7 @@ import type { EvidenceScope } from "../evidence/schema.js";
 import type { EvidenceDraft } from "../evidence/controller.js";
 import { pluginBridgeBinaryResult, registerMachinePluginBridgeMethod, type PluginMachineBridgeIdentity } from "../workbench/pluginBridge.js";
 import { requirePluginHostRuntime, pluginHostRuntime, type PluginHostRuntime } from "./hostRuntime.js";
-import { GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, gamePreviewFrame, gamePreviewNative, resetGamePreviewFrames, type GamePreviewFrame } from "./gamePreviewNative.js";
+import { GAME_PREVIEW_ID, GAME_PREVIEW_EDITOR, gamePreviewFrame, gamePreviewNative, resetGamePreviewFrames } from "./gamePreviewNative.js";
 import type { GodotNativeApi } from "./godotPlayNative.js";
 
 type Options = { isLocal(identity: PluginMachineBridgeIdentity): boolean; native?: GodotNativeApi;

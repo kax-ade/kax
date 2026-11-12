@@ -11,7 +11,7 @@
     "bytes": 1766
   },
   "output": {
-    "text": "\n> build\n> node '/Users/liu/gear/wt/zero-built-web-preview/node_modules/.pnpm/vite@5.4.21_@types+node@22.20.3_lightningcss@1.32.0/node_modules/vite/bin/vite.js' build\n\nvite v5.4.21 building for production...\ntransforming...\n✓ 4 modules transformed.\nrendering chunks...\ncomputing gzip size...\ndist/index.html                0.33 kB │ gzip: 0.25 kB\ndist/assets/index-DUAnbAKg.js  1.44 kB │ gzip: 0.82 kB\n✓ built in 73ms\n",
+    "text": "\n> build\n> node '/Users/<you>/gear/wt/zero-built-web-preview/node_modules/.pnpm/vite@5.4.21_@types+node@22.20.3_lightningcss@1.32.0/node_modules/vite/bin/vite.js' build\n\nvite v5.4.21 building for production...\ntransforming...\n✓ 4 modules transformed.\nrendering chunks...\ncomputing gzip size...\ndist/index.html                0.33 kB │ gzip: 0.25 kB\ndist/assets/index-DUAnbAKg.js  1.44 kB │ gzip: 0.82 kB\n✓ built in 73ms\n",
     "truncated": false
   }
 }

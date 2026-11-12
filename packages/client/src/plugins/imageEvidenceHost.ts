@@ -44,7 +44,6 @@ export function registerImageEvidenceHost(deps: StaticEvidenceHostDeps): () => v
       reviewRecovery: saved => reviewEvidence({ title: "Reopen saved image evidence", description: "These are historical retained pixels. Source files may have changed.", confirmLabel: "Reopen evidence", pluginId: identity.pluginId, workspace, text: saved.document.text, evidence: saved.evidence, current }),
     });
     let style: HTMLStyleElement | undefined;
-    let view: SpotEvidenceView | undefined;
     const preparing = host.ownerDocument.createElement("span");
     preparing.textContent = "Preparing image evidence…";
     host.append(preparing);
@@ -65,7 +64,6 @@ export function registerImageEvidenceHost(deps: StaticEvidenceHostDeps): () => v
         const result = await handleEvidenceMethod(name, evidenceSchemas[name].parse(params), identity, { surface, current, scope, repository, prepare: deps.prepare });
         return isPluginBridgeBinaryResult(result) ? { ...result.metadata, bytes: result.bytes.buffer } : result;
       } }, "image");
-      view = evidenceView;
       evidenceView.setAvailable(true, true);
       timer = setInterval(() => { if (!current()) { surface.clear(); evidenceView.setAvailable(false, false, "Image evidence access is unavailable."); } }, 250);
       disposeView = () => { clearInterval(timer); evidenceView.dispose(); evidenceView.root.remove(); };

@@ -16,8 +16,8 @@
         [
           "node",
           "--test",
-          "/Users/liu/gear/wt/zero-godot-pacing/packages/client/src-tauri/src/game_preview/controls.test.mjs",
-          "/Users/liu/gear/wt/zero-godot-pacing/packages/client/src-tauri/src/game_preview/scripts.test.mjs"
+          "/Users/<you>/gear/wt/zero-godot-pacing/packages/client/src-tauri/src/game_preview/controls.test.mjs",
+          "/Users/<you>/gear/wt/zero-godot-pacing/packages/client/src-tauri/src/game_preview/scripts.test.mjs"
         ]
       ],
       "binarySha256": "86f8d7fc5f7ce2845f8f7639f2ed8a4bcee8cb90e1d924d148befb852093c12c",
@@ -146,8 +146,8 @@
       [
         "node",
         "--test",
-        "/Users/liu/gear/wt/zero-godot-pacing/packages/client/src-tauri/src/game_preview/controls.test.mjs",
-        "/Users/liu/gear/wt/zero-godot-pacing/packages/client/src-tauri/src/game_preview/scripts.test.mjs"
+        "/Users/<you>/gear/wt/zero-godot-pacing/packages/client/src-tauri/src/game_preview/controls.test.mjs",
+        "/Users/<you>/gear/wt/zero-godot-pacing/packages/client/src-tauri/src/game_preview/scripts.test.mjs"
       ]
     ],
     "binarySha256": "86f8d7fc5f7ce2845f8f7639f2ed8a4bcee8cb90e1d924d148befb852093c12c",

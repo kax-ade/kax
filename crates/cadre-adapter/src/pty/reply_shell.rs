@@ -98,7 +98,7 @@ mod tests {
     fn windows_uses_machine_git_then_user_git_then_system_powershell() {
         let env = BTreeMap::from([
             ("PROGRAMFILES".into(), r"D:\Apps".into()),
-            ("localappdata".into(), r"C:\Users\Ada\Local".into()),
+            ("localappdata".into(), r"C:\Users\<you>\Local".into()),
             ("SYSTEMROOT".into(), r"D:\Windows".into()),
             ("ComSpec".into(), r"C:\repo\cmd.exe".into()),
             ("SHELL".into(), r"C:\repo\bash.exe".into()),
@@ -108,13 +108,13 @@ mod tests {
             (
                 vec![
                     r"D:\Apps\Git\bin\bash.exe",
-                    r"C:\Users\Ada\Local\Programs\Git\bin\bash.exe",
+                    r"C:\Users\<you>\Local\Programs\Git\bin\bash.exe",
                 ],
                 r"D:\Apps\Git\bin\bash.exe",
             ),
             (
-                vec![r"C:\Users\Ada\Local\Programs\Git\bin\bash.exe"],
-                r"C:\Users\Ada\Local\Programs\Git\bin\bash.exe",
+                vec![r"C:\Users\<you>\Local\Programs\Git\bin\bash.exe"],
+                r"C:\Users\<you>\Local\Programs\Git\bin\bash.exe",
             ),
             (
                 vec![],

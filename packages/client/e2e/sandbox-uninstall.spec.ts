@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
-test.use({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36" });
+test.use({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/192.0.2.130 Safari/537.36" });
 
 for (const width of [390, 1280]) {
   test(`sandbox uninstall confirms, cancels and enables setup again at ${width}px`, async ({ page }) => {

@@ -728,6 +728,6 @@
     "plugins/3d-previewer/scene-assets.gd": "c8bf6a23590ee93cb8c59bbba4d616115360c07ac1d024006b54c3c359cb357c"
   },
   "pluginCommit": "2c50be75cc72cb1a76d2e7712c00c7c6054c9c7c",
-  "root": "/Users/liu/gear/wt/zero-build-landing-repair",
+  "root": "/Users/<you>/gear/wt/zero-build-landing-repair",
   "scope": "Tracked crates and Tauri sources/configuration plus externally included provider JSON, Godot helper and shared test vectors/fixtures. Production external includes verified byte-for-byte inside immutable CLI."
 }

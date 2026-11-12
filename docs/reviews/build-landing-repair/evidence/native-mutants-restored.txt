@@ -1,6 +1,6 @@
-   Compiling cadred v0.2.25 (/Users/liu/gear/wt/zero-build-landing-repair/crates/cadred)
+   Compiling cadred v0.2.25 (/Users/<you>/gear/wt/zero-build-landing-repair/crates/cadred)
     Finished `test` profile [unoptimized] target(s) in 19.91s
-     Running unittests src/lib.rs (/Users/liu/gear/wt/zero-reply-commands/crates/target/debug/deps/cadred-d6fa42464c85f0d2)
+     Running unittests src/lib.rs (/Users/<you>/gear/wt/zero-reply-commands/crates/target/debug/deps/cadred-d6fa42464c85f0d2)
 
 running 6 tests
 test build_execution::router::tests::landing_delivery_receipt_records_checked_source_and_containing_project_separately ... ok

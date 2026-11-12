@@ -1,8 +1,8 @@
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {resolve,extname} from 'node:path';
-import {shippedCsp} from '/Users/liu/gear/wt/zero-build-landing-repair/packages/client/scripts/plugin-frame-csp.mjs';
-const root='/Users/liu/gear/wt/zero-build-landing-repair/packages/client/dist',policy=shippedCsp();
+import {shippedCsp} from '/Users/<you>/gear/wt/zero-build-landing-repair/packages/client/scripts/plugin-frame-csp.mjs';
+const root='/Users/<you>/gear/wt/zero-build-landing-repair/packages/client/dist',policy=shippedCsp();
 const mime={'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.woff2':'font/woff2','.woff':'font/woff','.ttf':'font/ttf','.wasm':'application/wasm'};
 createServer(async(req,res)=>{
  try{
