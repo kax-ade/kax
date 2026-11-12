@@ -114,6 +114,9 @@ export const settings = {
     sandboxUninstallCancel: "取消",
     sandboxUninstallConfirm: "请先停止正在运行的智能体。要删除共享的 Windows 沙盒账户和网络过滤器吗？这也会影响 Gear Zero 及其他使用此运行时的应用。启动新的智能体会话前需要重新设置沙盒。",
     sandboxSettingUp: "正在打开 Windows 设置…",
+    sandboxShowLogs: "显示详细日志",
+    sandboxLogAria: "沙盒设置日志",
+    sandboxSuccess: "沙盒设置已完成。",
   },
   localProfile: {
     heading: "本地工作区",

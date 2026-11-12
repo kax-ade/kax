@@ -165,6 +165,19 @@ fn cadre_paths(app: tauri::AppHandle) -> Result<paths::Paths, String> {
 }
 
 #[tauri::command]
+fn cadre_sandbox_logs(app: tauri::AppHandle) -> Result<String, String> {
+    let resolved = resolve_paths(&app)?;
+    let path = Path::new(&resolved.state_dir)
+        .join("logs")
+        .join("sandbox.log");
+    match std::fs::read_to_string(path) {
+        Ok(log) => Ok(log),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(format!("could not read sandbox logs: {error}")),
+    }
+}
+
+#[tauri::command]
 fn cadre_exec(
     app: tauri::AppHandle,
     args: Vec<String>,
@@ -209,7 +222,17 @@ fn cadre_exec(
     if let Some(runtime) = &resolved.sandbox_runtime {
         plugin_env.push(("CADRE_SANDBOX_RUNTIME".into(), runtime.into()));
     }
-    exec::run_engine(Path::new(native), &checked, &plugin_env, timeout)
+    let result = match exec::run_engine(Path::new(native), &checked, &plugin_env, timeout) {
+        Ok(result) => result,
+        Err(error) => {
+            let _ = exec::record_sandbox_error(Path::new(&resolved.state_dir), &checked, &error);
+            return Err(error);
+        }
+    };
+    // Logging is best effort: a read-only or damaged state directory must not turn a completed UAC
+    // operation into a reported setup failure.
+    let _ = exec::record_sandbox_log(Path::new(&resolved.state_dir), &checked, &result);
+    Ok(result)
 }
 
 /// The `cadre` binary these commands run, or the same refusal `cadre_exec` gives.
@@ -454,6 +477,7 @@ fn main() {
         })
         .invoke_handler(host_ipc::main_only(tauri::generate_handler![
             cadre_paths,
+            cadre_sandbox_logs,
             cadre_exec,
             cadre_credentials_list,
             cadre_credentials_upsert,
