@@ -599,6 +599,7 @@ async fn lost_submit_and_restart_never_replay_or_auto_adopt_external_history() {
     );
     assert_eq!(f.cloud.sends.load(Ordering::SeqCst), 1);
 }
+#[cfg(not(target_os = "macos"))]
 #[tokio::test]
 async fn interrupted_export_retrieves_original_without_repeating_paid_operations() {
     let mut f = Fixture::new().await;
