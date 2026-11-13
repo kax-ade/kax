@@ -1103,6 +1103,7 @@ export const session = {
   },
   round: {
     loadingDetails: "正在加载本轮详情...",
+    loadingLaterRounds: "正在加载更晚的对话…",
     retryDetails: "重试",
     earlierDetails: "加载更早的过程",
     laterRounds: "更晚的对话",

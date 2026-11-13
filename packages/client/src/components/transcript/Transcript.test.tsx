@@ -15,6 +15,7 @@ import {
 import { UNKNOWN_TOOL_NAME } from "./convert.js";
 import type { LogLevel } from "./levels.js";
 import { createStagingAttachmentAdapter } from "./attachmentAdapter.js";
+import type { RoundHistoryState } from "./roundHistory.js";
 
 function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg {
   return { type: "session.event", sessionId: "s-1", seq, ts: "2026-06-08T10:00:00Z", event: { kind, data } };
@@ -106,6 +107,35 @@ function visibleSpeakers(): string[] {
 }
 
 describe("transcript rendering", () => {
+  it("loads later indexed conversations at the current page's end without a button", async () => {
+    const events = [
+      evt(0, "user_message", { text: "first" }),
+      evt(1, "assistant_text", { text: "answer" }),
+    ];
+    const advance = vi.fn();
+    const history = {
+      initialLoading: false, events, historyEvents: [], liveEvents: [],
+      rounds: [
+        { key: "s-1:0:0", index: 0, prompt: "first", outcome: undefined },
+        { key: "s-1:2:0", index: 1, prompt: "later", outcome: undefined },
+      ],
+      summaries: new Map(), byId: new Map(), loading: new Set(), errors: new Map(), hasMore: new Set(), loaded: new Set(),
+      hasLater: true, advance, reveal: vi.fn(), followLatest: vi.fn(), extend: vi.fn(), expand: vi.fn(), retry: vi.fn(), loadMore: vi.fn(),
+    } satisfies RoundHistoryState;
+    render(<TranscriptRuntimeProvider events={events} sessionId="s-1" roundHistory={history}>
+      <TranscriptThread />
+    </TranscriptRuntimeProvider>);
+    const viewport = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
+    Object.defineProperties(viewport, {
+      clientHeight: { configurable: true, value: 500 },
+      scrollHeight: { configurable: true, value: 1000 },
+      scrollTop: { configurable: true, value: 500, writable: true },
+    });
+    fireEvent.scroll(viewport);
+    await waitFor(() => expect(advance).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText("Later conversations")).toBeNull();
+  });
+
   /**
    * The blank pane, which was reported as "opening a session shows a white screen".
    *
