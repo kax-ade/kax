@@ -194,16 +194,14 @@ export const session = {
     occupiedByPid:
       "Another program outside CADRE is running this conversation right now ({{who}}), so "
       + "it is read-only here.",
-    /**
-     * The one line over the disabled composer, for a reader who may take over. No cwd: it is what
-     * made the old sentence wrap, and it moved into the dialog beside the caveat it qualifies.
-     * "Click to take over" is the affordance - the whole region is the control, and there is no
-     * button to carry a verb.
-     */
+    /** The external process identity; actions are separate controls beside this notice. */
     occupiedLine:
-      "Another program outside CADRE is running this conversation ({{who}}) — click to take over.",
+      "This session is running in another program ({{who}}).",
+    occupiedContinue: "Close it there to continue here.",
+    occupiedRetry: "Retry",
+    occupiedFork: "Fork chat",
     occupiedLineUnnamed:
-      "Another program outside CADRE appears to be running this conversation — click to take over.",
+      "This session appears to be running in another program.",
     /**
      * The composer's own reason while occupied. Never drawn - the overlay is what the reader sees -
      * but `composerReason` has to answer something true for the state, and "not loaded" was not it.

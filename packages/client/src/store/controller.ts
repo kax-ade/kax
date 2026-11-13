@@ -574,6 +574,8 @@ export interface Controller {
    * itself. Replaces any existing loop, and never reaches the vendor, for {@link setGoal}'s reasons.
    */
   setLoop(sessionId: string, prompt: string, schedule: LoopSchedule): boolean;
+  /** Re-read external occupancy without starting or stopping an agent. */
+  recheckSession(sessionId: string): void;
   attach(sessionId: string): void;
   detach(sessionId: string): void;
   /**
@@ -7131,6 +7133,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     setGoal: goalSet,
     setGoalStatus: goalSetStatus,
     setLoop: loopSet,
+    recheckSession(sessionId) {
+      send({ type: "session.list" }, { sessionId, failure: () => ({ sessionId, what: translate("session.sessionPanel.occupiedRetry") }) });
+    },
     attach(sessionId) {
       reopenTranscript(sessionId);
       attachContexts.set(sessionId, store.getState().active.contextId);

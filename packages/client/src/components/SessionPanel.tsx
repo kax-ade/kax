@@ -4,7 +4,7 @@ import { rowStatus } from "../store/sessionStatus.js";
 import { providerPluginOff } from "../store/providerPlugins.js";
 import { Trans } from "react-i18next";
 import { createPortal } from "react-dom";
-import { Key, Loader2 } from "lucide-react";
+import { Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { QueueEntry, SessionEventMsg, SessionState, SlashCommand } from "@cadre/protocol";
 import { providerCan, providerLabel, takeoverRefusal } from "@cadre/protocol";
@@ -29,7 +29,6 @@ import { ActivityLine } from "./transcript/ActivityLine.js";
 import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
 import { LongConversationHint } from "./transcript/LongConversationHint.js";
-import { ContextControls } from "./transcript/ContextControls.js";
 import { ContextMeter } from "./transcript/ContextMeter.js";
 import { useOpenNewChat } from "./newChat.js";
 import {
@@ -68,12 +67,13 @@ import { effortForMessage } from "./effort.js";
 import { replyLanguageForMessage } from "../store/replyLanguage.js";
 import { hostLanguageTags } from "../i18n/locale.js";
 import { SessionViewSwitch } from "./SessionViewSwitch.js";
+import { OccupiedComposerNotice } from "./OccupiedComposerNotice.js";
 import { TakeoverDialog } from "./TakeoverDialog.js";
 import { TerminalView } from "./terminal/TerminalView.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { cn } from "../lib/utils.js";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
-import { t as translate, useT, type MessageKey } from "../i18n/index.js";
+import { t as translate, useT } from "../i18n/index.js";
 import { localEvidenceScope } from "../evidence/localCustody.js";
 import { evidenceScopeKey } from "../evidence/schema.js";
 import { pluginSessionWritable } from "../plugins/hostInstall.js";
@@ -163,29 +163,6 @@ function composerReason(args: {
 }
 
 /**
- * What an observer is told **in place of** every control that takes this session over (issue #251).
- *
- * The daemon already refuses all three: `session.takeover` and `turn.acquire` both run
- * `refuse_observer` before they decide anything (`crates/cadre-daemon/src/ops.rs` - the take-over
- * gate is the first thing inside `takeover`'s `with_state`, above the `alive`/`dead`/`occupied`
- * routing, so the lease, the awaken and the stop-the-process routes are all behind it). So this is
- * not a second authorization check and must not be read as one: it is the pane telling the reader
- * what their role is, rather than offering a button whose only outcome is "observer role is
- * read-only" arriving in the transcript seconds later.
- *
- * **It states the role and the way out of it**, in that order, because "you cannot do this" alone
- * sends a reader looking for a fault in CADRE. Phrased about the *machine* rather than the session:
- * the role that produced this is the machine-level share (`default_roles`), and a revoked share
- * resolves to `observer` too (`state.rs`'s `effective_role` short-circuit), so a reader whose access
- * was withdrawn gets the same sentence rather than a per-session one that would be wrong for them.
- *
- * A key rather than the sentence: a `const` string would be resolved when this module loads and
- * would keep whatever language was active then. Both readers below call it during their render.
- */
-const OBSERVER_NO_TAKEOVER = "session.sessionPanel.observerNoTakeover" satisfies MessageKey;
-
-
-/**
  * How long a command that costs something stays acknowledged before its control re-arms.
  *
  * The guard below exists to stop a **double click**, which is over in 500 ms; it is not a lock. So it
@@ -198,14 +175,6 @@ const OBSERVER_NO_TAKEOVER = "session.sessionPanel.observerNoTakeover" satisfies
  * exactly the second send this exists to prevent.
  */
 const COMMAND_ACK_MS = 10_000;
-
-/**
- * The layer over a locked composer while another process is running the conversation.
- *
- * Covers the original blurred card; the notice sits over the input and metadata stays above it.
- */
-const OCCUPIED_OVERLAY =
-  "absolute inset-x-0 inset-y-2 z-20 flex items-start justify-center rounded-xl px-4 text-center text-xs text-muted-foreground";
 
 /**
  * The one take-over that interrupts a **person** rather than ending a process, and the three
@@ -584,23 +553,9 @@ export function SessionPanel({
     return parent === undefined ? undefined : sessionTitle(parent, s.transcripts);
   });
   const readOnlyChild = parentSessionId !== undefined;
-  /**
-   * What to say, and what to promise, for each of the two things a *found* signal can be.
-   *
-   * There is no third "cannot tell" branch any more, and that is the model rather than the copy:
-   * `occupied` is only ever derived from a signal that was positively found, so this is never
-   * rendering a guess. The sentence it replaced did exactly that — "Something outside CADRE is
-   * running this session (codex publishes no live-session registry, so CADRE cannot tell whether one
-   * is running). Taking it over stops that process first." — asserting a fact, admitting in
-   * parentheses it did not have the fact, and then promising to act on it.
-   *
-   * Six strings, in the order a reader meets them: `line` over the composer; `says` in its place
-   * for an observer, who gets the consequence spelled out because there is no click to explain it;
-   * `process` and `caveat` in the dialog; `confirm` on its button; `pending` back on the overlay
-   * while the daemon is at work.
-   */
+  /** The external process identity and the existing takeover confirmation/progress copy. */
   const occupancy: {
-    line: string; says: string; process: ReactNode; caveat: string; confirm: string; pending: string;
+    line: string; process: ReactNode; caveat: string; confirm: string; pending: string;
     /** Present once a graceful stop failed in a way a forced stop can end. See `forceStop`. */
     force?: { line: string; caveat: string; confirm: string; pending: string };
   } =
@@ -617,7 +572,6 @@ export function SessionPanel({
             : t("session.sessionPanel.occupantNamed", { name: processName, pid: occupant.pid });
           return {
           line: t("session.sessionPanel.occupiedLine", { who }),
-          says: t("session.sessionPanel.occupiedByPid", { who }),
           // Two keys rather than one with an optional clause spliced in: " in <cwd>" is a
           // prepositional phrase, and where it goes relative to the pid is the language's business.
           // `Trans` so the name, version and pid stand out inside the one translatable sentence.
@@ -657,7 +611,6 @@ export function SessionPanel({
           // same fact twice in two registers, one of them untranslated. The translated sentence
           // says what to do about it, which the detail never did.
           line: t("session.sessionPanel.occupiedLineUnnamed"),
-          says: t("session.sessionPanel.occupiedUnnamed"),
           process: t("session.sessionPanel.occupiedUnnamed"),
           caveat: t("session.sessionPanel.takeOverUnnamedCaveat"),
           confirm: t("session.sessionPanel.takeOverCta"),
@@ -1417,7 +1370,7 @@ export function SessionPanel({
       if (!reviewable || mentions.length > 0 || !sendWithMessageCoins(text)) controller.sendInput(sessionId, text, mentions);
       setPicked([]);
     },
-    [controller, sessionId, picked, slashCommands, runCommand, sendWithMessageCoins],
+    [controller, sessionId, picked, slashCommands, runCommand, sendWithMessageCoins, setComposerProblem],
   );
 
   const attachMachineId = session?.machineId;
@@ -2224,29 +2177,6 @@ export function SessionPanel({
             </button>
           </p>
         ) : occupied && !providerOff && !(relayOffline && !reachableLocally) ? (
-          /*
-            **Not while the relay is unreachable**, which is the one case the overlay must yield.
-
-            The layer's whole content is a take-over — a button that sends `session.takeover` to the
-            machine running the process. That command cannot leave this client during an outage, so
-            the overlay would be an offer nothing could accept, laid over a transcript whose real
-            explanation (the relay is down, this is what it looked like) is the one the composer's
-            own note now carries. `composerReason` ranks the two the same way and for the same
-            reason.
-
-            **The composer stays, locked, and the explanation lies over it.** The block this replaced
-            removed the composer and stood in its place - sentence, primary button, caveat - so a
-            reader looking for "why can I not type" found nothing to not type into, and met the pid
-            twice in three lines. Now the field is where it always is, disabled (`writable` is false
-            for `occupied`, see `composerReason`), dimmed under one line that is itself the control.
-            The caveat that used to sit permanently under the button is said once, in the dialog,
-            at the moment of deciding.
-
-            No `reason` under the field: the overlay is the reason, and a second sentence under a
-            field the reader can already see is locked would be the duplication this is removing.
-            In-place settings stay read-only. Provider selection can export a frozen fork draft
-            without changing the original conversation or taking over its process.
-          */
           <div data-occupied-composer className="relative isolate">
             <div
               aria-hidden="true"
@@ -2256,20 +2186,10 @@ export function SessionPanel({
             <TranscriptComposer
               leading={<McpStrip events={events} onOpen={() => void openMcpPane()} />}
               fieldOverlay={
-                <span
-                  aria-hidden="true"
-                  data-occupied-composer-notice
-                  className="pointer-events-none relative z-30 col-start-1 row-start-1 flex min-h-16 items-center justify-center px-4 py-3 text-center text-xs text-muted-foreground [overflow-wrap:anywhere]"
-                >
-                  {isObserver ? <>{occupancy.says} {t(OBSERVER_NO_TAKEOVER)}</> : takeoverSent ? (
-                    // The spinner is the whole point of this arm: stopping a process outside CADRE
-                    // takes seconds, and the line alone read as a control that did nothing.
-                    <span data-takeover-stopping className="inline-flex items-center gap-2">
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
-                      {pendingLine}
-                    </span>
-                  ) : forceStop !== undefined ? forceStop.line : occupancy.line}
-                </span>
+                <OccupiedComposerNotice line={occupancy.line} isObserver={isObserver} pending={takeoverSent}
+                  pendingLine={pendingLine} forceLine={forceStop?.line} takeoverLabel={forceStop?.confirm ?? occupancy.confirm}
+                  force={forceStop !== undefined} onRetry={() => controller.recheckSession(sessionId)}
+                  onTakeover={() => setConfirmingTakeover(true)} onFork={() => openBranch({})} />
               }
               footer={
                 // The provider menu stays live so the reader can fork into a chat of their own; the
@@ -2286,55 +2206,7 @@ export function SessionPanel({
                   />
                 </div>
               }
-              overlay={isObserver ? (
-                /*
-                  **Issue #251: the control this replaced was the defect.** An occupied session put
-                  "Take over (stops that process)" here for every reader, role unread, so an observer -
-                  the role whose whole definition is that it cannot drive the session - was offered the
-                  one button that seizes it. The daemon refuses it (`ops.rs`, `refuse_observer` at the
-                  top of `takeover`), so nothing was ever seized; what the reader got was a button that
-                  did nothing visible and, seconds later, "observer role is read-only" in the
-                  transcript. Learning your role from an error is the defect.
 
-                  So the observer's layer is a note, not a button: the occupancy, then the role, with
-                  the way out of it. `role="note"` and not `status`: this is a standing fact about the
-                  reader's role, not a change being announced. Named, so a test can assert the
-                  *absence* of the control by the presence of the reason - "no button here" is also
-                  what a broken render looks like.
-                */
-                <p
-                  role="note"
-                  aria-label={t("session.sessionPanel.takeoverUnavailableAria")}
-                  className={OCCUPIED_OVERLAY}
-                >
-                  <span className="sr-only">{occupancy.says} {t(OBSERVER_NO_TAKEOVER)}</span>
-                </p>
-              ) : (
-                /*
-                  The whole layer is the button. Its name matches the visible notice, so the sentence
-                  a screen reader finds it by is the one the reader sees; there is no separate "Take
-                  over" to hunt for, because a button beside a sentence about a process was the old
-                  shape and it made two things of one fact.
-
-                  While the take-over is in flight the line says so and the cursor waits, but the
-                  button is **not** disabled. The dialog hands focus back to this element when it
-                  closes, and a disabled control cannot take focus - `TakeKeyboardConfirm` learned
-                  this the hard way, and the answer is the same: the opener stays live and the guard
-                  against a second `session.takeover` is in the dialog, whose confirm is dead while
-                  `sentCommand` says so. `aria-busy` is the truthful state for assistive tech; it is
-                  not "unavailable", it is "working".
-                */
-                <button
-                  type="button"
-                  data-occupied-takeover
-                  className={cn(OCCUPIED_OVERLAY, "hover:text-foreground", takeoverSent ? "cursor-wait" : "cursor-pointer", FOCUS_RING)}
-                  data-force-stop={forceStop !== undefined ? "" : undefined}
-                  aria-label={takeoverSent ? pendingLine : forceStop !== undefined ? forceStop.line : occupancy.line}
-                  aria-busy={takeoverSent}
-                  onClick={() => setConfirmingTakeover(true)}
-                >
-                </button>
-              )}
             />
             {/*
               Opened only from the button above, so an observer can never reach it. Confirm closes

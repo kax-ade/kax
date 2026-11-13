@@ -195,9 +195,12 @@ export const session = {
      * button to carry a verb.
      */
     occupiedLine:
-      "CADRE 外の別のプログラム（{{who}}）がこの会話を実行しています。クリックして引き継ぎます。",
+      "このセッションは別のプログラム（{{who}}）で実行中です。",
+    occupiedContinue: "続けるには、そのプログラムでこのセッションを閉じてください。",
+    occupiedRetry: "再試行",
+    occupiedFork: "チャットを分岐",
     occupiedLineUnnamed:
-      "CADRE 外の別のプログラムがこの会話を実行しているようです。クリックして引き継ぎます。",
+      "このセッションは別のプログラムで実行中のようです。",
     /**
      * The composer's own reason while occupied. Never drawn - the overlay is what the reader sees -
      * but `composerReason` has to answer something true for the state, and "not loaded" was not it.

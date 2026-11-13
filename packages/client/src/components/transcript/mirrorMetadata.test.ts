@@ -32,3 +32,12 @@ it("preserves the native Codex approval policy independently of CADRE modes", ()
   expect(mirrorMetadata([metadata({ phase: "session_metadata", model: "gpt-5.6-sol", approvalPolicy: "never" })]))
     .toEqual({ model: "gpt-5.6-sol", approvalPolicy: "never" });
 });
+
+
+it("reads the session's effort, ignores child effort, and resets on a model change", () => {
+  const events = [metadata({ phase: "session_metadata", model: "codex", reasoningEffort: "high", approvalPolicy: "never" }),
+    metadata({ phase: "session_metadata", model: "child", reasoningEffort: "low", subagentId: "child" })];
+  expect(mirrorMetadata(events).reasoningEffort).toBe("high");
+  expect(mirrorMetadata([...events, metadata({ phase: "session_metadata", model: "new" })]).reasoningEffort).toBeUndefined();
+  expect(mirrorMetadata([...events, metadata({ phase: "session_metadata", reasoningEffort: "ultra" })]).reasoningEffort).toBe("ultra");
+});

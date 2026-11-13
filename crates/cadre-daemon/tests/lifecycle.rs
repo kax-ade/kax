@@ -1365,6 +1365,40 @@ async fn refresh_liveness_broadcasts_an_occupied_to_dead_transition() {
 }
 
 #[tokio::test]
+async fn session_list_rechecks_occupancy_before_replying() {
+    let probe = MutableProbe::new(Some(process_occupant()));
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(probe.clone()),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        SessionStatus::Running,
+    );
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Occupied);
+    h.out.clear();
+    probe.set(None);
+    h.manager
+        .handle(
+            serde_json::from_value(json!({ "type": "session.list" })).unwrap(),
+            &quiet_ctx("test", None),
+        )
+        .await;
+    assert_eq!(probe.refreshes(), 1);
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Dead);
+    assert_eq!(h.out.lifecycle_changes(), vec!["created".to_string()]);
+}
+
+#[tokio::test]
 async fn refresh_liveness_says_nothing_when_nothing_changed() {
     let probe = MutableProbe::new(Some(process_occupant()));
     let h = Harness::build(HarnessOptions {

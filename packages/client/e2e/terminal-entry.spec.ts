@@ -289,8 +289,9 @@ test("an occupied session names the process, and taking it over runs it here in 
   // name the daemon read off the OS has to be node's own executable name, beside the pid. This is
   // the one place the OS reader is exercised end to end rather than through a fake.
   const exe = process.execPath.split(/[\\/]/).pop()!;
+  await expect(page.locator("[data-occupied-composer-notice]")).toContainText(`${exe}, process ${pid}`);
   const region = page.getByRole("button", {
-    name: new RegExp(`\\(${exe.replace(/\./g, "\\.")}, process ${pid}\\) — click to take over`, "i"),
+    name: "Take over", exact: true,
   });
   await expect(region, "an occupied session names what is running it, over the composer").toBeVisible();
   // One control for one command, now that the bar's copy is gone.
@@ -306,7 +307,7 @@ test("an occupied session names the process, and taking it over runs it here in 
   // back on it would clip nothing here and the guard would pass on the very styling it exists to
   // catch. A pane this size is also the case that matters - split editors are the point.
   await page.setViewportSize({ width: 820, height: 800 });
-  const clipped = await region.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+  const clipped = await page.locator("[data-occupied-composer-notice]").evaluate((el) => el.scrollWidth > el.clientWidth + 1);
   expect(clipped, "the line is cut off - the way to take over is what gets lost").toBe(false);
   await page.setViewportSize({ width: 1280, height: 800 });
 
