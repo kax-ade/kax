@@ -21,6 +21,7 @@ export const misc = {
     "terminalFailed": "无法打开终端。仍可在回复下方查看命令输出。"
 },
   codeBlock: {
+    languageCode: "代码",
     copy: "复制",
     copyAria: "复制代码",
     copying: "正在复制…",

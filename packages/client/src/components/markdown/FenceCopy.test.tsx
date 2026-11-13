@@ -20,10 +20,12 @@ describe("copy a code block", () => {
     const code = '  echo "<script> & $HOME"\n\n    printf done\n';
     const { container } = render(<MarkdownContent variant={variant} text={`Inline \`keep\`.\n\n\`\`\`sh\n${code}\n\`\`\``} />);
     expect(writeText).not.toHaveBeenCalled();
+    expect(screen.getByText("sh")).toBeDefined();
     expect(screen.getAllByRole("button", { name: "Copy code" })).toHaveLength(1);
     fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(code));
     expect(screen.getByRole("status").textContent).toBe("Copied");
+    expect(screen.getByRole("button", { name: "Copy code" }).getAttribute("data-copy-state")).toBe("copied");
     expect(container.querySelector("pre button")).toBeNull();
     expect(container.querySelector("script")).toBeNull();
   });
@@ -32,6 +34,7 @@ describe("copy a code block", () => {
     const writeText = vi.fn(async () => {});
     clipboard(writeText);
     render(<MarkdownContent text={"```\nfirst\n```\n\n```\nsecond\n```"} />);
+    expect(screen.getAllByText("Code")).toHaveLength(2);
     fireEvent.click(screen.getAllByRole("button", { name: "Copy code" })[1]!);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("second"));
     expect(writeText).toHaveBeenCalledTimes(1);
@@ -54,6 +57,6 @@ describe("copy a code block", () => {
     rerender(<MarkdownContent text={"```\nnew\n```"} />);
     finish();
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe(""));
-    expect(screen.getByRole("button", { name: "Copy code" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copy code" }).getAttribute("data-copy-state")).toBe("idle");
   });
 });

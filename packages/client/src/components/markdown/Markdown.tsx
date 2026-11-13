@@ -699,7 +699,7 @@ function Fence({ children, className, scrolls = false }: { children?: ReactNode;
   const html = tokens && tokens.code === code && tokens.language === language ? tokens.html : null;
   return (
     <div className="mt-2 min-w-0 max-w-full rounded-md bg-muted [&>pre]:m-0">
-      {source ? <FenceCopy code={code} /> : null}
+      {source ? <FenceCopy code={code} language={language} /> : null}
       <pre
         ref={overflowing.ref}
         className={className}

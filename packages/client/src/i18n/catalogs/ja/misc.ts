@@ -20,6 +20,7 @@ export const misc = {
     terminalFailed: "ターミナルを開けませんでした。コマンド出力は引き続き返信の下に表示されます。",
   },
   codeBlock: {
+    languageCode: "コード",
     copy: "コピー",
     copyAria: "コードをコピー",
     copying: "コピー中…",

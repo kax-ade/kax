@@ -30,6 +30,7 @@ export const misc = {
     "terminalFailed": "Could not open the terminal. The command output is still available below the reply."
 },
   codeBlock: {
+    languageCode: "Code",
     copy: "Copy",
     copyAria: "Copy code",
     copying: "Copying…",
