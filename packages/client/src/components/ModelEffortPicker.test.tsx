@@ -59,7 +59,7 @@ describe("effort popup navigation", () => {
     fireEvent.keyDown(dial, { key: "Home" });
     fireEvent.pointerDown(dial, { button: 0 });
     expect(onEffort).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Back to default" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Reset to default" })).toHaveProperty("disabled", true);
     fireEvent.click(screen.getByRole("button", { name: "Custom" }));
     expect(within(screen.getByRole("navigation")).getByRole("button", { name: "Codex" })).toBeDefined();
   });

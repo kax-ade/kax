@@ -60,31 +60,36 @@ function stopForKey(key: string, at: number, count: number): number | null {
   return null;
 }
 
-/** The effort dial: one stop per level, picked by click, drag or arrow keys. No thumb while on Auto. */
+/** One visible stop per effort; the implicit Default shares the first position. */
 function EffortDial({
   levels,
   at,
   onStop,
   ref,
   label,
-  levelLabel,
   descriptionId,
   valueText,
   atDefault,
   disabled,
+  hiddenDefault,
 }: {
+  hiddenDefault: boolean;
   levels: readonly string[];
   at: number;
   onStop: (index: number) => void;
   ref?: Ref<HTMLDivElement>;
   label: string;
-  levelLabel: (level: string) => string;
   descriptionId: string;
   valueText: string;
   atDefault: boolean;
   disabled: boolean;
 }): JSX.Element {
   const count = levels.length;
+  const position = (index: number) => stopAt(hiddenDefault ? Math.max(0, index - 1) : index, hiddenDefault ? count - 1 : count);
+  const near = (element: HTMLElement, x: number) => {
+    const index = stopNear(element, x, hiddenDefault ? count - 1 : count);
+    return hiddenDefault ? index + 1 : index;
+  };
   const move = (index: number): void => {
     if (!disabled && (index !== at || atDefault)) onStop(index);
   };
@@ -92,11 +97,11 @@ function EffortDial({
     if (disabled || event.button !== 0) return;
     event.currentTarget.focus();
     event.currentTarget.setPointerCapture(event.pointerId);
-    move(stopNear(event.currentTarget, event.clientX, count));
+    move(near(event.currentTarget, event.clientX));
   };
   const drag = (event: PointerEvent<HTMLDivElement>): void => {
     if (event.currentTarget.hasPointerCapture(event.pointerId))
-      move(stopNear(event.currentTarget, event.clientX, count));
+      move(near(event.currentTarget, event.clientX));
   };
   const key = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (disabled || count === 0) return;
@@ -116,25 +121,25 @@ function EffortDial({
       aria-valuemin={0}
       aria-valuemax={count - 1}
       aria-valuenow={Math.max(0, at)}
-      aria-valuetext={at >= 0 ? levelLabel(levels[at] ?? "") : valueText}
+      aria-valuetext={valueText}
       data-effort-dial
       className="effort-dial"
       onPointerDown={press}
       onPointerMove={drag}
       onKeyDown={key}
     >
-      {at >= 0 && <div className="effort-fill" style={{ width: `calc(${stopAt(at, count)} + ${DIAL_INSET_PX}px)` }} />}
-      {levels.map((level, index) => (
+      {at >= 0 && <div className="effort-fill" style={{ width: `calc(${position(at)} + ${DIAL_INSET_PX}px)` }} />}
+      {levels.map((level, index) => hiddenDefault && index === 0 ? null : (
         <span
           key={level}
           data-effort-stop={level}
           {...(at >= 0 && index <= at ? { "data-filled": "" } : {})}
           className="effort-stop"
-          style={{ left: stopAt(index, count) }}
+          style={{ left: position(index) }}
         />
       ))}
       {at >= 0 && (
-        <div className="effort-thumb" style={{ left: stopAt(at, count) }}>
+        <div className="effort-thumb" style={{ left: position(at) }}>
           <span className="effort-ring" />
         </div>
       )}
@@ -266,13 +271,14 @@ function EffortSparks({ glow, reach }: SparkSource): JSX.Element {
 }
 
 /** The Gear Zero effort dial, using the machine's levels and Cadre's default semantics. */
-export function EffortPanel({ levels, current, atDefault, defaultDetail, modelName, modelPrefix, onModels, onChange, disabled = false }: {
+export function EffortPanel({ levels, current, atDefault, defaultDetail, defaultLevel, modelName, modelPrefix, onModels, onChange, disabled = false }: {
   disabled?: boolean;
   modelPrefix?: ReactNode;
   levels: readonly string[];
   current: string;
   atDefault: boolean;
   defaultDetail: string;
+  defaultLevel?: string | undefined;
   modelName?: string | undefined;
   onModels?: (() => void) | undefined;
   onChange: (level: string) => void;
@@ -280,30 +286,33 @@ export function EffortPanel({ levels, current, atDefault, defaultDetail, modelNa
   const t = useT();
   const descriptionId = useId();
   const dial = useRef<HTMLDivElement>(null);
-  const at = levels.indexOf(current);
+  const hiddenDefault = defaultLevel === undefined;
+  const dialLevels = hiddenDefault ? [DEFAULT_EFFORT, ...levels] : levels;
+  const at = dialLevels.indexOf(current);
+  const isDefault = atDefault || current === defaultLevel;
   const glow = glowOf(current);
   useEffect(() => { if (!disabled) dial.current?.focus(); }, [disabled]);
   const style = { "--effort-t": glow, "--effort-s": glow } as CSSProperties;
-  const detail = atDefault ? defaultDetail : effortDetail(current, t);
+  const detail = isDefault ? defaultDetail : effortDetail(current, t);
   return (
     <div className="effort-panel" style={style} data-hot={glow >= RINGING_GLOW ? "" : undefined}>
-      <EffortSparks glow={glow} reach={at >= 0 && levels.length > 1 ? at / (levels.length - 1) : 0} />
+      <EffortSparks glow={glow} reach={at >= 0 && levels.length > 1 ? Math.max(0, at - (hiddenDefault ? 1 : 0)) / (levels.length - 1) : 0} />
       <div className="effort-content flex flex-col items-center gap-1 px-2 pb-2 pt-1">
         <div className="flex w-full justify-end">
           <Tooltip label={t("spawn.effort.reset")}>
-          <button type="button" className="grid size-8 place-items-center rounded-sm text-muted-foreground hover:bg-accent disabled:opacity-35"
-            aria-label={t("spawn.effort.reset")} disabled={disabled || atDefault}
-            onClick={() => onChange(DEFAULT_EFFORT)}><RotateCcw className="size-4" aria-hidden /></button>
+          <button type="button" className="flex items-center gap-1 rounded-sm px-1.5 py-1 text-2xs text-muted-foreground hover:bg-accent disabled:opacity-35"
+            aria-label={t("spawn.effort.reset")} disabled={disabled || isDefault}
+            onClick={() => onChange(defaultLevel ?? DEFAULT_EFFORT)}><RotateCcw className="size-3" aria-hidden />{t("spawn.effort.reset")}</button>
           </Tooltip>
         </div>
         <div className="flex max-w-[calc(100%-4rem)] items-baseline justify-center gap-1.5">
           <span key={current} className="effort-label"><span className="effort-label-text text-xl font-medium leading-8 [overflow-wrap:anywhere]">{effortLabel(current, t)}</span></span>
-          {atDefault && current !== DEFAULT_EFFORT ? <span className="text-2xs text-muted-foreground">{t("spawn.effort.levels.default")}</span> : null}
+          {current === defaultLevel ? <span className="text-2xs text-muted-foreground">({t("spawn.effort.levels.default").toLocaleLowerCase()})</span> : null}
         </div>
         {modelName ? onModels ? <button type="button" onClick={onModels} className="flex max-w-full items-center gap-1.5 rounded-sm px-2 py-1 text-xs text-muted-foreground hover:bg-accent" title={modelName}>{modelPrefix}<span className="truncate">{modelName}</span><ChevronRight className="size-3 shrink-0" aria-hidden /></button> : <span className="flex max-w-full items-center gap-1.5 text-xs text-muted-foreground" title={modelName}>{modelPrefix}<span className="truncate">{modelName}</span></span> : null}
         <p id={descriptionId} className="min-h-8 text-center text-2xs text-muted-foreground">{detail}</p>
-{levels.length > 0 ? <div className="mt-3 w-full"><EffortDial ref={dial} disabled={disabled} levels={levels} at={at} atDefault={atDefault}
-          label={t("spawn.effort.aria")} descriptionId={descriptionId} valueText={effortLabel(current, t)} levelLabel={(level) => effortLabel(level, t)} onStop={(index) => { const next = levels[index]; if (next !== undefined) onChange(next); }} /></div> : null}
+{levels.length > 0 ? <div className="mt-3 w-full"><EffortDial ref={dial} disabled={disabled} hiddenDefault={hiddenDefault} levels={dialLevels} at={at} atDefault={atDefault}
+          label={t("spawn.effort.aria")} descriptionId={descriptionId} valueText={effortLabel(current, t)} onStop={(index) => { const next = dialLevels[index]; if (next !== undefined) onChange(next); }} /></div> : null}
       </div>
     </div>
   );

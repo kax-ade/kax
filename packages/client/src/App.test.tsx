@@ -77,6 +77,7 @@ function noopController(): Controller {
     setGoal: vi.fn(() => true),
     setGoalStatus: vi.fn(() => true),
     setLoop: vi.fn(() => true),
+    recheckSession: vi.fn(),
     attach: vi.fn(),
     detach: vi.fn(),
     sendInput: vi.fn(),

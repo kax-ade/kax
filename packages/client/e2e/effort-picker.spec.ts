@@ -88,7 +88,7 @@ test("picking a reasoning effort shows on the pill and is saved for the vendor",
   await expect(named).toHaveText("Max");
   const saved = await page.evaluate(() => localStorage.getItem("cadre.settings"));
   expect(JSON.parse(saved ?? "{}").effortByVendor).toEqual({ claude: "max" });
-  await page.getByRole("button", { name: "Back to default" }).click();
+  await page.getByRole("button", { name: "Reset to default" }).click();
   await expect(named).toHaveText("Default");
   await page.keyboard.press("Escape");
   await expect(pill).toBeFocused();
@@ -143,7 +143,7 @@ test("a saved unsupported effort is explained and resettable", async ({ page }) 
   await page.keyboard.press("Escape");
   await page.getByTestId("composer-model").click();
   await expect(page.getByRole("status", { name: "" }).filter({ hasText: "This model does not take this level" })).toBeVisible();
-  await page.getByRole("button", { name: "Back to default" }).click();
+  await page.getByRole("button", { name: "Reset to default" }).click();
   await expect(page.getByTestId("composer-model-effort")).toHaveText("Default");
 });
 

@@ -7,7 +7,7 @@ import type { Vendor } from "@cadre/protocol";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { COMPOSER_PILL } from "./composer-chrome.js";
-import { DEFAULT_EFFORT, cliEffortLevels, effortLabel, effortLevelsFor, effortOffered } from "./effort.js";
+import { DEFAULT_EFFORT, cliEffortLevels, effortLabel, effortLevelsFor, effortOffered, modelDefaultEffort } from "./effort.js";
 import { EffortPanel } from "./EffortPanel.js";
 import { familyKey } from "./ModelMenuGroups.js";
 import { groupModelOptions, modelFamily, optionFamily } from "./modelFamily.js";
@@ -21,7 +21,7 @@ import { FOCUS_RING_INSET } from "./ui/focus.js";
 import { selectTriggerVariants } from "./ui/select.js";
 
 /** One popup for the next message's model and effort, following Gear Zero's two views. */
-export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, endpoint: currentEndpoint, label, effort, writable, machineId = "",
+export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, endpoint: currentEndpoint, label, effort, showDefaultEffort = false, writable, machineId = "",
   modelDisabled: currentModelDisabled, why, whyId, atLongContext, openRequest, onModel, onEffort, providers }: {
   providers?: ProviderForkControls;
   machineId?: string;
@@ -32,6 +32,7 @@ export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, en
   endpoint: EndpointModels;
   label: string;
   effort: string | undefined;
+  showDefaultEffort?: boolean;
   writable: boolean;
   modelDisabled: boolean;
   why: string | undefined;
@@ -66,8 +67,8 @@ export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, en
   const lastRequest = useRef(openRequest);
   const levels = effortLevelsFor(vendor, model, cliEffortLevels(models));
   const choice = effort ?? DEFAULT_EFFORT;
-  const hasEffort = levels.length > 0 || choice !== DEFAULT_EFFORT;
-  const defaultLevel = vendor === "codex" ? model?.defaultEffort : undefined;
+  const hasEffort = showDefaultEffort || levels.length > 0 || choice !== DEFAULT_EFFORT;
+  const defaultLevel = modelDefaultEffort(model);
   const current = choice === DEFAULT_EFFORT ? defaultLevel ?? DEFAULT_EFFORT : choice;
   const unsupportedEffort = !effortOffered(choice, model);
   const showEffort = view === "effort";
@@ -113,7 +114,7 @@ export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, en
       initialFocus={() => panel.current?.querySelector<HTMLElement>('[role="slider"]:not([aria-disabled="true"])') ?? panel.current?.querySelector<HTMLElement>('[aria-selected="true"]') ?? panel.current?.querySelector<HTMLElement>('[role="option"]') ?? panel.current?.querySelector<HTMLElement>('.effort-panel button[title]') ?? true}
       aria-label={t("session.transcript.modelPlaceholder")} className="w-[300px] max-w-[calc(100vw-16px)] p-1.5"
       onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); } }}>
-      {showEffort ? <div><EffortPanel levels={levels} current={current} atDefault={choice === DEFAULT_EFFORT}
+      {showEffort ? <div><EffortPanel defaultLevel={defaultLevel} levels={levels} current={current} atDefault={choice === DEFAULT_EFFORT}
         defaultDetail={defaultLevel === undefined ? t("spawn.effort.defaultDetail") : t("spawn.effort.modelDefault", { level: effortLabel(defaultLevel, t) })}
         disabled={!writable} modelPrefix={<ProviderIcon vendor={vendor} />}
         modelName={label} onModels={() => { typeahead.current = { text: "", at: 0 }; setView("models"); }} onChange={onEffort} />{unsupportedEffort ? <p role="status" className="px-2 pb-2 text-center text-2xs text-muted-foreground">{t("spawn.effort.notOffered")}</p> : null}</div> : <div>

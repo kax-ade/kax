@@ -1000,3 +1000,17 @@ await openModels(user);
     expect(screen.getByTestId("composer-model").querySelector('[data-provider-icon="codex"]')).not.toBeNull();
   });
 });
+
+
+it.each(["high", undefined])("reads occupied reasoning %s from the transcript instead of the local default", (reasoningEffort) => {
+  const machine = { ...MACHINE, models: [{ vendor: "codex" as const, id: "gpt-5", label: "GPT-5", source: "vendor" as const, efforts: ["low", "high"] }] };
+  const { store } = setup({ machine, summary: { vendor: "codex", state: "occupied", model: "gpt-5" }, metadata: { model: "gpt-5", approvalPolicy: "never", ...(reasoningEffort ? { reasoningEffort } : {}) } });
+  act(() => store.getState().setEffort("codex", "s-1", "low"));
+  expect(screen.getByTestId("composer-model-effort").textContent).toBe(reasoningEffort ? "High" : "Default");
+});
+
+
+it("shows Default for an occupied session even when the machine advertises no effort catalog", () => {
+  setup({ machine: undefined, summary: { vendor: "codex", state: "occupied", model: "gpt-5" }, metadata: { model: "gpt-5", approvalPolicy: "never" } });
+  expect(screen.getByTestId("composer-model-effort").textContent).toBe("Default");
+});

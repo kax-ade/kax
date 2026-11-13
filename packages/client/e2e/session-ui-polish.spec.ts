@@ -5,7 +5,7 @@ for (const width of [390, 1280]) {
   test(`named process shows its version in the notice and dialog at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "session-process-version");
-    const notice = page.getByRole("button", { name: /codex 0\.160\.0, process 4822/ });
+    const notice = page.getByRole("button", { name: "Take over", exact: true });
     await expect(notice).toBeVisible();
     const backdrop = page.locator("[data-occupied-composer-backdrop]");
     await expect(backdrop).toHaveCSS("backdrop-filter", "blur(1.5px)");
@@ -15,10 +15,7 @@ for (const width of [390, 1280]) {
     expect(blurBox!.width).toBeCloseTo(cardBox!.width, 0);
     await expect(page.getByTestId("composer-model")).toBeVisible();
     await expect(page.getByTestId("composer-model")).toBeDisabled();
-    const visibleNotice = page.locator("[data-occupied-composer-notice]");
-    const restingColor = await visibleNotice.evaluate((element) => getComputedStyle(element).color);
-    await notice.hover();
-    await expect.poll(() => visibleNotice.evaluate((element) => getComputedStyle(element).color)).not.toBe(restingColor);
+    await expect(page.locator("[data-occupied-composer-notice]")).toContainText("codex 0.160.0, process 4822");
     await notice.click();
     await expect(page.getByRole("dialog")).toContainText("codex 0.160.0, process 4822");
   });
@@ -41,7 +38,7 @@ for (const width of [390, 1280]) {
     await fold.click();
     await expect(fold).toHaveAttribute("aria-expanded", "true");
 
-    const notice = page.getByRole("button", { name: /Claude 2\.1\.280, process 4821/ });
+    const notice = page.getByRole("button", { name: "Take over", exact: true });
     await expect(notice).toBeVisible();
     const noticeBox = await page.locator("[data-occupied-composer-notice]").boundingBox();
     await expect(page.getByTestId("composer-provider")).toHaveCount(0);
@@ -66,7 +63,7 @@ test("keeps recorded Codex settings visible during a relay outage", async ({ pag
   await expect(page.getByTestId("composer-model")).toBeDisabled();
   await expect(page.getByTestId("composer-native-approval-policy")).toContainText("on-request");
   await expect(page.getByTestId("composer-native-approval-policy")).toBeDisabled();
-  await expect(page.getByRole("button", { name: /click to take over/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Take over", exact: true })).toHaveCount(0);
 });
 
 test("a long process notice wraps above the read-only toolbar on mobile", async ({ page }) => {

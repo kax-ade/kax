@@ -57,7 +57,7 @@ describe("reasoning effort", () => {
 
   it("sends codex's own default level for Default, since a codex thread cannot clear one", () => {
     expect(effortForMessage(state({ sessionEfforts: { "s-codex": "default" } }), "s-codex")?.send).toBe("medium");
-    expect(effortToSend("default", "claude", { defaultEffort: "high" })).toBe("default");
+    expect(effortToSend("default", "claude", { defaultEffort: "high" })).toBe("high");
     expect(effortToSend("default", "codex", undefined)).toBe("default");
   });
 
