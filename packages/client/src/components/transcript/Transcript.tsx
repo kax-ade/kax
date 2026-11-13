@@ -26,7 +26,7 @@ import {
 } from "@cadre/assistant-ui-base";
 import type { AppendMessage, AttachmentAdapter, ThreadViewportState } from "@cadre/assistant-ui-base";
 import type { StoreApi } from "zustand";
-import { FileText, Image as ImageIcon, Paperclip, Plug, SendHorizontal, X } from "lucide-react";
+import { FileText, Image as ImageIcon, Loader2, Paperclip, Plug, SendHorizontal, X } from "lucide-react";
 import { providerCan, type SessionEventMsg, type Vendor } from "@cadre/protocol";
 import type { TFunction } from "i18next";
 import { useT, type MessageKey } from "../../i18n/index.js";
@@ -1403,11 +1403,13 @@ function WindowedMessages({
   rounds,
   runningKey,
   unsettledKey,
+  onLaterLoadingChange,
 }: {
   rounds: readonly Round[];
   runningKey: string | undefined;
   /** The one round whose `running === false` is an absence rather than a fact. See `TranscriptThread`. */
   unsettledKey: string | undefined;
+  onLaterLoadingChange: (loading: boolean) => void;
 }) {
   const ids = unstable_useThreadMessageIds();
   const identityContext = useContext(ResponseIdentityContext);
@@ -1462,6 +1464,46 @@ function WindowedMessages({
   */
   const sent = useContext(SentContext);
   const indexedHistory = useContext(RoundHistoryContext);
+  const indexedHistoryRef = useRef(indexedHistory);
+  indexedHistoryRef.current = indexedHistory;
+  const laterLoading = useRef(false);
+  const laterTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const laterPageKey = indexedHistory?.events[0]?.seq;
+  const hideLaterStatus = useCallback(() => {
+    if (laterTimer.current !== undefined) {
+      clearTimeout(laterTimer.current);
+      laterTimer.current = undefined;
+    }
+    onLaterLoadingChange(false);
+  }, [onLaterLoadingChange]);
+  const releaseLaterLoad = useCallback(() => {
+    laterLoading.current = false;
+    hideLaterStatus();
+  }, [hideLaterStatus]);
+  const beginLaterLoad = useCallback(() => {
+    const history = indexedHistoryRef.current;
+    if (!history?.hasLater || laterLoading.current) return;
+    laterLoading.current = true;
+    onLaterLoadingChange(true);
+    history.advance();
+    // `advance` is synchronous today, but keep a failed or no-op page from stranding the gate.
+    laterTimer.current = setTimeout(releaseLaterLoad, 2_000);
+  }, [releaseLaterLoad]);
+  useEffect(() => {
+    // The page is mounted synchronously; hide the status once its first event changes, but keep the
+    // gate armed until the reader leaves and reaches the new edge again.
+    hideLaterStatus();
+  }, [hideLaterStatus, laterPageKey]);
+  useEffect(() => () => {
+    if (laterTimer.current !== undefined) clearTimeout(laterTimer.current);
+  }, []);
+  useLayoutEffect(() => {
+    const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
+    if (!viewport || !atBottom.current || !indexedHistory?.hasLater || laterLoading.current) return;
+    // A page shorter than the viewport has no scroll event at its end; treat its visible end as the
+    // same boundary the old button represented.
+    if (viewport.scrollHeight - viewport.clientHeight <= AT_BOTTOM_PX) beginLaterLoad();
+  }, [beginLaterLoad, indexedHistory?.hasLater, laterPageKey, atBottom]);
   // Correct the new DOM before paint; observers run too late to hide a handoff's wrong offset.
   useLayoutEffect(() => {
     if (!atBottom.current || anchor.current || revealInFlight.current) return;
@@ -1661,6 +1703,11 @@ function WindowedMessages({
         return;
       }
       atBottom.current = fromEnd <= AT_BOTTOM_PX;
+      if (!atBottom.current && laterLoading.current) {
+        // A new page may cause assistant-ui to scroll to its end. Keep that programmatic move from
+        // consuming every remaining page; the reader must leave the edge and reach it again.
+        releaseLaterLoad();
+      }
       /*
         The reveal's scroll has been observed, so the window the store guard exists to cover is over.
 
@@ -1687,7 +1734,13 @@ function WindowedMessages({
       if (anchor.current?.awaited === true) {
         anchor.current = atBottom.current ? undefined : measure(true);
       }
-      if (atBottom.current) return;
+      if (atBottom.current) {
+        // The visible page used to end in a "Later conversations" button. Reaching its bottom is
+        // the only action that button represented, so advance the indexed page directly and keep
+        // the reader at the same edge while the next page mounts.
+        beginLaterLoad();
+        return;
+      }
       // A pending *synchronous* step means an extension has been asked for and has not rendered.
       // Asking for a second one would measure the viewport it is already about to change, and the
       // two would land one after the other with only the first compensated - the reader would be
@@ -1723,7 +1776,7 @@ function WindowedMessages({
     };
     viewport.addEventListener("scroll", onScroll, { passive: true });
     return () => viewport.removeEventListener("scroll", onScroll);
-  }, [start, sessionId, atBottom, extend, reachedStart, revealInFlight]);
+  }, [start, sessionId, atBottom, extend, reachedStart, revealInFlight, beginLaterLoad, releaseLaterLoad]);
 
   /**
    * Follow the end when anything **resizes**, whether that is the scroll box or the content in it.
@@ -2062,6 +2115,7 @@ export function TranscriptThread({
   // the only place the whole conversation exists — see `TranscriptWindow.rounds`.
   const { rounds: allRounds, reveal, sessionId, describe } = useContext(WindowContext);
   const indexedHistory = useContext(RoundHistoryContext);
+  const [loadingLater, setLoadingLater] = useState(false);
   /*
     **At most the last round**, and only while the session says it is working.
 
@@ -2206,8 +2260,13 @@ export function TranscriptThread({
           the reader sits at the newest message, which is the one moment they are not reading history.
         */}
         <TranscriptSeamAtStart seam={seam} />
-        <WindowedMessages rounds={rounds} runningKey={runningKey} unsettledKey={unsettledKey} />
-        {indexedHistory?.hasLater ? <button type="button" className="py-3 text-xs text-muted-foreground underline" onClick={() => indexedHistory.advance()}>{tr("session.round.laterRounds")}</button> : null}
+        <WindowedMessages rounds={rounds} runningKey={runningKey} unsettledKey={unsettledKey} onLaterLoadingChange={setLoadingLater} />
+        {indexedHistory?.hasLater && loadingLater ? (
+          <div role="status" className="flex items-center justify-center gap-2 py-3 text-xs text-muted-foreground">
+            <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
+            {tr("session.round.loadingLaterRounds")}
+          </div>
+        ) : null}
         {evidence}
         {pending ? <TranscriptPending /> : null}
         {activity}

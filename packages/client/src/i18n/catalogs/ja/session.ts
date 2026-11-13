@@ -1954,6 +1954,7 @@ export const session = {
   },
   round: {
     loadingDetails: "ラウンドの詳細を読み込み中…",
+    loadingLaterRounds: "後の会話を読み込み中…",
     retryDetails: "再試行",
     earlierDetails: "前の作業を読み込む",
     laterRounds: "後の会話",
