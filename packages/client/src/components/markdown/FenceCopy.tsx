@@ -27,8 +27,8 @@ export function FenceCopy({ code, language }: { code: string; language: string }
   }
 
   return (
-    <div className="not-prose flex min-w-0 items-center justify-between gap-2 px-2 py-1">
-      <span className="flex min-w-0 items-center gap-2 text-xs font-medium leading-4 text-muted-foreground">
+    <div className="not-prose flex min-w-0 items-center justify-between gap-2 px-2 py-0">
+      <span className="flex min-w-0 items-center gap-2 text-xs font-bold leading-4 text-muted-foreground">
         <Code2 className="size-4 shrink-0 translate-y-px" aria-hidden />
         <span className="truncate leading-4">{language || t("misc.codeBlock.languageCode")}</span>
       </span>
