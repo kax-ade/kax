@@ -78,10 +78,11 @@ export function fenceLanguageId(languageService: LanguageServiceLike, info: stri
   // ```ts title="x" - the info string is space-delimited and only the first word names a language.
   const name = info.trim().split(/\s+/)[0] ?? "";
   if (!name) return null;
-  return (
-    languageService.getLanguageIdByLanguageName(name) ??
-    (languageService.isRegisteredLanguageId(name) ? name : null)
-  );
+  const languageId = languageService.getLanguageIdByLanguageName(name);
+  if (languageId) return languageId;
+  if (languageService.isRegisteredLanguageId(name)) return name;
+  const compatibleId = SHELLSCRIPT_COMPAT_ALIASES[name.toLowerCase()];
+  return compatibleId !== undefined && languageService.isRegisteredLanguageId(compatibleId) ? compatibleId : null;
 }
 
 /** As much of `ILanguageService` as this module asks for. */
@@ -91,6 +92,13 @@ export interface LanguageServiceLike {
   /** `ILanguageService.onDidChange` - fired every time a language is registered. */
   onDidChange(listener: () => void): { dispose(): void };
 }
+
+/** The shipped Monaco bundle includes the shellscript grammar, but not the PowerShell extension. */
+const SHELLSCRIPT_COMPAT_ALIASES: Record<string, string> = {
+  powershell: "shellscript",
+  pwsh: "shellscript",
+  ps1: "shellscript",
+};
 
 /**
  * Wait until the language registry stops growing.
