@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Code2, Copy } from "lucide-react";
 import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Tooltip } from "../ui/tooltip.js";
@@ -27,8 +27,11 @@ export function FenceCopy({ code, language }: { code: string; language: string }
   }
 
   return (
-    <div className="not-prose flex min-w-0 items-center justify-between gap-2 px-3 py-2">
-      <span className="truncate text-xs font-medium text-muted-foreground">{language || t("misc.codeBlock.languageCode")}</span>
+    <div className="not-prose flex min-w-0 items-center justify-between gap-2 px-2 py-1">
+      <span className="flex min-w-0 items-center gap-2 text-xs font-medium text-muted-foreground">
+        <Code2 className="size-4 shrink-0" aria-hidden />
+        <span className="truncate">{language || t("misc.codeBlock.languageCode")}</span>
+      </span>
       <span role="status" className="sr-only">
         {state === undefined ? "" : t(`misc.codeBlock.${state}`)}
       </span>
