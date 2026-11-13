@@ -1,7 +1,7 @@
 /** spawn strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
 export const spawn = {
   effort: {
-    reset: "恢复默认",
+    reset: "重置为默认",
     aria: "下一条消息的推理强度",
     levels: {
       default: "默认",

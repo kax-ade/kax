@@ -15312,8 +15312,8 @@ export const SCENARIOS: Scenario[] = [
     */
     title: "Occupied session",
     description:
-      "A process outside CADRE is running this conversation: the composer is drawn locked under one "
-      + "line naming the process, and clicking the line asks before stopping it. Nothing on the view bar.",
+      "A session running elsewhere: two lines name the process and explain how to continue, "
+      + "with Retry, Take over and Fork chat beside them.",
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [MACHINES[0]]);

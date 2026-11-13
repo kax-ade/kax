@@ -59,7 +59,7 @@ describe("EffortPicker", () => {
     const onChange = vi.fn();
     render(<EffortPicker vendor="codex" model={{ efforts: [] }} value="max" testId="effort" onChange={onChange} />);
     fireEvent.click(pill()!);
-    const reset = await screen.findByRole("button", { name: "Back to default" });
+    const reset = await screen.findByRole("button", { name: "Reset to default" });
     expect(screen.queryByRole("slider")).toBeNull();
     fireEvent.click(reset);
     expect(onChange).toHaveBeenCalledWith("default");
@@ -79,4 +79,33 @@ describe("EffortPicker", () => {
     render(<EffortPicker vendor="codex" model={undefined} value="high" testId="effort" onChange={() => {}} />);
     expect(pill()?.textContent).toContain("High");
   });
+});
+
+
+it.each(["claude", "codex"] as const)("uses the catalog default for %s and resets to the actual level", async (vendor) => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  const onChange = vi.fn();
+  render(<EffortPicker vendor={vendor} model={{ efforts: ["low", "high"], defaultEffort: "high" }} value="low" testId="effort" onChange={onChange} />);
+  fireEvent.click(screen.getByTestId("effort"));
+  fireEvent.click(await screen.findByRole("button", { name: "Reset to default" }));
+  expect(onChange).toHaveBeenCalledWith("high");
+  expect(screen.getByRole("slider").getAttribute("aria-valuemax")).toBe("1");
+  vi.unstubAllGlobals();
+});
+
+it("shares the leftmost position with implicit Default while keeping the lowest effort selectable", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  const onChange = vi.fn();
+  const view = render(<EffortPicker vendor="codex" model={{ efforts: ["low", "high"] }} value={undefined} testId="effort" onChange={onChange} />);
+  fireEvent.click(screen.getByTestId("effort"));
+  const dial = await screen.findByRole("slider");
+  expect(dial.getAttribute("aria-valuetext")).toBe("Default");
+  expect(document.querySelector('[data-effort-stop="default"]')).toBeNull();
+  expect(document.querySelector(".effort-thumb")?.getAttribute("style")).toBe(document.querySelector('[data-effort-stop="low"]')?.getAttribute("style"));
+  fireEvent.keyDown(dial, { key: "ArrowRight" });
+  expect(onChange).toHaveBeenLastCalledWith("low");
+  view.rerender(<EffortPicker vendor="codex" model={{ efforts: ["low", "high"] }} value="high" testId="effort" onChange={onChange} />);
+  fireEvent.click(screen.getByRole("button", { name: "Reset to default" }));
+  expect(onChange).toHaveBeenLastCalledWith("default");
+  vi.unstubAllGlobals();
 });

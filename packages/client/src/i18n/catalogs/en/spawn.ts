@@ -18,7 +18,7 @@
 export const spawn = {
   /** The reasoning-effort pill beside the model, in a chat's composer and on the new-chat card. */
   effort: {
-    reset: "Back to default",
+    reset: "Reset to default",
     aria: "Reasoning effort for the next message",
     /** Each level's name. A level the vendor adds later is shown as its own word. */
     levels: {

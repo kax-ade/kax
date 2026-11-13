@@ -39,7 +39,7 @@ function harness() {
   const engine = fakeEngine();
   const controller = createController(store, engine);
   const lastInput = () => engine.sent.filter((c) => c.type === "session.input").at(-1);
-  return { store, controller, lastInput };
+  return { store, controller, lastInput, engine };
 }
 
 describe("reasoning effort on a message", () => {
@@ -76,4 +76,12 @@ describe("reasoning effort on a message", () => {
     controller.sendInput("s-1", "second");
     expect(lastInput()).toMatchObject({ effort: "high" });
   });
+});
+
+
+it("rechecks occupancy using a read-only roster request", () => {
+  const { controller, engine } = harness();
+  engine.sent.length = 0;
+  controller.recheckSession("s-1");
+  expect(engine.sent).toEqual([{ type: "session.list" }]);
 });

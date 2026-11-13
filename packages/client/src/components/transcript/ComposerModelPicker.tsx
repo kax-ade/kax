@@ -216,7 +216,7 @@ export function ComposerModelPicker({
     switchTo(on ? (row.longContextId ?? row.id) : row.id);
   };
   // The chat's own pick, else what its vendor's new chats start at. See `effort.ts`.
-  const effort = useSessionState((s) => s.sessionEfforts[sessionId] ?? (vendor === undefined ? undefined : s.effortByVendor[vendor]));
+  const chosenEffort = useSessionState((s) => s.sessionEfforts[sessionId] ?? (vendor === undefined ? undefined : s.effortByVendor[vendor]));
   const setEffort = useSessionState((s) => s.setEffort);
 
 
@@ -313,7 +313,7 @@ export function ComposerModelPicker({
       <ProviderForkPicker sessionId={sessionId} writable={forkable && tracked && !suspended}>{(providers) =>
       <ModelEffortPicker providers={providers} machineId={machineId} vendor={vendor} model={option} models={models} menu={menu} endpoint={endpoint}
         label={option === undefined ? t("session.transcript.modelPlaceholder") : atLongContext ? t("session.transcript.longContextPill", { model: option.label }) : option.label}
-        effort={effort} writable={writable} modelDisabled={disabled} why={why} whyId={whyId}
+        effort={mirrorEvents === undefined ? chosenEffort : recorded.reasoningEffort} showDefaultEffort={mirrorEvents !== undefined} writable={writable} modelDisabled={disabled} why={why} whyId={whyId}
         atLongContext={atLongContext} openRequest={openRequest} onModel={pickRow}
         onEffort={(next) => { if (vendor !== undefined) setEffort(vendor, sessionId, next); }} />
       }</ProviderForkPicker>
