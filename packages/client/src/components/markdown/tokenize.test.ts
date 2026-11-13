@@ -53,6 +53,13 @@ describe("fence language resolution", () => {
     expect(fenceLanguageId(languageService({}), "shellscript")).toBe("shellscript");
   });
 
+  it("maps PowerShell fences to the shipped shellscript grammar", () => {
+    const service = languageService();
+    expect(fenceLanguageId(service, "powershell")).toBe("shellscript");
+    expect(fenceLanguageId(service, "pwsh")).toBe("shellscript");
+    expect(fenceLanguageId(service, "ps1")).toBe("shellscript");
+  });
+
   it("reads only the first word of the info string", () => {
     expect(fenceLanguageId(languageService(), "ts title=example.ts")).toBe("typescript");
   });
