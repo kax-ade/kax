@@ -1973,6 +1973,7 @@ export const session = {
   },
   round: {
     loadingDetails: "Loading round details...",
+    loadingLaterRounds: "Loading later conversations…",
     retryDetails: "Retry",
     earlierDetails: "Load earlier work",
     laterRounds: "Later conversations",

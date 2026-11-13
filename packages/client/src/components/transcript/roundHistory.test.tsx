@@ -349,6 +349,19 @@ describe("round history loading", () => {
     expect(hook.current?.events.map((entry) => entry.seq)).toEqual([0, 90, 2]);
   });
 
+  it("merges a live steer into the current round without adding a history dot", async () => {
+    const { controller } = harness(1);
+    const steer = { ...event(2, "user_message", "narrow it to Source"), event: {
+      kind: "user_message" as const,
+      data: { text: "narrow it to Source", steer: true },
+    } };
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller,
+      [event(1, "assistant_text", "answer 0"), steer]));
+    await waitFor(() => expect(hook.current?.initialLoading).toBe(false));
+    expect(hook.current?.rounds).toHaveLength(1);
+    expect(hook.current?.events.map((entry) => entry.seq)).toEqual([0, 90, 2]);
+  });
+
   it("locates the replay seam when an already-received new prompt shares the snapshot timestamp", async () => {
     const { controller } = harness(1);
     const { result: hook } = renderHook(() => useRoundHistory("s", controller,
