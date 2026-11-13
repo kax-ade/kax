@@ -49,6 +49,12 @@ export function isEffortWord(value: unknown): value is string {
   return typeof value === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(value);
 }
 
+/** Only a catalog default that is an offered level can be selected on the dial. */
+export function modelDefaultEffort(model: EffortSource | undefined): string | undefined {
+  return model?.defaultEffort !== undefined && model.defaultEffort !== DEFAULT_EFFORT
+    && (model.efforts === undefined || model.efforts.includes(model.defaultEffort)) ? model.defaultEffort : undefined;
+}
+
 /** The per-vendor choice a new chat starts from. Persisted with the rest of the settings. */
 export type EffortByVendor = Partial<Record<Vendor, string>>;
 
@@ -66,20 +72,19 @@ export function loadEffortByVendor(raw: unknown): EffortByVendor {
 /**
  * What a message carries, from what was chosen.
  *
- * `default` is sent as itself for claude, whose SDK clears its flag on it. Codex has no "clear":
- * a level an earlier turn set stays on the thread, so `default` there is sent as the level the model
- * reports as its own default — and as `default` only when it reports none, which then changes nothing.
+ * Default resolves to the catalog's real default when available. Otherwise the sentinel
+ * delegates to the provider's own default handling.
  */
 export function effortToSend(choice: string | undefined, vendor: Vendor | undefined, model: EffortSource | undefined): string | undefined {
   if (choice === undefined) return undefined;
-  const codexDefault = vendor === "codex" ? model?.defaultEffort : undefined;
-  if (choice === DEFAULT_EFFORT) return codexDefault ?? choice;
+  const catalogDefault = modelDefaultEffort(model);
+  if (choice === DEFAULT_EFFORT) return catalogDefault ?? choice;
   /*
     A level this model does not take (picked for another model) is not sent: the vendor would refuse
     the turn. Claude lowers an unsupported level itself when the model changes; a codex thread keeps
     an override, so it is put back at this model's own default where the machine says what that is.
   */
-  if (model?.efforts !== undefined && !model.efforts.includes(choice)) return codexDefault;
+  if (model?.efforts !== undefined && !model.efforts.includes(choice)) return catalogDefault;
   return choice;
 }
 

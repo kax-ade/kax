@@ -437,7 +437,7 @@ test("transport p2p scenario shows privacy indicator", async ({ page }) => {
  * `ChatList`, the list the app really renders, carries "no badge of any kind" by an explicit
  * decision. So the two facts a reader needs are the two the pane states, and they are both here.
  */
-test("an occupied session locks the composer under one line, and asks before it stops the process", async ({ page }) => {
+test("an occupied session locks the composer with explicit actions, and asks before it stops the process", async ({ page }) => {
   await gotoScenario(page, "occupied-session");
   // The composer is drawn and locked, not replaced by a notice.
   await expect(page.getByRole("textbox", { name: "Message" })).toBeDisabled();
@@ -446,9 +446,10 @@ test("an occupied session locks the composer under one line, and asks before it 
   // place either is said, so a loose /take over/i has exactly one thing to match - and it is the
   // line itself, naming the pid, because CADRE knows which process it is about to end.
   await expect(page.getByRole("button", { name: /take over/i })).toHaveCount(1);
-  const region = page.getByRole("button", { name: /\(claude\.exe, process 4821\) — click to take over/i });
+  const region = page.getByRole("button", { name: "Take over", exact: true });
   await expect(region).toBeVisible();
-  await expect(page.getByRole("button", { name: /^take over/i })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Fork chat", exact: true })).toBeVisible();
   // Nothing is stopped without asking. The dialog carries the cwd and the caveat the line left out.
   await region.click();
   const dialog = page.getByRole("dialog", { name: "Take over this conversation?" });

@@ -78,9 +78,11 @@ test.describe("the composer is as wide as the chat", () => {
     await gotoScenario(page, "occupied-session");
     const panel = panels(page).first();
     const col = await column(panel);
-    const layer = panel.getByRole("button", { name: /click to take over/ });
+    const layer = panel.getByRole("button", { name: "Take over", exact: true });
     await expect(layer).toBeVisible();
-    expectAligned("take-over layer", await edgesOf(layer, "the take-over layer"), col);
+    const action = await edgesOf(layer, "Take over");
+    expect(action.left).toBeGreaterThanOrEqual(col.left);
+    expect(action.right).toBeLessThanOrEqual(col.right);
     expectAligned("locked card", await inputBox(panel), col);
   });
 });

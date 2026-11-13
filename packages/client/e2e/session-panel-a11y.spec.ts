@@ -149,7 +149,7 @@ test.describe("an expensive action clicked twice", () => {
       warnings. A second control reappearing here would be the duplication coming back, so the
       count is the assertion.
     */
-    const region = page.getByRole("button", { name: /click to take over/i });
+    const region = page.getByRole("button", { name: "Take over", exact: true });
     await expect(page.getByRole("button", { name: /take over/i })).toHaveCount(1);
     await region.click();
 
@@ -162,7 +162,7 @@ test.describe("an expensive action clicked twice", () => {
     // this the click has no visible effect for seconds. The region stays enabled - the dialog
     // hands focus back to it, and a disabled control cannot take focus - and says it is working.
     await expect(dialog).toHaveCount(0);
-    const working = page.getByRole("button", { name: /Stopping that process/ });
+    const working = page.getByRole("button", { name: "Take over", exact: true });
     await expect(working).toBeEnabled();
     await expect(working).toHaveAttribute("aria-busy", "true");
     await expect(working).toBeFocused();

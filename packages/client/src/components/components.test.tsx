@@ -110,6 +110,7 @@ function noopController(): Controller {
     enterPtyMode: vi.fn(),
     decide: vi.fn(),
     answerQuestion: vi.fn(),
+    recheckSession: vi.fn(),
     attach: vi.fn(),
     detach: vi.fn(),
     takeover: vi.fn(),

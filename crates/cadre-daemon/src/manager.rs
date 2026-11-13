@@ -1168,6 +1168,8 @@ impl SessionManager {
             ClientCommand::PermissionDecision(cmd) => self.decision(&cmd, ctx),
             ClientCommand::QuestionAnswer(cmd) => self.answer_question(&cmd, ctx).await,
             ClientCommand::SessionList(_) => {
+                // Manual retries must read the registry rather than its cached occupant.
+                self.refresh_liveness().await;
                 // **Scoped to the caller's binding when the caller came over a relay** (#203). A
                 // binding is one account's enrolment of this machine, so the whole table here would
                 // hand account A's conversations to a viewer of account B's binding -- and every
