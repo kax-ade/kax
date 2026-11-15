@@ -24,76 +24,85 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); });
 
-function Fixture({ count = 3, total = count, height = 1200 }: { count?: number; total?: number; height?: number }) {
+function Fixture({ count = 6, total = count }: { count?: number; total?: number }) {
   const frame = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const viewport = frame.current!.querySelector<HTMLElement>("[data-transcript-viewport]")!;
     Object.defineProperties(viewport, {
       clientHeight: { configurable: true, value: 600 },
-      scrollHeight: { configurable: true, value: height },
+      scrollHeight: { configurable: true, value: count * 200 },
     });
     viewport.getBoundingClientRect = () => ({ top: 0, bottom: 600 }) as DOMRect;
     viewport.querySelectorAll<HTMLElement>("[data-round]").forEach((element, index) => {
-      // Three short final rounds all fit in the viewport at the end. Only the first intersects
-      // the top reading band, which used to leave its dot selected even at the bottom.
       element.getBoundingClientRect = () => ({
-        top: height - 600 + index * 180 - viewport.scrollTop,
-        bottom: height - 420 + index * 180 - viewport.scrollTop,
+        top: index * 200 - viewport.scrollTop,
+        bottom: (index + 1) * 200 - viewport.scrollTop,
+      }) as DOMRect;
+      element.querySelector<HTMLElement>("[data-turn='user']")!.getBoundingClientRect = () => ({
+        top: index * 200 - viewport.scrollTop,
+        bottom: index * 200 + 60 - viewport.scrollTop,
       }) as DOMRect;
     });
   });
   return <div ref={frame}>
     <RoundNav rounds={Array.from({ length: total }, (_, i) => ({ key: `r${i}`, index: i, prompt: `prompt ${i}`, outcome: undefined }))}
       runningKey={undefined} sessionId="s" frameRef={frame} onReveal={() => {}} />
-    <div data-transcript-viewport>{Array.from({ length: count }, (_, i) => <div key={i} data-round={`r${i}`}>prompt {i}</div>)}</div>
+    <div data-transcript-viewport>{Array.from({ length: count }, (_, i) => <div key={i} data-round={`r${i}`}><div data-turn="user">prompt {i}</div><div data-turn="assistant">response {i}</div></div>)}</div>
   </div>;
 }
 
 const viewport = () => document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
-const active = () => document.querySelector("[data-round-dot-active]")?.getAttribute("data-round-dot");
+const active = () => [...document.querySelectorAll("[data-round-dot-active]")].map((dot) => dot.getAttribute("data-round-dot"));
 function intersectFirst() {
   act(() => intersections.forEach((callback) => callback([
     { target: document.querySelector("[data-round]")!, isIntersecting: true } as IntersectionObserverEntry,
   ], {} as IntersectionObserver)));
 }
 
-describe("current history dot", () => {
-  it("selects the last of three user rounds on manual scroll to bottom without another intersection callback", () => {
+describe("visible history dots", () => {
+  it("marks rounds 4th, 3rd and 2nd from last together when they are visible away from the chat bottom", () => {
     render(<Fixture />);
-    viewport().scrollTop = 580;
+    viewport().scrollTop = 400;
+    fireEvent.scroll(viewport());
+    expect(active()).toEqual(["r2", "r3", "r4"]);
     intersectFirst();
-    expect(active()).toBe("r0");
+    expect(active()).toEqual(["r2", "r3", "r4"]);
+  });
+
+  it("updates the whole visible range when scrolling down and back up", () => {
+    render(<Fixture />);
+    expect(active()).toEqual(["r0", "r1", "r2"]);
     viewport().scrollTop = 600;
     fireEvent.scroll(viewport());
-    expect(active()).toBe("r2");
-    // A late observer delivery must not overwrite the bottom selection with the first round.
-    intersectFirst();
-    expect(active()).toBe("r2");
-    viewport().scrollTop = 580;
+    expect(active()).toEqual(["r3", "r4", "r5"]);
+    viewport().scrollTop = 0;
     fireEvent.scroll(viewport());
-    expect(active()).toBe("r0");
+    expect(active()).toEqual(["r0", "r1", "r2"]);
   });
 
-  it("selects the last round immediately when the conversation fits the viewport", () => {
-    render(<Fixture height={600} />);
-    expect(active()).toBe("r2");
-    intersectFirst();
-    expect(active()).toBe("r2");
-  });
-
-  it("selects the last mounted round when the rail also contains later unloaded rounds", () => {
-    render(<Fixture total={5} />);
-    viewport().scrollTop = 600;
-    fireEvent.scroll(viewport());
-    expect(active()).toBe("r2");
-  });
-
-  it("rechecks the end when the viewport resizes without scrolling", () => {
+  it("marks a round whose user message is above the viewport while its agent response is still visible", () => {
     render(<Fixture />);
-    viewport().scrollTop = 580;
-    intersectFirst();
-    Object.defineProperty(viewport(), "clientHeight", { configurable: true, value: 620 });
+    viewport().scrollTop = 100;
+    fireEvent.scroll(viewport());
+    expect(document.querySelector("[data-turn='user']")!.getBoundingClientRect().bottom).toBeLessThan(0);
+    expect(active()).toEqual(["r0", "r1", "r2", "r3"]);
+  });
+
+  it("marks every round in a short conversation immediately and excludes later unloaded rounds", () => {
+    render(<Fixture count={3} total={8} />);
+    expect(active()).toEqual(["r0", "r1", "r2"]);
+  });
+
+  it("updates the range after a viewport resize without scrolling", () => {
+    render(<Fixture />);
+    Object.defineProperty(viewport(), "clientHeight", { configurable: true, value: 400 });
     act(() => resizes.forEach((callback) => callback([], {} as ResizeObserver)));
-    expect(active()).toBe("r2");
+    expect(active()).toEqual(["r0", "r1"]);
+  });
+
+  it("does not replace the visible range with an offscreen clicked dot", () => {
+    render(<Fixture />);
+    fireEvent.click(document.querySelector<HTMLButtonElement>("[data-round-dot='r5']")!);
+    expect(active()).toEqual(["r0", "r1", "r2"]);
   });
 });

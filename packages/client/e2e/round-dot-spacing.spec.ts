@@ -1,5 +1,6 @@
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
+import { expectVisibleRoundDots, roundVisibility } from "./_round-visibility.js";
 
 /*
   A long rail does not scroll (owner, 2026-10-23): it slides so the selected dot is in the middle,
@@ -74,8 +75,9 @@ test.describe("a long history rail", () => {
     const box = (await rail(page).boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     for (let i = 0; i < 6; i += 1) await page.mouse.wheel(0, -1500);
-    await expect.poll(() => page.locator("[data-round-dot-active]").getAttribute("data-round-dot")).not.toBe(key);
-    const active = page.locator("[data-round-dot-active]");
+    await expect.poll(async () => (await roundVisibility(page)).current.includes(key!)).toBe(false);
+    await expectVisibleRoundDots(page);
+    const active = page.locator("[data-round-dot-active]").last();
     await expect.poll(async () => {
       const dot = (await active.boundingBox())!;
       return dot.y >= box.y && dot.y + dot.height <= box.y + box.height;
@@ -106,7 +108,8 @@ for (const width of [390, 1280]) {
       expect(cardBox!.x).toBeCloseTo(roundBox!.x, 0);
       const key = await dots.first().getAttribute("data-round-dot");
       await dots.first().click();
-      await expect(page.locator("[data-round-dot-active]")).toHaveAttribute("data-round-dot", key!);
+      await expect(page.locator(`[data-round-dot="${key}"]`)).toHaveAttribute("aria-current", "true");
+      await expectVisibleRoundDots(page);
       if (scenario === "session-partial-reply") {
         await expect(dots).toHaveCount(1);
         await expect(page.locator("[data-tool-call='Bash']")).toBeVisible();
