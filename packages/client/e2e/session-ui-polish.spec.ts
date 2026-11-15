@@ -15,7 +15,10 @@ for (const width of [390, 1280]) {
     expect(blurBox!.width).toBeCloseTo(cardBox!.width, 0);
     await expect(page.getByTestId("composer-model")).toBeVisible();
     await expect(page.getByTestId("composer-model")).toBeDisabled();
-    await expect(page.locator("[data-occupied-composer-notice]")).toContainText("codex 0.160.0, process 4822");
+    const processDetails = page.locator("[data-occupied-process]");
+    await expect(processDetails).not.toContainText("codex 0.160.0");
+    await processDetails.focus();
+    await expect(page.getByRole("tooltip")).toHaveText("codex 0.160.0, process 4822");
     await notice.click();
     await expect(page.getByRole("dialog")).toContainText("codex 0.160.0, process 4822");
   });

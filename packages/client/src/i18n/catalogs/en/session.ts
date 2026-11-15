@@ -196,7 +196,7 @@ export const session = {
       + "it is read-only here.",
     /** The external process identity; actions are separate controls beside this notice. */
     occupiedLine:
-      "This session is running in another program ({{who}}).",
+      "This session is running in another program.",
     occupiedContinue: "Close it there to continue here.",
     occupiedRetry: "Retry",
     occupiedFork: "Fork chat",

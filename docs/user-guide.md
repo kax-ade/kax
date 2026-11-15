@@ -2832,8 +2832,10 @@ Generate an image, model, video or audio operation supported by the server price
 Limits count prior spending and pending holds across restarts, lower limits and regrants. **Revoke allowance** stops new admission; already admitted requests may still charge. A changed login requires a new reviewed grant without resetting spending. A lost/malformed submit reply retains its hold and is never automatically submitted again. Only a matching, previously accepted job with a server-confirmed refund restores that amount, once. Check Gear Zero directly if no job ID was returned.
 
 A purse belongs to one server, account and selected chat, build or message scope. Requests from a stopped/rebound agent registration cannot be newly admitted. The native journal retains up to 64 purses and 512 permanent request records (8 MiB); exhaustion stops new admission while keeping existing reconciliation and revocation available. There is no history eviction or reset button. Keep the daemon state when moving machines; deleting it loses the local limit and request history.
-When a chat is running in another program, its locked composer names the executable,
-reported version and process ID when available. **Retry** checks its status again;
+When a chat is running in another program, its locked composer shows a lock icon
+and a bold status line. Hover or focus that line to see the executable, reported
+version and process ID when available. The icon buttons show their action names
+on hover or focus. **Retry** checks its status again;
 close the session in that program to continue here. **Take over** keeps the stop
 confirmation (and the separate force-stop warning if needed). **Fork chat** opens
 the branch confirmation to create a separate conversation without stopping the
