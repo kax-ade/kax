@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import type { SessionSummary } from "@cadre/protocol";
 
 vi.mock("../editor/MonacoEditor.js", () => ({
@@ -247,12 +247,12 @@ describe("SessionPanel take-over overlay for occupied running sessions", () => {
       </AppProvider>,
     );
 
-    // The composer is drawn and locked; the line over it is the control.
+    // The locked composer opens the existing confirmation from its icon action.
     expect(screen.getByLabelText<HTMLTextAreaElement>("Message").disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: /click to take over/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
     // Nothing is sent until the dialog's confirm.
     expect(controller.takeover).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Take over" }));
     expect(controller.takeover).toHaveBeenCalledWith("s-1", false, false);
   });
 

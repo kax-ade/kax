@@ -326,6 +326,8 @@ describe("SessionPanel", () => {
       expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Fork chat" })).toBeTruthy();
       expect(screen.getByText("Close it there to continue here.")).toBeTruthy();
+      expect(screen.getByText("This session is running in another program.").tagName).toBe("STRONG");
+      expect(screen.getByRole("button", { name: "Retry" }).textContent).toBe("");
       expect(screen.queryByRole("dialog")).toBeNull();
     });
 
@@ -1259,7 +1261,7 @@ describe("entering PTY mode", () => {
     // One control, over the composer, and it names the process it is about.
     const regions = screen.getAllByRole("button", { name: /take over/i });
     expect(regions).toHaveLength(1);
-    expect(document.querySelector("[data-occupied-composer-notice]")!.textContent).toMatch(/process 4821/);
+    expect(screen.getByRole("button", { name: /process 4821/ })).toBeTruthy();
   });
 
   it("does not offer it to an observer, who may not change the binding", () => {
@@ -1546,7 +1548,7 @@ describe("saying why there is no terminal", () => {
     }]);
     panel(store, noop());
     expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
-    expect(document.querySelector("[data-occupied-composer-notice]")!.textContent).toMatch(/process 4821/);
+    expect(screen.getByRole("button", { name: /process 4821/ })).toBeTruthy();
     expect(document.querySelector("[data-occupied-composer-notice]")!.textContent).not.toMatch(/cannot run Claude at all/i);
     expect(document.body.textContent).not.toContain(said);
   });
@@ -1722,7 +1724,7 @@ describe("controls an observer's role forbids", () => {
     asRole(store, "observer");
     panel(store, noop());
 
-    expect(screen.getByLabelText("takeover unavailable").textContent).toMatch(/process 4821/);
+    expect(screen.getByRole("button", { name: /process 4821/ })).toBeTruthy();
     // Said once. The bar used to repeat it, and no longer says anything about an occupied session.
     expect(screen.queryByLabelText("terminal unavailable")).toBeNull();
     // The promise the absent button would have made, made nowhere.

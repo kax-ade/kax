@@ -289,7 +289,7 @@ test("an occupied session names the process, and taking it over runs it here in 
   // name the daemon read off the OS has to be node's own executable name, beside the pid. This is
   // the one place the OS reader is exercised end to end rather than through a fake.
   const exe = process.execPath.split(/[\\/]/).pop()!;
-  await expect(page.locator("[data-occupied-composer-notice]")).toContainText(`${exe}, process ${pid}`);
+  await expect(page.locator("[data-occupied-process]")).toHaveAccessibleName(new RegExp(`${exe.replace(/\./g, "\\.")}, process ${pid}`));
   const region = page.getByRole("button", {
     name: "Take over", exact: true,
   });
