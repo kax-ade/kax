@@ -9,6 +9,21 @@
     "entry": "game-ideas.html",
     "package": "@cadre/game-ideas-plugin"
   },
+  "cadre.game-export.editor": {
+    "plugin": "cadre.game-export",
+    "entry": "game-export.html",
+    "package": "@cadre/game-export-plugin"
+  },
+  "cadre.gear-zero-sync.arcade": {
+    "plugin": "cadre.gear-zero-sync",
+    "entry": "gear-zero-arcade.html",
+    "package": "@cadre/gear-zero-sync-plugin"
+  },
+  "cadre.tripo.editor": {
+    "plugin": "cadre.tripo",
+    "entry": "tripo.html",
+    "package": "@cadre/tripo-plugin"
+  },
   "plugin-frame-loader": {
     "entry": "plugin-frame-loader.html",
     "loader": true
