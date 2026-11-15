@@ -99,6 +99,19 @@ describe("Tooltip", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
+  it("dismisses opted-in icon labels after pointer leave even when a click kept focus", async () => {
+    const user = setup();
+    render(<Tooltip label="Retry" dismissOnPointerLeave><button type="button">Retry</button></Tooltip>);
+    const button = screen.getByRole("button", { name: "Retry" });
+    await user.click(button);
+    await advance(TOOLTIP_SHOW_DELAY_MS + 10);
+    expect(screen.getByRole("tooltip").textContent).toBe("Retry");
+    await user.unhover(button);
+    await advance(TOOLTIP_HIDE_DELAY_MS + 10);
+    expect(document.activeElement).toBe(button);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("keeps the label up while the control is still focused, after the pointer leaves", async () => {
     /*
       The two channels are independent. A pointer that passes over a focused control and leaves

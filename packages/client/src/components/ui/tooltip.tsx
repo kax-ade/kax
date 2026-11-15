@@ -58,6 +58,7 @@ export function Tooltip({
   side = "top",
   className,
   anchorClassName,
+  dismissOnPointerLeave = false,
   children,
 }: {
   /** The visible text. Callers pass an existing catalog value; this adds no strings of its own. */
@@ -82,6 +83,8 @@ export function Tooltip({
    * the box, and the control inside it goes back to ordinary flow.
    */
   anchorClassName?: string;
+  /** Close on pointer leave even when a click or dialog left focus on the trigger. */
+  dismissOnPointerLeave?: boolean;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -215,13 +218,17 @@ export function Tooltip({
         }}
         onPointerLeave={() => {
           hovering.current = false;
+          if (dismissOnPointerLeave) focused.current = false;
           closeIfIdle();
         }}
         // React's `onFocus`/`onBlur` are focusin/focusout, so these fire for the control inside.
-        onFocus={() => {
-          focused.current = true;
+        onFocus={(event) => {
+          // A pointer-closed dialog restores focus to its opener while the pointer is elsewhere.
+          // Opted-in icon labels must not reopen from that mouse-driven focus restoration.
+          focused.current = !dismissOnPointerLeave || hovering.current || event.target.matches(":focus-visible");
           // Immediate: a keyboard user who has arrived should not wait out a pointer's delay.
-          openNow();
+          if (focused.current) openNow();
+          else closeIfIdle();
         }}
         onBlur={() => {
           focused.current = false;

@@ -365,7 +365,7 @@ describe("SessionPanel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Take over" }));
       const dialog = screen.getByRole("dialog", { name: "Take over this conversation?" });
       expect(dialog.textContent).toMatch(/being run by process 4821, working in \/x/);
-      expect(dialog.textContent).toMatch(/asks process 4821 to finish what it is writing and exit/);
+      expect(dialog.textContent).toMatch(/asks the program to finish what it is writing and exit/);
       fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
       expect(controller.takeover).not.toHaveBeenCalled();
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -1261,7 +1261,7 @@ describe("entering PTY mode", () => {
     // One control, over the composer, and it names the process it is about.
     const regions = screen.getAllByRole("button", { name: /take over/i });
     expect(regions).toHaveLength(1);
-    expect(screen.getByRole("button", { name: /process 4821/ })).toBeTruthy();
+    expect(screen.getByText("This session is running in another program.")).toBeTruthy();
   });
 
   it("does not offer it to an observer, who may not change the binding", () => {
@@ -1355,7 +1355,7 @@ describe("saying why there is no terminal", () => {
     // it says where it is working, which is how a reader finds the window.
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).toMatch(/being run by process 4821, working in \/x/);
-    expect(dialog.textContent).toMatch(/asks process 4821 to finish what it is writing and exit/);
+    expect(dialog.textContent).toMatch(/asks the program to finish what it is writing and exit/);
     fireEvent.click(within(dialog).getByRole("button", { name: "Take over" }));
     expect(controller.takeover).toHaveBeenCalledWith("s-1", false, false);
     // ...and it is acknowledged as sent on the region, which stays focusable for the dialog's
@@ -1548,7 +1548,7 @@ describe("saying why there is no terminal", () => {
     }]);
     panel(store, noop());
     expect(screen.getByRole("button", { name: "Take over" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /process 4821/ })).toBeTruthy();
+    expect(screen.getByText("This session is running in another program.")).toBeTruthy();
     expect(document.querySelector("[data-occupied-composer-notice]")!.textContent).not.toMatch(/cannot run Claude at all/i);
     expect(document.body.textContent).not.toContain(said);
   });
@@ -1724,11 +1724,11 @@ describe("controls an observer's role forbids", () => {
     asRole(store, "observer");
     panel(store, noop());
 
-    expect(screen.getByRole("button", { name: /process 4821/ })).toBeTruthy();
+    expect(screen.getByText("This session is running in another program.")).toBeTruthy();
     // Said once. The bar used to repeat it, and no longer says anything about an occupied session.
     expect(screen.queryByLabelText("terminal unavailable")).toBeNull();
     // The promise the absent button would have made, made nowhere.
-    expect(document.body.textContent).not.toMatch(/asks process 4821 to finish/i);
+    expect(document.body.textContent).not.toMatch(/asks the program to finish/i);
   });
 
   /**
