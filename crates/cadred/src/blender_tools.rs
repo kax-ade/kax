@@ -128,7 +128,6 @@ pub fn options(params: &Value) -> StudioResult<Value> {
     }
 }
 /// Static, self-contained GLBs only. No asset URL, extension, skin or animation reaches Blender.
-#[cfg(unix)]
 pub fn validate(bytes: &[u8]) -> StudioResult<()> {
     let invalid = || {
         error(
