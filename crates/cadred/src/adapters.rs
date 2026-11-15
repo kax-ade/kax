@@ -215,6 +215,7 @@ fn to_adapter_options(opts: dm::SpawnOptions) -> ad::SpawnOptions {
         permission_mode: opts.permission_mode,
         bypass_approvals: opts.bypass_approvals,
         env: opts.env,
+        isolated_provider_account: false,
         mcp_servers: opts.mcp_servers,
         cols: clamp_terminal_size(opts.cols),
         rows: clamp_terminal_size(opts.rows),

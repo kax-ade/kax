@@ -49,6 +49,7 @@
     "@cadre/plugin-frame-runtime": "workspace:*",
     "@cadre/protocol": "workspace:*",
     "@cadre/transport": "workspace:*",
+    "@cadre/tripo-plugin": "workspace:*",
     "@cadre/ui-studio-plugin": "workspace:*",
     "@cadre/unreal-build-plugin": "workspace:*",
     "@cadre/unreal-datatable-plugin": "workspace:*",
