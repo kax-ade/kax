@@ -95,12 +95,8 @@ export function RoundNav({
   /**
    * The round the reader last **navigated to**, which outranks the spy until they scroll again.
    *
-   * The spy answers "which round is on screen", and for the newest round those are different
-   * questions — see {@link scrollToRound}: its top is placed as near the top of the pane as the
-   * content allows, so a short last round sits in the spy's top band only by accident, and at the
-   * end of the conversation the marker stays on some *earlier* round the reader has already left.
-   * A rail whose dot did not light on the click it just received reads as a control that did
-   * nothing, which is half of what this was reported as.
+   * A click marks its target immediately, including while an older round is still mounting or the
+   * viewport is smoothly scrolling towards it. The spy takes over when the reader scrolls again.
    *
    * Cleared on the reader's own scroll, and deliberately not on every `scroll` event: this rail
    * *causes* scrolls, so a blanket listener would cancel the override with the smooth scroll it is
@@ -540,75 +536,70 @@ function scrollToRound(viewport: HTMLElement | null, key: string): boolean {
 }
 
 /**
- * Which round the reader is looking at, as a round key.
+ * Track the reading position, with the last rendered round selected at the viewport's end.
  *
- * An `IntersectionObserver` rather than a scroll handler doing arithmetic, because the question is
- * exactly what one answers — which of these boxes is on screen — and because the viewport already has
- * a scroll listener whose two jobs `WindowedMessages` documents at length. Adding a third reader of
- * `scrollTop` there would couple the rail to the windowing.
- *
- * **The topmost intersecting round wins**, not the largest: the reader reads downwards, so the round
- * whose top edge is highest on screen is the one they are in the middle of. Picking by area would jump
- * the marker forwards as soon as the *next* round grew taller than the remainder of the current one.
- *
- * Re-observed when the round list changes, because the elements are keyed by round and a new round
- * mounts a new box. The observer is on the round wrappers, which are stable DOM objects for the life
- * of a round — `Unstable_MessageById` keys on ids the store holds still (see `scroll-anchor.ts`).
+ * The top reading band alone cannot identify the end: several short final rounds can fit below
+ * it, and scrolling within the same intersecting round does not notify IntersectionObserver.
+ * Scroll and resize observations therefore share the same geometry check. Use mounted round keys
+ * rather than the last rail key, since an older page can have later rounds that are not rendered.
  */
 function useRoundInView(frameRef: React.RefObject<HTMLElement | null>, rounds: readonly RoundStub[]): string | undefined {
   const [current, setCurrent] = useState<string | undefined>(undefined);
-  // A primitive, so the effect below re-runs when the *set* of rounds changes and not on every
-  // render that rebuilds the filtered array.
   const keys = rounds.map((round) => round.key).join(",");
 
   useEffect(() => {
     const viewport = viewportOf(frameRef.current);
-    if (viewport === null || typeof IntersectionObserver === "undefined") return undefined;
-    const visible = new Set<Element>();
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) visible.add(entry.target);
-          else visible.delete(entry.target);
-        }
-        /*
-          Re-read from the DOM rather than from the entries, and ordered by document position: the
-          callback receives only what *changed*, so the set is the state and the winner has to be
-          chosen across all of it.
-        */
-        let topmost: { key: string; top: number } | undefined;
-        for (const element of visible) {
-          const key = element.getAttribute("data-round");
-          if (key === null) continue;
-          const top = element.getBoundingClientRect().top;
-          if (topmost === undefined || top < topmost.top) topmost = { key, top };
-        }
-        setCurrent(topmost?.key);
-      },
-      {
-        root: viewport,
-        /*
-          A band at the top of the viewport rather than the whole of it. Without this, a short round
-          fully on screen and the tall one below it are both "intersecting", and the marker sits on
-          whichever is topmost even when the reader has scrolled well into the second. Measured
-          against the top edge, which is where reading happens.
-        */
-        rootMargin: "0px 0px -70% 0px",
-      },
-    );
+    if (viewport === null) return undefined;
+    const measure = () => {
+      const mounted = Array.from(viewport.querySelectorAll<HTMLElement>("[data-round]"));
+      if (viewport.clientHeight <= 0) return;
+      // One pixel covers scrollHeight's integer rounding against fractional scrollTop values.
+      if (viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1) {
+        setCurrent(mounted.at(-1)?.getAttribute("data-round") ?? undefined);
+        return;
+      }
+      const top = viewport.getBoundingClientRect().top;
+      const bandEnd = top + viewport.clientHeight * 0.3;
+      const first = mounted.find((element) => {
+        const box = element.getBoundingClientRect();
+        return box.bottom > top && box.top < bandEnd;
+      });
+      setCurrent(first?.getAttribute("data-round") ?? undefined);
+    };
+    const observer = typeof IntersectionObserver === "undefined" ? undefined : new IntersectionObserver(measure, {
+      root: viewport,
+      rootMargin: "0px 0px -70% 0px",
+    });
+    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    sizes?.observe(viewport);
     const watched = new Set<Element>();
     const retarget = () => {
       for (const element of viewport.querySelectorAll("[data-round]")) {
-        if (!watched.has(element)) { watched.add(element); observer.observe(element); }
+        if (!watched.has(element)) {
+          watched.add(element);
+          observer?.observe(element);
+          sizes?.observe(element);
+        }
       }
       for (const element of watched) {
-        if (!viewport.contains(element)) { observer.unobserve(element); watched.delete(element); visible.delete(element); }
+        if (!viewport.contains(element)) {
+          observer?.unobserve(element);
+          sizes?.unobserve(element);
+          watched.delete(element);
+        }
       }
+      measure();
     };
     retarget();
     const rows = typeof MutationObserver === "undefined" ? undefined : new MutationObserver(retarget);
     rows?.observe(viewport, { childList: true });
-    return () => { rows?.disconnect(); observer.disconnect(); };
+    viewport.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      viewport.removeEventListener("scroll", measure);
+      rows?.disconnect();
+      sizes?.disconnect();
+      observer?.disconnect();
+    };
   }, [frameRef, keys]);
 
   return current;
