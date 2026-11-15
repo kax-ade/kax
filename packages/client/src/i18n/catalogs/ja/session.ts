@@ -195,7 +195,7 @@ export const session = {
      * button to carry a verb.
      */
     occupiedLine:
-      "このセッションは別のプログラム（{{who}}）で実行中です。",
+      "このセッションは別のプログラムで実行中です。",
     occupiedContinue: "続けるには、そのプログラムでこのセッションを閉じてください。",
     occupiedRetry: "再試行",
     occupiedFork: "チャットを分岐",

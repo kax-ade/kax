@@ -117,7 +117,7 @@ export const session = {
     occupantNamed: "{{name}}，进程 {{pid}}",
     occupantPid: "进程 {{pid}}",
     occupiedByPid: "CADRE 之外的另一个程序正在运行这段对话（{{who}}），因此这里只能只读查看。",
-    occupiedLine: "此会话正在另一个程序中运行（{{who}}）。",
+    occupiedLine: "此会话正在另一个程序中运行。",
     occupiedContinue: "请先在那个程序中关闭此会话，然后回到这里继续。",
     occupiedRetry: "重试",
     occupiedFork: "分叉聊天",
