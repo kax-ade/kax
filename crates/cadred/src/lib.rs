@@ -203,6 +203,7 @@ pub mod executables;
 pub mod folder_vet;
 pub mod forges;
 pub mod fs;
+pub mod game_export;
 mod game_inspect;
 mod gear_zero_allowance;
 mod gear_zero_api;

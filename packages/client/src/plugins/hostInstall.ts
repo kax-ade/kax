@@ -31,7 +31,7 @@ import { PluginClient, type PluginIdentity } from "./pluginClient.js";
 import { setPluginAssetSource } from "../workbench/pluginAssets.js";
 // Through the seam (`bundled/api.ts`): nothing to register in a checkout without `plugins/` (#740).
 import { registerBundledBridges } from "#bundled-plugins/host";
-import type { GameBuildSupport, GameIdeasSupport } from "./bundled/api.js";
+import type { GameBuildSupport, GameIdeasSupport, GameLibrarySupport, GameCatalogueSupport } from "./bundled/api.js";
 
 /**
  * The slice of the store {@link pluginSessionWritable} reads, and the whole of it.
@@ -223,6 +223,8 @@ export function installWidgetPrefs(store: { getState(): Pick<PluginWriteState, "
 
 /** What {@link installPluginHost} needs from the boot path, and nothing more. */
 export interface PluginHostDeps {
+  library?: GameLibrarySupport;
+  catalogue?: GameCatalogueSupport;
   ideas?: GameIdeasSupport;
   build?: GameBuildSupport;
   openBuildProofPlayer?: PluginHostRuntime["openBuildProofPlayer"];

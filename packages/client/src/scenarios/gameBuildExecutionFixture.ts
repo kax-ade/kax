@@ -2,7 +2,8 @@ import {registerGameBuildProofBridge} from "../plugins/gameBuildProofBridge.js";
 import {buildProofFixture,proofWorkerId} from "./gameBuildProofFixture.js";
 import { registerGameBuildExecutionBridge } from "../plugins/gameBuildExecutionBridge.js";
 import { pluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
-import type { Run } from "@cadre/game-build-plugin/execution-model";
+import type { Run as NativeRun } from "@cadre/game-build-plugin/execution-model";
+type Run = NativeRun & { landingRepairs?: { operationId: string; source: string; destination: string; destinationBranch: string; stage: string; thread: { worktree: string; phase: string }; result?: string }[] };
 let installed = false;
 /** Product frame and host permissions with explicit daemon reply doubles; no native build runs. */
 export function installGameBuildExecutionFixture(): void {

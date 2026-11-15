@@ -83,6 +83,9 @@ export const MAX_STANDING_CONSENTS = 64;
 
 /** A host-generated build quote must be reviewed whole, without generic payload truncation. */
 export const VISION_CONFIRM_EFFECT = "plugin.confirm.effectVisionJudge";
+export const MESSAGE_COINS_EFFECT = "plugin.confirm.effectMessageCoins";
+export const AUTOMATIC_SPENDING_EFFECT = "plugin.confirm.effectAutomaticSpending";
+export const TRIPO_CONFIRM_EFFECT = "plugin.confirm.effectTripo";
 export const BUILD_CONFIRM_EFFECT = "plugin.confirm.effectBuildPreview";
 export const BUILD_QUOTE_LIMIT = 32_768;
 export const BUILD_WARNING = "Project scripts run with your access. They can modify files and use the network. This is not sandboxed. The package manager may run lifecycle hooks such as prebuild and postbuild, and scripts may install or download things.";

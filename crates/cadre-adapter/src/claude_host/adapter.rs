@@ -463,7 +463,6 @@ impl AgentAdapter for ClaudeHostAdapter {
             .launched_in(launch_permission_mode(&opts), init.get("permissionMode"));
 
         if let Some(init) = init.get("init") {
-            session.observe_context_controls(init);
             let list = crate::models::claude_models_from_initialize(init);
             if !list.is_empty() {
                 let stamp = self.catalog().stamp_of(&executable);

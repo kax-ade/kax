@@ -148,6 +148,9 @@ importers:
       '@cadre/game-design-plugin':
         specifier: workspace:*
         version: link:../../plugins/game-design
+      '@cadre/game-export-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/game-export
       '@cadre/game-ideas-plugin':
         specifier: workspace:*
         version: link:../../plugins/game-ideas
@@ -157,9 +160,6 @@ importers:
       '@cadre/game-preview-plugin':
         specifier: workspace:*
         version: link:../../plugins/game-preview
-      '@cadre/game-export-plugin':
-        specifier: workspace:*
-        version: link:../../plugins/game-export
       '@cadre/gear-zero-assets-plugin':
         specifier: workspace:*
         version: link:../../plugins/gear-zero-assets
@@ -193,6 +193,9 @@ importers:
       '@cadre/transport':
         specifier: workspace:*
         version: link:../transport
+      '@cadre/tripo-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/tripo
       '@cadre/ui-studio-plugin':
         specifier: workspace:*
         version: link:../../plugins/ui-studio
@@ -636,6 +639,10 @@ importers:
       pbr-render:
         specifier: file:vendor/pbr-render-0.1.0-cadre.8.tgz
         version: file:plugins/3d-previewer/vendor/pbr-render-0.1.0-cadre.8.tgz
+    devDependencies:
+      jsdom:
+        specifier: ^24.0.0
+        version: 24.1.3
 
   plugins/asset-studio:
     dependencies:
@@ -710,6 +717,16 @@ importers:
         specifier: ^24.0.0
         version: 24.1.3
 
+  plugins/game-export:
+    dependencies:
+      '@cadre/plugin-frame-runtime':
+        specifier: workspace:*
+        version: link:../frame-runtime
+    devDependencies:
+      jsdom:
+        specifier: ^24.0.0
+        version: 24.1.3
+
   plugins/game-ideas:
     dependencies:
       '@cadre/plugin-frame-runtime':
@@ -734,16 +751,6 @@ importers:
         version: 24.1.3
 
   plugins/game-preview:
-    dependencies:
-      '@cadre/plugin-frame-runtime':
-        specifier: workspace:*
-        version: link:../frame-runtime
-    devDependencies:
-      jsdom:
-        specifier: ^24.0.0
-        version: 24.1.3
-
-  plugins/game-export:
     dependencies:
       '@cadre/plugin-frame-runtime':
         specifier: workspace:*
