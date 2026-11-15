@@ -222,7 +222,7 @@ export const session = {
      * alone is not.
      */
     takeOverPidCaveat:
-      "引き継ぐと、{{who}} に書き込みを終えて終了するよう要求し、CADRE で会話を続けます。終了を要求できない場合や終了しない場合は、実行したままにし、強制停止するか確認します。",
+      "引き継ぐと、そのプログラムに書き込みを終えて終了するよう要求し、CADRE で会話を続けます。終了を要求できない場合や終了しない場合は、実行したままにし、強制停止するか確認します。",
     /**
      * The overlay once a graceful stop failed in a way a forced stop can end - on Windows, every
      * time, because there is no request a console process answers there.

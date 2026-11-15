@@ -284,16 +284,12 @@ test("an occupied session names the process, and taking it over runs it here in 
 
   // The composer is there and locked, not replaced.
   await expect(page.getByRole("textbox", { name: "Message" })).toBeDisabled();
-  // The pid, not a category: CADRE knows which process it is about to end, so it says which — and
-  // **what** it is. The occupant here is a real `node` the fixture spawned (`idleProcess`), so the
-  // name the daemon read off the OS has to be node's own executable name, beside the pid. This is
-  // the one place the OS reader is exercised end to end rather than through a fake.
-  const exe = process.execPath.split(/[\\/]/).pop()!;
-  await expect(page.locator("[data-occupied-process]")).toHaveAccessibleName(new RegExp(`${exe.replace(/\./g, "\\.")}, process ${pid}`));
+  // Process identity appears only in the take-over confirmation.
+  await expect(page.locator("[data-occupied-process]")).toHaveCount(0);
   const region = page.getByRole("button", {
     name: "Take over", exact: true,
   });
-  await expect(region, "an occupied session names what is running it, over the composer").toBeVisible();
+  await expect(region, "an occupied session offers take-over over the composer").toBeVisible();
   // One control for one command, now that the bar's copy is gone.
   await expect(page.getByRole("button", { name: /take over/i })).toHaveCount(1);
 

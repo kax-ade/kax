@@ -2,7 +2,7 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
 for (const width of [390, 1280]) {
-  test(`named process shows its version in the notice and dialog at ${width}px`, async ({ page }) => {
+  test(`process identity stays in the confirmation dialog at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "session-process-version");
     const notice = page.getByRole("button", { name: "Take over", exact: true });
@@ -15,10 +15,8 @@ for (const width of [390, 1280]) {
     expect(blurBox!.width).toBeCloseTo(cardBox!.width, 0);
     await expect(page.getByTestId("composer-model")).toBeVisible();
     await expect(page.getByTestId("composer-model")).toBeDisabled();
-    const processDetails = page.locator("[data-occupied-process]");
-    await expect(processDetails).not.toContainText("codex 0.160.0");
-    await processDetails.focus();
-    await expect(page.getByRole("tooltip")).toHaveText("codex 0.160.0, process 4822");
+    await expect(page.locator("[data-occupied-process]")).toHaveCount(0);
+    await expect(page.locator("[data-occupied-composer-notice]")).not.toContainText("codex 0.160.0");
     await notice.click();
     await expect(page.getByRole("dialog")).toContainText("codex 0.160.0, process 4822");
   });
@@ -82,3 +80,37 @@ test("a long process notice wraps above the read-only toolbar on mobile", async 
   expect(noticeBox!.y + noticeBox!.height).toBeLessThanOrEqual(settingsBox!.y);
   expect(await notice.evaluate((element) => element.scrollWidth <= element.clientWidth && element.scrollHeight <= element.clientHeight)).toBe(true);
 });
+
+test("a clicked Retry icon loses its label when the pointer leaves", async ({ page }) => {
+  await gotoScenario(page, "session-process-version");
+  const retry = page.getByRole("button", { name: "Retry", exact: true });
+  await retry.click();
+  await expect(page.getByRole("tooltip")).toHaveText("Retry");
+  await page.mouse.move(10, 100);
+  await expect(retry).toBeFocused();
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+});
+
+test("locked action labels still open on keyboard focus", async ({ page }) => {
+  await gotoScenario(page, "session-process-version");
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.mouse.move(10, 100);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Take over", exact: true })).toBeFocused();
+  await expect(page.getByRole("tooltip")).toHaveText("Take over");
+});
+
+for (const action of ["Take over", "Fork chat"]) {
+  test(`${action} tooltip stays closed after a pointer dismisses its dialog`, async ({ page }) => {
+    await gotoScenario(page, "session-process-version");
+    const opener = page.getByRole("button", { name: action, exact: true });
+    await opener.click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await page.mouse.move(10, 100);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+  });
+}

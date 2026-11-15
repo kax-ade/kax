@@ -128,7 +128,7 @@ export const session = {
     takeOverDialogProcessInCwd: "<who>{{who}}</who>（工作目录 {{cwd}}）正在运行它。",
     takeOverCancel: "取消",
     takeOverPidCaveat:
-      "接管会请求{{who}}写完当前内容后退出，然后在 CADRE 中继续这段对话。若无法向它发出请求，或它不肯退出，CADRE 会让它继续运行，并提供强制停止的选项。",
+      "接管会请求该程序写完当前内容后退出，然后在 CADRE 中继续这段对话。若无法向它发出请求，或它不肯退出，CADRE 会让它继续运行，并提供强制停止的选项。",
     forceStopLine: "{{who}}未响应停止请求——点击强制停止。",
     forceStopDialogTitle: "要强制停止该进程吗？",
     forceStopCaveat:
