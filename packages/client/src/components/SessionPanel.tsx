@@ -555,7 +555,7 @@ export function SessionPanel({
   const readOnlyChild = parentSessionId !== undefined;
   /** The external process identity and the existing takeover confirmation/progress copy. */
   const occupancy: {
-    line: string; process: ReactNode; caveat: string; confirm: string; pending: string;
+    line: string; processLabel?: string; process: ReactNode; caveat: string; confirm: string; pending: string;
     /** Present once a graceful stop failed in a way a forced stop can end. See `forceStop`. */
     force?: { line: string; caveat: string; confirm: string; pending: string };
   } =
@@ -571,7 +571,8 @@ export function SessionPanel({
             ? t("session.sessionPanel.occupantPid", { pid: occupant.pid })
             : t("session.sessionPanel.occupantNamed", { name: processName, pid: occupant.pid });
           return {
-          line: t("session.sessionPanel.occupiedLine", { who }),
+          line: t("session.sessionPanel.occupiedLine"),
+          processLabel: who,
           // Two keys rather than one with an optional clause spliced in: " in <cwd>" is a
           // prepositional phrase, and where it goes relative to the pid is the language's business.
           // `Trans` so the name, version and pid stand out inside the one translatable sentence.
@@ -2186,7 +2187,7 @@ export function SessionPanel({
             <TranscriptComposer
               leading={<McpStrip events={events} onOpen={() => void openMcpPane()} />}
               fieldOverlay={
-                <OccupiedComposerNotice line={occupancy.line} isObserver={isObserver} pending={takeoverSent}
+                <OccupiedComposerNotice line={occupancy.line} processLabel={occupancy.processLabel} isObserver={isObserver} pending={takeoverSent}
                   pendingLine={pendingLine} forceLine={forceStop?.line} takeoverLabel={forceStop?.confirm ?? occupancy.confirm}
                   force={forceStop !== undefined} onRetry={() => controller.recheckSession(sessionId)}
                   onTakeover={() => setConfirmingTakeover(true)} onFork={() => openBranch({})} />
