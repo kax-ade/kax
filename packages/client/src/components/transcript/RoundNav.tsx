@@ -243,6 +243,7 @@ export function RoundNav({
             maxWidth={PANEL_MAX_WIDTH_PX}
             anchorClassName="w-full shrink-0"
             className="w-80 px-3 py-2 text-xs"
+            hoverOnly
             render={() => (
               <RoundSummaryPanel
                 summary={describe?.(round)}
@@ -259,7 +260,10 @@ export function RoundNav({
             {...(active ? { "data-round-dot-active": "" } : {})}
             aria-label={name}
             aria-current={active ? "true" : undefined}
-            onClick={() => {
+            onClick={(event) => {
+              // Mouse activation should not leave a full-row focus outline around the rail. Keyboard
+              // focus still gets the normal focus-visible indicator and remains usable.
+              if (event.detail > 0) event.currentTarget.blur();
               if (scrollToRound(viewportOf(frameRef.current), round.key)) {
                 /*
                   Cancel a jump still waiting for its round to mount.
