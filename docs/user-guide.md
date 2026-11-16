@@ -11,6 +11,9 @@ The previews keep the same layout when current history arrives. After an upgrade
 transcript cache is refreshed on its next open.
 The history-dot rail and scrollbar space stay reserved across sessions, keeping transcript and
 composer widths consistent whether a conversation is empty, short, or scrollable.
+History dots highlight every round currently visible in the chat viewport. A round stays highlighted
+when its agent response is visible even if its user message has scrolled out of view. Scrolling and
+resizing update the highlighted range together.
 
 This guide assumes you have installed CADRE and followed the quick start in the
 [README](../README.md#quick-start-about-five-minutes). It covers what each part of the app does,
