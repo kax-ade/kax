@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { act, fireEvent, render } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RoundNav } from "./RoundNav.js";
 
@@ -104,5 +105,26 @@ describe("visible history dots", () => {
     render(<Fixture />);
     fireEvent.click(document.querySelector<HTMLButtonElement>("[data-round-dot='r5']")!);
     expect(active()).toEqual(["r0", "r1", "r2"]);
+  });
+
+  it("blurs a mouse-clicked dot so its row outline does not remain", async () => {
+    const user = userEvent.setup();
+    render(<Fixture />);
+    const dot = document.querySelector<HTMLButtonElement>("[data-round-dot='r0']")!;
+
+    await user.click(dot);
+
+    expect(document.activeElement).not.toBe(dot);
+  });
+
+  it("keeps keyboard focus after activating a dot", async () => {
+    const user = userEvent.setup();
+    render(<Fixture />);
+    const dot = document.querySelector<HTMLButtonElement>("[data-round-dot='r0']")!;
+    act(() => dot.focus());
+
+    await user.keyboard("{Enter}");
+
+    expect(document.activeElement).toBe(dot);
   });
 });

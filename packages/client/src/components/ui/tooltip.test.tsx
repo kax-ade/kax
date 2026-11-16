@@ -68,6 +68,34 @@ describe("Tooltip", () => {
     expect(screen.queryByRole("tooltip")?.textContent).toBe("Branch in new chat");
   });
 
+  it("can be restricted to hover, so focus does not reopen or hold the label", async () => {
+    const user = setup();
+    render(<Tooltip label="Round summary" hoverOnly><button type="button">Round</button></Tooltip>);
+    const button = screen.getByRole("button", { name: "Round" });
+
+    await user.tab();
+    expect(document.activeElement).toBe(button);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    await user.hover(button);
+    await advance(TOOLTIP_SHOW_DELAY_MS + 10);
+    expect(screen.queryByRole("tooltip")?.textContent).toBe("Round summary");
+
+    // A mouse click leaves the trigger focused. Hover-only labels must still close when the pointer
+    // leaves, rather than letting that focus keep the card open.
+    act(() => button.focus());
+    await user.unhover(button);
+    await advance(TOOLTIP_HIDE_DELAY_MS + 10);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    await user.hover(button);
+    await advance(TOOLTIP_SHOW_DELAY_MS + 10);
+    await user.click(button);
+    await user.unhover(button);
+    await advance(TOOLTIP_HIDE_DELAY_MS + 10);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("hides on blur", async () => {
     const user = setup();
     render(
