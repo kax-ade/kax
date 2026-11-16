@@ -1,6 +1,7 @@
 import { expect, test } from "./_fixtures.js";
 import type { Locator, Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
+import { expectVisibleRoundDots } from "./_round-visibility.js";
 
 /**
  * The round chrome: the margin, the shared measure, the sticky header, the fold and the dot rail.
@@ -297,11 +298,11 @@ test.describe("transcript rounds", () => {
 
     // At the top, the first round is the one in view.
     await viewport(page).evaluate((el) => { el.dispatchEvent(new WheelEvent("wheel", { bubbles: true })); el.scrollTop = 0; });
-    await expect(rail.locator("[data-round-dot-active]")).toHaveCount(1);
+    await expectVisibleRoundDots(page);
     const first = await rail.locator("[data-round-dot]").first().getAttribute("data-round-dot");
     // An existing marker can still describe the old scroll position until the observer runs.
     await expect
-      .poll(async () => rail.locator("[data-round-dot-active]").getAttribute("data-round-dot"))
+      .poll(async () => rail.locator("[data-round-dot-active]").first().getAttribute("data-round-dot"))
       .toBe(first);
 
     // Scrolled into the fourth round, the marker has moved with the reader.
@@ -316,9 +317,8 @@ test.describe("transcript rounds", () => {
       as it has to.
     */
     const wanted = await fourth.getAttribute("data-round");
-    await expect
-      .poll(async () => rail.locator("[data-round-dot-active]").getAttribute("data-round-dot"))
-      .toBe(wanted);
+    await expect(rail.locator(`[data-round-dot="${wanted}"]`)).toHaveAttribute("aria-current", "true");
+    await expectVisibleRoundDots(page);
   });
 
   test("remembers a round the reader opened, across a remount", async ({ page }) => {

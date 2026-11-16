@@ -1,6 +1,7 @@
 import { expect, test } from "./_fixtures.js";
 import type { Locator, Page } from "@playwright/test";
 import { gotoScenario } from "./_ready";
+import { expectVisibleRoundDots, roundVisibility } from "./_round-visibility.js";
 
 declare global {
   interface Window {
@@ -195,14 +196,7 @@ test.describe("round nav jumps", () => {
     expect((await shellRange(page)).range).toBeLessThanOrEqual(1);
   });
 
-  /**
-   * The same press on the same fixture, for the dot the reader actually pressed.
-   *
-   * The rail answered the click by scrolling and then left its marker on some *earlier* round: the
-   * scroll-spy's band is the top 30% of the pane, the newest round cannot put its top there, so at
-   * the end of a conversation the marker sat on the round before while the reader looked at the last
-   * one. A control that does not light the dot you pressed reads as one that did not work.
-   */
+  /** A jump to the last round keeps that round in the highlighted visible range. */
   test("marks the dot the reader pressed, on the last round", async ({ page }) => {
     await gotoScenario(page, "session-rounds-windowed");
     await parkAtTop(page);
@@ -214,19 +208,7 @@ test.describe("round nav jumps", () => {
     await settled(page);
     await expect(page.locator(`[data-round-dot="${lastKey}"][data-round-dot-active]`)).toHaveCount(1);
 
-    /*
-      **And it survives the conversation growing under it.**
-
-      This fixture's last round is a single line of prose, so at the bottom of the pane the scroll
-      spy's band — the top 30% — does not contain it, and the spy alone would mark an *earlier* round
-      while the reader looks at the last one. That is what makes the assertion discriminating: an
-      override cleared when the rounds array is replaced (which a live transcript does on every
-      event, see `indexRounds`) would fall back to the spy and the marker would move off the round
-      the reader chose.
-
-      The stream is proved to have arrived, or every assertion after it is satisfied by the state the
-      click left rather than by surviving anything.
-    */
+    // Streaming output keeps the visible last round highlighted without a clicked-dot override.
     await sendStreamEvents(page, 4, "the marker survives");
     await expect(page.locator(`[data-round-dot="${lastKey}"][data-round-dot-active]`)).toHaveCount(1);
   });
@@ -240,10 +222,7 @@ test.describe("round nav jumps", () => {
    * page with a press on a *later* dot: that press mounts the window to the end, so by the time this
    * runs everything is already in the document and there is no reveal left to exercise.
    *
-   * **All three claims.** The marker alone proves none of them — the handler sets it before the
-   * reveal has succeeded, so a rail that mounted nothing, or mounted it and never scrolled, would
-   * leave a marker-only assertion green. What the reader is owed is that the round arrives and is put
-   * in front of them.
+   * Check mounting, scroll alignment, and visibility together.
    */
   test("mounts a round the window is holding back, and scrolls to it", async ({ page }) => {
     await gotoScenario(page, "session-rounds-windowed");
@@ -271,11 +250,8 @@ test.describe("round nav jumps", () => {
   /**
    * **After a reveal, the scroll spy watches the rounds that arrived** (#1234).
    *
-   * A reveal mounts older rounds without changing the conversation's round keys, so an observer
-   * rebound only on those keys would still be watching the previous window's wrappers. The press's
-   * own override hides that at first; the reader's wheel clears it, and from then on the marker must
-   * come from the rounds now on screen. So: reveal, then scroll through what was revealed, and after
-   * every step there is exactly one marker and the round it names is actually in the pane.
+   * A reveal mounts older rounds without changing the conversation's round keys. The observer
+   * must retarget the arriving wrappers and highlight every visible round as the reader scrolls.
    *
    * Passing on `main` when written: the round wrappers are direct children of the viewport, so the
    * spy's `childList` observer already sees a reveal. This pins that, so a markup change that nests
@@ -297,26 +273,12 @@ test.describe("round nav jumps", () => {
     await expect(page.locator(`[data-round="${firstKey}"]`)).toHaveCount(1);
     await settled(page);
 
-    /** One read of the claim: a single marker, and whether the round it names is in the pane. */
-    const marked = () => page.evaluate(() => {
-      const active = [...document.querySelectorAll("[data-round-dot-active]")];
-      const key = active.length === 1 ? active[0].getAttribute("data-round-dot") : null;
-      const round = key === null ? null : document.querySelector(`[data-round="${CSS.escape(key)}"]`);
-      const view = document.querySelector("[data-transcript-viewport]")!.getBoundingClientRect();
-      const box = round?.getBoundingClientRect();
-      return { count: active.length, key, inPane: box !== undefined && box.bottom > view.top && box.top < view.bottom };
-    });
-
     await viewport(page).hover();
     const seen = new Set<string>();
     for (let step = 0; step < 4; step += 1) {
       await page.mouse.wheel(0, 900);
-      // Polled rather than read once after a fixed wait: the previous marker already satisfies a
-      // count of one, so a single read can race the spy's update under load.
-      await expect
-        .poll(async () => { const now = await marked(); return now.count === 1 && now.inPane; }, { timeout: 5_000 })
-        .toBe(true);
-      seen.add((await marked()).key!);
+      await expectVisibleRoundDots(page);
+      for (const key of (await roundVisibility(page)).current) seen.add(key);
     }
     // The marker followed the reader through the *revealed* rounds — at least two of them — rather
     // than sticking to the pressed one or naming something the window had all along.
@@ -324,11 +286,7 @@ test.describe("round nav jumps", () => {
     expect(revealedSeen.length, `markers seen: ${[...seen].join(", ")}`).toBeGreaterThanOrEqual(2);
   });
 
-  /**
-   * **The marker belongs to the reader, so scrolling takes it back.** Without this the override
-   * would be sticky and a reader who scrolled away from the round they jumped to would still be
-   * told they were in it.
-   */
+  /** Scrolling after a jump updates the highlighted range to the rounds now visible. */
   test("gives the marker back to the scroll position when the reader scrolls", async ({ page }) => {
     await gotoScenario(page, "session-rounds-windowed");
     await parkAtTop(page);
@@ -337,16 +295,15 @@ test.describe("round nav jumps", () => {
     await dots(page).last().click();
     await settled(page);
 
-    // A wheel scroll, which is the reader taking the wheel back — the events the rail watches for.
-    // Deliberately not a `scrollTop` write: the rail's own jumps are those, and cancelling on them
-    // would cancel the jump it is standing in for.
+    // Use the same wheel path as a reader scrolling away from the jump destination.
     await viewport(page).hover();
     await page.mouse.wheel(0, -1200);
     await page.waitForTimeout(400);
 
-    const active = await page.locator("[data-round-dot-active]").getAttribute("data-round-dot");
+    const active = (await roundVisibility(page)).current;
     const lastKey = await dots(page).last().getAttribute("data-round-dot");
-    expect(active).not.toBe(lastKey);
+    expect(active).not.toContain(lastKey);
+    await expectVisibleRoundDots(page);
   });
 
   /**
