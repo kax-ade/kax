@@ -59,6 +59,7 @@ export function Tooltip({
   className,
   anchorClassName,
   dismissOnPointerLeave = false,
+  hoverOnly = false,
   children,
 }: {
   /** The visible text. Callers pass an existing catalog value; this adds no strings of its own. */
@@ -85,6 +86,8 @@ export function Tooltip({
   anchorClassName?: string;
   /** Close on pointer leave even when a click or dialog left focus on the trigger. */
   dismissOnPointerLeave?: boolean;
+  /** Keep the label tied to the pointer; focus alone never opens or holds it open. */
+  hoverOnly?: boolean;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -218,11 +221,19 @@ export function Tooltip({
         }}
         onPointerLeave={() => {
           hovering.current = false;
-          if (dismissOnPointerLeave) focused.current = false;
+          if (dismissOnPointerLeave || hoverOnly) focused.current = false;
           closeIfIdle();
         }}
         // React's `onFocus`/`onBlur` are focusin/focusout, so these fire for the control inside.
         onFocus={(event) => {
+          if (hoverOnly) {
+            focused.current = false;
+            if (!hovering.current) {
+              clearTimers();
+              setOpen(false);
+            }
+            return;
+          }
           // A pointer-closed dialog restores focus to its opener while the pointer is elsewhere.
           // Opted-in icon labels must not reopen from that mouse-driven focus restoration.
           focused.current = !dismissOnPointerLeave || hovering.current || event.target.matches(":focus-visible");
@@ -231,6 +242,7 @@ export function Tooltip({
           else closeIfIdle();
         }}
         onBlur={() => {
+          if (hoverOnly) return;
           focused.current = false;
           closeIfIdle();
         }}
