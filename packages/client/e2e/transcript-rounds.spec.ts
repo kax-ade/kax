@@ -121,6 +121,9 @@ test.describe("transcript rounds", () => {
     // Still readable rather than a 0-height sliver, and still inside the pane.
     expect(after.height).toBeGreaterThan(8);
     await expect(header).toBeVisible();
+    const label = await box(header.locator("[data-round-label]"));
+    expect(label.y).toBeGreaterThanOrEqual(scroll.y);
+    expect(label.y + label.height).toBeLessThanOrEqual(after.y + after.height);
   });
 
   test("hands the top of the pane to the next round's header as it arrives", async ({ page }) => {
