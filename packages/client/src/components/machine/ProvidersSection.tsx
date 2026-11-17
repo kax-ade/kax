@@ -1,5 +1,7 @@
+import { ProviderIcon } from "../ProviderIcon.js";
+import { NAV_ROW } from "../ui/nav.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ExternalLink } from "lucide-react";
+import { ExternalLink } from "lucide-react";
 import {
   type CustomModelInput,
   type MachineModel,
@@ -449,128 +451,29 @@ export function harvestNotice(
  * `token` at all, so a profile sent back without one keeps whatever the machine stored.
  */
 export function ProvidersSection(props: { machineId: string; machineName: string; vendor?: Vendor; routeNonce?: number; probePending?: boolean }) {
-  const [selectedVendor, setSelectedVendor] = useState<Vendor>();
-  const [selectedProfileId, setSelectedProfileId] = useState<string>();
-  const [listVersion, setListVersion] = useState(0);
-  const previousRouteVendor = useRef(props.vendor);
-  const previousRouteNonce = useRef(props.routeNonce);
-  if (previousRouteVendor.current !== props.vendor || previousRouteNonce.current !== props.routeNonce) {
-    previousRouteVendor.current = props.vendor;
-    previousRouteNonce.current = props.routeNonce;
-    // A same-machine settings request can move from a provider detail page back to the list
-    // without remounting this component. Drop the old local destination before rendering again.
-    setSelectedVendor(props.vendor);
-    setSelectedProfileId(undefined);
-  }
-  if (props.vendor === undefined && selectedVendor === undefined) {
-    return (
-      <ProviderList
-        key={listVersion}
-        machineId={props.machineId}
-        machineName={props.machineName}
-        onSelect={(vendor, profileId) => {
-          setSelectedVendor(vendor);
-          setSelectedProfileId(profileId);
-        }}
-      />
-    );
-  }
-  const vendor = props.vendor ?? selectedVendor!;
-  return (
-    <ProviderDetail
-      {...props}
-      vendor={vendor}
-      profileId={selectedProfileId}
-      onBack={props.vendor === undefined ? () => {
-        setSelectedVendor(undefined);
-        setSelectedProfileId(undefined);
-        setListVersion((value) => value + 1);
-      } : undefined}
-    />
-  );
-}
-
-function ProviderList({
-  machineId,
-  machineName,
-  onSelect,
-}: {
-  machineId: string;
-  machineName: string;
-  onSelect: (vendor: Vendor, profileId?: string) => void;
-}) {
   const t = useT();
-  const controller = useController();
-  const online = useSessionState((s) => s.machines.get(machineId)?.online !== false);
-  const [snapshot, setSnapshot] = useState<MachineProvidersSnapshot>();
-  const [error, setError] = useState<string>();
-  const read = useCallback(() => {
-    if (!online) return;
-    setError(undefined);
-    void controller.readMachineProviders(machineId)
-      .then(setSnapshot)
-      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)));
-  }, [controller, machineId, online]);
-  useEffect(() => {
-    read();
-  }, [read]);
-
-  if (!online) {
-    return <p className="text-xs text-muted-foreground">{t("machine.providers.offline", { machine: machineName })}</p>;
+  const [vendor, setVendor] = useState<Vendor>(props.vendor ?? "claude");
+  const route = JSON.stringify([props.machineId, props.vendor, props.routeNonce]);
+  const [seenRoute, setSeenRoute] = useState(route);
+  if (seenRoute !== route) {
+    setSeenRoute(route);
+    setVendor(props.vendor ?? "claude");
   }
-  if (snapshot === undefined) {
-    return error === undefined ? (
-      <p role="status" className="text-xs text-muted-foreground">{t("machine.providers.loading")}</p>
-    ) : (
-      <div role="alert" className="flex flex-col items-start gap-2">
-        <p className="text-xs text-destructive">{t("machine.providers.readFailed", { message: error })}</p>
-        <Button variant="outline" size="sm" onClick={read}>{t("machine.providers.retry")}</Button>
-      </div>
-    );
-  }
-
-  type ProviderListRow = {
-    vendor: Vendor;
-    id: string;
-    title: string;
-    profile?: ProviderProfile;
-  };
-  const rows: ProviderListRow[] = PROVIDER_VENDORS.flatMap((vendor): ProviderListRow[] => {
-    const provider = snapshot.providers.find((entry) => entry.vendor === vendor);
-    const profiles = provider?.profiles ?? [];
-    return profiles.length > 0
-      ? profiles.map((profile) => ({ vendor, id: profile.id, title: profile.name, profile }))
-      : [{ vendor, id: `${vendor}:default`, title: VENDOR_LABELS[vendor], profile: undefined }];
-  });
-
-  return (
-    <div className="flex flex-col gap-4 text-sm" data-testid="provider-list">
-      <div>
-        <h2 className="text-base font-semibold">{t("machine.providers.listHeading")}</h2>
-        <p className="mt-1 text-xs text-muted-foreground">{t("machine.providers.listLead", { machine: machineName })}</p>
-      </div>
-      <div className="grid gap-2 sm:grid-cols-2">
-        {rows.map((row) => (
-          <button
-            key={`${row.vendor}:${row.id}`}
-            type="button"
-            className="flex min-w-0 flex-col items-start gap-1 rounded-md border border-divider px-3 py-3 text-left hover:bg-accent"
-            onClick={() => onSelect(row.vendor, row.profile?.id)}
-          >
-            <span className="flex min-w-0 w-full items-center justify-between gap-2 font-medium">
-              <span className="truncate">{row.title}</span>
-              <span className="shrink-0 text-xs text-muted-foreground">{VENDOR_LABELS[row.vendor]}</span>
-            </span>
-            <span className="text-xs text-muted-foreground">
-              {row.profile === undefined
-                ? t("machine.providers.listConfigure")
-                : row.profile.baseUrl ?? t("machine.providers.listDefaultEndpoint")}
-            </span>
-          </button>
-        ))}
-      </div>
+  return <div className="flex min-w-0 items-start gap-4" data-testid="provider-settings-layout">
+    <nav aria-label={t("machine.settings.providers")} data-testid="provider-list"
+      className="sticky top-0 w-28 shrink-0 space-y-1 sm:w-36">
+      {PROVIDER_VENDORS.map((item) => <button key={item} type="button"
+        aria-current={vendor === item ? "page" : undefined}
+        className={cn(NAV_ROW, "flex items-center gap-2 px-2", vendor === item ? "bg-accent font-medium" : "hover:bg-accent/60")}
+        onClick={() => setVendor(item)}>
+        <ProviderIcon vendor={item} />
+        <span className="truncate">{VENDOR_LABELS[item]}</span>
+      </button>)}
+    </nav>
+    <div className="min-w-0 flex-1" data-testid="provider-settings-detail">
+      <ProviderDetail key={props.machineId} {...props} vendor={vendor} />
     </div>
-  );
+  </div>;
 }
 
 function ProviderDetail(props: {
@@ -579,7 +482,6 @@ function ProviderDetail(props: {
   vendor: Vendor;
   profileId?: string;
   probePending?: boolean;
-  onBack?: () => void;
 }) {
   const vendor = props.vendor;
   const plugin = useSessionState((s) => s.machines.get(props.machineId)?.plugins?.find((p) => p.manifest.id === `cadre.${vendor}`));
@@ -591,7 +493,6 @@ function ProviderDetail(props: {
   const [error, setError] = useState<string>();
   if (!plugin || plugin.enabled) return <EnabledProvidersSection {...props} />;
   return <div className="flex flex-col gap-2 text-sm">
-    {props.onBack ? <Button variant="ghost" size="sm" className="self-start" onClick={props.onBack}><ArrowLeft aria-hidden />{t("machine.providers.listBack")}</Button> : null}
     <div className="flex min-w-0 flex-wrap items-center gap-3">
       <span>{t("machine.providers.pluginOff", { vendor: VENDOR_LABELS[vendor] })}</span>
       <Button variant="outline" size="sm" disabled={busy || !writable || !online} onClick={() => {
@@ -612,7 +513,6 @@ function EnabledProvidersSection({
   vendor = "claude",
   profileId,
   probePending = false,
-  onBack,
 }: {
   machineId: string;
   machineName: string;
@@ -629,7 +529,6 @@ function EnabledProvidersSection({
   profileId?: string;
   /** A probe started by the caller; the shared Test control waits for it too. */
   probePending?: boolean;
-  onBack?: () => void;
 }) {
   const t = useT();
   const controller = useController();
@@ -1105,11 +1004,6 @@ function EnabledProvidersSection({
 
   return (
     <div className="flex flex-col gap-4 text-sm" data-testid="provider-settings">
-      {onBack ? (
-        <Button variant="ghost" size="sm" className="self-start" onClick={onBack}>
-          <ArrowLeft aria-hidden />{t("machine.providers.listBack")}
-        </Button>
-      ) : null}
       <div className="flex flex-col text-xs text-muted-foreground">
         <p>{t("machine.providers.lead", { machine: machineName })}</p>
         {/* #752: Claude and Codex are the alpha's agents. Said on the page itself, not only by the
@@ -1410,7 +1304,7 @@ function ExecutableSection({
       {executable ? <ExecutableStatus vendor={vendor} executable={executable} /> : null}
       {/* The update control on the recommendation's line, above the warning that prompts it: the
           warning reads as the reason, and the action sits where the eye already is. */}
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="min-w-0 text-xs text-muted-foreground">{t("machine.providers.executable.recommended", { version: RECOMMENDED_CLI_VERSIONS[vendor] })}</p>
         {/*
           With a CLI found and an update command to run, the vendor updates itself in place, after a
@@ -3099,7 +2993,7 @@ function ModelsGroup({
       <p className="mt-1 text-xs text-muted-foreground">{t("machine.providers.models.customLead")}</p>
 
       <form
-        className="mt-1 flex items-center gap-2"
+        className="mt-1 flex flex-wrap items-center gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           submit();
@@ -3122,7 +3016,7 @@ function ModelsGroup({
           disabled={busy || readOnly}
           aria-label={t("machine.providers.models.addAria", { vendor: label })}
           placeholder={t("machine.providers.models.addPlaceholder")}
-          className="h-8 flex-1 text-xs md:text-xs"
+          className="h-8 min-w-0 flex-1 basis-36 text-xs md:text-xs"
           onChange={(event) => setDraft((d) => ({ ...d, id: event.target.value }))}
         />
         {/*

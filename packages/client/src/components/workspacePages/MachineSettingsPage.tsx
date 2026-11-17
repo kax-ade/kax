@@ -2,11 +2,10 @@ import { useState } from "react";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { MachineSectionBody } from "../machine/MachineSectionBody.js";
-import { MACHINE_SECTIONS, type MachineSettingsSection } from "../machine/sections.js";
+import { MACHINE_SECTIONS, MACHINE_SECTION_GROUPS, type MachineSettingsSection } from "../machine/sections.js";
 import type { MachineSettingsRoute } from "./route.js";
 import { NAV_ROW, navRowState } from "../ui/nav.js";
 import { SettingsSectionPicker } from "../settings/SettingsSectionPicker.js";
-import { useRemoteFeatures } from "../use-remote-features.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
 
 /** Per-machine settings, with Providers as one destination containing its own provider list. */
@@ -18,7 +17,6 @@ export function MachineSettingsPage({
   fetchImpl?: typeof fetch;
 }) {
   const t = useT();
-  const remote = useRemoteFeatures();
   const localMachineId = useLocalMachineId();
   const { machineId, machineName } = route;
   const [section, setSection] = useState<MachineSettingsSection>(route.section);
@@ -31,7 +29,7 @@ export function MachineSettingsPage({
   }
 
   const sections = MACHINE_SECTIONS.filter((section) =>
-    (remote || section.owner !== "relay") && (!section.localOnly || machineId === localMachineId || machineId === "local" || localMachineId === "local"),
+    !section.localOnly || machineId === localMachineId || machineId === "local",
   );
   const current = sections.find((s) => s.id === section) ?? sections[0];
   const providers = current.id === "providers";
@@ -47,7 +45,9 @@ export function MachineSettingsPage({
         aria-label={t("machine.settings.navAria")}
         className="settings-rail scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2"
       >
-        {sections.map((s) => (
+        {MACHINE_SECTION_GROUPS.map((group) => <div key={group.id} role="group" aria-label={t(group.labelKey)} className="mb-4 last:mb-0">
+          <h3 className="px-2 pb-1 pt-2 text-xs font-medium text-muted-foreground">{t(group.labelKey)}</h3>
+        {sections.filter((s) => s.group === group.id).map((s) => (
           <button
             key={s.id}
             type="button"
@@ -61,6 +61,7 @@ export function MachineSettingsPage({
             {t(s.labelKey)}
           </button>
         ))}
+        </div>)}
       </nav>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-2 px-4 py-2">
