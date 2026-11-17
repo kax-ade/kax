@@ -10,7 +10,7 @@ import type {
 import { MachineSettingsDialog } from "./MachineSettingsDialog.js";
 import { resetMachineSettingsDialog } from "./machineSettingsDialogStore.js";
 import { useState } from "react";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../../react/context.js";
@@ -71,21 +71,6 @@ function project(over: Partial<ProjectInfo> = {}): ProjectInfo {
     health: "ok",
     ...over,
   } as ProjectInfo;
-}
-
-function session(over: Partial<SessionSummary> = {}): SessionSummary {
-  return {
-    sessionId: "s-1",
-    machineId: "m-1",
-    vendor: "claude",
-    cwd: "D:/scratch/api",
-    name: "",
-    status: "running",
-    startedAt: "2026-06-15T09:00:00.000Z",
-    lastSeq: -1,
-    state: "alive",
-    ...over,
-  } as SessionSummary;
 }
 
 function stubController(over: Partial<Controller> = {}): Controller {
@@ -339,39 +324,29 @@ describe("MachineRowMenu -> machine settings", () => {
     await userEvent.click(await screen.findByLabelText("settings for Studio"));
     expect(await screen.findByLabelText("machine settings sections")).toBeTruthy();
     // Landed on General, which carries the folders (design 2026-09-02).
-    expect(screen.getByText("The folders you work in on Studio.")).toBeTruthy();
+    expect(screen.getByLabelText("machine name")).toBeTruthy();
     // The menu itself is gone - which is the point.
     expect(screen.queryByRole("menu")).toBeNull();
   });
 });
 
-/**
- * The detected list is a dialog (design 2026-09-02), so every case that used to click a row's Add on
- * the page opens it first. The title is the assertion that it opened rather than the button merely
- * toggling state.
- */
-async function openDetected() {
-  await userEvent.click(screen.getByText("Select from detected…"));
-  await screen.findByText("Detected folders on Studio");
-}
-
 describe("MachineSettingsPage - the rail", () => {
-  it("lists Node.js before Providers and lands on General", () => {
+  it("groups machine settings and lands on General", () => {
     renderModal(seed(), stubController());
     const rail = screen.getByLabelText("machine settings sections");
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "General", "Permissions", "Node runtime", "Providers", "Prompt enhancement", "Computer use", "View",
+      "General", "Permissions", "Providers", "Prompt enhancement", "Computer use", "Daemon", "Node runtime", "Sandbox",
     ]);
     expect(within(rail).getByRole("button", { name: "General" }).getAttribute("aria-current")).toBe("page");
     expect(within(rail).queryByRole("button", { name: "Local folders" })).toBeNull();
   });
 
   /** Remote workspaces off: Permissions is who *else* may use the machine, so it goes with them. */
-  it("leaves Permissions out while remote workspaces are off", () => {
+  it("keeps Permissions available while remote workspaces are off", () => {
     renderModal(seed({ remote: false }), stubController());
     const rail = screen.getByLabelText("machine settings sections");
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "General", "Node runtime", "Providers", "Prompt enhancement", "Computer use", "View",
+      "General", "Permissions", "Providers", "Prompt enhancement", "Computer use", "Daemon", "Node runtime", "Sandbox",
     ]);
   });
 
@@ -385,16 +360,16 @@ describe("MachineSettingsPage - the rail", () => {
     );
     const rail = screen.getByLabelText("machine settings sections");
     expect(within(rail).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "Daemon", "Sandbox", "General", "Permissions", "Node runtime", "Providers", "Prompt enhancement", "Computer use", "View",
+      "General", "Permissions", "Providers", "Prompt enhancement", "Computer use", "Daemon", "Node runtime", "Sandbox",
     ]);
     expect(within(rail).getByRole("button", { name: "Daemon" }).getAttribute("aria-current")).toBe("page");
   });
 
-  it("puts the machine's name and its folders on the one General page", () => {
+  it("shows the machine name without a local-folders section", () => {
     renderModal(seed({ projects: [project()] }), stubController());
     expect(screen.getByLabelText("machine name")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Local folders" })).toBeTruthy();
-    expect(screen.getByText("C:/work/cadre")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Local folders" })).toBeNull();
+    expect(screen.queryByText("C:/work/cadre")).toBeNull();
   });
 
   /**
@@ -420,332 +395,6 @@ describe("MachineSettingsPage - the rail", () => {
     renderModal(seed({ projects: [project()] }), stubController());
     expect(screen.getByLabelText("machine name")).toBeTruthy();
     expect(screen.queryByTestId("node-runtime-settings")).toBeNull();
-  });
-});
-
-describe("MachineSettingsPage - local folders", () => {
-  it("lists this machine's registered folders and nobody else's", () => {
-    const store = seed({
-      projects: [project(), project({ projectId: "p-2", machineId: "m-2", name: "elsewhere", path: "C:/other" })],
-    });
-    renderModal(store, stubController());
-    expect(screen.getByText("C:/work/cadre")).toBeTruthy();
-    expect(screen.queryByText("C:/other")).toBeNull();
-  });
-
-  it("removes a registered folder through the controller", async () => {
-    const controller = stubController();
-    renderModal(seed({ projects: [project()] }), controller);
-    await userEvent.click(screen.getByLabelText("stop tracking C:/work/cadre"));
-    expect(controller.removeProject).toHaveBeenCalledWith("p-1");
-  });
-
-  /*
-    **Detected folders are not on the page.** They were, capped at six, and the cap was an admission
-    that they did not belong there. The path appears only once the dialog is open.
-  */
-  it("keeps detected folders off the page until asked, then adds one and drops it from the list", async () => {
-    const controller = stubController();
-    const store = seed({ sessions: [session()] });
-    renderModal(store, controller);
-    expect(screen.queryByText("D:/scratch/api")).toBeNull();
-    expect(screen.queryByLabelText("register D:/scratch/api")).toBeNull();
-
-    await openDetected();
-    const add = screen.getByLabelText("register D:/scratch/api");
-    await userEvent.click(add);
-    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "D:/scratch/api"));
-    // The row disables only *its own* Add while that add is in flight, and re-enables when it
-    // settles - so a second folder stays clickable throughout.
-    await waitFor(() => expect((screen.getByLabelText("register D:/scratch/api") as HTMLButtonElement).disabled).toBe(false));
-
-    // The list is a projection of the store, so the row leaves when the daemon confirms the project
-    // rather than because the click removed it optimistically.
-    // `act`, because this is a store write arriving from outside React - the same shape as the
-    // `project.list.result` the daemon really sends once the add lands.
-    act(() => {
-      store.getState().applyEvent({
-        type: "project.list.result",
-        projects: [project({ projectId: "p-new", name: "api", path: "D:/scratch/api" })],
-      });
-    });
-    await waitFor(() => expect(screen.queryByLabelText("register D:/scratch/api")).toBeNull());
-    // The dialog is still open -- several folders can be added in one visit -- and says the list
-    // has run out rather than closing under the reader.
-    expect(screen.getByText("Detected folders on Studio")).toBeTruthy();
-    expect(screen.getByText("Every folder with a session in it is already registered.")).toBeTruthy();
-  });
-
-  it("disables the detected button, and says why on the page, when nothing is detected", () => {
-    renderModal(seed(), stubController());
-    const button = screen.getByText("Select from detected…").closest("button") as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    // Visible text, not a `title`: a disabled button takes no focus, so a tooltip alone would leave
-    // a keyboard reader with a grey control and no sentence.
-    expect(screen.getByText(/Every folder with a session in it is already registered\./)).toBeTruthy();
-  });
-
-  /*
-    The three controls the dialog adds over the list it replaced, driven end to end: the filter
-    narrows by path, the sort re-orders, the grouping puts a heading per drive. `arrangeDetected` is
-    tested on its own; this is the wiring from the controls to it.
-  */
-  it("filters, sorts and groups the detected folders", async () => {
-    const store = seed({
-      sessions: [
-        session({ sessionId: "s-1", cwd: "D:/scratch/api", startedAt: "2026-06-01T00:00:00.000Z" }),
-        session({ sessionId: "s-2", cwd: "D:/scratch/api", startedAt: "2026-06-01T00:00:00.000Z" }),
-        session({ sessionId: "s-3", cwd: "C:/Users/admin", startedAt: "2026-06-20T00:00:00.000Z" }),
-      ],
-    });
-    renderModal(store, stubController());
-    await openDetected();
-
-    const dialog = screen.getByRole("dialog");
-    const rows = () => within(dialog).getAllByLabelText(/^register /).map((b) => b.getAttribute("aria-label"));
-    // Grouped by location by default: `C:` before `D:` whatever the counts, each with its heading.
-    expect(within(dialog).getByRole("heading", { name: /^C:/ })).toBeTruthy();
-    expect(within(dialog).getByRole("heading", { name: /^D:/ })).toBeTruthy();
-    expect(rows()).toEqual(["register C:/Users/admin", "register D:/scratch/api"]);
-
-    const user = userEvent.setup();
-    await pickOption(user, within(dialog).getByLabelText("group detected folders"), "No grouping");
-    // Busiest first once the groups are gone.
-    expect(rows()).toEqual(["register D:/scratch/api", "register C:/Users/admin"]);
-    await pickOption(user, within(dialog).getByLabelText("sort detected folders"), "Last used");
-    expect(rows()).toEqual(["register C:/Users/admin", "register D:/scratch/api"]);
-
-    await userEvent.type(within(dialog).getByLabelText("filter detected folders"), "scratch");
-    expect(rows()).toEqual(["register D:/scratch/api"]);
-    await userEvent.type(within(dialog).getByLabelText("filter detected folders"), "-nowhere");
-    expect(within(dialog).getByText("Nothing detected matches “scratch-nowhere”.")).toBeTruthy();
-
-    await userEvent.click(within(dialog).getByText("Done"));
-    await waitFor(() => expect(screen.queryByText("Detected folders on Studio")).toBeNull());
-  });
-
-  it("sends one registration when two routes reach the same folder at once", async () => {
-    let release = () => {};
-    const controller = stubController({
-      addDaemonProject: vi.fn(async (_m: string, path: string) => {
-        await new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        return { projectId: "p-new", path };
-      }),
-      // Browse lands on the very folder the Discovered row offers, which is how the two routes
-      // collide: the row's Add is disabled while its own add is in flight, and Browse is not.
-      browseRoots: vi.fn(async () => ({ home: "D:/scratch/api", roots: [{ name: "D:", path: "D:" }], separator: "/" })),
-    } as unknown as Partial<Controller>);
-    renderModal(seed({ sessions: [session()] }), controller);
-
-    await openDetected();
-    const add = () => screen.getByLabelText("register D:/scratch/api") as HTMLButtonElement;
-    await userEvent.click(add());
-    await waitFor(() => expect(add().disabled).toBe(true));
-    // Back to the page for Browse: the dialog is modal, and the in-flight add outlives closing it.
-    await userEvent.click(screen.getByText("Done"));
-    await waitFor(() => expect(screen.queryByText("Detected folders on Studio")).toBeNull());
-
-    await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse Studio");
-    await userEvent.click(screen.getByText("Select"));
-
-    release();
-    await openDetected();
-    await waitFor(() => expect(add().disabled).toBe(false));
-    // Both claim-check against the same `allProjects` snapshot, so both would see `free`:
-    // `addFolder` cannot catch this and the synchronous in-flight guard has to.
-    expect(controller.addDaemonProject).toHaveBeenCalledTimes(1);
-  });
-
-  it("opens the path picker from Browse and registers what it returns", async () => {
-    const controller = stubController();
-    renderModal(seed(), controller);
-    await userEvent.click(screen.getByText("Browse…"));
-    // `PathPicker`, not a native dialog (D8): it browses the *machine* over the protocol.
-    await waitFor(() => expect(controller.browseRoots).toHaveBeenCalledWith("m-1", { signal: expect.anything() }));
-    await screen.findByText("Browse Studio");
-    await userEvent.click(screen.getByText("Select"));
-    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/home/u"));
-  });
-
-  it("says so rather than re-adding a folder that is already registered", async () => {
-    const controller = stubController();
-    // Same folder, spelled the other way: the guard compares through `normalizePath`.
-    renderModal(seed({ projects: [project({ path: "/home/U/" })] }), controller);
-    await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse Studio");
-    await userEvent.click(screen.getByText("Select"));
-    expect(await screen.findByText("/home/u is already registered here.")).toBeTruthy();
-    expect(controller.addDaemonProject).not.toHaveBeenCalled();
-  });
-
-  /*
-    The silent no-op this section shipped with.
-
-    `ProjectRegistry::add` resolves whatever it is handed to its **vcs root** and, when that root is
-    already registered, answers with the project that holds it -- verified against a real daemon: an
-    add of `<repo>/packages/client` comes back as `<repo>` with the *same* `projectId`. The store then
-    writes that project over itself, so the Registered list cannot change, and the outcome used to be
-    discarded, so nothing was said either. Browsing into any folder under a repo you already had gave
-    a closed dialog, an unchanged list and silence.
-  */
-  it("says the folder belongs to a project already registered when the daemon resolves it there", async () => {
-    const controller = stubController({
-      // The daemon's answer for a subfolder of `C:/work/cadre`: the project that already holds it.
-      addDaemonProject: vi.fn(async () => ({ projectId: "p-1", path: "C:/work/cadre" })),
-    });
-    renderModal(seed({ projects: [project()] }), controller);
-    await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse Studio");
-    await userEvent.click(screen.getByText("Select"));
-
-    expect(await screen.findByText("/home/u belongs to cadre (C:/work/cadre), which is already registered.")).toBeTruthy();
-  });
-
-  it("names the repository it registered when that is not the folder that was picked", async () => {
-    const controller = stubController({
-      // A repo root nothing holds yet: a real add, but not of the folder the user chose.
-      addDaemonProject: vi.fn(async () => ({ projectId: "p-new", path: "/home/u/repo" })),
-    });
-    renderModal(seed(), controller);
-    await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse Studio");
-    await userEvent.click(screen.getByText("Select"));
-
-    expect(await screen.findByText("Registered repo (/home/u/repo), the repository that contains /home/u.")).toBeTruthy();
-  });
-
-  /*
-    **Registering a folder in a workspace files it under a project, not just on the machine.**
-
-    This section called `addFolder` with no `orgProject`, and `addFolder` short-circuits on exactly
-    that -- so in a relay context the folder was registered with the daemon and *no checkout was ever
-    created*. Three symptoms, one cause: it appeared in Registered immediately (the daemon's
-    lifecycle event), it vanished on restart (the client rebuilds from the org tree, which had never
-    heard of it), and no sessions attached (a mirrored session is matched to a project by its `cwd`
-    against **checkout** paths).
-
-    Which project is not a new decision: `DraftPanel` already files a spawn under
-    `useChatListModel().active?.orgProject`, the entry the window is scoped to. Reading the same
-    answer from the same place is what keeps this from becoming a second opinion about "the current
-    project".
-  */
-  it("files the folder under the active org project, so it survives a restart", async () => {
-    const controller = stubController();
-    const org = {
-      workspaces: [
-        {
-          workspaceId: "ws-1",
-          name: "Core",
-          role: "owner",
-          createdAt: "2026-06-25T00:00:00.000Z",
-          projects: [
-            { projectId: "op-1", name: "api", createdAt: "2026-06-25T00:00:00.000Z", checkouts: [] },
-          ],
-        },
-      ],
-    } as unknown as OrgTree;
-    renderModal(seed({ org }), controller);
-    await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse Studio");
-    await userEvent.click(screen.getByText("Select"));
-
-    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/home/u"));
-    // The checkout is the half that was missing, and `daemonProjectId` is what links the two.
-    await waitFor(() => expect(controller.createCheckout).toHaveBeenCalledWith("op-1", {
-      machineId: "m-1",
-      path: "/home/u",
-      daemonProjectId: "p-new",
-    }));
-  });
-
-  /** A local context has no org project to file under, and must keep behaving exactly as it did. */
-  it("registers with the daemon alone when there is no workspace", async () => {
-    const controller = stubController();
-    renderModal(seed(), controller);
-    await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse Studio");
-    await userEvent.click(screen.getByText("Select"));
-
-    await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/home/u"));
-    expect(controller.createCheckout).not.toHaveBeenCalled();
-  });
-
-  /*
-    A folder the **active** project already holds is not a move, and must not ask.
-
-    This used to prompt, because the section named no target project: `addFolder` saw a folder held
-    by *some* org project and no project to compare it against, so every org claim looked like a
-    collision. Now that the target is named, "already filed exactly where you are asking for it" is
-    the no-op it always was.
-  */
-  it("says nothing and sends nothing when this project already holds the folder", async () => {
-    const controller = stubController();
-    const org = {
-      workspaces: [
-        {
-          workspaceId: "ws-1",
-          name: "Core",
-          role: "owner",
-          createdAt: "2026-06-25T00:00:00.000Z",
-          projects: [
-            {
-              projectId: "op-1",
-              name: "api",
-              createdAt: "2026-06-25T00:00:00.000Z",
-              checkouts: [{ checkoutId: "co-1", machineId: "m-1", path: "/home/u", daemonProjectId: "p-1" }],
-            },
-          ],
-        },
-      ],
-    } as unknown as OrgTree;
-    renderModal(seed({ org }), controller);
-    await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse Studio");
-    await userEvent.click(screen.getByText("Select"));
-
-    await waitFor(() => expect(screen.queryByText("Move this folder?")).toBeNull());
-    expect(controller.createCheckout).not.toHaveBeenCalled();
-    expect(controller.deleteCheckout).not.toHaveBeenCalled();
-  });
-
-  it("confirms before moving a folder another project holds, and cancelling sends nothing", async () => {
-    const controller = stubController();
-    // Two projects: the one this window is on, and the one that actually holds the folder. The
-    // holder has to be a *different* project for this to be a move at all.
-    const org = {
-      workspaces: [
-        {
-          workspaceId: "ws-1",
-          name: "Core",
-          role: "owner",
-          createdAt: "2026-06-25T00:00:00.000Z",
-          projects: [
-            { projectId: "op-1", name: "api", createdAt: "2026-06-25T00:00:00.000Z", checkouts: [] },
-            {
-              projectId: "op-2",
-              name: "web",
-              createdAt: "2026-06-25T00:00:01.000Z",
-              checkouts: [{ checkoutId: "co-2", machineId: "m-1", path: "/home/u", daemonProjectId: null }],
-            },
-          ],
-        },
-      ],
-    } as unknown as OrgTree;
-    renderModal(seed({ org }), controller);
-    await userEvent.click(screen.getByText("Browse…"));
-    await screen.findByText("Browse Studio");
-    await userEvent.click(screen.getByText("Select"));
-
-    expect(await screen.findByText("Move this folder?")).toBeTruthy();
-    await userEvent.click(screen.getByText("Cancel"));
-    // `waitFor` rather than a bare assertion: declining resolves the promise `addFolder` is parked
-    // on, and the state it settles afterwards lands outside the click's own `act`.
-    await waitFor(() => expect(screen.queryByText("Move this folder?")).toBeNull());
-    expect(controller.deleteCheckout).not.toHaveBeenCalled();
-    expect(controller.addDaemonProject).not.toHaveBeenCalled();
   });
 });
 
@@ -1817,81 +1466,47 @@ describe("MachineSettingsPage - provider profiles", () => {
   const withProviders = (over: Partial<Controller> = {}) =>
     stubController({ readMachineProviders: vi.fn(async () => snapshot()), ...over });
 
-  it("keeps Providers as one sidebar destination and opens its provider list", async () => {
-    const store = seed();
-    const controller = withProviders();
-    renderProviderList(store, controller);
-
-    const rail = screen.getByLabelText("machine settings sections");
-    expect(within(rail).getAllByRole("button").map((button) => button.textContent)).toContain("Providers");
-    expect(within(rail).queryByRole("button", { name: "Claude" })).toBeNull();
-
-    const list = await screen.findByTestId("provider-list");
-    expect(within(list).getByRole("heading", { name: "Providers" })).toBeTruthy();
-    expect(within(list).getAllByRole("button")).toHaveLength(3);
-  });
-
-  it("lists multiple profiles under the same base provider type", async () => {
-    const providers = PROVIDERS.map((entry) =>
-      entry.vendor === "claude"
-        ? {
-            ...entry,
-            profiles: [
-              { id: "claude-work", name: "Work", baseUrl: "https://work.example/v1", hasToken: true, models: [] },
-              { id: "claude-personal", name: "Personal", baseUrl: "https://personal.example/v1", hasToken: true, models: [] },
-            ],
-          }
-        : entry,
-    );
-    const controller = withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) });
-    renderProviderList(seed(), controller);
-
-    const list = await screen.findByTestId("provider-list");
-    expect(within(list).getByRole("button", { name: /Work/ })).toBeTruthy();
-    expect(within(list).getByRole("button", { name: /Personal/ })).toBeTruthy();
-    expect(within(list).getByRole("button", { name: /Proxy/ })).toBeTruthy();
-  });
-
-  it("opens a provider card into its configuration page and can return to the list", async () => {
+  it("shows a permanent provider picker with only provider names and logos", async () => {
     renderProviderList(seed(), withProviders());
-    const list = await screen.findByTestId("provider-list");
-    await userEvent.click(within(list).getByRole("button", { name: /Proxy/ }));
-
-    expect(await screen.findByLabelText("how Codex sessions authenticate")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Back to providers" })).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Back to providers" }));
-    expect(await screen.findByTestId("provider-list")).toBeTruthy();
-  });
-
-  it("returns to the provider list when a same-machine route clears its provider", async () => {
-    const store = seed();
-    const controller = withProviders();
-    const rendered = renderProviderList(store, controller);
-    const list = await screen.findByTestId("provider-list");
-    await userEvent.click(within(list).getByRole("button", { name: /Proxy/ }));
-    expect(await screen.findByLabelText("how Codex sessions authenticate")).toBeTruthy();
-
-    rendered.rerender(
-      <AppProvider value={{ store, controller }}>
-        <MachineSettingsPage
-          route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "providers", nonce: 2 }}
-        />
-      </AppProvider>,
-    );
-
-    expect(await screen.findByTestId("provider-list")).toBeTruthy();
-  });
-
-  it("returns to the provider list after leaving and reopening Providers", async () => {
-    const store = seed();
-    const controller = withProviders();
-    renderProviders(store, controller);
+    const picker = screen.getByTestId("provider-list");
+    expect(within(picker).getAllByRole("button").map(button => button.textContent)).toEqual(["Claude", "Codex", "Gemini"]);
+    expect(picker.querySelectorAll("[data-provider-icon]")).toHaveLength(3);
     expect(await screen.findByLabelText("how Claude sessions authenticate")).toBeTruthy();
+    expect(screen.queryByRole("button", {name:"Back to providers"})).toBeNull();
+  });
 
-    const rail = screen.getByLabelText("machine settings sections");
-    await userEvent.click(within(rail).getByRole("button", { name: "General" }));
-    await userEvent.click(within(rail).getByRole("button", { name: "Providers" }));
-    expect(await screen.findByTestId("provider-list")).toBeTruthy();
+  it("switches the right-hand settings while keeping the provider picker on screen", async () => {
+    const controller = withProviders();
+    renderProviderList(seed(), controller);
+    await screen.findByLabelText("how Claude sessions authenticate");
+    await userEvent.click(within(screen.getByTestId("provider-list")).getByRole("button", {name:"Codex"}));
+    expect(await screen.findByLabelText("how Codex sessions authenticate")).toBeTruthy();
+    expect(screen.queryByLabelText("how Claude sessions authenticate")).toBeNull();
+    expect(within(screen.getByTestId("provider-list")).getByRole("button", {name:"Codex"}).getAttribute("aria-current")).toBe("page");
+    expect(controller.readMachineProviders).toHaveBeenCalledTimes(1);
+  });
+
+  it("can switch away from a provider deep link and follows later route requests", async () => {
+    const store=seed(); const controller=withProviders();
+    const view=renderProviders(store,controller);
+    await screen.findByLabelText("how Claude sessions authenticate");
+    await userEvent.click(within(screen.getByTestId("provider-list")).getByRole("button", {name:"Codex"}));
+    await screen.findByLabelText("how Codex sessions authenticate");
+    view.rerender(<AppProvider value={{store,controller}}><MachineSettingsPage route={{page:"machine",machineId:"m-1",machineName:"Studio",section:"providers",vendor:"gemini",nonce:2}} /></AppProvider>);
+    expect(await screen.findByLabelText("how Gemini sessions authenticate")).toBeTruthy();
+  });
+
+  it("shows one owner with full access in local workspace permissions without calling the relay", async () => {
+    const store=seed({remote:false}); store.getState().setName("Local Owner");
+    const controller=stubController();
+    renderModal(store,controller);
+    await userEvent.click(within(screen.getByLabelText("machine settings sections")).getByRole("button",{name:"Permissions"}));
+    const people=screen.getByRole("list",{name:"People"});
+    expect(within(people).getAllByRole("listitem")).toHaveLength(1);
+    expect(people.textContent).toContain("Local Owner");
+    expect(people.textContent).toContain("Owner");
+    expect(people.textContent).toContain("Full access");
+    expect(screen.queryByLabelText("Share this machine")).toBeNull();
   });
 
   it("offers only OAuth/setup-token login and Base URL plus API key", async () => {

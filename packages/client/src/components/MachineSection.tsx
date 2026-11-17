@@ -112,7 +112,7 @@ export function useMachineSessionsPending(
  * right-click. It is gone (design 2026-08-30) and the *name* is a button now, because the two were
  * answering the same question badly: a machine's settings are a place, and a place is reached by
  * pressing the thing that names it, not by finding a glyph that appears on hover and choosing an
- * item from a list. `openMachineSettings` opens the Machine settings dialog on General, which carries the folders.
+ * item from a list. `openMachineSettings` opens the Machine settings dialog on General, which carries the machine identity.
  *
  * This is also what keeps the removal honest. The `⋯` came back once (#529) because right-click
  * alone left ordering, horizon and settings **unreachable** on touch and unannounced to a screen

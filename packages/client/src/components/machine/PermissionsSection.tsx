@@ -12,6 +12,7 @@ import {
 } from "../../relay/permissions.js";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { UserCard } from "../UserCard.js";
+import { Avatar } from "../Avatar.js";
 import { RELAY_OFFLINE_TOOLTIP, useRelayOffline } from "../relayOffline.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 import { Switch } from "../ui/switch.js";
@@ -49,6 +50,8 @@ export function PermissionsSection({
 }) {
   const t = useT();
   const server = useSessionState(selectActiveServer);
+  const localName = useSessionState((s) => s.name);
+  const localUserId = useSessionState((s) => s.userId);
   const [permissions, setPermissions] = useState<MachinePermissions>();
   const [notOwner, setNotOwner] = useState(false);
   const [error, setError] = useState<string>();
@@ -107,7 +110,18 @@ export function PermissionsSection({
   }
 
   if (!server) {
-    return <p className="text-sm text-muted-foreground">{t("machine.permissions.localOnly")}</p>;
+    return <section className="grid gap-3" data-local-machine-permissions>
+      <p className="text-sm text-muted-foreground">{t("machine.permissions.localOwnerLead")}</p>
+      <h3 className={SECTION_LABEL}>{t("machine.permissions.peopleHeading")}</h3>
+      <ul aria-label={t("machine.permissions.peopleHeading")} className="grid gap-1">
+        <li className="flex min-w-0 items-center gap-3 rounded-md bg-accent p-3">
+          <Avatar userId={localUserId} name={localName} size={32} />
+          <span className="min-w-0 flex-1 truncate text-sm">{localName}</span>
+          <span className="shrink-0 text-xs font-medium">{t("machine.permissions.roleOwner")}</span>
+          <span className="text-xs text-muted-foreground">{t("machine.permissions.fullAccess")}</span>
+        </li>
+      </ul>
+    </section>;
   }
   if (notOwner) {
     return <p className="text-sm text-muted-foreground">{t("machine.permissions.notOwner")}</p>;

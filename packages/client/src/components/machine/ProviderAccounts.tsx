@@ -52,7 +52,7 @@ export function ProviderAccounts({ machineId, machineName, vendor }: {
   const errorText = current?.error instanceof ProviderAccountRequestError
     ? t(current.error.code === "forbidden" ? `${prefix}ownerOnly` : current.error.code === "timeout" ? `${prefix}errorTimeout` : `${prefix}errorDisconnected`)
     : current?.error === undefined ? undefined : String(current.error instanceof Error ? current.error.message : current.error);
-  return <section aria-label={t(`${prefix}title`)} className="flex flex-col gap-3 rounded-md border border-border p-3">
+  return <section aria-label={t(`${prefix}title`)} className="flex min-w-0 flex-col gap-3 rounded-md border border-border p-3 [&_button]:h-auto [&_button]:min-h-7 [&_button]:max-w-full [&_button]:whitespace-normal [&_button]:py-1">
     <h3 className={SECTION_LABEL}>{t(`${prefix}title`)}</h3>
     <p className="text-xs text-muted-foreground">{t(`${prefix}hint`)}</p>
     <div className="flex flex-wrap items-center gap-2">
@@ -86,7 +86,7 @@ export function ProviderAccounts({ machineId, machineName, vendor }: {
         </div>
       </article>;
     })}
-    {snapshot && <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); const value = name.trim(); if (value && !busy) void run(() => controller.createMachineProviderAccount!(machineId, vendor, value)); }}>
+    {snapshot && <form className="flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); const value = name.trim(); if (value && !busy) void run(() => controller.createMachineProviderAccount!(machineId, vendor, value)); }}>
       <Input aria-label={t(`${prefix}name`)} placeholder={t(`${prefix}name`)} maxLength={64} value={name} disabled={busy} onChange={(event) => setName(event.target.value)} />
       <Button type="submit" variant="outline" size="sm" disabled={busy || !name.trim()}>{t(`${prefix}create`)}</Button>
     </form>}
