@@ -32,8 +32,10 @@ function mount(events: SeedTranscriptEvent[], options: { store?: boolean } = {})
   return render(<AppProvider value={{ store, controller }}>{thread}</AppProvider>);
 }
 
-const open = (container: HTMLElement, name: string) =>
-  fireEvent.click(container.querySelector<HTMLButtonElement>(`[data-tool-call="${name}"] button[aria-expanded]`)!);
+const open = (container: HTMLElement, name: string) => {
+  for (const group of container.querySelectorAll('[data-tool-run] > button[aria-expanded="false"]')) fireEvent.click(group);
+  for (const button of container.querySelectorAll('[data-tool-call="' + name + '"] button[aria-expanded="false"]')) fireEvent.click(button);
+};
 
 const editCall = (patch?: unknown): SeedTranscriptEvent[] => [
   { kind: "user_message", data: { text: "go" } },
@@ -47,8 +49,9 @@ describe("the tool row's diffs", () => {
   it("draws an inline diff in place of the Edit's raw input", () => {
     const { container } = mount(editCall());
     open(container, "Edit");
-    const card = container.querySelector("[data-tool-card]")!;
-    expect(card.querySelector("[data-tool-diff]")).not.toBeNull();
+    const card = container.querySelector("[data-tool-diff]")!;
+    expect(container.querySelector("[data-tool-diff]")).not.toBeNull();
+    expect(container.querySelector("[data-tool-card]")).toBeNull();
     expect([...card.querySelectorAll("[data-diff-line]")].map((r) => r.getAttribute("data-diff-line"))).toEqual(["del", "add"]);
     // The JSON it replaces is gone.
     expect(card.querySelector('[aria-label="Input"]')).toBeNull();
@@ -58,7 +61,7 @@ describe("the tool row's diffs", () => {
   it("uses the adapter's patch for real line numbers when the result carries one", () => {
     const { container } = mount(editCall([{ oldStart: 41, oldLines: 1, newStart: 41, newLines: 1, lines: ["-let a = 1;", "+let a = 2;"] }]));
     open(container, "Edit");
-    const rows = [...container.querySelectorAll("[data-tool-card] [data-diff-line]")].map((r) => r.textContent);
+    const rows = [...container.querySelectorAll("[data-tool-diff] [data-diff-line]")].map((r) => r.textContent);
     expect(rows[0]).toMatch(/^41/);
     expect(rows[1]).toMatch(/^41/);
   });
@@ -68,7 +71,7 @@ describe("the tool row's diffs", () => {
     const button = container.querySelector<HTMLElement>("[data-tool-open-diff]")!;
     expect(button.getAttribute("aria-label")).toBe("Open diff in the right panel");
     fireEvent.click(button);
-    expect(openReview).toHaveBeenCalledWith(SESSION, { kind: "tool", toolCallId: "e1" });
+    expect(openReview).toHaveBeenCalledWith(SESSION, { kind: "tool", toolCallId: "e1" }, "/repo/src/a.ts");
     expect(container.querySelector("[data-tool-card]")).toBeNull();
     expect(container.querySelector('[data-tool-header-actions] [data-diff-counts="+1 -1"]')).not.toBeNull();
   });
@@ -81,7 +84,7 @@ describe("the tool row's diffs", () => {
       { kind: "tool_result", data: { toolCallId: "c1", output: "ok" } },
     ]);
     open(container, "apply_patch");
-    const files = container.querySelectorAll("[data-tool-diff] > div");
+    const files = container.querySelectorAll("[data-tool-file-row]");
     expect(files).toHaveLength(2);
     expect(files[0]!.textContent).toContain("new.rs");
     expect(files[1]!.querySelector("[data-diff-counts]")!.getAttribute("data-diff-counts")).toBe("+1 -1");
@@ -91,7 +94,7 @@ describe("the tool row's diffs", () => {
     const { container } = mount(editCall(), { store: false });
     expect(container.querySelector("[data-tool-open-diff]")).toBeNull();
     open(container, "Edit");
-    expect(container.querySelectorAll("[data-tool-card] [data-diff-line]")).toHaveLength(2);
+    expect(container.querySelectorAll("[data-tool-diff] [data-diff-line]")).toHaveLength(2);
   });
 
   it("falls back to the raw input when the call has nothing readable as a diff", () => {
@@ -114,11 +117,11 @@ describe("the tool row's diffs", () => {
       { kind: "tool_result", data: { toolCallId: "x", output: "ok" } },
     ]);
     open(container, "Edit");
-    const card = container.querySelector("[data-tool-card]")!;
+    const card = container.querySelector("[data-tool-diff]")!;
     expect(card.textContent).toContain("P");
     expect(card.textContent).not.toContain("child.ts");
     fireEvent.click(container.querySelector("[data-tool-open-diff]")!);
-    expect(openReview).toHaveBeenCalledWith(SESSION, { kind: "tool", toolCallId: "x" });
+    expect(openReview).toHaveBeenCalledWith(SESSION, { kind: "tool", toolCallId: "x" }, "/repo/parent.ts");
   });
 
   it("names the file for a Codex fileChange, whose card names none, and says when a deletion has no lines", () => {
@@ -129,21 +132,21 @@ describe("the tool row's diffs", () => {
     ]);
     open(container, "fileChange");
     const file = container.querySelector('[data-tool-diff-file="/repo/gone.rs"]')!;
-    expect(file.textContent).toContain("gone.rs");
-    expect(file.textContent).toContain("deleted");
+    expect(container.querySelector("[data-tool-file-row]")?.textContent).toContain("Deletedgone.rs");
     expect(file.textContent).toContain("No line changes.");
   });
 
-  it("keeps a Write's whole input beside its diff", () => {
+  it("shows a Write as its diff without duplicate input or output sections", () => {
     const { container } = mount([
       { kind: "user_message", data: { text: "go" } },
       { kind: "tool_call", data: { toolCallId: "w1", name: "Write", input: { file_path: "/repo/a.ts", content: "one\ntwo\nthree" } } },
       { kind: "tool_result", data: { toolCallId: "w1", output: "ok", isError: false, patch: [{ oldStart: 2, oldLines: 1, newStart: 2, newLines: 1, lines: ["-2", "+two"] }] } },
     ]);
     open(container, "Write");
-    const card = container.querySelector("[data-tool-card]")!;
-    expect(card.querySelector('[aria-label="Input"]')?.textContent).toContain("three");
-    expect(card.querySelectorAll("[data-tool-diff] [data-diff-line]")).toHaveLength(2);
+    const card = container.querySelector("[data-tool-diff]")!;
+    expect(container.querySelector("[data-tool-input]")).toBeNull();
+    expect(container.querySelector("[data-tool-result]")).toBeNull();
+    expect(card.querySelectorAll("[data-diff-line]")).toHaveLength(2);
   });
 
   it("with no store, reads an overwrite from the row's own result rather than as a new file", () => {

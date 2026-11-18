@@ -1111,6 +1111,12 @@ CADRE's own writable sessions use separate app-server processes. The panel repor
 the CLI's error, including when an older CLI does not support managed daemons. A timeout means
 completion is unknown and the daemon may still be restarting.
 
+### Inspecting tool activity
+
+Expand a tool activity summary to see what ran. File changes appear one per row, labeled
+**Created**, **Edited**, or **Deleted**. Rows show the filename; hover over it for the full path.
+Expand a file row to see its diff directly. Each file opens and closes independently.
+
 ### Browsing past chats
 
 The chat list shows **All time** by default, ordered by recent activity. In the machine

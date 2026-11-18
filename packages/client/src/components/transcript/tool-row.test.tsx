@@ -212,8 +212,9 @@ describe("a tool row", () => {
       ...events.map((event, index) => evt(index, event.kind, event.data)),
       result(events.length, "codex-raw", "Patch and tests passed."),
     ]));
-    expect(header(container, "exec").title).toBe("Edited src/a.ts");
+    expect(header(container, "exec").title).toBe("");
     fireEvent.click(header(container, "exec"));
+    fireEvent.click(header(container, "exec_command"));
     expect(container.querySelector("[data-tool-card]")?.textContent).toContain(script);
     expect(container.querySelector("[data-tool-combined-output]")?.textContent).toContain("Patch and tests passed.");
   });
@@ -224,10 +225,11 @@ describe("a tool row", () => {
       result(1, "wrapped", "patch applied; tests passed"),
     ]));
     const button = header(container, "exec");
-    expect(button.title).toBe("Edited src/a.ts");
+    expect(button.title).toBe("");
     expect(button.textContent).not.toContain("Used exec");
     expect(container.querySelector("[data-codex-batch]")?.querySelectorAll("[data-tool-activity]")).toHaveLength(2);
     fireEvent.click(button);
+    fireEvent.click(header(container, "exec_command"));
     expect(container.querySelector("[data-tool-card]")?.textContent).toContain(script);
     expect(container.querySelector("[data-tool-combined-output]")?.textContent).toContain("patch applied; tests passed");
     expect(container.querySelector("[data-tool-card] a")).toBeNull();
@@ -239,7 +241,7 @@ describe("a tool row", () => {
     const { container } = mount([
       evt(0, "tool_call", { toolCallId: "wrapped", name: "exec", input: script }), result(1, "wrapped", "applied"),
     ], [extension]);
-    fireEvent.click(header(container, "exec"));
+    fireEvent.click(header(container, "apply_patch"));
     expect(container.querySelector("[data-tool-card]")?.textContent).toContain(script);
     expect(container.querySelector("[data-tool-card]")?.textContent).toContain("Extra view");
   });

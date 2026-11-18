@@ -175,6 +175,12 @@ remote machines. File mode keeps directories available for navigation but only r
 
 ## Tool rows
 
+Recognized file edits render one expandable row per file. The row names only the filename,
+with the complete path in a tooltip, and says Created, Edited, or Deleted. Expanding it shows
+the file diff directly, without a surrounding tool card, raw tool-name heading, or Output
+section. Each file expands independently; failed edits retain their error text. Unsupported
+edit payloads keep the generic tool card so their input remains available.
+
 A tool call in the chat is one quiet line: an icon for the kind of tool, a past-tense verb, and the
 command, path or query it acted on (`Ran cargo test`, `Read …/src/App.tsx`, `Called github.search`).
 While the call is running, a spinner replaces the icon and the verb is present tense. Clicking the

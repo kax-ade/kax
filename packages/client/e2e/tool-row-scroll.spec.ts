@@ -76,7 +76,7 @@ test("a closed tool row has no scroll container either", async ({ page }) => {
 
 test("an inline diff in a tool card scrolls sideways at most, never vertically", async ({ page }) => {
   await gotoScenario(page, "buddy-tool-inline-diff-dark");
-  const diff = page.locator("[data-tool-card] [data-diff-block]").first();
+  const diff = page.locator("[data-tool-diff] [data-diff-block]").first();
   await expect(diff).toBeVisible();
   // A diff is code: it keeps its sideways scroll for a line wider than the block (see DiffBlock.tsx),
   // but `overflow-x: auto` alone would compute `overflow-y: auto` and catch the wheel.

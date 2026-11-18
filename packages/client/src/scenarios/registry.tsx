@@ -2242,7 +2242,7 @@ function ScenarioToolRows({
     const poll = (): void => {
       if (cancelled) return;
       const rows = [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[aria-expanded]")];
-      const wanted = rows.filter((row) => openTargets.some((fragment) => row.title.includes(fragment)));
+      const wanted = rows.filter((row) => openTargets.some((fragment) => (row.title + row.textContent + row.querySelector("[data-tooltip-label]")?.getAttribute("data-tooltip-label")).includes(fragment)));
       if (wanted.length >= openTargets.length) {
         for (const row of wanted) if (row.getAttribute("aria-expanded") === "false") row.click();
         requestAnimationFrame(() => { if (!cancelled) setReady(true); });
@@ -3186,7 +3186,7 @@ function WorkbenchBoot({
         const round = rounds[rounds.length - 1];
         if (round?.getAttribute("aria-expanded") === "false") round.click();
         const row = (): HTMLButtonElement | undefined =>
-          [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[aria-expanded]")].find((b) => b.title.includes(openToolDiff.title));
+          [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[aria-expanded]")].find((b) => (b.title + b.textContent + b.querySelector("[data-tooltip-label]")?.getAttribute("data-tooltip-label")).includes(openToolDiff.title));
         await until("the round's work never showed", () => document.querySelector("[data-tool-run], [data-tool-call]") !== null);
         if (!row()) {
           for (const group of document.querySelectorAll<HTMLButtonElement>("[data-tool-run] > button[aria-expanded='false']")) group.click();
@@ -12817,6 +12817,28 @@ export const SCENARIOS: Scenario[] = [
         controller,
         <ScenarioToolRows sessionId={sessionId} openTargets={["$outDir", "pip install openai", "generate.py"]} />,
       );
+    },
+  },
+  {
+    id: "tool-file-details",
+    title: "Tool file details",
+    description: "Separate file rows with create/edit/delete labels and inline diffs.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const changes = [
+        { path: "/workspace/client/src/App.tsx", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-export const title = 'Old';\n+export const title = 'New';" },
+        { path: "C:\\workspace\\client\\src\\new.ts", kind: { type: "add" }, diff: "+export const enabled = true;" },
+        { path: "/workspace/client/src/gone.ts", kind: { type: "delete" }, diff: "-export const legacy = true;" },
+      ];
+      const sessionId = seedActiveTranscript(store, "session-tool-files", [
+        { kind: "user_message", data: { text: "Update the files and check the result." } },
+        { kind: "tool_call", data: { toolCallId: "files", name: "fileChange", input: { changes } } },
+        { kind: "tool_result", data: { toolCallId: "files", output: "completed", changes } },
+        { kind: "tool_call", data: { toolCallId: "check", name: "Bash", input: { command: "git status --short" } } },
+        { kind: "tool_result", data: { toolCallId: "check", output: "3 files changed" } },
+        { kind: "assistant_text", data: { text: "The files are updated." } },
+      ], { vendor: "codex" });
+      return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} />);
     },
   },
   {
