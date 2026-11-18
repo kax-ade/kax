@@ -4,13 +4,9 @@
  *
  * # Two shells, one body
  *
- * - **Wide** (a panel of its own, at or above `SUMMARY_CARD_BREAKPOINT_PX`): pinned in the panel's
- *   top-right corner below the header, **floating over the margin beside the text column**. The
- *   column is centred on the pane and knows nothing about the card — it neither narrows nor shifts
- *   to make room, which is the owner's correction of 2026-10-01: "the chat should be in the middle
- *   and do not consider the width of the panel. the panel should be like a floating panel". The
- *   breakpoint is derived from that margin, so where the card pins it has 300px of empty space to
- *   sit in. Open by default, closable from its own ✕ or the header toggle.
+ * - **Wide**: beside the full text column. Intermediate panes center the conversation and card
+ *   together; wider panes center the conversation alone and float the card in the right margin.
+ *   Both are open by default and closable without moving the conversation.
  * - **Narrow** (a smaller panel, or one of several): a popover from the header's toggle, laid over
  *   the transcript. Closed by default; Esc, the toggle or a click outside closes it. The popover
  *   primitive owns dismissal and focus: focus moves into the card when the toggle opened it, and
@@ -85,19 +81,8 @@ import { Tooltip } from "../ui/tooltip.js";
 /** The testid every shell of the card carries, for the e2e specs and the scenarios. */
 export const SUMMARY_CARD_TESTID = "summary-card";
 
-/*
-  **There is no `summaryReserveStyle` any more, and its absence is the design** (owner, 2026-10-01:
-  "the chat should be in the middle and do not consider the width of the panel. the panel should be
-  like a floating panel"). It published `--summary-card-reserve` so the transcript's scroll box could
-  hold a gutter open for the card, which is what made the text sit off-centre.
-
-  The card floats over the margin beside a column centred on the pane, so **nothing in the column's
-  geometry mentions the card** - not its width, not whether it is open, not the panel's mode. Closing
-  the card cannot move a line of text, by construction rather than by a rule that has to keep being
-  right, which is why there is no function left to keep honest. A future change that wants the column
-  to make room for the card has to reintroduce this deliberately, and `e2e/transcript-rounds.spec.ts`
-  asserts the two margins are equal precisely so that it does not happen by accident.
-*/
+/* Column geometry belongs to the panel's data-summary-layout, not the card's open state.
+   Both pinned arrangements retain their placement when the reader closes the card. */
 
 // ---------------------------------------------------------------------------------------------
 // The popover's root and the header toggle
@@ -238,7 +223,7 @@ export function SummaryCard(props: SummaryCardProps) {
         aria-label={t("summary.card.aria")}
         className={cn(
           CARD_SURFACE,
-          "absolute right-3 top-3 z-20 max-h-[calc(100%-1.5rem)] w-72",
+          "absolute top-3 z-20 max-h-[calc(100%-1.5rem)] w-72 [right:var(--summary-card-right,0.75rem)]",
         )}
       >
         <SummaryBody

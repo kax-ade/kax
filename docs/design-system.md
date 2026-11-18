@@ -119,28 +119,23 @@ The rules:
 - **Hit targets:** an icon-only control must be at least 24px. Use `HIT_TARGET_24` when the glyph
   is smaller.
 - **Chat measure:** `--chat-measure` (`50rem`) is the widest the chat's text column runs. The
-  transcript's scroll box centres it - `pl-[max(1rem,calc((100% - var(--chat-measure) - var(--summary-card-reserve,0px))/2))]`
-  and the mirror of it on the right - so a wide pane spends its extra pixels on margin, and no line
-  runs past the measure. In rem, so it follows the type size. Same token class as `--tab-max-width`
+  transcript's scroll box uses `chat-column` to place it within the pane. The grouped Summary
+  layout reserves the card and gap on the right; the centered layout uses equal margins.
+  No line runs past the measure. In rem, so it follows the type size. Same token class as `--tab-max-width`
   below. The geometry is one class, `chat-column` in `styles.css`, and the session composer's dock
   takes it too (with `chat-dock`, which leaves room for the round rail when the transcript shows
   one), so the input box has the same left and right edges as the text above it (#1085);
   `e2e/composer-column.spec.ts` measures both.
-- **Summary card breakpoint:** a chat panel at least `SUMMARY_CARD_BREAKPOINT_PX` (1448px) wide,
-  with no other chat panel on screen, pins the Summary card (18rem, `w-72`) in the panel's top-right
-  corner, **floating over the margin beside the centred text column** (owner, 2026-10-01: "the chat
-  should be in the middle and do not consider the width of the panel. the panel should be like a
-  floating panel"). The text column is `--chat-measure` wide and centred on the pane; it holds no
-  gutter for the card, so **nothing about the column depends on the card** — not its width, not
-  whether it is open, not which mode the panel is in. Closing the card therefore cannot move a line
-  of text, by construction rather than by a rule that has to keep being right.
-  The breakpoint is derived from the margin that centring leaves: the column needs 800px, and each
-  side needs the card (288px) plus its 12px inset and 24px of air, so the card pins from
-  `800 + 2 × 324 = 1448`. Below that there is no room beside the text and the card is a popover
-  instead — which is what the old 1100 broke, since the margin at 1100px is only 182px - and what 1384 would now break, at 292px.
-  The width is measured on the panel with a `ResizeObserver`, never on the window. The constants are
-  in `components/summary/summaryModel.ts`; `e2e/chat-measure.spec.ts` holds the column's geometry and
-  `e2e/composer-column.spec.ts` that the composer's card shares its edges.
+- **Summary card layout:** with one chat visible, pin the 18rem Summary card from 1144px of
+  chat-panel width: the 50rem conversation, 1.5rem gap, card, and 1rem outer margins fit as a
+  centered group. From 1448px the right margin alone fits the card, its 0.75rem inset and gap;
+  center the conversation on the pane and float the card on the right, leaving the left blank.
+  Below 1144px, or with multiple chats visible, use the header popover. Closing a pinned card
+  preserves the column's position and width. `summaryModel.ts` owns the two width thresholds;
+  `chat-column` aligns transcript and composer in each arrangement.
+- **Reference group breakpoint:** in Buddy mode, files, reviews and other reference editors sit
+  beside the chat from 1200px of editor-area width. Below that they stack above it. Measure the
+  editor area, not the chat group, so changing orientation cannot retrigger its own breakpoint.
 - **Tab width:** an editor tab grows to fit its label up to `--tab-max-width` (15rem, `max-w-tab`)
   and ellipsizes past it, so one long session title cannot push the other tabs out of the strip.
   The full title stays in the tab's accessible name and hover. Themes do not change it.

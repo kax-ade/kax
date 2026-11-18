@@ -28,7 +28,7 @@ for (const width of [900, 1280]) {
 }
 
 test("on a wide window the two still split side by side", async ({ page }) => {
-  await page.setViewportSize({ width: 1900, height: 800 });
+  await page.setViewportSize({ width: 1600, height: 800 });
   await gotoScenario(page, "buddy-split");
   await expect.poll(async () => (await groups(page)).map((g) => g.chat)).toEqual([true, false]);
   const [left, right] = await groups(page);
