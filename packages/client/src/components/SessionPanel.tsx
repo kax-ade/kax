@@ -1699,6 +1699,7 @@ export function SessionPanel({
     <SummaryPopoverRoot state={summary}>
     <div
       ref={setPanelElement}
+      data-summary-layout={summary.layout}
       {...{ [PROMPT_SCOPE_ATTR]: sessionId }}
       className="flex h-full min-w-0 flex-col bg-background"
       /*
@@ -2049,8 +2050,7 @@ export function SessionPanel({
           It used to be nothing: every one of these was full-bleed in the pane less 8px, so in a wide
           pane the input box ran 250px past the text on the left and 570px on the right.
 
-          No reserve here either: the column this dock aligns to is centred on the pane, and the
-          Summary card floats over the margin beside it. `--chat-dock-scrollbar` is the transcript's
+          The dock follows the same grouped or centered placement as the transcript. `--chat-dock-scrollbar` is the transcript's
           classic scrollbar, which comes out of its column and not out of this one
           (`useTranscriptGutter`).
         */}

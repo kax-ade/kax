@@ -41,47 +41,21 @@
     border-width: min(var(--surface-border-width), 1px);
   }
 
-  /*
-    **The chat's text column: one declaration, so the transcript and the composer cannot disagree
-    about where it is.**
-
-    `--chat-measure` wide at most (`50rem`), **centred in the pane**. `1rem` is the floor, which is
-    what a narrow pane gets; the `> *` cap is what keeps a line inside the measure when the floor
-    applies and the box is wider than the measure.
-
-    **The Summary card is not part of this arithmetic any more** (owner, 2026-10-01: "the chat should
-    be in the middle and do not consider the width of the panel. the panel should be like a floating
-    panel"). It used to reserve a gutter on the right - `--summary-card-reserve`, set by the panel's
-    *mode* - which held the column off the card by narrowing it and pushing it left. That is exactly
-    the defect the owner reported: the text was visibly off-centre, and in a wide pane the whole
-    column sat left of the pane's centre to make room for a card that could have floated instead.
-
-    The card floats over the transcript now, and the column centres on the *pane*. `summaryModel.ts`
-    derives the breakpoint from that: the card pins only where the margin either side of the centred
-    column is wide enough to hold it, so at every width the card is pinned it clears the text rather
-    than sitting on it. Below that it is a popover.
-
-    **Why a class rather than the same two utilities in two files.** The transcript's scroll box
-    carried this pair of `pl-[…]`/`pr-[…]` arbitrary values on its own and the composer carried none
-    at all: its card was full-bleed in the pane, so the input box's edges sat hundreds of pixels
-    outside the text column above it (#1085). A second copy of the expression would have been the
-    same defect waiting for the next edit to one of the two, so both read this and the geometry is
-    stated once — the transcript's scroll box and the composer's dock.
-
-    **Its two users need it for different reasons, and both are load-bearing.** The scroll box cannot
-    use a wrapper or margins: a marker has to stay a direct child of it or scroll restore and
-    stay-at-the-end both stop working (`scroll-anchor.ts`), and padding costs nothing. The dock is
-    the opposite - a plain block whose children should be the column - so the padding is what puts
-    them there. A child that insets itself keeps its own inset, so the dock's children carry no side
-    margins of their own any more, and the composer's root pads only top and bottom: its card *is*
-    the column, edge to edge.
-
-    Both sides are the same expression now, which is the point: a rule between two days is centred on
-    this box's content box (the column), and the column is centred on the pane.
-  */
+  /* The transcript and dock share the same column. Intermediate widths center the
+     conversation plus Summary card as a group; wide panes center the conversation alone.
+     Reserve by layout rather than open state, so closing the card never moves the text. */
+  [data-summary-layout] {
+    --summary-card-reserve: 0px;
+    --summary-card-right: 0.75rem;
+  }
+  [data-summary-layout="grouped"] {
+    --summary-card-reserve: 19.5rem;
+    --summary-card-right: max(1rem, calc((100% - var(--chat-measure) - 19.5rem) / 2));
+  }
   .chat-column {
-    padding-left: max(1rem, calc((100% - var(--chat-measure) - var(--chat-column-rail, 0px)) / 2));
-    padding-right: max(1rem, calc((100% - var(--chat-measure) - var(--chat-column-rail, 0px)) / 2));
+    --chat-column-margin: max(1rem, calc((100% - var(--chat-measure) - var(--chat-column-rail, 0px) - var(--summary-card-reserve, 0px)) / 2));
+    padding-left: var(--chat-column-margin);
+    padding-right: calc(var(--chat-column-margin) + var(--summary-card-reserve, 0px));
   }
   .chat-column > * {
     max-width: var(--chat-measure);
@@ -101,7 +75,7 @@
   */
   .chat-dock {
     padding-left: calc(
-      max(1rem, calc((100% - var(--chat-measure) - var(--chat-column-rail, 0px)) / 2)) + var(--chat-dock-lead, 0px)
+      var(--chat-column-margin) + var(--chat-dock-lead, 0px)
     );
   }
   :has([data-round-nav-inline]) ~ .chat-dock {
@@ -122,8 +96,7 @@
   */
   .chat-dock {
     padding-right: calc(
-      max(1rem, calc((100% - var(--chat-measure) - var(--chat-column-rail, 0px) - var(--summary-card-reserve, 0px)) / 2)) +
-        var(--chat-dock-scrollbar, 0px)
+      var(--chat-column-margin) + var(--summary-card-reserve, 0px) + var(--chat-dock-scrollbar, 0px)
     );
   }
 }
