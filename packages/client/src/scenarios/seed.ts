@@ -446,7 +446,7 @@ export function toolSummaryTranscript(secondsIn = 60): SeedTranscriptEvent[] {
     ...read("packages/relay/README.md", secondsIn - 40), ...grep("TODO\\(reconnect\\)", secondsIn - 42),
     ...agent("Check the docs mention the order", secondsIn - 44),
     say("Checking the published notes.", secondsIn - 45),
-    // A thought ahead of the calls makes it the group's label, with the summary drawn after it.
+    // Live reasoning sits with the calls that follow it.
     { kind: "agent_thought_chunk", data: { text: "Weighing whether the release notes and the migration guide both need the new reconnect order spelled out" }, ts: ago(secondsIn - 45) },
     ...bash("git log -1 --format=%s", secondsIn - 45), ...bash("git tag --contains HEAD", secondsIn - 45),
     ...edit("docs/migration.md", secondsIn - 45), ...read("docs/release-notes.md", secondsIn - 45),
@@ -459,11 +459,8 @@ export function toolSummaryTranscript(secondsIn = 60): SeedTranscriptEvent[] {
 }
 
 /**
- * A tool group whose header carries the agent's latest thinking instead of "Ran N commands" (#1029),
- * for either vendor: Codex's reasoning summaries arrive as `thinking` statuses led by a bold title,
- * Claude's thinking as `agent_thought_chunk`s. Two finished groups and one still running, so the shot
- * shows the header both as the turn goes and once it is done — plus a group with no thinking at all,
- * which falls back to the count.
+ * A live round with several tool groups. Codex's reasoning summaries arrive as `thinking`
+ * statuses, and Claude's thinking arrives as `agent_thought_chunk`s.
  */
 export function toolThinkingTranscript(vendor: "codex" | "claude", secondsIn = 30): SeedTranscriptEvent[] {
   const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString();

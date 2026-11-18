@@ -61,7 +61,7 @@ import { captureContentAnchor, contentAnchorDrift, type ContentAnchor } from "./
 import { evidenceComposers, type EvidenceComposerRegistration } from "../../evidence/composer.js";
 import type { EvidenceScope } from "../../evidence/schema.js";
 import { ToolRun } from "./ToolRun.js";
-import { summarizeRun, thinkingHeadline } from "./tool-kind.js";
+import { summarizeRun } from "./tool-kind.js";
 import { MessageActions, messageText } from "./MessageActions.js";
 import { ViewerProvider, useViewer, type ViewerIdentity } from "./viewer.js";
 import { FileLinkProvider } from "./fileLinks.js";
@@ -930,7 +930,7 @@ function AssistantMessage() {
   const tr = useT();
   const id = useAuiState(selectMessageId);
   const content = useAuiState(selectMessageContent);
-  const { expanded, tailMessageId, closingMessageId, lastMessageId, details } = useRoundState();
+  const { expanded, tailMessageId, closingMessageId, lastMessageId, details, running } = useRoundState();
   const { sessionId } = useContext(WindowContext);
 
   /*
@@ -939,8 +939,8 @@ function AssistantMessage() {
     nothing owns one - see `tailOwnerIndex`.
   */
   const slots = useMemo(
-    () => planAgentRun(content, tailMessageId !== undefined && id === tailMessageId),
-    [content, id, tailMessageId],
+    () => planAgentRun(content, tailMessageId !== undefined && id === tailMessageId, running),
+    [content, id, running, tailMessageId],
   );
 
   /*
@@ -982,12 +982,9 @@ function AssistantMessage() {
               toolCallId={toolCallIdOf(first) ?? `${id}:${slot.indices[0] ?? 0}`}
               sessionId={sessionId}
               summary={summarizeRun(slot.indices.map((index) => content[index]))}
-              {...runLabel(slot.thoughts.map((index) => content[index]))}
               // The round's latest group: its message is the round's last, and nothing follows it in it.
               latest={position === lastSlot && id === lastMessageId}
             >
-              {/* The calls and the thinking between them, in the order they happened: the header shows
-                  the latest thought on one line, and opening the run shows every one in full. */}
               {slot.members.map((index) => (
                 <AssistantPart key={index} part={content[index]} partIndex={index} />
               ))}
@@ -1002,18 +999,6 @@ function AssistantMessage() {
       ) : null}
     </MessagePrimitive.Root>
   );
-}
-
-/**
- * The group header's label, from the latest thought in the run — Codex's behaviour, for both vendors
- * (#1029). Empty when the run carries no readable thinking, and the header then says "Ran N commands".
- */
-function runLabel(thoughts: readonly unknown[]): { label?: string } {
-  for (let at = thoughts.length - 1; at >= 0; at -= 1) {
-    const headline = thinkingHeadline((thoughts[at] as { data?: unknown } | undefined)?.data);
-    if (headline) return { label: headline.line };
-  }
-  return {};
 }
 
 /** Structural readers for the raw parts, matching the ones in `rounds.ts`. */

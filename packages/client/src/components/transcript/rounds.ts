@@ -213,13 +213,11 @@ export type RunSlot =
        *
        * Codex reasons between commands — reasoning, a command, reasoning, a command — and with the
        * thinking outside the run, every command was a run of one and "Ran commands" never formed.
-       * So a thinking part that leads into a call is folded in, and the run's header can show the
-       * latest of it in place of the count (#1029). `indices` stays the calls alone, which is what
+       * So a thinking part that leads into a call stays with it while the round is live.
+       * `indices` stays the calls alone, which is what
        * every count of tool uses wants.
        */
       readonly members: readonly number[];
-      /** The thinking parts among {@link members}, in order. The last is the header's. */
-      readonly thoughts: readonly number[];
     };
 
 /**
@@ -312,34 +310,36 @@ export function dataPartName(part: unknown): string | undefined {
  * round's last text may live in a *later* message, and a message that claimed a tail it does not own
  * would show its own last paragraph as the answer to the prompt.
  *
- * **A lone tool call is not a run.** Wrapping one line in a disclosure adds a click and hides
- * nothing, so grouping starts at two.
+ * A single call keeps the same run structure as a group, but only groups get a disclosure.
+ * Finished rounds skip thinking without breaking the groups it once sat inside.
  *
  * **Slots stay in document order**, which is why an always-visible part *breaks* a run rather than
  * being hoisted out of it. Hoisting would keep one group at the cost of moving a failure away from
  * the call it followed; two groups is the truthful shape.
  */
-export function planAgentRun(parts: readonly unknown[], ownsTail: boolean): readonly RunSlot[] {
+export function planAgentRun(parts: readonly unknown[], ownsTail: boolean, showThinking = true): readonly RunSlot[] {
   // Where the answer starts, not which part it is: it can be several paragraphs. `-1` means the
   // round ended on work and has no answer, which no index can equal.
   const tailStart = ownsTail ? (tailIndexOf(parts) ?? -1) : -1;
   const slots: RunSlot[] = [];
   let index = 0;
   while (index < parts.length) {
+    if (!showThinking && isThinking(parts[index])) {
+      index += 1;
+      continue;
+    }
     // A tool call is never the tail, so a run can be gathered without consulting `tailIndex`.
     if (isToolCall(parts[index]) || (isThinking(parts[index]) && leadsIntoCall(parts, index))) {
       const tools: string[] = [];
       const calls: number[] = [];
       const members: number[] = [];
-      const thoughts: number[] = [];
       while (index < parts.length && (isToolCall(parts[index]) || isThinking(parts[index]))) {
-        // Thinking after the run's last call joins it only while nothing else follows — that is the
-        // reasoning the agent is doing *now*, ahead of its next call, and it is what Codex shows in
-        // the header while a turn runs. Once an answer arrives after it, it is about the answer, and
-        // it is drawn on its own below the run.
-        if (isThinking(parts[index]) && !leadsIntoCall(parts, index) && !trailsToEnd(parts, index)) break;
         if (isThinking(parts[index])) {
-          thoughts.push(index);
+          if (!showThinking) {
+            index += 1;
+            continue;
+          }
+          if (!leadsIntoCall(parts, index) && !trailsToEnd(parts, index)) break;
         } else {
           const name = toolNameOf(parts[index]);
           if (name !== undefined && !tools.includes(name)) tools.push(name);
@@ -361,7 +361,7 @@ export function planAgentRun(parts: readonly unknown[], ownsTail: boolean): read
         `ToolRun` draws no header and no disclosure for a single call, which keeps the original
         argument intact. Found by an independent review pass.
       */
-      slots.push({ kind: "tool-run", indices: calls, tools, members, thoughts });
+      slots.push({ kind: "tool-run", indices: calls, tools, members });
       continue;
     }
     slots.push({
@@ -522,7 +522,7 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
    */
   let closingIndex: number | undefined;
   for (const [index, message] of agents.entries()) {
-    for (const slot of planAgentRun(message.content ?? [], index === tailIndex)) {
+    for (const slot of planAgentRun(message.content ?? [], index === tailIndex, false)) {
       closingIndex = index;
       if (slot.kind === "tool-run") {
         toolCalls += slot.indices.length;

@@ -8,7 +8,6 @@ import {
   isLongOutput,
   parseShellOutput,
   summarizeRun,
-  thinkingHeadline,
   toolOutcome,
 } from "./tool-kind.js";
 
@@ -339,28 +338,5 @@ describe("formatDuration and isLongOutput", () => {
     expect(isLongOutput("a\n".repeat(5))).toBe(false);
     expect(isLongOutput("a\n".repeat(20))).toBe(true);
     expect(isLongOutput("x".repeat(2000))).toBe(true);
-  });
-});
-
-describe("thinkingHeadline", () => {
-  const thought = (...segments: string[]) => ({ segments, startedAt: "", endedAt: "" });
-
-  it("takes the latest segment, and a Codex summary's bold title", () => {
-    expect(thinkingHeadline(thought("**Old**", "**Locating the runtime**\n\nDetail."))).toEqual({
-      line: "Locating the runtime",
-      full: "**Locating the runtime**\n\nDetail.",
-    });
-    expect(thinkingHeadline(thought("\n\nFirst real line\nsecond"))?.line).toBe("First real line");
-  });
-
-  it("removes markdown delimiters but keeps literal characters", () => {
-    expect(thinkingHeadline(thought("Checking `foo_bar` when n > 0 in C#"))?.line).toBe("Checking foo_bar when n > 0 in C#");
-    expect(thinkingHeadline(thought("## Plan: **wire** the __ack__"))?.line).toBe("Plan: wire the ack");
-  });
-
-  it("says nothing for an empty or unreadable thought, so the header falls back", () => {
-    expect(thinkingHeadline(thought("   ", ""))).toBeUndefined();
-    expect(thinkingHeadline(undefined)).toBeUndefined();
-    expect(thinkingHeadline({ segments: "nope" })).toBeUndefined();
   });
 });
