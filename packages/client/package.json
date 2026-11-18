@@ -109,7 +109,7 @@
     "monaco-editor": "npm:@codingame/monaco-vscode-editor-api@36.0.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
-    "react-i18next": "^17.1.11",
+    "react-i18next": "^18.0.1",
     "react-markdown": "^10.1.0",
     "rehype-katex": "^7.0.1",
     "remark-gfm": "^4.0.1",
