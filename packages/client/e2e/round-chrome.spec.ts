@@ -90,7 +90,7 @@ test.describe("round chrome", () => {
     await gotoScenario(page, "session-rounds");
     // Open every round, then every run inside them, so single-call and multi-call runs are both here.
     await openAll(page, '[data-round-header] button[aria-expanded="false"]');
-    await openAll(page, '[data-tool-run] > button[aria-expanded="false"]');
+    await openAll(page, '[data-tool-run] > button[data-tool-toggle="false"]');
 
     // Both shapes are on screen, or this asserts alignment over one kind of row: a lone call, drawn
     // bare with no group header (#1029), and a group of several under one.

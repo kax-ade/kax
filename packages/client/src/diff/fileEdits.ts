@@ -326,6 +326,13 @@ export function editsOfToolCall(
   return editsOfCall(call);
 }
 
+/** Match the Write diff's change kind without constructing a whole-file diff for a summary. */
+export function writeChangeKind(input: unknown, result?: Record<string, unknown>): "added" | "modified" {
+  if (isBinary(text(record(input)?.["content"]) ?? "")) return "added";
+  const output = text(result?.["output"]) ?? "";
+  return structuredPatch(result?.["patch"]) !== undefined || (/updated/i.test(output) && !/created/i.test(output)) ? "modified" : "added";
+}
+
 function claudeEdit(call: CallRecord, input: Record<string, unknown>, base: EditBase): ToolFileEdit[] {
   const path = text(input["file_path"]);
   if (!path) return [];
@@ -336,8 +343,7 @@ function claudeEdit(call: CallRecord, input: Record<string, unknown>, base: Edit
     if (patch) return [finish({ ...base, path, change: "modified", binary: false, hunks: patch })];
     // No patch: either the file was new, or the report predates the adapter carrying one. Claude
     // says which in the result's words, and "created" is the only one it uses for a new file.
-    const output = text(call.result?.["output"]) ?? "";
-    if (/updated/i.test(output) && !/created/i.test(output)) {
+    if (writeChangeKind(input, call.result) === "modified") {
       // An existing file, rewritten, and what it held before was not reported (an older event, or
       // a patch too large for the adapter to forward). Show what it holds now; count nothing.
       const lines = splitLines(content).map((line, i): DiffLine => ({ kind: "context", text: line, oldNo: i + 1, newNo: i + 1 }));
