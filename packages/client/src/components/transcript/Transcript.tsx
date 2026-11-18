@@ -2235,7 +2235,7 @@ export function TranscriptThread({
           text off-centre; it reads nothing about the card now, so opening or closing the card cannot
           move a line of text - by construction, rather than by a rule that has to keep being right.
         */
-        className="relative chat-column scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit py-2 text-sm [overflow-anchor:none]"
+        className="relative chat-column scrollbar-monaco flex-1 overflow-y-auto overflow-x-hidden bg-inherit pb-2 text-sm [overflow-anchor:none]"
       >
         {/*
           Inside the scroll box, above the messages, rather than a fixed strip over the transcript.
