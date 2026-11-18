@@ -52,7 +52,7 @@ import { sessionTitle } from "../session-list.js";
 import { buttonVariants } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { Popover, PopoverAnchor, PopoverContent } from "../ui/popover.js";
-import { MoreAgents, Overflow, Row, Section } from "./SectionKit.js";
+import { MoreAgents, Overflow, Row, Section, SectionGroup } from "./SectionKit.js";
 import { planProgress, type AgentBoard as AgentBoardData, type BoardPlanEntry, type ShellRow } from "../transcript/board.js";
 import { LoopControls, LoopFacts, type LoopHandlers } from "../transcript/AutomationSection.js";
 import { automationOf, type LoopRow } from "../transcript/automation.js";
@@ -455,8 +455,16 @@ function SummaryBody({
   if (servers.length > 0) {
     builtinSections.push({ kind: "builtin", id: "sources", order: SUMMARY_SECTION_ORDER.sources, node: <SourcesSection servers={servers} onOpen={onOpenMcp} /> });
   }
-  // Every contributed section after every built-in, per the owner's decided ordering rule.
-  const sections = withPluginSections(builtinSections, pluginSections);
+  const coreIds = new Set(["plan", "subagents", "outputs"]);
+  const core = builtinSections.filter((section) => coreIds.has(section.id));
+  const sections = withPluginSections([
+    ...builtinSections.filter((section) => !coreIds.has(section.id)),
+    { kind: "builtin", id: "core", order: SUMMARY_SECTION_ORDER.plan, node: (
+      <SectionGroup id="core" title={t("summary.core.groupTitle")}>
+        {core.map((section) => section.kind === "builtin" && <Fragment key={section.id}>{section.node}</Fragment>)}
+      </SectionGroup>
+    ) },
+  ], pluginSections.filter((section) => section.id !== "cadre.core:cadre.core.summary"));
 
   return (
     <div className="relative py-1.5 text-xs">

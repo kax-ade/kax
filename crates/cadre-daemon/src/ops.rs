@@ -391,6 +391,7 @@ pub struct MirrorParent {
     pub native_id: String,
     /// The parent's tool call that started this child, when the vendor records one.
     pub tool_call_id: Option<String>,
+    pub subagent_path: Option<String>,
 }
 
 /// `SpawnArgs` split into the binding (§2) and the adapter passthrough.
@@ -1470,6 +1471,7 @@ impl SessionManager {
                 // id on every emit, so the answer follows the roster rather than this moment's.
                 summary.parent_session_id = Some(parent.native_id.clone());
                 summary.parent_tool_call_id = parent.tool_call_id.clone();
+                summary.subagent_path = parent.subagent_path.clone();
             }
             if let Some(origin) = origin {
                 // `automated` is the *transcript's* claim. A conversation somebody took over is
@@ -5084,6 +5086,7 @@ impl SessionManager {
             updated_at: self.inner.with_state(|state| state.now()),
             parent_session_id: located.and_then(|loc| loc.parent_session_id.clone()),
             parent_tool_call_id: located.and_then(|loc| loc.parent_tool_call_id.clone()),
+            subagent_path: located.and_then(|loc| loc.subagent_path.clone()),
             // Stamped with the rules that produced it, so a later build with different rules can
             // tell this verdict is not its own. See `LOCATE_RULES`.
             rules: Some(cadre_daemon_support::mirror_entry::LOCATE_RULES),

@@ -88,6 +88,20 @@ pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
         // No sidecar names the parent's call; the join runs the other way, through `spawn_agent`'s
         // `{"agent_id": …}` output, which is this rollout's id.
         parent_tool_call_id: None,
+        subagent_path: is_subagent
+            .then(|| {
+                payload
+                    .get("agent_path")
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| {
+                        payload
+                            .pointer("/source/subagent/thread_spawn/agent_path")
+                            .and_then(serde_json::Value::as_str)
+                    })
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_owned)
+            })
+            .flatten(),
         spawn_source: origin.as_ref().map(|o| o.source.clone()),
         spawn_source_detail: origin.and_then(|o| o.detail),
     })

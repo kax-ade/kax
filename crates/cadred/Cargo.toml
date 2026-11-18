@@ -84,6 +84,7 @@ cadre-vcs = { path = "../cadre-vcs" }
 async-trait = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
+regex = "1"
 # `bindings::BindingUplinks::watch` — the filesystem watch on `bindings/` that makes an enrolment
 # under a running daemon bring its uplink up without a restart. Not a new dependency for this
 # workspace: `cadre-daemon-support` has watched vendor roots and worktrees with the same pin since

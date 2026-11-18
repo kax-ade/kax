@@ -519,6 +519,8 @@ export const SessionSummary = z.preprocess(withDerivedState, z.object({
    * Codex has no such record; its `spawn_agent` output names the child and that suffices.
    */
   parentToolCallId: z.string().min(1).optional(),
+  /** Codex's path to a named child, used when a spawn returns a task name instead of a thread ID. */
+  subagentPath: z.string().min(1).optional(),
   /**
    * What started this session — see {@link SessionSpawnSource}. Absent from a daemon older than the
    * field, and from any row it could not classify; a client renders nothing rather than a guess.

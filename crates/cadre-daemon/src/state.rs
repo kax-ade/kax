@@ -4139,6 +4139,7 @@ pub(crate) fn discovered_summary(
         done: None,
         parent_session_id: None,
         parent_tool_call_id: None,
+        subagent_path: None,
         // Stamped by `register_deferred_mirror_with_origin` from the transcript's metadata, before
         // the row is first emitted. Absent here means "nothing said", which is never hidden.
         spawn_source: None,
@@ -4205,6 +4206,7 @@ pub(crate) fn spawned_summary(
         done: None,
         parent_session_id: None,
         parent_tool_call_id: None,
+        subagent_path: None,
         // `start_managed` stamps what started it right after this, from the spawn's attribution.
         spawn_source: None,
         spawn_source_detail: None,

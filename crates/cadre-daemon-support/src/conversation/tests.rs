@@ -1578,6 +1578,7 @@ async fn upgrades_a_mirror_entry_table_written_before_the_subagent_columns() {
                 updated_at: "T1".into(),
                 parent_session_id: Some("s-parent".into()),
                 parent_tool_call_id: Some("toolu_1".into()),
+                subagent_path: None,
                 rules: Some(LOCATE_RULES),
                 spawn_source: Some("claude-sdk".into()),
                 spawn_source_detail: Some("sdk-cli".into()),

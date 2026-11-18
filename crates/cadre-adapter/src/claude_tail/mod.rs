@@ -112,6 +112,7 @@ pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
         cwd,
         parent_session_id,
         parent_tool_call_id,
+        subagent_path: None,
         spawn_source: origin.as_ref().map(|o| o.source.clone()),
         spawn_source_detail: origin.and_then(|o| o.detail),
     })
