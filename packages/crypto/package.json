@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "ed2curve": "^0.3.0",
-    "hash-wasm": "^4.11.0",
+    "hash-wasm": "^4.13.0",
     "shamir-secret-sharing": "^0.0.4",
     "tweetnacl": "^1.0.3"
   },
