@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ChevronDown, Layers, LoaderCircle, SquareTerminal } from "lucide-react";
 
 import { useT } from "../../i18n/index.js";
@@ -54,7 +54,6 @@ export function ToolRun({
   sessionId,
   summary,
   label,
-  labelTitle,
   latest = false,
   children,
 }: {
@@ -65,8 +64,6 @@ export function ToolRun({
   summary: RunSummary;
   /** A one-line label to show instead of the count, e.g. the latest thinking line. */
   label?: string;
-  /** The label's full text, for hover, when `label` was cut from something longer. */
-  labelTitle?: string;
   /** The last thing in its round so far, so a running round may still add a call to it. */
   latest?: boolean;
   /** The calls (and anything drawn between them), drawn only while the run is open. */
@@ -78,7 +75,6 @@ export function ToolRun({
   // Only the *collapsed header* is summarised; the calls under it keep their own per-call verbs.
   const grouped = count > 1 || label !== undefined;
   const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), inFlight || (running && latest));
-  const bodyId = useId();
   // Twenty calls unfolding below this row used to shove it off the top of the pane; the header holds
   // still instead. See {@link useAnchoredToggle}.
   const anchor = useAnchoredToggle<HTMLButtonElement>();
@@ -101,21 +97,17 @@ export function ToolRun({
       {grouped ? (
         <button
           type="button"
-          aria-expanded={expanded}
-          // Only while the body exists: it is unmounted when closed, and `aria-controls` naming an
-          // absent id is a dangling reference.
-          {...(open ? { "aria-controls": bodyId } : {})}
+          data-tool-toggle={expanded}
           ref={anchor.ref}
-          title={labelTitle ?? label ?? fallback}
           onClick={() => anchor.hold(toggle)}
           className={cn(
-            "flex w-full min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 text-left text-muted-foreground",
+            "group/tool-toggle flex w-full min-w-0 items-center gap-1.5 rounded-sm px-1 py-0.5 text-left text-muted-foreground",
             "hover:bg-accent/60 hover:text-foreground",
             FOCUS_RING_ROW,
           )}
         >
           <Icon
-            aria-hidden
+            role="presentation"
             data-tool-spinner={inFlight ? "" : undefined}
             className={cn(
               "h-3.5 w-3.5 shrink-0",
@@ -139,16 +131,17 @@ export function ToolRun({
             <span className="min-w-0 shrink-[0.0001] truncate text-2xs opacity-70">{`· ${fallback}`}</span>
           )}
           {failed ? (
-            <span className="shrink-0 text-destructive">{`· ${tr("session.round.someFailed")}`}</span>
+            <span data-tool-run-failed className="shrink-0 text-destructive opacity-0 group-hover/tool-toggle:opacity-100">{`· ${tr("session.round.someFailed")}`}</span>
           ) : null}
           <ChevronDown
-            aria-hidden
+            role="presentation"
+            data-tool-chevron
             className={cn(
-              "h-3.5 w-3.5 shrink-0 opacity-60 transition-transform motion-reduce:transition-none",
+              "h-3.5 w-3.5 shrink-0 opacity-0 transition-transform group-hover/tool-toggle:opacity-60 motion-reduce:transition-none",
               expanded ? undefined : "-rotate-90",
             )}
           />
-          <span aria-hidden className="flex-1" />
+          <span className="flex-1" />
         </button>
       ) : null}
       {/*
@@ -157,7 +150,7 @@ export function ToolRun({
         states, so a call keeps its ancestry as the run grows past one.
       */}
       {open ? (
-        <div id={bodyId} className={cn("min-w-0", grouped && "flex flex-col")}>
+        <div className={cn("min-w-0", grouped && "flex flex-col")}>
           {children}
         </div>
       ) : null}

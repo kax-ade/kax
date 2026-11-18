@@ -1024,7 +1024,7 @@ describe("transcript rendering", () => {
       evt(0, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
       evt(1, "tool_result", { toolCallId: "t-1", output: long }),
     ]);
-    const output = () => container.querySelector('[data-tool-call="Read"] [data-tool-output][aria-label="Output"]');
+    const output = () => container.querySelector('[data-tool-call="Read"] [data-tool-result] [data-tool-output]');
 
     expect(output()).toBeNull();
     expect(container.querySelector("[data-tool-card]")).toBeNull();
@@ -1078,14 +1078,12 @@ describe("transcript rendering", () => {
       evt(0, "tool_call", { toolCallId: "t-1", name: "Bash" }),
       evt(1, "tool_result", { toolCallId: "t-1", output: "CADRE refused the call", isError: true }),
     ]);
-    // The icon's colour is decorative; the failure is said in words twice over: an `sr-only` status
-    // inside the toggle, and a visible word outside the truncated target (itself `aria-hidden`, so
-    // the toggle's name says it once).
+    // The failure text has its own space outside the truncated target.
     const header = callHeader(container, "Bash");
     expect(header.querySelector(".sr-only")?.textContent).toContain("failed");
     const visible = container.querySelector("[data-tool-failed]");
     expect(visible?.textContent).toBe("Failed");
-    expect(visible?.getAttribute("aria-hidden")).toBe("true");
+    expect(visible?.hasAttribute("aria-hidden")).toBe(false);
     expect(visible?.closest(".truncate")).toBeNull();
     expect(container.querySelector('[data-tool-call="Bash"]')?.getAttribute("data-tool-state")).toBe("failed");
     expect(screen.queryByText("succeeded")).toBeNull();

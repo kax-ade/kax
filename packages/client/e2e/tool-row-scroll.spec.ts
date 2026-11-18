@@ -65,8 +65,9 @@ test("no box in a tool card is a scroll container, folded or unfolded, and a 500
 test("a closed tool row has no scroll container either", async ({ page }) => {
   await gotoScenario(page, "tool-rows");
   // The mixed group is left closed by the scenario: open it, leave its calls closed, and look.
-  await page.locator("[data-tool-run-grouped] > button[aria-expanded]").first().click();
-  const closedRows = page.locator('[data-tool-call]:has(button[aria-expanded="false"])');
+  const group = page.locator('[data-tool-run-grouped] > button[data-tool-toggle="false"]').first();
+  if (await group.count() > 0) await group.click();
+  const closedRows = page.locator('[data-tool-call]:has(button[data-tool-toggle="false"])');
   expect(await closedRows.count()).toBeGreaterThan(0);
   const scrollers = await closedRows.evaluateAll((rows) =>
     rows.flatMap((row) => [row, ...row.querySelectorAll<HTMLElement>("*")]).filter((el) => ["auto", "scroll"].includes(getComputedStyle(el).overflowY)).length,

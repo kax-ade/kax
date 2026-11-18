@@ -487,7 +487,7 @@ type ToolCallPartDraft = {
   result?: unknown;
   isError?: boolean;
   providerMetadata?: {
-    readonly [provider: string]: { readonly [key: string]: boolean | number | readonly CodexCommand[] | readonly CadreAttachment[] };
+    readonly [provider: string]: { readonly [key: string]: boolean | number | readonly number[] | readonly CodexCommand[] | readonly CadreAttachment[] };
   };
 };
 
@@ -500,7 +500,7 @@ type ToolCallPartDraft = {
  * negative — a result inserted ahead of its call — is not a duration and is dropped.
  */
 function stampOutcome(part: ToolCallPartDraft, d: Record<string, unknown>, callTs: string | undefined, resultTs: string): void {
-  const meta: Record<string, boolean | number | readonly CodexCommand[] | readonly CadreAttachment[]> = {
+  const meta: Record<string, NonNullable<ToolCallPartDraft["providerMetadata"]>[string][string]> = {
     ...(part.providerMetadata?.["cadre"] ?? {}),
   };
   if (typeof d["exitCode"] === "number" && Number.isInteger(d["exitCode"])) meta["exitCode"] = d["exitCode"];
@@ -1501,7 +1501,10 @@ export function eventsToMessages(
           toolCallId: record.toolCallId,
           toolName: str(d.name, "tool"),
           argsText: jsonText(d.input),
-          ...(nativeCommands.byCall.has(index) ? { providerMetadata: { cadre: { codexCommands: nativeCommands.byCall.get(index)! } } } : {}),
+          ...(nativeCommands.byCall.has(index) || nativeCommands.coveredByCall.has(index) ? { providerMetadata: { cadre: {
+            ...(nativeCommands.byCall.has(index) ? { codexCommands: nativeCommands.byCall.get(index)! } : {}),
+            ...(nativeCommands.coveredByCall.has(index) ? { coveredCodexCalls: nativeCommands.coveredByCall.get(index)! } : {}),
+          } } } : {}),
         };
         if (record.pendingResult) {
           part.result = record.pendingResult.result;

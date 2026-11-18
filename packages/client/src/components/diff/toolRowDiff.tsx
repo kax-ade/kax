@@ -22,7 +22,7 @@ import { openReview } from "../openReview.js";
 import { DiffBlock } from "./DiffBlock.js";
 import { DiffCounts } from "./DiffCounts.js";
 import { useSessionEdits } from "./useSessionEdits.js";
-import { Tooltip } from "../ui/tooltip.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 
 /** Rows an inline diff mounts before "show more": a tool card is a glance, the Review is the read. */
 const INLINE_ROWS = 60;
@@ -81,9 +81,9 @@ function ToolDiffBody({ call }: { call: ToolCallView }) {
           <div key={`${edit.path}:${i}`} data-tool-diff-file={edit.path} className="overflow-hidden rounded-sm border border-border bg-background">
             {heading && (
               <div className="flex items-center gap-2 border-b border-divider px-2 py-1 text-xs">
-                <Tooltip label={edit.path} anchorClassName="min-w-0 flex-1">
+                <FilePathTooltip label={edit.path} anchorClassName="min-w-0 flex-1">
                   <span className="truncate font-mono">{name}</span>
-                </Tooltip>
+                </FilePathTooltip>
                 <ChangeLabel edit={edit} cwd={cwd} />
                 <DiffCounts added={edit.stats.added} removed={edit.stats.removed} className="shrink-0" />
               </div>
@@ -135,12 +135,12 @@ function OpenDiffAction({ call }: { call: ToolCallView }) {
       {applied && <DiffCounts added={total.added} removed={total.removed} className="text-2xs" />}
       <Tooltip label={t("session.review.openDiff")}><button
         type="button"
-        aria-label={t("session.review.openDiff")}
         data-tool-open-diff=""
         onClick={() => void openReview(sessionId, { kind: "tool", toolCallId })}
         className={cn("rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground", HIT_TARGET_24, FOCUS_RING)}
       >
-        <PanelRight aria-hidden className="h-3.5 w-3.5" />
+        <PanelRight role="presentation" className="h-3.5 w-3.5" />
+        <span className="sr-only">{t("session.review.openDiff")}</span>
       </button></Tooltip>
     </span>
   );

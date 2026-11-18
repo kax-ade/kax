@@ -1115,7 +1115,9 @@ completion is unknown and the daemon may still be restarting.
 
 Expand a tool activity summary to see what ran. File changes appear one per row, labeled
 **Created**, **Edited**, or **Deleted**. Rows show the filename; hover over it for the full path.
-Expand a file row to see its diff directly. Each file opens and closes independently.
+Expand a file row to see the filename and line counts above its diff. Each file opens independently.
+Expand a **Viewed** image to preview it. Expand a command to read its full text and output;
+hover over a tool row or its details to see any failure status.
 
 ### Browsing past chats
 

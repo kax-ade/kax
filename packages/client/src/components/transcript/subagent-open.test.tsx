@@ -83,7 +83,7 @@ beforeEach(() => {
 function expandWork() {
   const show = screen.queryByRole("button", { name: /Show the work/u });
   if (show) fireEvent.click(show);
-  for (const run of document.querySelectorAll("[data-tool-run] > button[aria-expanded='false']")) fireEvent.click(run);
+  for (const run of document.querySelectorAll("[data-tool-run] > button[data-tool-toggle='false']")) fireEvent.click(run);
 }
 
 describe("subagents in the transcript (#1035)", () => {

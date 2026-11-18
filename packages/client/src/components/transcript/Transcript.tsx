@@ -1008,10 +1008,10 @@ function AssistantMessage() {
  * The group header's label, from the latest thought in the run — Codex's behaviour, for both vendors
  * (#1029). Empty when the run carries no readable thinking, and the header then says "Ran N commands".
  */
-function runLabel(thoughts: readonly unknown[]): { label?: string; labelTitle?: string } {
+function runLabel(thoughts: readonly unknown[]): { label?: string } {
   for (let at = thoughts.length - 1; at >= 0; at -= 1) {
     const headline = thinkingHeadline((thoughts[at] as { data?: unknown } | undefined)?.data);
-    if (headline) return { label: headline.line, labelTitle: headline.full };
+    if (headline) return { label: headline.line };
   }
   return {};
 }
