@@ -21,68 +21,28 @@ import { imagesOfToolCall } from "../transcript/turnImages.js";
 import { agentBoard, type AgentBoard, type SubagentStatus } from "../transcript/board.js";
 import type { SessionSubagent } from "../../hooks/useSessionSubagents.js";
 
-/**
- * The panel width at and above which the card is pinned beside the text column by default.
- *
- * The one breakpoint of the card, and a design token (`docs/design-system.md`, "Shape and density").
- *
- * **Derived from the margin, because the card floats** (owner, 2026-10-01: "the chat should be in the
- * middle and do not consider the width of the panel. the panel should be like a floating panel").
- * The column is centred on the pane and no longer reserves a gutter, so the space the card may
- * occupy is whatever margin the centring leaves: `(pane - --chat-measure) / 2` on each side, less the
- * floor margin `chat-column` keeps. The card needs {@link SUMMARY_CARD_WIDTH_REM} plus its own
- * {@link SUMMARY_CARD_INSET_REM} inset out of that margin, and {@link SUMMARY_CARD_GAP_REM} of air
- * between the two.
- *
- * **The number below is a literal, and the pieces do not compute it.** An earlier draft of this
- * comment claimed writing the breakpoint "as a sum of the pieces" kept it from drifting; it does
- * not, and cannot without reading `--chat-measure` out of CSS at runtime. What the constants beside
- * it *are* used for is narrower: `SUMMARY_CARD_WIDTH_REM` is the card's width and the others are
- * stated for a reader. **Changing `--chat-measure`, the card's width or the root font size means
- * changing this literal by hand**, and `e2e/composer-column.spec.ts` and `summary-card.spec.ts`
- * assert the modes at widths that would notice. (An independent review caught the false claim.)
- *
- * `--chat-measure` is 50rem (800px) and the root font size is 16px, so the margin reaches the card
- * at 800 + 2 × (288 + 12 + 24) = 1448px. This replaced the old 1384, which was computed against the
- * 46rem column - and the old breakpoint is now genuinely too small: at 1384 the margin is
- * (1384 - 800) / 2 = 292px, less than the card's 300px, so a card pinned there would sit on the
- * text.
- */
-export const SUMMARY_CARD_BREAKPOINT_PX = 1448;
-
-/** The card's width, in rem. `w-72` in Tailwind's scale — the popover primitive's own width. */
+/** A full conversation, the card, their gap and a 1rem margin on each edge (16px root). */
+export const SUMMARY_CARD_BREAKPOINT_PX = 1144;
+/** Above this width the right margin alone holds the card, its inset and the gap. */
+export const SUMMARY_CARD_CENTERED_BREAKPOINT_PX = 1448;
 export const SUMMARY_CARD_WIDTH_REM = 18;
-/** Its inset from the panel's top-right corner, in rem (`top-3 right-3`). */
 export const SUMMARY_CARD_INSET_REM = 0.75;
-/** The air kept between the text column and the card while it is pinned, in rem. */
 export const SUMMARY_CARD_GAP_REM = 1.5;
+/** The grouped layout reserves the card and gap even when the reader closes it. */
+export const SUMMARY_CARD_RESERVE_REM = SUMMARY_CARD_WIDTH_REM + SUMMARY_CARD_GAP_REM;
 
-/**
- * The gutter the transcript's scroll box gives up on the right while the card is pinned.
- *
- * **Zero, and kept as a named constant rather than deleted** so the places that still read the
- * custom property (`transcript-rounds.spec.ts`, the card's own tests) keep a value to assert against
- * and the intent stays legible: the column is centred on the pane and the card floats over the
- * margin beside it, so there is nothing to reserve. It is *not* a leftover of the reserve design -
- * that would have made the text off-centre, which is the defect this replaced.
- */
-export const SUMMARY_CARD_RESERVE_REM = 0;
-
-/** `wide`: pinned in the margin beside the centred text column. `narrow`: a popover over it. */
+/** Wide and narrow share persisted open preferences; both pinned layouts are wide. */
 export type SummaryCardMode = "wide" | "narrow";
+export type SummaryCardLayout = "popover" | "grouped" | "centered";
 
-/**
- * Which mode a panel is in. Wide needs the width **and** a panel to itself: in multi-panel mode
- * every pane is somebody's neighbour, and a card pinned open in each of them would put the same
- * chrome on screen once per pane. `visiblePanels` counts this one.
- *
- * Content is **not** an input (#1063, the owner: "if no plan / sub agent, the empty panel should
- * still be shown"). A brand-new chat pins its card like any other; each section says what it is
- * waiting for. The gutter is reserved whether the card is open or not, so an empty card costs the
- * column nothing it would not have given up anyway.
- */
 export function summaryCardMode(width: number, visiblePanels: number): SummaryCardMode {
   return width >= SUMMARY_CARD_BREAKPOINT_PX && visiblePanels <= 1 ? "wide" : "narrow";
+}
+
+/** Prefer centering the conversation once its right margin can hold the whole card. */
+export function summaryCardLayout(width: number, visiblePanels: number): SummaryCardLayout {
+  if (summaryCardMode(width, visiblePanels) === "narrow") return "popover";
+  return width >= SUMMARY_CARD_CENTERED_BREAKPOINT_PX ? "centered" : "grouped";
 }
 
 /** The persisted default for each mode. See `SessionState.summaryCard`. */

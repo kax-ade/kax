@@ -422,9 +422,8 @@ exit code, and duration attached to its actual command, even when parallel comma
 order or their wrapper does not print the results. When individual results
 cannot be identified, the first operation retains the original batch input and clearly labelled
 combined output.
-**Checked command output** polls an already running command; **Sent input to command**
-sends text or a control character to that command. These do not count as new commands.
-Open the row to inspect the original tool input and output.
+Polling and input sent to an already running command are folded into that command's single
+activity and output card. Open the command row to inspect the accumulated output.
 
 ### Configuring Node.js
 
@@ -1118,6 +1117,21 @@ CADRE's own writable sessions use separate app-server processes. The panel repor
 the CLI's error, including when an older CLI does not support managed daemons. A timeout means
 completion is unknown and the daemon may still be restarting.
 
+### Inspecting tool activity
+
+Expand a tool activity summary to see what ran. File changes appear one per row, labeled
+**Created**, **Edited**, or **Deleted**. Rows show the filename; hover over it for the full path.
+Expand a file row to see the filename and line counts above its diff. Each file opens independently.
+Expand a **Viewed** image to preview it. Expand a command to read its full text and output;
+hover over a tool row or its details to see any failure status.
+
+### Browsing past chats
+
+The chat list shows **All time** by default, ordered by recent activity. In the machine
+switcher menu, choose **Last 7 days** or **Last month** to narrow the list; each machine remembers
+your choice. Projects initially show ten chats (adjustable in that menu). Press the three-dot icon
+below a project to reveal the next batch; hover over it to see how many more chats remain.
+
 ### Starting one
 
 Press **New chat**, the first row in the sidebar, above **Projects**. It starts the chat on the
@@ -1339,8 +1353,8 @@ Codex calls wrapped in `exec` show the contained activities, such as file edits 
 with the original script and result available when expanded.
 Hovering a session row replaces its status dot with the provider's logo. The logo animates
 while that session works; moving away restores the status dot.
-When the agent explained its thinking between those calls, that line shows its latest thought
-instead, for both Claude and Codex.
+Thinking appears only during the live turn. Tool group headers describe the work performed.
+Opening a file edit shows a framed diff with its project-relative path and line counts.
 
 #### When a step gets stuck
 
@@ -1546,6 +1560,8 @@ did not answer in time, and **Retry** reads it again once it responds.
 Hover your message or its action area to reveal its sent time, **Copy**, and **Branch in new chat**.
 Keyboard focus also reveals the actions; on touch devices they remain visible. Response actions
 remain visible, with tool-use count and completion time revealed on hover or focus.
+The gap before the response header reserves just the human message's action row, so revealing the
+icons does not move the chat or leave extra blank space.
 The compact response header shows the provider, recorded model and reasoning effort when available,
 and how long the response took. Provider icons animate while the agent works (unless reduced motion
 is enabled). Response-header icons also animate while their session is working.
@@ -1840,21 +1856,19 @@ has happened yet, so the card is in the same place at every point in the convers
 commands and Sources appear only when the session has them, and so does git: a folder that is not a
 repository has no branch or history to show, and the card says nothing about it.
 
-The card never changes the width of the conversation. The chat's text column is a fixed measure,
-centred, and the card opens into a gutter reserved beside it: opening or closing the card moves no
-line of text.
+The card keeps the conversation at its reading width. From 1144px of chat-panel width, the
+conversation and task panel (the **Summary card**) fit beside each other as a centered group.
+From 1448px, the conversation centers on the chat pane itself, with the card in its right margin
+and blank space on the left. Closing the card preserves the conversation's position.
 
-When the chat panel is wide (1448 px or more) and is the only chat on screen, the card is pinned
-beside the conversation and is open by default; close it with its **×**. In a narrower panel, or
-when two chats are side by side, it is hidden: the list icon in the header opens it over the
-conversation, against the right edge of the window, and **Esc**, the icon or a click elsewhere
-closes it again. The app remembers your choice for each of the two cases, on this computer, for
-every chat.
+With less space, or with multiple chats visible, the list icon in the header opens the card as a
+popover. **Esc**, the icon or a click elsewhere closes it. The app remembers your choice for
+pinned and popover layouts on this computer.
 
-When the area right of the sidebar is narrower than 1448 px, a file, review or other tab you open
-from a chat does not split the window: the right panel goes **above** the chat, at full width, and
-closing its last tab gives the chat the whole height back. On a wider window the two sit side by
-side.
+The files/reviews panel is the **reference group** in the Buddy layout design, also called the
+**file previewer**. From 1200px of editor-area width (the area to the right of the sidebar), it
+sits beside the chat. Below that it stacks above the chat at full width; closing its last tab
+gives the chat the whole height back.
 
 ### Sessions that have exited
 

@@ -52,14 +52,14 @@ test("a long output is folded without a scroll of its own, and unfolds on reques
 
 test("a tool row toggles from the keyboard", async ({ page }) => {
   await gotoScenario(page, "tool-rows");
-  const header = page.locator('[data-tool-call="Read"] button[aria-expanded]');
-  await expect(header).toHaveAttribute("aria-expanded", "false");
+  const header = page.locator('[data-tool-call="Read"] button[data-tool-toggle]');
+  await expect(header).toHaveAttribute("data-tool-toggle", "false");
   await header.focus();
   await page.keyboard.press("Enter");
-  await expect(header).toHaveAttribute("aria-expanded", "true");
+  await expect(header).toHaveAttribute("data-tool-toggle", "true");
   await expect(page.locator('[data-tool-call="Read"] [data-tool-card]')).toBeVisible();
   await page.keyboard.press("Space");
-  await expect(header).toHaveAttribute("aria-expanded", "false");
+  await expect(header).toHaveAttribute("data-tool-toggle", "false");
 });
 
 test("an in-flight call spins and a failed one says its exit code", async ({ page }) => {

@@ -44,55 +44,46 @@ async function box(locator: Locator): Promise<{ x: number; y: number; width: num
 }
 
 test.describe("transcript rounds", () => {
-  test("gives the message column a margin on both sides, and both speakers the same one", async ({ page }) => {
-    await gotoScenario(page, "session-rounds");
-    /*
-      **The two margins are equal, and the column is centred on the pane** (owner, 2026-10-01: "the
-      chat should be in the middle and do not consider the width of the panel. the panel should be
-      like a floating panel").
+  for (const width of [1280, 1600]) {
+    test(`keeps both speakers in the same column at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await gotoScenario(page, "session-rounds");
+      await expect(page.locator("[data-summary-layout]")).toHaveAttribute(
+        "data-summary-layout", width === 1280 ? "grouped" : "centered",
+      );
+      const scroll = await box(viewport(page));
+      const padding = await viewport(page).evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          left: Number.parseFloat(style.paddingLeft),
+          right: Number.parseFloat(style.paddingRight),
+          reserve: (Number.parseFloat(style.getPropertyValue("--summary-card-reserve")) || 0) *
+            Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+        };
+      });
+      expect(padding.left).toBeGreaterThan(16);
+      // Grouped mode spends the card and gap on the right; centered mode uses equal margins.
+      const reserve = width === 1280 ? 312 : 0;
+      expect(padding.reserve).toBe(reserve);
+      expect(padding.right - padding.left).toBeCloseTo(reserve, 0);
 
-      The right padding used to carry the Summary card's reserve on top of the centring margin, so
-      the column was visibly off-centre and the card held a gutter of its own. The card floats over
-      the margin now and the column knows nothing about it, so both sides are the same expression —
-      which is also why opening or closing the card cannot move a line of text: there is no term in
-      this arithmetic for the card to appear in.
-    */
-    const scroll = await box(viewport(page));
-    const padding = await viewport(page).evaluate((el) => {
-      const style = getComputedStyle(el);
-      return {
-        left: Number.parseFloat(style.paddingLeft),
-        right: Number.parseFloat(style.paddingRight),
-        reserve: (Number.parseFloat(style.getPropertyValue("--summary-card-reserve")) || 0) *
-          Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
-      };
+      /*
+        Requirement 2, as a measurement rather than as a class name: the agent's text and the human's
+        turn are bounded by the *same* column. Asserted on the agent's box and the right edge of the
+        human's bubble, because the human's bubble hugs its content and so is narrower than the column
+        by design - what has to match is the boundary, not the width.
+      */
+      const agent = await box(page.locator('[data-turn="assistant"]').first());
+      const human = await box(page.locator('[data-turn="user"]').first());
+      const columnLeft = scroll.x + padding.left;
+      const columnRight = scroll.x + scroll.width - padding.right;
+      expect(agent.x).toBeGreaterThanOrEqual(columnLeft - 1);
+      expect(agent.x + agent.width).toBeLessThanOrEqual(columnRight + 1);
+      expect(human.x + human.width).toBeLessThanOrEqual(columnRight + 1);
+      // Hugging, not stretched: a one-line prompt must not become a full-width slab.
+      expect(human.width).toBeLessThan(agent.width);
     });
-    expect(padding.left).toBeGreaterThan(16);
-    /*
-      The premise, asserted rather than assumed: the card contributes no gutter at all. Without this
-      the equality below could pass with a reserve that cancelled itself out, and a reintroduced
-      reserve is exactly the regression this case exists to catch.
-    */
-    expect(padding.reserve).toBe(0);
-    // The column is centred: both margins are the same, to the sub-pixel.
-    expect(padding.right).toBeCloseTo(padding.left, 0);
-
-    /*
-      Requirement 2, as a measurement rather than as a class name: the agent's text and the human's
-      turn are bounded by the *same* column. Asserted on the agent's box and the right edge of the
-      human's bubble, because the human's bubble hugs its content and so is narrower than the column
-      by design - what has to match is the boundary, not the width.
-    */
-    const agent = await box(page.locator('[data-turn="assistant"]').first());
-    const human = await box(page.locator('[data-turn="user"]').first());
-    const columnLeft = scroll.x + padding.left;
-    const columnRight = scroll.x + scroll.width - padding.right;
-    expect(agent.x).toBeGreaterThanOrEqual(columnLeft - 1);
-    expect(agent.x + agent.width).toBeLessThanOrEqual(columnRight + 1);
-    expect(human.x + human.width).toBeLessThanOrEqual(columnRight + 1);
-    // Hugging, not stretched: a one-line prompt must not become a full-width slab.
-    expect(human.width).toBeLessThan(agent.width);
-  });
+  }
 
   test("keeps a round's header at the top of the pane while the round is on screen", async ({ page }) => {
     await gotoScenario(page, "session-rounds-tall");
@@ -121,6 +112,9 @@ test.describe("transcript rounds", () => {
     // Still readable rather than a 0-height sliver, and still inside the pane.
     expect(after.height).toBeGreaterThan(8);
     await expect(header).toBeVisible();
+    const label = await box(header.locator("[data-round-label]"));
+    expect(label.y).toBeGreaterThanOrEqual(scroll.y);
+    expect(label.y + label.height).toBeLessThanOrEqual(after.y + after.height);
   });
 
   test("hands the top of the pane to the next round's header as it arrives", async ({ page }) => {

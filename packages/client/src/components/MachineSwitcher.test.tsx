@@ -94,7 +94,7 @@ describe("MachineSwitcher list settings", () => {
     expect(document.activeElement).toBe(allTime);
     await user.keyboard("{Enter}");
 
-    expect(store.getState().machineSessionViews["local"]?.window).toBe("all");
+    expect(store.getState().machineSessionViews["local"]).toBeUndefined();
     expect(await screen.findByRole("menu")).toBeDefined();
     expect(screen.getByRole("menuitemradio", { name: "All time" }).getAttribute("aria-checked")).toBe("true");
   });

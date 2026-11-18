@@ -8,7 +8,6 @@ import {
   isLongOutput,
   parseShellOutput,
   summarizeRun,
-  thinkingHeadline,
   toolOutcome,
 } from "./tool-kind.js";
 
@@ -74,8 +73,8 @@ describe("describeTool", () => {
     const summary = summarizeRun([{ toolName: "exec", argsText: JSON.stringify({ input:
       'await tools.exec_command({cmd: "pnpm test"}); await tools.write_stdin({session_id: 1, chars: ""}); await tools.write_stdin({session_id: 1, chars: "yes"});',
     }), result: "finished" }]);
-    expect(summary.counts).toEqual({ ran: 1, checkedOutput: 1, sentInput: 1 });
-    expect(summary.allShell).toBe(false);
+    expect(summary.counts).toEqual({ ran: 1 });
+    expect(summary.allShell).toBe(true);
   });
   it("reads a shell call the way each vendor spells it", () => {
     // Claude, the Codex rollout (`exec_command` with `cmd`, `shell` with an argv), the app-server.
@@ -93,7 +92,7 @@ describe("describeTool", () => {
     expect(describeTool("Read", { file_path: "/a/b.ts" })).toMatchObject({ kind: "read", verb: "read", filePath: "/a/b.ts", keep: "tail" });
     expect(describeTool("view_image", { path: "/a/shot.png" })).toMatchObject({ kind: "read", verb: "viewed", filePath: "/a/shot.png" });
     expect(describeTool("Edit", { file_path: "a.ts" })).toMatchObject({ kind: "edit", verb: "edited" });
-    expect(describeTool("Write", { file_path: "a.ts" })).toMatchObject({ kind: "edit", verb: "wrote" });
+    expect(describeTool("Write", { file_path: "a.ts" })).toMatchObject({ kind: "edit", verb: "created" });
     expect(describeTool("Grep", { pattern: "TODO" })).toMatchObject({ kind: "search", target: "TODO" });
     expect(describeTool("WebSearch", { query: "tauri" })).toMatchObject({ kind: "web", verb: "searchedWeb", target: "tauri" });
     expect(describeTool("WebFetch", { url: "https://x.dev/a" })).toMatchObject({ kind: "web", verb: "fetched" });
@@ -219,8 +218,7 @@ describe("headerTarget", () => {
   it("keeps a long path's filename and a long command's program", () => {
     const path = `/${"deep/".repeat(40)}App.tsx`;
     const cut = headerTarget(describeTool("Read", { file_path: path }))!;
-    expect(cut.startsWith("…")).toBe(true);
-    expect(cut.endsWith("App.tsx")).toBe(true);
+    expect(cut).toBe("App.tsx");
     const command = `cargo test ${"--flag ".repeat(40)}`;
     // Whole: CSS cuts the end of a command, which is the end worth losing.
     expect(headerTarget(describeTool("Bash", { command }))).toBe(command.trim().replace(/\s+/gu, " "));
@@ -322,7 +320,7 @@ describe("summarizeRun", () => {
   it("counts nested commands and edited files as separate operations", () => {
     const script = 'await tools.apply_patch("*** Update File: src/a.ts\\n*** Update File: src/b.ts");\nawait tools.exec_command({cmd: "pnpm test"});';
     expect(summarizeRun([call("exec", { argsText: JSON.stringify(script) }), call("apply_patch", { argsText: JSON.stringify("*** Update File: src/a.ts") })])).toMatchObject({
-      count: 3, counts: { edited: 2, ran: 1 }, allShell: false,
+      count: 4, counts: { edited: 2, ran: 1 }, allShell: false,
     });
   });
 });
@@ -340,28 +338,5 @@ describe("formatDuration and isLongOutput", () => {
     expect(isLongOutput("a\n".repeat(5))).toBe(false);
     expect(isLongOutput("a\n".repeat(20))).toBe(true);
     expect(isLongOutput("x".repeat(2000))).toBe(true);
-  });
-});
-
-describe("thinkingHeadline", () => {
-  const thought = (...segments: string[]) => ({ segments, startedAt: "", endedAt: "" });
-
-  it("takes the latest segment, and a Codex summary's bold title", () => {
-    expect(thinkingHeadline(thought("**Old**", "**Locating the runtime**\n\nDetail."))).toEqual({
-      line: "Locating the runtime",
-      full: "**Locating the runtime**\n\nDetail.",
-    });
-    expect(thinkingHeadline(thought("\n\nFirst real line\nsecond"))?.line).toBe("First real line");
-  });
-
-  it("removes markdown delimiters but keeps literal characters", () => {
-    expect(thinkingHeadline(thought("Checking `foo_bar` when n > 0 in C#"))?.line).toBe("Checking foo_bar when n > 0 in C#");
-    expect(thinkingHeadline(thought("## Plan: **wire** the __ack__"))?.line).toBe("Plan: wire the ack");
-  });
-
-  it("says nothing for an empty or unreadable thought, so the header falls back", () => {
-    expect(thinkingHeadline(thought("   ", ""))).toBeUndefined();
-    expect(thinkingHeadline(undefined)).toBeUndefined();
-    expect(thinkingHeadline({ segments: "nope" })).toBeUndefined();
   });
 });

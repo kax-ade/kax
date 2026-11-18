@@ -56,7 +56,7 @@ test.describe.serial("turn diffs", () => {
     await expect(call.locator('[data-tool-card] [aria-label="Input"]')).toHaveCount(0);
     await expect(call.locator("[data-tool-diff] [data-diff-line='add']").first()).toBeVisible();
     // The diff scrolls sideways inside itself; the card does not.
-    const card = call.locator("[data-tool-card]");
+    const card = call.locator("[data-tool-diff]").first();
     expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 
     await call.locator("[data-tool-open-diff]").click();

@@ -45,6 +45,11 @@ import { cn } from "@/lib/utils";
 export const TOOLTIP_SHOW_DELAY_MS = 400;
 export const TOOLTIP_HIDE_DELAY_MS = 80;
 
+/** Give paths the full window width before wrapping. */
+export function FilePathTooltip({ label, anchorClassName, children }: Pick<React.ComponentProps<typeof Tooltip>, "label" | "anchorClassName" | "children">) {
+  return <Tooltip label={label} anchorClassName={anchorClassName} maxWidth={Number.POSITIVE_INFINITY} className="[overflow-wrap:anywhere]">{children}</Tooltip>;
+}
+
 /** The gap between the control and its label, and the margin it keeps from the window's edge. */
 const GAP_PX = 6;
 const EDGE_PX = 8;

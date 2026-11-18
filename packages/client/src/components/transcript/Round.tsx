@@ -251,7 +251,7 @@ function useAutoCollapseOnEnd(running: boolean, reset: () => void) {
  * That two-row silhouette matters more than making this look like an app section heading: the label
  * names the work above, while the full-width rule opens the final answer below.
  */
-const HEADER_ROW = "block w-full px-1 pt-1 text-xs font-normal text-muted-foreground";
+const HEADER_ROW = "block w-full px-1 text-xs font-normal text-muted-foreground";
 
 /**
  * The catalog key for each of the three words, bare and with a clock time beside it.
@@ -459,12 +459,9 @@ function RoundHeader({
       into `static`, silently. So the band is the column's width, which is the width every other row
       in the transcript has anyway.
 
-      **`-top-2`, not `top-0`, and the two rem it makes up for are the viewport's `py-2`.** `sticky`
-      pins to the scroll container's *padding* box, so `top-0` parked the band 8px below the pane's
-      top edge — and an 8px strip of the transcript then slid through the gap above it, which is a
-      smaller version of the exact defect a sticky header is here to fix. Measured: the header landed
-      at `viewport.y + 8` with the round scrolled into. The offset pulls it flush, and the `pt-2`
-      below puts the 8px back *inside* the band so the text does not move.
+      The viewport has no top padding, so `top-0` pins the band flush to its top without adding a
+      spacer above the label. The human message already reserves a row for its hidden action icons;
+      the agent header follows that row directly.
 
       `z-10` puts it over the messages it covers and under the composer and every popover, which sit
       outside this scroll box entirely.
@@ -498,7 +495,7 @@ function RoundHeader({
         Fully opaque, so the blur is gone with the alpha: `backdrop-blur-sm` behind a solid fill is a
         composite nothing can see, on a row that repeats once per round.
       */
-      className="sticky -top-2 z-10 mb-0 mt-4 bg-inherit pb-2 pt-2"
+      className="sticky top-0 z-10 bg-inherit pb-2"
     >
       {round.hasIntermediate ? (
         <button

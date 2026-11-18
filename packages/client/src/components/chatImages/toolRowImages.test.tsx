@@ -56,7 +56,7 @@ describe("images in a tool row", () => {
     );
     const row = container.querySelector('[data-tool-call="Write"]')!;
     expect(row.querySelector("[data-chat-image]")).toBeNull();
-    fireEvent.click(row.querySelector("button[aria-expanded]")!);
+    fireEvent.click(row.querySelector("button[data-tool-toggle]")!);
     await waitFor(() => expect(row.querySelector("[data-chat-image-img]")).not.toBeNull());
     expect(reader.read).toHaveBeenCalledWith("m-1", "/w/out/chart.png");
   });
@@ -72,7 +72,7 @@ describe("images in a tool row", () => {
       reader,
     );
     const row = container.querySelector('[data-tool-call="mcp__browser__screenshot"]')!;
-    fireEvent.click(row.querySelector("button[aria-expanded]")!);
+    fireEvent.click(row.querySelector("button[data-tool-toggle]")!);
     await waitFor(() => expect(row.querySelector("[data-chat-image-img]")).not.toBeNull());
     expect(reader.read).not.toHaveBeenCalled();
   });

@@ -14,7 +14,7 @@
  *   `Edit` input, shown properly), and the raw input block is then left out.
  * - **`HeaderActions`** — drawn on the header line, right of the toggle, **outside** the toggle
  *   button (a button inside a button is invalid HTML and unreachable by keyboard). Always rendered,
- *   collapsed or open, so keep it small: one or two `h-3.5` icon buttons with an `aria-label`,
+ *   collapsed or open, so keep it small: one or two `h-3.5` icon buttons with visually hidden text,
  *   `HIT_TARGET_24` and `FOCUS_RING`. Clicks inside it do not toggle the row.
  *
  * # Registering one
@@ -42,6 +42,10 @@ export interface ToolCallView {
   kind: ToolKind;
   /** The parsed input: an object, a string (`apply_patch`'s body), or `undefined`. */
   input: unknown;
+  /** Original structured result, including vendor diff metadata. */
+  result?: unknown;
+  /** The wrapper completed, but this operation has no individual result or verdict. */
+  sharedOutput?: boolean;
   /** The file the call names, unclipped, when it names one. */
   filePath?: string;
   /** The output as drawn, with vendor bookkeeping stripped. Empty while running. */

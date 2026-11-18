@@ -2223,7 +2223,7 @@ function ScenarioOpenModeBadge({ sessionId, width }: { sessionId: string; width?
  * A live round whose tool rows are opened by clicking them, as a reader would (#1029).
  *
  * A row's open state is its own `useState`, so there is no prop to seed it with: the shot drives
- * the real toggles. `openTargets` picks which calls to open by a fragment of their header's `title`,
+ * the real toggles. `openTargets` picks which calls to open by their header text or file path,
  * so the shot can leave some rows as the quiet one-line state they are by default.
  */
 function ScenarioToolRows({
@@ -2241,10 +2241,10 @@ function ScenarioToolRows({
     let cancelled = false;
     const poll = (): void => {
       if (cancelled) return;
-      const rows = [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[aria-expanded]")];
-      const wanted = rows.filter((row) => openTargets.some((fragment) => row.title.includes(fragment)));
+      const rows = [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[data-tool-toggle]")];
+      const wanted = rows.filter((row) => openTargets.some((fragment) => `${row.textContent} ${row.querySelector("[data-tooltip-label]")?.getAttribute("data-tooltip-label") ?? ""}`.includes(fragment)));
       if (wanted.length >= openTargets.length) {
-        for (const row of wanted) if (row.getAttribute("aria-expanded") === "false") row.click();
+        for (const row of wanted) if (row.getAttribute("data-tool-toggle") === "false") row.click();
         requestAnimationFrame(() => { if (!cancelled) setReady(true); });
         return;
       }
@@ -3186,13 +3186,13 @@ function WorkbenchBoot({
         const round = rounds[rounds.length - 1];
         if (round?.getAttribute("aria-expanded") === "false") round.click();
         const row = (): HTMLButtonElement | undefined =>
-          [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[aria-expanded]")].find((b) => b.title.includes(openToolDiff.title));
+          [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[data-tool-toggle]")].find((b) => `${b.textContent} ${b.querySelector("[data-tooltip-label]")?.getAttribute("data-tooltip-label") ?? ""}`.includes(openToolDiff.title));
         await until("the round's work never showed", () => document.querySelector("[data-tool-run], [data-tool-call]") !== null);
         if (!row()) {
-          for (const group of document.querySelectorAll<HTMLButtonElement>("[data-tool-run] > button[aria-expanded='false']")) group.click();
+          for (const group of document.querySelectorAll<HTMLButtonElement>("[data-tool-run] > button[data-tool-toggle='false']")) group.click();
         }
         await until(`no tool row titled "${openToolDiff.title}"`, () => row() !== undefined);
-        if (row()!.getAttribute("aria-expanded") === "false") row()!.click();
+        if (row()!.getAttribute("data-tool-toggle") === "false") row()!.click();
         const call = () => row()!.closest("[data-tool-call]");
         await until("the inline diff never coloured", () => call()?.querySelector('[data-tool-diff] [data-diff-line] span[class^="mtk"]') != null);
         if (openToolDiff.openDiff) {
@@ -5234,18 +5234,15 @@ function seedTitleTiers(store: StoreApi<SessionState>): void {
 }
 
 /**
- * Two machines against the same horizon: one the default trims, one it empties.
- *
- * The default window is the feature's whole argument -- a machine driven for months is unreadable
- * long before its list is complete -- so what is worth photographing is not the menus but their
- * effect: Studio shows four of its eleven sessions, and the Travel Laptop, whose work is all older
- * than a week, shows the sentence saying so rather than reading as a machine nobody has used.
+ * Two machines against an explicitly selected week: one it trims, one it empties.
+ * Studio shows four of eleven sessions; Travel Laptop explains why its older chats are hidden.
+ * With narrowing disabled, the same fixture exercises the All time default.
  *
  * The ages straddle both boundaries deliberately. Studio's middle tier at 10 days is inside "last
  * month" and outside "last 7 days", so widening one step is a visible change rather than a jump
  * straight to everything.
  */
-function seedSessionHorizon(store: StoreApi<SessionState>): void {
+function seedSessionHorizon(store: StoreApi<SessionState>, narrowed = true): void {
   seedMachines(store, [MACHINES[0], MACHINES[1]]);
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
   /*
@@ -5256,7 +5253,8 @@ function seedSessionHorizon(store: StoreApi<SessionState>): void {
     a conversation would have been answering whether batching *drew* it. Two controls narrow this
     list and a fixture for one of them should not be filtered by the other.
   */
-  store.getState().setMachineSessionView("machine-studio", { ...DEFAULT_MACHINE_SESSION_VIEW, pageSize: 25 });
+  store.getState().setMachineSessionView("machine-studio", { ...DEFAULT_MACHINE_SESSION_VIEW, ...(narrowed ? { window: "7d" as const } : {}), pageSize: 25 });
+  if (narrowed) store.getState().setMachineSessionView("machine-laptop", { ...DEFAULT_MACHINE_SESSION_VIEW, window: "7d" });
 
   const DAY = 24 * 60;
   const rows: [string, string, number][] = [
@@ -10596,8 +10594,8 @@ export const SCENARIOS: Scenario[] = [
     id: "session-summary-card-wide",
     title: "Session - the Summary card, pinned beside a wide chat",
     description:
-      "A chat panel wider than the card's breakpoint (1448px), on its own: the Summary card is open "
-      + "by default in the top right below the header, floating over the margin beside the centred "
+      "A chat panel on its own: the Summary card pins beside the conversation from 1144px, "
+      + "centering as a group until the right margin alone holds the card at 1448px. The "
       + "text column - the plan with its current task highlighted, the loop, the subagents (running, "
       + "done, failed), the background command, the files and image the turn wrote, and the MCP "
       + "servers. No plan or agent frame above the composer.",
@@ -12822,6 +12820,32 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "tool-file-details",
+    title: "Tool file details",
+    description: "Separate file rows with create/edit/delete labels and inline diffs.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const imagePath = `${EDITOR_CWD}/out/shots/front.svg`;
+      installMemoryFileSystem(chatImageRowFiles());
+      const changes = [
+        { path: "C:/work/cadre/application/client/src/components/window-layout/tool-details/App.tsx", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-export const title = 'Old';\n+export const title = 'New';" },
+        { path: "C:\\workspace\\client\\src\\new.ts", kind: { type: "add" }, diff: "+export const enabled = true;" },
+        { path: "/workspace/client/src/gone.ts", kind: { type: "delete" }, diff: "-export const legacy = true;" },
+      ];
+      const sessionId = seedActiveTranscript(store, "session-tool-files", [
+        { kind: "user_message", data: { text: "Update the files and check the result." } },
+        { kind: "tool_call", data: { toolCallId: "files", name: "fileChange", input: { changes } } },
+        { kind: "tool_result", data: { toolCallId: "files", output: "completed", changes } },
+        { kind: "tool_call", data: { toolCallId: "check", name: "Bash", input: { command: "git status --short" } } },
+        { kind: "tool_result", data: { toolCallId: "check", output: "Unable to check status", isError: true, exitCode: 1 } },
+        { kind: "tool_call", data: { toolCallId: "view", name: "view_image", input: { path: imagePath } } },
+        { kind: "tool_result", data: { toolCallId: "view", output: "" } },
+        { kind: "assistant_text", data: { text: "The files are updated." } },
+      ], { vendor: "codex" });
+      return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} />);
+    },
+  },
+  {
     id: "codex-exec-activities",
     title: "Codex exec activities",
     description: "Codex wrapper calls retain file-edit and command labels with their original input and result.",
@@ -12889,13 +12913,11 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * Codex's "thinking in place of Ran commands" (#1029): the group header shows the latest
-     * reasoning summary for its calls, live on the running group and kept on the finished ones; the
-     * group with no reasoning falls back to "Ran 2 commands".
+     * Codex's reasoning is shown among the tool calls during a live round.
      */
     id: "tool-rows-thinking-codex",
-    title: "Tool rows - thinking in the header (Codex)",
-    description: "Each tool group's header shows Codex's latest reasoning summary, falling back to the count.",
+    title: "Tool rows - live thinking (Codex)",
+    description: "Live Codex reasoning among calls grouped by activity.",
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-tool-thinking", toolThinkingTranscript("codex"), { vendor: "codex" });
@@ -12931,8 +12953,8 @@ export const SCENARIOS: Scenario[] = [
   {
     /** The same behaviour for Claude, whose thinking arrives as `agent_thought_chunk`. */
     id: "tool-rows-thinking-claude",
-    title: "Tool rows - thinking in the header (Claude)",
-    description: "Each tool group's header shows Claude's latest thinking line, falling back to the count.",
+    title: "Tool rows - live thinking (Claude)",
+    description: "Live Claude reasoning among calls grouped by activity.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       const sessionId = seedActiveTranscript(store, "session-tool-thinking", toolThinkingTranscript("claude"));
@@ -18650,6 +18672,16 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedDeepHistory(store);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-all-time-default",
+    title: "Sidebar — all history by default",
+    description: "Old and recent sessions with no explicit time range selected.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSessionHorizon(store, false);
       return renderComponent(store, controller, sidebarFrame());
     },
   },
