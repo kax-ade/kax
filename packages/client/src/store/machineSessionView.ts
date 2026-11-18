@@ -59,15 +59,12 @@ export type MachineSessionView = {
 };
 
 /**
- * What a machine nobody has configured shows: the recent past, most recently answered first.
- *
- * A horizon by default rather than everything by default, because the unreadable wall is the state
- * the feature exists to fix and an opt-in fix leaves it unfixed for everyone who never finds the
- * control.
+ * A machine nobody has configured shows all history, most recently answered first. Per-project
+ * batches keep the first screen compact without hiding older chats behind a time filter.
  */
 export const DEFAULT_MACHINE_SESSION_VIEW: MachineSessionView = {
   sort: "activity",
-  window: "7d",
+  window: "all",
   /*
     Project, not folder, because folding is the behaviour that has something to say. A machine whose
     worktrees are listed separately is the flat list again with extra headings on it; one that folds

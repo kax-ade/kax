@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
+import { DEFAULT_MACHINE_SESSION_VIEW } from "../../store/machineSessionView.js";
 import { createSessionStore } from "../../store/store.js";
 import { MachineSettingsPage } from "../workspacePages/MachineSettingsPage.js";
 import { resetWorkspacePage, type MachineSettingsRoute } from "../workspacePages/route.js";
@@ -45,7 +46,7 @@ function mount(overrides: Partial<MachineSettingsRoute> = {}) {
     `isDefaultMachineSessionView`), so this leaves the entry genuinely absent rather than explicitly
     default: the same state a machine nobody has configured is in.
   */
-  store.getState().setMachineSessionView(MACHINE, { sort: "activity", window: "7d", groupBy: "project", pageSize: 10 });
+  store.getState().setMachineSessionView(MACHINE, { ...DEFAULT_MACHINE_SESSION_VIEW });
   store.getState().setMachines([
     { machineId: MACHINE, name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-30T00:00:00.000Z" },
   ]);
@@ -67,8 +68,8 @@ beforeEach(() => {
 describe("machine settings - view", () => {
   it("writes the horizon through to the store", async () => {
     const store = mount();
-    await userEvent.click(screen.getByRole("radio", { name: "All time" }));
-    await waitFor(() => expect(view(store)?.window).toBe("all"));
+    await userEvent.click(screen.getByRole("radio", { name: "Last 7 days" }));
+    await waitFor(() => expect(view(store)?.window).toBe("7d"));
     // And leaves the sort where it was: the two are independent, and a setter that supplied only its
     // own half would silently revert the other. `useMachineSessionView` reads both at call time for
     // exactly this reason.
@@ -79,7 +80,7 @@ describe("machine settings - view", () => {
     const store = mount();
     await userEvent.click(screen.getByRole("radio", { name: "Date created" }));
     await waitFor(() => expect(view(store)?.sort).toBe("created"));
-    expect(view(store)?.window).toBe("7d");
+    expect(view(store)?.window).toBe("all");
   });
 
   /*

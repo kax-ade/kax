@@ -57,8 +57,8 @@ function Answer({ machineId, onSetters }: { machineId: string; onSetters?: (sett
   return (
     <div>
       <span data-testid={`view-${machineId}`}>{`${sort}/${window}`}</span>
-      <button type="button" data-testid={`all-${machineId}`} onClick={() => setWindow("all")}>
-        all time
+      <button type="button" data-testid={`month-${machineId}`} onClick={() => setWindow("1m")}>
+        last month
       </button>
     </div>
   );
@@ -77,10 +77,10 @@ describe("useMachineSessionView", () => {
     localStorage.clear();
   });
 
-  it("starts a machine nobody has configured on the last week's responses", () => {
+  it("starts a machine nobody has configured on all history", () => {
     render(<Probe store={createSessionStore()} machineId="m-1" />);
 
-    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/7d");
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/all");
   });
 
   /**
@@ -110,7 +110,7 @@ describe("useMachineSessionView", () => {
   it("persists a change to any single field of the view", () => {
     const OTHER: { [K in keyof MachineSessionView]: MachineSessionView[K] } = {
       sort: "created",
-      window: "all",
+      window: "1m",
       groupBy: "folder",
       pageSize: 25,
     };
@@ -132,7 +132,7 @@ describe("useMachineSessionView", () => {
 
   it("writes a grouping chosen on an otherwise-default machine", () => {
     const store = createSessionStore();
-    const folder = { sort: "activity" as const, window: "7d" as const, groupBy: "folder" as const, pageSize: 10 as const };
+    const folder = { sort: "activity" as const, window: "all" as const, groupBy: "folder" as const, pageSize: 10 as const };
     act(() => store.getState().setMachineSessionView("m-1", folder));
     expect(store.getState().machineSessionViews["m-1"]).toEqual(folder);
     expect(persisted().machineSessionViews).toEqual({ "m-1": folder });
@@ -142,18 +142,18 @@ describe("useMachineSessionView", () => {
     const user = userEvent.setup();
     render(<Probe store={createSessionStore()} machineId="m-1" />);
 
-    await user.click(screen.getByTestId("all-m-1"));
+    await user.click(screen.getByTestId("month-m-1"));
 
-    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/all");
-    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all", groupBy: "project", pageSize: 10 } });
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/1m");
+    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "1m", groupBy: "project", pageSize: 10 } });
   });
 
   /**
    * The setter takes a whole view, so writing one half means supplying the other.
    *
    * Both calls here land before React re-renders, so a `setSort` that closed over the *rendered*
-   * window would send the stale one and quietly undo the click before it: pick all time, pick date
-   * created, and the list snaps back to seven days.
+   * window would send the stale one and quietly undo the click before it: pick last month, pick date
+   * created, and the list snaps back to all time.
    */
   it("keeps a horizon chosen a moment earlier when the sort changes before a re-render", () => {
     let setters!: Setters;
@@ -164,11 +164,11 @@ describe("useMachineSessionView", () => {
     );
 
     act(() => {
-      setters.setWindow("all");
+      setters.setWindow("1m");
       setters.setSort("created");
     });
 
-    expect(screen.getByTestId("view-m-1").textContent).toBe("created/all");
+    expect(screen.getByTestId("view-m-1").textContent).toBe("created/1m");
   });
 
   /** The document is rewritten whole on every write, so a default must not cost it an entry. */
@@ -177,12 +177,12 @@ describe("useMachineSessionView", () => {
     const store = createSessionStore();
     render(<Probe store={store} machineId="m-1" />);
 
-    await user.click(screen.getByTestId("all-m-1"));
-    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "all", groupBy: "project", pageSize: 10 } });
+    await user.click(screen.getByTestId("month-m-1"));
+    expect(persisted().machineSessionViews).toEqual({ "m-1": { sort: "activity", window: "1m", groupBy: "project", pageSize: 10 } });
 
-    act(() => store.getState().setMachineSessionView("m-1", { sort: "activity", window: "7d", groupBy: "project", pageSize: 10 }));
+    act(() => store.getState().setMachineSessionView("m-1", { ...DEFAULT_MACHINE_SESSION_VIEW }));
 
-    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/7d");
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/all");
     expect(persisted().machineSessionViews).toEqual({});
   });
 
@@ -195,6 +195,20 @@ describe("useMachineSessionView", () => {
     render(<Probe store={createSessionStore()} machineId="m-1" />);
 
     expect(screen.getByTestId("view-m-1").textContent).toBe("created/1m");
+  });
+
+  it("preserves an explicit saved week and defaults missing or invalid ranges to all time", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({
+      machineSessionViews: {
+        "week": { sort: "created", window: "7d" },
+        "missing": { sort: "created" },
+        "invalid": { sort: "created", window: "yesterday" },
+      },
+    }));
+    const store = createSessionStore();
+    expect(store.getState().machineSessionViews["week"]?.window).toBe("7d");
+    expect(store.getState().machineSessionViews["missing"]?.window).toBe("all");
+    expect(store.getState().machineSessionViews["invalid"]?.window).toBe("all");
   });
 
   /**
@@ -221,7 +235,7 @@ describe("useMachineSessionView", () => {
     );
 
     expect(screen.getByTestId("view-m-1").textContent).toBe("activity/1m");
-    expect(screen.getByTestId("view-m-2").textContent).toBe("activity/7d");
+    expect(screen.getByTestId("view-m-2").textContent).toBe("activity/all");
     expect(screen.getByTestId("view-m-3").textContent).toBe("created/all");
   });
 
@@ -234,10 +248,10 @@ describe("useMachineSessionView", () => {
       </AppProvider>,
     );
 
-    await user.click(screen.getByTestId("all-m-1"));
+    await user.click(screen.getByTestId("month-m-1"));
 
-    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/all");
-    expect(screen.getByTestId("view-m-2").textContent).toBe("activity/7d");
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/1m");
+    expect(screen.getByTestId("view-m-2").textContent).toBe("activity/all");
   });
 
   /**
@@ -263,10 +277,10 @@ describe("useMachineSessionView", () => {
     );
     const before = renders;
 
-    await user.click(screen.getByTestId("all-m-1"));
+    await user.click(screen.getByTestId("month-m-1"));
 
     // Guard first: without this the case passes vacuously against a setter that does nothing.
-    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/all");
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/1m");
     expect(renders).toBe(before);
   });
 
@@ -276,10 +290,10 @@ describe("useMachineSessionView", () => {
     const store = createSessionStore();
     render(<Probe store={store} machineId="m-1" />);
 
-    await user.click(screen.getByTestId("all-m-1"));
+    await user.click(screen.getByTestId("month-m-1"));
     act(() => store.getState().clearMachineSessionViews());
 
-    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/7d");
+    expect(screen.getByTestId("view-m-1").textContent).toBe("activity/all");
     expect(persisted().machineSessionViews).toEqual({});
   });
 });
@@ -350,7 +364,7 @@ describe("MachineSection's view controls", () => {
     // Both current answers are readable straight away, which is what the labels on the old second
     // line did and what a submenu would have cost.
     expect(screen.getByRole("menuitemradio", { name: "Last response" }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("menuitemradio", { name: "Last 7 days" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("menuitemradio", { name: "All time" }).getAttribute("aria-checked")).toBe("true");
   });
 
   it("keeps the permission glyph on the row when the machine folds", async () => {

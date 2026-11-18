@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
+import { DEFAULT_MACHINE_SESSION_VIEW } from "../store/machineSessionView.js";
 import { createSessionStore } from "../store/store.js";
 import { PlatformProvider } from "../platform/context.js";
 import type { Platform } from "../platform/types.js";
@@ -1394,8 +1395,8 @@ describe("chat list highlighting", () => {
  *
  * The hook, the persistence and the filter are covered where they live
  * (`useMachineSessionView.test.tsx`, `session-list.test.ts`); what is only true here is the wiring
- * -- that the control reaches the list two components away, and that a machine emptied by its own
- * default says so instead of looking like a machine with nothing on it.
+ * -- that the control reaches the list two components away, and that a machine emptied by its selected
+ * horizon says so instead of looking like a machine with nothing on it.
  *
  * The control moved with the scope: the horizon is per machine, and the machine row it was
  * right-clicked on no longer exists, so it now sits in the switcher's menu beside `Group by` and
@@ -1433,12 +1434,12 @@ describe("chat list horizon", () => {
     await user.click(await screen.findByRole("menuitemradio", { name: option }));
     // Guard: the pick landed. Without it a menu that swallowed the click would leave the cases below
     // asserting the default horizon and calling it a pass.
-    expect(store.getState().machineSessionViews["m-1"]?.window).toBe(expected);
+    expect(store.getState().machineSessionViews["m-1"]?.window ?? DEFAULT_MACHINE_SESSION_VIEW.window).toBe(expected);
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   }
 
-  it("hides a session older than the default week, and shows it again at all time", async () => {
+  it("shows older sessions by default, and allows narrowing to a week", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     seedAges(store, [
@@ -1448,8 +1449,10 @@ describe("chat list horizon", () => {
     renderSidebar(store);
 
     expect(screen.getByLabelText(/open session Fix the transport race/)).toBeDefined();
-    expect(screen.queryByLabelText(/open session Bump the bundle budget/)).toBeNull();
+    expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
 
+    await chooseHorizon(store, user, "Last 7 days", "7d");
+    expect(screen.queryByLabelText(/open session Bump the bundle budget/)).toBeNull();
     await chooseHorizon(store, user, "All time", "all");
 
     expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
@@ -1486,6 +1489,7 @@ describe("chat list horizon", () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     seedAges(store, [session("s-stale", { name: "Bump the bundle budget", startedAt: OLD, modifiedAt: OLD })]);
+    store.getState().setMachineSessionView("m-1", { ...DEFAULT_MACHINE_SESSION_VIEW, window: "7d" });
     renderSidebar(store);
 
     const why = screen.getByText("No sessions in the last 7 days");
