@@ -66,8 +66,10 @@ const FAILURE_KEYS = {
   "no-reader": "session.archivedSessionView.failureNoReader",
 } as const satisfies Record<ArchiveFailure, MessageKey>;
 
-function failureMessage(reason: ArchiveFailure, values?: Record<string, string>): string {
-  return t(FAILURE_KEYS[reason], values);
+function failureMessage(reason: ArchiveFailure, values?: { vendor: string }): string {
+  return reason === "no-reader"
+    ? t(FAILURE_KEYS[reason], { vendor: values?.vendor ?? "" })
+    : t(FAILURE_KEYS[reason]);
 }
 
 /** The arithmetic is untouched - only the unit is a catalog value. */

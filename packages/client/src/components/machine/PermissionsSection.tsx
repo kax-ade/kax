@@ -376,7 +376,7 @@ function PermissionSelect<T extends MachinePermissionSetting>({
       <SelectContent>
         {options.map((option) => (
           <SelectItem key={option} value={option}>
-            {t(PERMISSION_LABELS[option])}
+            {t(PERMISSION_LABELS[option as keyof typeof PERMISSION_LABELS])}
           </SelectItem>
         ))}
       </SelectContent>

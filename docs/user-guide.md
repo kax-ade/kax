@@ -1813,6 +1813,8 @@ with CADRE and is on by default; turn it off in the Store and the card has no gi
 of the card: one collapsible Git header, a branch summary, and flat labels for commits, changes and
 pull requests. Click a commit or changed file to open its diff in Review; the refresh button beside
 the header updates the data. These work the same in Claude and Codex chats.
+When you reopen the Summary card for a local chat, recent Git results can appear immediately
+while new results load. The row actions become available once the new data arrives.
 
 - **The branch** the chat is working on, marked when it is a worktree, with how far ahead of or
   behind its upstream it is, and how many files have uncommitted changes.

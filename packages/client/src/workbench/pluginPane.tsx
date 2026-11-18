@@ -1,4 +1,5 @@
 import { pluginLevelOf, type MachinePluginStateMsg } from "@cadre/protocol";
+import { gitPanelPreview, isGitPanelLoading } from "./gitPanelPreview.js";
 import { samePluginScope, validPluginScope, type PluginScope } from "./pluginContext.js";
 /**
  * The generic plugin editor tab -- one per connection, machine and session/project scope -- and its resource
@@ -404,6 +405,7 @@ export class PluginFrameController {
   private document: { target: PluginFrameTarget; version: string; html: string | undefined } | undefined;
   /** When each recent rebuild happened -- the sliding window {@link PLUGIN_FRAME_REBUILD_BUDGET} is spent against. */
   private rebuilds: number[] = [];
+  private previewTimer: ReturnType<typeof setTimeout> | undefined;
 
   /**
    * @param closeTab Called when the frame itself asked for its tab to be closed. The host never
@@ -542,7 +544,7 @@ export class PluginFrameController {
     */
     const loader = state.kind === "live" ? pluginFrameLoaderState() : undefined;
     /** What a frame is built from once everything is here; `html` undefined is a read that failed. */
-    let build: { frame: PluginFrameEntry; loaderSrcdoc: string; html: string | undefined } | undefined;
+    let build: { frame: PluginFrameEntry; loaderSrcdoc: string; html: string | undefined; version: string } | undefined;
     if (loader?.kind === "blocked") state = { kind: "gone", reason: "no-loader" };
     else if (loader?.kind === "pending") {
       state = { kind: "waiting", reason: "document-pending" };
@@ -571,7 +573,7 @@ export class PluginFrameController {
       if (plugin !== undefined && frame !== undefined) {
         const version = plugin.manifest.version;
         if (this.document?.target === target && this.document.version === version) {
-          build = { frame, loaderSrcdoc: loader.srcdoc, html: this.document.html };
+          build = { frame, loaderSrcdoc: loader.srcdoc, html: this.document.html, version };
         } else {
           state = { kind: "waiting", reason: "document-pending" };
           this.readDocument(target, version, frame.entry);
@@ -610,7 +612,7 @@ export class PluginFrameController {
     }
     // The loader as `srcdoc` -- never a URL on this window's own origin, which Tauri's IPC would
     // treat as local -- and the package's document for the bridge to hand it.
-    this.createFrame(target, build.frame, build.loaderSrcdoc, build.html);
+    this.createFrame(target, build.frame, build.loaderSrcdoc, build.html, build.version);
   }
 
   /**
@@ -651,10 +653,22 @@ export class PluginFrameController {
     this.notice = notice;
   }
 
-  private createFrame(target: PluginFrameTarget, frame: PluginFrameEntry, loaderSrcdoc: string, html: string): void {
+  private createFrame(target: PluginFrameTarget, frame: PluginFrameEntry, loaderSrcdoc: string, html: string, version: string): void {
     // A notice left by a failed read or a blocked load is stale the moment a frame is built.
     this.notice?.remove();
     this.notice = undefined;
+    const preview = this.options.panel === undefined ? undefined : gitPanelPreview(pluginHostRuntime(), target, version);
+    let cached = preview?.get();
+    let loadingDocument: PluginPanelDocumentMsg | undefined;
+    if (cached !== undefined) {
+      this.options.panel?.render(cached.document);
+      this.previewTimer = setTimeout(() => {
+        this.previewTimer = undefined;
+        if (this.iframe !== iframe) return;
+        cached = undefined;
+        this.options.panel?.render(loadingDocument);
+      }, Math.max(0, cached.expires - performance.now()));
+    }
     const iframe = document.createElement("iframe");
     // `allow-scripts`, plus `allow-downloads` only where the plugin's manifest declares that
     // permission (see `pluginFrameSandbox`) -- never `allow-same-origin`, which is what makes this
@@ -697,6 +711,18 @@ export class PluginFrameController {
       input: target.input,
       onPanelRender: this.options.panel === undefined ? undefined : (document) => {
         if (this.iframe !== iframe) return;
+        if (cached !== undefined && document !== undefined && isGitPanelLoading(document)) {
+          loadingDocument = document;
+          return;
+        }
+        clearTimeout(this.previewTimer);
+        this.previewTimer = undefined;
+        cached = undefined;
+        if (document === undefined) {
+          preview?.clear();
+        } else if (preview !== undefined && !isGitPanelLoading(document)) {
+          preview.set(document);
+        }
         this.options.panel?.render(document, (id) => {
           if (this.iframe === iframe) this.bridge?.pushPanelAction?.(id);
         });
@@ -778,6 +804,8 @@ export class PluginFrameController {
   }
 
   private teardownFrame(): void {
+    clearTimeout(this.previewTimer);
+    this.previewTimer = undefined;
     this.options.panel?.render(undefined);
     this.nativeFrame?.dispose();
     this.nativeFrame = undefined;
@@ -789,10 +817,11 @@ export class PluginFrameController {
     // is what makes a stale instance id a lookup miss rather than a race against the teardown.
     this.unregisterClose?.();
     this.unregisterClose = undefined;
+    const iframe = this.iframe;
+    this.iframe = undefined;
     this.bridge?.dispose();
     this.bridge = undefined;
-    this.iframe?.remove();
-    this.iframe = undefined;
+    iframe?.remove();
   }
 }
 
