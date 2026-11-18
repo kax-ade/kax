@@ -93,7 +93,7 @@ describe("describeTool", () => {
     expect(describeTool("Read", { file_path: "/a/b.ts" })).toMatchObject({ kind: "read", verb: "read", filePath: "/a/b.ts", keep: "tail" });
     expect(describeTool("view_image", { path: "/a/shot.png" })).toMatchObject({ kind: "read", verb: "viewed", filePath: "/a/shot.png" });
     expect(describeTool("Edit", { file_path: "a.ts" })).toMatchObject({ kind: "edit", verb: "edited" });
-    expect(describeTool("Write", { file_path: "a.ts" })).toMatchObject({ kind: "edit", verb: "wrote" });
+    expect(describeTool("Write", { file_path: "a.ts" })).toMatchObject({ kind: "edit", verb: "created" });
     expect(describeTool("Grep", { pattern: "TODO" })).toMatchObject({ kind: "search", target: "TODO" });
     expect(describeTool("WebSearch", { query: "tauri" })).toMatchObject({ kind: "web", verb: "searchedWeb", target: "tauri" });
     expect(describeTool("WebFetch", { url: "https://x.dev/a" })).toMatchObject({ kind: "web", verb: "fetched" });
@@ -219,8 +219,7 @@ describe("headerTarget", () => {
   it("keeps a long path's filename and a long command's program", () => {
     const path = `/${"deep/".repeat(40)}App.tsx`;
     const cut = headerTarget(describeTool("Read", { file_path: path }))!;
-    expect(cut.startsWith("…")).toBe(true);
-    expect(cut.endsWith("App.tsx")).toBe(true);
+    expect(cut).toBe("App.tsx");
     const command = `cargo test ${"--flag ".repeat(40)}`;
     // Whole: CSS cuts the end of a command, which is the end worth losing.
     expect(headerTarget(describeTool("Bash", { command }))).toBe(command.trim().replace(/\s+/gu, " "));
@@ -322,7 +321,7 @@ describe("summarizeRun", () => {
   it("counts nested commands and edited files as separate operations", () => {
     const script = 'await tools.apply_patch("*** Update File: src/a.ts\\n*** Update File: src/b.ts");\nawait tools.exec_command({cmd: "pnpm test"});';
     expect(summarizeRun([call("exec", { argsText: JSON.stringify(script) }), call("apply_patch", { argsText: JSON.stringify("*** Update File: src/a.ts") })])).toMatchObject({
-      count: 3, counts: { edited: 2, ran: 1 }, allShell: false,
+      count: 4, counts: { edited: 2, ran: 1 }, allShell: false,
     });
   });
 });

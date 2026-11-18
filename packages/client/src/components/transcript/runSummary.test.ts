@@ -99,7 +99,7 @@ describe("what a group counts", () => {
   it("counts every file a multi-file patch touches", () => {
     const patch = "*** Begin Patch\n*** Update File: a.ts\n*** Update File: b.ts\n*** Add File: c.ts\n*** End Patch";
     expect(formatRunSummary(t, summary(call("apply_patch", { input: patch }), call("apply_patch", { input: patch })))).toBe(
-      "Edited 3 files",
+      "Edited 2 files, created 1 file",
     );
   });
 
@@ -116,7 +116,7 @@ describe("what a group counts", () => {
     const fetch = () => call("WebFetch", { url: "https://example.com", prompt: "x" });
     expect(formatRunSummary(t, summary(fetch(), fetch()))).toBe("Fetched 2 pages");
     expect(formatRunSummary(t, summary(call("Write", { file_path: "a.ts" }), call("Write", { file_path: "b.ts" })))).toBe(
-      "Wrote 2 files",
+      "Created 2 files",
     );
     expect(formatRunSummary(t, summary(call("WebSearch", { query: "x" }), call("WebSearch", { query: "y" })))).toBe(
       "Ran 2 web searches",

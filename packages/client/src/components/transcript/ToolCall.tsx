@@ -34,6 +34,9 @@ import { codexExecOperations, commandMetadata } from "./codexCommands.js";
 import { useToolRowExtensions, type ToolCallView } from "./toolRowSlots.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { partAttachments } from "./turnImages.js";
+import { FileToolCall } from "../diff/FileToolCall.js";
+import { editsOfToolCall, isEditToolName } from "../../diff/fileEdits.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /**
  * One tool call: a quiet header line, and a card underneath it when opened (#1029).
@@ -92,13 +95,19 @@ export function TranscriptToolCall(props: ToolCallProps) {
     ? codexExecOperations(args, props.providerMetadata) : [], [props.toolName, args, props.providerMetadata]);
   const results = useMemo(() => parsedCalls.length < 2 ? [] : codexExecResults(props.result, parsedCalls.length,
     parsedCalls.every((call, index) => call.outputIndex === index)), [props.result, parsedCalls]);
+  const single = calls.length === 1 ? calls[0] : undefined;
+  if (single && isEditToolName(single.name.replace(/^functions\./u, ""))
+    && editsOfToolCall(props.toolCallId ?? "", single.name.replace(/^functions\./u, ""), single.input).length > 0) return <ToolCallRow {...props}
+    toolName={single.name.replace(/^functions\./u, "")} argsText={JSON.stringify(single.input) ?? ""} batchInput={inputText(args) ?? props.argsText} />;
   if (calls.length < 2 && !calls.some((call) => call.execution)) return <ToolCallRow {...props} />;
   const rawInput = typeof args === "object" && args !== null && "input" in args ? args.input : args;
-  const fallbackIndex = calls.findIndex((call) => call.execution === undefined && results[call.resultIndex] === undefined);
+  const needsOutput = (call: typeof calls[number]) => call.execution === undefined && results[call.resultIndex] === undefined;
+  const nonEditIndex = calls.findIndex((call) => needsOutput(call) && !isEditToolName(call.name.replace(/^functions\./u, "")));
+  const fallbackIndex = nonEditIndex >= 0 ? nonEditIndex : calls.findIndex(needsOutput);
   return <div data-tool-call={props.toolName} data-codex-batch className="w-full min-w-0">
     {calls.map((call, index) => <ToolCallRow key={call.execution?.id ?? index} toolName={call.name}
       argsText={JSON.stringify(call.input) ?? ""}
-      toolCallId={call.execution?.id}
+      toolCallId={call.execution?.id ?? (props.toolCallId ? `${props.toolCallId}:${index}` : undefined)}
       result={call.execution?.output ?? results[call.resultIndex]?.result ?? (props.result === undefined ? undefined : "")}
       isError={call.execution?.isError ?? results[call.resultIndex]?.isError}
       providerMetadata={call.execution ? commandMetadata(call.execution) : undefined}
@@ -127,7 +136,7 @@ function ToolCallRow({
   const orphan = isOrphan(providerMetadata) && toolName === UNKNOWN_TOOL_NAME;
 
   const args = useMemo(() => parseArgs(argsText), [argsText]);
-  const description = useMemo(() => describeTool(toolName, args), [toolName, args]);
+  const description = useMemo(() => describeTool(toolName, args, providerMetadata, result), [toolName, args, providerMetadata, result]);
   const outcome = useMemo(
     () => toolOutcome(description.activities ? "other" : description.kind, result, isError, providerMetadata),
     [description, result, isError, providerMetadata],
@@ -141,6 +150,8 @@ function ToolCallRow({
       toolName,
       kind: description.activities ? "other" : description.kind,
       input: args,
+      result,
+      sharedOutput,
       ...(!description.activities && description.filePath ? { filePath: description.filePath } : {}),
       output,
       running,
@@ -148,7 +159,7 @@ function ToolCallRow({
       ...(exitCode !== undefined ? { exitCode } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
     }),
-    [toolCallId, toolName, description, args, output, running, failed, exitCode, attachments],
+    [toolCallId, toolName, description, args, result, sharedOutput, output, running, failed, exitCode, attachments],
   );
   const extensions = useToolRowExtensions(view);
   // A link only where the vendor's schema says the value is a path; `trustedFileRef` refuses one it
@@ -201,7 +212,8 @@ function ToolCallRow({
               : t(`session.tool.${running ? "verbRunning" : "verb"}.${activity.verb}` as MessageKey)}
           </span>
           {headerTarget(activity) === undefined || (open && activity.verb === "ran") ? null : (
-            <span data-tool-target className="min-w-0 truncate">{headerTarget(activity)}</span>
+            activity.filePath === undefined ? <span data-tool-target className="min-w-0 truncate">{headerTarget(activity)}</span>
+              : <Tooltip label={activity.filePath} anchorClassName="min-w-0"><span data-tool-target className="truncate">{headerTarget(activity)}</span></Tooltip>
           )}
           {index !== 0 ? null : <>
             {/* Keep the wrapper's verdict outside the truncated target. */}
@@ -218,7 +230,7 @@ function ToolCallRow({
     </>
   );
 
-  return (
+  const row = (
     <div
       data-tool-call={orphan ? undefined : toolName}
       data-tool-kind={description.kind}
@@ -238,7 +250,7 @@ function ToolCallRow({
               {...(open ? { "aria-controls": bodyId } : {})}
               ref={anchor.ref}
               // The whole line, untruncated, for the pointer. The card has it too, for everyone else.
-              title={boundedHeaderTitle}
+              title={activities.some((activity) => activity.filePath !== undefined) ? undefined : boundedHeaderTitle}
               aria-label={description.activities ? `${status}: ${boundedHeaderTitle}` : undefined}
               onClick={() => anchor.hold(() => setOpen((was) => !was))}
               className={cn(
@@ -310,6 +322,10 @@ function ToolCallRow({
       ) : null}
     </div>
   );
+  return !orphan && extensions.some((extension) => extension.id === "diff" || extension.id === "diff-write")
+    ? <FileToolCall call={view} fallback={row}
+      extras={extensions.filter((extension) => extension.id !== "diff" && extension.id !== "diff-write")}
+      batchFailure={batchOutput?.failed ? batchOutput.output || t("session.tool.failed") : undefined} /> : row;
 }
 
 /**

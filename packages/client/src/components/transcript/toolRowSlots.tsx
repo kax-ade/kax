@@ -42,6 +42,10 @@ export interface ToolCallView {
   kind: ToolKind;
   /** The parsed input: an object, a string (`apply_patch`'s body), or `undefined`. */
   input: unknown;
+  /** Original structured result, including vendor diff metadata. */
+  result?: unknown;
+  /** The wrapper completed, but this operation has no individual result or verdict. */
+  sharedOutput?: boolean;
   /** The file the call names, unclipped, when it names one. */
   filePath?: string;
   /** The output as drawn, with vendor bookkeeping stripped. Empty while running. */
