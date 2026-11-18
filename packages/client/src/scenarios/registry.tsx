@@ -8218,6 +8218,7 @@ function answerTaskOutput(mock: MockSessionTransport, sessionId: string, taskId:
  *   neither and the references come back unchecked.
  */
 interface VcsFixtureOptions {
+  readonly slowSummaryReopen?: boolean;
   readonly notRepo?: boolean;
   readonly sessionCommits?: number | "unknown";
   readonly gh?: "ok" | "absent";
@@ -8370,6 +8371,7 @@ const GIT_FIXTURE_CHANGED_PATH = "packages/client/src/components/git/GitSections
 
 function answerVcs(mock: MockSessionTransport, sessionId: string, options: boolean | VcsFixtureOptions = {}): void {
   const opts: VcsFixtureOptions = typeof options === "boolean" ? { notRepo: options } : options;
+  let summaryReads = 0;
   const notRepo = opts.notRepo === true;
   const send = mock.send.bind(mock);
   if (notRepo) {
@@ -8442,9 +8444,10 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, options: boole
     send(command as never);
     if (command.sessionId !== sessionId) return;
     if (command.type === "vcs.summary") {
+      const slow = opts.slowSummaryReopen && summaryReads++ > 0;
       setTimeout(() => {
-        mock.emit({ type: "vcs.summary.result", requestId: command.requestId, machineId: command.machineId, sessionId, repo } as never);
-      }, 0);
+        mock.emit({ type: "vcs.summary.result", requestId: command.requestId, machineId: command.machineId, sessionId, repo: slow ? { ...repo, branch: "refreshed-branch" } : repo } as never);
+      }, slow ? 3_000 : 0);
       return;
     }
     if (command.type === "vcs.diff") {
@@ -17120,6 +17123,7 @@ export const SCENARIOS: Scenario[] = [
   */
   ...([
     ["plugin-git-panel", "the section drawing this chat's commits and the branch behind them", { sessionCommits: 2, gh: "ok", vendor: "claude" }],
+    ["plugin-git-panel-cache", "the last results while a Git read is still pending", { sessionCommits: 2, gh: "ok", vendor: "claude", slowSummaryReopen: true }],
     ["plugin-git-panel-no-commits", "a chat that has not committed: said in words, never claimed", { sessionCommits: 0, gh: "ok", vendor: "claude" }],
     ["plugin-git-panel-codex", "a Codex chat with native command evidence", { sessionCommits: 2, gh: "ok", vendor: "codex" }],
   ] as const).map(([id, what, options]): Scenario => ({

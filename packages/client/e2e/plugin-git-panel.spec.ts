@@ -73,6 +73,23 @@ test("refresh keeps content and branch-history expansion in place", async ({ pag
   await expect(panel.locator("[data-panel-row^='branch:']")).toHaveCount(5);
 });
 
+test("reopening shows cached Git rows before a slow read and replaces them with the fresh result", async ({ page }) => {
+  const { panel } = await openPanel(page, "plugin-git-panel-cache");
+  await expect(panel.getByRole("heading", { name: "Pull requests", exact: true })).toBeVisible();
+  await page.getByTestId("summary-close").click();
+  await expect(panel).toHaveCount(0);
+  await page.getByRole("button", { name: "Show the chat summary", exact: true }).click();
+  const refresh = panel.getByRole("button", { name: "Refresh git status" });
+  await expect(panel.getByText("summary-git-width", { exact: true })).toBeVisible({ timeout: 2_000 });
+  await expect(refresh).toBeDisabled();
+  const pr = panel.locator("[data-panel-row^='pr:']").first();
+  await expect(pr).toBeVisible();
+  await expect(panel.getByRole("button", { name: /Summary card: goals/ })).toHaveCount(0);
+  await expect(panel.getByText("refreshed-branch", { exact: true })).toBeVisible();
+  await expect(refresh).toBeEnabled();
+  await expect(panel.getByRole("button", { name: /Summary card: goals/ })).toBeVisible();
+});
+
 test("pull requests preserve their sources and open through a host link gesture", async ({ page }) => {
   const { panel } = await openPanel(page);
   const row = panel.locator("[data-panel-row^='pr:']");

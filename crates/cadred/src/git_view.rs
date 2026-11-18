@@ -519,8 +519,11 @@ impl GitView {
             }
         };
 
-        let (commits, commits_truncated) = self.commits(at_root).await?;
-        let (changes, changes_truncated) = self.changes(at_root).await?;
+        // Let both runners finish even if one fails, so each reaps its own child process.
+        let (commits_result, changes_result) =
+            tokio::join!(self.commits(at_root), self.changes(at_root));
+        let (commits, commits_truncated) = commits_result?;
+        let (changes, changes_truncated) = changes_result?;
         // **The exhaustive answer, or "there may be more".** Both halves are needed: a transcript
         // whose start was not read, and a branch whose history was not walked to its end, each
         // leave a commit this session made unaccounted for - and an empty list is then not proof
