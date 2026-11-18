@@ -32,6 +32,7 @@ function mount(
     onlyHumanIsReader?: boolean;
     logLevel?: LogLevel;
   } = {},
+  running = false,
 ) {
   return render(
     // `trace` unless a case says otherwise, so these stay tests of **rendering**. Most of the rows
@@ -40,7 +41,7 @@ function mount(
     // since an empty tree satisfies most "does not contain" assertions. The filter is covered in
     // `convert.test.ts`, and the two cases that check it through the component ask for a level.
     <TranscriptRuntimeProvider events={events} sessionId="s-1" logLevel="trace" {...props}>
-      <TranscriptThread />
+      <TranscriptThread running={running} />
       <TranscriptComposer />
     </TranscriptRuntimeProvider>,
   );
@@ -232,7 +233,7 @@ describe("transcript rendering", () => {
       evt(0, "status", { phase: "thinking", detail: "weighing two designs" }),
       evt(1, "status", { phase: "thinking", detail: "the second one is cheaper" }),
       evt(2, "status", { phase: "thinking", detail: "going with it" }),
-    ]);
+    ], {}, true);
 
     // One header for the run, saying how much of it there is.
     expect(screen.getByText("Thinking")).toBeDefined();
@@ -259,7 +260,7 @@ describe("transcript rendering", () => {
    * React would otherwise be fighting the reader over.
    */
   it("unclamps the thinking block when its header is clicked, and then owns the state itself", () => {
-    const { container } = mount([evt(0, "status", { phase: "thinking", detail: "weighing two designs" })]);
+    const { container } = mount([evt(0, "status", { phase: "thinking", detail: "weighing two designs" })], {}, true);
     const header = container.querySelector("[aria-expanded]")!;
     const body = header.nextElementSibling!;
     expect(header.getAttribute("aria-expanded")).toBe("false");
@@ -412,7 +413,7 @@ describe("transcript rendering", () => {
     // `DataFallback` row, which is what an unregistered part would draw instead.
     expect(screen.queryByTestId("plan-part")).toBeNull();
     expect(container.textContent).not.toContain("[cadre-plan]");
-    expect(screen.getByText("Thinking")).toBeDefined();
+    expect(screen.queryByText("Thinking")).toBeNull();
     expect(screen.getByText("Switched model to opus")).toBeDefined();
   });
 
@@ -556,7 +557,7 @@ describe("transcript rendering", () => {
     mount([
       evt(0, "agent_thought_chunk", { text: "two designs, " }),
       evt(1, "agent_thought_chunk", { text: "and the second is cheaper" }),
-    ]);
+    ], {}, true);
     expect(screen.getByText(/two designs, and the second is cheaper/)).toBeDefined();
     // One block, and one *step* inside it. A chunk is a fragment of a thought rather than a thought,
     // so the header must not offer a step count: "2 steps" would report one sentence as two.

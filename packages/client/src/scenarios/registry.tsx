@@ -12828,7 +12828,7 @@ export const SCENARIOS: Scenario[] = [
       const imagePath = `${EDITOR_CWD}/out/shots/front.svg`;
       installMemoryFileSystem(chatImageRowFiles());
       const changes = [
-        { path: "/workspace/customer-project/application/client/src/components/window-layout/tool-details/App.tsx", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-export const title = 'Old';\n+export const title = 'New';" },
+        { path: "C:/work/cadre/application/client/src/components/window-layout/tool-details/App.tsx", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-export const title = 'Old';\n+export const title = 'New';" },
         { path: "C:\\workspace\\client\\src\\new.ts", kind: { type: "add" }, diff: "+export const enabled = true;" },
         { path: "/workspace/client/src/gone.ts", kind: { type: "delete" }, diff: "-export const legacy = true;" },
       ];
@@ -12913,13 +12913,11 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * Codex's "thinking in place of Ran commands" (#1029): the group header shows the latest
-     * reasoning summary for its calls, live on the running group and kept on the finished ones; the
-     * group with no reasoning falls back to "Ran 2 commands".
+     * Codex's reasoning is shown among the tool calls during a live round.
      */
     id: "tool-rows-thinking-codex",
-    title: "Tool rows - thinking in the header (Codex)",
-    description: "Each tool group's header shows Codex's latest reasoning summary, falling back to the count.",
+    title: "Tool rows - live thinking (Codex)",
+    description: "Live Codex reasoning among calls grouped by activity.",
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-tool-thinking", toolThinkingTranscript("codex"), { vendor: "codex" });
@@ -12955,8 +12953,8 @@ export const SCENARIOS: Scenario[] = [
   {
     /** The same behaviour for Claude, whose thinking arrives as `agent_thought_chunk`. */
     id: "tool-rows-thinking-claude",
-    title: "Tool rows - thinking in the header (Claude)",
-    description: "Each tool group's header shows Claude's latest thinking line, falling back to the count.",
+    title: "Tool rows - live thinking (Claude)",
+    description: "Live Claude reasoning among calls grouped by activity.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       const sessionId = seedActiveTranscript(store, "session-tool-thinking", toolThinkingTranscript("claude"));

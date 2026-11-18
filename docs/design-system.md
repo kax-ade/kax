@@ -200,12 +200,8 @@ line, "Ran N commands" (or "Used N tools" when they are mixed). The components a
 - **A failure colours its exit code, not the row.** The icon, verb, target, output and card border
   of a failed call look the same as a successful call's. Only the exit code on the line and in the
   footer (and a group's "some failed") is `destructive`; these labels appear on hover.
-- **Thinking goes in the group header.** Reasoning between the calls joins their group, and the
-  header shows the latest thought's first line (a Codex summary's bold title), in italics, with the
-  count beside it. It shows while the turn runs and after it finishes, for Claude and Codex alike.
-  With no readable thought, the header falls back to "Ran N commands". Opening the group shows each
-  thought among the calls, in the order they happened, as the usual three-line thinking block
-  that opens to its full text.
+- **Tool group headers describe the calls.** Reasoning appears only while the round is live,
+  in three-line Thinking blocks that can expand. Reasoning between calls does not break a group.
 - **Wrap everything in the card; never scroll sideways.** Blocks use `whitespace-pre-wrap` with
   `[overflow-wrap:anywhere]`. `e2e/tool-row-wrap.spec.ts` checks `scrollWidth <= clientWidth`.
 - **Nothing in the card scrolls; the transcript does.** A nested scroll box catches the wheel and

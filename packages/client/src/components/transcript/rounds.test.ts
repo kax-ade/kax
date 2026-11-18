@@ -277,7 +277,7 @@ describe("tailOwnerIndex", () => {
     const idless = { role: "assistant", content: [tool("Bash"), text("the answer")] };
     expect(tailOwnerIndex([idless])).toBe(0);
     expect(planAgentRun(idless.content, true)).toEqual([
-      { kind: "tool-run", indices: [0], tools: ["Bash"], members: [0], thoughts: [] },
+      { kind: "tool-run", indices: [0], tools: ["Bash"], members: [0] },
       { kind: "part", index: 1, visibility: "tail" },
     ]);
   });
@@ -287,7 +287,7 @@ describe("planAgentRun", () => {
   it("makes the trailing text the tail and everything before it intermediate", () => {
     expect(planAgentRun([text("thinking out loud"), tool("Bash"), text("the answer")], true)).toEqual([
       { kind: "part", index: 0, visibility: "intermediate" },
-      { kind: "tool-run", indices: [1], tools: ["Bash"], members: [1], thoughts: [] },
+      { kind: "tool-run", indices: [1], tools: ["Bash"], members: [1] },
       { kind: "part", index: 2, visibility: "tail" },
     ]);
   });
@@ -301,7 +301,7 @@ describe("planAgentRun", () => {
       for. From a reader's side the reply is one message; the split is an artefact of streaming.
     */
     expect(planAgentRun([tool("Bash"), text("first"), text("second"), text("third")], true)).toEqual([
-      { kind: "tool-run", indices: [0], tools: ["Bash"], members: [0], thoughts: [] },
+      { kind: "tool-run", indices: [0], tools: ["Bash"], members: [0] },
       { kind: "part", index: 1, visibility: "tail" },
       { kind: "part", index: 2, visibility: "tail" },
       { kind: "part", index: 3, visibility: "tail" },
@@ -312,7 +312,7 @@ describe("planAgentRun", () => {
     // "Let me check the tests" belongs with the tests, not with the answer that came after them.
     expect(planAgentRun([text("preamble"), tool("Bash"), text("answer a"), text("answer b")], true)).toEqual([
       { kind: "part", index: 0, visibility: "intermediate" },
-      { kind: "tool-run", indices: [1], tools: ["Bash"], members: [1], thoughts: [] },
+      { kind: "tool-run", indices: [1], tools: ["Bash"], members: [1] },
       { kind: "part", index: 2, visibility: "tail" },
       { kind: "part", index: 3, visibility: "tail" },
     ]);
@@ -331,7 +331,7 @@ describe("planAgentRun", () => {
   it("leaves a trailing tool call intermediate, so the round shows the summary alone", () => {
     expect(planAgentRun([text("working"), tool("Bash")], true)).toEqual([
       { kind: "part", index: 0, visibility: "intermediate" },
-      { kind: "tool-run", indices: [1], tools: ["Bash"], members: [1], thoughts: [] },
+      { kind: "tool-run", indices: [1], tools: ["Bash"], members: [1] },
     ]);
   });
 
@@ -344,7 +344,7 @@ describe("planAgentRun", () => {
 
   it("groups a run of consecutive tool calls, naming each tool once in first-use order", () => {
     expect(planAgentRun([tool("Bash"), tool("Edit"), tool("Bash"), text("done")], true)).toEqual([
-      { kind: "tool-run", indices: [0, 1, 2], tools: ["Bash", "Edit"], members: [0, 1, 2], thoughts: [] },
+      { kind: "tool-run", indices: [0, 1, 2], tools: ["Bash", "Edit"], members: [0, 1, 2] },
       { kind: "part", index: 3, visibility: "tail" },
     ]);
   });
@@ -357,9 +357,9 @@ describe("planAgentRun", () => {
       the moment the second arrives, React remounts it, and a call the reader had opened snaps shut.
     */
     expect(planAgentRun([tool("Bash"), text("x"), tool("Edit"), text("done")], true)).toEqual([
-      { kind: "tool-run", indices: [0], tools: ["Bash"], members: [0], thoughts: [] },
+      { kind: "tool-run", indices: [0], tools: ["Bash"], members: [0] },
       { kind: "part", index: 1, visibility: "intermediate" },
-      { kind: "tool-run", indices: [2], tools: ["Edit"], members: [2], thoughts: [] },
+      { kind: "tool-run", indices: [2], tools: ["Edit"], members: [2] },
       { kind: "part", index: 3, visibility: "tail" },
     ]);
   });
@@ -375,9 +375,9 @@ describe("planAgentRun", () => {
 
   it("breaks a run on anything that is not a tool call", () => {
     expect(planAgentRun([tool("Bash"), tool("Read"), text("note"), tool("Edit"), tool("Write")], false)).toEqual([
-      { kind: "tool-run", indices: [0, 1], tools: ["Bash", "Read"], members: [0, 1], thoughts: [] },
+      { kind: "tool-run", indices: [0, 1], tools: ["Bash", "Read"], members: [0, 1] },
       { kind: "part", index: 2, visibility: "intermediate" },
-      { kind: "tool-run", indices: [3, 4], tools: ["Edit", "Write"], members: [3, 4], thoughts: [] },
+      { kind: "tool-run", indices: [3, 4], tools: ["Edit", "Write"], members: [3, 4] },
     ]);
   });
 
@@ -388,7 +388,7 @@ describe("planAgentRun", () => {
   it("folds thinking that leads into a call into the run, so interleaved reasoning does not split it", () => {
     const thought = () => data(DATA_PART.thinking, { segments: ["**Planning**"], startedAt: "", endedAt: "" });
     expect(planAgentRun([thought(), tool("Bash"), thought(), tool("Bash"), text("done")], true)).toEqual([
-      { kind: "tool-run", indices: [1, 3], tools: ["Bash"], members: [0, 1, 2, 3], thoughts: [0, 2] },
+      { kind: "tool-run", indices: [1, 3], tools: ["Bash"], members: [0, 1, 2, 3] },
       { kind: "part", index: 4, visibility: "tail" },
     ]);
   });
@@ -397,13 +397,13 @@ describe("planAgentRun", () => {
     const thought = () => data(DATA_PART.thinking, { segments: ["x"], startedAt: "", endedAt: "" });
     // Followed by the answer: it is about the answer, and drawn on its own.
     expect(planAgentRun([tool("Bash"), thought(), text("done")], true)).toEqual([
-      { kind: "tool-run", indices: [0], tools: ["Bash"], members: [0], thoughts: [] },
+      { kind: "tool-run", indices: [0], tools: ["Bash"], members: [0] },
       { kind: "part", index: 1, visibility: "intermediate" },
       { kind: "part", index: 2, visibility: "tail" },
     ]);
     // At the end of a message still streaming: it is what the agent is thinking now.
     expect(planAgentRun([tool("Bash"), thought()], false)).toEqual([
-      { kind: "tool-run", indices: [0], tools: ["Bash"], members: [0, 1], thoughts: [1] },
+      { kind: "tool-run", indices: [0], tools: ["Bash"], members: [0, 1] },
     ]);
     // Thinking with no call after it at all is never a run.
     expect(planAgentRun([thought(), text("done")], true)).toEqual([
@@ -414,7 +414,7 @@ describe("planAgentRun", () => {
 
   it("keeps an error visible whatever the round is doing", () => {
     expect(planAgentRun([tool("Bash"), log("error", "error"), text("done")], true)).toEqual([
-      { kind: "tool-run", indices: [0], tools: ["Bash"], members: [0], thoughts: [] },
+      { kind: "tool-run", indices: [0], tools: ["Bash"], members: [0] },
       { kind: "part", index: 1, visibility: "always" },
       { kind: "part", index: 2, visibility: "tail" },
     ]);
@@ -473,9 +473,9 @@ describe("planAgentRun", () => {
     // Hoisting the error out to keep one group would move it away from the call it followed. Two
     // groups is the truthful shape: the failure happened *between* the two bursts.
     expect(planAgentRun([tool("Bash"), tool("Read"), log("error", "error"), tool("Edit"), tool("Write")], false)).toEqual([
-      { kind: "tool-run", indices: [0, 1], tools: ["Bash", "Read"], members: [0, 1], thoughts: [] },
+      { kind: "tool-run", indices: [0, 1], tools: ["Bash", "Read"], members: [0, 1] },
       { kind: "part", index: 2, visibility: "always" },
-      { kind: "tool-run", indices: [3, 4], tools: ["Edit", "Write"], members: [3, 4], thoughts: [] },
+      { kind: "tool-run", indices: [3, 4], tools: ["Edit", "Write"], members: [3, 4] },
     ]);
   });
 
@@ -484,7 +484,7 @@ describe("planAgentRun", () => {
     // one, or the renderer cannot tell a three-tool run from a capped six-tool one.
     expect(
       planAgentRun([tool("Bash"), tool("Read"), tool("Edit"), tool("Write"), tool("Grep")], false),
-    ).toEqual([{ kind: "tool-run", indices: [0, 1, 2, 3, 4], tools: ["Bash", "Read", "Edit", "Write", "Grep"], members: [0, 1, 2, 3, 4], thoughts: [] }]);
+    ).toEqual([{ kind: "tool-run", indices: [0, 1, 2, 3, 4], tools: ["Bash", "Read", "Edit", "Write", "Grep"], members: [0, 1, 2, 3, 4] }]);
   });
 
   it("returns nothing for a message with no parts", () => {
@@ -580,7 +580,7 @@ describe("rounds over library-normalized messages", () => {
     ]);
     const agent = thread.find((m) => m.role === "assistant");
     expect(planAgentRun(agent?.content ?? [], true)).toEqual([
-      { kind: "tool-run", indices: [0, 1], tools: ["Bash", "Edit"], members: [0, 1], thoughts: [] },
+      { kind: "tool-run", indices: [0, 1], tools: ["Bash", "Edit"], members: [0, 1] },
       { kind: "part", index: 2, visibility: "tail" },
     ]);
   });
