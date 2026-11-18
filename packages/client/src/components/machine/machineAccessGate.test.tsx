@@ -123,14 +123,14 @@ function mount(where: "local" | "relay", seed?: (store: ReturnType<typeof create
   render(
     <AppProvider value={{ store, controller }}>
       <MachineSettingsPage
-        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "general", nonce: 1 }}
+        route={{ page: "machine", machineId: "m-1", machineName: "Studio", section: "providers", vendor: "claude", nonce: 1 }}
       />
     </AppProvider>,
   );
   return controller;
 }
 
-const disabled = (label: string) => (screen.getByLabelText(label) as HTMLButtonElement).disabled;
+const disabled = async (label: string) => (await screen.findByLabelText(label) as HTMLInputElement).disabled;
 
 const UNKNOWN = "CADRE does not know what you may do on this machine, so its settings are read-only until it does.";
 const CHECKING = "Checking what you may do on this machine…";
@@ -140,11 +140,9 @@ describe("machine settings, when the relay has not answered", () => {
     The report, reproduced. Another user's machine, reached over a relay whose `GET /machines/access`
     failed: before this fix every control was live and the write was refused after the click.
   */
-  it("locks the page when the access fetch failed", () => {
+  it("locks the page when the access fetch failed", async () => {
     mount("relay", (store) => { store.getState().setMachineAccessFailed(SERVER_ID); });
-    expect(disabled("stop tracking C:/work/cadre")).toBe(true);
-    expect((screen.getByText("Browse…").closest("button") as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByText("Select from detected…").closest("button") as HTMLButtonElement).disabled).toBe(true);
+    expect(await disabled("add a Claude model id")).toBe(true);
     expect(screen.getByText(UNKNOWN)).toBeTruthy();
   });
 
@@ -164,13 +162,13 @@ describe("machine settings, when the relay has not answered", () => {
     calls the same refresh on a timer, so it would be a lock flickering open on its own rather than
     a moment the user chose. (Raised by an independent review.)
   */
-  it("stays locked while the retry it offered is in flight", () => {
+  it("stays locked while the retry it offered is in flight", async () => {
     mount("relay", (store) => {
       store.getState().setMachineAccessFailed(SERVER_ID);
       // What `refreshMachineAccess` does at the top of the retry it was just asked for.
       store.getState().setMachineAccessPending(SERVER_ID);
     });
-    expect(disabled("stop tracking C:/work/cadre")).toBe(true);
+    expect(await disabled("add a Claude model id")).toBe(true);
     expect(screen.getByText(UNKNOWN)).toBeTruthy();
     expect(screen.queryByText(CHECKING)).toBeNull();
   });
@@ -180,9 +178,9 @@ describe("machine settings, when the relay has not answered", () => {
     lock an owner whose access fetch had not run yet, and that reason is still sound: optimism for
     the length of one request is reasonable, and it is the only thing on screen that says so.
   */
-  it("stays editable while the first fetch is still in flight, and says it is checking", () => {
+  it("stays editable while the first fetch is still in flight, and says it is checking", async () => {
     mount("relay", (store) => { store.getState().setMachineAccessPending(SERVER_ID); });
-    expect(disabled("stop tracking C:/work/cadre")).toBe(false);
+    expect(await disabled("add a Claude model id")).toBe(false);
     expect(screen.getByText(CHECKING)).toBeTruthy();
     expect(screen.queryByText(UNKNOWN)).toBeNull();
   });
@@ -192,9 +190,9 @@ describe("machine settings, when the relay has not answered", () => {
     at is not a machine you need a relay's permission to configure. There is no relay in a local
     context, so there is nothing to have failed and nothing to say about it.
   */
-  it("leaves the local machine alone, with no relay and nothing to say", () => {
+  it("leaves the local machine alone, with no relay and nothing to say", async () => {
     mount("local");
-    expect(disabled("stop tracking C:/work/cadre")).toBe(false);
+    expect(await disabled("add a Claude model id")).toBe(false);
     expect(screen.queryByText(UNKNOWN)).toBeNull();
     expect(screen.queryByText(CHECKING)).toBeNull();
   });
@@ -206,18 +204,16 @@ describe("machine settings, when the relay has not answered", () => {
     at does not need a relay's permission, so no relay outcome may lock it. Without the local branch
     the page would go read-only here, which is #404's first objection to failing closed.
   */
-  it("leaves the local machine alone even when a relay answer failed", () => {
+  it("leaves the local machine alone even when a relay answer failed", async () => {
     mount("local", (store) => { store.getState().setMachineAccessFailed(); });
-    expect(disabled("stop tracking C:/work/cadre")).toBe(false);
-    expect((screen.getByText("Browse…").closest("button") as HTMLButtonElement).disabled).toBe(false);
-    expect((screen.getByText("Select from detected…").closest("button") as HTMLButtonElement).disabled).toBe(false);
+    expect(await disabled("add a Claude model id")).toBe(false);
     expect(screen.queryByText(UNKNOWN)).toBeNull();
   });
 
   /* A relay that answered `write` is the ordinary case and keeps working. */
-  it("leaves a machine the relay says is writable alone", () => {
+  it("leaves a machine the relay says is writable alone", async () => {
     mount("relay", (store) => { store.getState().setMachineAccess([{ machineId: "m-1", permission: "write" }], SERVER_ID); });
-    expect(disabled("stop tracking C:/work/cadre")).toBe(false);
+    expect(await disabled("add a Claude model id")).toBe(false);
     expect(screen.queryByText(UNKNOWN)).toBeNull();
     expect(screen.queryByText(CHECKING)).toBeNull();
   });
@@ -229,9 +225,9 @@ describe("machine settings, when the relay has not answered", () => {
     which is unknown, not write. Guessing `none` here would be the browser deriving a permission,
     which `relay/permissions.ts` forbids; guessing `write` is the bug this file exists for.
   */
-  it("locks a machine missing from an answer that did land", () => {
+  it("locks a machine missing from an answer that did land", async () => {
     mount("relay", (store) => { store.getState().setMachineAccess([{ machineId: "m-other", permission: "write" }], SERVER_ID); });
-    expect(disabled("stop tracking C:/work/cadre")).toBe(true);
+    expect(await disabled("add a Claude model id")).toBe(true);
     expect(screen.getByText(UNKNOWN)).toBeTruthy();
   });
 });

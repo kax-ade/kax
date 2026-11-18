@@ -13826,20 +13826,8 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "machine-settings-view",
-    title: "Machine Settings — view",
-    description:
-      "The order and horizon that used to be the row's `...` menu, as the section that keeps them "
-      + "reachable without one.",
-    render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light" });
-      seedMachineSettings(store);
-      return renderComponent(store, controller, <MachineSettingsPage route={machineSettingsRoute("view")} />);
-    },
-  },
-  {
     id: "machine-settings-folders",
-    title: "Machine Settings — general, with the folders",
+    title: "Machine Settings — general",
     description:
       "The merged first section (design 2026-09-02): the name fields, then Local folders under a rule "
       + "with one registered folder and the two ways to add another. The session running in an unclaimed "

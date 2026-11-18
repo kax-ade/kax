@@ -126,75 +126,8 @@ function mount(section: MachineSettingsSection, permission?: "none" | "read" | "
 }
 
 const disabled = (label: string) => (screen.getByLabelText(label) as HTMLButtonElement).disabled;
-const button = (text: string) => screen.getByText(text).closest("button") as HTMLButtonElement;
-
-/**
- * The detected list is a dialog now (design 2026-09-02), so its Add is reached through the button
- * that opens it. At `read` that button is itself disabled, which is the assertion; the rows behind
- * it can only be checked in the states where it opens.
- */
-async function openDetected() {
-  await userEvent.click(button("Select from detected…"));
-  await screen.findByText("Detected folders on Studio");
-}
 
 describe("machine settings, read-only", () => {
-  it.each(["read", "none"] as const)("disables every folder control at %s", async (permission) => {
-    mount("general", permission);
-    expect(disabled("stop tracking C:/work/cadre")).toBe(true);
-    expect(button("Browse…").disabled).toBe(true);
-    expect(button("Select from detected…").disabled).toBe(true);
-  });
-
-  /*
-    And says which of the two it is. Telling somebody with *no* access that their access is
-    "read-only" is a smaller lie than the one this PR started from and the same kind: it contradicts
-    the badge on the machine's own row, and it describes a permission the relay did not grant.
-    (Raised by an independent review.)
-  */
-  it.each([
-    ["read", "Your access to this machine is read-only, so its settings cannot be changed here."],
-    ["none", "You have no access to this machine, so nothing here can be changed."],
-  ] as const)("names %s rather than calling both read-only", (permission, sentence) => {
-    mount("general", permission);
-    expect(screen.getByText(sentence)).toBeTruthy();
-  });
-
-  /*
-    The point of disabling rather than letting the save fail: a disabled control sends nothing. A
-    click on it is not a request the relay has to refuse, and it is not an error line the reader has
-    to interpret.
-  */
-  it("sends nothing when a read-only control is clicked", async () => {
-    const controller = mount("general", "read");
-    await userEvent.click(screen.getByLabelText("stop tracking C:/work/cadre"));
-    await userEvent.click(button("Select from detected…"));
-    expect(screen.queryByText("Detected folders on Studio")).toBeNull();
-    expect(controller.removeProject).not.toHaveBeenCalled();
-    expect(controller.addDaemonProject).not.toHaveBeenCalled();
-  });
-
-  it("leaves the folder controls alone at write", async () => {
-    mount("general", "write");
-    expect(disabled("stop tracking C:/work/cadre")).toBe(false);
-    await openDetected();
-    expect(disabled("register D:/scratch/api")).toBe(false);
-    expect(screen.queryByText("Your access to this machine is read-only, so its settings cannot be changed here.")).toBeNull();
-  });
-
-  /*
-    And at *no answer at all*, which is not the same thing as a refusal: the map is empty until the
-    first `GET /machines/access` lands, and it stays empty forever on a local daemon, where there is
-    no relay to ask and one user to ask about. Locking the page on silence would make machine
-    settings unusable for every local-only user, which is most of them.
-  */
-  it("stays editable while the access answer is unknown", async () => {
-    mount("general");
-    expect(disabled("stop tracking C:/work/cadre")).toBe(false);
-    await openDetected();
-    expect(disabled("register D:/scratch/api")).toBe(false);
-  });
-
   it("disables the model editor at read, and leaves the list readable", async () => {
     mount("providers", "read");
     await screen.findByLabelText("remove claude-next-preview from Claude");

@@ -47,8 +47,8 @@ launch. Relay accounts keep their own display names.
 
 ### Provider connections
 
-Open **Machine settings > Providers** to list the machine's provider connections. Select a
-connection to configure it. Each base provider (Claude, Codex or Gemini) can have several
+Open **Machine settings > Providers** and choose a provider by its name and logo in the narrow
+left column. Its configuration stays alongside it in the right column. Each base provider (Claude, Codex or Gemini) can have several
 connections; adding one without a name assigns a default name. Quick setup creates one default
 connection for each base provider without duplicating existing connections.
 
@@ -130,10 +130,17 @@ app-server contract), and Gemini **0.55.1+** (the tested ACP implementation). Ol
 show an update recommendation; this does not block configuration or force an update.
 
 Use the setup button in **Machine settings → Daemon** to resume the full tutorial. App Settings
-contains app-wide preferences; a machine's own settings (its name, folders, Node.js, providers,
+contains app-wide preferences; a machine's own settings (its name, Node.js, providers,
 sandbox and permissions) are in the separate **Machine settings** dialog. Open it from the
 sidebar's **Machine settings** row or the home page's link for the machine picked in the switcher.
-Only one of the two dialogs is open at a time: opening one closes the other.
+General is the first and default tab. **Basics** contains General and Permissions; **Agents** contains
+Providers, Prompt enhancement and Computer use; **System** contains Daemon, Node runtime and Sandbox
+(the local process controls appear only for this machine). Permissions also appears in a local
+workspace, with your local user as the sole owner with full access.
+
+Folders belong to projects and are managed from project controls, not machine settings. Chat-list
+order and history range are in the **machine switcher** menu above the sidebar.
+Only one of the two settings dialogs is open at a time: opening one closes the other.
 Select a task within the tutorial to revisit it. Import does not require agent sign-in. Setup sets
 up the machine running the desktop app. From a shared workspace, setup temporarily shows
 This machine and restores your workspace on exit; running sessions continue. A sent operation

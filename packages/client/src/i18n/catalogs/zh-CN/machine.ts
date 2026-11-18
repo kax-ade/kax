@@ -2,6 +2,9 @@ import type { Catalog } from "../en/index.js";
 
 export const machine: Catalog["machine"] = {
   settings: {
+    groupBasics: "基本设置",
+    groupAgents: "智能体",
+    groupSystem: "系统",
     title: "机器设置",
     pageTitle: "机器设置 — {{machine}}",
     navAria: "机器设置分区",
@@ -71,6 +74,8 @@ export const machine: Catalog["machine"] = {
   },
 
   permissions: {
+    localOwnerLead: "在本地工作区中，你是此机器的唯一用户和所有者。",
+    fullAccess: "完全访问权限",
     lead: "谁可以使用 {{machine}}，以及可以做什么。",
     loading: "正在读取这台机器的权限……",
     loadFailed: "无法读取权限：{{message}}",

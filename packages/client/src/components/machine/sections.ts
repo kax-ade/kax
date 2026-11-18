@@ -1,44 +1,17 @@
-/**
- * The machine settings sections, defined once (design 2026-09-07).
- *
- * # Why a list and not a page
- *
- * A machine setting has one door: the Machine settings dialog, for any machine (owner, 2026-10-20).
- * App settings › This machine used to be a second door for the local box, with its own copy of the
- * list; that is why the list lives in a module of its own.
- *
- * # `owner`
- *
- * Who stores what a section edits: the **daemon** (its `machine.*` commands), the **relay**
- * (Permissions, a workspace's grant on the machine), or the **gui** (View, this window's list order
- * and horizon). The dialog drops the relay-owned sections without remote workspaces.
- */
+/** Machine settings navigation. General comes first; related controls share a labelled group. */
 
 import { PROVIDERS, PROVIDER_IDS, type Vendor } from "@cadre/protocol";
 import type { MessageKey } from "../../i18n/index.js";
 
-/**
- * Which page of machine settings is open.
- *
- * `view` is the machine's own session-list order and horizon. It is here rather than only on the
- * row's context menu because the `...` that used to open that menu is gone: the menu is a
- * mouse-and-keyboard accelerator now, and this is the route a touch reader has to it.
- *
- * `node` is which Node.js the machine's daemon runs plugin services with -- a page of its own for
- * every machine, this box included, rather than a block on General that appeared only for a remote
- * one (design 2026-09-07 §D2).
- *
- * There is no `folders` any more: the machine's folders are part of `general` (design 2026-09-02),
- * which is where every caller that used to land on them lands now. Deleted rather than aliased,
- * because the route lives in memory and nothing persisted could still name the old value.
- */
-export type MachineSettingsSection = "daemon" | "general" | "permissions" | "providers" | "promptEnhancement" | "computerUse" | "node" | "sandbox" | "view";
+/** Destinations in the machine settings dialog; list preferences live in the machine switcher. */
+export type MachineSettingsSection = "daemon" | "general" | "permissions" | "providers" | "promptEnhancement" | "computerUse" | "node" | "sandbox";
 
-/** Who stores what a section edits. See the header for why this is what the dialog filters on. */
-export type SettingOwner = "daemon" | "relay" | "gui";
+/** Who stores what a section edits. Local permissions displays the sole owner without a relay. */
+export type SettingOwner = "daemon" | "relay";
 
 export interface MachineSectionDef {
   readonly id: MachineSettingsSection;
+  readonly group: "basics" | "agents" | "system";
   /**
    * A key, not a label: the list is module scope, so resolving the text here would translate it
    * once at import and pin both rails to the launch language.
@@ -49,24 +22,25 @@ export interface MachineSectionDef {
   readonly localOnly?: boolean;
 }
 
-/**
- * In the order the machine page lists them: what the machine is called and what it works on, who
- * may use it, how it signs in to each agent, what it runs plugin services with, and last what this
- * window shows of it.
- */
+/** Machine identity and access, agent configuration, then engine and runtime controls. */
 export const MACHINE_SECTIONS: readonly MachineSectionDef[] = [
-  { id: "daemon", labelKey: "machine.settings.daemon", owner: "daemon", localOnly: true },
-  { id: "sandbox", labelKey: "machine.settings.sandbox", owner: "daemon", localOnly: true },
-  { id: "general", labelKey: "machine.settings.general", owner: "daemon" },
-  { id: "permissions", labelKey: "machine.settings.permissions", owner: "relay" },
-  { id: "node", labelKey: "machine.settings.node", owner: "daemon" },
-  { id: "providers", labelKey: "machine.settings.providers", owner: "daemon" },
+  { id: "general", group: "basics", labelKey: "machine.settings.general", owner: "daemon" },
+  { id: "permissions", group: "basics", labelKey: "machine.settings.permissions", owner: "relay" },
+  { id: "providers", group: "agents", labelKey: "machine.settings.providers", owner: "daemon" },
   // Beside Providers (#1001): it picks a model this machine's provider sign-in pays for.
-  { id: "promptEnhancement", labelKey: "machine.settings.promptEnhancement", owner: "daemon" },
+  { id: "promptEnhancement", group: "agents", labelKey: "machine.settings.promptEnhancement", owner: "daemon" },
   // What this machine's agents may do with its screen: a capability every provider gets.
-  { id: "computerUse", labelKey: "machine.settings.computerUse", owner: "daemon" },
-  { id: "view", labelKey: "machine.settings.view", owner: "gui" },
+  { id: "computerUse", group: "agents", labelKey: "machine.settings.computerUse", owner: "daemon" },
+  { id: "daemon", group: "system", labelKey: "machine.settings.daemon", owner: "daemon", localOnly: true },
+  { id: "node", group: "system", labelKey: "machine.settings.node", owner: "daemon" },
+  { id: "sandbox", group: "system", labelKey: "machine.settings.sandbox", owner: "daemon", localOnly: true },
 ];
+
+export const MACHINE_SECTION_GROUPS = [
+  { id: "basics", labelKey: "machine.settings.groupBasics" },
+  { id: "agents", labelKey: "machine.settings.groupAgents" },
+  { id: "system", labelKey: "machine.settings.groupSystem" },
+] as const satisfies readonly { id: MachineSectionDef["group"]; labelKey: MessageKey }[];
 
 /** Machine settings includes the local daemon and sandbox controls when this is the local machine. */
 
