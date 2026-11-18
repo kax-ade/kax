@@ -1115,8 +1115,8 @@ completion is unknown and the daemon may still be restarting.
 
 The chat list shows **All time** by default, ordered by recent activity. In the machine
 switcher menu, choose **Last 7 days** or **Last month** to narrow the list; each machine remembers
-your choice. Projects initially show ten chats (adjustable in that menu). Press **...** below a
-project to reveal the next batch; hover over it to see how many more chats remain.
+your choice. Projects initially show ten chats (adjustable in that menu). Press the three-dot icon
+below a project to reveal the next batch; hover over it to see how many more chats remain.
 
 ### Starting one
 

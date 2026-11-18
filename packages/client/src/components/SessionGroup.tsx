@@ -575,7 +575,7 @@ export function SessionGroup({
           data-more-chats
           aria-label={t("session.chatList.loadMoreAria", { count: remaining, name: group.name })}
           className={cn(
-            "group/more flex w-full items-center rounded-md py-1.5 pl-2 pr-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
+            "group/more flex w-full items-center rounded-md py-1.5 pl-[1.875rem] pr-2 text-left text-xs text-muted-foreground hover:bg-accent",
             FOCUS_RING,
           )}
           onClick={() => {
@@ -583,8 +583,10 @@ export function SessionGroup({
             setBatches((held) => held + 1);
           }}
         >
-          <span aria-hidden data-more-chats-rest className="group-hover/more:hidden">...</span>
-          <span aria-hidden data-more-chats-label className="hidden min-w-0 truncate group-hover/more:block">{t("session.chatList.loadMore", { count: remaining })}</span>
+          <span aria-hidden data-more-chats-content className="inline-flex h-4 min-w-0 items-center opacity-60">
+            <MoreHorizontal data-more-chats-rest className="h-4 w-4 group-hover/more:hidden" />
+            <span data-more-chats-label className="hidden min-w-0 truncate group-hover/more:block">{t("session.chatList.loadMore", { count: remaining })}</span>
+          </span>
         </button>
       ) : null}
       {/* Held outside both the menu and the popover, which Radix unmounts the moment an item is
