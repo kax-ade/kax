@@ -33,8 +33,8 @@ function mount(events: SeedTranscriptEvent[], options: { store?: boolean } = {})
 }
 
 const open = (container: HTMLElement, name: string) => {
-  for (const group of container.querySelectorAll('[data-tool-run] > button[aria-expanded="false"]')) fireEvent.click(group);
-  for (const button of container.querySelectorAll('[data-tool-call="' + name + '"] button[aria-expanded="false"]')) fireEvent.click(button);
+  for (const group of container.querySelectorAll('[data-tool-run] > button[data-tool-toggle="false"]')) fireEvent.click(group);
+  for (const button of container.querySelectorAll('[data-tool-call="' + name + '"] button[data-tool-toggle="false"]')) fireEvent.click(button);
 };
 
 const editCall = (patch?: unknown): SeedTranscriptEvent[] => [
@@ -69,7 +69,7 @@ describe("the tool row's diffs", () => {
   it("opens the Review scoped to this one call from the header, without folding the row", () => {
     const { container } = mount(editCall());
     const button = container.querySelector<HTMLElement>("[data-tool-open-diff]")!;
-    expect(button.getAttribute("aria-label")).toBe("Open diff in the right panel");
+    expect(button.textContent).toBe("Open diff in the right panel");
     fireEvent.click(button);
     expect(openReview).toHaveBeenCalledWith(SESSION, { kind: "tool", toolCallId: "e1" }, "/repo/src/a.ts");
     expect(container.querySelector("[data-tool-card]")).toBeNull();

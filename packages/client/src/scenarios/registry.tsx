@@ -2223,7 +2223,7 @@ function ScenarioOpenModeBadge({ sessionId, width }: { sessionId: string; width?
  * A live round whose tool rows are opened by clicking them, as a reader would (#1029).
  *
  * A row's open state is its own `useState`, so there is no prop to seed it with: the shot drives
- * the real toggles. `openTargets` picks which calls to open by a fragment of their header's `title`,
+ * the real toggles. `openTargets` picks which calls to open by their header text or file path,
  * so the shot can leave some rows as the quiet one-line state they are by default.
  */
 function ScenarioToolRows({
@@ -2241,10 +2241,10 @@ function ScenarioToolRows({
     let cancelled = false;
     const poll = (): void => {
       if (cancelled) return;
-      const rows = [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[aria-expanded]")];
-      const wanted = rows.filter((row) => openTargets.some((fragment) => (row.title + row.textContent + row.querySelector("[data-tooltip-label]")?.getAttribute("data-tooltip-label")).includes(fragment)));
+      const rows = [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[data-tool-toggle]")];
+      const wanted = rows.filter((row) => openTargets.some((fragment) => `${row.textContent} ${row.querySelector("[data-tooltip-label]")?.getAttribute("data-tooltip-label") ?? ""}`.includes(fragment)));
       if (wanted.length >= openTargets.length) {
-        for (const row of wanted) if (row.getAttribute("aria-expanded") === "false") row.click();
+        for (const row of wanted) if (row.getAttribute("data-tool-toggle") === "false") row.click();
         requestAnimationFrame(() => { if (!cancelled) setReady(true); });
         return;
       }
@@ -3186,13 +3186,13 @@ function WorkbenchBoot({
         const round = rounds[rounds.length - 1];
         if (round?.getAttribute("aria-expanded") === "false") round.click();
         const row = (): HTMLButtonElement | undefined =>
-          [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[aria-expanded]")].find((b) => (b.title + b.textContent + b.querySelector("[data-tooltip-label]")?.getAttribute("data-tooltip-label")).includes(openToolDiff.title));
+          [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[data-tool-toggle]")].find((b) => `${b.textContent} ${b.querySelector("[data-tooltip-label]")?.getAttribute("data-tooltip-label") ?? ""}`.includes(openToolDiff.title));
         await until("the round's work never showed", () => document.querySelector("[data-tool-run], [data-tool-call]") !== null);
         if (!row()) {
-          for (const group of document.querySelectorAll<HTMLButtonElement>("[data-tool-run] > button[aria-expanded='false']")) group.click();
+          for (const group of document.querySelectorAll<HTMLButtonElement>("[data-tool-run] > button[data-tool-toggle='false']")) group.click();
         }
         await until(`no tool row titled "${openToolDiff.title}"`, () => row() !== undefined);
-        if (row()!.getAttribute("aria-expanded") === "false") row()!.click();
+        if (row()!.getAttribute("data-tool-toggle") === "false") row()!.click();
         const call = () => row()!.closest("[data-tool-call]");
         await until("the inline diff never coloured", () => call()?.querySelector('[data-tool-diff] [data-diff-line] span[class^="mtk"]') != null);
         if (openToolDiff.openDiff) {
@@ -12825,8 +12825,10 @@ export const SCENARIOS: Scenario[] = [
     description: "Separate file rows with create/edit/delete labels and inline diffs.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      const imagePath = `${EDITOR_CWD}/out/shots/front.svg`;
+      installMemoryFileSystem(chatImageRowFiles());
       const changes = [
-        { path: "/workspace/client/src/App.tsx", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-export const title = 'Old';\n+export const title = 'New';" },
+        { path: "/workspace/customer-project/application/client/src/components/window-layout/tool-details/App.tsx", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-export const title = 'Old';\n+export const title = 'New';" },
         { path: "C:\\workspace\\client\\src\\new.ts", kind: { type: "add" }, diff: "+export const enabled = true;" },
         { path: "/workspace/client/src/gone.ts", kind: { type: "delete" }, diff: "-export const legacy = true;" },
       ];
@@ -12835,7 +12837,9 @@ export const SCENARIOS: Scenario[] = [
         { kind: "tool_call", data: { toolCallId: "files", name: "fileChange", input: { changes } } },
         { kind: "tool_result", data: { toolCallId: "files", output: "completed", changes } },
         { kind: "tool_call", data: { toolCallId: "check", name: "Bash", input: { command: "git status --short" } } },
-        { kind: "tool_result", data: { toolCallId: "check", output: "3 files changed" } },
+        { kind: "tool_result", data: { toolCallId: "check", output: "Unable to check status", isError: true, exitCode: 1 } },
+        { kind: "tool_call", data: { toolCallId: "view", name: "view_image", input: { path: imagePath } } },
+        { kind: "tool_result", data: { toolCallId: "view", output: "" } },
         { kind: "assistant_text", data: { text: "The files are updated." } },
       ], { vendor: "codex" });
       return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} />);

@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Bot,
   ChevronDown,
@@ -36,7 +36,7 @@ import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { partAttachments } from "./turnImages.js";
 import { FileToolCall } from "../diff/FileToolCall.js";
 import { editsOfToolCall, isEditToolName } from "../../diff/fileEdits.js";
-import { Tooltip } from "../ui/tooltip.js";
+import { FilePathTooltip } from "../ui/tooltip.js";
 
 /**
  * One tool call: a quiet header line, and a card underneath it when opened (#1029).
@@ -61,7 +61,7 @@ import { Tooltip } from "../ui/tooltip.js";
  * target is not `font-mono` there. Monospace is for the card's contents only.
  *
  * Truncation happens in exactly one place, the **collapsed header**, where a line is one line by
- * design. The whole target is on the header's `title` (hover) and in the card (open).
+ * design. File names have a path tooltip; the opened card shows the full command.
  *
  * # Two slots
  *
@@ -74,8 +74,7 @@ import { Tooltip } from "../ui/tooltip.js";
  * - `data-tool-call={toolName}` is still the handle tests find a call by, absent on an orphan.
  * - An **orphan** (a result whose call never arrived) has no header, because drawing one would invent
  *   a call; its card is always open, or its output would be unreachable.
- * - The card is **unmounted** when closed, so a closed call costs one row of DOM, and
- *   `aria-controls` is set only while its referent exists.
+ * - The card is **unmounted** when closed, so a closed call costs one row of DOM.
  * - `useAnchoredToggle` holds the header still while a kilobyte of output unfolds beneath it.
  */
 interface ToolCallProps {
@@ -96,18 +95,21 @@ export function TranscriptToolCall(props: ToolCallProps) {
   const results = useMemo(() => parsedCalls.length < 2 ? [] : codexExecResults(props.result, parsedCalls.length,
     parsedCalls.every((call, index) => call.outputIndex === index)), [props.result, parsedCalls]);
   const single = calls.length === 1 ? calls[0] : undefined;
-  if (single && isEditToolName(single.name.replace(/^functions\./u, ""))
+  if (single && parsedCalls.length === 1 && /^(?:functions\.)?view_image$/u.test(single.name)) {
+    return <ToolCallRow {...props} toolName="view_image" argsText={JSON.stringify(single.input) ?? ""} />;
+  }
+  if (single && parsedCalls.length === 1 && isEditToolName(single.name.replace(/^functions\./u, ""))
     && editsOfToolCall(props.toolCallId ?? "", single.name.replace(/^functions\./u, ""), single.input).length > 0) return <ToolCallRow {...props}
     toolName={single.name.replace(/^functions\./u, "")} argsText={JSON.stringify(single.input) ?? ""} batchInput={inputText(args) ?? props.argsText} />;
-  if (calls.length < 2 && !calls.some((call) => call.execution)) return <ToolCallRow {...props} />;
+  if (calls.length === 0 || (calls.length === 1 && parsedCalls.length < 2 && !single?.execution)) return <ToolCallRow {...props} />;
   const rawInput = typeof args === "object" && args !== null && "input" in args ? args.input : args;
   const needsOutput = (call: typeof calls[number]) => call.execution === undefined && results[call.resultIndex] === undefined;
   const nonEditIndex = calls.findIndex((call) => needsOutput(call) && !isEditToolName(call.name.replace(/^functions\./u, "")));
   const fallbackIndex = nonEditIndex >= 0 ? nonEditIndex : calls.findIndex(needsOutput);
   return <div data-tool-call={props.toolName} data-codex-batch className="w-full min-w-0">
-    {calls.map((call, index) => <ToolCallRow key={call.execution?.id ?? index} toolName={call.name}
+    {calls.map((call, index) => <ToolCallRow key={call.execution?.id ?? call.resultIndex} toolName={call.name}
       argsText={JSON.stringify(call.input) ?? ""}
-      toolCallId={call.execution?.id ?? (props.toolCallId ? `${props.toolCallId}:${index}` : undefined)}
+      toolCallId={call.execution?.id ?? (props.toolCallId ? `${props.toolCallId}:${call.resultIndex}` : undefined)}
       result={call.execution?.output ?? results[call.resultIndex]?.result ?? (props.result === undefined ? undefined : "")}
       isError={call.execution?.isError ?? results[call.resultIndex]?.isError}
       providerMetadata={call.execution ? commandMetadata(call.execution) : undefined}
@@ -131,7 +133,6 @@ function ToolCallRow({
 }: ToolCallProps & { sharedOutput?: boolean; batchInput?: string; batchOutput?: ReturnType<typeof toolOutcome> }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const bodyId = useId();
   const anchor = useAnchoredToggle<HTMLButtonElement>();
   const orphan = isOrphan(providerMetadata) && toolName === UNKNOWN_TOOL_NAME;
 
@@ -184,11 +185,6 @@ function ToolCallRow({
   const shown = open || orphan;
 
   const activities = description.activities ?? [description];
-  const headerTitle = activities.map((activity) => {
-    const label = t(`session.tool.${running ? "verbRunning" : "verb"}.${activity.verb}` as MessageKey);
-    return activity.target === undefined ? label : `${label} ${activity.target}`;
-  }).join(" · ");
-  const boundedHeaderTitle = Array.from(headerTitle).slice(0, 2048).join("");
   const duration = running ? undefined : formatDuration(durationMs);
   const status = running
     ? t("session.transcript.toolRunning")
@@ -213,17 +209,17 @@ function ToolCallRow({
           </span>
           {headerTarget(activity) === undefined || (open && activity.verb === "ran") ? null : (
             activity.filePath === undefined ? <span data-tool-target className="min-w-0 truncate">{headerTarget(activity)}</span>
-              : <Tooltip label={activity.filePath} anchorClassName="min-w-0"><span data-tool-target className="truncate">{headerTarget(activity)}</span></Tooltip>
+              : <FilePathTooltip label={activity.filePath} anchorClassName="min-w-0"><span data-tool-target className="truncate">{headerTarget(activity)}</span></FilePathTooltip>
           )}
           {index !== 0 ? null : <>
             {/* Keep the wrapper's verdict outside the truncated target. */}
             {failure === undefined ? null : (
-              <span aria-hidden data-tool-failed className="shrink-0 text-destructive">{failure}</span>
+              <span data-tool-failed className="shrink-0 text-destructive opacity-0 group-hover/tool-toggle:opacity-100">{failure}</span>
             )}
             {duration === undefined || (open && activity.verb === "ran") ? null : (
-              <span aria-hidden className="shrink-0 text-2xs tabular-nums opacity-70">{duration}</span>
+              <span className="shrink-0 text-2xs tabular-nums opacity-70">{duration}</span>
             )}
-            {!hasBody ? null : <ChevronDown aria-hidden className={cn("h-3.5 w-3.5 shrink-0 opacity-60 transition-transform motion-reduce:transition-none", open ? undefined : "-rotate-90")} />}
+            {!hasBody ? null : <ChevronDown role="presentation" data-tool-chevron className={cn("h-3.5 w-3.5 shrink-0 opacity-0 transition-transform group-hover/tool-toggle:opacity-60 motion-reduce:transition-none", open ? undefined : "-rotate-90")} />}
           </>}
         </span>
       ))}
@@ -246,15 +242,11 @@ function ToolCallRow({
           {hasBody ? (
             <button
               type="button"
-              aria-expanded={open}
-              {...(open ? { "aria-controls": bodyId } : {})}
+              data-tool-toggle={open}
               ref={anchor.ref}
-              // The whole line, untruncated, for the pointer. The card has it too, for everyone else.
-              title={activities.some((activity) => activity.filePath !== undefined) ? undefined : boundedHeaderTitle}
-              aria-label={description.activities ? `${status}: ${boundedHeaderTitle}` : undefined}
               onClick={() => anchor.hold(() => setOpen((was) => !was))}
               className={cn(
-                "flex min-w-0 flex-1 flex-col items-start rounded-sm px-1 py-0.5 text-left text-muted-foreground",
+                "group/tool-toggle flex min-w-0 flex-1 flex-col items-start rounded-sm px-1 py-0.5 text-left text-muted-foreground",
                 "hover:bg-accent/60 hover:text-foreground",
                 FOCUS_RING_ROW,
               )}
@@ -276,9 +268,8 @@ function ToolCallRow({
       )}
       {hasBody && shown ? (
         <div
-          id={bodyId}
           data-tool-card
-          className="mb-1.5 mt-1 min-w-0 overflow-hidden rounded-md border border-border bg-muted/40"
+          className="group/tool-card mb-1.5 mt-1 min-w-0 overflow-hidden rounded-md border border-border bg-muted/40"
         >
           <div className="flex min-w-0 items-baseline gap-2 px-3 pt-2 text-2xs text-muted-foreground">
             <span className="shrink-0 font-medium">{description.kind === "shell" && !description.activities ? t("session.tool.shell") : toolName}</span>
@@ -298,22 +289,22 @@ function ToolCallRow({
               {description.command === undefined ? null : <Wrapped className="text-foreground">{`$ ${description.command}`}</Wrapped>}
               {input === undefined || hidesInput ? null : <>
                 {description.command === undefined ? null : <h5 className="font-sans text-2xs text-muted-foreground">{t("session.tool.arguments")}</h5>}
-                <CappedBlock text={input} label={t("session.tool.input")} className="text-muted-foreground" />
+                <CappedBlock text={input} className="text-muted-foreground" />
               </>}
             </section>}
             {extensions.map((extension) => {
               const Body = extension.Body;
               return Body === undefined ? null : <Body key={extension.id} call={view} />;
             })}
-            {batchInput === undefined ? null : <CappedBlock text={batchInput} label={t("session.tool.input")} className="text-muted-foreground" />}
+            {batchInput === undefined ? null : <CappedBlock text={batchInput} className="text-muted-foreground" />}
             {batchOutput === undefined ? null : <div data-tool-combined-output className="space-y-2">
               <p className="font-sans italic text-muted-foreground">{t("session.tool.combinedOutput")}</p>
-              {batchOutput.output.length === 0 ? null : <CappedBlock text={batchOutput.output} label={t("session.tool.output")} linked className="text-muted-foreground" />}
-              {batchOutput.failed ? <span className="text-destructive">{t("session.tool.failed")}</span> : null}
+              {batchOutput.output.length === 0 ? null : <CappedBlock text={batchOutput.output} linked className="text-muted-foreground" />}
+              {batchOutput.failed ? <span className="text-destructive opacity-0 group-hover/tool-card:opacity-100">{t("session.tool.failed")}</span> : null}
             </div>}
             {output.length === 0 && (running || batchOutput !== undefined) ? null : <section data-tool-result className="space-y-2 border-t border-border/60 pt-2">
               <h4 className="font-sans text-2xs font-medium text-muted-foreground">{t(description.kind === "shell" ? "session.tool.cliOutput" : "session.tool.output")}</h4>
-              {output.length > 0 ? <CappedBlock text={output} label={t("session.tool.output")} linked className="text-muted-foreground" />
+              {output.length > 0 ? <CappedBlock text={output} linked className="text-muted-foreground" />
                 : <p className="font-sans italic text-muted-foreground">{t(sharedOutput ? "session.tool.sharedOutput" : "session.tool.noOutput")}</p>}
             </section>}
           </div>
@@ -356,7 +347,7 @@ function CardFooter({
     <div data-tool-footer className="flex items-center justify-end gap-2 px-3 pb-2 text-2xs text-muted-foreground">
       {duration === undefined ? null : <span className="tabular-nums">{duration}</span>}
       {verdict === undefined ? null : (
-        <span data-tool-exit className={cn(failure !== undefined && "font-medium text-destructive")}>
+        <span data-tool-exit className={cn(failure !== undefined && "font-medium text-destructive opacity-0 group-hover/tool-card:opacity-100")}>
           {verdict}
         </span>
       )}
@@ -397,7 +388,7 @@ export function CappedBlock({
   className,
 }: {
   text: string;
-  label: string;
+  label?: string;
   linked?: boolean;
   className?: string;
 }) {
@@ -434,7 +425,7 @@ export function CappedBlock({
         ref={box}
         data-tool-output
         data-tool-output-folded={folded ? "" : undefined}
-        role="region"
+        role={label === undefined ? undefined : "region"}
         aria-label={label}
         className={cn(
           "min-w-0 whitespace-pre-wrap rounded-sm [overflow-wrap:anywhere]",
@@ -461,7 +452,8 @@ export function CappedBlock({
         <button
           type="button"
           data-tool-output-toggle
-          aria-expanded={full}
+          data-tool-toggle={full}
+          aria-expanded={label === undefined ? undefined : full}
           onClick={() => setFull((was) => !was)}
           className={cn("mt-1 rounded-sm font-sans text-2xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline", FOCUS_RING)}
         >
@@ -491,14 +483,14 @@ export function KindIcon({ kind, running }: { kind: ToolKind; running: boolean }
   if (running) {
     return (
       <LoaderCircle
-        aria-hidden
+        role="presentation"
         data-tool-spinner
         className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none"
       />
     );
   }
   const Icon = KIND_ICONS[kind];
-  return <Icon aria-hidden className="h-3.5 w-3.5 shrink-0 opacity-80" />;
+  return <Icon role="presentation" className="h-3.5 w-3.5 shrink-0 opacity-80" />;
 }
 
 function isOrphan(providerMetadata: unknown): boolean {

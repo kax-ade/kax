@@ -15,7 +15,7 @@
  */
 import { resultText, toolFilePath, toolHeadline } from "./tool-line.js";
 import { codexExecCalls, codexExecOutput, codexExecResults } from "./codexExec.js";
-import { codexExecOperations } from "./codexCommands.js";
+import { codexExecOperations, shellScript, unwrapPowerShell } from "./codexCommands.js";
 import { writeChangeKind } from "../../diff/fileEdits.js";
 
 /** Which icon a call draws. One per row of the brief: shell, file read, edit, search, web, MCP, subagent. */
@@ -113,20 +113,17 @@ function text(value: unknown): string | undefined {
  * **argv array** (`["bash", "-lc", "cargo test"]`); `exec_command` uses `cmd`. For a `bash -lc`
  * wrapper the script is what the reader wants, so the wrapper is peeled off.
  */
-function commandOf(input: unknown): string | undefined {
+function commandOf(input: unknown, native: boolean): string | undefined {
   if (typeof input === "string") return text(input);
   const fields = record(input);
   if (!fields) return undefined;
   const value = fields["command"] ?? fields["cmd"];
   if (Array.isArray(value)) {
     const argv = value.filter((part): part is string => typeof part === "string");
-    const shell = argv[0]?.split(/[\\/]/u).pop();
-    if (argv.length === 3 && (shell === "bash" || shell === "sh" || shell === "zsh") && /^-l?c$/u.test(argv[1] ?? "")) {
-      return text(argv[2]);
-    }
-    return text(argv.map(quoteArg).join(" "));
+    return text(shellScript(argv) ?? argv.map(quoteArg).join(" "));
   }
-  return text(value);
+  const command = text(value);
+  return command !== undefined && native ? unwrapPowerShell(command) : command;
 }
 
 /**
@@ -284,7 +281,7 @@ function describeDirectTool(toolName: string, input: unknown, result?: unknown):
     return { kind: "shell", verb: typeof chars === "string" && chars.length > 0 ? "sentInput" : "checkedOutput", keep: "head" };
   }
   if (SHELL.has(toolName)) {
-    const command = commandOf(input);
+    const command = commandOf(input, toolName === "commandExecution");
     const classified = commandAction(input, command);
     if (classified) return classified;
     return { kind: "shell", verb: "ran", keep: "head", ...(command ? { target: command, command } : {}) };

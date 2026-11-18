@@ -74,7 +74,7 @@ async function openTheWork(page: Page): Promise<void> {
   for (const header of await page.locator("[data-round-header] button[aria-expanded='false']").all()) {
     await header.click();
   }
-  for (const run of await page.locator("[data-tool-run] > button[aria-expanded='false']").all()) {
+  for (const run of await page.locator("[data-tool-run] > button[data-tool-toggle='false']").all()) {
     await run.click();
   }
 }

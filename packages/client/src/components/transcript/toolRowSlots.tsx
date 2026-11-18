@@ -14,7 +14,7 @@
  *   `Edit` input, shown properly), and the raw input block is then left out.
  * - **`HeaderActions`** — drawn on the header line, right of the toggle, **outside** the toggle
  *   button (a button inside a button is invalid HTML and unreachable by keyboard). Always rendered,
- *   collapsed or open, so keep it small: one or two `h-3.5` icon buttons with an `aria-label`,
+ *   collapsed or open, so keep it small: one or two `h-3.5` icon buttons with visually hidden text,
  *   `HIT_TARGET_24` and `FOCUS_RING`. Clicks inside it do not toggle the row.
  *
  * # Registering one

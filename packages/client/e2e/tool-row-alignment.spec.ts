@@ -84,7 +84,7 @@ test.describe("the tool row's left edge", () => {
             extension slot's `HeaderActions` buttons (#1039), which sit at the *far end* of the row —
             an empty label button 722px to the right of it, which read as a tool row out of line.
           */
-          calls: [...round.querySelectorAll("[data-tool-call] > div > button[aria-expanded]")].map(ink),
+          calls: [...round.querySelectorAll("[data-tool-call] > div > button[data-tool-toggle]")].map(ink),
         };
       });
 
@@ -134,7 +134,7 @@ test.describe("the tool row's left edge", () => {
             extension slot's `HeaderActions` buttons (#1039), which sit at the *far end* of the row —
             an empty label button 722px to the right of it, which read as a tool row out of line.
           */
-          calls: [...round.querySelectorAll("[data-tool-call] > div > button[aria-expanded]")].map(ink),
+          calls: [...round.querySelectorAll("[data-tool-call] > div > button[data-tool-toggle]")].map(ink),
         };
       });
 
@@ -191,7 +191,7 @@ test.describe("the tool row's left edge", () => {
         direct child, a lone call draws none (the run exists only to keep the call's parent stable) and
         its header is the call's own. See `ToolRun`'s "a run of one has no group header".
       */
-      const header = run.querySelector(":scope > button") ?? run.querySelector("[data-tool-call] > div > button[aria-expanded]");
+      const header = run.querySelector(":scope > button") ?? run.querySelector("[data-tool-call] > div > button[data-tool-toggle]");
       return {
         run: rel(run),
         card: rel(card),

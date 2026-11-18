@@ -1,10 +1,10 @@
-import { useId, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ChevronDown, FileMinus2, FilePenLine, FilePlus2, LoaderCircle, PanelRight } from "lucide-react";
 import { useT } from "../../i18n/index.js";
 import { splitDisplayPath, type ToolFileEdit } from "../../diff/fileEdits.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
-import { Tooltip } from "../ui/tooltip.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 import { useAnchoredToggle } from "../transcript/useAnchoredToggle.js";
 import type { ToolCallView, ToolRowExtension } from "../transcript/toolRowSlots.js";
 import { openReview } from "../openReview.js";
@@ -27,7 +27,6 @@ export function FileToolCall({ call, fallback, batchFailure, extras = [] }: { ca
 function FileRow({ edit, call, sessionId, extras }: { edit: ToolFileEdit; call: ToolCallView; sessionId: string | undefined; extras: readonly ToolRowExtension[] }) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const bodyId = useId();
   const anchor = useAnchoredToggle<HTMLButtonElement>();
   const verb = edit.change === "added" ? "created" : edit.change === "deleted" ? "deleted" : "edited";
   const Icon = call.running ? LoaderCircle : edit.change === "added" ? FilePlus2 : edit.change === "deleted" ? FileMinus2 : FilePenLine;
@@ -35,24 +34,25 @@ function FileRow({ edit, call, sessionId, extras }: { edit: ToolFileEdit; call: 
   return (
     <div data-tool-file-row={edit.path} className="min-w-0">
       <div className="flex min-w-0 items-center gap-1">
-        <button type="button" ref={anchor.ref} aria-expanded={open} {...(open ? { "aria-controls": bodyId } : {})}
+        <button type="button" ref={anchor.ref} data-tool-toggle={open}
           onClick={() => anchor.hold(() => setOpen((was) => !was))}
-          className={cn("flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-1 py-0.5 text-left text-muted-foreground hover:bg-accent/60 hover:text-foreground", FOCUS_RING_ROW)}>
-          <Icon aria-hidden className={cn("h-3.5 w-3.5 shrink-0", call.running && "animate-spin motion-reduce:animate-none")} />
+          className={cn("group/tool-toggle flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-1 py-0.5 text-left text-muted-foreground hover:bg-accent/60 hover:text-foreground", FOCUS_RING_ROW)}>
+          <Icon role="presentation" className={cn("h-3.5 w-3.5 shrink-0", call.running && "animate-spin motion-reduce:animate-none")} />
           <span data-tool-activity="edit" className="shrink-0 text-foreground/80">{t(`session.tool.${call.sharedOutput ? "verbAttempted" : call.running ? "verbRunning" : "verb"}.${verb}`)}</span>
-          <Tooltip label={edit.path} anchorClassName="min-w-0">
+          <FilePathTooltip label={edit.path} anchorClassName="min-w-0">
             <span data-tool-target className="truncate">{splitDisplayPath(edit.path).name}</span>
-          </Tooltip>
-          {call.failed && <span className="shrink-0 text-destructive">{t("session.tool.failed")}</span>}
-          <ChevronDown aria-hidden className={cn("h-3.5 w-3.5 shrink-0 opacity-60", !open && "-rotate-90")} />
+          </FilePathTooltip>
+          {call.failed && <span data-tool-failed className="shrink-0 text-destructive opacity-0 group-hover/tool-toggle:opacity-100">{t("session.tool.failed")}</span>}
+          <ChevronDown role="presentation" data-tool-chevron className={cn("h-3.5 w-3.5 shrink-0 opacity-0 group-hover/tool-toggle:opacity-60", !open && "-rotate-90")} />
         </button>
         <div data-tool-header-actions className="flex shrink-0 items-center gap-0.5">
-        {edit.status === "applied" && !call.sharedOutput && <DiffCounts added={edit.stats.added} removed={edit.stats.removed} className="shrink-0 text-2xs" />}
+        {!open && edit.status === "applied" && !call.sharedOutput && <DiffCounts added={edit.stats.added} removed={edit.stats.removed} className="shrink-0 text-2xs" />}
         {sessionId !== undefined && call.toolCallId !== undefined && <Tooltip label={t("session.review.openDiff")}><button type="button"
-          aria-label={t("session.review.openDiff")} data-tool-open-diff
+          data-tool-open-diff
           onClick={() => void openReview(sessionId, { kind: "tool", toolCallId: call.toolCallId! }, edit.path)}
           className={cn("flex h-6 w-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground", FOCUS_RING_ROW)}>
-          <PanelRight aria-hidden className="h-3.5 w-3.5" />
+          <PanelRight role="presentation" className="h-3.5 w-3.5" />
+          <span className="sr-only">{t("session.review.openDiff")}</span>
         </button></Tooltip>}
         {extras.map((extension) => {
           const Actions = extension.HeaderActions;
@@ -60,9 +60,15 @@ function FileRow({ edit, call, sessionId, extras }: { edit: ToolFileEdit; call: 
         })}
         </div>
       </div>
-      {open && <div id={bodyId} data-tool-diff data-tool-diff-file={edit.path} className="mb-1.5 mt-1 min-w-0 overflow-hidden">
+      {open && <div data-tool-diff data-tool-diff-file={edit.path} className="mb-1.5 mt-1 min-w-0 overflow-hidden">
+        <div data-tool-diff-heading className="flex min-w-0 items-center gap-2 border-b border-divider px-2 py-1 text-xs">
+          <FilePathTooltip label={edit.path} anchorClassName="min-w-0 flex-1">
+            <span className="truncate font-mono">{splitDisplayPath(edit.path).name}</span>
+          </FilePathTooltip>
+          <DiffCounts added={edit.stats.added} removed={edit.stats.removed} className="shrink-0" />
+        </div>
         {edit.rewritten && <p className="px-2 py-1 text-warn">{t("session.review.rewritten")}</p>}
-        {edit.oldPath !== undefined && <Tooltip label={edit.oldPath}><span className="px-2 py-1 text-warn">{t("session.review.renamedFrom", { path: splitDisplayPath(edit.oldPath).name })}</span></Tooltip>}
+        {edit.oldPath !== undefined && <FilePathTooltip label={edit.oldPath}><span className="px-2 py-1 text-warn">{t("session.review.renamedFrom", { path: splitDisplayPath(edit.oldPath).name })}</span></FilePathTooltip>}
         {edit.status !== "applied" && <p role={call.failed ? "alert" : "status"} className="px-2 py-1 text-muted-foreground">{t(call.failed ? "session.review.toolFailed" : "session.review.toolPending")}</p>}
         {call.failed && call.output && <p role="alert" className="whitespace-pre-wrap px-2 py-1 text-destructive [overflow-wrap:anywhere]">{call.output}</p>}
         {edit.binary ? <p className="px-2 py-1 text-muted-foreground">{t("session.review.binary")}</p>

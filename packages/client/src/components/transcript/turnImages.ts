@@ -293,6 +293,7 @@ export interface ToolCallImageSource {
   readonly toolName: string;
   readonly input: unknown;
   readonly output: string;
+  readonly result?: unknown;
   readonly running: boolean;
   readonly failed: boolean;
   /** Media an archive carried beside the result. */
@@ -316,15 +317,21 @@ export function imagesOfToolCall(call: ToolCallImageSource): readonly TurnImage[
   } catch {
     argsText = "";
   }
-  const found = computeImagesOfPart({
+  const part = {
     type: "tool-call",
     ...(call.toolCallId === undefined ? {} : { toolCallId: call.toolCallId }),
     toolName: call.toolName,
     argsText,
-    result: call.output,
+    result: call.result ?? call.output,
     isError: false,
     ...(call.attachments === undefined ? {} : { providerMetadata: { cadre: { attachments: call.attachments } } }),
-  });
-  VIEW_IMAGES.set(call, found);
-  return found;
+  };
+  const raw = computeImagesOfPart(part);
+  const found = raw.length === 0 && part.result !== call.output ? computeImagesOfPart({ ...part, result: call.output }) : raw;
+  const path = found.length === 0 && /^(?:functions\.)?view_image$/u.test(call.toolName)
+    ? writtenPath({ argsText }) : undefined;
+  const images: readonly TurnImage[] = path !== undefined && imageMimeType(path) !== undefined
+    ? [{ kind: "file", key: `file:${path}`, path, name: baseName(path) }] : found;
+  VIEW_IMAGES.set(call, images);
+  return images;
 }
