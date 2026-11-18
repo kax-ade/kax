@@ -12,6 +12,54 @@ export interface ContainedToolResult {
   isError: boolean;
 }
 
+/** Merge polling results into the command they continue, keeping one visible command card. */
+export function mergeCodexPollResults(
+  calls: readonly ContainedToolCall[],
+  results: readonly ContainedToolResult[],
+): readonly ContainedToolResult[] {
+  const merged = results.map((result) => ({ ...result }));
+  const running = new Map<string, number>();
+  for (const [position, call] of calls.entries()) {
+    const index = call.outputIndex ?? position;
+    const result = merged[index];
+    if (result === undefined) continue;
+    const name = call.name.replace(/^functions\./u, "");
+    if (name === "write_stdin") {
+      const sessionId = record(call.input)?.session_id;
+      const target = sessionId === undefined ? undefined : running.get(String(sessionId));
+      if (target === undefined || merged[target] === undefined) continue;
+      merged[target] = { result: appendCommandOutput(merged[target]!.result, result.result), isError: merged[target]!.isError || result.isError };
+      continue;
+    }
+    const sessionId = sessionIdOf(result.result);
+    if (sessionId !== undefined) running.set(String(sessionId), index);
+  }
+  return merged;
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function sessionIdOf(value: unknown): unknown {
+  const object = record(value);
+  if (object !== undefined) return object.session_id;
+  if (typeof value !== "string") return undefined;
+  try { return record(JSON.parse(value))?.session_id; } catch { return undefined; }
+}
+
+function appendCommandOutput(previous: unknown, next: unknown): unknown {
+  const before = record(previous);
+  const after = record(next);
+  if (before !== undefined && after !== undefined && typeof before.output === "string" && typeof after.output === "string") {
+    const combined: Record<string, unknown> = { ...before, ...after, output: [before.output, after.output].filter((value) => value.length > 0).join("\n") };
+    if (after.session_id === undefined) delete combined.session_id;
+    return combined;
+  }
+  if (typeof previous === "string" && typeof next === "string") return [previous, next].filter((value) => value.length > 0).join("\n");
+  return next ?? previous;
+}
+
 /** Remove the host's exact success envelope before decoding emitted JSON records. */
 export function codexExecOutput(output: string): string {
   return output.replace(/^Script completed\r?\nWall time:? *[\d.]+ seconds\r?\nOutput:\r?\n/u, "").trim();
