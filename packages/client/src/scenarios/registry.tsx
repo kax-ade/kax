@@ -5234,18 +5234,15 @@ function seedTitleTiers(store: StoreApi<SessionState>): void {
 }
 
 /**
- * Two machines against the same horizon: one the default trims, one it empties.
- *
- * The default window is the feature's whole argument -- a machine driven for months is unreadable
- * long before its list is complete -- so what is worth photographing is not the menus but their
- * effect: Studio shows four of its eleven sessions, and the Travel Laptop, whose work is all older
- * than a week, shows the sentence saying so rather than reading as a machine nobody has used.
+ * Two machines against an explicitly selected week: one it trims, one it empties.
+ * Studio shows four of eleven sessions; Travel Laptop explains why its older chats are hidden.
+ * With narrowing disabled, the same fixture exercises the All time default.
  *
  * The ages straddle both boundaries deliberately. Studio's middle tier at 10 days is inside "last
  * month" and outside "last 7 days", so widening one step is a visible change rather than a jump
  * straight to everything.
  */
-function seedSessionHorizon(store: StoreApi<SessionState>): void {
+function seedSessionHorizon(store: StoreApi<SessionState>, narrowed = true): void {
   seedMachines(store, [MACHINES[0], MACHINES[1]]);
   store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
   /*
@@ -5256,7 +5253,8 @@ function seedSessionHorizon(store: StoreApi<SessionState>): void {
     a conversation would have been answering whether batching *drew* it. Two controls narrow this
     list and a fixture for one of them should not be filtered by the other.
   */
-  store.getState().setMachineSessionView("machine-studio", { ...DEFAULT_MACHINE_SESSION_VIEW, pageSize: 25 });
+  store.getState().setMachineSessionView("machine-studio", { ...DEFAULT_MACHINE_SESSION_VIEW, ...(narrowed ? { window: "7d" as const } : {}), pageSize: 25 });
+  if (narrowed) store.getState().setMachineSessionView("machine-laptop", { ...DEFAULT_MACHINE_SESSION_VIEW, window: "7d" });
 
   const DAY = 24 * 60;
   const rows: [string, string, number][] = [
@@ -18662,6 +18660,16 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedDeepHistory(store);
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
+    id: "sidebar-all-time-default",
+    title: "Sidebar — all history by default",
+    description: "Old and recent sessions with no explicit time range selected.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedSessionHorizon(store, false);
       return renderComponent(store, controller, sidebarFrame());
     },
   },
