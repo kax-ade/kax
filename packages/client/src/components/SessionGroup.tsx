@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
-import { ChevronDown, ChevronRight, Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Folder, FolderGit2, FolderPlus, Icon as SvgIcon, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
+import type { IconNode } from "lucide-react";
 import { Tooltip } from "./ui/tooltip.js";
 import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
 import { CARD_EXEMPT, onCardExemptControl, useCardClickPause, useSoleHoverCard } from "./hoverCard.js";
@@ -25,6 +26,13 @@ import { selectLocalMachineId } from "../store/context.js";
 import { contributionAvailability, openPlugin } from "./openPlugin.js";
 import { closeWorkspacePage, openProjectSettings } from "./workspacePages/route.js";
 import { SECTION_LABEL } from "./ui/typography.js";
+
+// Keep the standard dot diameter, with a little more room between centers.
+const MORE_CHATS_ICON: IconNode = [
+  ["circle", { cx: "5", cy: "12", r: "1", key: "left" }],
+  ["circle", { cx: "15", cy: "12", r: "1", key: "center" }],
+  ["circle", { cx: "25", cy: "12", r: "1", key: "right" }],
+];
 
 /**
  * **One heading in the chat list, and everything that acts on what is under it.**
@@ -584,7 +592,7 @@ export function SessionGroup({
           }}
         >
           <span aria-hidden data-more-chats-content className="inline-flex h-4 min-w-0 items-center opacity-60">
-            <MoreHorizontal data-more-chats-rest className="h-4 w-4 group-hover/more:hidden" />
+            <SvgIcon iconNode={MORE_CHATS_ICON} viewBox="0 0 30 24" data-more-chats-rest className="h-4 w-5 group-hover/more:hidden" />
             <span data-more-chats-label className="hidden min-w-0 truncate group-hover/more:block">{t("session.chatList.loadMore", { count: remaining })}</span>
           </span>
         </button>
