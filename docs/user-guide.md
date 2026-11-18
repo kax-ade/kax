@@ -415,9 +415,8 @@ exit code, and duration attached to its actual command, even when parallel comma
 order or their wrapper does not print the results. When individual results
 cannot be identified, the first operation retains the original batch input and clearly labelled
 combined output.
-**Checked command output** polls an already running command; **Sent input to command**
-sends text or a control character to that command. These do not count as new commands.
-Open the row to inspect the original tool input and output.
+Polling and input sent to an already running command are folded into that command's single
+activity and output card. Open the command row to inspect the accumulated output.
 
 ### Configuring Node.js
 
@@ -1111,6 +1110,14 @@ CADRE's own writable sessions use separate app-server processes. The panel repor
 the CLI's error, including when an older CLI does not support managed daemons. A timeout means
 completion is unknown and the daemon may still be restarting.
 
+### Inspecting tool activity
+
+Expand a tool activity summary to see what ran. File changes appear one per row, labeled
+**Created**, **Edited**, or **Deleted**. Rows show the filename; hover over it for the full path.
+Expand a file row to see the filename and line counts above its diff. Each file opens independently.
+Expand a **Viewed** image to preview it. Expand a command to read its full text and output;
+hover over a tool row or its details to see any failure status.
+
 ### Browsing past chats
 
 The chat list shows **All time** by default, ordered by recent activity. In the machine
@@ -1339,8 +1346,8 @@ Codex calls wrapped in `exec` show the contained activities, such as file edits 
 with the original script and result available when expanded.
 Hovering a session row replaces its status dot with the provider's logo. The logo animates
 while that session works; moving away restores the status dot.
-When the agent explained its thinking between those calls, that line shows its latest thought
-instead, for both Claude and Codex.
+Thinking appears only during the live turn. Tool group headers describe the work performed.
+Opening a file edit shows a framed diff with its project-relative path and line counts.
 
 #### When a step gets stuck
 

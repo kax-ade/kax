@@ -170,6 +170,12 @@ remote machines. File mode keeps directories available for navigation but only r
 
 ## Tool rows
 
+Recognized file edits render one expandable row per file. The row names only the filename,
+with the complete path in a tooltip, and says Created, Edited, or Deleted. Expanding it shows
+the filename and line counts above the diff, without a surrounding tool card or Output
+section. Each file expands independently; failed edits retain their error text. Unsupported
+edit payloads keep the generic tool card so their input remains available.
+
 A tool call in the chat is one quiet line: an icon for the kind of tool, a past-tense verb, and the
 command, path or query it acted on (`Ran cargo test`, `Read …/src/App.tsx`, `Called github.search`).
 While the call is running, a spinner replaces the icon and the verb is present tense. Clicking the
@@ -180,20 +186,17 @@ line, "Ran N commands" (or "Used N tools" when they are mixed). The components a
 `ToolRun.tsx` in
 `packages/client/src/components/transcript/`, and the tool table is in `tool-kind.ts`.
 
-- **Truncate only the collapsed header.** The full target is in its `title` and in the card.
+- **Keep the collapsed header short.** Open the row to read the full command. File path tooltips
+  use the available window width before wrapping. Chevrons appear while the pointer is on the row.
 - **One font on the title line.** The verb and the target ("Ran", then the command) are both the
   UI's `font-sans`, for every kind and for the group line; `font-mono` is for the card's contents
   only (the `$ command`, the input, the output, a diff). `e2e/tool-row-style.spec.ts` checks the
   computed `font-family`.
 - **A failure colours its exit code, not the row.** The icon, verb, target, output and card border
   of a failed call look the same as a successful call's. Only the exit code on the line and in the
-  footer (and a group's "some failed") is `destructive`.
-- **Thinking goes in the group header.** Reasoning between the calls joins their group, and the
-  header shows the latest thought's first line (a Codex summary's bold title), in italics, with the
-  count beside it. It shows while the turn runs and after it finishes, for Claude and Codex alike.
-  With no readable thought, the header falls back to "Ran N commands". Opening the group shows each
-  thought among the calls, in the order they happened, as the usual three-line thinking block
-  that opens to its full text. The full latest thought is also on the header's hover.
+  footer (and a group's "some failed") is `destructive`; these labels appear on hover.
+- **Tool group headers describe the calls.** Reasoning appears only while the round is live,
+  in three-line Thinking blocks that can expand. Reasoning between calls does not break a group.
 - **Wrap everything in the card; never scroll sideways.** Blocks use `whitespace-pre-wrap` with
   `[overflow-wrap:anywhere]`. `e2e/tool-row-wrap.spec.ts` checks `scrollWidth <= clientWidth`.
 - **Nothing in the card scrolls; the transcript does.** A nested scroll box catches the wheel and
@@ -212,10 +215,10 @@ can override the list with `ToolRowExtensionsProvider`.
 | slot | where it renders | rules |
 |---|---|---|
 | `Body` | inside the open card, between the command/input and the output | rendered only while the row is open; set `replacesInput` to leave out the raw input it replaces (an inline diff replaces an `Edit`'s JSON) |
-| `HeaderActions` | on the header line, right of the toggle and outside it | always rendered, so keep it to one or two `h-3.5` icon buttons with an `aria-label`, `HIT_TARGET_24` and `FOCUS_RING`; a click there does not toggle the row |
+| `HeaderActions` | on the header line, right of the toggle and outside it | always rendered, so keep it to one or two `h-3.5` icon buttons with visually hidden text, `HIT_TARGET_24` and `FOCUS_RING`; a click there does not toggle the row |
 
 The one registered today is chat images (`chatImages/toolRowImages.tsx`), which draws a call's own
-images (a `Write` of an image file, a generation's saved file, an image block in the result) in the
+images (an image opened by `view_image`, a `Write` of an image file, a generation's saved file, or an image block in the result) in the
 `Body` of its open card.
 
 The diff work registers two: `TOOL_ROW_DIFF` (`components/diff/toolRowDiff.tsx`) draws an edit

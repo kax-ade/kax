@@ -15,7 +15,8 @@
  */
 import { resultText, toolFilePath, toolHeadline } from "./tool-line.js";
 import { codexExecCalls, codexExecOutput, codexExecResults } from "./codexExec.js";
-import { codexExecOperations } from "./codexCommands.js";
+import { codexExecOperations, shellScript, unwrapPowerShell } from "./codexCommands.js";
+import { writeChangeKind } from "../../diff/fileEdits.js";
 
 /** Which icon a call draws. One per row of the brief: shell, file read, edit, search, web, MCP, subagent. */
 export type ToolKind = "shell" | "read" | "edit" | "search" | "web" | "mcp" | "agent" | "other";
@@ -31,6 +32,8 @@ export type ToolVerb =
   | "read"
   | "viewed"
   | "edited"
+  | "created"
+  | "deleted"
   | "wrote"
   | "searched"
   | "searchedWeb"
@@ -65,6 +68,7 @@ export interface ToolDescription {
    * which counts a group's *files* rather than its calls (#1094).
    */
   files?: readonly string[];
+  fileChanges?: readonly { path: string; verb: "edited" | "created" | "deleted" }[];
 }
 
 /** Tools that run a command. Claude, the Codex rollout, and the Codex app-server, in that order. */
@@ -109,20 +113,17 @@ function text(value: unknown): string | undefined {
  * **argv array** (`["bash", "-lc", "cargo test"]`); `exec_command` uses `cmd`. For a `bash -lc`
  * wrapper the script is what the reader wants, so the wrapper is peeled off.
  */
-function commandOf(input: unknown): string | undefined {
+function commandOf(input: unknown, native: boolean): string | undefined {
   if (typeof input === "string") return text(input);
   const fields = record(input);
   if (!fields) return undefined;
   const value = fields["command"] ?? fields["cmd"];
   if (Array.isArray(value)) {
     const argv = value.filter((part): part is string => typeof part === "string");
-    const shell = argv[0]?.split(/[\\/]/u).pop();
-    if (argv.length === 3 && (shell === "bash" || shell === "sh" || shell === "zsh") && /^-l?c$/u.test(argv[1] ?? "")) {
-      return text(argv[2]);
-    }
-    return text(argv.map(quoteArg).join(" "));
+    return text(shellScript(argv) ?? argv.map(quoteArg).join(" "));
   }
-  return text(value);
+  const command = text(value);
+  return command !== undefined && native ? unwrapPowerShell(command) : command;
 }
 
 /**
@@ -154,15 +155,19 @@ export function shellParameters(input: unknown): Record<string, unknown> | undef
 }
 
 /** The first file an `apply_patch` body touches, plus how many more, e.g. `src/a.ts (+2)`. */
-function patchTarget(input: unknown): { target?: string; filePath?: string; files?: readonly string[] } {
+function patchTarget(input: unknown): Partial<ToolDescription> {
   const body = typeof input === "string" ? input : text(record(input)?.["input"] ?? record(input)?.["patch"]);
   if (body === undefined) return {};
-  const files = [...body.matchAll(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/gmu)].map((match) => match[1]!.trim());
+  const fileChanges = [...body.matchAll(/^\*\*\* (Update|Add|Delete) File: (.+)$/gmu)].map((match) => ({
+    path: match[2]!.trim(), verb: match[1] === "Add" ? "created" as const : match[1] === "Delete" ? "deleted" as const : "edited" as const,
+  }));
+  const files = fileChanges.map((file) => file.path);
   if (files.length === 0) return {};
   const first = files[0]!;
   return {
     target: files.length > 1 ? `${first} (+${files.length - 1})` : first,
     filePath: first,
+    fileChanges,
     ...(files.length > 1 ? { files } : {}),
   };
 }
@@ -172,15 +177,21 @@ function patchTarget(input: unknown): { target?: string; filePath?: string; file
  * (see `codex_app_server/normalize.rs`). Only `files`, so a group's header counts them (#1094); the row
  * itself draws what it always has.
  */
-function changedFiles(toolName: string, input: unknown): { target?: string; filePath?: string; files?: readonly string[] } {
+function changedFiles(toolName: string, input: unknown, result?: unknown): Partial<ToolDescription> {
   if (toolName !== "fileChange") return {};
-  const changes = record(input)?.["changes"];
+  const changes = record(result)?.["changes"] ?? record(input)?.["changes"];
   if (!Array.isArray(changes)) return {};
   const files = changes.map((change) => text(record(change)?.["path"])).filter((path): path is string => path !== undefined);
   if (files.length === 0) return {};
   // Named like an `apply_patch` row, and like a Claude `Edit`: the first file, then how many more.
   const first = files[0]!;
-  return { target: files.length > 1 ? `${first} (+${files.length - 1})` : first, filePath: first, ...(files.length > 1 ? { files } : {}) };
+  const fileChanges = changes.flatMap((change) => {
+    const value = record(change);
+    const path = text(value?.path);
+    const kind = record(value?.kind)?.type;
+    return path === undefined ? [] : [{ path, verb: kind === "add" ? "created" as const : kind === "delete" ? "deleted" as const : "edited" as const }];
+  });
+  return { target: files.length > 1 ? `${first} (+${files.length - 1})` : first, filePath: first, fileChanges, ...(files.length > 1 ? { files } : {}) };
 }
 
 /** `mcp__server__tool` → `server.tool`. The double underscore is the separator both vendors use. */
@@ -248,21 +259,26 @@ function webTarget(fields: Record<string, unknown> | undefined): string | undefi
 }
 
 /** Classify one call. `input` is the parsed `argsText` — an object, a string, or `undefined`. */
-export function describeTool(toolName: string, input: unknown, providerMetadata?: unknown): ToolDescription {
+export function describeTool(toolName: string, input: unknown, providerMetadata?: unknown, result?: unknown): ToolDescription {
   const name = toolName.startsWith("functions.") ? toolName.slice("functions.".length) : toolName;
   if (name === "exec") {
-    const activities = codexExecOperations(input, providerMetadata).map((call) => describeDirectTool(
-      call.name.startsWith("functions.") ? call.name.slice("functions.".length) : call.name, call.input,
-    ));
+    // `write_stdin` only polls the process started by the preceding command. ChatGPT's command
+    // activity keeps that polling output in the command's one result instead of showing a second
+    // "Checked command output" row, so keep it in the wrapper card's combined output only.
+    const activities = codexExecOperations(input, providerMetadata)
+      .filter((call) => call.name.replace(/^functions\./u, "") !== "write_stdin")
+      .map((call) => describeDirectTool(
+        call.name.startsWith("functions.") ? call.name.slice("functions.".length) : call.name, call.input,
+      ));
     if (activities.length > 0) {
       // The card retains the entire wrapper rather than presenting a nested command as its input.
       return { ...activities[0]!, command: undefined, activities };
     }
   }
-  return describeDirectTool(name, input);
+  return describeDirectTool(name, input, result);
 }
 
-function describeDirectTool(toolName: string, input: unknown): ToolDescription {
+function describeDirectTool(toolName: string, input: unknown, result?: unknown): ToolDescription {
   const fields = record(input);
   if (toolName === "write_stdin") {
     // Polling an existing process does not launch another command.
@@ -270,7 +286,7 @@ function describeDirectTool(toolName: string, input: unknown): ToolDescription {
     return { kind: "shell", verb: typeof chars === "string" && chars.length > 0 ? "sentInput" : "checkedOutput", keep: "head" };
   }
   if (SHELL.has(toolName)) {
-    const command = commandOf(input);
+    const command = commandOf(input, toolName === "commandExecution");
     const classified = commandAction(input, command);
     if (classified) return classified;
     return { kind: "shell", verb: "ran", keep: "head", ...(command ? { target: command, command } : {}) };
@@ -289,8 +305,11 @@ function describeDirectTool(toolName: string, input: unknown): ToolDescription {
   const target = filePath ?? headline ?? text(fields?.["path"]);
   const base = { ...(target ? { target } : {}), ...(filePath ? { filePath } : {}) };
   if (READ.has(toolName)) return { kind: "read", verb: "read", keep: "tail", ...base };
-  if (WRITE.has(toolName)) return { kind: "edit", verb: "wrote", keep: "tail", ...base };
-  if (EDIT.has(toolName)) return { kind: "edit", verb: "edited", keep: "tail", ...base, ...changedFiles(toolName, input) };
+  if (WRITE.has(toolName)) {
+    const verb = writeChangeKind(input, record(result) ?? { output: resultText(result) }) === "added" ? "created" : "edited";
+    return { kind: "edit", verb, keep: "tail", ...base };
+  }
+  if (EDIT.has(toolName)) return { kind: "edit", verb: "edited", keep: "tail", ...base, ...changedFiles(toolName, input, result) };
   if (SEARCH.has(toolName)) return { kind: "search", verb: "searched", keep: "head", ...base };
   if (WEB_SEARCH.has(toolName)) {
     const query = target ?? webTarget(fields);
@@ -490,6 +509,7 @@ export const TAIL_LIMIT = 80;
 export function headerTarget(description: ToolDescription): string | undefined {
   const { target, keep } = description;
   if (target === undefined) return undefined;
+  if (description.filePath !== undefined && description.files === undefined) return description.filePath.split(/[/\\]/u).pop() || target;
   const flat = target.replace(/\s+/gu, " ");
   if (keep === "head" || flat.length <= TAIL_LIMIT) return flat;
   const points = Array.from(flat);
@@ -540,6 +560,8 @@ export const VERB_ORDER: readonly ToolVerb[] = [
   "read",
   "viewed",
   "edited",
+  "created",
+  "deleted",
   "wrote",
   "searched",
   "searchedWeb",
@@ -588,7 +610,7 @@ export function runGroups({ counts }: RunSummary): RunGroups {
  * out of one `apply_patch` across three. A call whose path is unknown still counts once, as a file of
  * its own: under-reporting what a run touched is worse than a count that cannot dedupe one call.
  */
-const FILE_VERBS: ReadonlySet<ToolVerb> = new Set(["read", "viewed", "edited", "wrote"]);
+const FILE_VERBS: ReadonlySet<ToolVerb> = new Set(["read", "viewed", "edited", "created", "deleted", "wrote"]);
 
 export function summarizeRun(parts: readonly unknown[]): RunSummary {
   const counts: Partial<Record<ToolVerb, number>> = {};
@@ -609,9 +631,10 @@ export function summarizeRun(parts: readonly unknown[]): RunSummary {
         input = argsText;
       }
     }
-    const description = describeTool(name, input, raw.providerMetadata);
-    count += description.activities?.length ?? 1;
-    for (const [activityIndex, activity] of (description.activities ?? [description]).entries()) {
+    const description = describeTool(name, input, raw.providerMetadata, raw.result);
+    const operations = (description.activities ?? [description]).flatMap((activity) => activity.fileChanges?.map((file) => ({ ...activity, filePath: file.path, files: undefined, verb: file.verb })) ?? [activity]);
+    count += operations.length;
+    for (const [activityIndex, activity] of operations.entries()) {
       const { kind, verb } = activity;
       if (FILE_VERBS.has(verb)) {
         const seen = files.get(verb) ?? new Set<string>();
@@ -636,46 +659,4 @@ export function summarizeRun(parts: readonly unknown[]): RunSummary {
     }
   }
   return { count, counts, allShell, inFlight, failed };
-}
-
-/**
- * The line a run's group header shows for its latest thinking, and the whole of that thought for the
- * header's hover, or `undefined` when there is nothing to show — which is what makes the header fall
- * back to "Ran N commands" (#1029).
- *
- * From the **last** segment of the thought, because the header says what the agent is thinking now.
- * Codex's reasoning summaries lead with a bold title (`**Locating the bundled runtime**`), and that
- * title is the line; otherwise it is the first non-empty line. Markdown emphasis is dropped, since the
- * header draws plain text. An empty or whitespace-only thought yields nothing: a redacted or
- * signature-only Claude block never reaches the client as text, and one that did would say nothing.
- */
-export function thinkingHeadline(data: unknown): { line: string; full: string } | undefined {
-  const segments = (data as { segments?: unknown } | undefined)?.segments;
-  if (!Array.isArray(segments)) return undefined;
-  for (let at = segments.length - 1; at >= 0; at -= 1) {
-    const segment = segments[at];
-    if (typeof segment !== "string") continue;
-    const full = segment.trim();
-    if (full.length === 0) continue;
-    const title = /^\*\*(.+?)\*\*/u.exec(full);
-    const first = title ? title[1]! : full.split(/\r?\n/u).find((line) => line.trim().length > 0)!;
-    const line = plainLine(first);
-    if (line.length > 0) return { line, full };
-  }
-  return undefined;
-}
-
-/**
- * One line of markdown as the plain text it reads as: real delimiters removed, literal characters
- * kept. `**bold**`, `__bold__` and `` `code` `` lose their markers, and so does a leading heading or
- * quote marker, but `foo_bar`, `n > 0` and `C#` are content and survive.
- */
-function plainLine(line: string): string {
-  return line
-    .replace(/^\s*(?:#{1,6}\s+|>\s*)/u, "")
-    .replace(/\*\*(.+?)\*\*/gu, "$1")
-    .replace(/(^|\W)__(.+?)__(?=\W|$)/gu, "$1$2")
-    .replace(/`([^`]*)`/gu, "$1")
-    .replace(/\s+/gu, " ")
-    .trim();
 }

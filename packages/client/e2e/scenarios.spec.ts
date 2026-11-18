@@ -74,7 +74,7 @@ async function openTheWork(page: Page): Promise<void> {
   for (const header of await page.locator("[data-round-header] button[aria-expanded='false']").all()) {
     await header.click();
   }
-  for (const run of await page.locator("[data-tool-run] > button[aria-expanded='false']").all()) {
+  for (const run of await page.locator("[data-tool-run] > button[data-tool-toggle='false']").all()) {
     await run.click();
   }
 }
@@ -1069,56 +1069,8 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   await status.click();
   await expect(detail).toBeVisible();
 
-  // The turn's three thinking statuses are one block with one header, and the reasoning reads as
-  // quiet grey text under it rather than sitting behind an arrow. A regression here is not subtle:
-  // it is three status lines shoved between two turns, which is the wall this bounds.
-  const thinkingHeader = viewport.locator("[aria-expanded]").filter({ hasText: "Thinking" });
-  await expect(thinkingHeader).toHaveCount(1);
-  await expect(thinkingHeader.getByText("3 steps")).toBeVisible();
-  // The first line is on screen, which is the whole point of dropping the arrow.
-  await expect(viewport.getByText(/keep a pending window/)).toBeVisible();
-
-  // Bounded, though - measured rather than asserted from the class name, because a clamp that a
-  // stylesheet change stopped applying keeps the class and stops clipping. `scrollHeight` past
-  // `clientHeight` is the direct statement that content is being withheld.
-  /*
-    Reached through the header's own `aria-controls`, not through `[aria-expanded] + div`.
-
-    That sibling selector used to be unambiguous and is not any more: `SpeakerName` wraps a
-    *visible* speaker heading in a `UserCard`, whose Radix `PopoverTrigger` carries `aria-expanded`
-    and is immediately followed by that person's bubble (#472). So in a two-human transcript the
-    selector resolved to two elements - the other human's bubble and this body - and Playwright's
-    strict mode refused, correctly. The second element is intended: the heading opens a profile
-    card, which is the feature.
-
-    `aria-controls` is the relation `ThinkingPart` itself declares between the button and the block
-    it clamps (`transcript/parts.tsx`), so this asks for exactly the element the product says the
-    header governs rather than for whatever happens to sit next to it. `thinkingHeader` is already
-    pinned to one match above, and `useId()` produces ids containing `:`, hence the attribute
-    selector rather than `#id`.
-  */
-  const thinkingBodyId = await thinkingHeader.getAttribute("aria-controls");
-  /*
-    A thrown guard rather than `expect(...).toBeTruthy()`, because that does not narrow `string |
-    null` - so a missing attribute would build `[id="null"]` and go looking for whatever happens to
-    carry that id. Raised by an independent review.
-  */
-  if (thinkingBodyId === null || thinkingBodyId === "") {
-    throw new Error("the Thinking header should name the block it clamps through aria-controls");
-  }
-  const thinkingBody = viewport.locator(`[id="${thinkingBodyId}"]`);
-  await expect(thinkingBody).toHaveCount(1);
-  const clamped = (await thinkingBody.boundingBox())!;
-  const withheld = await thinkingBody.evaluate((el) => el.scrollHeight - el.clientHeight);
-  expect(withheld).toBeGreaterThan(0);
-
-  // …and reachable: the reader who wants the rest clicks once and gets all of it, in order.
-  await thinkingHeader.click();
-  await expect(viewport.getByText(/hold the frame until the peer/)).toBeVisible();
-  const expanded = (await thinkingBody.boundingBox())!;
-  expect(expanded.height).toBeGreaterThan(clamped.height);
-  expect(await thinkingBody.evaluate((el) => el.scrollHeight - el.clientHeight)).toBe(0);
-  await thinkingHeader.click();
+  await expect(viewport.getByRole("button", { name: /Thinking/ })).toHaveCount(0);
+  await expect(viewport.getByText(/keep a pending window/)).toHaveCount(0);
 
   // Nothing runs off the side of its own box. The fixture's tool output ends in an unbroken
   // 80-character path, which is exactly what a part that lost `break-words` when the viewport

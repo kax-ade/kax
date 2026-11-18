@@ -154,10 +154,11 @@ describe("a round's closing message after its last tool call (#1062)", () => {
     expect(outcomeOf()).not.toMatch(/cancelled/);
   });
 
-  it("shows the closing thought of a turn that ended on thinking alone", () => {
+  it("keeps the last tool visible when a finished round ends on a thought", () => {
     const session = nextSession();
     mount(round([["status", { phase: "thinking", detail: "Nothing left to change." }]], session), session);
-    expect(document.body.textContent).toContain("Nothing left to change.");
+    expect(document.body.textContent).toContain("python plot.py");
+    expect(document.body.textContent).not.toContain("Nothing left to change.");
   });
 });
 
