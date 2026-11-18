@@ -46,8 +46,8 @@ test("the compact settings menu navigates between App settings pages", async ({ 
   await gotoScenario(page, "settings-appearance");
   const picker = page.getByRole("combobox", { name: "settings sections", exact: true });
   await picker.click();
-  await page.getByRole("option", { name: "This machine › Daemon", exact: true }).click();
-  await expect(picker).toHaveText("This machine › Daemon");
+  await page.getByRole("option", { name: "Notifications", exact: true }).click();
+  await expect(picker).toHaveText("Notifications");
   await picker.click();
   await page.getByRole("option", { name: "Appearance", exact: true }).click();
   await expect(picker).toHaveText("Appearance");

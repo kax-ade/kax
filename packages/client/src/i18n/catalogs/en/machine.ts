@@ -7,6 +7,9 @@
  */
 export const machine = {
   settings: {
+    groupBasics: "Basics",
+    groupAgents: "Agents",
+    groupSystem: "System",
     /**
      * The dialog's title, kept for the app-level surfaces that still name the *kind* of thing
      * without naming one -- see {@link pageTitle} for the page's own heading.
@@ -267,6 +270,8 @@ export const machine = {
   },
 
   permissions: {
+    localOwnerLead: "In a local workspace, you are the only user and the owner of this machine.",
+    fullAccess: "Full access",
     lead: "Who may use {{machine}}, and what they may do.",
     loading: "Reading this machine's permissions…",
     loadFailed: "The permissions could not be read: {{message}}",

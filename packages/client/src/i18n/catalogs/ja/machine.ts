@@ -1,6 +1,9 @@
 /** Japanese machine strings. Shape is checked against English in ./index.ts. */
 export const machine = {
   settings: {
+    groupBasics: "基本設定",
+    groupAgents: "エージェント",
+    groupSystem: "システム",
     title: "マシンの設定",
     pageTitle: "マシンの設定 — {{machine}}",
     navAria: "マシンの設定項目",
@@ -66,6 +69,8 @@ export const machine = {
     saveFailed: "共有設定を保存できませんでした：{{message}}"
   },
   permissions: {
+    localOwnerLead: "ローカルワークスペースでは、あなたがこのマシンの唯一のユーザーであり所有者です。",
+    fullAccess: "フルアクセス",
     lead: "{{machine}}を使える人と、その権限を設定します。",
     loading: "このマシンの権限を読み取り中…",
     loadFailed: "権限を読み取れませんでした：{{message}}",
