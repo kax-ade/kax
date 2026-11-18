@@ -91,7 +91,8 @@ export function TranscriptToolCall(props: ToolCallProps) {
   const parsedCalls = useMemo(() => props.toolName === "exec" || props.toolName === "functions.exec"
     ? codexExecCalls(args) : [], [props.toolName, args]);
   const calls = useMemo(() => props.toolName === "exec" || props.toolName === "functions.exec"
-    ? codexExecOperations(args, props.providerMetadata) : [], [props.toolName, args, props.providerMetadata]);
+    ? codexExecOperations(args, props.providerMetadata).filter((call) => call.name.replace(/^functions\./u, "") !== "write_stdin")
+    : [], [props.toolName, args, props.providerMetadata]);
   const results = useMemo(() => parsedCalls.length < 2 ? [] : codexExecResults(props.result, parsedCalls.length,
     parsedCalls.every((call, index) => call.outputIndex === index)), [props.result, parsedCalls]);
   const single = calls.length === 1 ? calls[0] : undefined;
