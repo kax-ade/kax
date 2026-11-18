@@ -42,11 +42,11 @@ export const BUDDY_REFERENCE_CAP = 12;
  * Below this editor-area width the reference group is **stacked above** the chat rather than split
  * beside it (owner, 2026-10-23): side by side, each half of a narrow area is too thin to read.
  *
- * The task panel's breakpoint, and measured on the **editor area** rather than on the chat, on
+ * Measured on the **editor area** rather than on the chat, on
  * purpose. Measured on the chat it would oscillate: stacking widens the chat, which would unstack
  * it, which narrows it again. The area is the same width however its two groups are arranged.
  */
-export const BUDDY_STACK_BELOW_PX = 1448;
+export const BUDDY_STACK_BELOW_PX = 1200;
 
 /** Whether an editor area this wide stacks its two groups. `0` is "not laid out yet": no opinion. */
 export function buddyStacked(editorWidth: number): boolean {

@@ -4,6 +4,7 @@ import { joinSessionSubagents } from "../../hooks/useSessionSubagents.js";
 import {
   MAX_REMEMBERED_SECTIONS,
   SUMMARY_CARD_BREAKPOINT_PX,
+  SUMMARY_CARD_CENTERED_BREAKPOINT_PX,
   loadSummaryCardPrefs,
   loadSummaryCardSections,
   loadSummarySubagents,
@@ -11,6 +12,7 @@ import {
   sessionOutputs,
   subagentGroups,
   summaryCardMode,
+  summaryCardLayout,
   summarySubagents,
   type SummarySubagent,
 } from "./summaryModel.js";
@@ -40,6 +42,13 @@ function child(sessionId: string, extra: Partial<SessionSummary> = {}): SessionS
 }
 
 describe("summaryCardMode", () => {
+  it("centers the group before the right margin alone can hold the card", () => {
+    expect(summaryCardLayout(1143, 1)).toBe("popover");
+    expect(summaryCardLayout(1144, 1)).toBe("grouped");
+    expect(summaryCardLayout(SUMMARY_CARD_CENTERED_BREAKPOINT_PX - 1, 1)).toBe("grouped");
+    expect(summaryCardLayout(SUMMARY_CARD_CENTERED_BREAKPOINT_PX, 1)).toBe("centered");
+    expect(summaryCardLayout(2000, 2)).toBe("popover");
+  });
   it("is wide only for a panel of its own at or above the breakpoint", () => {
     expect(summaryCardMode(SUMMARY_CARD_BREAKPOINT_PX, 1)).toBe("wide");
     expect(summaryCardMode(SUMMARY_CARD_BREAKPOINT_PX - 1, 1)).toBe("narrow");
