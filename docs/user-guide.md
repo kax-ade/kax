@@ -1840,21 +1840,19 @@ has happened yet, so the card is in the same place at every point in the convers
 commands and Sources appear only when the session has them, and so does git: a folder that is not a
 repository has no branch or history to show, and the card says nothing about it.
 
-The card never changes the width of the conversation. The chat's text column is a fixed measure,
-centred, and the card opens into a gutter reserved beside it: opening or closing the card moves no
-line of text.
+The card keeps the conversation at its reading width. From 1144px of chat-panel width, the
+conversation and task panel (the **Summary card**) fit beside each other as a centered group.
+From 1448px, the conversation centers on the chat pane itself, with the card in its right margin
+and blank space on the left. Closing the card preserves the conversation's position.
 
-When the chat panel is wide (1448 px or more) and is the only chat on screen, the card is pinned
-beside the conversation and is open by default; close it with its **×**. In a narrower panel, or
-when two chats are side by side, it is hidden: the list icon in the header opens it over the
-conversation, against the right edge of the window, and **Esc**, the icon or a click elsewhere
-closes it again. The app remembers your choice for each of the two cases, on this computer, for
-every chat.
+With less space, or with multiple chats visible, the list icon in the header opens the card as a
+popover. **Esc**, the icon or a click elsewhere closes it. The app remembers your choice for
+pinned and popover layouts on this computer.
 
-When the area right of the sidebar is narrower than 1448 px, a file, review or other tab you open
-from a chat does not split the window: the right panel goes **above** the chat, at full width, and
-closing its last tab gives the chat the whole height back. On a wider window the two sit side by
-side.
+The files/reviews panel is the **reference group** in the Buddy layout design, also called the
+**file previewer**. From 1200px of editor-area width (the area to the right of the sidebar), it
+sits beside the chat. Below that it stacks above the chat at full width; closing its last tab
+gives the chat the whole height back.
 
 ### Sessions that have exited
 

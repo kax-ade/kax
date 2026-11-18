@@ -27,7 +27,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useStoreApi } from "../../react/context.js";
-import { summaryCardMode, type SummaryCardMode } from "./summaryModel.js";
+import { summaryCardLayout, summaryCardMode, type SummaryCardLayout, type SummaryCardMode } from "./summaryModel.js";
 
 // ---------------------------------------------------------------------------------------------
 // The registry of visible chat panels
@@ -114,6 +114,7 @@ export function useVisibleChatPanels(): number {
 
 export interface SummaryCardState {
   readonly mode: SummaryCardMode;
+  readonly layout: SummaryCardLayout;
   readonly open: boolean;
   /** An explicit choice: sets this pane, and makes the choice the default for the mode. */
   setOpen(open: boolean): void;
@@ -175,5 +176,5 @@ export function useSummaryCard(panel: HTMLElement | null): SummaryCardState {
     return asked;
   }, []);
 
-  return { mode, open, setOpen, takeFocusRequest };
+  return { mode, layout: summaryCardLayout(width, panels), open, setOpen, takeFocusRequest };
 }
