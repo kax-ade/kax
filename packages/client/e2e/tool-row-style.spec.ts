@@ -28,7 +28,7 @@ const style = (page: Page, selector: string) =>
 test("a failed row's command is the colour of a successful one; only its exit code is red", async ({ page }) => {
   await gotoScenario(page, "tool-rows");
   for (const name of ["PowerShell", "exec_command"]) {
-    await page.locator(`[data-tool-call="${name}"] button[aria-expanded="true"]`).click();
+    await page.locator(`[data-tool-call="${name}"] button[data-tool-toggle="true"]`).click();
   }
   await page.mouse.move(0, 0);
   const destructive = (await probe(page, "text-destructive")).color;
@@ -43,7 +43,7 @@ test("a failed row's command is the colour of a successful one; only its exit co
   expect(failedIcon.color).toBe(okIcon.color);
   expect(failedTarget.color).not.toBe(destructive);
   for (const name of ["PowerShell", "exec_command"]) {
-    await page.locator(`[data-tool-call="${name}"] button[aria-expanded="false"]`).click();
+    await page.locator(`[data-tool-call="${name}"] button[data-tool-toggle="false"]`).click();
   }
   await page.mouse.move(0, 0);
   // The exit code is red, on the line and in the footer.
@@ -61,7 +61,7 @@ test("every tool title is the sans font, and the details are monospace", async (
   const mono = (await probe(page, "font-mono")).font;
   expect(sans).not.toBe(mono);
   const titles = await page
-    .locator("[data-tool-call] button[aria-expanded], [data-tool-call] button[aria-expanded] *, [data-tool-run-grouped] > button, [data-tool-run-grouped] > button *")
+    .locator("[data-tool-call] button[data-tool-toggle], [data-tool-call] button[data-tool-toggle] *, [data-tool-run-grouped] > button, [data-tool-run-grouped] > button *")
     .evaluateAll((els) => els.map((el) => getComputedStyle(el).fontFamily));
   expect(titles.length).toBeGreaterThan(10);
   for (const family of titles) {
@@ -90,8 +90,8 @@ for (const locale of ["en", "zh-CN"] as const) {
       if (locale === "zh-CN") await page.waitForFunction(() => document.documentElement.lang === "zh-CN");
       // Frame the three rows: the long successful card folded shut, the mixed group open, and the
       // failed row at the top of the pane.
-      await page.locator('[data-tool-call="exec_command"] button[aria-expanded="true"]').click();
-      const group = page.locator('[data-tool-run-grouped] > button[aria-expanded="false"]');
+      await page.locator('[data-tool-call="exec_command"] button[data-tool-toggle="true"]').click();
+      const group = page.locator('[data-tool-run-grouped] > button[data-tool-toggle="false"]');
       if ((await group.count()) > 0) await group.first().click();
       await page.locator('[data-tool-call="PowerShell"]').evaluate((el) => el.scrollIntoView({ block: "start" }));
       await page.mouse.move(0, 0);

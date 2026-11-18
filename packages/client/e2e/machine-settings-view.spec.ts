@@ -15,9 +15,16 @@ test("General leads grouped machine settings and excludes local folders and View
   await page.keyboard.press("Escape");
   // These are list preferences, available directly in the machine selector rather than settings.
   await page.getByLabel("Switch machine").click();
-  await expect(page.getByRole("menuitemradio",{name:"All time",exact:true})).toBeVisible();
+  const recent = page.getByRole("menuitemradio", { name: "Last 7 days", exact: true });
+  const created = page.getByRole("menuitemradio", { name: "Date created", exact: true });
+  await expect(recent).toHaveAttribute("aria-checked", "false");
+  await recent.click();
+  await created.click();
+  await expect(recent).toHaveAttribute("aria-checked", "true");
+  await expect(created).toHaveAttribute("aria-checked", "true");
   await page.getByRole("menuitemradio",{name:"All time",exact:true}).click();
   await expect(page.getByRole("menuitemradio",{name:"All time",exact:true})).toHaveAttribute("aria-checked","true");
+  await expect(created).toHaveAttribute("aria-checked", "true");
 });
 
 test("local workspace permissions lists only the local owner",async({page})=>{

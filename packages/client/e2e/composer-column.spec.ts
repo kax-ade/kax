@@ -11,10 +11,8 @@
  * round rail's offset when a conversation has one - the one case where the two containers genuinely
  * differ, and the reason `session-queued-messages` (several rounds) is in the matrix.
  *
- * Every case runs with the Summary card open and closed, because the two containers are measured
- * against each other in both states - and since 2026-10-01 they must agree *without* the card being
- * an input at all: it floats over the margin beside a centred column, so no term in the geometry
- * depends on it. The open/closed half of each case is what holds that.
+ * Every case runs with the Summary card open and closed: layout may reserve the card's width,
+ * but its open state must never move either the column or the composer.
  */
 
 import { expect, test } from "./_fixtures.js";
@@ -22,30 +20,15 @@ import { gotoScenario } from "./_ready.js";
 import { assertEveryPane, column, edgesOf, expectAligned, inputBox, panels } from "./_composer-column.js";
 
 const matrix = [
-  /*
-    Workbench layout: the session tab in the editor part, wide (card pinned) and narrow (popover).
-
-    **The pinned cases are 2000, not 1600.** In these two layouts the chat shares the window with the
-    sidebar, an editor tab or the previewer, so the pane is much narrower than the viewport: measured,
-    1228px of a 1600 window and 1628px of a 2000 one. The card pins at 1448 (see the header), so 1600
-    puts these panes below it and they are popovers - which is what the matrix used to get away with
-    only because the old 1100 was low enough to catch a 1228px pane.
-  */
+  // Editor-area widths, after sidebar and workbench chrome, determine the Summary layout.
   { layout: "workbench", scenario: "workbench-shell", width: 2000, panes: 1, mode: "wide" },
   { layout: "workbench", scenario: "workbench-shell", width: 1100, panes: 1, mode: "narrow" },
   // Buddy layout: the chat in the left group beside the previewer.
   { layout: "buddy", scenario: "buddy-mcp-strip", width: 2000, panes: 1, mode: "wide" },
   { layout: "buddy", scenario: "buddy-mcp-strip", width: 900, panes: 1, mode: "narrow" },
-  /*
-    The bare panel: pinned, popover, two panes (each checked), and a narrow pane on the 1rem floor.
-
-    The pinned case is 1600 because the breakpoint is now **1448** - where the margin the centred
-    column leaves beside it first holds the card (288px) plus its inset and some air. The 1200 that
-    used to sit here as a second pinned case is below that and is a popover now, so keeping it would
-    have been a case whose `mode` label lied about what it was testing.
-  */
+  // Bare panels cover the wide centered layout, grouped layout, popover and multiple chats.
   { layout: "panel", scenario: "session-summary-card-wide", width: 1600, panes: 1, mode: "wide" },
-  { layout: "panel", scenario: "session-summary-card-wide", width: 1280, panes: 1, mode: "narrow" },
+  { layout: "panel", scenario: "session-summary-card-wide", width: 1280, panes: 1, mode: "wide" },
   { layout: "panel", scenario: "session-summary-card-narrow", width: 760, panes: 1, mode: "narrow" },
   { layout: "panel", scenario: "session-summary-card-multi", width: 2400, panes: 2, mode: "narrow" },
   // Several rounds, so the round rail is on screen and the column starts one rail in.

@@ -1116,6 +1116,8 @@ describe("createBuddyLayout", () => {
 // A narrow editor area stacks the right group above the chat (owner, 2026-10-23).
 describe("stacking on a narrow editor area", () => {
   it("stacks below the breakpoint, splits at and above it, and has no opinion before layout", () => {
+    expect(buddyStacked(1199)).toBe(true);
+    expect(buddyStacked(1200)).toBe(false);
     expect(buddyStacked(BUDDY_STACK_BELOW_PX - 1)).toBe(true);
     expect(buddyStacked(BUDDY_STACK_BELOW_PX)).toBe(false);
     expect(buddyStacked(0)).toBe(false);

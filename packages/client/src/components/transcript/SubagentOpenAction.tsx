@@ -47,11 +47,11 @@ function Resolved({ parentSessionId, toolCallId }: { parentSessionId: string; to
       type="button"
       data-testid="tool-subagent-open"
       data-session-id={childId}
-      aria-label={label}
       onClick={() => open(childId)}
       className={`flex shrink-0 items-center rounded-sm text-muted-foreground hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
     >
-      <PanelRight aria-hidden className="size-3.5" />
+      <PanelRight role="presentation" className="size-3.5" />
+      <span className="sr-only">{label}</span>
     </button></Tooltip>
   );
 }

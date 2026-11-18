@@ -84,7 +84,7 @@ test.describe("the tool row's left edge", () => {
             extension slot's `HeaderActions` buttons (#1039), which sit at the *far end* of the row —
             an empty label button 722px to the right of it, which read as a tool row out of line.
           */
-          calls: [...round.querySelectorAll("[data-tool-call] > div > button[aria-expanded]")].map(ink),
+          calls: [...round.querySelectorAll("[data-tool-call] > div > button[data-tool-toggle]")].map(ink),
         };
       });
 
@@ -134,7 +134,7 @@ test.describe("the tool row's left edge", () => {
             extension slot's `HeaderActions` buttons (#1039), which sit at the *far end* of the row —
             an empty label button 722px to the right of it, which read as a tool row out of line.
           */
-          calls: [...round.querySelectorAll("[data-tool-call] > div > button[aria-expanded]")].map(ink),
+          calls: [...round.querySelectorAll("[data-tool-call] > div > button[data-tool-toggle]")].map(ink),
         };
       });
 
@@ -191,7 +191,7 @@ test.describe("the tool row's left edge", () => {
         direct child, a lone call draws none (the run exists only to keep the call's parent stable) and
         its header is the call's own. See `ToolRun`'s "a run of one has no group header".
       */
-      const header = run.querySelector(":scope > button") ?? run.querySelector("[data-tool-call] > div > button[aria-expanded]");
+      const header = run.querySelector(":scope > button") ?? run.querySelector("[data-tool-call] > div > button[data-tool-toggle]");
       return {
         run: rel(run),
         card: rel(card),
@@ -360,15 +360,7 @@ test.describe("the tool row's left edge", () => {
     expect(Math.abs(geometry.paneRight - geometry.card!.right - 12)).toBeLessThanOrEqual(1);
   });
 
-  /**
-   * **A long summary beside a thought still fits the line** (#1094).
-   *
-   * A group header with a thought shows the thought as its label and the summary after it. The
-   * summary used to be "Ran 2 commands" and was drawn `shrink-0`; now that it can be "Ran 3 commands,
-   * edited 2 files, and 2 more", an unshrinkable one pushed the chevron off a narrow pane. The
-   * thought truncates first, the summary after it, and the chevron stays on screen.
-   */
-  test("keeps a labelled mixed group's chevron inside a narrow pane", async ({ page }) => {
+  test("keeps a mixed group's chevron inside a narrow pane", async ({ page }) => {
     // Narrow enough that the old `shrink-0` overflowed: measured, at 260px it put the chevron 29px past
     // its button and a horizontal scrollbar under the transcript. At 320px and up it already fit.
     await page.setViewportSize({ width: 260, height: 900 });
@@ -376,7 +368,7 @@ test.describe("the tool row's left edge", () => {
     const geometry = await page.evaluate(() => {
       const view = document.querySelector<HTMLElement>("[data-transcript-viewport]")!;
       const columnRight = view.getBoundingClientRect().right - (view.offsetWidth - view.clientWidth) - Number.parseFloat(getComputedStyle(view).paddingRight);
-      const label = [...document.querySelectorAll("[data-tool-run-label]")].find((el) => el.classList.contains("italic"));
+      const label = [...document.querySelectorAll("[data-tool-run-label]")].find((el) => el.textContent?.includes("and 3 more"));
       const button = label?.closest("button");
       const svgs = button === null || button === undefined ? [] : [...button.querySelectorAll(":scope > svg")];
       return {
@@ -387,36 +379,10 @@ test.describe("the tool row's left edge", () => {
         scrolls: view.scrollWidth > view.clientWidth,
       };
     });
-    expect(geometry.found, "the scenario has a group header labelled with a thought").toBe(true);
+    expect(geometry.found, "the scenario has a mixed group with a long activity label").toBe(true);
     expect(geometry.chevronRight).toBeLessThanOrEqual(geometry.buttonRight + 1);
     expect(geometry.buttonRight).toBeLessThanOrEqual(geometry.columnRight + 1);
     expect(geometry.scrolls).toBe(false);
   });
 
-  /**
-   * **…and the thought gives way first, which containment alone does not show** (raised by an
-   * independent review). At 348px (320px plus the 28px history rail) the thought has to be cut
-   * but the summary still fits, so the
-   * summary must be drawn whole — measured in fractional pixels against its own natural width,
-   * because `scrollWidth` and `clientWidth` are rounded integers and would call a 0.02px shrink a cut.
-   */
-  test("cuts a labelled group's thought before its summary", async ({ page }) => {
-    await page.setViewportSize({ width: 348, height: 900 });
-    await gotoScenario(page, "tool-rows-summary");
-    const widths = await page.evaluate(() => {
-      const label = [...document.querySelectorAll("[data-tool-run-label]")].find((el) => el.classList.contains("italic"))!;
-      const summary = label.nextElementSibling as HTMLElement;
-      const probe = summary.cloneNode(true) as HTMLElement;
-      probe.style.cssText = "position: absolute; visibility: hidden; white-space: nowrap; flex: none;";
-      document.body.append(probe);
-      const natural = probe.getBoundingClientRect().width;
-      probe.remove();
-      return {
-        labelCut: label.scrollWidth > label.clientWidth,
-        summaryLost: natural - summary.getBoundingClientRect().width,
-      };
-    });
-    expect(widths.labelCut, "the thought is truncated at this width").toBe(true);
-    expect(widths.summaryLost, "the summary is drawn whole").toBeLessThan(0.5);
-  });
 });

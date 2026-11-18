@@ -119,28 +119,23 @@ The rules:
 - **Hit targets:** an icon-only control must be at least 24px. Use `HIT_TARGET_24` when the glyph
   is smaller.
 - **Chat measure:** `--chat-measure` (`50rem`) is the widest the chat's text column runs. The
-  transcript's scroll box centres it - `pl-[max(1rem,calc((100% - var(--chat-measure) - var(--summary-card-reserve,0px))/2))]`
-  and the mirror of it on the right - so a wide pane spends its extra pixels on margin, and no line
-  runs past the measure. In rem, so it follows the type size. Same token class as `--tab-max-width`
+  transcript's scroll box uses `chat-column` to place it within the pane. The grouped Summary
+  layout reserves the card and gap on the right; the centered layout uses equal margins.
+  No line runs past the measure. In rem, so it follows the type size. Same token class as `--tab-max-width`
   below. The geometry is one class, `chat-column` in `styles.css`, and the session composer's dock
   takes it too (with `chat-dock`, which leaves room for the round rail when the transcript shows
   one), so the input box has the same left and right edges as the text above it (#1085);
   `e2e/composer-column.spec.ts` measures both.
-- **Summary card breakpoint:** a chat panel at least `SUMMARY_CARD_BREAKPOINT_PX` (1448px) wide,
-  with no other chat panel on screen, pins the Summary card (18rem, `w-72`) in the panel's top-right
-  corner, **floating over the margin beside the centred text column** (owner, 2026-10-01: "the chat
-  should be in the middle and do not consider the width of the panel. the panel should be like a
-  floating panel"). The text column is `--chat-measure` wide and centred on the pane; it holds no
-  gutter for the card, so **nothing about the column depends on the card** — not its width, not
-  whether it is open, not which mode the panel is in. Closing the card therefore cannot move a line
-  of text, by construction rather than by a rule that has to keep being right.
-  The breakpoint is derived from the margin that centring leaves: the column needs 800px, and each
-  side needs the card (288px) plus its 12px inset and 24px of air, so the card pins from
-  `800 + 2 × 324 = 1448`. Below that there is no room beside the text and the card is a popover
-  instead — which is what the old 1100 broke, since the margin at 1100px is only 182px - and what 1384 would now break, at 292px.
-  The width is measured on the panel with a `ResizeObserver`, never on the window. The constants are
-  in `components/summary/summaryModel.ts`; `e2e/chat-measure.spec.ts` holds the column's geometry and
-  `e2e/composer-column.spec.ts` that the composer's card shares its edges.
+- **Summary card layout:** with one chat visible, pin the 18rem Summary card from 1144px of
+  chat-panel width: the 50rem conversation, 1.5rem gap, card, and 1rem outer margins fit as a
+  centered group. From 1448px the right margin alone fits the card, its 0.75rem inset and gap;
+  center the conversation on the pane and float the card on the right, leaving the left blank.
+  Below 1144px, or with multiple chats visible, use the header popover. Closing a pinned card
+  preserves the column's position and width. `summaryModel.ts` owns the two width thresholds;
+  `chat-column` aligns transcript and composer in each arrangement.
+- **Reference group breakpoint:** in Buddy mode, files, reviews and other reference editors sit
+  beside the chat from 1200px of editor-area width. Below that they stack above it. Measure the
+  editor area, not the chat group, so changing orientation cannot retrigger its own breakpoint.
 - **Tab width:** an editor tab grows to fit its label up to `--tab-max-width` (15rem, `max-w-tab`)
   and ellipsizes past it, so one long session title cannot push the other tabs out of the strip.
   The full title stays in the tab's accessible name and hover. Themes do not change it.
@@ -175,6 +170,12 @@ remote machines. File mode keeps directories available for navigation but only r
 
 ## Tool rows
 
+Recognized file edits render one expandable row per file. The row names only the filename,
+with the complete path in a tooltip, and says Created, Edited, or Deleted. Expanding it shows
+the filename and line counts above the diff, without a surrounding tool card or Output
+section. Each file expands independently; failed edits retain their error text. Unsupported
+edit payloads keep the generic tool card so their input remains available.
+
 A tool call in the chat is one quiet line: an icon for the kind of tool, a past-tense verb, and the
 command, path or query it acted on (`Ran cargo test`, `Read …/src/App.tsx`, `Called github.search`).
 While the call is running, a spinner replaces the icon and the verb is present tense. Clicking the
@@ -185,20 +186,17 @@ line, "Ran N commands" (or "Used N tools" when they are mixed). The components a
 `ToolRun.tsx` in
 `packages/client/src/components/transcript/`, and the tool table is in `tool-kind.ts`.
 
-- **Truncate only the collapsed header.** The full target is in its `title` and in the card.
+- **Keep the collapsed header short.** Open the row to read the full command. File path tooltips
+  use the available window width before wrapping. Chevrons appear while the pointer is on the row.
 - **One font on the title line.** The verb and the target ("Ran", then the command) are both the
   UI's `font-sans`, for every kind and for the group line; `font-mono` is for the card's contents
   only (the `$ command`, the input, the output, a diff). `e2e/tool-row-style.spec.ts` checks the
   computed `font-family`.
 - **A failure colours its exit code, not the row.** The icon, verb, target, output and card border
   of a failed call look the same as a successful call's. Only the exit code on the line and in the
-  footer (and a group's "some failed") is `destructive`.
-- **Thinking goes in the group header.** Reasoning between the calls joins their group, and the
-  header shows the latest thought's first line (a Codex summary's bold title), in italics, with the
-  count beside it. It shows while the turn runs and after it finishes, for Claude and Codex alike.
-  With no readable thought, the header falls back to "Ran N commands". Opening the group shows each
-  thought among the calls, in the order they happened, as the usual three-line thinking block
-  that opens to its full text. The full latest thought is also on the header's hover.
+  footer (and a group's "some failed") is `destructive`; these labels appear on hover.
+- **Tool group headers describe the calls.** Reasoning appears only while the round is live,
+  in three-line Thinking blocks that can expand. Reasoning between calls does not break a group.
 - **Wrap everything in the card; never scroll sideways.** Blocks use `whitespace-pre-wrap` with
   `[overflow-wrap:anywhere]`. `e2e/tool-row-wrap.spec.ts` checks `scrollWidth <= clientWidth`.
 - **Nothing in the card scrolls; the transcript does.** A nested scroll box catches the wheel and
@@ -217,10 +215,10 @@ can override the list with `ToolRowExtensionsProvider`.
 | slot | where it renders | rules |
 |---|---|---|
 | `Body` | inside the open card, between the command/input and the output | rendered only while the row is open; set `replacesInput` to leave out the raw input it replaces (an inline diff replaces an `Edit`'s JSON) |
-| `HeaderActions` | on the header line, right of the toggle and outside it | always rendered, so keep it to one or two `h-3.5` icon buttons with an `aria-label`, `HIT_TARGET_24` and `FOCUS_RING`; a click there does not toggle the row |
+| `HeaderActions` | on the header line, right of the toggle and outside it | always rendered, so keep it to one or two `h-3.5` icon buttons with visually hidden text, `HIT_TARGET_24` and `FOCUS_RING`; a click there does not toggle the row |
 
 The one registered today is chat images (`chatImages/toolRowImages.tsx`), which draws a call's own
-images (a `Write` of an image file, a generation's saved file, an image block in the result) in the
+images (an image opened by `view_image`, a `Write` of an image file, a generation's saved file, or an image block in the result) in the
 `Body` of its open card.
 
 The diff work registers two: `TOOL_ROW_DIFF` (`components/diff/toolRowDiff.tsx`) draws an edit

@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
-import { ChevronDown, ChevronRight, Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Folder, FolderGit2, FolderPlus, Icon as SvgIcon, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
+import type { IconNode } from "lucide-react";
 import { Tooltip } from "./ui/tooltip.js";
 import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
 import { CARD_EXEMPT, onCardExemptControl, useCardClickPause, useSoleHoverCard } from "./hoverCard.js";
@@ -25,6 +26,13 @@ import { selectLocalMachineId } from "../store/context.js";
 import { contributionAvailability, openPlugin } from "./openPlugin.js";
 import { closeWorkspacePage, openProjectSettings } from "./workspacePages/route.js";
 import { SECTION_LABEL } from "./ui/typography.js";
+
+// Keep the standard dot diameter, with a little more room between centers.
+const MORE_CHATS_ICON: IconNode = [
+  ["circle", { cx: "5", cy: "12", r: "1", key: "left" }],
+  ["circle", { cx: "15", cy: "12", r: "1", key: "center" }],
+  ["circle", { cx: "25", cy: "12", r: "1", key: "right" }],
+];
 
 /**
  * **One heading in the chat list, and everything that acts on what is under it.**
@@ -566,17 +574,16 @@ export function SessionGroup({
       {/*
         The rest, and how much of it there is.
 
-        The number is the point: "Load more" alone leaves a reader unable to tell two more from two
-        hundred, which is precisely what they are deciding about. It is a plain row rather than a
-        centred control because it is the continuation of a list and should read as the next line of
-        one -- and it sits inside the group so it can never be mistaken for the next project's.
+        A quiet continuation marker at rest, with the remaining count on hover. The accessible name
+        always includes the count and project; the row has no fold chevron to confuse with a heading.
       */}
       {!collapsed && remaining > 0 ? (
         <button
           type="button"
+          data-more-chats
           aria-label={t("session.chatList.loadMoreAria", { count: remaining, name: group.name })}
           className={cn(
-            "flex w-full items-center gap-1.5 rounded-md py-1.5 pl-2 pr-2 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
+            "group/more flex w-full items-center rounded-md py-1.5 pl-[1.875rem] pr-2 text-left text-xs text-muted-foreground hover:bg-accent",
             FOCUS_RING,
           )}
           onClick={() => {
@@ -584,8 +591,10 @@ export function SessionGroup({
             setBatches((held) => held + 1);
           }}
         >
-          <ChevronDown className="h-3 w-3 shrink-0" aria-hidden />
-          <span className="min-w-0 truncate">{t("session.chatList.loadMore", { count: remaining })}</span>
+          <span aria-hidden data-more-chats-content className="inline-flex h-4 min-w-0 items-center opacity-60">
+            <SvgIcon iconNode={MORE_CHATS_ICON} viewBox="0 0 30 24" data-more-chats-rest className="h-4 w-5 group-hover/more:hidden" />
+            <span data-more-chats-label className="hidden min-w-0 truncate group-hover/more:block">{t("session.chatList.loadMore", { count: remaining })}</span>
+          </span>
         </button>
       ) : null}
       {/* Held outside both the menu and the popover, which Radix unmounts the moment an item is

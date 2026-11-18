@@ -22,13 +22,13 @@ import { openReview } from "../openReview.js";
 import { DiffBlock } from "./DiffBlock.js";
 import { DiffCounts } from "./DiffCounts.js";
 import { useSessionEdits } from "./useSessionEdits.js";
-import { Tooltip } from "../ui/tooltip.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 
 /** Rows an inline diff mounts before "show more": a tool card is a glance, the Review is the read. */
 const INLINE_ROWS = 60;
 
 /** This call's edits: the session's reading when there is one (it has the result's patch), else the row's own. */
-function useCallEdits(call: ToolCallView): { sessionId: string | undefined; edits: readonly ToolFileEdit[] } {
+export function useCallEdits(call: ToolCallView): { sessionId: string | undefined; edits: readonly ToolFileEdit[] } {
   const sessionId = useTranscriptSessionId();
   const session = useSessionEdits(sessionId ?? "");
   const fromSession = call.toolCallId === undefined ? undefined : session.byToolCall.get(call.toolCallId);
@@ -42,9 +42,13 @@ function useCallEdits(call: ToolCallView): { sessionId: string | undefined; edit
             call.input,
             // What the row knows of the result: enough to tell applied from failed, and a Write that
             // created its file from one that overwrote it.
-            call.running ? undefined : { output: call.output, isError: call.failed },
+            call.running ? undefined : {
+              ...(typeof call.result === "object" && call.result !== null && !Array.isArray(call.result) ? call.result : {}),
+              output: call.output,
+              isError: call.failed,
+            },
           ),
-    [fromSession, call.toolCallId, call.toolName, call.input, call.running, call.output, call.failed],
+    [fromSession, call.toolCallId, call.toolName, call.input, call.running, call.result, call.output, call.failed],
   );
   return { sessionId: fromSession !== undefined ? sessionId : undefined, edits: fromSession ?? fromView };
 }
@@ -68,7 +72,7 @@ function ToolDiffBody({ call }: { call: ToolCallView }) {
         </p>
       )}
       {edits.map((edit, i) => {
-        const { dir, name } = splitDisplayPath(displayPath(edit.path, cwd));
+        const { name } = splitDisplayPath(edit.path);
         const lines = edit.hunks.reduce((n, hunk) => n + hunk.lines.length, 0);
         // A heading wherever the card's own does not already name this file: several files, a
         // rename, a create or delete, or a call (Codex `fileChange`) whose card names no file.
@@ -77,10 +81,9 @@ function ToolDiffBody({ call }: { call: ToolCallView }) {
           <div key={`${edit.path}:${i}`} data-tool-diff-file={edit.path} className="overflow-hidden rounded-sm border border-border bg-background">
             {heading && (
               <div className="flex items-center gap-2 border-b border-divider px-2 py-1 text-xs">
-                <span className="min-w-0 flex-1 truncate font-mono" title={edit.path}>
-                  <span className="text-muted-foreground">{dir}</span>
-                  {name}
-                </span>
+                <FilePathTooltip label={edit.path} anchorClassName="min-w-0 flex-1">
+                  <span className="truncate font-mono">{name}</span>
+                </FilePathTooltip>
                 <ChangeLabel edit={edit} cwd={cwd} />
                 <DiffCounts added={edit.stats.added} removed={edit.stats.removed} className="shrink-0" />
               </div>
@@ -132,12 +135,12 @@ function OpenDiffAction({ call }: { call: ToolCallView }) {
       {applied && <DiffCounts added={total.added} removed={total.removed} className="text-2xs" />}
       <Tooltip label={t("session.review.openDiff")}><button
         type="button"
-        aria-label={t("session.review.openDiff")}
         data-tool-open-diff=""
         onClick={() => void openReview(sessionId, { kind: "tool", toolCallId })}
         className={cn("rounded-sm p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground", HIT_TARGET_24, FOCUS_RING)}
       >
-        <PanelRight aria-hidden className="h-3.5 w-3.5" />
+        <PanelRight role="presentation" className="h-3.5 w-3.5" />
+        <span className="sr-only">{t("session.review.openDiff")}</span>
       </button></Tooltip>
     </span>
   );
