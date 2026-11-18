@@ -62,7 +62,10 @@ test.describe("the Summary card", () => {
       await page.locator(`${card} [data-summary-section]`).evaluateAll((nodes) =>
         nodes.map((node) => node.getAttribute("data-summary-section")),
       ),
-    ).toEqual(["plan", "subagents", "shells", "outputs", "sources"]);
+    ).toEqual(["plan", "subagents", "outputs", "shells", "sources"]);
+    const core = page.locator(`${card} [data-summary-group='core']`);
+    await expect(core.getByRole("button", { name: "Tasks" })).toBeVisible();
+    await expect(core.locator("[data-summary-section]")).toHaveCount(3);
     await expect(page.locator(`${card} [data-summary-group='git']`)).toHaveCount(0);
     await expect(page.locator(`${card} [data-summary-section='plan']`)).toBeVisible();
     for (const id of ["summary-plan-item", "summary-subagent", "summary-shell", "summary-output", "summary-source"]) {

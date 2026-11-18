@@ -13149,6 +13149,8 @@ pub struct SessionSummary {
     #[serde(default = "default_session_summary_state")]
     pub state: SessionState,
     pub status: SessionStatus,
+    #[serde(rename = "subagentPath", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub subagent_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub suspension: Option<SessionSummarySuspension>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]

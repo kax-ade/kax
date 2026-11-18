@@ -14715,6 +14715,10 @@
           "type": "string",
           "minLength": 1
         },
+        "subagentPath": {
+          "type": "string",
+          "minLength": 1
+        },
         "spawnSource": {
           "$ref": "#/$defs/SessionSpawnSource"
         },

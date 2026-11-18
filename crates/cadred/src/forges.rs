@@ -296,7 +296,19 @@ fn shell_segments(command: &str) -> Option<Vec<Vec<String>>> {
                     segments.push(std::mem::take(&mut words));
                 }
             }
-            '|' | '&' | '(' | ')' | '<' | '>' | '`' | '$' => return None,
+            '$' => {
+                if word.is_empty() && words.is_empty() {
+                    return None;
+                }
+                let next = *chars.get(i + 1)?;
+                if !next.is_ascii_alphabetic() && next != '_' {
+                    return None;
+                }
+                // A plain argument variable cannot start a command. Subexpression syntax is
+                // still rejected by the other branches, including parentheses and braces.
+                word.push(c);
+            }
+            '|' | '&' | '(' | ')' | '<' | '>' | '`' | '{' | '}' => return None,
             c if c.is_whitespace() => flush_word(&mut word, &mut words),
             c => word.push(c),
         }
@@ -333,42 +345,24 @@ fn attempts_creation(forge: Forge, command: &str) -> bool {
 
 /// The one review request a **successful** creation command printed, or `None`.
 ///
-/// Only quiet setup (`cd`, `git push`, `git add`) may precede the creation, and nothing may follow
-/// it: a later command could print another URL, and combined output cannot say which printed which.
-/// Exactly one matching URL must be printed, bare on its own line.
+/// Preceding and following commands must be unable to print another bare review URL.
 fn created_by(forge: Forge, command: &str, output: &str, hosts: &[String]) -> Option<Created> {
-    let mut segments = shell_segments(command)?;
-    let mut words = segments.pop()?;
-    if segments.iter().any(|part| {
+    let segments = shell_segments(skip_powershell_body_file(command))?;
+    let [noun, verb] = forge.create_words();
+    let index = segments.iter().position(|segment| {
+        let Some(args) = cli_args(forge, segment) else {
+            return false;
+        };
+        args.starts_with(&[noun.to_owned(), verb.to_owned()])
+            && !args.iter().any(|arg| arg == "--dry-run")
+    })?;
+    if segments[..index].iter().any(|part| {
         part.first().map(String::as_str) != Some("cd")
             && !(part.first().map(String::as_str) == Some("git")
                 && matches!(part.get(1).map(String::as_str), Some("push" | "add")))
-    }) {
-        return None;
-    }
-    while words.first().is_some_and(|word| {
-        word.split_once('=').is_some_and(|(name, _)| {
-            !name.is_empty()
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                && !name.starts_with(|c: char| c.is_ascii_digit())
-        })
-    }) {
-        words.remove(0);
-    }
-    let program = words.first()?;
-    if program.rsplit(['/', '\\']).next() != Some(forge.cli()) {
-        return None;
-    }
-    words.remove(0);
-    while matches!(
-        words.first().map(String::as_str),
-        Some("-R" | "--repo" | "--hostname")
-    ) {
-        words.drain(..2.min(words.len()));
-    }
-    let [noun, verb] = forge.create_words();
-    if words.first().map(String::as_str) != Some(noun)
-        || words.get(1).map(String::as_str) != Some(verb)
+    }) || segments[index + 1..]
+        .iter()
+        .any(|part| !quiet_followup(forge, part))
     {
         return None;
     }
@@ -394,6 +388,91 @@ fn created_by(forge: Forge, command: &str, output: &str, hosts: &[String]) -> Op
         });
     }
     (found.len() == 1).then(|| found.remove(0))
+}
+
+fn cli_args(forge: Forge, mut words: &[String]) -> Option<&[String]> {
+    while words.first().is_some_and(|word| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty()
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !name.starts_with(|c: char| c.is_ascii_digit())
+        })
+    }) {
+        words = &words[1..];
+    }
+    let program = words.first()?;
+    let program = program.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+    if program.strip_suffix(".exe").unwrap_or(&program) != forge.cli() {
+        return None;
+    }
+    words = &words[1..];
+    while matches!(
+        words.first().map(String::as_str),
+        Some("-R" | "--repo" | "--hostname")
+    ) {
+        words = words.get(2..)?;
+    }
+    Some(words)
+}
+
+fn quiet_followup(forge: Forge, words: &[String]) -> bool {
+    if words == ["git", "status", "--short"] {
+        return true;
+    }
+    if forge != Forge::GitHub {
+        return false;
+    }
+    let Some([noun, verb, args @ ..]) = cli_args(forge, words) else {
+        return false;
+    };
+    if noun != "pr" || verb != "view" {
+        return false;
+    }
+    let args = match args {
+        [repo, slug, rest @ ..] if (repo == "-R" || repo == "--repo") && !slug.starts_with('-') => {
+            rest
+        }
+        _ => args,
+    };
+    let flags = match args {
+        [reference, flags @ ..] if !reference.starts_with('-') => flags,
+        _ => args,
+    };
+    matches!(flags, [flag, fields] if flag == "--json" && !fields.is_empty()
+        && fields.bytes().all(|byte| byte.is_ascii_alphabetic() || byte == b','))
+}
+
+/// Recognize a literal PowerShell here-string written to the PR's body file.
+fn skip_powershell_body_file(command: &str) -> &str {
+    static OPEN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^\s*(\$\w+)\s*=\s*Join-Path\s+\$env:TEMP\s+'[^'\r\n]+'\s*;\s*@'\r?\n",
+        )
+        .expect("valid regex")
+    });
+    static CLOSE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?m)^'@").expect("valid regex"));
+    static WRITE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)^'@\s*\|\s*Set-Content\s+-LiteralPath\s+(\$\w+)\s+-Encoding\s+utf8\s*;",
+        )
+        .expect("valid regex")
+    });
+    let Some(open) = OPEN.captures(command) else {
+        return command;
+    };
+    let rest = &command[open.get(0).expect("full match").end()..];
+    let Some(close) = CLOSE.find(rest) else {
+        return command;
+    };
+    let tail = &rest[close.start()..];
+    let Some(write) = WRITE.captures(tail) else {
+        return command;
+    };
+    if !write[1].eq_ignore_ascii_case(&open[1]) {
+        return command;
+    }
+    &tail[write.get(0).expect("full match").end()..]
 }
 
 /// Whether a command record states a successful verdict. A native item states its own; an older
@@ -1096,6 +1175,35 @@ mod tests {
             ),
             (vec![], true)
         );
+    }
+
+    #[test]
+    fn powershell_creations_with_review_metadata_or_a_body_file_are_attributed() {
+        let url_a = "https://github.com/o/r/pull/1727";
+        let url_b = "https://github.com/o/r/pull/1728";
+        let chain = "gh pr create -R o/r --body-file $env:TEMP/review.md; gh pr view -R o/r fix/review --json number,url,mergeable; git status --short";
+        let body = "$bodyPath = Join-Path $env:TEMP 'review.md'; @'\r\nA PR body\r\n'@ | Set-Content -LiteralPath $bodyPath -Encoding utf8; gh pr create -R o/r --body-file $bodyPath";
+        let (prs, complete) = created_reviews(
+            Forge::GitHub,
+            &[
+                native(chain, &format!("{url_a}\n{{\"url\":\"{url_a}\"}}"), Some(0)),
+                native(body, url_b, Some(0)),
+            ],
+            &gh_hosts(),
+        );
+        assert!(complete);
+        assert_eq!(
+            prs.iter().map(|pr| pr.number).collect::<Vec<_>>(),
+            [1727, 1728]
+        );
+        let unsafe_view = format!("{chain}; gh pr view --json url --jq .url");
+        assert!(created_reviews(
+            Forge::GitHub,
+            &[native(&unsafe_view, url_a, Some(0))],
+            &gh_hosts()
+        )
+        .0
+        .is_empty());
     }
 
     #[test]

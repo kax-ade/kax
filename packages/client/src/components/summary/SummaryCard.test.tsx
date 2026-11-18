@@ -327,7 +327,7 @@ describe("the Summary card's sections", () => {
   it("lists the plan, the subagents, the background commands, the outputs and the sources", () => {
     mount();
     const sections = [...card()!.querySelectorAll("[data-summary-section]")].map((node) => node.getAttribute("data-summary-section"));
-    expect(sections).toEqual(["plan", "subagents", "shells", "outputs", "sources"]);
+    expect(sections).toEqual(["plan", "subagents", "outputs", "shells", "sources"]);
 
     const items = screen.getAllByTestId("summary-plan-item");
     expect(items.map((item) => item.getAttribute("data-status"))).toEqual(["completed", "in_progress", "pending"]);
@@ -419,6 +419,24 @@ describe("the Summary card's sections", () => {
 });
 
 describe("opening what the Summary card lists", () => {
+  it("opens one titled Core row per Codex child when spawns return task names", () => {
+    const onOpenSubagent = vi.fn();
+    const events = ["audit", "verify"].flatMap((task, index) => [
+      evt(index * 2 + 1, "tool_call", { toolCallId: task, name: "spawn_agent", input: { task_name: task, message: "Task brief" } }),
+      evt(index * 2 + 2, "tool_result", { toolCallId: task, output: JSON.stringify({ task_name: task }) }),
+    ]);
+    mount({ events, onOpenSubagent, sessions: [summary("s"),
+      summary("child-a", { vendor: "codex", parentSessionId: "s", subagentPath: "/root/audit", title: "Audit worktrees" }),
+      summary("child-b", { vendor: "codex", parentSessionId: "s", subagentPath: "/root/verify", title: "Verify results" }),
+    ] });
+    const core = card()!.querySelector<HTMLElement>("[data-summary-group='core']")!;
+    const rows = within(core).getAllByTestId("summary-subagent");
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.textContent)).toEqual([expect.stringContaining("Audit worktrees"), expect.stringContaining("Verify results")]);
+    fireEvent.click(rows[0]!);
+    expect(onOpenSubagent).toHaveBeenCalledWith("child-a");
+  });
+
   it("opens a subagent through the guarded panel open when nothing is injected (#1035)", () => {
     openedSubagent.mockClear();
     mount();

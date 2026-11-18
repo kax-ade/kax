@@ -133,18 +133,18 @@ pub fn read_events(path: &Path, vendor: Vendor) -> Option<(Vec<SessionHistoryEve
 pub fn committed_shas(events: &[SessionHistoryEvent]) -> (Vec<String>, bool) {
     use std::collections::{HashSet, VecDeque};
 
-    let mut pending = HashSet::new();
+    let mut pending = std::collections::HashMap::new();
     let mut seen = HashSet::new();
     let mut shas: VecDeque<String> = VecDeque::new();
     let mut exhaustive = true;
     // `needs_verdict`: a native command item states its own verdict, and one that states none is
     // not a success -- it claims nothing, and the search is no longer exhaustive.
-    let mut record = |data: &serde_json::Value, needs_verdict: bool| {
+    let mut record = |command: &str, data: &serde_json::Value, needs_verdict: bool| {
         let output = data
             .get("output")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
-        let (found, whole_result) = summary_shas(output);
+        let (mut found, mut whole_result) = summary_shas(output);
         if needs_verdict
             && data
                 .get("isError")
@@ -170,7 +170,12 @@ pub fn committed_shas(events: &[SessionHistoryEvent]) -> (Vec<String>, bool) {
             })
         {
             exhaustive &= found.is_empty() && whole_result;
-            return;
+            // An exec item reports the exit of the entire script. Git can print a commit receipt
+            // and then fail to push it. Use only the output before a recognizable push failure.
+            let Some(before_failure) = output_before_failed_push(command, output) else {
+                return;
+            };
+            (found, whole_result) = summary_shas(before_failure);
         }
         exhaustive &= whole_result;
         for sha in found {
@@ -194,8 +199,9 @@ pub fn committed_shas(events: &[SessionHistoryEvent]) -> (Vec<String>, bool) {
                 == Some("codex_command_completed")
         {
             if let Some(detail) = data.get("detail") {
-                if command_of(detail).is_some_and(|command| writes_a_commit(&command)) {
-                    record(detail, true);
+                if let Some(command) = command_of(detail).filter(|command| writes_a_commit(command))
+                {
+                    record(&command, detail, true);
                 }
             }
             continue;
@@ -205,20 +211,39 @@ pub fn committed_shas(events: &[SessionHistoryEvent]) -> (Vec<String>, bool) {
         };
         match event.event.kind {
             EventKind::ToolCall => {
-                if command_of(data).is_some_and(|command| writes_a_commit(&command)) {
-                    pending.insert(id.to_owned());
+                if let Some(command) = command_of(data).filter(|command| writes_a_commit(command)) {
+                    pending.insert(id.to_owned(), command);
                 }
             }
             EventKind::ToolResult => {
-                if !pending.remove(id) {
-                    continue;
+                if let Some(command) = pending.remove(id) {
+                    record(&command, data, false);
                 }
-                record(data, false);
             }
             _ => {}
         }
     }
     (shas.into_iter().collect(), exhaustive)
+}
+
+fn output_before_failed_push<'a>(command: &str, output: &'a str) -> Option<&'a str> {
+    let (before, last) = command
+        .rsplit_once([';', '\n'])
+        .or_else(|| command.rsplit_once("&&"))?;
+    let mut words = last.split_whitespace();
+    if words.next() != Some("git") || words.next() != Some("push") || !writes_a_commit(before) {
+        return None;
+    }
+    let mut offset = 0;
+    for line in output.split_inclusive('\n').take(MAX_LINES_PER_RESULT) {
+        if line.starts_with("fatal: unable to access ")
+            || line.starts_with("error: failed to push some refs ")
+        {
+            return Some(&output[..offset]);
+        }
+        offset += line.len();
+    }
+    None
 }
 
 /// A tool call's command line, when its input carries one.
@@ -481,6 +506,15 @@ mod tests {
             ),
         ];
         assert_eq!(committed_shas(&events), (vec![], false));
+    }
+
+    #[test]
+    fn a_signed_commit_before_a_failed_push_is_kept() {
+        let events = vec![
+            call("chain", json!("git add .; git commit -S -m one; if ($LASTEXITCODE -ne 0) { throw 'commit failed' }; git verify-commit HEAD; git push origin HEAD")),
+            result("chain", "[feat/x c3fe1cd7] one\nfatal: unable to access 'https://example.test/r': connection reset\n", true),
+        ];
+        assert_eq!(committed_shas(&events), (vec!["c3fe1cd7".into()], false));
     }
 
     /// **The cap is a bound on the work, not just on the answer.** A single hostile result with

@@ -39,6 +39,8 @@ export interface SubagentRun {
   agentType?: string;
   /** Codex's name for the child, from the spawn's answer (`nickname`). */
   nickname?: string;
+  /** The stable name in a newer Codex spawn result (the leaf of the child's agent path). */
+  taskName?: string;
   /**
    * What was delegated, whole: Claude's `description`, else the brief's first line. Untrusted model
    * output - render as text, truncate for display, keep the full text for the tooltip.
@@ -223,6 +225,9 @@ export function sessionSubagents(events: readonly SessionEventMsg[]): SubagentRu
       }
       const run = toolCallId === undefined ? undefined : byCall.get(toolCallId);
       if (!run) continue;
+      const spawn = run.tool === "spawn_agent" ? codexSpawnOutput(data) : undefined;
+      const taskName = str(spawn?.task_name);
+      if (taskName !== undefined) run.taskName = taskName;
       const agentId = childIdOf(data);
       if (agentId !== undefined) run.agentId = agentId;
       const nickname = nicknameOf(data);
@@ -231,7 +236,7 @@ export function sessionSubagents(events: readonly SessionEventMsg[]): SubagentRu
         const output = typeof data.output === "string" ? data.output : "";
         close(run, INTERRUPTED.test(output) ? "cancelled" : "failed", event.ts);
       } else if (
-        codexSpawnOutput(data) !== undefined
+        spawn !== undefined
         || data.async === true
         || (typeof data.output === "string" && ASYNC_LAUNCH.test(data.output))
       ) {
@@ -264,7 +269,7 @@ export function withSubagentSessions(runs: readonly SubagentRun[], children: rea
   const ended = new Map(children.filter((child) => child.status === "ended").map((child) => [child.sessionId, child]));
   return attachSubagentSessions(runs, children).map((run) => {
     const child = run.sessionId === undefined ? undefined : ended.get(run.sessionId);
-    if (run.status !== "running" || run.detached !== true || run.tool === "spawn_agent" || child === undefined) return run;
+    if (run.status !== "running" || run.detached !== true || (run.tool === "spawn_agent" && run.taskName === undefined) || child === undefined) return run;
     // The end is the child's last write, when the daemon reports it; without one the duration is
     // unknown and drawn as nothing, never as a clock still running.
     return { ...run, status: "completed" as const, ...(child.modifiedAt === undefined ? {} : { endedAt: child.modifiedAt }) };
@@ -280,6 +285,6 @@ export function subagentDurationMs(run: Pick<SubagentRun, "startedAt" | "endedAt
 }
 
 /** The name a row leads with: Codex's nickname, else the agent type, else the tool. */
-export function subagentName(run: Pick<SubagentRun, "nickname" | "agentType" | "tool">): string {
-  return run.nickname ?? run.agentType ?? run.tool;
+export function subagentName(run: Pick<SubagentRun, "nickname" | "taskName" | "agentType" | "tool">): string {
+  return run.nickname ?? run.taskName ?? run.agentType ?? run.tool;
 }

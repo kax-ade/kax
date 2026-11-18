@@ -1412,6 +1412,7 @@ impl SessionManager {
                                 cwd: cwd.clone(),
                                 parent_session_id: record.parent_session_id.clone(),
                                 parent_tool_call_id: record.parent_tool_call_id.clone(),
+                                subagent_path: record.subagent_path.clone(),
                                 // Stored in the protocol's own spelling; an unrecognised word
                                 // round-trips through the open enum's catch-all.
                                 spawn_source: record

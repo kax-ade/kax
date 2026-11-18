@@ -25,8 +25,7 @@ export const summary = {
     less: "Show fewer",
   },
   plan: {
-    /** The agent's todo list. "Goals" is the owner's word for it (#1063). */
-    title: "Goals",
+    title: "Tasks",
     /** `3/7` beside the title: completed over total. */
     progress: "{{done}}/{{total}}",
     /** Said to a screen reader after the task the agent is working on now. */
@@ -99,7 +98,7 @@ export const summary = {
     /** The session-scoped list (#1134): commits this chat's own tool calls created. */
     sessionCommitsTitle: "Commits by this chat",
     /** The whole search ran and the chat made no commit on this branch - an earned claim. */
-    noSessionCommits: "This chat has not committed on this branch",
+    noSessionCommits: "This chat has not made any commits in this repository",
     /** The search was partial, so nothing being listed is not the same as the chat making none. */
     noSessionCommitsFound: "No commits by this chat were found",
     /** Why the list may be short: a partial search, or a cap. Never claims which. */

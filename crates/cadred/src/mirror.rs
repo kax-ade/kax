@@ -241,6 +241,7 @@ impl MirrorManager<Tail> for ManagerMirrors {
                 .map(|native| cadre_daemon::MirrorParent {
                     native_id: native,
                     tool_call_id: mirror.parent_tool_call_id,
+                    subagent_path: mirror.subagent_path,
                 }),
             // Discovery decided this from the transcript's mtime before the row was built — see
             // `DeferredMirror::status`. Widening the two-variant seam to the three-variant wire
@@ -311,14 +312,57 @@ fn found<'a>(
 }
 
 /// [`MirrorLocator`] over `@cadre/adapter`'s per-vendor first-line readers.
-struct VendorLocator(Vendor);
+struct VendorLocator {
+    vendor: Vendor,
+    title_index: Option<std::path::PathBuf>,
+    indexed: tokio::sync::Mutex<Option<CachedTitleIndex>>,
+}
+
+type TitleIndex = Arc<std::collections::HashMap<String, String>>;
+
+struct CachedTitleIndex {
+    stamp: (std::time::SystemTime, u64),
+    titles: TitleIndex,
+}
+
+fn parse_codex_title_index(text: &str) -> TitleIndex {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        id: String,
+        thread_name: String,
+    }
+    Arc::new(
+        text.lines()
+            .filter_map(|line| {
+                let entry =
+                    serde_json::from_str::<Entry>(line.trim_start_matches('\u{feff}')).ok()?;
+                let title = entry.thread_name.trim();
+                (!entry.id.is_empty() && !title.is_empty()).then(|| (entry.id, title.to_owned()))
+            })
+            .collect(),
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn codex_desktop_title_uses_the_last_valid_index_record() {
+    let titles = parse_codex_title_index(concat!(
+        "{\"id\":\"one\",\"thread_name\":\"First desktop title\"}\n",
+        "{\"id\":\"two\",\"thread_name\":\"Another chat\"}\n",
+        "{\"id\":\"one\",\"thread_name\":\"Renamed in desktop\"}\n",
+        "{\"id\":\"one\",\"thread_name\":\" \"}\n",
+        "{\"id\":\"one\",\"thread_name\":",
+    ));
+    assert_eq!(titles["one"], "Renamed in desktop");
+    assert_eq!(titles["two"], "Another chat");
+}
 
 #[async_trait::async_trait]
 impl MirrorLocator for VendorLocator {
     async fn locate(&self, path: &Path) -> Option<MirrorLocation> {
         // Each is a bounded read — at most 64 KiB, one JSON line — which is exactly what makes
         // eager `locate` affordable where eager `start` was not.
-        let found = match self.0 {
+        let found = match self.vendor {
             Vendor::Claude => cadre_adapter::claude_tail::locate_claude(path).await,
             Vendor::Codex => cadre_adapter::codex_tail::locate_codex(path).await,
             // Unreachable in practice — discovery only ever constructs a locator for a vendor
@@ -334,6 +378,7 @@ impl MirrorLocator for VendorLocator {
             cwd: found.cwd,
             parent_session_id: found.parent_session_id,
             parent_tool_call_id: found.parent_tool_call_id,
+            subagent_path: found.subagent_path,
             spawn_source: found.spawn_source,
             spawn_source_detail: found.spawn_source_detail,
         })
@@ -343,12 +388,44 @@ impl MirrorLocator for VendorLocator {
     /// which is why discovery calls it on a separate pass that never runs before the daemon is
     /// listening.
     async fn title(&self, path: &Path) -> Option<String> {
-        match self.0 {
+        match self.vendor {
             Vendor::Claude => cadre_adapter::claude_tail::claude_title(path).await,
             Vendor::Codex => cadre_adapter::codex_tail::codex_title(path).await,
             // As above: a vendor that writes no transcript has nothing to derive a title from.
             Vendor::Gemini => None,
         }
+    }
+
+    async fn indexed_titles(&self) -> Option<TitleIndex> {
+        use tokio::io::AsyncReadExt as _;
+
+        const BUDGET: u64 = 16 * 1024 * 1024;
+        let path = self.title_index.as_ref()?;
+        let mut cached = self.indexed.lock().await;
+        let read = async {
+            let file = tokio::fs::File::open(path).await.ok()?;
+            let metadata = file.metadata().await.ok()?;
+            let stamp = (metadata.modified().ok()?, metadata.len());
+            if let Some(hit) = cached.as_ref().filter(|index| index.stamp == stamp) {
+                return Some(Arc::clone(&hit.titles));
+            }
+            if metadata.len() > BUDGET {
+                return None;
+            }
+            let mut text = String::new();
+            file.take(BUDGET + 1).read_to_string(&mut text).await.ok()?;
+            if text.len() as u64 > BUDGET {
+                return None;
+            }
+            let titles = parse_codex_title_index(&text);
+            *cached = Some(CachedTitleIndex {
+                stamp,
+                titles: Arc::clone(&titles),
+            });
+            Some(titles)
+        };
+        read.await
+            .or_else(|| cached.as_ref().map(|index| Arc::clone(&index.titles)))
     }
 }
 
@@ -391,10 +468,19 @@ impl MirrorAdapter<Tail> for TailStarter {
 }
 
 fn source(vendor: Vendor, root: std::path::PathBuf) -> MirrorSource<Tail> {
+    let title_index = if vendor == Vendor::Codex {
+        root.parent().map(|home| home.join("session_index.jsonl"))
+    } else {
+        None
+    };
     MirrorSource {
         vendor,
         roots: vec![root],
-        locate: Arc::new(VendorLocator(vendor)),
+        locate: Arc::new(VendorLocator {
+            vendor,
+            title_index,
+            indexed: tokio::sync::Mutex::new(None),
+        }),
         adapter: Arc::new(TailStarter {
             // `can_set_model: false` — a transcript mirror is read-only; it cannot even `send`.
             adapter: Arc::new(crate::adapters::BridgedAdapter::new(

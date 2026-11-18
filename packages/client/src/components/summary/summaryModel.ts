@@ -80,6 +80,7 @@ export function loadSummaryCardPrefs(raw: unknown): SummaryCardPrefs {
  * fold an older build stored for them.
  */
 export const SUMMARY_SECTION_IDS = [
+  "core",
   "plan",
   "loop",
   "subagents",
@@ -486,11 +487,16 @@ export interface SummaryChild {
 export function summarySubagents(runs: readonly SessionSubagent[], children: readonly SummaryChild[]): SummarySubagent[] {
   const out: SummarySubagent[] = [];
   const claimed = new Set<string>();
+  const bySession = new Map(children.map((child) => [child.session.sessionId, child]));
   for (const run of runs) {
-    if (run.sessionId !== undefined) claimed.add(run.sessionId);
+    if (run.sessionId !== undefined) {
+      if (claimed.has(run.sessionId)) continue;
+      claimed.add(run.sessionId);
+    }
+    const child = run.sessionId === undefined ? undefined : bySession.get(run.sessionId);
     out.push({
-      key: run.toolCallId,
-      name: run.description,
+      key: run.sessionId ?? run.toolCallId,
+      name: run.taskName === undefined ? run.description : child?.session.title ?? run.description,
       status: run.status === "completed" ? "done" : run.status,
       sessionId: run.sessionId,
       startedAt: run.startedAt,
