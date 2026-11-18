@@ -23,7 +23,7 @@
     "@cadre/crypto": "workspace:*",
     "@cadre/protocol": "workspace:*",
     "node-datachannel": "^0.33.6",
-    "ws": "^8.22.1"
+    "ws": "^8.22.2"
   },
   "devDependencies": {
     "@types/node": "^22.20.3",
