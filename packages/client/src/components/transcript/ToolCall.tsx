@@ -29,7 +29,7 @@ import {
   type ToolKind,
 } from "./tool-kind.js";
 import { outputLines } from "./tool-line.js";
-import { codexExecCalls, codexExecResults } from "./codexExec.js";
+import { codexExecCalls, codexExecResults, mergeCodexPollResults } from "./codexExec.js";
 import { codexExecOperations, commandMetadata } from "./codexCommands.js";
 import { useToolRowExtensions, type ToolCallView } from "./toolRowSlots.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
@@ -93,8 +93,11 @@ export function TranscriptToolCall(props: ToolCallProps) {
   const calls = useMemo(() => props.toolName === "exec" || props.toolName === "functions.exec"
     ? codexExecOperations(args, props.providerMetadata).filter((call) => call.name.replace(/^functions\./u, "") !== "write_stdin")
     : [], [props.toolName, args, props.providerMetadata]);
-  const results = useMemo(() => parsedCalls.length < 2 ? [] : codexExecResults(props.result, parsedCalls.length,
-    parsedCalls.every((call, index) => call.outputIndex === index)), [props.result, parsedCalls]);
+  const results = useMemo(() => {
+    if (parsedCalls.length < 2) return [];
+    const decoded = codexExecResults(props.result, parsedCalls.length, parsedCalls.every((call, index) => call.outputIndex === index));
+    return mergeCodexPollResults(parsedCalls, decoded);
+  }, [props.result, parsedCalls]);
   const single = calls.length === 1 ? calls[0] : undefined;
   if (single && parsedCalls.length === 1 && /^(?:functions\.)?view_image$/u.test(single.name)) {
     return <ToolCallRow {...props} toolName="view_image" argsText={JSON.stringify(single.input) ?? ""} />;
