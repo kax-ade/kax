@@ -1111,6 +1111,13 @@ CADRE's own writable sessions use separate app-server processes. The panel repor
 the CLI's error, including when an older CLI does not support managed daemons. A timeout means
 completion is unknown and the daemon may still be restarting.
 
+### Browsing past chats
+
+The chat list shows **All time** by default, ordered by recent activity. In the machine
+switcher menu, choose **Last 7 days** or **Last month** to narrow the list; each machine remembers
+your choice. Projects initially show ten chats (adjustable in that menu). Press the three-dot icon
+below a project to reveal the next batch; hover over it to see how many more chats remain.
+
 ### Starting one
 
 Press **New chat**, the first row in the sidebar, above **Projects**. It starts the chat on the
