@@ -9,7 +9,7 @@ const t = ((key: string, vars?: Record<string, unknown>) => {
   if (suffix.startsWith("durationMinutes")) return `${String(vars?.["minutes"])}m ${String(vars?.["seconds"])}s`;
   if (suffix.startsWith("durationHours")) return `${String(vars?.["hours"])}h ${String(vars?.["minutes"])}m`;
   return key;
-}) as Parameters<typeof formatElapsed>[1];
+}) as unknown as Parameters<typeof formatElapsed>[1];
 
 describe("elapsedParts", () => {
   it("counts whole seconds below a minute", () => {

@@ -16,7 +16,7 @@ const ICONS = {
 type Text = PluginPanelRow["text"];
 
 export function PluginPanelContent({ document, namespace, onAction }: {
-  document: PluginPanelDocumentMsg; namespace: string; onAction(id: string): void;
+  document: PluginPanelDocumentMsg; namespace: string; onAction?(id: string): void;
 }) {
   const tr = useT();
   const platform = usePlatform();
@@ -33,7 +33,7 @@ export function PluginPanelContent({ document, namespace, onAction }: {
     const Icon = item.icon === undefined ? undefined : ICONS[item.icon];
     const action = item.action;
     const url = action !== undefined && "url" in action ? httpUrl(action.url) : undefined;
-    const open = action === undefined ? undefined : "id" in action ? () => onAction(action.id) : url === undefined ? undefined : () => { void platform.openExternal(url).catch(() => undefined); };
+    const open = action === undefined || onAction === undefined ? undefined : "id" in action ? () => onAction(action.id) : url === undefined ? undefined : () => { void platform.openExternal(url).catch(() => undefined); };
     // The built-in sections' states: the current step accented, a finished goal muted and struck,
     // a finished subagent muted.
     const highlight = item.emphasis === "highlight";
@@ -60,7 +60,7 @@ export function PluginPanelContent({ document, namespace, onAction }: {
     );
   };
   const refresh = (action: PluginPanelSection["refresh"]) => action === undefined ? undefined : (
-    <Tooltip label={text(action.label)} anchorClassName="ml-auto shrink-0"><button type="button" aria-label={text(action.label)} onClick={() => onAction(action.id)} className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "h-5 w-5 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3", FOCUS_RING)}><RefreshCw aria-hidden /></button></Tooltip>
+    <Tooltip label={text(action.label)} anchorClassName="ml-auto shrink-0"><button type="button" aria-label={text(action.label)} disabled={onAction === undefined} onClick={() => onAction?.(action.id)} className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "h-5 w-5 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3", FOCUS_RING)}><RefreshCw aria-hidden /></button></Tooltip>
   );
   const body = (block: PluginPanelSection) => <>
       {block.lines?.map((line, index) => {

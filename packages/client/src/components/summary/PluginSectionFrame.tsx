@@ -120,14 +120,14 @@ export function PluginSectionFrame({
 
   const host = useRef<HTMLDivElement>(null);
   const [placeholder, setPlaceholder] = useState<PlaceholderShown | undefined>();
-  const [panelState, setPanelState] = useState<{ document: PluginPanelDocumentMsg; onAction: (id: string) => void } | undefined>();
+  const [panelState, setPanelState] = useState<{ document: PluginPanelDocumentMsg; onAction?: (id: string) => void } | undefined>();
   const panelDocument = panelState?.document;
   const controller = useRef<PluginFrameController | undefined>(undefined);
 
   useEffect(() => {
     if (collapsed || !host.current) return;
     const frames = new PluginFrameController(() => {}, {
-      panel: { render: (document, onAction) => setPanelState(document === undefined ? undefined : { document, onAction: onAction ?? (() => {}) }) },
+      panel: { render: (document, onAction) => setPanelState(document === undefined ? undefined : { document, onAction }) },
       // The section is never closed by the host, so its own close request is a no-op: there is no
       // tab to close. The placeholder still reports why a section is not showing, which is the one
       // thing a reader needs when it is blank.

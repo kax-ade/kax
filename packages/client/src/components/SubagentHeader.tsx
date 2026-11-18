@@ -233,7 +233,7 @@ export function askParentBlock(
  * interpreted: it is only text in a field the writer reads before sending.
  */
 export function askParentDraft(
-  t: (key: MessageKey, options?: Record<string, unknown>) => string,
+  t: (key: "session.subagents.askParentDraft" | "session.subagents.askParentDraftNoTool", options: { name: string; id: string; tool?: string }) => string,
   { vendor, sessionId, title, run }: {
     vendor: string | undefined;
     /** The child's own session id, which is always known and always *this* child. */
