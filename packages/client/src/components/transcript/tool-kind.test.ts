@@ -73,8 +73,8 @@ describe("describeTool", () => {
     const summary = summarizeRun([{ toolName: "exec", argsText: JSON.stringify({ input:
       'await tools.exec_command({cmd: "pnpm test"}); await tools.write_stdin({session_id: 1, chars: ""}); await tools.write_stdin({session_id: 1, chars: "yes"});',
     }), result: "finished" }]);
-    expect(summary.counts).toEqual({ ran: 1, checkedOutput: 1, sentInput: 1 });
-    expect(summary.allShell).toBe(false);
+    expect(summary.counts).toEqual({ ran: 1 });
+    expect(summary.allShell).toBe(true);
   });
   it("reads a shell call the way each vendor spells it", () => {
     // Claude, the Codex rollout (`exec_command` with `cmd`, `shell` with an argv), the app-server.

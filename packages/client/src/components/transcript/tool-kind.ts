@@ -262,9 +262,14 @@ function webTarget(fields: Record<string, unknown> | undefined): string | undefi
 export function describeTool(toolName: string, input: unknown, providerMetadata?: unknown, result?: unknown): ToolDescription {
   const name = toolName.startsWith("functions.") ? toolName.slice("functions.".length) : toolName;
   if (name === "exec") {
-    const activities = codexExecOperations(input, providerMetadata).map((call) => describeDirectTool(
-      call.name.startsWith("functions.") ? call.name.slice("functions.".length) : call.name, call.input,
-    ));
+    // `write_stdin` only polls the process started by the preceding command. ChatGPT's command
+    // activity keeps that polling output in the command's one result instead of showing a second
+    // "Checked command output" row, so keep it in the wrapper card's combined output only.
+    const activities = codexExecOperations(input, providerMetadata)
+      .filter((call) => call.name.replace(/^functions\./u, "") !== "write_stdin")
+      .map((call) => describeDirectTool(
+        call.name.startsWith("functions.") ? call.name.slice("functions.".length) : call.name, call.input,
+      ));
     if (activities.length > 0) {
       // The card retains the entire wrapper rather than presenting a nested command as its input.
       return { ...activities[0]!, command: undefined, activities };

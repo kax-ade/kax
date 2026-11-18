@@ -415,9 +415,8 @@ exit code, and duration attached to its actual command, even when parallel comma
 order or their wrapper does not print the results. When individual results
 cannot be identified, the first operation retains the original batch input and clearly labelled
 combined output.
-**Checked command output** polls an already running command; **Sent input to command**
-sends text or a control character to that command. These do not count as new commands.
-Open the row to inspect the original tool input and output.
+Polling and input sent to an already running command are folded into that command's single
+activity and output card. Open the command row to inspect the accumulated output.
 
 ### Configuring Node.js
 

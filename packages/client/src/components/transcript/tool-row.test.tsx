@@ -220,10 +220,9 @@ describe("a tool row", () => {
     ]));
     const batch = container.querySelector("[data-codex-batch]")!;
     const lines = batch.querySelectorAll("[data-tool-activity-row]");
-    expect(lines).toHaveLength(3);
+    expect(lines).toHaveLength(2);
     expect(lines[0]?.textContent).toContain("Ranpnpm test");
     expect(lines[1]?.textContent).toBe("Ranpnpm lint");
-    expect(lines[2]?.textContent).toBe("Checked command output");
     const commands = batch.querySelectorAll('[data-tool-call="exec_command"]');
     fireEvent.click(commands[0]!.querySelector("button")!);
     expect(commands[0]!.querySelector("[data-tool-card]")).not.toBeNull();
