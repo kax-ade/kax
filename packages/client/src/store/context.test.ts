@@ -553,6 +553,21 @@ describe("relay reachability", () => {
     })).toBeUndefined();
   });
 
+  it("does not route loopback through a stale workspace binding when a compatible roster row exists", () => {
+    const context = relayCtx({ relayReachability: "offline" });
+    context.machines.set("current", { machineId: "current", name: "Desktop", online: false, lastSeenAt: "", capabilities: [] });
+    const state = {
+      active: { contextId: "srv1", workspaceId: "ws-1" },
+      contexts: new Map<ContextId, RelayContext>([["srv1", context]]),
+      daemonBindings: [
+        { relayUrl: "https://relay.test", machineId: "stale", workspaceId: "ws-1" },
+        { relayUrl: "https://relay.test", machineId: "current" },
+      ],
+    };
+    expect(selectBoundLocalMachineId(state)).toBe("current");
+    expect(selectBoundLocalMachineId({ ...state, daemonBindings: state.daemonBindings.slice(0, 1) })).toBeUndefined();
+  });
+
   it("projects reachability and the seeded set onto the active projection", () => {
     const contexts = new Map<ContextId, RelayContext>([["srv1", relayCtx({
       relayReachability: "offline",

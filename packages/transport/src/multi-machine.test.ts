@@ -1256,6 +1256,22 @@ const worktreeFixture = (worktreeId: string, projectId = "p") => ({
 });
 
 describe("project command ownership", () => {
+  it("attributes projects from older daemons to the binding that delivered them", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("binding");
+    const seen: DaemonEventMsg[] = [];
+    transport.onEvent((event) => seen.push(event));
+    const project = projectFixture("p");
+    clients.get("binding")!.emit({ type: "project.list.result", projects: [project] });
+    clients.get("binding")!.emit({ type: "project.lifecycle", change: "added", project });
+    const expected = { ...project, machineId: "binding" };
+    expect(seen).toEqual([
+      { type: "project.list.result", projects: [expected] },
+      { type: "project.lifecycle", change: "added", project: expected },
+    ]);
+    await transport.close();
+  });
+
   it("learns the sender before forwarding project events and never broadcasts project writes", async () => {
     const { transport, clients } = makeTransport();
     await transport.addMachine("local"); await transport.addMachine("other");

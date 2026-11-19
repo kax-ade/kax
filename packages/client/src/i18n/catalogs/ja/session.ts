@@ -443,6 +443,7 @@ export const session = {
     categoryOffline: "オフライン",
     categoryOfflineAria: "オフラインのマシン",
     unavailableAria: "チャットを利用できません",
+    loadingWorkspace: "ワークスペースを読み込み中…",
     connecting: "デーモンに接続中です。接続後、プロジェクトと会話がここに表示されます。",
     disconnected:
       "デーモンに接続していないため、一覧は空です。表示するものがないとは限りません。",

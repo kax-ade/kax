@@ -818,7 +818,7 @@ export class MultiMachineTransport implements SessionTransport {
         if (this.worktreeOwner.get(event.worktree.worktreeId)?.machineId === machineId) this.worktreeOwner.delete(event.worktree.worktreeId);
       } else this.worktreeOwner.set(event.worktree.worktreeId, { machineId, projectId: event.worktree.projectId });
     }
-    const attributed = attributeSummaries(machineId, event);
+    const attributed = attributeMachineRecords(machineId, event);
     for (const handler of this.handlers) handler(attributed);
     for (const handler of this.machineHandlers) handler(machineId, attributed);
 
@@ -870,7 +870,7 @@ export class MultiMachineTransport implements SessionTransport {
 }
 
 /**
- * The source machine, stamped over whatever a session summary claimed it was.
+ * The source machine, stamped over the daemon-local ids carried by sessions and projects.
  *
  * The same rule as {@link MultiMachineTransport.forwardBinary}, applied to the field a summary
  * carries rather than to a binary header: **attribution is something the pool knows**, and the
@@ -890,7 +890,7 @@ export class MultiMachineTransport implements SessionTransport {
  * Copied only when a value actually changes, so the common case (a spawn that named the right
  * machine) allocates nothing.
  */
-function attributeSummaries(machineId: string, event: DaemonEventMsg): DaemonEventMsg {
+export function attributeMachineRecords(machineId: string, event: DaemonEventMsg): DaemonEventMsg {
   if (event.type === "session.list.result") {
     if (event.sessions.every((session) => session.machineId === machineId)) return event;
     return {
@@ -902,6 +902,16 @@ function attributeSummaries(machineId: string, event: DaemonEventMsg): DaemonEve
   if (event.type === "session.lifecycle") {
     if (event.summary.machineId === machineId) return event;
     return { ...event, summary: { ...event.summary, machineId } };
+  }
+  // The project id and path still identify the same daemon record; only its routing id changes.
+  if (event.type === "project.list.result") {
+    if (event.projects.every((project) => project.machineId === machineId)) return event;
+    return { ...event, projects: event.projects.map((project) =>
+      project.machineId === machineId ? project : { ...project, machineId }) };
+  }
+  if (event.type === "project.lifecycle") {
+    if (event.project.machineId === machineId) return event;
+    return { ...event, project: { ...event.project, machineId } };
   }
   return event;
 }

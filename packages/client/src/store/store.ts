@@ -820,7 +820,7 @@ export interface SessionState {
    * box is no longer enrolled as. It is also absent in a browser tab, which has no daemon probe -
    * so the offline bypass it feeds is desktop-only by construction.
    */
-  daemonBindings?: readonly { relayUrl: string; machineId: string }[];
+  daemonBindings?: readonly { relayUrl: string; machineId: string; workspaceId?: string }[];
   /**
    * Machines the relay has refused this user a decryption key for, keyed by `machineId`, holding
    * the relay's own words.
@@ -1109,7 +1109,7 @@ export interface SessionState {
    */
   setRelayReachability(reachability: RelayReachability, contextId?: ContextId): void;
   /** Mirror the local daemon's relay bindings in. See {@link SessionState.daemonBindings}. */
-  setDaemonBindings(bindings: readonly { relayUrl: string; machineId: string }[] | undefined): void;
+  setDaemonBindings(bindings: readonly { relayUrl: string; machineId: string; workspaceId?: string }[] | undefined): void;
   /**
    * Apply a persisted snapshot into a relay context that has **no live roster yet**.
    *
@@ -3477,7 +3477,8 @@ export function createSessionStore(options: {
       if (
         held !== undefined && bindings !== undefined
         && held.length === bindings.length
-        && held.every((b, i) => b.relayUrl === bindings[i]?.relayUrl && b.machineId === bindings[i]?.machineId)
+        && held.every((b, i) => b.relayUrl === bindings[i]?.relayUrl && b.machineId === bindings[i]?.machineId
+          && b.workspaceId === bindings[i]?.workspaceId)
       ) return;
       set({ daemonBindings: bindings });
     },

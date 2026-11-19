@@ -99,7 +99,7 @@ function providerSwitchesChanged(
 function providerSwitchedOff(roster: readonly { manifest: { id: string }; enabled: boolean }[]): boolean {
   return roster.some((plugin) => !plugin.enabled && isBuiltinProviderPlugin(plugin.manifest.id));
 }
-import { MultiMachineTransport, RelayCredentialRefusedError, RelayTransportClient, TransportClient, createBrowserPeer } from "@cadre/transport/client";
+import { MultiMachineTransport, RelayCredentialRefusedError, RelayTransportClient, TransportClient, attributeMachineRecords, createBrowserPeer } from "@cadre/transport/client";
 import {
   localHello,
   resolveLoopbackToken,
@@ -151,7 +151,6 @@ import {
   selectRelayOffline,
   type ActiveScope,
   type ContextId,
-  type MachineRow,
   type PromptEnhancementSnapshot,
   type RelayContext,
   type ComputerUseSnapshot,
@@ -4101,10 +4100,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (!entry) return;
     pendingName.delete(requestId);
     clearTimeout(entry.timer);
-    // Nothing goes onto the roster here. The machine's *relay* name is a different fact from its
-    // daemon's configured default, and the relay pushes the one the roster holds
-    // (`registry.machine.updated`) when this write moves it. Writing it here as well would be a
-    // second answer, and a wrong one for any workspace that has renamed the machine.
+    // The relay owns its display names. On the direct socket, show the daemon's real hostname.
+    if (localIdentityUrl === store.getState().daemonUrl && store.getState().active.contextId === "local") {
+      const row = store.getState().machines.values().next().value;
+      if (row && row.name !== snapshot.hostname) {
+        store.getState().setMachines([{ ...row, name: snapshot.hostname }], "local");
+      }
+    }
     entry.resolve(snapshot);
   }
 
@@ -5006,7 +5008,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         tab refers to. One result later the row states its id and this asks once, correctly. A
         daemon that really is `"local"` (never bound) says so in that same result.
       */
-      if (machine.machineId === LOCAL_MACHINE.machineId && !localMachineIdSettled) continue;
+      if (!localMachineIdSettled && (machine.machineId === LOCAL_MACHINE.machineId
+        || (state.active.contextId === "local" && localIdentityUrl === state.daemonUrl))) continue;
       if (!machinePluginsReachable(machine.machineId)) continue;
       void ensureMachinePlugins(machine.machineId);
     }
@@ -5314,7 +5317,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
   }
 
-  engine.onEvent((event) => {
+  engine.onEvent((incoming) => {
+    const event = singleMachineDial === undefined ? incoming : attributeMachineRecords(singleMachineDial, incoming);
     /*
      * Deferred only when the rest of this handler has nothing to say about the frame. Everything
      * below inspects a `session.event` in exactly two cases - an `error`, which may be a refusal to
@@ -6243,16 +6247,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         `"local"` on a later result would put the roster back out of step with sessions naming the
         cuid, with no binding left to recover the right answer from. Raised by an independent review.
       */
-      const adopted = [...(local?.machines.keys() ?? [])].find((id) => id !== LOCAL_MACHINE.machineId);
-      const machineId = advertised ?? adopted ?? LOCAL_MACHINE.machineId;
-      /*
-        Either spelling counts as "the local roster is still populated" - the seed before the first
-        result lands, the adopted id on every result after it. Guarded at all so that a result
-        arriving after a deliberate disconnect or a context switch does not resurrect a machine row
-        for a connection that is gone; guarded on *both* so that a reconnect's re-advertisement is
-        not dropped on the floor, taking the capabilities, models and path style with it.
-      */
-      if (local?.machines.has(LOCAL_MACHINE.machineId) === true || local?.machines.has(machineId) === true) {
+      const previousMachine = local?.machines.values().next().value;
+      const machineId = advertised ?? previousMachine?.machineId ?? LOCAL_MACHINE.machineId;
+      if (store.getState().active.contextId === "local" && previousMachine !== undefined) {
         /*
           The outstanding question follows the row's new name.
 
@@ -6262,9 +6259,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           so the spinner would stop at the moment of adoption rather than at the moment of the
           answer. Raised by an independent review.
         */
-        if (machineId !== LOCAL_MACHINE.machineId
-          && store.getState().awaitingSessionList.has(LOCAL_MACHINE.machineId)) {
-          store.getState().settleSessionList(LOCAL_MACHINE.machineId);
+        if (machineId !== previousMachine.machineId
+          && store.getState().awaitingSessionList.has(previousMachine.machineId)) {
+          store.getState().settleSessionList(previousMachine.machineId);
           store.getState().awaitSessionList(machineId);
         }
         /*
@@ -6275,7 +6272,6 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           actually adopted; a result for a context that has gone has told this client nothing.
         */
         localMachineIdSettled = true;
-        const previousMachine: MachineRow = local.machines.get(machineId) ?? local.machines.get(LOCAL_MACHINE.machineId) ?? LOCAL_MACHINE;
         const {
           adapters: _adapters, unavailable: _unavailable, pathStyle: _pathStyle, models: _models,
           ...machineData
@@ -6285,6 +6281,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // Capability refreshes after provider toggles must retain separately loaded machine data.
           ...machineData,
           machineId,
+          online: true,
           capabilities: event.capabilities,
           ...(event.adapters === undefined ? {} : { adapters: event.adapters }),
           ...(event.unavailable === undefined ? {} : { unavailable: event.unavailable }),
@@ -6315,6 +6312,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   let connectGeneration = 0;
   let localIdentityUrl: string | undefined;
+  let localRosterUrl: string | undefined;
   function beginConnectAttempt(): () => boolean {
     const mine = ++connectGeneration;
     localIdentityUrl = undefined;
@@ -6393,6 +6391,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   async function connectLocal(): Promise<void> {
     const isCurrent = beginConnectAttempt();
     const { daemonUrl, setConnection } = store.getState();
+    if (localRosterUrl !== undefined && localRosterUrl !== daemonUrl) store.getState().setMachines([], "local");
     let handshakenName: string | undefined;
     setConnection("connecting");
     try {
@@ -6425,6 +6424,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
       if (!isCurrent()) return;
       localIdentityUrl = daemonUrl;
+      localRosterUrl = daemonUrl;
       connectSucceeded(connectLocal);
       setConnection("connected");
       // A save after the socket's hello but before connect resolves still belongs on this socket.
@@ -6432,14 +6432,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (handshakenName !== undefined && handshakenName !== name) {
         engine.send(localHello({ userId, name }, loopbackTokens.get(daemonUrl)));
       }
-      store.getState().setMachines([LOCAL_MACHINE], "local");
+      const held = store.getState().contexts.get("local")?.machines.values().next().value;
+      const machine = held === undefined ? LOCAL_MACHINE : { ...held, online: true };
+      store.getState().setMachines([machine], "local");
       store.getState().setTransportMode(engine.transportInfo());
-      // Asked, so the one row here spins until the daemon answers. Under the seed id, which is what
-      // the row carries until `daemon.info.result` adopts a cuid - and the answer normally lands
-      // first, so this is the id that gets settled.
-      store.getState().awaitSessionList(LOCAL_MACHINE.machineId);
-      engine.send({ type: "session.list" });
-      engine.send({ type: "project.list" });
+      store.getState().awaitSessionList(machine.machineId);
       /**
        * Ask the daemon what it can run.
        *
@@ -6454,6 +6451,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * that does not answer simply leaves the row as it was.
        */
       engine.send({ type: "daemon.info" });
+      void askName(machine.machineId, "local hostname", (requestId) => ({
+        type: "machine.name.read", machineId: machine.machineId, requestId,
+      })).catch(() => {});
+      engine.send({ type: "session.list" });
+      engine.send({ type: "project.list" });
     } catch (err) {
       if (!isCurrent()) return;
       const message = err instanceof Error ? err.message : String(err);
@@ -6664,7 +6666,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * construction, which is no check at all - and it cannot claim one before, because this function
    * bumps the counter itself. The token this call made is the only one that answers the question.
    */
-  async function teardownConnection(): Promise<() => boolean> {
+  async function teardownConnection(keepLocalRoster = false): Promise<() => boolean> {
     const isCurrent = beginConnectAttempt(); // orphan any attempt still in flight, and stand the redial down
     // Deliberate: there is nothing to get back to, and a pending redial would undo the disconnect
     // a second later.
@@ -6741,10 +6743,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     const wasLocal = store.getState().contexts.get(store.getState().active.contextId)?.kind === "local";
     // The engine detaches immediately. Never write connection state after the transport's close:
     // by then the user may already have switched and connected to a different context.
-    const closing = engine.disconnect().catch(() => {});
+    const closing = Promise.resolve(engine.disconnect()).catch(() => {});
     store.getState().setConnection("disconnected");
     store.getState().setTransportMode(undefined);
-    if (wasLocal) store.getState().setMachines([], "local");
+    if (wasLocal) {
+      const state = store.getState();
+      state.setMachines(keepLocalRoster ? [...state.machines.values()].map((row) => ({ ...row, online: false })) : [], "local");
+    }
     await closing;
     return isCurrent;
   }
@@ -6755,7 +6760,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // `undefined` and this would silently leave the app disconnected.
     const dial = lastConnect;
     if (!dial) return;
-    const isCurrent = await teardownConnection();
+    const isCurrent = await teardownConnection(true);
     /**
      * Stand down if something newer started while the teardown was awaiting.
      *
@@ -6792,7 +6797,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       store.getState().setActiveScope(scope);
       return;
     }
-    void disconnectEngine();
+    void teardownConnection(true);
     store.getState().setActiveScope(scope);
     // By server id, which is what a relay context is keyed by: matching on the relay url would
     // hand back whichever of your identities on that server happened to be stored first, and two

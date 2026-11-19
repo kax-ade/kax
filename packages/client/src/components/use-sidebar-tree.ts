@@ -2,9 +2,10 @@ import { useEffect, useMemo } from "react";
 import { useSessionState, useStoreApi } from "../react/context.js";
 import { useChatListModel } from "./use-chat-list.js";
 import { buildSidebarTree, entryKeyForSession, type SidebarTree } from "./sidebar-tree.js";
-import { categorizeHosts, type HostGroup } from "./session-list.js";
+import { categorizeHosts, machineForWorkspace, type HostGroup } from "./session-list.js";
 import { DEFAULT_MACHINE_SESSION_VIEW } from "../store/machineSessionView.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
+import { useActiveWorkspace } from "./use-active-workspace.js";
 
 /**
  * The machine the sidebar is scoped to, resolved.
@@ -41,21 +42,27 @@ export interface MachineRoster {
  * the active-project effect twice for one window, which is a write nobody asked for.
  */
 export function useMachineRoster(): MachineRoster {
-  const model = useChatListModel();
+  const rows = useSessionState((s) => s.machines);
+  const seededMachines = useSessionState((s) => s.seededMachines);
   const storedMachineId = useSessionState((s) => s.activeMachineId);
-  /*
-    `rosterHosts`, never `hosts`. The latter is scoped to the active project, and the active project
-    is *derived* now -- so with a plugin tab in front of you it is `undefined`, the model falls back
-    to its first entry, and a machine with no checkout of that entry would drop out of the switcher.
-    A control that lists machines has to list machines.
-  */
-  return {
-    machine: resolveActiveMachine(model.rosterHosts, storedMachineId),
-    machines: categorizeHosts(model.rosterHosts),
-  };
+  const { workspaceId } = useActiveWorkspace();
+  return useMemo(() => {
+    // A session or checkout can outlive a registration (or carry an old binding's id).
+    // Neither is evidence that the workspace has another selectable machine.
+    const hosts: HostGroup[] = [];
+    for (const row of rows.values()) {
+      if (!machineForWorkspace(row, workspaceId)) continue;
+      const seeded = seededMachines.has(row.machineId);
+      hosts.push({ machineId: row.machineId, name: row.name, online: row.online && !seeded,
+        known: !seeded, seeded, paths: [], sessions: [] });
+    }
+    return { machine: resolveActiveMachine(hosts, storedMachineId), machines: categorizeHosts(hosts) };
+  }, [rows, seededMachines, storedMachineId, workspaceId]);
 }
 
-export interface SidebarTreeModel extends SidebarTree, MachineRoster {}
+export interface SidebarTreeModel extends SidebarTree, MachineRoster {
+  entries: ReturnType<typeof useChatListModel>["entries"];
+}
 
 /**
  * The sidebar's whole model: the machine in scope, the roster to switch between, and the display
@@ -69,9 +76,8 @@ export interface SidebarTreeModel extends SidebarTree, MachineRoster {}
 export function useSidebarTree(now: number): SidebarTreeModel {
   const store = useStoreApi();
   const model = useChatListModel();
-  const storedMachineId = useSessionState((s) => s.activeMachineId);
-  const machine = resolveActiveMachine(model.rosterHosts, storedMachineId);
-  const machineId = machine?.machineId;
+  const roster = useMachineRoster();
+  const machineId = roster.machine?.machineId;
   // Not `useMachineSessionView(machineId ?? "")`: the hook subscribes per machine, and `""` is a
   // real key nothing ever writes, so the empty case reads the defaults rather than another
   // machine's answer.
@@ -153,5 +159,5 @@ export function useSidebarTree(now: number): SidebarTreeModel {
     store.getState().setDerivedProjectKey(derivedProjectKey);
   }, [store, sessionEditorActive, derivedProjectKey]);
 
-  return { ...tree, machine, machines: categorizeHosts(model.rosterHosts) };
+  return { ...tree, ...roster, entries: model.entries };
 }

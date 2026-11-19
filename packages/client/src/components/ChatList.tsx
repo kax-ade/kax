@@ -1,5 +1,5 @@
 import { sessionPinKey } from "../store/sessionPins.js";
-import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
 import { Archive, ArchiveRestore, Folder, Globe, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Plus } from "lucide-react";
@@ -11,7 +11,6 @@ import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
-import { useChatListModel } from "./use-chat-list.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
@@ -58,11 +57,7 @@ const STATUS: Record<string, string> = {
  * The ONLINE / OFFLINE headings are gone with the roster that needed them -- liveness is now a word
  * per row inside the switcher's menu, which is where a reader chooses between machines.
  */
-export function ChatList({
-  onOpenSession,
-  heading = true,
-  headingHost,
-}: {
+type ChatListProps = {
   onOpenSession: (sessionId: string) => void;
   /** False to draw no PROJECTS heading at all. */
   heading?: boolean;
@@ -80,7 +75,20 @@ export function ChatList({
    * jump into the strip a frame later.
    */
   headingHost?: Element | null;
-}) {
+};
+
+export function ChatList(props: ChatListProps) {
+  const t = useT();
+  const scope = useSessionState((s) => s.active);
+  const deferredScope = useDeferredValue(scope);
+  if (scope.contextId !== deferredScope.contextId || scope.workspaceId !== deferredScope.workspaceId) {
+    // Never leave the previous scope's rows or actions visible while building the new list.
+    return <p role="status" className="px-3 py-3 text-xs text-muted-foreground">{t("session.chatList.loadingWorkspace")}</p>;
+  }
+  return <ChatListContent {...props} />;
+}
+
+function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatListProps) {
   const t = useT();
   /*
     The offer to add *this* machine, and the click that fulfils it (#51). Held here rather than
@@ -90,9 +98,7 @@ export function ChatList({
   const enrolment = useEnrolThisMachine({ label: t("session.chatList.thisMachine") });
   const addProject = useAddProjectControl();
   const now = useClock();
-  const { machine, groups, pinnedSessions: pinnedRows, naming, heldCount, archivedCount } = useSidebarTree(now);
-  // For the first-run advice below, which asks about *projects* rather than about this machine.
-  const { entries } = useChatListModel();
+  const { machine, groups, entries, pinnedSessions: pinnedRows, naming, heldCount, archivedCount } = useSidebarTree(now);
   const view = useMachineSessionView(machine?.machineId ?? "");
   const drafts = useSessionState((s) => s.drafts);
   const setDraft = useSessionState((s) => s.setDraft);

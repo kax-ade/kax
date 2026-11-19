@@ -15192,6 +15192,33 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "workspace-machine-switch",
+    title: "Workspace and machine switch",
+    description: "The local hostname stays visible while switching back to a slow daemon.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      store.getState().setMachines([{ ...LOCAL_MACHINE, name: "DESKTOP-TEST", online: false }], "local");
+      activateServer(store);
+      seedMachines(store, [{ ...MACHINES[0], name: "Relay Studio" }]);
+      seedSession(store, claudeSession("session-old-binding", "/work/old", { machineId: "cms-old-binding" }));
+      const scopedController = {
+        ...controller,
+        async switchContext(scope: Parameters<Controller["switchContext"]>[0]) {
+          store.getState().setActiveScope(scope);
+          store.getState().setConnection("connecting");
+        },
+      };
+      if (new URLSearchParams(window.location.search).get("workspace") !== "relay") {
+        void scopedController.switchContext({ contextId: "local" });
+      }
+      return (
+        <PlatformProvider value={{ ...scenarioPlatform(), hasLocalDaemon: true }}>
+          {renderApp(store, scopedController)}
+        </PlatformProvider>
+      );
+    },
+  },
+  {
     /**
      * **A cached conversation, opened.**
      *

@@ -2,6 +2,19 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 import { machineNewChat, selectMachine } from "./_newChat.js";
 
+test("switches back to the local hostname without waiting for the daemon", async ({ page }) => {
+  await gotoScenario(page, "workspace-machine-switch", { query: { workspace: "relay" } });
+  const picker = page.getByLabel("Switch machine");
+  await expect(picker).toContainText("Relay Studio");
+  await picker.click();
+  await expect(page.getByRole("menuitemradio", { name: /^show / })).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "local workspace" }).click();
+  await expect(picker).toContainText("DESKTOP-TEST");
+  await expect(picker.getByText("this machine", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Connecting to the daemon/).first()).toBeVisible();
+});
+
 for (const [windowChrome, selector] of [
   ["right", "[data-window-controls=right]"],
   ["mac", "[data-window-title-bar]"],
