@@ -208,16 +208,6 @@ export type RunSlot =
       readonly indices: readonly number[];
       /** Every distinct tool name, in first-use order. Capping is the renderer's business. */
       readonly tools: readonly string[];
-      /**
-       * Every part the run draws, in document order: its calls **and the thinking between them**.
-       *
-       * Codex reasons between commands — reasoning, a command, reasoning, a command — and with the
-       * thinking outside the run, every command was a run of one and "Ran commands" never formed.
-       * So a thinking part that leads into a call stays with it while the round is live.
-       * `indices` stays the calls alone, which is what
-       * every count of tool uses wants.
-       */
-      readonly members: readonly number[];
     };
 
 /**
@@ -311,7 +301,7 @@ export function dataPartName(part: unknown): string | undefined {
  * would show its own last paragraph as the answer to the prompt.
  *
  * A single call keeps the same run structure as a group, but only groups get a disclosure.
- * Finished rounds skip thinking without breaking the groups it once sat inside.
+ * Live thinking is a standalone part. Finished rounds skip it and group the surrounding calls.
  *
  * **Slots stay in document order**, which is why an always-visible part *breaks* a run rather than
  * being hoisted out of it. Hoisting would keep one group at the cost of moving a failure away from
@@ -329,23 +319,17 @@ export function planAgentRun(parts: readonly unknown[], ownsTail: boolean, showT
       continue;
     }
     // A tool call is never the tail, so a run can be gathered without consulting `tailIndex`.
-    if (isToolCall(parts[index]) || (isThinking(parts[index]) && leadsIntoCall(parts, index))) {
+    if (isToolCall(parts[index])) {
       const tools: string[] = [];
       const calls: number[] = [];
-      const members: number[] = [];
-      while (index < parts.length && (isToolCall(parts[index]) || isThinking(parts[index]))) {
-        if (isThinking(parts[index])) {
-          if (!showThinking) {
-            index += 1;
-            continue;
-          }
-          if (!leadsIntoCall(parts, index) && !trailsToEnd(parts, index)) break;
-        } else {
+      while (index < parts.length) {
+        if (isToolCall(parts[index])) {
           const name = toolNameOf(parts[index]);
           if (name !== undefined && !tools.includes(name)) tools.push(name);
           calls.push(index);
+        } else if (showThinking || !isThinking(parts[index])) {
+          break;
         }
-        members.push(index);
         index += 1;
       }
       /*
@@ -361,7 +345,7 @@ export function planAgentRun(parts: readonly unknown[], ownsTail: boolean, showT
         `ToolRun` draws no header and no disclosure for a single call, which keeps the original
         argument intact. Found by an independent review pass.
       */
-      slots.push({ kind: "tool-run", indices: calls, tools, members });
+      slots.push({ kind: "tool-run", indices: calls, tools });
       continue;
     }
     slots.push({
@@ -629,20 +613,6 @@ const THINKING_PART = strippedName(DATA_PART.thinking);
 
 function isThinking(part: unknown): boolean {
   return dataPartName(part) === THINKING_PART;
-}
-
-/** A run of thinking starting at `index` is followed, through more thinking, by a tool call. */
-function leadsIntoCall(parts: readonly unknown[], index: number): boolean {
-  let at = index;
-  while (at < parts.length && isThinking(parts[at])) at += 1;
-  return at < parts.length && isToolCall(parts[at]);
-}
-
-/** A run of thinking starting at `index` runs to the end of the message with nothing after it. */
-function trailsToEnd(parts: readonly unknown[], index: number): boolean {
-  let at = index;
-  while (at < parts.length && isThinking(parts[at])) at += 1;
-  return at === parts.length;
 }
 
 function toolNameOf(part: unknown): string | undefined {
