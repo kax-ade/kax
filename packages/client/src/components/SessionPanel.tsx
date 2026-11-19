@@ -1949,6 +1949,7 @@ export function SessionPanel({
       ) : null}
       <TranscriptRuntimeProvider
         responseIdentity={{ vendor: session?.vendor }}
+        liveReplies={!transcriptPending && session?.state === "alive" ? { key: `${contextId}\u0000${sessionId}`, events: live, lastSeq: session.lastSeq } : undefined}
         events={roundHistory?.events ?? drawn}
         roundHistory={roundHistory}
         sessionId={sessionId}
@@ -2015,7 +2016,7 @@ export function SessionPanel({
               <WaitingAgents sessionId={sessionId} events={events} canStop={canStop} />
               <BackgroundTasks events={events} />
               <ScreenControl events={events} />
-              <ActivityLine sessionId={sessionId} events={events} canStop={canStop} pty={isPty} />
+              {!dead && <ActivityLine sessionId={sessionId} events={events} canStop={canStop} pty={isPty} />}
             </>
           }
         />

@@ -125,6 +125,7 @@ export interface Round {
   readonly startedAt: string | undefined;
   /** The last stamp in the round. Equal to `startedAt` for a round nothing has answered. */
   readonly endedAt: string | undefined;
+  readonly durationMs?: number | undefined;
   /** Whether anything would be folded away. False for a round that is only an answer. */
   readonly hasIntermediate: boolean;
   /**
@@ -301,23 +302,18 @@ export function dataPartName(part: unknown): string | undefined {
  * would show its own last paragraph as the answer to the prompt.
  *
  * A single call keeps the same run structure as a group, but only groups get a disclosure.
- * Live thinking is a standalone part. Finished rounds skip it and group the surrounding calls.
  *
  * **Slots stay in document order**, which is why an always-visible part *breaks* a run rather than
  * being hoisted out of it. Hoisting would keep one group at the cost of moving a failure away from
  * the call it followed; two groups is the truthful shape.
  */
-export function planAgentRun(parts: readonly unknown[], ownsTail: boolean, showThinking = true): readonly RunSlot[] {
+export function planAgentRun(parts: readonly unknown[], ownsTail: boolean): readonly RunSlot[] {
   // Where the answer starts, not which part it is: it can be several paragraphs. `-1` means the
   // round ended on work and has no answer, which no index can equal.
   const tailStart = ownsTail ? (tailIndexOf(parts) ?? -1) : -1;
   const slots: RunSlot[] = [];
   let index = 0;
   while (index < parts.length) {
-    if (!showThinking && isThinking(parts[index])) {
-      index += 1;
-      continue;
-    }
     // A tool call is never the tail, so a run can be gathered without consulting `tailIndex`.
     if (isToolCall(parts[index])) {
       const tools: string[] = [];
@@ -327,7 +323,7 @@ export function planAgentRun(parts: readonly unknown[], ownsTail: boolean, showT
           const name = toolNameOf(parts[index]);
           if (name !== undefined && !tools.includes(name)) tools.push(name);
           calls.push(index);
-        } else if (showThinking || !isThinking(parts[index])) {
+        } else {
           break;
         }
         index += 1;
@@ -506,7 +502,7 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
    */
   let closingIndex: number | undefined;
   for (const [index, message] of agents.entries()) {
-    for (const slot of planAgentRun(message.content ?? [], index === tailIndex, false)) {
+    for (const slot of planAgentRun(message.content ?? [], index === tailIndex)) {
       closingIndex = index;
       if (slot.kind === "tool-run") {
         toolCalls += slot.indices.length;
@@ -555,6 +551,7 @@ function roundOf(messages: readonly RoundMessageLike[]): Round {
     outcome: span?.outcome,
     startedAt: span?.startedAt,
     endedAt: span?.endedAt,
+    durationMs: span?.durationMs,
     hasIntermediate,
     collapsible: promptId !== undefined,
     images: imagesOfParts(agents.flatMap((message) => message.content ?? [])),
@@ -606,13 +603,6 @@ function isToolCall(part: unknown): boolean {
  */
 function isErroredToolCall(part: unknown): boolean {
   return isToolCall(part) && (part as PartLike).isError === true;
-}
-
-/** The thinking part the converter emits (`CadreThinkingData`), in either of its two spellings. */
-const THINKING_PART = strippedName(DATA_PART.thinking);
-
-function isThinking(part: unknown): boolean {
-  return dataPartName(part) === THINKING_PART;
 }
 
 function toolNameOf(part: unknown): string | undefined {
@@ -714,8 +704,9 @@ function tailIndexOf(parts: readonly unknown[]): number | undefined {
 function spanOf(prompt: RoundMessageLike | undefined): CadreRoundSpan | undefined {
   const span = prompt?.metadata?.custom?.["round"];
   if (typeof span !== "object" || span === null) return undefined;
-  const { startedAt, endedAt, outcome } = span as Partial<CadreRoundSpan>;
+  const { startedAt, endedAt, outcome, durationMs } = span as Partial<CadreRoundSpan>;
   if (typeof startedAt !== "string" || typeof endedAt !== "string") return undefined;
+  const timing = { startedAt, endedAt, ...(typeof durationMs === "number" && Number.isSafeInteger(durationMs) && durationMs >= 0 ? { durationMs } : {}) };
   /*
     Validated against the vocabulary rather than passed through, for the same reason the ends are: an
     archive written by a newer client can carry a value this build has no word for, and a header that
@@ -725,9 +716,9 @@ function spanOf(prompt: RoundMessageLike | undefined): CadreRoundSpan | undefine
     distinction is the one {@link CadreRoundOutcome} documents: the round *did* report an end, so
     nothing downstream may go back to inferring one from the tool calls.
   */
-  if (typeof outcome !== "string") return { startedAt, endedAt };
+  if (typeof outcome !== "string") return timing;
   const known = outcome === "done" || outcome === "cancelled" || outcome === "failed";
-  return { startedAt, endedAt, outcome: known ? outcome : "unknown" };
+  return { ...timing, outcome: known ? outcome : "unknown" };
 }
 
 function promptTextOf(prompt: RoundMessageLike | undefined): string {

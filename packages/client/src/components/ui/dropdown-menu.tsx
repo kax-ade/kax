@@ -61,7 +61,7 @@ DropdownMenuItem.displayName = "DropdownMenuItem";
 type CheckboxProps = Omit<Menu.CheckboxItem.Props, "checked"> & { checked?: boolean | "indeterminate"; onSelect?: (event: React.MouseEvent<HTMLElement>) => void };
 const DropdownMenuCheckboxItem = React.forwardRef<HTMLElement, CheckboxProps>(({ className, children, checked, onSelect, onClick, closeOnClick = true, ...props }, ref) => {
   const cancellation = React.useContext(ItemCancellation);
-  return <Menu.CheckboxItem ref={ref} {...(checked === undefined ? {} : { checked: checked !== false })} aria-checked={checked === "indeterminate" ? "mixed" : undefined} closeOnClick={closeOnClick} onClick={(event) => {
+  return <Menu.CheckboxItem ref={ref} {...(checked === undefined ? {} : { checked: checked !== false })} {...(checked === "indeterminate" ? { "aria-checked": "mixed" as const } : {})} closeOnClick={closeOnClick} onClick={(event) => {
     onClick?.(event);
     if (!event.defaultPrevented) onSelect?.(event);
     cancellation.current = closeOnClick && event.defaultPrevented;

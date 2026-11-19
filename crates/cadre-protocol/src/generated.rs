@@ -12668,6 +12668,8 @@ impl SessionRotateKeyEvent {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SessionRoundSummary {
     pub complete: bool,
+    #[serde(rename = "durationMs", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub duration_ms: Option<i64>,
     #[serde(rename = "endedAt")]
     pub ended_at: Timestamp,
     pub head: SessionHistoryEvent,

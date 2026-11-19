@@ -62,6 +62,8 @@ describe("lifecycleKnown", () => {
       expect(lifecycleKnown([...finished, evt(6, "status", { phase: "stop_hook_summary" })])).toBe(true);
       expect(lifecycleKnown([...finished, call(6, "t-2", "Bash", {})])).toBe(false);
       expect(lifecycleKnown([...finished, evt(6, "status", { phase: "task_started" })])).toBe(false);
+      expect(lifecycleKnown([...finished, evt(6, "status", { phase: "thinking_tokens" })])).toBe(false);
+      expect(lifecycleKnown([...finished, evt(6, "status", { phase: "responding" })])).toBe(false);
       expect(lifecycleKnown([...finished, evt(6, "user_message", { text: "again" })])).toBe(false);
     }
   });

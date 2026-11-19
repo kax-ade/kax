@@ -2,18 +2,20 @@ import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "@cadre/protocol";
 import { automatedFilterOf, hiddenSessionIds, isAutomatedSession, partitionAutomated } from "./automated.js";
 
-function s(sessionId: string, over: Partial<SessionSummary> = {}): Pick<SessionSummary, "sessionId" | "automated" | "tracked" | "parentSessionId"> {
+function s(sessionId: string, over: Partial<SessionSummary> = {}): Pick<SessionSummary, "sessionId" | "automated" | "tracked" | "parentSessionId" | "spawnSource"> {
   return { sessionId, ...over };
 }
 
 const ids = (list: { sessionId: string }[]) => list.map((x) => x.sessionId);
 
 describe("isAutomatedSession (#977)", () => {
-  it("is the daemon's flag, and nothing else", () => {
+  it("uses the daemon flag or recognised automated provenance", () => {
     expect(isAutomatedSession(s("a", { automated: true }))).toBe(true);
     // Unknown metadata is never hidden: absent and false both read as a person's.
     expect(isAutomatedSession(s("b"))).toBe(false);
     expect(isAutomatedSession(s("c", { automated: false }))).toBe(false);
+    expect(isAutomatedSession(s("sdk", { spawnSource: "claude-sdk" }))).toBe(true);
+    expect(isAutomatedSession(s("cli", { spawnSource: "codex-cli" }))).toBe(false);
   });
 
   it("never hides a conversation CADRE tracks, whatever the transcript said", () => {
@@ -43,6 +45,13 @@ describe("partitionAutomated", () => {
     expect(partitionAutomated(roster, undefined).hidden).toBe(0);
   });
 
+  it("keeps a tracked child visible when its automated parent is hidden", () => {
+    expect(ids(partitionAutomated([
+      s("parent", { spawnSource: "claude-sdk" }),
+      s("kept", { parentSessionId: "parent", tracked: true }),
+    ], { show: false }).visible)).toEqual(["kept"]);
+  });
+
   /** A child whose parent the roster lacks is drawn as a row, so hiding it must be counted. */
   it("counts a hidden subagent whose parent is not in the roster, since it would have been a row", () => {
     const { visible, hidden } = partitionAutomated([s("person"), s("orphan", { automated: true, parentSessionId: "gone" })], { show: false });
@@ -50,20 +59,12 @@ describe("partitionAutomated", () => {
     expect(hidden).toBe(1);
   });
 
-  it("keeps a session the reader opened, even though it is automated", () => {
-    const { visible, hidden } = partitionAutomated(roster, { show: false, keep: new Set(["agent-run"]) });
-    expect(ids(visible)).toContain("agent-run");
-    expect(ids(visible)).toContain("agent-run-child");
-    expect(hidden).toBe(0);
-  });
 });
 
 describe("automatedFilterOf", () => {
-  it("keeps the session on screen and every one revealed this run", () => {
-    const filter = automatedFilterOf({ showAutomatedSessions: false, revealedSessions: new Set(["r"]), activeSessionId: "a" });
-    expect(filter.show).toBe(false);
-    expect([...(filter.keep ?? [])].sort()).toEqual(["a", "r"]);
-    expect(automatedFilterOf({ showAutomatedSessions: true, revealedSessions: new Set() })).toEqual({ show: true });
+  it("uses the saved visibility preference", () => {
+    expect(automatedFilterOf({ showAutomatedSessions: false })).toEqual({ show: false });
+    expect(automatedFilterOf({ showAutomatedSessions: true })).toEqual({ show: true });
   });
 });
 
