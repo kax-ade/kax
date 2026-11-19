@@ -822,8 +822,6 @@ export const session = {
   tool: {
     verb: {
       ran: "已运行",
-      checkedOutput: "已查看命令输出",
-      sentInput: "已向命令发送输入",
       read: "已读取",
       viewed: "已查看",
       edited: "已编辑",
@@ -844,8 +842,6 @@ export const session = {
     },
     verbRunning: {
       ran: "正在运行",
-      checkedOutput: "正在查看命令输出",
-      sentInput: "正在向命令发送输入",
       read: "正在读取",
       viewed: "正在查看",
       edited: "正在编辑",
@@ -898,10 +894,6 @@ export const session = {
      * 大小写，因此与 `summary` 完全相同——这不是省略，而是中文本来就只有一种写法。
      */
     summary: {
-      checkedOutput_one: "已查看命令输出 {{count}} 次",
-      checkedOutput_other: "已查看命令输出 {{count}} 次",
-      sentInput_one: "已发送命令输入 {{count}} 次",
-      sentInput_other: "已发送命令输入 {{count}} 次",
       ran_one: "已运行 {{count}} 条命令",
       ran_other: "已运行 {{count}} 条命令",
       read_one: "已读取 {{count}} 个文件",
@@ -930,10 +922,6 @@ export const session = {
       used_other: "已使用 {{count}} 个工具",
     },
     summaryClause: {
-      checkedOutput_one: "已查看命令输出 {{count}} 次",
-      checkedOutput_other: "已查看命令输出 {{count}} 次",
-      sentInput_one: "已发送命令输入 {{count}} 次",
-      sentInput_other: "已发送命令输入 {{count}} 次",
       ran_one: "已运行 {{count}} 条命令",
       ran_other: "已运行 {{count}} 条命令",
       read_one: "已读取 {{count}} 个文件",
@@ -962,10 +950,6 @@ export const session = {
       used_other: "已使用 {{count}} 个工具",
     },
     summaryRunning: {
-      checkedOutput_one: "正在查看命令输出 {{count}} 次",
-      checkedOutput_other: "正在查看命令输出 {{count}} 次",
-      sentInput_one: "正在发送命令输入 {{count}} 次",
-      sentInput_other: "正在发送命令输入 {{count}} 次",
       ran_one: "正在运行 {{count}} 条命令",
       ran_other: "正在运行 {{count}} 条命令",
       read_one: "正在读取 {{count}} 个文件",
@@ -994,10 +978,6 @@ export const session = {
       used_other: "正在使用 {{count}} 个工具",
     },
     summaryRunningClause: {
-      checkedOutput_one: "正在查看命令输出 {{count}} 次",
-      checkedOutput_other: "正在查看命令输出 {{count}} 次",
-      sentInput_one: "正在发送命令输入 {{count}} 次",
-      sentInput_other: "正在发送命令输入 {{count}} 次",
       ran_one: "正在运行 {{count}} 条命令",
       ran_other: "正在运行 {{count}} 条命令",
       read_one: "正在读取 {{count}} 个文件",

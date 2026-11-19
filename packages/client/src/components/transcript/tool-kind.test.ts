@@ -63,13 +63,7 @@ describe("describeTool", () => {
     expect(toolOutcome("shell", `Script completed\nWall time: 1.3 seconds\nOutput:\n\n${JSON.stringify(first.value)}`, false, undefined)).toMatchObject({ output: "first", durationMs: 1200 });
     expect(summarizeRun([{ toolName: "exec", argsText: JSON.stringify({ input: 'await Promise.allSettled([tools.exec_command({cmd: "first"}), tools.exec_command({cmd: "second"})]);' }), result: output }]).failed).toBe(true);
   });
-  it("distinguishes process output checks from input and new commands", () => {
-    for (const input of [{ session_id: 1 }, { session_id: 1, chars: "" }]) {
-      expect(describeTool("functions.write_stdin", input)).toMatchObject({ kind: "shell", verb: "checkedOutput" });
-    }
-    for (const chars of ["yes\n", " ", "\u0003"]) {
-      expect(describeTool("write_stdin", { session_id: 1, chars })).toMatchObject({ verb: "sentInput" });
-    }
+  it("counts commands without counting the polling operations inside their wrapper", () => {
     const summary = summarizeRun([{ toolName: "exec", argsText: JSON.stringify({ input:
       'await tools.exec_command({cmd: "pnpm test"}); await tools.write_stdin({session_id: 1, chars: ""}); await tools.write_stdin({session_id: 1, chars: "yes"});',
     }), result: "finished" }]);
