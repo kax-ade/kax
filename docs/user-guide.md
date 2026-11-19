@@ -1353,7 +1353,7 @@ Codex calls wrapped in `exec` show the contained activities, such as file edits 
 with the original script and result available when expanded.
 Hovering a session row replaces its status dot with the provider's logo. The logo animates
 while that session works; moving away restores the status dot.
-Thinking appears only during the live turn. Tool group headers describe the work performed.
+Thinking appears in separate rows during the live turn. Tool group headers describe the work performed.
 Opening a file edit shows a framed diff with its project-relative path and line counts.
 
 #### When a step gets stuck

@@ -12916,11 +12916,11 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * Codex's reasoning is shown among the tool calls during a live round.
+     * Codex's reasoning gets its own rows during a live round.
      */
     id: "tool-rows-thinking-codex",
     title: "Tool rows - live thinking (Codex)",
-    description: "Live Codex reasoning among calls grouped by activity.",
+    description: "Live Codex reasoning between tool rows.",
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-tool-thinking", toolThinkingTranscript("codex"), { vendor: "codex" });
@@ -12957,7 +12957,7 @@ export const SCENARIOS: Scenario[] = [
     /** The same behaviour for Claude, whose thinking arrives as `agent_thought_chunk`. */
     id: "tool-rows-thinking-claude",
     title: "Tool rows - live thinking (Claude)",
-    description: "Live Claude reasoning among calls grouped by activity.",
+    description: "Live Claude reasoning between tool rows.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       const sessionId = seedActiveTranscript(store, "session-tool-thinking", toolThinkingTranscript("claude"));

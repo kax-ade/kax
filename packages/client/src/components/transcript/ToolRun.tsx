@@ -57,7 +57,7 @@ export function ToolRun({
   summary: RunSummary;
   /** The last thing in its round so far, so a running round may still add a call to it. */
   latest?: boolean;
-  /** The calls (and anything drawn between them), drawn only while the run is open. */
+  /** The calls, drawn only while the run is open. */
   children: ReactNode;
 }) {
   const tr = useT();
