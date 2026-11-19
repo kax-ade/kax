@@ -6739,24 +6739,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // the other of the two fetches.
     resolveProblem(ORG_TREE_UNAVAILABLE);
     const wasLocal = store.getState().contexts.get(store.getState().active.contextId)?.kind === "local";
-    /**
-     * A close that throws must not abandon the teardown half-done.
-     *
-     * `engine.disconnect()` does not catch `client.close()`, so a transport that throws on close used
-     * to leave this function rejecting with the store still saying "connected" - a live-looking UI
-     * over a connection whose subscriptions the engine had already detached. Every caller `void`s
-     * this, so the rejection reached nobody except as an unhandled one. The engine has detached
-     * regardless by the time close is attempted, so finishing the state writes is both safe and the
-     * only honest answer.
-     */
-    try {
-      await engine.disconnect();
-    } catch {
-      // Nothing to report: the state below *is* the report, and no caller has ever read a reason.
-    }
+    // The engine detaches immediately. Never write connection state after the transport's close:
+    // by then the user may already have switched and connected to a different context.
+    const closing = engine.disconnect().catch(() => {});
     store.getState().setConnection("disconnected");
     store.getState().setTransportMode(undefined);
     if (wasLocal) store.getState().setMachines([], "local");
+    await closing;
     return isCurrent;
   }
 
@@ -6795,8 +6784,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   async function switchContext(scope: ActiveScope): Promise<void> {
+    const { active, connection } = store.getState();
     replyCommands.reset();
-    await disconnectEngine();
+    // Workspaces are views of one membership's roster, not separate relay connections.
+    if (scope.contextId === active.contextId && scope.workspaceId !== active.workspaceId
+      && (connection === "connecting" || connection === "connected") && fanoutTransport !== undefined) {
+      store.getState().setActiveScope(scope);
+      return;
+    }
+    void disconnectEngine();
     store.getState().setActiveScope(scope);
     // By server id, which is what a relay context is keyed by: matching on the relay url would
     // hand back whichever of your identities on that server happened to be stored first, and two

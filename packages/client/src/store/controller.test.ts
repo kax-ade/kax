@@ -1003,6 +1003,83 @@ describe("switchContext between two servers on one relay", () => {
     expect(store.getState().contexts.get(first.serverId)?.identity?.userId).toBe("u-1");
     controller.dispose?.();
   });
+
+  it("shows the new scope and dials without waiting for the old transport to close", async () => {
+    const store = createSessionStore();
+    store.getState().addServer(first);
+    const engine = fakeEngine();
+    let finishClose!: () => void;
+    vi.spyOn(engine, "disconnect").mockImplementationOnce(() => new Promise<void>((resolve) => { finishClose = resolve; }));
+    let finishDial!: () => void;
+    const dial = vi.spyOn(engine, "connectWith").mockImplementationOnce(() => new Promise<void>((resolve) => { finishDial = resolve; }));
+    const controller = createController(store, engine, { fetchImpl: fakeRelayFetch({}), reconnect: { enabled: false } });
+    const scope = { contextId: first.serverId, workspaceId: "w-1" };
+
+    try {
+      const switched = controller.switchContext(scope);
+      expect(store.getState().active).toEqual(scope);
+      expect(store.getState().connection).toBe("connecting");
+      expect(dial).toHaveBeenCalledOnce();
+      finishDial();
+      await switched;
+      expect(store.getState().connection).toBe("connected");
+      finishClose?.();
+      await Promise.resolve();
+      expect(store.getState().connection).toBe("connected");
+    } finally {
+      finishClose?.();
+      finishDial?.();
+      controller.dispose?.();
+    }
+  });
+
+  it("keeps the live relay pool when changing workspaces within one membership", async () => {
+    const store = createSessionStore();
+    store.getState().addServer(first);
+    const engine = fakeEngine();
+    const close = vi.spyOn(engine, "disconnect");
+    const controller = createController(store, engine, { fetchImpl: fakeRelayFetch({}), reconnect: { enabled: false } });
+
+    try {
+      await controller.switchContext({ contextId: first.serverId, workspaceId: "w-1" });
+      close.mockClear();
+      const scope = { contextId: first.serverId, workspaceId: "w-2" };
+      const switched = controller.switchContext(scope);
+      expect(store.getState().active).toEqual(scope);
+      await switched;
+      expect(close).not.toHaveBeenCalled();
+      expect(engine.connectWithCalls).toHaveLength(1);
+    } finally {
+      controller.dispose?.();
+    }
+  });
+
+  it("keeps an in-flight relay pool when changing workspaces within one membership", async () => {
+    const store = createSessionStore();
+    store.getState().addServer(first);
+    const engine = fakeEngine();
+    let finishDial!: () => void;
+    const dial = vi.spyOn(engine, "connectWith").mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finishDial = resolve;
+    }));
+    const controller = createController(store, engine, { fetchImpl: fakeRelayFetch({}), reconnect: { enabled: false } });
+
+    try {
+      const firstSwitch = controller.switchContext({ contextId: first.serverId, workspaceId: "w-1" });
+      expect(store.getState().connection).toBe("connecting");
+      const secondSwitch = controller.switchContext({ contextId: first.serverId, workspaceId: "w-2" });
+      expect(store.getState().active).toEqual({ contextId: first.serverId, workspaceId: "w-2" });
+      expect(dial).toHaveBeenCalledOnce();
+      finishDial();
+      await Promise.all([firstSwitch, secondSwitch]);
+      expect(store.getState().active).toEqual({ contextId: first.serverId, workspaceId: "w-2" });
+      expect(store.getState().connection).toBe("connected");
+      expect(dial).toHaveBeenCalledOnce();
+    } finally {
+      finishDial?.();
+      controller.dispose?.();
+    }
+  });
 });
 
 /**
