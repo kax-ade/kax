@@ -173,6 +173,7 @@ impl MirrorManager<TestTail> for RecordingManager {
                             cwd: cwd.clone(),
                             parent_session_id: record.parent_session_id.clone(),
                             parent_tool_call_id: record.parent_tool_call_id.clone(),
+                            subagent_path: record.subagent_path.clone(),
                             spawn_source: None,
                             spawn_source_detail: None,
                         })
@@ -207,6 +208,7 @@ impl MirrorManager<TestTail> for RecordingManager {
                 updated_at: format!("2026-08-30T00:00:00.{modified_ms:03}Z"),
                 parent_session_id: located.and_then(|l| l.parent_session_id.clone()),
                 parent_tool_call_id: located.and_then(|l| l.parent_tool_call_id.clone()),
+                subagent_path: located.and_then(|l| l.subagent_path.clone()),
                 rules: Some(crate::mirror_entry::LOCATE_RULES),
                 spawn_source: None,
                 spawn_source_detail: None,
@@ -291,6 +293,7 @@ impl MirrorLocator for TestLocator {
             cwd,
             parent_session_id: None,
             parent_tool_call_id: None,
+            subagent_path: None,
             spawn_source,
             spawn_source_detail: None,
         })
@@ -430,6 +433,7 @@ async fn provider_probes_are_excluded_from_cold_and_cached_discovery() {
                             cwd,
                             parent_session_id: None,
                             parent_tool_call_id: None,
+                            subagent_path: None,
                             spawn_source: None,
                             spawn_source_detail: None,
                         }),

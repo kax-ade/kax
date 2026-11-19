@@ -197,6 +197,15 @@ fn command_line(raw: Option<&Value>) -> Value {
             let argv: Vec<&str> = parts.iter().filter_map(Value::as_str).collect();
             match argv.as_slice() {
                 [shell, flag, script]
+                    if shell.rsplit(['/', '\\']).next().is_some_and(|name| {
+                        ["pwsh", "pwsh.exe", "powershell", "powershell.exe"]
+                            .iter()
+                            .any(|candidate| name.eq_ignore_ascii_case(candidate))
+                    }) && flag.eq_ignore_ascii_case("-Command") =>
+                {
+                    json!(script)
+                }
+                [shell, flag, script]
                     if matches!(shell.rsplit('/').next(), Some("bash" | "sh" | "zsh"))
                         && matches!(*flag, "-lc" | "-c") =>
                 {

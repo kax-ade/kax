@@ -11,7 +11,7 @@ export const summary = {
     less: "收起",
   },
   plan: {
-    title: "目标",
+    title: "任务",
     progress: "{{done}}/{{total}}",
     current: "（当前）",
   },
@@ -54,7 +54,7 @@ export const summary = {
     commitsTitle: "提交",
     noCommits: "暂无提交",
     sessionCommitsTitle: "本对话的提交",
-    noSessionCommits: "本对话尚未在此分支上提交",
+    noSessionCommits: "本对话尚未在此仓库中提交",
     noSessionCommitsFound: "未找到本对话的提交",
     sessionCommitsPartial: "检索并不完整，本对话的提交可能未列出；它执行的合并也不计入。",
     branchHistory_one: "分支历史（{{count}} 个提交）",

@@ -254,6 +254,7 @@ pub struct MirrorLocation {
     pub parent_session_id: Option<String>,
     /// The parent's tool call that started this child, when the vendor records one.
     pub parent_tool_call_id: Option<String>,
+    pub subagent_path: Option<String>,
     /// What started it, from the transcript's own metadata. See the adapter's field of the same name
     /// and `SessionSummary.spawnSource`. Issue #977.
     pub spawn_source: Option<cadre_protocol::generated::SessionSpawnSource>,
@@ -324,6 +325,11 @@ pub trait MirrorLocator: Send + Sync {
     async fn title(&self, _path: &Path) -> Option<String> {
         None
     }
+
+    /// Vendor titles stored outside the transcript, keyed by native session ID.
+    async fn indexed_titles(&self) -> Option<Arc<HashMap<String, String>>> {
+        None
+    }
 }
 
 /// Builds the tailer for one transcript. **Never called by discovery** — it is handed to the
@@ -388,6 +394,7 @@ pub struct DeferredMirror<Tail> {
     pub parent_session_id: Option<String>,
     /// The parent's tool call that started it, when the vendor records one.
     pub parent_tool_call_id: Option<String>,
+    pub subagent_path: Option<String>,
     /// What started it - see [`MirrorLocation::spawn_source`]. The manager decides from it whether
     /// the row is automated.
     pub spawn_source: Option<cadre_protocol::generated::SessionSpawnSource>,
@@ -744,6 +751,7 @@ struct Tracked {
     /// The size is recorded from *before* the read, so a file appended to during it is re-derived
     /// next time rather than memoised at a length it never had.
     titled_size: Option<u64>,
+    indexed_title: Option<String>,
     /// The directory this conversation runs in, as `locate` read it at adoption.
     ///
     /// Held so [`MirrorDiscovery::derive_titles`] can ask
@@ -894,7 +902,15 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         let Some(_guard) = ScanGuard::acquire(&self.scanning) else {
             return;
         };
-        let mut want: Vec<(PathBuf, String, u64, i64, String)> = {
+        let mut indexes = Vec::new();
+        for source in &self.opts.sources {
+            if self.opts.manager.vendor_enabled(source.vendor) {
+                if let Some(index) = source.locate.indexed_titles().await {
+                    indexes.push((source.vendor, index));
+                }
+            }
+        }
+        let mut want: Vec<_> = {
             let mut state = self.state.lock().expect("mirror state");
             // **Inherit the memo before consulting it.** `titled_size` is in-memory and a restart
             // rebuilds `tracked` from a filesystem walk, so without this every boot re-derives every
@@ -908,18 +924,33 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             }
             state
                 .tracked
-                .iter()
-                .filter(|(_, entry)| {
-                    entry.listed && entry.titled_size.is_none_or(|at| entry.last_size > at)
-                })
-                .map(|(path, entry)| {
-                    (
+                .iter_mut()
+                .filter_map(|(path, entry)| {
+                    if !entry.listed {
+                        return None;
+                    }
+                    let indexed = self.source_for(path).and_then(|source| {
+                        indexes
+                            .iter()
+                            .find(|(vendor, _)| *vendor == source.vendor)
+                            .and_then(|(_, titles)| titles.get(&entry.session_id))
+                    });
+                    let changed = entry.indexed_title.as_ref() != indexed;
+                    if !changed
+                        && (indexed.is_some()
+                            || entry.titled_size.is_some_and(|at| entry.last_size <= at))
+                    {
+                        return None;
+                    }
+                    entry.indexed_title = indexed.cloned();
+                    Some((
                         path.clone(),
                         entry.session_id.clone(),
                         entry.last_size,
                         entry.modified_ms,
                         entry.cwd.clone(),
-                    )
+                        indexed.cloned(),
+                    ))
                 })
                 .collect()
         };
@@ -930,7 +961,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         if let Some(phase) = phase.as_mut() {
             phase.detail(format!("n={}", want.len()));
         }
-        for (path, session_id, size, _, cwd) in want {
+        for (path, session_id, size, _, cwd, indexed) in want {
             let Some(locate) = self
                 .source_for(&path)
                 .filter(|source| self.opts.manager.vendor_enabled(source.vendor))
@@ -938,6 +969,10 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             else {
                 continue;
             };
+            if let Some(title) = indexed {
+                self.opts.manager.mark_title(&session_id, Some(&title));
+                continue;
+            }
             let title = locate.title(&path).await;
             let first_attempt = {
                 // Recorded whether or not a title was found. A transcript with neither a vendor title
@@ -1707,6 +1742,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     status: self.initial_status(now, modified_ms),
                     listed: false,
                     titled_size: None,
+                    indexed_title: None,
                     cwd: loc.cwd.clone(),
                 },
             );
@@ -1805,6 +1841,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             started_at: created_ms.map(|created| iso_8601(created.min(modified_ms))),
             parent_session_id: loc.parent_session_id.clone(),
             parent_tool_call_id: loc.parent_tool_call_id.clone(),
+            subagent_path: loc.subagent_path.clone(),
             spawn_source: loc.spawn_source.clone(),
             spawn_source_detail: loc.spawn_source_detail.clone(),
         });

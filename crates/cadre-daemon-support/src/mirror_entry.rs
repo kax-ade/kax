@@ -91,6 +91,7 @@ pub struct MirrorEntryRecord {
     /// The parent's tool call that started this child, when the vendor records one. See
     /// `cadre_adapter::mirror::MirrorLocation::parent_tool_call_id`.
     pub parent_tool_call_id: Option<String>,
+    pub subagent_path: Option<String>,
     /// What started the conversation, in the protocol's own spelling (`claude-sdk`, `codex-exec`, …),
     /// when `locate` could tell. Cached for `parent_session_id`'s reason: a hit rebuilds the location
     /// from this row alone, and a hit that forgot this would list an agent's `claude -p` run as if a
@@ -117,7 +118,7 @@ pub struct MirrorEntryRecord {
 ///
 /// **3** (2026-09-26, #977): `codex exec` / `mcp` rollouts, refused until now, are adopted and
 /// classified as automated, and every located row gains a spawn source it was cached without.
-pub const LOCATE_RULES: u32 = 3;
+pub const LOCATE_RULES: u32 = 4;
 
 impl MirrorEntryRecord {
     /// Whether this row still describes the file on disk **under the rules this build applies**.
@@ -330,6 +331,7 @@ mod tests {
             updated_at: at.into(),
             parent_session_id: None,
             parent_tool_call_id: None,
+            subagent_path: None,
             rules: Some(LOCATE_RULES),
             spawn_source: None,
             spawn_source_detail: None,

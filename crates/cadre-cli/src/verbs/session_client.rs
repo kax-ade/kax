@@ -1400,6 +1400,7 @@ mod tests {
             done: None,
             parent_session_id: None,
             parent_tool_call_id: None,
+            subagent_path: None,
             endpoint: None,
             last_seq: 0,
             machine_id: "m-1".to_string(),

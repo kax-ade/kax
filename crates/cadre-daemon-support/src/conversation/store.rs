@@ -318,6 +318,7 @@ CREATE TABLE IF NOT EXISTS mirror_entry (
   updated_at TEXT NOT NULL,
   parent_session_id TEXT,
   parent_tool_call_id TEXT,
+  subagent_path TEXT,
   rules INTEGER,
   spawn_source TEXT,
   spawn_source_detail TEXT
@@ -391,6 +392,7 @@ const MIGRATIONS: &[&str] = &[
     // were written under `LOCATE_RULES` 2, so `matches` refuses them and they are located again.
     "ALTER TABLE mirror_entry ADD COLUMN spawn_source TEXT",
     "ALTER TABLE mirror_entry ADD COLUMN spawn_source_detail TEXT",
+    "ALTER TABLE mirror_entry ADD COLUMN subagent_path TEXT",
 ];
 
 /// SQLite's own wording for a column that is already there — the one failure a rerun may ignore.
@@ -1368,7 +1370,7 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
             let mut stmt = db.prepare(
                 "SELECT path, vendor, session_id, resume_id, cwd, size, modified_ms, updated_at,
                         parent_session_id, parent_tool_call_id, rules, spawn_source,
-                        spawn_source_detail
+                        spawn_source_detail, subagent_path
                  FROM mirror_entry",
             )?;
             let rows = stmt.query_map([], |row| {
@@ -1395,6 +1397,7 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
                         .and_then(|rules| u32::try_from(rules).ok()),
                     spawn_source: row.get(11)?,
                     spawn_source_detail: row.get(12)?,
+                    subagent_path: row.get(13)?,
                 })
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1413,8 +1416,8 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
             db.execute(
                 "INSERT INTO mirror_entry (path, vendor, session_id, resume_id, cwd, size,
                      modified_ms, updated_at, parent_session_id, parent_tool_call_id, rules,
-                     spawn_source, spawn_source_detail)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     spawn_source, spawn_source_detail, subagent_path)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(path) DO UPDATE SET vendor = excluded.vendor,
                      session_id = excluded.session_id, resume_id = excluded.resume_id,
                      cwd = excluded.cwd, size = excluded.size,
@@ -1422,7 +1425,7 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
                      parent_session_id = excluded.parent_session_id,
                      parent_tool_call_id = excluded.parent_tool_call_id, rules = excluded.rules,
                      spawn_source = excluded.spawn_source,
-                     spawn_source_detail = excluded.spawn_source_detail",
+                     spawn_source_detail = excluded.spawn_source_detail, subagent_path = excluded.subagent_path",
                 params![
                     record.path,
                     record.vendor,
@@ -1436,7 +1439,8 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
                     record.parent_tool_call_id,
                     record.rules.map(i64::from),
                     record.spawn_source,
-                    record.spawn_source_detail
+                    record.spawn_source_detail,
+                    record.subagent_path
                 ],
             )?;
             // Pruned on write for `mirror_title::put`'s reason, and with the same deliberate

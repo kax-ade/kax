@@ -2836,6 +2836,7 @@ mod tests {
             parent.map(|native| cadre_daemon::MirrorParent {
                 native_id: native.to_owned(),
                 tool_call_id: None,
+                subagent_path: None,
             }),
             cadre_protocol::generated::SessionStatus::Running,
         );
