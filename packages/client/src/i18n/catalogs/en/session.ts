@@ -1652,8 +1652,6 @@ export const session = {
   tool: {
     verb: {
       ran: "Ran",
-      checkedOutput: "Checked command output",
-      sentInput: "Sent input to command",
       read: "Read",
       viewed: "Viewed",
       edited: "Edited",
@@ -1674,8 +1672,6 @@ export const session = {
     },
     verbRunning: {
       ran: "Running",
-      checkedOutput: "Checking command output",
-      sentInput: "Sending input to command",
       read: "Reading",
       viewed: "Viewing",
       edited: "Editing",
@@ -1740,10 +1736,6 @@ export const session = {
      * the locale's own plural rule.
      */
     summary: {
-      checkedOutput_one: "Checked command output {{count}} time",
-      checkedOutput_other: "Checked command output {{count}} times",
-      sentInput_one: "Sent command input {{count}} time",
-      sentInput_other: "Sent command input {{count}} times",
       ran_one: "Ran {{count}} command",
       ran_other: "Ran {{count}} commands",
       read_one: "Read {{count}} file",
@@ -1772,10 +1764,6 @@ export const session = {
       used_other: "Used {{count}} tools",
     },
     summaryClause: {
-      checkedOutput_one: "checked command output {{count}} time",
-      checkedOutput_other: "checked command output {{count}} times",
-      sentInput_one: "sent command input {{count}} time",
-      sentInput_other: "sent command input {{count}} times",
       ran_one: "ran {{count}} command",
       ran_other: "ran {{count}} commands",
       read_one: "read {{count}} file",
@@ -1804,10 +1792,6 @@ export const session = {
       used_other: "used {{count}} tools",
     },
     summaryRunning: {
-      checkedOutput_one: "Checking command output {{count}} time",
-      checkedOutput_other: "Checking command output {{count}} times",
-      sentInput_one: "Sending command input {{count}} time",
-      sentInput_other: "Sending command input {{count}} times",
       ran_one: "Running {{count}} command",
       ran_other: "Running {{count}} commands",
       read_one: "Reading {{count}} file",
@@ -1836,10 +1820,6 @@ export const session = {
       used_other: "Using {{count}} tools",
     },
     summaryRunningClause: {
-      checkedOutput_one: "checking command output {{count}} time",
-      checkedOutput_other: "checking command output {{count}} times",
-      sentInput_one: "sending command input {{count}} time",
-      sentInput_other: "sending command input {{count}} times",
       ran_one: "running {{count}} command",
       ran_other: "running {{count}} commands",
       read_one: "reading {{count}} file",
