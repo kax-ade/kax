@@ -12870,6 +12870,11 @@ export const SCENARIOS: Scenario[] = [
         { kind: "assistant_text", data: { text: "Parallel checks completed." } },
         { kind: "tool_call", data: { toolCallId: "process", name: "exec", input: { input: 'await tools.write_stdin({session_id: 42, chars: ""}); await tools.write_stdin({session_id: 42, chars: "yes\\n"});' } } },
         { kind: "tool_result", data: { toolCallId: "process", output: "Output received and input sent." } },
+        { kind: "assistant_text", data: { text: "Starting a background check." } },
+        { kind: "tool_call", data: { toolCallId: "background", name: "exec_command", input: { cmd: "verify-background" } } },
+        { kind: "tool_result", data: { toolCallId: "background", output: "Chunk ID: bg\nWall time: 1 seconds\nProcess running with session ID 99\nOutput:\nCheck started.\n" } },
+        { kind: "tool_call", data: { toolCallId: "background-poll", name: "write_stdin", input: { session_id: 99, chars: "yes\n" } } },
+        { kind: "tool_result", data: { toolCallId: "background-poll", output: "Chunk ID: bg\nWall time: 2 seconds\nProcess exited with code 0\nFinal output:\nCheck finished." } },
         { kind: "assistant_text", data: { text: "Finished." } },
         { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
       ], { vendor: "codex", state: "alive" });

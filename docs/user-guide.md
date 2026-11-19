@@ -1351,6 +1351,8 @@ the width of the chat and scrolls within its own box. Use **Show full output** t
 A burst of calls in a row collapses into a single "Ran 3 commands" line that opens the same way.
 Codex calls wrapped in `exec` show the contained activities, such as file edits and commands,
 with the original script and result available when expanded.
+Polling a running command or sending it input updates the original command line. Open that
+line to see the combined output and final exit code.
 Hovering a session row replaces its status dot with the provider's logo. The logo animates
 while that session works; moving away restores the status dot.
 Thinking appears in separate rows during the live turn. Tool group headers describe the work performed.

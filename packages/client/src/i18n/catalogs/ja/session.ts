@@ -1638,8 +1638,6 @@ export const session = {
   tool: {
     verb: {
       ran: "実行済み",
-      checkedOutput: "コマンド出力を確認済み",
-      sentInput: "コマンドに入力を送信済み",
       read: "読み取り済み",
       viewed: "表示済み",
       edited: "編集済み",
@@ -1660,8 +1658,6 @@ export const session = {
     },
     verbRunning: {
       ran: "実行中",
-      checkedOutput: "コマンド出力を確認中",
-      sentInput: "コマンドに入力を送信中",
       read: "読み取り中",
       viewed: "表示中",
       edited: "編集中",
@@ -1726,10 +1722,6 @@ export const session = {
      * the locale's own plural rule.
      */
     summary: {
-      checkedOutput_one: "コマンド出力を {{count}} 回確認しました",
-      checkedOutput_other: "コマンド出力を {{count}} 回確認しました",
-      sentInput_one: "コマンドに {{count}} 回入力を送信しました",
-      sentInput_other: "コマンドに {{count}} 回入力を送信しました",
       ran_one: "{{count}} コマンドを実行しました",
       ran_other: "{{count}} コマンドを実行しました",
       read_one: "{{count}} ファイルを読み取りました",
@@ -1758,10 +1750,6 @@ export const session = {
       used_other: "{{count}} ツールを使用しました",
     },
     summaryClause: {
-      checkedOutput_one: "コマンド出力を {{count}} 回確認しました",
-      checkedOutput_other: "コマンド出力を {{count}} 回確認しました",
-      sentInput_one: "コマンドに {{count}} 回入力を送信しました",
-      sentInput_other: "コマンドに {{count}} 回入力を送信しました",
       ran_one: "{{count}} コマンドを実行しました",
       ran_other: "{{count}} コマンドを実行しました",
       read_one: "{{count}} ファイルを読み取りました",
@@ -1790,10 +1778,6 @@ export const session = {
       used_other: "{{count}} ツールを使用しました",
     },
     summaryRunning: {
-      checkedOutput_one: "コマンド出力を {{count}} 回確認中",
-      checkedOutput_other: "コマンド出力を {{count}} 回確認中",
-      sentInput_one: "コマンドに {{count}} 回入力を送信中",
-      sentInput_other: "コマンドに {{count}} 回入力を送信中",
       ran_one: "{{count}} コマンドを実行中",
       ran_other: "{{count}} コマンドを実行中",
       read_one: "{{count}} ファイルを読み取り中",
@@ -1822,10 +1806,6 @@ export const session = {
       used_other: "{{count}} ツールを使用中",
     },
     summaryRunningClause: {
-      checkedOutput_one: "コマンド出力を {{count}} 回確認中",
-      checkedOutput_other: "コマンド出力を {{count}} 回確認中",
-      sentInput_one: "コマンドに {{count}} 回入力を送信中",
-      sentInput_other: "コマンドに {{count}} 回入力を送信中",
       ran_one: "{{count}} コマンドを実行中",
       ran_other: "{{count}} コマンドを実行中",
       read_one: "{{count}} ファイルを読み取り中",
