@@ -1223,6 +1223,36 @@ describe("connectLocal + the synthesized local machine", () => {
     });
   });
 
+  it("keeps the verified local hostname and machine id while the return dial is pending", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const server = { serverId: "other-scope", relayUrl: "http://relay.test", userId: "u", publicKey: "pk", secretKey: "sk", displayName: "User" };
+    store.getState().addServer(server);
+    const controller = createController(store, engine, { fetchImpl: fakeRelayFetch({}), reconnect: { enabled: false } });
+    try {
+      await controller.connect();
+      engine.fire(daemonInfo({ machineId: "cms-local-binding" }));
+      const read = engine.sent.find((command) => command.type === "machine.name.read");
+      expect(read).toBeDefined();
+      engine.fire({ type: "machine.name.result", requestId: read?.requestId, name: "Custom name",
+        hostname: "DESKTOP-GKK8GOB", version: "v1" });
+      await controller.switchContext({ contextId: server.serverId });
+      let finish!: () => void;
+      vi.spyOn(engine, "connect").mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+      const back = controller.switchContext({ contextId: "local" });
+      expect(store.getState().active.contextId).toBe("local");
+      expect(store.getState().connection).toBe("connecting");
+      expect([...store.getState().machines.values()]).toEqual([
+        expect.objectContaining({ machineId: "cms-local-binding", name: "DESKTOP-GKK8GOB" }),
+      ]);
+      finish();
+      await back;
+      expect(store.getState().machines.get("cms-local-binding")?.name).toBe("DESKTOP-GKK8GOB");
+    } finally {
+      controller.dispose?.();
+    }
+  });
+
   /**
    * The local half of the mode advertisement.
    *
