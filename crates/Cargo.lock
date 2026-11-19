@@ -860,6 +860,7 @@ dependencies = [
  "png",
  "qrcode",
  "rcgen",
+ "regex",
  "rustix",
  "rustls-pki-types",
  "same-file",

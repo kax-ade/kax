@@ -119,6 +119,7 @@ async fn a_claude_child_carries_its_parent_and_the_call_that_started_it() {
         Some(MirrorParent {
             native_id: "751251ea-f9d5".into(),
             tool_call_id: Some("toolu_01HhCM".into()),
+            subagent_path: None,
         }),
     );
 
@@ -187,6 +188,7 @@ async fn a_codex_child_of_a_cadre_spawned_parent_resolves_to_the_parents_session
         Some(MirrorParent {
             native_id: "019ed046-2634-79a1-b736-265fc47c7168".into(),
             tool_call_id: None,
+            subagent_path: None,
         }),
         SessionStatus::Running,
     );
@@ -212,6 +214,7 @@ async fn an_unknown_parent_id_is_kept_as_given() {
         Some(MirrorParent {
             native_id: "t-parent".into(),
             tool_call_id: None,
+            subagent_path: None,
         }),
     );
     assert_eq!(
@@ -260,6 +263,7 @@ async fn a_child_adopted_before_its_parent_is_re_filed_when_the_parent_registers
         Some(MirrorParent {
             native_id: "t-parent".into(),
             tool_call_id: None,
+            subagent_path: None,
         }),
         SessionStatus::Running,
     );
@@ -299,6 +303,7 @@ async fn a_child_cannot_be_taken_over_or_written_to() {
         Some(MirrorParent {
             native_id: "p-1".into(),
             tool_call_id: None,
+            subagent_path: None,
         }),
     );
     let owner = ctx("conn", Some(ALICE), &h.out);

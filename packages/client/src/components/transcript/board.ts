@@ -156,7 +156,7 @@ export function childIdOf(data: Record<string, unknown>): string | undefined {
 }
 
 /** Codex's answer to `spawn_agent`, parsed, or `undefined` for any other result. */
-export function codexSpawnOutput(data: Record<string, unknown>): { agent_id?: unknown } | undefined {
+export function codexSpawnOutput(data: Record<string, unknown>): { agent_id?: unknown; task_name?: unknown; nickname?: unknown } | undefined {
   const output = typeof data.output === "string" ? data.output.trim() : "";
   // Trimmed first: a trailing newline on the tool's output is the ordinary case, and one that read
   // as "not JSON" closed the row on the spawn's answer - so the child fell off the strip while it ran.
@@ -164,7 +164,7 @@ export function codexSpawnOutput(data: Record<string, unknown>): { agent_id?: un
   if (!output.startsWith("{")) return undefined;
   try {
     const parsed = JSON.parse(output) as unknown;
-    return typeof parsed === "object" && parsed !== null && "agent_id" in parsed ? (parsed as { agent_id?: unknown }) : undefined;
+    return typeof parsed === "object" && parsed !== null && ("agent_id" in parsed || "task_name" in parsed) ? parsed : undefined;
   } catch {
     return undefined;
   }
@@ -399,6 +399,7 @@ export function agentBoard(events: readonly SessionEventMsg[]): AgentBoard {
 export interface ChildRef {
   sessionId: string;
   parentToolCallId?: string | undefined;
+  subagentPath?: string | undefined;
 }
 
 /** The session ids a child could be filed under, given what the vendor named it. */
@@ -414,18 +415,22 @@ function childSessionIds(agentId: string): readonly string[] {
  * names the call (`parentToolCallId`, from Claude's sidecar). Rows for children the roster does not
  * hold stay as they are, which is the mirror case before discovery has adopted the file.
  */
-export function attachSubagentSessions<R extends { toolCallId: string; agentId?: string; sessionId?: string }>(
+export function attachSubagentSessions<R extends { toolCallId: string; agentId?: string; sessionId?: string; taskName?: string }>(
   rows: readonly R[],
   children: readonly ChildRef[],
 ): R[] {
   const known = new Set(children.map((child) => child.sessionId));
   const byCall = new Map<string, string>();
+  const byTask = new Map<string, string | undefined>();
   for (const child of children) {
     if (child.parentToolCallId !== undefined) byCall.set(child.parentToolCallId, child.sessionId);
+    const task = child.subagentPath?.split(/[\\/]/u).at(-1);
+    if (task) byTask.set(task, byTask.has(task) ? undefined : child.sessionId);
   }
   return rows.map((row) => {
     const named = row.agentId === undefined ? undefined : childSessionIds(row.agentId).find((id) => known.has(id));
-    const sessionId = named ?? byCall.get(row.toolCallId);
+    const sessionId = named ?? byCall.get(row.toolCallId) ??
+      (row.agentId === undefined && row.taskName !== undefined ? byTask.get(row.taskName) : undefined);
     return sessionId === undefined ? row : { ...row, sessionId };
   });
 }

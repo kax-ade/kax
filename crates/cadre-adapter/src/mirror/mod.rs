@@ -40,6 +40,7 @@ pub struct MirrorLocation {
     /// name the child, so the child names the call instead. Codex has no sidecar and joins through
     /// `spawn_agent`'s output alone.
     pub parent_tool_call_id: Option<String>,
+    pub subagent_path: Option<String>,
     /// What started this conversation, from the vendor's own metadata ([`spawn_source`]). `None`
     /// when the transcript names nothing — never a guess. Issue #977.
     pub spawn_source: Option<cadre_protocol::generated::SessionSpawnSource>,

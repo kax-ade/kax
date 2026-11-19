@@ -156,6 +156,7 @@ async fn a_remembered_location_keeps_its_spawn_source() {
         cwd: "/x".to_string(),
         parent_session_id: None,
         parent_tool_call_id: None,
+        subagent_path: None,
         spawn_source: Some(SessionSpawnSource::CodexExec),
         spawn_source_detail: Some("codex_exec · exec".to_string()),
     };

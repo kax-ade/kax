@@ -349,6 +349,7 @@ mod tests {
             done: None,
             parent_session_id: None,
             parent_tool_call_id: None,
+            subagent_path: None,
             endpoint: None,
             last_seq: -1,
             machine_id: machine_id.into(),

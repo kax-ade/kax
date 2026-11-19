@@ -80,9 +80,6 @@ use cadre_vcs::run::{GitRunner, RealGitRunner, RunResult};
 
 /// Commits listed for one session's repository, newest first.
 pub const VCS_COMMIT_LIMIT: usize = 20;
-/// How far back along the branch a session's own commits are looked for (#1134). A session's
-/// commit older than this many commits is not found, and is simply absent from `sessionCommits`.
-pub const VCS_SESSION_HISTORY_DEPTH: usize = 1000;
 /// The most of a session's own commits one summary carries, newest first.
 pub const VCS_SESSION_COMMIT_LIMIT: usize = 50;
 /// Uncommitted changes listed for one session's repository.
@@ -524,15 +521,12 @@ impl GitView {
             tokio::join!(self.commits(at_root), self.changes(at_root));
         let (commits, commits_truncated) = commits_result?;
         let (changes, changes_truncated) = changes_result?;
-        // **The exhaustive answer, or "there may be more".** Both halves are needed: a transcript
-        // whose start was not read, and a branch whose history was not walked to its end, each
-        // leave a commit this session made unaccounted for - and an empty list is then not proof
-        // the session made none.
+        // A bounded transcript read or an unresolved commit leaves the answer partial.
         let (session_commits, searched_all) = match evidence {
             None => (None, false),
             Some(evidence) => {
-                let (commits, reached_end) = self.session_commits(at_root, &evidence.shas).await?;
-                (Some(commits), evidence.complete && reached_end)
+                let (commits, resolved_all) = self.session_commits(at_root, &evidence.shas).await;
+                (Some(commits), evidence.complete && resolved_all)
             }
         };
 
@@ -586,60 +580,66 @@ impl GitView {
         Ok(parse_log(&result.stdout))
     }
 
-    /// The branch's commits whose object name one of `shas` abbreviates — the session's own —
-    /// and whether the branch's history was walked to its end.
-    ///
-    /// One `git log` over the newest [`VCS_SESSION_HISTORY_DEPTH`] commits, matched in memory by
-    /// **prefix**: the transcript holds git's abbreviation and the log the full name, so the two
-    /// are never the same length. Matching against the branch's own history is also what drops a
-    /// commit the session made and then amended or rebased away, and what keeps the transcript's
-    /// text from ever reaching a `git` argument — nothing from `shas` is passed to a process.
-    ///
-    /// **A prefix that matches more than one commit attributes all of them**, deliberately: an
-    /// abbreviation that was unique when git printed it can collide later, and the alternatives -
-    /// resolving each abbreviation against the object database, or dropping an ambiguous match -
-    /// either cost a process per commit or hide a commit the session really made. The overlap is
-    /// reported rather than guessed at: every extra sha is a commit this window really contains.
-    async fn session_commits(
-        &self,
-        root: &Path,
-        shas: &[String],
-    ) -> Result<(Vec<VcsCommit>, bool), Failed> {
-        let shas: Vec<&str> = shas
-            .iter()
-            .map(String::as_str)
-            .filter(|sha| validate_sha(sha).is_ok())
-            .collect();
-        if shas.is_empty() {
-            return Ok((Vec::new(), true));
+    /// Resolve evidence in the checkout's shared object store, including sibling worktrees.
+    async fn session_commits(&self, root: &Path, shas: &[String]) -> (Vec<VcsCommit>, bool) {
+        let mut commits = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut complete = true;
+        for batch in shas.rchunks(8) {
+            let mut pending = Vec::with_capacity(batch.len());
+            for sha in batch.iter().rev() {
+                pending.push(self.resolve_commit(root, sha));
+            }
+            for commit in futures::future::join_all(pending).await {
+                let Some(commit) = commit else {
+                    complete = false;
+                    continue;
+                };
+                if seen.insert(commit.sha.clone()) {
+                    if commits.len() == VCS_SESSION_COMMIT_LIMIT {
+                        return (commits, false);
+                    }
+                    commits.push(commit);
+                }
+            }
         }
-        let limit = format!("--max-count={VCS_SESSION_HISTORY_DEPTH}");
+        (commits, complete)
+    }
+
+    async fn resolve_commit(&self, root: &Path, sha: &str) -> Option<VcsCommit> {
+        let sha = validate_sha(sha).ok()?;
+        let query = format!("--disambiguate={sha}");
+        let result = self.git(root, &["rev-parse", &query]).await.ok()?;
+        let mut objects = result.stdout.lines();
+        let oid = objects.next()?;
+        if !result.succeeded()
+            || objects.next().is_some()
+            || oid.len() != 40
+            || !oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return None;
+        }
         let result = self
             .git(
                 root,
-                &["log", "-z", &limit, "--format=%H%x00%h%x00%s%x00%an%x00%cI"],
+                &[
+                    "log",
+                    "--no-walk",
+                    "-z",
+                    "--format=%H%x00%h%x00%s%x00%an%x00%cI",
+                    oid,
+                    "--",
+                ],
             )
-            .await?;
+            .await
+            .ok()?;
+        // A tag can peel to a commit, but is not the object Git reported creating.
         if !result.succeeded() {
-            if self.head_is_unborn(root).await? {
-                return Ok((Vec::new(), true));
-            }
-            return Err(Failed(describe(&result)));
+            return None;
         }
-        let records = parse_log_records(&result.stdout);
-        let reached_end = log_reached_the_end(records.len());
-        let mine: Vec<VcsCommit> = records
+        parse_log_records(&result.stdout)
             .into_iter()
-            .filter(|commit| shas.iter().any(|sha| commit.sha.starts_with(sha)))
-            .collect();
-        // **The reply's own cap has to clear completeness too.** Fifty-one matches answered with
-        // fifty rows and `complete: true` would say the list is exhaustive while one is missing.
-        let matched_before_the_cap = mine.len();
-        let mine = mine.into_iter().take(VCS_SESSION_COMMIT_LIMIT).collect();
-        Ok((
-            mine,
-            reached_end && !reply_cap_dropped(matched_before_the_cap),
-        ))
+            .find(|commit| commit.sha == oid)
     }
 
     /// Uncommitted changes: `git status` for the list, numstat for the counts.
@@ -1544,29 +1544,6 @@ fn parse_log(stdout: &str) -> (Vec<VcsCommit>, bool) {
     let truncated = commits.len() > VCS_COMMIT_LIMIT;
     commits.truncate(VCS_COMMIT_LIMIT);
     (commits, truncated)
-}
-
-/// Whether a `git log --max-count=<VCS_SESSION_HISTORY_DEPTH>` came back with the whole history.
-///
-/// One past the depth is not asked for, so a log that filled the window *might* have more below
-/// it, and a short one is the end. The caller turns a `false` here into "there may be commits this
-/// session made that are not listed" rather than into an empty-session claim — see
-/// [`VcsRepoSummary::session_commits_complete`].
-///
-/// Its own function so that decision is testable without a repository a thousand commits deep.
-#[must_use]
-fn log_reached_the_end(records: usize) -> bool {
-    records < VCS_SESSION_HISTORY_DEPTH
-}
-
-/// Whether [`VCS_SESSION_COMMIT_LIMIT`] dropped a match.
-///
-/// Asked of the count **before** the cap, so it answers "did the cap drop one" rather than "is the
-/// list at the cap": fifty matches answered with fifty rows is complete, fifty-one answered with
-/// fifty is not.
-#[must_use]
-fn reply_cap_dropped(matches: usize) -> bool {
-    matches > VCS_SESSION_COMMIT_LIMIT
 }
 
 /// Every record of a `git log -z --format=…` stream, uncapped. See [`parse_log`].
@@ -3039,8 +3016,29 @@ mod tests {
         // Strip the `\\?\` prefix on Windows before passing to git.
         let linked_str = cadre_fs::paths::strip_verbatim(&linked.display().to_string());
         git(&main, &["worktree", "add", "-b", "feat/x", &linked_str]);
+        git(&linked, &["commit", "--allow-empty", "-m", "chat commit"]);
+        let oid = git(&linked, &["rev-parse", "HEAD"]);
+        std::fs::write(linked.join("linked.txt"), "linked only").expect("write");
+        std::fs::write(main.join("main.txt"), "main only").expect("write");
+        let evidence = vec![oid[..9].to_string(), oid.trim().to_string()];
+        let (commits, complete) = GitView::new().session_commits(&main, &evidence).await;
+        assert!(complete);
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].subject, "chat commit");
+        let (missing, complete) = GitView::new()
+            .session_commits(&main, &["000000000000".into()])
+            .await;
+        assert!(missing.is_empty() && !complete);
 
         let summary = summary_of(&linked).await;
+        assert_eq!(
+            summary
+                .changes
+                .iter()
+                .map(|change| change.path.as_str())
+                .collect::<Vec<_>>(),
+            ["linked.txt"]
+        );
         assert!(
             summary.is_worktree,
             "a `git worktree add` checkout is a worktree"
@@ -4077,36 +4075,6 @@ mod tests {
         let emoji = format!("https://h/{}", "😀".repeat(1020));
         assert_eq!(emoji.chars().count(), 1030);
         assert!(web_url(&emoji).is_none(), "2,050 UTF-16 units");
-    }
-
-    /// A history that filled the window is not known to have ended, and one that came back short
-    /// is — the difference between "this session made no commits" and "none were found".
-    #[test]
-    fn a_full_window_is_not_a_finished_search() {
-        assert!(
-            log_reached_the_end(0),
-            "an empty branch has no more history"
-        );
-        assert!(log_reached_the_end(VCS_SESSION_HISTORY_DEPTH - 1));
-        assert!(
-            !log_reached_the_end(VCS_SESSION_HISTORY_DEPTH),
-            "the window filled: there may be more"
-        );
-        assert!(!log_reached_the_end(VCS_SESSION_HISTORY_DEPTH + 1));
-    }
-
-    /// Fifty matches answered with fifty rows is complete; fifty-one with fifty rows is not.
-    #[test]
-    fn the_reply_cap_takes_its_share_of_the_completeness_claim() {
-        assert!(!reply_cap_dropped(0));
-        assert!(
-            !reply_cap_dropped(VCS_SESSION_COMMIT_LIMIT),
-            "exactly full is complete"
-        );
-        assert!(
-            reply_cap_dropped(VCS_SESSION_COMMIT_LIMIT + 1),
-            "one match is missing"
-        );
     }
 
     /// **A failed pull-request listing must not cost the issues their answer (#1134 review).** The

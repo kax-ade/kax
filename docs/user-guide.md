@@ -1799,19 +1799,22 @@ can make you a collaborator.
 
 ### The Summary card
 
-Each chat has a **Summary** card at the top right, under the chat's header. The bundled **Core**
-plugin supplies the session overview. The core plugin set comprises Core, Git, GitHub, Claude,
+Each chat has a **Summary** card at the top right, under the chat's header. Its **Core** group
+contains Tasks, Subagents, and Outputs. The core plugin set comprises Core, Git, GitHub, Claude,
 Codex and Gemini: all six are always bundled with the desktop app, installed app-wide and enabled
 by default. They can be disabled; their bundled packages cannot be uninstalled. Existing app installations
 receive any missing core plugins once on upgrade. A later Disable choice is preserved across
 restarts. The optional studio plugins start off.
-The card opens with the chat's **goals** - the plan the agent is working to, with the task it is on highlighted and finished
-tasks struck through - and the subagents it started (running, done or failed, and how long each
-took). Then, when the chat's folder is a git repository and the **Git** plugin is on (it comes
+**Tasks** shows the agent's plan, with the current task highlighted and finished tasks struck through.
+**Subagents** shows the children the chat started, their status and duration, and opens their chats
+when selected. **Outputs** lists files the chat produced. For mirrored Codex chats CADRE uses the
+title saved by Codex when available. When the chat's folder is a Git repository and the **Git** plugin is on (it comes
 with CADRE and is on by default; turn it off in the Store and the card has no git), the card has a
 **Git** section. It uses the same controls and theme as the rest
 of the card: one collapsible Git header, a branch summary, and flat labels for commits, changes and
-pull requests. Click a commit or changed file to open its diff in Review; the refresh button beside
+pull requests. Uncommitted changes show one row per file in the chat's checkout. Commits attributed
+to the chat can come from another branch or linked worktree in the same repository. Click a commit
+or changed file to open its diff in Review; the refresh button beside
 the header updates the data. These work the same in Claude and Codex chats.
 When you reopen the Summary card for a local chat, recent Git results can appear immediately
 while new results load. The row actions become available once the new data arrives.

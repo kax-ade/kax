@@ -1143,6 +1143,7 @@ pub fn summary(session_id: &str) -> SessionSummary {
         done: None,
         parent_session_id: None,
         parent_tool_call_id: None,
+        subagent_path: None,
         endpoint: None,
         last_seq: 4,
         machine_id: "m-local".to_owned(),
