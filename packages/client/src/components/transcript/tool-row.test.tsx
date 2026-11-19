@@ -555,8 +555,8 @@ describe("the tool row's extension slots", () => {
   });
 });
 
-describe("live reasoning in tool runs", () => {
-  it("keeps tool counts and removes reasoning when the round finishes", () => {
+describe("live reasoning between tool runs", () => {
+  it("shows reasoning outside tool runs and groups the calls when the round finishes", () => {
     const events = [
       evt(0, "status", { phase: "thinking", detail: "**Locating the bundled runtime**" }),
       bash(1, "t1", "where python"),
@@ -571,12 +571,21 @@ describe("live reasoning in tool runs", () => {
       </TranscriptRuntimeProvider>
     );
     const view = render(thread(true));
-    const group = view.container.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
-    expect(group.querySelector("[data-tool-run-label]")?.textContent).toBe("Ran 2 commands");
-    expect(screen.getAllByText("Thinking")).toHaveLength(2);
+    const thinking = screen.getAllByRole("button", { name: /Thinking/ });
+    const runs = view.container.querySelectorAll("[data-tool-run]");
+    expect(thinking).toHaveLength(2);
+    expect(thinking.map((button) => button.closest("[data-tool-run]"))).toEqual([null, null]);
+    expect(runs).toHaveLength(2);
+    const follows = (earlier: Element, later: Element) =>
+      Boolean(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(thinking[0]!, runs[0]!)).toBe(true);
+    expect(follows(runs[0]!, thinking[1]!)).toBe(true);
+    expect(follows(thinking[1]!, runs[1]!)).toBe(true);
 
     view.rerender(thread(false));
     expect(view.container.querySelectorAll("[data-tool-run]")).toHaveLength(1);
+    const group = view.container.querySelector<HTMLButtonElement>("[data-tool-run] > button")!;
+    expect(group.querySelector("[data-tool-run-label]")?.textContent).toBe("Ran 2 commands");
     if (group.getAttribute("data-tool-toggle") === "false") fireEvent.click(group);
     expect(view.container.querySelectorAll('[data-tool-call="Bash"]')).toHaveLength(2);
     expect(screen.queryByText("Thinking")).toBeNull();
@@ -585,7 +594,7 @@ describe("live reasoning in tool runs", () => {
 });
 
 describe("an opened thought as a turn streams in", () => {
-  it("stays open when a tool call arrives after it and it moves into the call's run", async () => {
+  it("stays open and separate when a tool call arrives after it", async () => {
     const thought = evt(0, "agent_thought_chunk", { text: "Weighing where the ack should move." });
     const view = render(
       <TranscriptRuntimeProvider events={[thought]} sessionId="s-1" logLevel="trace">
@@ -600,9 +609,8 @@ describe("an opened thought as a turn streams in", () => {
         <TranscriptThread running />
       </TranscriptRuntimeProvider>,
     );
-    // It is inside the run now, and still open.
     await waitFor(() => expect(document.querySelector('[data-tool-call="Bash"]')).not.toBeNull());
-    expect(toggle().closest("[data-tool-run]")).not.toBeNull();
+    expect(toggle().closest("[data-tool-run]")).toBeNull();
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
   });
 });
