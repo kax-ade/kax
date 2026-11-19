@@ -47,6 +47,64 @@ function header(container: HTMLElement, id = "Bash"): HTMLButtonElement {
 }
 
 describe("a tool row", () => {
+  it("folds polling and sent input into the original command across assistant messages", () => {
+    const running = (id: number, output: string) =>
+      "Chunk ID: run\nWall time: 1 seconds\nProcess running with session ID " + id + "\nOutput:\n" + output;
+    const direct = (seq: number, id: string, name: string, input: unknown) => evt(seq, "tool_call", { toolCallId: id, name, input });
+    const view = openRuns(mount([
+      direct(0, "a", "functions.exec_command", { cmd: "first command" }), result(1, "a", running(17, "first start\n")),
+      direct(2, "b", "exec_command", { cmd: "second command" }), result(3, "b", running(18, "second start")),
+      evt(4, "assistant_text", { text: "Waiting for commands." }),
+      direct(5, "poll", "functions.write_stdin", { session_id: 17, chars: "" }), result(6, "poll", running(17, "first pro")),
+      direct(7, "input", "write_stdin", { session_id: 17, chars: "yes\n" }),
+      result(8, "input", "Chunk ID: run\nWall time: 2 seconds\nProcess exited with code 2\nFinal output:\ngress\nfirst finish"),
+    ]));
+    expect(screen.queryByText(/Checked command output|Sent input to command/)).toBeNull();
+    expect(view.container.querySelectorAll('[data-tool-call$="write_stdin"]')).toHaveLength(0);
+    expect(view.container.querySelectorAll("[data-tool-run]")).toHaveLength(1);
+    expect(view.container.querySelector("[data-tool-run-label]")?.textContent).toContain("2 commands");
+    const first = view.container.querySelector('[data-tool-call="functions.exec_command"]')!;
+    const second = view.container.querySelector('[data-tool-call="exec_command"]')!;
+    expect(first.getAttribute("data-tool-state")).toBe("failed");
+    expect(second.getAttribute("data-tool-state")).toBe("running");
+    fireEvent.click(first.querySelector("button")!);
+    expect(first.querySelector("[data-tool-result]")?.textContent).toContain("first start\nfirst progress\nfirst finish");
+    expect(first.textContent).not.toContain("second start");
+    expect(first.textContent).toContain("Exit code 2");
+  });
+
+  it("folds a later polling wrapper into the right command in a batch", () => {
+    const payload = (slot: number, output: string, state: { session_id: number } | { exit_code: number }) =>
+      JSON.stringify({ i: slot, status: "fulfilled", value: { chunk_id: "cmd", wall_time_seconds: 1, output, ...state } });
+    const cell = (seq: number, id: string, input: string) => evt(seq, "tool_call", { toolCallId: id, name: "exec", input: { input } });
+    const view = openRuns(mount([
+      cell(0, "batch", 'text(await tools.exec_command({cmd: "first command"})); text(await tools.exec_command({cmd: "second command"})); text(await tools.write_stdin({session_id: 12}));'),
+      result(1, "batch", [payload(0, "first start\n", { session_id: 11 }), payload(1, "second start\n", { session_id: 12 }), payload(2, "second output", { exit_code: 0 })].join("\n")),
+      evt(2, "assistant_text", { text: "Waiting for the first command." }),
+      cell(3, "poll", 'text(await tools.write_stdin({session_id: 11, chars: ""}));'),
+      result(4, "poll", "Script completed\nWall time: 1 seconds\nOutput:\n" + payload(0, "first finish", { exit_code: 0 })),
+    ]));
+    expect(view.container.querySelectorAll('[data-tool-call="exec"]')).toHaveLength(1);
+    const commands = view.container.querySelectorAll('[data-tool-call="exec_command"]');
+    expect(commands).toHaveLength(2);
+    fireEvent.click(commands[0]!.querySelector("button")!);
+    fireEvent.click(commands[1]!.querySelector("button")!);
+    expect(commands[0]!.querySelector("[data-tool-result]")?.textContent).toContain("first start\nfirst finish");
+    expect(commands[1]!.querySelector("[data-tool-result]")?.textContent).toContain("second output");
+    expect(commands[1]!.querySelector("[data-tool-result]")?.textContent).toContain("second start\nsecond output");
+  });
+
+  it("retains polling output when the originating command is outside the loaded history", () => {
+    const view = mount([
+      evt(0, "tool_call", { toolCallId: "poll", name: "write_stdin", input: { session_id: 99, chars: "" } }),
+      result(1, "poll", "available output"),
+    ]);
+    const poll = view.container.querySelector('[data-tool-call="write_stdin"]')!;
+    expect(poll.querySelector("[data-tool-activity]")?.textContent).toBe("Used");
+    fireEvent.click(poll.querySelector("button")!);
+    expect(poll.querySelector("[data-tool-result]")?.textContent).toContain("available output");
+  });
+
   /**
    * A `codex_command_completed` status, as a daemon built from the recovered work recorded it. No
    * normalizer emits it any more (#1246 draws a nested command as a tool call), so these events are

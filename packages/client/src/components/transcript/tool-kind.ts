@@ -27,8 +27,6 @@ export type ToolKind = "shell" | "read" | "edit" | "search" | "web" | "mcp" | "a
  */
 export type ToolVerb =
   | "ran"
-  | "checkedOutput"
-  | "sentInput"
   | "read"
   | "viewed"
   | "edited"
@@ -280,11 +278,6 @@ export function describeTool(toolName: string, input: unknown, providerMetadata?
 
 function describeDirectTool(toolName: string, input: unknown, result?: unknown): ToolDescription {
   const fields = record(input);
-  if (toolName === "write_stdin") {
-    // Polling an existing process does not launch another command.
-    const chars = fields?.["chars"];
-    return { kind: "shell", verb: typeof chars === "string" && chars.length > 0 ? "sentInput" : "checkedOutput", keep: "head" };
-  }
   if (SHELL.has(toolName)) {
     const command = commandOf(input, toolName === "commandExecution");
     const classified = commandAction(input, command);
@@ -356,11 +349,11 @@ export interface ToolOutcome {
 export function parseShellOutput(
   output: string,
   isError: boolean,
-): { output: string; exitCode?: number; durationMs?: number; failed?: boolean } {
+): { output: string; exitCode?: number; durationMs?: number; failed?: boolean; processSessionId?: string } {
   // Only on a result the vendor marked as failed: a successful command may print these words itself.
   const claude = isError ? /^Exit code (-?\d+)(?:\r?\n|$)/u.exec(output) : null;
   if (claude) return { output: output.slice(claude[0].length), exitCode: Number(claude[1]) };
-  const marker = /(^|\n)Output:\r?\n/u.exec(output);
+  const marker = /(^|\n)(?:Final output|Output):(?:\r?\n|$)/u.exec(output);
   if (marker && marker.index < 400) {
     const head = output.slice(0, marker.index);
     const lines = head.split(/\r?\n/u).filter((line) => line.length > 0);
@@ -369,6 +362,7 @@ export function parseShellOutput(
     // build tool must survive intact.
     if (lines.length > 0 && lines.every((line) => CODEX_HEADER.some((pattern) => pattern.test(line)))) {
       const exit = /^(?:Process exited with code|Exit code:) (-?\d+)$/mu.exec(head);
+      const process = /^Process running with session ID (\d+)$/mu.exec(head);
       // A cell that failed reports no exit code, only that it failed — so it is said as that, not
       // as an invented number.
       const scriptFailed = /^Script failed$/mu.test(head);
@@ -376,6 +370,7 @@ export function parseShellOutput(
       return {
         output: output.slice(marker.index + marker[0].length),
         ...(exit ? { exitCode: Number(exit[1]) } : scriptFailed ? { failed: true } : {}),
+        ...(process && !exit ? { processSessionId: process[1]! } : {}),
         ...(wall ? { durationMs: Math.round(Number(wall[1]) * 1000) } : {}),
       };
     }
@@ -436,7 +431,6 @@ export function toolOutcome(
   isError: boolean | undefined,
   providerMetadata: unknown,
 ): ToolOutcome {
-  const running = result === undefined;
   let structured = record(result);
   if (!structured && typeof result === "string") {
     try { structured = record(JSON.parse(codexExecOutput(result))); } catch { /* Plain output stays verbatim. */ }
@@ -454,6 +448,8 @@ export function toolOutcome(
   const exit = commandResult?.exit_code;
   const exitCode = meta.exitCode ?? (typeof exit === "number" && Number.isInteger(exit) ? exit : undefined) ?? parsed.exitCode;
   const durationMs = meta.durationMs ?? (commandResult ? Math.round((commandResult.wall_time_seconds as number) * 1000) : undefined) ?? parsed.durationMs ?? meta.elapsedMs;
+  const running = result === undefined || (exitCode === undefined && !isError
+    && (commandResult?.session_id !== undefined || parsed.processSessionId !== undefined));
   return {
     running,
     // A parsed "Script failed" only when nothing better is known: an exit code off the wire or out of
@@ -555,8 +551,6 @@ export interface RunSummary {
  */
 export const VERB_ORDER: readonly ToolVerb[] = [
   "ran",
-  "checkedOutput",
-  "sentInput",
   "read",
   "viewed",
   "edited",
@@ -654,8 +648,9 @@ export function summarizeRun(parts: readonly unknown[]): RunSummary {
     if (description.activities) {
       const calls = codexExecCalls(input);
       const results = codexExecResults(raw.result, calls.length, calls.every((call, index) => call.outputIndex === index));
-      if (results.some((result, index) => toolOutcome(describeTool(calls[index]!.name, calls[index]!.input).kind, result.result, result.isError, undefined).failed)
-        || codexExecOperations(input, raw.providerMetadata).some((operation) => operation.execution?.isError)) failed = true;
+      const outcomes = results.map((result, index) => toolOutcome(describeTool(calls[index]!.name, calls[index]!.input).kind, result.result, result.isError, undefined));
+      if (outcomes.some((item) => item.failed) || codexExecOperations(input, raw.providerMetadata).some((operation) => operation.execution?.isError)) failed = true;
+      if (outcomes.some((item) => item.running)) inFlight = true;
     }
   }
   return { count, counts, allShell, inFlight, failed };

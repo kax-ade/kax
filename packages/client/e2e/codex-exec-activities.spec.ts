@@ -39,6 +39,11 @@ for (const width of [1440, 560]) {
     await expect(polling.locator("[data-tool-activity-row]")).toHaveCount(1);
     const pollOutput = polling.locator("[data-tool-card] [data-tool-result]").getByText("Output received and input sent.");
     await expect(pollOutput).toBeVisible();
+    await expect(page.locator('[data-tool-call="write_stdin"]')).toHaveCount(0);
+    const background = page.locator('[data-tool-call="exec_command"]').filter({ hasText: "verify-background" });
+    await expect(background.locator("[data-tool-activity]")).toHaveText("Ran");
+    await background.locator("button[data-tool-toggle]").click();
+    await expect(background.locator("[data-tool-result]").getByText(/Check started\.\s+Check finished\./)).toBeVisible();
     const commands = rows.nth(2).locator('[data-tool-call="exec_command"]');
     const batchGroup = page.locator("[data-tool-run]").filter({ has: page.locator('[data-tool-call="exec_command"] [data-tool-target]', { hasText: "git diff --check" }) });
     await expect(batchGroup.locator(":scope > button")).toContainText("Ran 3 commands");

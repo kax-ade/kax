@@ -3,6 +3,7 @@ import type { ThreadMessageLike } from "@cadre/assistant-ui-base";
 import type { MessageKey } from "../../i18n/index.js";
 import { isSubagentEvent } from "../../store/subagents.js";
 import { commandInput, commandMetadata, linkCodexCommands, type CodexCommand } from "./codexCommands.js";
+import { planCodexProcessRows } from "./codexProcesses.js";
 import {
   DEFAULT_LOG_LEVEL,
   levelOf,
@@ -1265,6 +1266,7 @@ export function eventsToMessages(
   // pass, so tool pairing and orphan detection see the same set the rows are built from.
   const events = allEvents.filter((event) => !isSubagentEvent(event));
   const nativeCommands = linkCodexCommands(events);
+  const processes = planCodexProcessRows(events);
   const automatic = automaticallyApproved(events);
   const out: ConverterMessage[] = [];
   const usedIds = new Set<string>();
@@ -1284,7 +1286,7 @@ export function eventsToMessages(
       toolCallId: uniqueToolCallId(wireId ?? `cadre-tool:${sessionId}:${event.seq}`, event.seq, usedToolCallIds),
       runId: -1,
       consumed: false,
-      hidden: (typeof data.name === "string" && HIDDEN_TOOLS.has(data.name) && promoted.has(index)) || execCells.has(index),
+      hidden: (typeof data.name === "string" && HIDDEN_TOOLS.has(data.name) && promoted.has(index)) || execCells.has(index) || processes.hidden.has(index),
     };
     recordByIndex.set(index, record);
     // A call with no id at all is unpairable - registering it under "" would let it swallow an
@@ -1528,8 +1530,9 @@ export function eventsToMessages(
         // rendering every tool result empty (fixed in cbc67fd). Only a *missing* output is substituted, and
         // only because `result === undefined` is how the library spells "still running"; an
         // explicit `null` is a real value and is passed through.
-        const result = d.output === undefined ? "" : d.output;
-        const isError = d.isError === true;
+        const projected = processes.results.get(index);
+        const result = projected ? projected.result : d.output === undefined ? "" : d.output;
+        const isError = projected ? projected.isError : d.isError === true;
         const wireId = rawToolCallId(d);
         const record = takeCall(wireId);
 
@@ -1561,7 +1564,8 @@ export function eventsToMessages(
         }
 
         // The part is emitted by reference, so stamping it after the push still reaches the render.
-        stampOutcome(record.part, d, record.callTs, event.ts);
+        // The projected Codex result includes the process's outcome across every continuation.
+        stampOutcome(record.part, projected ? { attachments: d.attachments } : d, record.callTs, event.ts);
 
         if (record.runId === runId) {
           out.push({ role: "tool", toolCallId: record.toolCallId, result, isError });
