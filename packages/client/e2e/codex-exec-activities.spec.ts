@@ -30,9 +30,15 @@ for (const width of [1440, 560]) {
     for (const operation of await operations.all()) {
       await expect(operation.locator("[data-tool-activity]")).toHaveText("Ran");
     }
-    await expect(rows.nth(3)).toContainText("Checked command output");
-    await expect(rows.nth(3)).toContainText("Sent input to command");
-    await expect(rows.nth(3).locator("[data-tool-activity-row]")).not.toContainText(["write_stdin", "write_stdin"]);
+    // This wrapper only polls a process started elsewhere. Keep its output available without
+    // drawing a row for each write_stdin call or counting either one as a new command.
+    const polling = rows.nth(3);
+    await expect(polling.locator("[data-tool-activity-row]")).toHaveCount(1);
+    await expect(polling.locator("[data-tool-activity]")).toHaveText("Used");
+    await polling.locator("button[data-tool-toggle]").click();
+    await expect(polling.locator("[data-tool-activity-row]")).toHaveCount(1);
+    const pollOutput = polling.locator("[data-tool-card] [data-tool-result]").getByText("Output received and input sent.");
+    await expect(pollOutput).toBeVisible();
     const commands = rows.nth(2).locator('[data-tool-call="exec_command"]');
     const batchGroup = page.locator("[data-tool-run]").filter({ has: page.locator('[data-tool-call="exec_command"] [data-tool-target]', { hasText: "git diff --check" }) });
     await expect(batchGroup.locator(":scope > button")).toContainText("Ran 3 commands");
