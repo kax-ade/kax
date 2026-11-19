@@ -308,6 +308,18 @@ fn item_started(item: Option<&Value>) -> Vec<NormalizedEvent> {
     match item.get("type").and_then(Value::as_str) {
         Some("collabAgentToolCall") => return vec![collab_tool_call(item)],
         Some("subAgentActivity") => return sub_agent_activity(item),
+        Some("reasoning") => {
+            return vec![NormalizedEvent::new(
+                EventKind::Status,
+                json!({ "phase": "thinking_tokens" }),
+            )];
+        }
+        Some("agentMessage") => {
+            return vec![NormalizedEvent::new(
+                EventKind::Status,
+                json!({ "phase": "responding" }),
+            )];
+        }
         _ => {}
     }
     if item.get("type") == Some(&json!("mcpToolCall")) {
@@ -471,7 +483,10 @@ fn item_completed(item: Option<&Value>) -> Vec<NormalizedEvent> {
                         .join("\n\n")
                 })
                 .unwrap_or_default();
-            crate::claude::normalize::thinking_status(&text)
+            vec![NormalizedEvent::new(
+                EventKind::Status,
+                json!({ "phase": "thinking", "detail": text, "completed": true }),
+            )]
         }
         // A search or an image view ends the call `item/started` drew. Neither carries an output
         // worth a block, so the result is empty; what matters is that the row stops spinning.
@@ -774,15 +789,31 @@ mod tests {
     }
 
     #[test]
-    fn a_reasoning_item_with_no_summary_says_nothing() {
+    fn reasoning_and_reply_start_emit_live_phases() {
+        for (item, phase) in [
+            ("reasoning", "thinking_tokens"),
+            ("agentMessage", "responding"),
+        ] {
+            let events =
+                normalize_app_server_notification("item/started", &json!({"item": {"type": item}}));
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].data["phase"], json!(phase));
+        }
+    }
+
+    #[test]
+    fn reasoning_with_no_summary_still_emits_a_completion() {
         for item in [
             json!({ "type": "reasoning", "id": "r1" }),
             json!({ "type": "reasoning", "id": "r1", "summary": [], "content": ["raw"] }),
             json!({ "type": "reasoning", "id": "r1", "summary": ["   "] }),
         ] {
-            assert!(
-                normalize_app_server_notification("item/completed", &json!({ "item": item }))
-                    .is_empty()
+            let events =
+                normalize_app_server_notification("item/completed", &json!({ "item": item }));
+            assert_eq!(events.len(), 1);
+            assert_eq!(
+                events[0].data,
+                json!({"phase": "thinking", "detail": "", "completed": true})
             );
         }
     }

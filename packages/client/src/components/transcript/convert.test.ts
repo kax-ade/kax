@@ -77,7 +77,7 @@ describe("eventsToMessages - event kinds", () => {
   it("maps assistant_text to a text part", () => {
     const [message] = eventsToMessages([evt(0, "assistant_text", { text: "hello there" })], SESSION);
     expect(message).toMatchObject({ role: "assistant", id: "s-1:0:0" });
-    expect(firstPart(message)).toEqual({ type: "text", text: "hello there" });
+    expect(firstPart(message)).toEqual({ type: "text", text: "hello there", providerMetadata: { cadre: { sourceSeq: 0 } } });
   });
 
   it("maps tool_call to a tool-call part carrying name and input", () => {
@@ -316,20 +316,6 @@ describe("eventsToMessages - event kinds", () => {
     expect(firstPart(messages[0]!)).toMatchObject({ type: "text" });
   });
 
-  it("files a heartbeat that carries words at debug, rather than losing the words", () => {
-    // No emitter does this today. The rule is written so that if one starts, the words are kept and
-    // are one notch away rather than swallowed by the phase name.
-    const [message] = eventsToMessages(
-      [evt(0, "status", { phase: "thinking_tokens", detail: "1024 tokens" })],
-      SESSION,
-      "debug",
-    );
-    expect(logOf(message)).toMatchObject({
-      level: "debug",
-      lines: [{ key: "session.transcript.log.thinkingTokens" }],
-      body: "1024 tokens",
-    });
-  });
 
   it("still draws a heartbeat phase that carries a degradation notice", () => {
     // The `structured` exception: #93's notice has a reason a reader needs, and filing it at the
@@ -631,16 +617,6 @@ describe("eventsToMessages - event kinds", () => {
     expect(JSON.stringify(logOf(message))).not.toContain("u-1");
   });
 
-  it("renders reasoning as thinking, never as the assistant's answer", () => {
-    const [message] = eventsToMessages([evt(0, "agent_thought_chunk", { text: "maybe the mutex" })], SESSION);
-    // The distinction this asserts is the point: a reader scrolling back must be able to tell what
-    // the agent concluded from what it merely considered. Reasoning must therefore *not* arrive as
-    // a text part, which is what `assistant_text` produces and what a renderer shows as the answer.
-    expect(firstPart(message)).not.toHaveProperty("text");
-    // The segment is the bare string rather than `{ text }`: `ThinkingPart` renders a string as
-    // prose and anything else through `prettyJson`, so a wrapper would draw a thought as JSON.
-    expect(firstPart(message)).toMatchObject({ type: DATA_PART.thinking, data: { segments: ["maybe the mutex"] } });
-  });
 
   /**
    * #236's plan fixture, kept for the coverage it brought - entries carrying only `content`, which
@@ -699,7 +675,7 @@ describe("eventsToMessages - event kinds", () => {
 
   it("keeps a whitespace-only assistant_text, which the library then drops", () => {
     const messages = eventsToMessages([evt(0, "assistant_text", { text: "   " })], SESSION);
-    expect(firstPart(messages[0])).toEqual({ type: "text", text: "   " });
+    expect(firstPart(messages[0])).toMatchObject({ type: "text", text: "   " });
 
     // `fromThreadMessageLike` removes assistant text parts that do not `trim()`. Nothing this
     // function does can prevent that; the id is still taken, because the run is joined first.
@@ -893,53 +869,8 @@ describe("eventsToMessages - event kinds", () => {
    * scrollback content and renders nothing at all. Each is asserted rather than assumed, because
    * "renders nothing" and "was forgotten" are indistinguishable from the outside.
    */
-  it("maps agent_thought_chunk onto the same thinking block a tail transcript produces", () => {
-    const [message] = eventsToMessages([evt(0, "agent_thought_chunk", { text: "weighing two designs" })], SESSION);
-    expect(firstPart(message)).toEqual({
-      type: DATA_PART.thinking,
-      data: { segments: ["weighing two designs"], startedAt: "2026-08-08T10:00:00Z", endedAt: "2026-08-08T10:00:00Z" },
-    });
-    // Byte-identical to what `claude_tail`/`codex_tail` emit for a thinking block, which is the
-    // whole reason both kinds fold into one part rather than each getting one of its own.
-    const [fromTail] = eventsToMessages([evt(0, "status", { phase: "thinking", detail: "weighing two designs" })], SESSION);
-    expect(firstPart(message)).toEqual(firstPart(fromTail));
-  });
 
-  it("coalesces a contiguous run of thought chunks into one entry", () => {
-    const messages = eventsToMessages(
-      [
-        evt(0, "agent_thought_chunk", { text: "first " }),
-        evt(1, "agent_thought_chunk", { text: "second " }),
-        evt(2, "agent_thought_chunk", { text: "third" }),
-      ],
-      SESSION,
-    );
-    // One row, not three: a streaming turn emits dozens of chunks and each would otherwise be its
-    // own `[status] thinking` marker with a fragment of a sentence under it.
-    expect(messages).toHaveLength(1);
-    // One *step*, too: a chunk is a fragment of a thought, so it extends the step already open
-    // rather than adding one - three steps here would misreport a sentence as three thoughts.
-    expect(firstPart(messages[0])).toEqual({
-      type: DATA_PART.thinking,
-      data: { segments: ["first second third"], startedAt: "2026-08-08T10:00:00Z", endedAt: "2026-08-08T10:00:00Z" },
-    });
-    // The run keeps its *first* chunk's id, so an arriving token does not re-key the row.
-    expect(idOf(messages[0])).toBe("s-1:0:0");
-  });
 
-  it("closes the thought run when the agent does anything else", () => {
-    const messages = eventsToMessages(
-      [
-        evt(0, "agent_thought_chunk", { text: "before" }),
-        evt(1, "tool_call", { toolCallId: "t-1", name: "Read" }),
-        evt(2, "agent_thought_chunk", { text: "after" }),
-      ],
-      SESSION,
-    );
-    expect(messages).toHaveLength(3);
-    expect(firstPart(messages[0])).toMatchObject({ data: { segments: ["before"] } });
-    expect(firstPart(messages[2])).toMatchObject({ data: { segments: ["after"] } });
-  });
 
   it("maps plan to a checklist part carrying every entry's status and priority", () => {
     const [message] = eventsToMessages(
@@ -1412,144 +1343,16 @@ describe("eventsToMessages - time separators", () => {
   });
 });
 
-/**
- * Thinking is not a kind of its own - it arrives as `status { phase: "thinking" }`, one event per
- * block, and one message per event put a dozen `[status] thinking …` rows between two sentences of
- * conversation. These pin the gathering that replaced that, and the boundaries it must respect.
- */
-describe("eventsToMessages - thinking runs", () => {
-  it("gathers a contiguous run into one message, keeping the first event's id", () => {
-    const messages = eventsToMessages(
-      [thought(3, "weigh two designs"), thought(4, "the second one is cheaper"), thought(5, "go")],
-      SESSION,
-    );
-    expect(messages).toHaveLength(1);
-    expect(idOf(messages[0])).toBe("s-1:3:0");
-    expect(firstPart(messages[0])).toEqual({
-      type: DATA_PART.thinking,
-      data: { segments: ["weigh two designs", "the second one is cheaper", "go"], startedAt: "2026-08-08T10:00:00Z", endedAt: "2026-08-08T10:00:00Z" },
-    });
-  });
-
-  it("spans the run, so the collapsed row can say how long the reasoning took", () => {
-    const messages = eventsToMessages(
-      [thought(0, "a", "2026-08-08T10:00:00Z"), thought(1, "b", "2026-08-08T10:00:04Z")],
-      SESSION,
-    );
-    expect(firstPart(messages[0]).data).toMatchObject({ startedAt: "2026-08-08T10:00:00Z", endedAt: "2026-08-08T10:00:04Z" });
-  });
-
-  /** Contiguous, so reasoning is never spliced across the work it was reasoning about. */
-  it("closes the run on anything that is not another thought", () => {
-    const messages = eventsToMessages(
-      [
-        thought(0, "before"),
-        evt(1, "tool_call", { toolCallId: "t-1", name: "Read" }),
-        thought(2, "after"),
-        evt(3, "status", { phase: "compacting", detail: "context compacted" }),
-        thought(4, "later"),
-      ],
-      SESSION,
-    );
-    const thinking = messages.filter((m) => firstPart(m).type === DATA_PART.thinking);
-    expect(thinking).toHaveLength(3);
-    expect(thinking.map((m) => firstPart(m).data.segments)).toEqual([["before"], ["after"], ["later"]]);
-    // Everything around a run keeps the id it would have had on its own.
-    expect(messages.map(idOf)).toEqual(["s-1:0:0", "s-1:1:0", "s-1:2:0", "s-1:3:0", "s-1:4:0"]);
-  });
-
-  /**
-   * Defect #93's notice says a chat view will never receive anything. Folding it into a collapsed
-   * block would hide the one status a reader has to actually read, so it stays a status.
-   */
-  it("never swallows a degraded thinking status", () => {
-    const messages = eventsToMessages(
-      [evt(0, "status", { phase: "thinking", detail: "x", structured: false, reason: "terminal bytes only" })],
-      SESSION,
-    );
-    // A `warn` log row carrying the notice's own prose, not a thinking block: `structured` is
-    // checked before the phase precisely so the flag wins over the phase it happens to ride on.
-    // The thinking text is kept behind the disclosure rather than lost with the block it did not
-    // join - which it was, until an independent review found this branch skipping `statusBody`.
-    expect(logOf(messages[0])).toEqual({
-      level: "warn",
-      kind: "status",
-      lines: [{
-        key: "session.transcript.log.structureLost",
-        values: { reason: "terminal bytes only." },
-      }],
-      body: "x",
-    });
-  });
-
-  /**
-   * A gathered thought emits no message but still consumes an id, so a run's boundaries never show
-   * up in the ids of messages around it. Here two events share a `seq` - which `insertBySeq`
-   * permits (see the reconnect test) - and the notice's id has to survive a late arrival that turns
-   * the thought in front of it from a continuation into a run head.
-   */
-  it("does not renumber its neighbours when a late event splits a run", () => {
-    const run = [thought(0, "a"), thought(2, "b"), evt(2, "status", { phase: "compacting", detail: "context compacted" })];
-    const before = eventsToMessages(run, SESSION);
-    expect(before.map(idOf)).toEqual(["s-1:0:0", "s-1:2:1"]);
-
-    const split = [run[0], evt(1, "assistant_text", { text: "aside" }), run[1], run[2]];
-    const after = eventsToMessages(split, SESSION);
-    expect(after.map(idOf)).toEqual(["s-1:0:0", "s-1:1:0", "s-1:2:0", "s-1:2:1"]);
-  });
-
-  /**
-   * `structured` is tested for presence, not for being a boolean: a version-skewed one still means
-   * "this session is degraded", and a notice that renders oddly beats a notice that vanishes.
-   */
-  it("keeps a thinking status out of the block whatever shape structured arrives in", () => {
-    const messages = eventsToMessages([evt(0, "status", { phase: "thinking", detail: "x", structured: "false" })], SESSION);
-    // Not a thinking block. `structureRow` narrows a non-boolean `structured` away, so this lands
-    // on the ordinary status path: `thinking` has no label, so it draws its own phase with the
-    // detail behind the disclosure. A visibly odd row beats a silently swallowed notice.
-    expect(logOf(messages[0])).toMatchObject({ kind: "status", lines: [], phase: "thinking", body: "x" });
-  });
-
-  it("leaves a thinking status with something behind it as a plain log row", () => {
-    // A non-string fails `thinkingPiece`, so it does not join the block - but it is a payload a
-    // reader can see, so it is kept rather than swallowed by the phase name. `info`, by the
-    // unlisted-with-a-detail fallback, so it is drawn at the default level.
-    const messages = eventsToMessages([evt(0, "status", { phase: "thinking", detail: { blocks: 2 } })], SESSION);
-    expect(logOf(messages[0])).toMatchObject({ level: "info", phase: "thinking", body: '{\n  "blocks": 2\n}' });
-  });
-
-  /**
-   * The old `saysOnlyItsName` rule, still doing its job - as a *level* now rather than as a
-   * suppression.
-   *
-   * The phase says reasoning happened and the frame says nothing about it. It used to render as
-   * `[status] thinking`, which is the same empty row as `[status] init` wearing a better name, and
-   * `detail: "   "` is that row with a field that only makes it look occupied. Both now fall to
-   * `debug` by the unlisted-and-bare fallback, so neither appears at the default level - and unlike
-   * the old rule, both are still *reachable* by lowering it.
-   */
-  it("withholds a thinking status with nothing behind it, or nothing but spaces", () => {
-    expect(eventsToMessages([evt(0, "status", { phase: "thinking" })], SESSION)).toEqual([]);
-    expect(eventsToMessages([evt(0, "status", { phase: "thinking", detail: "   " })], SESSION)).toEqual([]);
-    // Reachable rather than gone, which is the difference from the rule this replaced.
-    expect(eventsToMessages([evt(0, "status", { phase: "thinking" })], SESSION, "debug")).toHaveLength(1);
-  });
-
-  /**
-   * The boundary survives the row being suppressed.
-   *
-   * Reasoning resumed after the agent did something is a second thought, and the event that closed
-   * the first is now one that draws nothing. The close happens on the *event* - `thinkingRun` is
-   * cleared before the switch that decides what to emit - so this pins that the suppression did not
-   * quietly move it into the emit.
-   */
-  it("still closes a run on a status it draws nothing for", () => {
-    const messages = eventsToMessages(
-      [thought(0, "before"), evt(1, "status", { phase: "hook_started" }), thought(2, "after")],
-      SESSION,
-    );
-    const thinking = messages.filter((m) => firstPart(m).type === DATA_PART.thinking);
-    expect(thinking.map((m) => firstPart(m).data.segments)).toEqual([["before"], ["after"]]);
+describe("reasoning in the transcript", () => {
+  it("keeps all reasoning phases out of scrollback, even at trace level", () => {
+    const events = [
+      evt(0, "status", { phase: "thinking_tokens", detail: "1024 tokens" }),
+      thought(1, "considering both choices"),
+      evt(2, "agent_thought_chunk", { text: "more reasoning" }),
+      evt(3, "status", { phase: "thinking", detail: { blocks: 2 } }),
+      evt(4, "status", { phase: "responding" }),
+    ];
+    expect(eventsToMessages(events, SESSION, "trace")).toEqual([]);
   });
 });
 
@@ -2088,17 +1891,6 @@ describe("createMessageMemo", () => {
    * last time must still read the way the caches keyed on it think it does. `toEqual` against a
    * cold conversion cannot see either failure, because a leaked alias equals the fresh value.
    */
-  it("replaces the object of a growing thinking run without disturbing the old one", () => {
-    const convert = createMessageMemo();
-    const events = [evt(0, "user_message", { userId: "u-1", name: "Ada", text: "why?" }), thought(1, "because")];
-    const before = convert(events, SESSION);
-    const after = convert(append(events, thought(2, "and also")), SESSION);
-
-    expect(after[1]).not.toBe(before[1]);
-    expect(firstPart(after[1]!).data.segments).toEqual(["because", "and also"]);
-    expect(firstPart(before[1]!).data.segments).toEqual(["because"]);
-    expect(after[0]).toBe(before[0]);
-  });
 
   /** Reuse is an optimization, never a semantic: the result must equal a cold conversion. */
   it("returns exactly what a cold eventsToMessages would, for every step of a stream", () => {
@@ -2161,7 +1953,7 @@ it("keeps native settings metadata out of the conversation rows", () => {
     evt(3, "assistant_text", { text: "Done." }),
   ], SESSION);
   expect(messages).toHaveLength(2);
-  expect(parts(messages[1]!)).toEqual([{ type: "text", text: "Done." }]);
+  expect(parts(messages[1]!)).toMatchObject([{ type: "text", text: "Done." }]);
 });
 
 describe("eventsToMessages - the end-of-turn result status", () => {
@@ -2173,7 +1965,7 @@ describe("eventsToMessages - the end-of-turn result status", () => {
     // The parts array, not just its head: a status folded on as a *second* part of the same
     // assistant message would satisfy both a length check on `messages` and a look at `firstPart`.
     expect(messages).toHaveLength(1);
-    expect(parts(messages[0]!)).toEqual([{ type: "text", text: "the answer" }]);
+    expect(parts(messages[0]!)).toMatchObject([{ type: "text", text: "the answer" }]);
   });
 
   it("still draws a degradation notice that happens to arrive on this phase", () => {
@@ -2195,6 +1987,14 @@ describe("eventsToMessages - the end-of-turn result status", () => {
 });
 
 describe("eventsToMessages - the round span on a prompt", () => {
+  it("keeps Codex's recorded failure and duration across a bare completion marker", () => {
+    const [prompt] = eventsToMessages([
+      evt(1, "user_message", { text: "go" }),
+      evt(2, "status", { phase: "turn/completed", detail: { turn: { status: "failed", durationMs: 82_000 } } }),
+      evt(3, "status", { phase: "task_complete" }),
+    ], SESSION);
+    expect(roundOf(prompt)).toMatchObject({ outcome: "failed", durationMs: 82_000 });
+  });
   /** The `round` payload a user message carries, or `undefined`. */
   function roundOf(message: ConverterMessage | AnyMessage | undefined): { startedAt?: string; endedAt?: string; promptIndex?: number } | undefined {
     return (message as AnyMessage | undefined)?.metadata?.custom?.round;

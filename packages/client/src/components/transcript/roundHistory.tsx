@@ -160,7 +160,7 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
   const versions = useRef(new Map<string, string>());
   const visible = useRef(new Set<string>());
   const revision = live.filter((event) => event.event.kind === "user_message" || event.event.kind === "assistant_text" || event.event.kind === "state_update" || (event.event.kind === "status" &&
-    ["result", "task_complete", "turn_complete", "turn_aborted"].includes(String((event.event.data as { phase?: unknown } | undefined)?.phase)))).at(-1)?.seq;
+    ["result", "task_complete", "turn_complete", "turn/completed", "turn_aborted"].includes(String((event.event.data as { phase?: unknown } | undefined)?.phase)))).at(-1)?.seq;
   const revisionRef = useRef(revision);
   revisionRef.current = revision;
 

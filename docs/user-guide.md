@@ -1353,9 +1353,12 @@ Codex calls wrapped in `exec` show the contained activities, such as file edits 
 with the original script and result available when expanded.
 Polling a running command or sending it input updates the original command line. Open that
 line to see the combined output and final exit code.
+Completed rounds stop animating tool calls even if their final result wasn't recorded. JavaScript
+tools count as commands and show their activity title; expand a row to inspect the script and output.
+Completed Codex rounds use the duration Codex recorded when available.
 Hovering a session row replaces its status dot with the provider's logo. The logo animates
 while that session works; moving away restores the status dot.
-Thinking appears in separate rows during the live turn. Tool group headers describe the work performed.
+Thinking appears only at the bottom of the conversation while the agent is reasoning. It disappears when reasoning stops and is not saved as a transcript row. Tool group headers describe the work performed. New replies reveal progressively; saved replies and reduced motion settings skip the animation.
 Opening a file edit shows a framed diff with its project-relative path and line counts.
 
 #### When a step gets stuck
@@ -1745,11 +1748,9 @@ A machine that runs `claude -p`, Agent SDK jobs or `codex exec` (an agent review
 script) writes a transcript for every run, and CADRE would mirror each one. So those are **hidden by
 default**: CADRE reads which program started each conversation from the transcript itself, and
 leaves the non-interactive ones out of the session list, search results and the **Import projects**
-list. The foot of the list says how many it left out ("3 from scripts and agents
-hidden"); click it to list them, or switch on **Show sessions started by scripts and agents** under
-**Settings → Appearance**. Sessions CADRE started, sessions you take over, and sessions CADRE cannot
-classify are always shown, and a session you open while they are shown stays listed after you
-switch the setting off again.
+list. Open **Switch machine** and turn on **Show sessions started by scripts and agents** to see
+them. Sessions CADRE started, sessions you take over, and sessions CADRE cannot classify remain
+listed. Hiding automated sessions does not close their open tabs.
 
 Hovering a session in the list shows what started it (for example *Started from: Codex CLI (exec)*
 or *Started in CADRE by Ann*), when it began, and when it was last active. Move into the panel to

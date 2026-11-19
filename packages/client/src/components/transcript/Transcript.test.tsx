@@ -166,7 +166,7 @@ describe("transcript rendering", () => {
   });
 
   it("renders assistant text and tool calls", () => {
-    mount([evt(0, "assistant_text", { text: "hello world" }), evt(1, "tool_call", { name: "Bash" })]);
+    mount([evt(0, "assistant_text", { text: "hello world" }), evt(1, "tool_call", { name: "Bash" })], {}, true);
     expect(screen.getByText("hello world")).toBeDefined();
     // One quiet line per call (#1029): the verb in words, and no target because the call carried no
     // input. The vendor name stays the handle tests find the call by.
@@ -228,28 +228,6 @@ describe("transcript rendering", () => {
    * conversation it belonged to. The run is one quiet grey aside instead, bounded to three lines -
    * which is what stops it burying anything, now that the arrow that used to is gone.
    */
-  it("gathers a run of thinking into one clamped block", () => {
-    const { container } = mount([
-      evt(0, "status", { phase: "thinking", detail: "weighing two designs" }),
-      evt(1, "status", { phase: "thinking", detail: "the second one is cheaper" }),
-      evt(2, "status", { phase: "thinking", detail: "going with it" }),
-    ], {}, true);
-
-    // One header for the run, saying how much of it there is.
-    expect(screen.getByText("Thinking")).toBeDefined();
-    expect(screen.getByText("3 steps")).toBeDefined();
-    // And no `<details>` at all: the reasoning is on screen rather than behind an arrow.
-    expect(container.querySelectorAll("details")).toHaveLength(0);
-
-    // Bounded, though - `line-clamp-3` is the whole reason this is not the wall of text it replaced,
-    // and it is the one property a stylesheet change could silently drop.
-    const body = container.querySelector("[aria-expanded]")!.nextElementSibling!;
-    expect(body.className).toContain("line-clamp-3");
-    // In order, and not a `[status] thinking` row in sight.
-    expect(body.textContent).toContain("weighing two designs");
-    expect(body.textContent).toContain("going with it");
-    expect(screen.queryByText(/\[status\] thinking/)).toBeNull();
-  });
 
   /**
    * The click is also the whole of the streaming story. `Disclosure` is given no `open` prop here,
@@ -259,17 +237,6 @@ describe("transcript rendering", () => {
    * windowing and announcer tests both record - so what gets pinned is the absence of the attribute
    * React would otherwise be fighting the reader over.
    */
-  it("unclamps the thinking block when its header is clicked, and then owns the state itself", () => {
-    const { container } = mount([evt(0, "status", { phase: "thinking", detail: "weighing two designs" })], {}, true);
-    const header = container.querySelector("[aria-expanded]")!;
-    const body = header.nextElementSibling!;
-    expect(header.getAttribute("aria-expanded")).toBe("false");
-    expect(body.className).toContain("line-clamp-3");
-    fireEvent.click(header);
-    expect(header.getAttribute("aria-expanded")).toBe("true");
-    // The clamp comes off, or the reader clicks and nothing whatsoever happens.
-    expect(body.className).not.toContain("line-clamp-3");
-  });
 
   it("renders a row with no payload as one activity line without a toggle", () => {
     const { container } = mount([evt(0, "status", { phase: "compact_summary" })]);
@@ -553,19 +520,6 @@ describe("transcript rendering", () => {
    * path and the transcript path are indistinguishable on screen instead of drawing the same
    * thought two ways.
    */
-  it("renders a streamed thought as one thinking block rather than one row per chunk", () => {
-    mount([
-      evt(0, "agent_thought_chunk", { text: "two designs, " }),
-      evt(1, "agent_thought_chunk", { text: "and the second is cheaper" }),
-    ], {}, true);
-    expect(screen.getByText(/two designs, and the second is cheaper/)).toBeDefined();
-    // One block, and one *step* inside it. A chunk is a fragment of a thought rather than a thought,
-    // so the header must not offer a step count: "2 steps" would report one sentence as two.
-    expect(screen.queryAllByText("Thinking")).toHaveLength(1);
-    expect(screen.queryAllByText(/steps/)).toHaveLength(0);
-    // And no bare marker survives beside it.
-    expect(screen.queryAllByText(/\[status\] thinking/)).toHaveLength(0);
-  });
 
   /**
    * **The plan draws nothing in the transcript at all** (#1063). The Goals checklist and the

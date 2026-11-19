@@ -166,9 +166,15 @@ function eventMsg(
       // Recurs every turn; would spam the mirror transcript — drop it, matching
       // the app-server normalizer's convention for token-usage notifications.
       return [];
+    case "task_complete":
+    case "turn_aborted": {
+      const ms = payload.duration_ms;
+      return [{ kind: "status", data: { phase: payload.type,
+        ...(typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0 ? { durationMs: ms } : {}),
+      } }];
+    }
     default:
-      // Lifecycle and other event types (task_started, task_complete,
-      // turn_aborted, thread_goal_updated, ...): surface as status, which keeps a
+      // Lifecycle and other event types (task_started, thread_goal_updated, ...): surface as status, which keeps a
       // type this build has never seen visible as a named marker instead of
       // vanishing. A payload with no `type` at all names nothing, so it is not a
       // status — it is a record we failed to read.

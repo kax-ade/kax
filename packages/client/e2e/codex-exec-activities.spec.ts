@@ -8,6 +8,15 @@ for (const width of [1440, 560]) {
     await page.locator('[data-round-header] button[aria-expanded="false"]').click();
     const closedGroups = page.locator('[data-tool-run] > button[data-tool-toggle="false"]');
     while (await closedGroups.count() > 0) await closedGroups.first().click();
+    await expect(page.locator("[data-round-header]")).toContainText("1m 22s");
+    await expect(page.locator("[data-tool-spinner]")).toHaveCount(0);
+    const script = page.locator('[data-tool-call="js"]');
+    await expect(script.locator("[data-tool-activity]")).toHaveText("Reading the test results");
+    await expect(page.locator("[data-tool-run]").filter({ has: script }).locator(":scope > button")).toContainText("Ran 2 commands");
+    await script.locator("button[data-tool-toggle]").click();
+    await expect(script.locator("[data-tool-card]")).toContainText("console.log(results)");
+    await expect(script.locator("[data-tool-result]")).toContainText("16 tests passed");
+    await expect(page.locator('[data-tool-call="exec_command"]').filter({ hasText: "check-detached-process" })).toHaveAttribute("data-tool-state", "finished");
     const rows = page.locator('[data-tool-call="exec"]');
     await expect(rows).toHaveCount(4);
     await expect(page.locator('[data-tool-file-row="src/a.ts"]')).toHaveText(/Edited\s*a\.ts/);

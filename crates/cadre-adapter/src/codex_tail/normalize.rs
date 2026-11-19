@@ -194,10 +194,17 @@ fn event_msg(
             )]
         }
         Some("image_generation_end") => image_generation_end(payload),
+        Some(kind @ ("task_complete" | "turn_aborted")) => {
+            let mut data = json!({ "phase": kind });
+            if let Some(ms) = payload.get("duration_ms").and_then(Value::as_u64) {
+                data["durationMs"] = json!(ms);
+            }
+            vec![NormalizedEvent::new(EventKind::Status, data)]
+        }
         // Recurs every turn; would spam the mirror transcript — drop it, matching the app-server
         // normalizer's convention for token-usage notifications.
         Some("token_count") => Vec::new(),
-        // Lifecycle and other event types (`task_started`, `task_complete`, `turn_aborted`,
+        // Lifecycle and other event types (`task_started`,
         // `thread_goal_updated`, …): surface as status, which keeps a type this build has never
         // seen visible as a named marker instead of vanishing.
         Some(kind) => vec![NormalizedEvent::new(
