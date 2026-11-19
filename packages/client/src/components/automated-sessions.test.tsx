@@ -1,7 +1,5 @@
 /**
- * #977: sessions scripts and agents started are hidden from the list by default, a line at its foot
- * says how many and reveals them, the Settings switch persists the choice, and a session the reader
- * opened stays listed. Its own small file for `mention-badge.test.tsx`'s sharding reason.
+ * Automated sessions use the same filter after restoring a selection and when the machine menu changes it.
  */
 
 import { emptyConfigStore } from "../store/configStore.js";
@@ -16,7 +14,7 @@ import { createSessionStore, settingsFromDocument } from "../store/store.js";
 import { PlatformProvider } from "../platform/context.js";
 import type { Platform } from "../platform/types.js";
 import { ChatList } from "./ChatList.js";
-import { AppearanceSettings } from "./settings/AppearanceSettings.js";
+import { MachineSwitcher } from "./MachineSwitcher.js";
 
 const webPlatform: Platform = {
   kind: "web",
@@ -93,47 +91,48 @@ function renderWith(store: ReturnType<typeof createSessionStore>, node: React.Re
 beforeEach(() => localStorage.clear());
 
 describe("automated sessions in the list", () => {
-  it("hides them by default and says how many, while unclassified sessions stay", () => {
+  it("hides them by default without a footer, while unclassified sessions stay", () => {
     renderWith(seeded(), <ChatList onOpenSession={vi.fn()} />);
     expect(screen.getByText("Fix the transport race")).toBeDefined();
     expect(screen.getByText("Old transcript")).toBeDefined();
     expect(screen.queryByText("Review the sidebar diff")).toBeNull();
-    expect(screen.getByTestId("automated-sessions-toggle").textContent).toBe("1 from scripts and agents hidden");
+    expect(screen.queryByText(/from scripts and agents hidden/)).toBeNull();
   });
 
-  it("reveals them from the foot of the list, and persists the choice", async () => {
+  it("toggles them from Switch machine and persists the choice", async () => {
     const store = seeded();
-    renderWith(store, <ChatList onOpenSession={vi.fn()} />);
-    await userEvent.setup().click(screen.getByTestId("automated-sessions-toggle"));
+    renderWith(store, <><MachineSwitcher /><ChatList onOpenSession={vi.fn()} /></>);
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText("Switch machine"));
+    const toggle = screen.getByRole("menuitemcheckbox", { name: "Show sessions started by scripts and agents" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await user.click(toggle);
     expect(screen.getByText("Review the sidebar diff")).toBeDefined();
-    expect(screen.getByTestId("automated-sessions-toggle").textContent).toBe("Hide 1 from scripts and agents");
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(store.getState().showAutomatedSessions).toBe(true);
     const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
     expect(saved.showAutomatedSessions).toBe(true);
   });
 
-  it("keeps an automated session listed once the reader has opened it", () => {
+  it("hides an automated session even when it is selected", () => {
     const store = seeded();
     renderWith(store, <ChatList onOpenSession={vi.fn()} />);
     act(() => store.getState().setActiveSession("s-agent"));
-    expect(screen.getByText("Review the sidebar diff")).toBeDefined();
-    // Still there after they move on: they chose it.
+    expect(screen.queryByText("Review the sidebar diff")).toBeNull();
     act(() => store.getState().setActiveSession("s-person"));
-    expect(screen.getByText("Review the sidebar diff")).toBeDefined();
-    expect(screen.queryByTestId("automated-sessions-toggle")).toBeNull();
+    expect(screen.queryByText("Review the sidebar diff")).toBeNull();
   });
 
-  /** A restored layout opens a session before its summary arrives; that choice must still count. */
-  it("keeps a session opened before the roster classified it", () => {
+  it("hides a restored session once its automated provenance arrives", () => {
     const store = seeded();
     act(() => store.getState().setActiveSession("s-late"));
     act(() => store.getState().setActiveSession("s-person"));
     store.getState().applyEvent({
       type: "session.list.result",
-      sessions: [session("s-late", "Restored agent run", { spawnSource: "codex-exec", automated: true })],
+      sessions: [session("s-late", "Restored agent run", { spawnSource: "claude-sdk" })],
     });
     renderWith(store, <ChatList onOpenSession={vi.fn()} />);
-    expect(screen.getByText("Restored agent run")).toBeDefined();
+    expect(screen.queryByText("Restored agent run")).toBeNull();
   });
 
   it("never hides a session CADRE tracks, even with an automated transcript", () => {
@@ -147,18 +146,7 @@ describe("automated sessions in the list", () => {
   });
 });
 
-describe("the Settings switch", () => {
-  it("is off by default, and switching it on lists them and survives a restart", async () => {
-    const store = seeded();
-    renderWith(store, <AppearanceSettings />);
-    const toggle = screen.getByRole("switch", { name: "Show sessions started by scripts and agents" });
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    await userEvent.setup().click(toggle);
-    expect(store.getState().showAutomatedSessions).toBe(true);
-    const saved = settingsFromDocument(localStorage.getItem("cadre.settings") ?? undefined);
-    expect(createSessionStore({ settings: saved }).getState().showAutomatedSessions).toBe(true);
-  });
-
+describe("the saved preference", () => {
   it("reads anything but a literal true as hidden", () => {
     for (const value of ["yes", 1, null, "true"]) {
       const settings = settingsFromDocument(JSON.stringify({ showAutomatedSessions: value }));
@@ -166,11 +154,7 @@ describe("the Settings switch", () => {
     }
   });
 
-  /**
-   * Only sessions in folders the list shows count: one in an unclaimed folder nobody imported is not
-   * a row either setting would draw, so counting it offers to reveal nothing. Its subagents neither.
-   */
-  it("does not count automated sessions in a folder the list does not show", async () => {
+  it("does not list sessions from an unclaimed folder just because automated sessions are shown", () => {
     const store = seeded();
     store.getState().applyEvent({
       type: "session.list.result",
@@ -180,25 +164,20 @@ describe("the Settings switch", () => {
       ],
     });
     renderWith(store, <ChatList onOpenSession={vi.fn()} />);
-    expect(screen.getByTestId("automated-sessions-toggle").textContent).toBe("1 from scripts and agents hidden");
-    await userEvent.setup().click(screen.getByTestId("automated-sessions-toggle"));
+    act(() => store.getState().setShowAutomatedSessions(true));
     expect(screen.queryByText("Agent run in a stray folder")).toBeNull();
-    expect(screen.getByTestId("automated-sessions-toggle").textContent).toBe("Hide 1 from scripts and agents");
-    // Once the folder is listed, its run is a row like any other, and counts.
     act(() => store.getState().setAutoRegisterFolders(true));
     act(() => store.getState().keepLocalFolders(["cwd:c:/scratch/loose"]));
     expect(screen.getByText("Agent run in a stray folder")).toBeDefined();
-    expect(screen.getByTestId("automated-sessions-toggle").textContent).toBe("Hide 2 from scripts and agents");
   });
 
-  /** An older client spawned with `machineId: "local"`; the list files those under this machine, so the count does. */
-  it("counts a run stamped with the legacy local machine id", () => {
+  it("hides a run stamped with the legacy local machine id", () => {
     const store = seeded();
     store.getState().applyEvent({
       type: "session.list.result",
       sessions: [session("s-legacy", "Legacy agent run", { spawnSource: "claude-sdk", automated: true, machineId: "local" })],
     });
     renderWith(store, <ChatList onOpenSession={vi.fn()} />);
-    expect(screen.getByTestId("automated-sessions-toggle").textContent).toBe("2 from scripts and agents hidden");
+    expect(screen.queryByText("Legacy agent run")).toBeNull();
   });
 });

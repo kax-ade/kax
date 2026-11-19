@@ -1049,13 +1049,6 @@ export interface SessionState {
    */
   summarySubagents: SummarySubagentsPrefs;
   /**
-   * Automated sessions somebody opened anyway — with the setting briefly on, or from a link or a
-   * restored layout — which stay listed after they switch away, so a session does not vanish from under the reader
-   * who chose it. In memory only: a restart forgets the choice, which returns the list to its
-   * default rather than accumulating exceptions nobody can see.
-   */
-  revealedSessions: ReadonlySet<string>;
-  /**
    * The quietest machinery row a transcript will draw — `error` shows least, `trace` shows all.
    *
    * A conversation's transcript carries two kinds of thing: what was said, and the machinery around
@@ -3361,7 +3354,6 @@ export function createSessionStore(options: {
     summaryCard: initial.summaryCard,
     summaryCardSections: initial.summaryCardSections,
     summarySubagents: initial.summarySubagents,
-    revealedSessions: new Set<string>(),
     layoutMode: initial.layoutMode,
     buddyReferences: new Map<string, BuddyReferenceMemory>(),
     fonts: initial.fonts,
@@ -3666,15 +3658,9 @@ export function createSessionStore(options: {
         && recallSession(s.selectionMemory, s.active, s.activeProjectKey) === sessionId
       ) return;
       const selectionMemory = rememberSession(s.selectionMemory, s.active, s.activeProjectKey, sessionId);
-      // Opening a session is choosing it, so an automated one stays listed after the reader moves on
-      // (#977). Recorded whether or not the roster has classified it yet: a restored layout opens a
-      // session before its summary arrives, and a reveal keyed on the summary would miss exactly
-      // that one. (Raised by an independent review.) Only ids the filter reads, never sent.
-      const reveal = sessionId !== undefined && !s.revealedSessions.has(sessionId);
       set({
         activeSessionId: sessionId,
         selectionMemory,
-        ...(reveal ? { revealedSessions: new Set([...s.revealedSessions, sessionId]) } : {}),
       });
       saveSettings(currentSettings(get));
     },

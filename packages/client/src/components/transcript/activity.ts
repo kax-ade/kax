@@ -224,13 +224,7 @@ function idOf(data: Record<string, unknown>): string | undefined {
  * bounded by the same turn, so the order is free and the agreement is not.
  *
  * With no call in flight, the turn reads as `thinking` when its **newest** event was a thought, and
- * `working` otherwise. Newest rather than "newer than the last tool result", which was the first
- * shape and left the verb stuck: any event that is not a tool result - streamed answer text, a plan,
- * a usage update - closes the reasoning run and empties its text, so a timestamp comparison went on
- * claiming `Thinking` about a run whose words had already been dropped. One flag closing where the
- * run closes keeps the verb and the quote saying the same thing, which is also exactly the rule
- * `convert.ts` folds a thinking *message* with. Neither invents detail: "the agent is busy and has
- * not said what with" is a true statement and the honest one to make.
+ * `working` otherwise. Answer text and tool calls clear the thought, while usage reports leave it alone.
  *
  * The forward pass costs one turn's events however long the session is. The backward one does too
  * whenever an edge exists, and is walked to the start when none does — a mirror, an assistant-only
@@ -283,7 +277,7 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
   const unsettled: { id?: string; data: Record<string, unknown> }[] = [];
   /** Whether the *newest* event of the turn was a thought - see the tail of this function. */
   let thinking = false;
-  /** The open reasoning run's text, accumulated as `convert.ts` accumulates the same run. */
+  /** The current thought, assembled from streamed pieces. */
   let run = "";
   /** See `progressAt` on the result. Read before the subagent skip: their work is progress too. */
   let progressAt = since;
@@ -299,12 +293,10 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
     const kind = event.event.kind;
     const data = dataOf(event);
 
-    // `thinkingPiece` first, and any other event clearing the run: that is exactly the rule
-    // `convert.ts` folds a thinking message with, borrowed rather than restated. Both vendors
-    // arrive here — the SDK streams `agent_thought_chunk` fragments that extend the open step,
-    // and both tails emit a finished `status { phase: "thinking" }` that replaces it.
+    // Usage and repeated running notifications do not change the current work.
+    if (kind === "usage_update" || (kind === "state_update" && data.state === "running")) continue;
     const piece = thinkingPiece(kind, data);
-    if (piece) {
+    if (piece && data.completed !== true) {
       thinking = true;
       run = piece.continues ? run + piece.text : piece.text;
       continue;
@@ -383,6 +375,11 @@ export function sessionActivity(events: readonly SessionEventMsg[]): SessionActi
  * running turn sits below its edge too, but
  * that round reads `running` to `sessionActivity`, and the header only asks this once it does not.
  */
+function isTurnCompletion(phase: unknown): boolean {
+  return phase === "turn_duration" || phase === "away_summary" || phase === "task_complete" ||
+    phase === "turn_aborted" || phase === "turn/completed";
+}
+
 export function lifecycleKnown(events: readonly SessionEventMsg[]): boolean {
   let newerWork = false;
   for (let i = events.length - 1; i >= 0; i -= 1) {
@@ -393,10 +390,11 @@ export function lifecycleKnown(events: readonly SessionEventMsg[]): boolean {
     if (kind === "user_message") return false;
     // Native turn completion records arrive without a CADRE lifecycle edge.
     const phase = kind === "status" ? dataOf(event).phase : undefined;
-    if (!newerWork && (phase === "turn_duration" || phase === "away_summary" || phase === "task_complete" || phase === "turn_aborted")) return true;
+    if (!newerWork && isTurnCompletion(phase)) return true;
     if (kind === "assistant_text" || kind === "tool_call" || kind === "tool_result"
       || kind === "agent_thought_chunk" || kind === "permission_request" || kind === "agent_question"
-      || (kind === "status" && (phase === "thinking" || phase === "task_started"))) newerWork = true;
+      || (kind === "status" && (phase === "thinking" || phase === "task_started" || phase === "turn/started"
+        || phase === "thinking_tokens" || phase === "responding"))) newerWork = true;
   }
   return false;
 }

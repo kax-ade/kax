@@ -256,7 +256,6 @@ describe("tailOwnerIndex", () => {
   it("survives any aside after the answer, not just the always-visible ones", () => {
     expect(tailOwnerIndex([agent("a1", [text("done")]), agent("a2", [log()])])).toBe(0);
     expect(tailOwnerIndex([agent("a1", [text("done")]), agent("a2", [data(DATA_PART.plan, { entries: [] })])])).toBe(0);
-    expect(tailOwnerIndex([agent("a1", [text("done")]), agent("a2", [data(DATA_PART.thinking, { segments: [] })])])).toBe(0);
     // The answer and the aside in one message, in the order the transcript really has them.
     expect(tailOwnerIndex([agent("a1", [text("done"), log()])])).toBe(0);
   });
@@ -381,41 +380,7 @@ describe("planAgentRun", () => {
     ]);
   });
 
-  it("shows interleaved live thinking in order and groups calls once thinking is hidden", () => {
-    const thought = () => data(DATA_PART.thinking, { segments: ["**Planning**"], startedAt: "", endedAt: "" });
-    const parts = [thought(), tool("Bash"), thought(), tool("Bash"), text("done")];
-    expect(planAgentRun(parts, true)).toEqual([
-      { kind: "part", index: 0, visibility: "intermediate" },
-      { kind: "tool-run", indices: [1], tools: ["Bash"] },
-      { kind: "part", index: 2, visibility: "intermediate" },
-      { kind: "tool-run", indices: [3], tools: ["Bash"] },
-      { kind: "part", index: 4, visibility: "tail" },
-    ]);
-    expect(planAgentRun(parts, true, false)).toEqual([
-      { kind: "tool-run", indices: [1, 3], tools: ["Bash"] },
-      { kind: "part", index: 4, visibility: "tail" },
-    ]);
-  });
 
-  it("keeps live thinking after the last call outside the run", () => {
-    const thought = () => data(DATA_PART.thinking, { segments: ["x"], startedAt: "", endedAt: "" });
-    // Followed by the answer: it is about the answer, and drawn on its own.
-    expect(planAgentRun([tool("Bash"), thought(), text("done")], true)).toEqual([
-      { kind: "tool-run", indices: [0], tools: ["Bash"] },
-      { kind: "part", index: 1, visibility: "intermediate" },
-      { kind: "part", index: 2, visibility: "tail" },
-    ]);
-    // At the end of a message still streaming: it is what the agent is thinking now.
-    expect(planAgentRun([tool("Bash"), thought()], false)).toEqual([
-      { kind: "tool-run", indices: [0], tools: ["Bash"] },
-      { kind: "part", index: 1, visibility: "intermediate" },
-    ]);
-    // Thinking with no call after it at all is never a run.
-    expect(planAgentRun([thought(), text("done")], true)).toEqual([
-      { kind: "part", index: 0, visibility: "intermediate" },
-      { kind: "part", index: 1, visibility: "tail" },
-    ]);
-  });
 
   it("keeps an error visible whatever the round is doing", () => {
     expect(planAgentRun([tool("Bash"), log("error", "error"), text("done")], true)).toEqual([
@@ -454,12 +419,12 @@ describe("planAgentRun", () => {
     ]);
   });
 
-  it("treats reasoning, plans and ordinary log rows as work to be folded away", () => {
+  it("treats plans and ordinary log rows as work to be folded away", () => {
     const plan = planAgentRun(
-      [data(DATA_PART.thinking), data(DATA_PART.plan), log("info"), log("debug"), text("done")],
+      [data(DATA_PART.plan), log("info"), log("debug"), text("done")],
       true,
     );
-    expect(plan.slice(0, 4).every((slot) => slot.kind === "part" && slot.visibility === "intermediate")).toBe(true);
+    expect(plan.slice(0, 3).every((slot) => slot.kind === "part" && slot.visibility === "intermediate")).toBe(true);
   });
 
   /**
@@ -697,9 +662,7 @@ describe("rounds over library-normalized messages", () => {
     expect(rounds[0]?.outcome).toBeUndefined();
   });
 
-  it("does not treat reasoning as an always-visible aside", () => {
-    // `thinking` is work. It was the part most likely to be mis-classified, because it is the one
-    // `data-*` type that carries a lot of text and so looks like speech.
+  it("only renders the answer when reasoning preceded it", () => {
     const thread = threadOf([
       evt(1, "user_message", { text: "go" }),
       evt(2, "status", { phase: "thinking", detail: "weighing it up" }),
@@ -707,6 +670,6 @@ describe("rounds over library-normalized messages", () => {
     ]);
     const agent = thread.find((m) => m.role === "assistant");
     const plan = planAgentRun(agent?.content ?? [], true);
-    expect(plan[0]).toEqual({ kind: "part", index: 0, visibility: "intermediate" });
+    expect(plan).toEqual([{ kind: "part", index: 0, visibility: "tail" }]);
   });
 });

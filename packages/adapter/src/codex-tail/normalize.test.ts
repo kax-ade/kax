@@ -5,6 +5,15 @@ import { normalizeCodexRollout } from "./normalize.js";
 // ~/.codex/sessions/2026/.../rollout-*.jsonl (Codex CLI 0.133.0).
 
 describe("normalizeCodexRollout", () => {
+  it("preserves the measured duration of completed and interrupted Codex turns", () => {
+    for (const type of ["task_complete", "turn_aborted"]) {
+      const normalize = (duration_ms: unknown) => normalizeCodexRollout(JSON.stringify({
+        type: "event_msg", payload: { type, duration_ms },
+      }));
+      expect(normalize(82_777)).toEqual([{ kind: "status", data: { phase: type, durationMs: 82_777 } }]);
+      expect(normalize(-1)).toEqual([{ kind: "status", data: { phase: type } }]);
+    }
+  });
   it("maps an agent_message event_msg to assistant_text", () => {
     const line = JSON.stringify({
       timestamp: "2026-06-08T13:17:48.612Z",
