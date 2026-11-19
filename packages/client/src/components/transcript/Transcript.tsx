@@ -985,7 +985,7 @@ function AssistantMessage() {
               // The round's latest group: its message is the round's last, and nothing follows it in it.
               latest={position === lastSlot && id === lastMessageId}
             >
-              {slot.members.map((index) => (
+              {slot.indices.map((index) => (
                 <AssistantPart key={index} part={content[index]} partIndex={index} />
               ))}
             </ToolRun>

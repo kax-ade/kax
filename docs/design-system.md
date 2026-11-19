@@ -195,8 +195,9 @@ line, "Ran N commands" (or "Used N tools" when they are mixed). The components a
 - **A failure colours its exit code, not the row.** The icon, verb, target, output and card border
   of a failed call look the same as a successful call's. Only the exit code on the line and in the
   footer (and a group's "some failed") is `destructive`; these labels appear on hover.
-- **Tool group headers describe the calls.** Reasoning appears only while the round is live,
-  in three-line Thinking blocks that can expand. Reasoning between calls does not break a group.
+- **Tool group headers describe the calls.** While the round is live, reasoning appears in its own
+  expandable three-line Thinking blocks in transcript order. Once the round ends, the Thinking
+  blocks disappear and the surrounding calls group together.
 - **Wrap everything in the card; never scroll sideways.** Blocks use `whitespace-pre-wrap` with
   `[overflow-wrap:anywhere]`. `e2e/tool-row-wrap.spec.ts` checks `scrollWidth <= clientWidth`.
 - **Nothing in the card scrolls; the transcript does.** A nested scroll box catches the wheel and
