@@ -4,7 +4,7 @@ import { useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import { useT } from "../i18n/index.js";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
+  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "./ui/dropdown-menu.js";
 import { NewWorkspaceDialog } from "./OrgDialogs.js";
@@ -87,6 +87,8 @@ export function MachineSwitcherView({
   const connection = useSessionState((s) => s.connection);
   const snapshotTakenAt = useSessionState((s) => s.snapshotTakenAt);
   const org = useSessionState((s) => s.org);
+  const showAutomated = useSessionState((s) => s.showAutomatedSessions);
+  const setShowAutomated = useSessionState((s) => s.setShowAutomatedSessions);
   const workspace = useActiveWorkspace();
   const view = useMachineSessionView(active?.machineId ?? "");
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -233,6 +235,9 @@ export function MachineSwitcherView({
               </>
             ) : null}
             <DropdownMenuSeparator />
+            <DropdownMenuCheckboxItem checked={showAutomated} onCheckedChange={setShowAutomated} closeOnClick={false}>
+              <span className="min-w-0 whitespace-normal">{t("settings.appearance.showAutomated")}</span>
+            </DropdownMenuCheckboxItem>
             <DropdownMenuItem aria-label={t("project.projectSwitcher.workspaceSettingsAria")} onSelect={() => openWorkspacePage("settings")}>
               <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
               <span className="text-sm">{t("project.projectSwitcher.workspaceSettings")}</span>

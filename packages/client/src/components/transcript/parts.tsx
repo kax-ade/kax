@@ -1,7 +1,8 @@
 import { FOCUS_RING } from "../ui/focus.js";
 import { ReplyCommandProvider } from "./replyCommands.js";
 import { useRoundState } from "./Round.js";
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useContext, useId, useMemo, useState, type ReactNode } from "react";
+import { ResponseRevealContext } from "./responseReveal.js";
 import { useAuiState } from "@cadre/assistant-ui-base";
 import { Bug, ChevronDown, CircleAlert, FileText, Info, ScrollText, TriangleAlert, type LucideIcon } from "lucide-react";
 import type {
@@ -31,7 +32,6 @@ import {
   type LogLine,
   type CadrePlanData,
   type CadreSentPayload,
-  type CadreThinkingData,
   type CadreTimeDividerData,
 } from "./convert.js";
 import { type LogLevel } from "./levels.js";
@@ -314,10 +314,11 @@ function Disclosure({
  * elements would otherwise paint as blank lines. The box was setting a property its only child
  * un-set.
  */
-export function TranscriptText({ text, partIndex }: { text: string; partIndex?: number | undefined }) {
+export function TranscriptText({ text, partIndex, sourceSeq }: { text: string; partIndex?: number | undefined; sourceSeq?: number | undefined }) {
   const messageId = useAuiState((state) => state.message.id);
+  const reveal = useContext(ResponseRevealContext);
   const { running, settled } = useRoundState();
-  return <div data-turn="assistant" className={cn(MEASURE, "min-w-0 break-words px-1 text-sm leading-relaxed text-foreground")}>
+  return <div data-turn="assistant" data-response-reveal={sourceSeq !== undefined && reveal.has(sourceSeq) ? "" : undefined} className={cn(MEASURE, "min-w-0 break-words px-1 text-sm leading-relaxed text-foreground")}>
     <ReplyCommandProvider messageId={messageId} part={partIndex ?? -1} settled={partIndex !== undefined && settled === true && !running}>
       <MarkdownContent text={text} />
     </ReplyCommandProvider>
@@ -1016,111 +1017,6 @@ const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
 };
 
 /**
- * How much reasoning this is, said beside the header rather than instead of it.
- *
- * The step count and the elapsed seconds and nothing else. This used to lead with the words
- * "Thinking process" and deliberately show no preview of the text; the text is now on screen under
- * it, so the header is a translated word (`session.transcript.thinking`) and this is only the scale
- * of what is under it. Seconds are omitted below one rather than rendered as `0s`, since a run that
- * arrived in one batch has no duration to report - and a span that comes out negative, which an
- * out-of-order insert can produce, is dropped for the same reason rather than printed.
- */
-function thinkingMeta({ segments, startedAt, endedAt }: CadreThinkingData): string | undefined {
-  const bits: string[] = [];
-  if (segments.length > 1) bits.push(`${segments.length} steps`);
-  const seconds = Math.round((Date.parse(endedAt) - Date.parse(startedAt)) / 1000);
-  if (Number.isFinite(seconds) && seconds >= 1) bits.push(`${seconds}s`);
-  return bits.length === 0 ? undefined : bits.join(" · ");
-}
-
-/**
- * A run of a model's thinking, as three lines of quiet grey text.
- *
- * The converter gathers contiguous `status { phase: "thinking" }` events and `agent_thought_chunk`
- * fragments into a single message (see `CadreThinkingData`) because assistant-ui renders per
- * message; this draws that run the way Claude Code does - a `✻ Thinking` header, and the reasoning
- * itself underneath in muted text.
- *
- * **The bound is three lines now, not an arrow.** This was a `<details>` showing a step count and no
- * preview at all, on the argument that a slice of the wall is still wall. That argument was wrong
- * about which wall: a dozen `[status] thinking …` rows is the thing worth preventing, and
- * `line-clamp-3` prevents it just as completely while letting the reader see what the model was
- * actually working on. The cost is stated rather than hidden: a long run now occupies three lines
- * where it occupied one, and reaching the rest is a click either way.
- *
- * **In the agent's column, not the centred one.** Every other quiet row goes through `Meta`, which
- * centres a narrow column between the turns - and that is right for `[status] session started`,
- * which is an aside *about* the session. Reasoning is not an aside: it is the agent's own turn, one
- * beat before the answer, and Claude Code puts it flush left where the answer will appear. Centred,
- * it read as a caption floating in the middle of an otherwise left-aligned transcript. So this
- * borrows the tool block's geometry instead — {@link BAND_MEASURE}, which since #1094 is the
- * paragraph's own edge rather than an indent under it — and skips the fill, because thought is not
- * machinery. The `✻` therefore lines up with the first letter of the answer it precedes.
- *
- * Collapsed by default, and `useState` rather than an `open` computed from the content, for the
- * reason `Disclosure` documents: a run that is still growing would otherwise snap shut under a
- * reader who had opened it, at whatever token crossed the threshold.
- */
-/**
- * The thoughts a reader has opened, by identity, so an opened thought stays open when it moves.
- *
- * A thought can change parent as a turn streams in: it is drawn on its own until a tool call arrives
- * after it, and then it is drawn inside that call's run, because the run's header shows it (#1029).
- * Moving between parents remounts the component, and a `useState` alone would snap an opened thought
- * shut under the reader. Keyed on where the thought started and how it began, which is what identifies
- * one; a module-level set rather than the persisted round memory, because this is a transient reading
- * aid and not a preference worth storing.
- */
-const OPENED_THOUGHTS = new Set<string>();
-
-function thoughtKey({ segments, startedAt }: CadreThinkingData): string {
-  return `${startedAt}\u0000${(segments[0] ?? "").slice(0, 80)}`;
-}
-
-const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => {
-  const t = useT();
-  const key = thoughtKey(data);
-  const [open, setOpenState] = useState(() => OPENED_THOUGHTS.has(key));
-  const setOpen = (next: (was: boolean) => boolean): void =>
-    setOpenState((was) => {
-      const value = next(was);
-      if (value) OPENED_THOUGHTS.add(key);
-      else OPENED_THOUGHTS.delete(key);
-      return value;
-    });
-  const meta = thinkingMeta(data);
-  // `aria-expanded` on a button that controls nothing nameable is half a statement: the clamp is
-  // visual only, so the body is in the tree either way and a reader hearing "collapsed" needs to be
-  // able to find what that refers to. `useId` rather than the message id, which this part is not given.
-  const bodyId = useId();
-  return (
-    <div
-      className={cn(
-        BAND_MEASURE,
-        // The declarations `Meta` used to supply, now that this no longer goes through it. `px-1`
-        // matches the paragraph's wrapper, so the `✻` sits on the prose's own left edge (#1094).
-        "px-1 whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground",
-      )}
-    >
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={bodyId}
-        className={`flex w-full items-center gap-1.5 rounded-sm text-left hover:text-foreground ${FOCUS_RING_ROW}`}
-        onClick={() => setOpen((was) => !was)}
-      >
-        <span aria-hidden>{"✻"}</span>
-        <span className="font-medium">{t("session.transcript.thinking")}</span>
-        {meta === undefined ? null : <span className="text-muted-foreground">{meta}</span>}
-      </button>
-      {/* `line-clamp-3` is what bounds it, and it has to come off when the reader expands, or the
-          clamp keeps winning over the taller content. */}
-      <div id={bodyId} className={cn("mt-0.5", open ? undefined : "line-clamp-3")}>{data.segments.join("\n\n")}</div>
-    </div>
-  );
-};
-
-/**
  * The agent's plan draws **nothing** in the transcript (#1063).
  *
  * The goals live in the Summary card only — the owner's words were "remove the frame of subagents
@@ -1261,7 +1157,6 @@ const TimeDividerPart: DataMessagePartComponent<CadreTimeDividerData> = ({ data 
  */
 export const DATA_COMPONENTS: Record<string, DataMessagePartComponent> = {
   [partName(DATA_PART.log)]: LogPart as DataMessagePartComponent,
-  [partName(DATA_PART.thinking)]: ThinkingPart as DataMessagePartComponent,
   [partName(DATA_PART.timeDivider)]: TimeDividerPart as DataMessagePartComponent,
   [partName(DATA_PART.plan)]: PlanPart as DataMessagePartComponent,
 };
@@ -1339,7 +1234,10 @@ type RawPart = {
 export function AssistantPart({ part, partIndex }: { part: unknown; partIndex?: number | undefined }): ReactNode {
   const raw = (part ?? {}) as RawPart;
   const type = typeof raw.type === "string" ? raw.type : "";
-  if (type === "text") return <TextPart text={typeof raw.text === "string" ? raw.text : ""} partIndex={partIndex} />;
+  if (type === "text") {
+    const seq = (raw.providerMetadata as { cadre?: { sourceSeq?: number } } | undefined)?.cadre?.sourceSeq;
+    return <TextPart text={typeof raw.text === "string" ? raw.text : ""} partIndex={partIndex} sourceSeq={seq} />;
+  }
   if (type === "tool-call") {
     return (
       <ToolCallPart

@@ -287,39 +287,6 @@ test.describe("the tool row's left edge", () => {
    * `ThinkingPart` borrowed the same geometry, and it is the one band row whose first child is a
    * glyph rather than an icon — so it is the closest thing here to the paragraph's own text.
    */
-  test("puts the thinking header's mark on the prose's edge", async ({ page }) => {
-    await gotoScenario(page, "tool-rows-thinking-claude");
-    const measured = await page.evaluate(() => {
-      const view = document.querySelector("[data-transcript-viewport]")!;
-      const column = view.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(view).paddingLeft);
-      const glyph = (root: Element) => {
-        const iterator = document.createNodeIterator(root, NodeFilter.SHOW_TEXT);
-        for (let node = iterator.nextNode(); node !== null; node = iterator.nextNode()) {
-          if ((node.textContent ?? "").trim().length > 0) {
-            const range = document.createRange();
-            range.selectNodeContents(node);
-            return Math.round((range.getBoundingClientRect().left - column) * 10) / 10;
-          }
-        }
-        return null;
-      };
-      const round = [...document.querySelectorAll("[data-round]")].find(
-        (r) => r.querySelector('[data-turn="assistant"] p') !== null,
-      );
-      if (round === undefined) return null;
-      const header = [...document.querySelectorAll("button[aria-controls]")].find(
-        (button) => button.textContent?.includes("Thinking") === true,
-      );
-      return {
-        prose: glyph(round.querySelector('[data-turn="assistant"] p')!),
-        thinking: header === undefined ? null : glyph(header),
-      };
-    });
-    expect(measured).not.toBeNull();
-    expect(measured!.prose).not.toBeNull();
-    expect(measured!.thinking).not.toBeNull();
-    expect(Math.abs(measured!.thinking! - measured!.prose!)).toBeLessThanOrEqual(2);
-  });
 
   /**
    * **Nothing else in the column moved.**

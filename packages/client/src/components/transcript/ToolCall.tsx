@@ -33,6 +33,7 @@ import { codexExecCalls, codexExecResults, mergeCodexPollResults } from "./codex
 import { codexExecOperations, commandMetadata } from "./codexCommands.js";
 import { useToolRowExtensions, type ToolCallView } from "./toolRowSlots.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
+import { useRoundState } from "./Round.js";
 import { partAttachments } from "./turnImages.js";
 import { FileToolCall } from "../diff/FileToolCall.js";
 import { editsOfToolCall, isEditToolName } from "../../diff/fileEdits.js";
@@ -136,6 +137,7 @@ function ToolCallRow({
   batchOutput,
 }: ToolCallProps & { sharedOutput?: boolean; batchInput?: string; batchOutput?: ReturnType<typeof toolOutcome> }) {
   const t = useT();
+  const round = useRoundState();
   const [open, setOpen] = useState(false);
   const anchor = useAnchoredToggle<HTMLButtonElement>();
   const orphan = isOrphan(providerMetadata) && toolName === UNKNOWN_TOOL_NAME;
@@ -146,7 +148,9 @@ function ToolCallRow({
     () => toolOutcome(description.activities ? "other" : description.kind, result, isError, providerMetadata),
     [description, result, isError, providerMetadata],
   );
-  const { running, failed, exitCode, durationMs, output } = outcome;
+  const { failed, exitCode, durationMs, output } = outcome;
+  const unresolved = outcome.running && round.settled === true && !round.running;
+  const running = outcome.running && !unresolved;
 
   const attachments = useMemo(() => partAttachments(providerMetadata), [providerMetadata]);
   const view: ToolCallView = useMemo(
@@ -192,11 +196,11 @@ function ToolCallRow({
   const duration = running ? undefined : formatDuration(durationMs);
   const status = running
     ? t("session.transcript.toolRunning")
-    : sharedOutput ? t("session.tool.finished") : failed
+    : sharedOutput || unresolved ? t("session.tool.finished") : failed
       ? t("session.transcript.toolFailed")
       : t("session.transcript.toolOk");
   const failure = failed ? (exitCode !== undefined ? t("session.tool.exitCode", { code: exitCode }) : t("session.tool.failed")) : undefined;
-  const state = running ? "running" : sharedOutput ? "finished" : failed ? "failed" : "ok";
+  const state = running ? "running" : sharedOutput || unresolved ? "finished" : failed ? "failed" : "ok";
 
   const headerActions = extensions.filter((extension) => extension.HeaderActions !== undefined);
 
@@ -206,12 +210,12 @@ function ToolCallRow({
       {activities.map((activity, index) => (
         <span key={index} data-tool-activity-row className="flex w-full min-w-0 items-center gap-1.5">
           <KindIcon kind={activity.kind} running={running && index === 0} />
-          <span data-tool-activity={activity.kind} className="shrink-0 text-foreground/80">
-            {open && activity.verb === "ran"
+          <span data-tool-activity={activity.kind} className={cn("text-foreground/80", activity.title ? "min-w-0 truncate" : "shrink-0")}>
+            {activity.title ?? (open && activity.verb === "ran" && !activity.script
               ? t(running ? "session.tool.runningCommand" : duration ? "session.tool.ranCommandIn" : "session.tool.ranCommand", { duration })
-              : t(`session.tool.${running ? "verbRunning" : "verb"}.${activity.verb}` as MessageKey)}
+              : t(`session.tool.${running ? "verbRunning" : "verb"}.${activity.verb}` as MessageKey))}
           </span>
-          {headerTarget(activity) === undefined || (open && activity.verb === "ran") ? null : (
+          {headerTarget(activity) === undefined || (open && activity.verb === "ran" && !activity.script) ? null : (
             activity.filePath === undefined ? <span data-tool-target className="min-w-0 truncate">{headerTarget(activity)}</span>
               : <FilePathTooltip label={activity.filePath} anchorClassName="min-w-0"><span data-tool-target className="truncate">{headerTarget(activity)}</span></FilePathTooltip>
           )}
@@ -220,7 +224,7 @@ function ToolCallRow({
             {failure === undefined ? null : (
               <span data-tool-failed className="shrink-0 text-destructive opacity-0 group-hover/tool-toggle:opacity-100">{failure}</span>
             )}
-            {duration === undefined || (open && activity.verb === "ran") ? null : (
+            {duration === undefined || (open && activity.verb === "ran" && !activity.script) ? null : (
               <span className="shrink-0 text-2xs tabular-nums opacity-70">{duration}</span>
             )}
             {!hasBody ? null : <ChevronDown role="presentation" data-tool-chevron className={cn("h-3.5 w-3.5 shrink-0 opacity-0 transition-transform group-hover/tool-toggle:opacity-60 motion-reduce:transition-none", open ? undefined : "-rotate-90")} />}
@@ -276,7 +280,7 @@ function ToolCallRow({
           className="group/tool-card mb-1.5 mt-1 min-w-0 overflow-hidden rounded-md border border-border bg-muted/40"
         >
           <div className="flex min-w-0 items-baseline gap-2 px-3 pt-2 text-2xs text-muted-foreground">
-            <span className="shrink-0 font-medium">{description.kind === "shell" && !description.activities ? t("session.tool.shell") : toolName}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere] font-medium">{description.kind === "shell" && !description.activities && !description.script ? t("session.tool.shell") : toolName}</span>
             {fileRef === undefined ? null : (
               <span className="min-w-0 font-mono [overflow-wrap:anywhere]">
                 {/* The tool's own `file_path`, so this is the file the call acted on and not a
@@ -306,8 +310,8 @@ function ToolCallRow({
               {batchOutput.output.length === 0 ? null : <CappedBlock text={batchOutput.output} linked className="text-muted-foreground" />}
               {batchOutput.failed ? <span className="text-destructive opacity-0 group-hover/tool-card:opacity-100">{t("session.tool.failed")}</span> : null}
             </div>}
-            {output.length === 0 && (running || batchOutput !== undefined) ? null : <section data-tool-result className="space-y-2 border-t border-border/60 pt-2">
-              <h4 className="font-sans text-2xs font-medium text-muted-foreground">{t(description.kind === "shell" ? "session.tool.cliOutput" : "session.tool.output")}</h4>
+            {output.length === 0 && (running || unresolved || batchOutput !== undefined) ? null : <section data-tool-result className="space-y-2 border-t border-border/60 pt-2">
+              <h4 className="font-sans text-2xs font-medium text-muted-foreground">{t(description.kind === "shell" && !description.script ? "session.tool.cliOutput" : "session.tool.output")}</h4>
               {output.length > 0 ? <CappedBlock text={output} linked className="text-muted-foreground" />
                 : <p className="font-sans italic text-muted-foreground">{t(sharedOutput ? "session.tool.sharedOutput" : "session.tool.noOutput")}</p>}
             </section>}

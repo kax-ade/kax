@@ -42,6 +42,7 @@ import {
 } from "../composer-chrome.js";
 import { createMessageMemo, type ConverterMessage } from "./convert.js";
 import { DEFAULT_LOG_LEVEL, type LogLevel } from "./levels.js";
+import { ResponseRevealContext, useResponseReveal } from "./responseReveal.js";
 import { AssistantPart, USER_PART_COMPONENTS, resolveUserTurn, useUserTurn, type CadrePluginOrigin } from "./parts.js";
 import { RoundBlock, useRoundState } from "./Round.js";
 import { RoundNav } from "./RoundNav.js";
@@ -512,6 +513,7 @@ export function TranscriptRuntimeProvider({
   logLevel = DEFAULT_LOG_LEVEL,
   roundHistory,
   responseIdentity = EMPTY_IDENTITY,
+  liveReplies,
   evidenceBinding,
   children,
 }: {
@@ -519,6 +521,7 @@ export function TranscriptRuntimeProvider({
   evidenceBinding?: TranscriptEvidenceBinding | undefined;
   roundHistory?: RoundHistoryState | undefined;
   responseIdentity?: ResponseIdentity | undefined;
+  liveReplies?: { key: string; events: readonly SessionEventMsg[]; lastSeq: number } | undefined;
   sessionId: string;
   /** Omitted for a read-only transcript (archives, and any view with no controller). */
   onSend?: ((text: string, reviewable?: boolean) => void) | undefined;
@@ -593,6 +596,7 @@ export function TranscriptRuntimeProvider({
   // Per transcript, and never a module constant: the memo holds the previous conversion, so two
   // transcripts sharing one would each throw away the other's identities on every event.
   const convert = useMemo(() => createMessageMemo(), []);
+  const responseReveal = useResponseReveal(liveReplies?.key ?? sessionId, liveReplies?.events, liveReplies?.lastSeq ?? -1);
   const identityContext = useMemo(() => ({ identities: responseIdentities(events, responseIdentity), fallback: responseIdentity }), [events, responseIdentity]);
   // Whole-array, always: tool pairing, orphan detection and id uniqueness all need to see every
   // event (see `convert.ts`), and a window over the *events* would turn a result whose call sits
@@ -892,6 +896,7 @@ export function TranscriptRuntimeProvider({
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
+      <ResponseRevealContext.Provider value={responseReveal}>
       <ResponseIdentityContext.Provider value={identityContext}>
       <RoundHistoryContext.Provider value={roundHistory}>
       <WindowContext.Provider value={liveWindow}>
@@ -914,6 +919,7 @@ export function TranscriptRuntimeProvider({
       </WindowContext.Provider>
       </RoundHistoryContext.Provider>
       </ResponseIdentityContext.Provider>
+      </ResponseRevealContext.Provider>
     </AssistantRuntimeProvider>
   );
 }
@@ -930,7 +936,7 @@ function AssistantMessage() {
   const tr = useT();
   const id = useAuiState(selectMessageId);
   const content = useAuiState(selectMessageContent);
-  const { expanded, tailMessageId, closingMessageId, lastMessageId, details, running } = useRoundState();
+  const { expanded, tailMessageId, closingMessageId, lastMessageId, details } = useRoundState();
   const { sessionId } = useContext(WindowContext);
 
   /*
@@ -939,8 +945,8 @@ function AssistantMessage() {
     nothing owns one - see `tailOwnerIndex`.
   */
   const slots = useMemo(
-    () => planAgentRun(content, tailMessageId !== undefined && id === tailMessageId, running),
-    [content, id, running, tailMessageId],
+    () => planAgentRun(content, tailMessageId !== undefined && id === tailMessageId),
+    [content, id, tailMessageId],
   );
 
   /*
@@ -1473,7 +1479,7 @@ function WindowedMessages({
     history.advance();
     // `advance` is synchronous today, but keep a failed or no-op page from stranding the gate.
     laterTimer.current = setTimeout(releaseLaterLoad, 2_000);
-  }, [releaseLaterLoad]);
+  }, [onLaterLoadingChange, releaseLaterLoad]);
   useEffect(() => {
     // The page is mounted synchronously; hide the status once its first event changes, but keep the
     // gate armed until the reader leaves and reaches the new edge again.

@@ -1,8 +1,8 @@
 import { sessionPinKey } from "../store/sessionPins.js";
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
-import { Archive, ArchiveRestore, Bot, Folder, Globe, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Plus } from "lucide-react";
+import { Archive, ArchiveRestore, Folder, Globe, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Plus } from "lucide-react";
 import { redactEndpoint, type SessionSummary } from "@cadre/protocol";
 import { VENDOR_LABELS } from "./machine/sections.js";
 import { SessionProviderIcon } from "./ProviderIcon.js";
@@ -33,10 +33,7 @@ import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
 import { Tooltip } from "./ui/tooltip.js";
 import { CARD_EXEMPT, onCardExemptControl, useCardClickPause, useSoleHoverCard } from "./hoverCard.js";
 import { truncateForTooltip } from "../lib/tooltip.js";
-import { useAutomatedFilter } from "./use-automated-filter.js";
 import { SessionProvenance } from "./SessionProvenance.js";
-import { isAutomatedSession, isListedRow, partitionAutomated } from "../store/automated.js";
-import { filedMachineId } from "./machine-overview.js";
 import { rowStatus } from "../store/sessionStatus.js";
 
 const STATUS: Record<string, string> = {
@@ -95,7 +92,7 @@ export function ChatList({
   const now = useClock();
   const { machine, groups, pinnedSessions: pinnedRows, naming, heldCount, archivedCount } = useSidebarTree(now);
   // For the first-run advice below, which asks about *projects* rather than about this machine.
-  const { entries, unlistedSessions } = useChatListModel();
+  const { entries } = useChatListModel();
   const view = useMachineSessionView(machine?.machineId ?? "");
   const drafts = useSessionState((s) => s.drafts);
   const setDraft = useSessionState((s) => s.setDraft);
@@ -120,29 +117,6 @@ export function ChatList({
    * first-run user to add a project they may well already have.
    */
   const connection = useSessionState((s) => s.connection);
-  /*
-    Sessions scripts and agents started on this machine (#977): how many the list is leaving out, or
-    - once shown - how many it is showing, so the foot can offer the other state. Counted here, per
-    machine, because the list under it is one machine's; the model's own count spans every machine.
-    Only sessions in folders the list shows (`unlistedSessions`): one in a folder it does not list is
-    not a row either setting would draw, so counting it offers to reveal nothing.
-  */
-  const automated = useAutomatedFilter();
-  const allSessions = useSessionState((s) => s.sessions);
-  const roster = useSessionState((s) => s.machines);
-  const showAutomated = useSessionState((s) => s.showAutomatedSessions);
-  const setShowAutomated = useSessionState((s) => s.setShowAutomatedSessions);
-  const automatedCount = useMemo(() => {
-    if (machine === undefined) return 0;
-    const rosterList = [...roster.values()];
-    const mine = [...allSessions.values()].filter((s) =>
-      // Filed as the list files it, so a `local`-stamped session of this machine counts here.
-      filedMachineId(rosterList, s.machineId) === machine.machineId && s.done !== true && !unlistedSessions.has(s.sessionId));
-    if (!showAutomated) return partitionAutomated(mine, automated).hidden;
-    const byId = new Map(mine.map((s) => [s.sessionId, s]));
-    return mine.filter((s) => isListedRow(s, byId) && isAutomatedSession(s)).length;
-  }, [allSessions, roster, machine, automated, showAutomated, unlistedSessions]);
-
   /*
     The editor area shows one thing, so the sidebar highlights one row. When that thing is a draft
     the session marker is deliberately left alone -- clearing it would delete this machine's
@@ -334,7 +308,7 @@ export function ChatList({
         {/* And not with no entry at all, where the hint above has already said there is no project:
             "no sessions in this project" under "no projects yet" names a project that is not there.
             Since #944 that is how every fresh local workspace starts. */}
-        {groups.length === 0 && entries.length > 0 && heldCount === 0 && archivedCount === 0 && automatedCount === 0 && !naming && connection === "connected" && machine !== undefined ? (
+        {groups.length === 0 && entries.length > 0 && heldCount === 0 && archivedCount === 0 && !naming && connection === "connected" && machine !== undefined ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">{t("session.chatList.noSessions")}</p>
         ) : null}
         {/*
@@ -362,35 +336,6 @@ export function ChatList({
               {archivedCount === 1
                 ? t("session.chatList.archivedCount_one", { count: 1 })
                 : t("session.chatList.archivedCount_other", { count: archivedCount })}
-            </span>
-          </button>
-        ) : null}
-        {/*
-          The agents' runs the list is leaving out (#977), in the archive count's own quiet style:
-          without it they would simply not exist as far as the list could say. One click lists them -
-          it is the Settings switch - and the same line then offers to put them away again.
-        */}
-        {automatedCount > 0 ? (
-          <button
-            type="button"
-            data-testid="automated-sessions-toggle"
-            className={cn(
-              "flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
-              archivedCount > 0 ? "" : "mt-1",
-              FOCUS_RING,
-            )}
-            aria-pressed={showAutomated}
-            onClick={() => setShowAutomated(!showAutomated)}
-          >
-            <Bot className="h-3 w-3 shrink-0" aria-hidden />
-            <span className="min-w-0 truncate">
-              {showAutomated
-                ? automatedCount === 1
-                  ? t("session.chatList.automatedShown_one", { count: 1 })
-                  : t("session.chatList.automatedShown_other", { count: automatedCount })
-                : automatedCount === 1
-                  ? t("session.chatList.automatedHidden_one", { count: 1 })
-                  : t("session.chatList.automatedHidden_other", { count: automatedCount })}
             </span>
           </button>
         ) : null}

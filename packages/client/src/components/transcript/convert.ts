@@ -26,11 +26,11 @@ import {
  *   `[call-with-result, text]`. Today's transcript shows the result where it arrived.
  * - **Whitespace-only `assistant_text` disappears.** `fromThreadMessageLike` drops a text part
  *   whose text does not `trim()`; the current renderer emits a (blank) row for it.
- * - **Three kinds emit fewer messages than events.** A run of `agent_thought_chunk` is one entry, and
+ * - **Some events do not have their own row.** Reasoning is live activity only, and
  *   `plan` and `usage_update` each fold onto the turn's first one, because a plan and an occupancy
  *   reading are complete every time they are sent. So message count does not track event count -
  *   which `tool_result` folding already made true, and these make true per turn.
- * - **Every `data-*` part needs a renderer.** `log`, `thinking`, `plan` and `time-divider` carry no
+ * - **Every `data-*` part needs a renderer.** `log`, `plan` and `time-divider` carry no
  *   visible text of their own, and neither does `user_message` attribution: the phase that mounts
  *   this must register a component per `DATA_PART` entry and read `metadata.custom.author`, or those
  *   lines render as nothing.
@@ -71,10 +71,6 @@ export type ConverterMessage = ThreadMessageLike | ToolResultMessage;
  * are one part with a severity now — which is what makes them filterable at all, since a reader
  * cannot be asked to opt out of eight part types one at a time.
  *
- * `thinking` is the one entry that is not a kind off the wire: it is a *run* of thinking statuses
- * gathered into one message (see {@link CadreThinkingData}), because assistant-ui renders per
- * message and no part component can join two of them.
- *
  * `plan` and `timeDivider` stay separate deliberately. A plan is the one payload a reader *scans* —
  * the marks have to align down the left edge, which a log line cannot do — and a divider reports no
  * event at all: it has no severity, so putting it on the ladder would mean choosing a tier at which
@@ -82,7 +78,6 @@ export type ConverterMessage = ThreadMessageLike | ToolResultMessage;
  */
 export const DATA_PART = {
   log: "data-cadre-log",
-  thinking: "data-cadre-thinking",
   timeDivider: "data-cadre-time-divider",
   plan: "data-cadre-plan",
 } as const;
@@ -186,23 +181,6 @@ export type CadreLogData = {
  * `usage_update`, which reports a level rather than an occurrence.
  */
 type OpenLogRow = CadreLogData & { lines: LogLine[] };
-
-/**
- * One contiguous run of a model's reasoning, as a single message.
- *
- * Thinking is not a kind of its own: both mirror normalizers turn a `thinking` content block into
- * `status { phase: "thinking", detail: <the text> }`, and a turn emits a dozen of them. One message
- * per event put a dozen `[status] thinking …` rows between two sentences of conversation, so the
- * reasoning buried the thing it was reasoning about.
- *
- * `segments` rather than one joined string because the joins are the renderer's business, and
- * because the count is the honest thing to put on the collapsed row. `startedAt`/`endedAt` are the
- * `ts` of the run's first and last event *in transcript order* - the span the reasoning is stamped
- * with, which is all that can be claimed: nothing on the wire says when the model started or
- * stopped thinking. An out-of-order insert can therefore leave `startedAt` after `endedAt`, and the
- * renderer omits a duration it cannot make sense of rather than printing a negative one.
- */
-export type CadreThinkingData = { segments: string[]; startedAt: string; endedAt: string };
 
 /**
  * A centred time separator above a **human turn**.
@@ -342,6 +320,8 @@ export type CadreRoundSpan = {
   promptIndex?: number;
   /** The last in-band instant in the round. Equal to `startedAt` until something answers. */
   endedAt: string;
+  /** Codex's measured turn duration, when available. */
+  durationMs?: number;
   /**
    * How the round *ended*, as one of three words — or absent when nothing said.
    *
@@ -1179,6 +1159,7 @@ function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, RoundCl
   /** The prompt whose round is open, and the newest in-band stamp seen since it. */
   let open: number | undefined;
   let last: string | undefined;
+  let durationMs: number | undefined;
   /**
    * The newest lifecycle verdict seen since the open prompt, and `undefined` again the moment the
    * agent goes back to work.
@@ -1208,22 +1189,41 @@ function roundEndStamps(events: readonly SessionEventMsg[]): Map<number, RoundCl
     if (event.seq === OUT_OF_BAND_SEQ) continue;
     // A steer (#1443) was read inside the running round: it extends that round, it does not open one.
     if (event.event.kind === "user_message" && dataOf(event).steer !== true) {
-      if (open !== undefined && last !== undefined) ends.set(open, { endedAt: last, outcome: verdict });
+      if (open !== undefined && last !== undefined) ends.set(open, { endedAt: last, outcome: verdict, durationMs });
       open = index;
       last = event.ts;
       verdict = undefined;
+      durationMs = undefined;
       continue;
     }
     if (open !== undefined) last = event.ts;
+    if (open !== undefined && event.event.kind === "status") {
+      const data = dataOf(event);
+      if (data.phase === "task_started" || data.phase === "turn/started") {
+        durationMs = undefined;
+        verdict = undefined;
+      } else if (data.phase === "task_complete" || data.phase === "turn_aborted" || data.phase === "turn/completed") {
+        const turn = (data.detail as { turn?: { durationMs?: unknown; status?: unknown } } | undefined)?.turn;
+        const ms = data.phase === "turn/completed" ? turn?.durationMs : data.durationMs;
+        if (typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0) durationMs = ms;
+        verdict = data.phase === "turn_aborted" || turn?.status === "interrupted" ? "cancelled"
+          : turn?.status === "failed" ? "failed" : verdict ?? "done";
+      }
+    }
     // The round's own verdict, straight off the lifecycle stream. See `verdict` above for why a
     // non-idle edge clears it rather than being ignored.
     if (open !== undefined && event.event.kind === "state_update") {
       const data = dataOf(event);
-      verdict = data.state === "idle" ? roundOutcomeOf(str(data.stopReason) || undefined) : undefined;
+      if (data.state === "idle") {
+        verdict = roundOutcomeOf(str(data.stopReason) || undefined) ?? verdict;
+      } else {
+        verdict = undefined;
+        durationMs = undefined;
+      }
     }
   }
   // The round still open at the end of the transcript, which for a live session is the one running.
-  if (open !== undefined && last !== undefined) ends.set(open, { endedAt: last, outcome: verdict });
+  if (open !== undefined && last !== undefined) ends.set(open, { endedAt: last, outcome: verdict, durationMs });
   return ends;
 }
 
@@ -1255,7 +1255,7 @@ function automaticallyApproved(events: readonly SessionEventMsg[]): ReadonlySet<
 }
 
 /** What {@link roundEndStamps} knows about a round, keyed on the prompt's event index. */
-type RoundClose = { endedAt: string; outcome: CadreRoundOutcome | undefined };
+type RoundClose = { endedAt: string; outcome: CadreRoundOutcome | undefined; durationMs: number | undefined };
 
 export function eventsToMessages(
   allEvents: readonly SessionEventMsg[],
@@ -1312,7 +1312,7 @@ export function eventsToMessages(
    * call (or `createMessageMemo`) is still holding can be reached from here.
    *
    * A plan and a usage report replace rather than accumulate - each is complete on its own - so
-   * both of these overwrite. Reasoning accumulates instead, and does it in `thinkingRun` above.
+   * both of these overwrite. Reasoning is handled by the live activity line.
    */
   let openPlan: CadrePlanData | undefined;
   let openUsage: OpenLogRow | undefined;
@@ -1338,31 +1338,6 @@ export function eventsToMessages(
     if (record) record.consumed = true;
     return record;
   };
-
-  /**
-   * The thinking run currently open, or `undefined` between runs.
-   *
-   * Contiguous only: **anything** that is not another thinking status closes it, so reasoning that
-   * resumes after a tool call becomes a second block rather than being spliced onto the first
-   * across the work it was reasoning about.
-   *
-   * The run's message is pushed when it opens and then *mutated* as segments arrive, which is safe
-   * for exactly one reason: `eventsToMessages` allocates every object it returns on every call, so
-   * nothing `createMessageMemo` is still holding from the previous call is aliased by this. The
-   * message keeps the **first** event's id, so a run growing mid-stream does not churn it - the one
-   * thing that moves it is a late, lower-`seq` thinking event inserted at the head of the run,
-   * which is the same caveat `makeId` records for the library's chunking.
-   *
-   * A *continuing* event emits no message but still takes an id, which is thrown away. That looks
-   * like waste and is the opposite: `makeId` disambiguates two events sharing a `seq` by the order
-   * they consume ids, so a run that stopped consuming them would make its own boundaries visible in
-   * *other* messages' ids. Given `[thought(0), thought(2), compacting(2)]` the notice is `:2:0`;
-   * insert any non-thinking event at `seq 1` and the second thought becomes a run head, takes
-   * `:2:0` for itself and renumbers the untouched notice to `:2:1`, dropping its cached state for a
-   * reason that has nothing to do with it. Reserving the slot keeps every non-thinking message on
-   * exactly the id it would have had if this gathering did not exist.
-   */
-  let thinkingRun: CadreThinkingData | undefined;
 
   /**
    * When the last **human turn** opened — the left-hand side of every gap measurement.
@@ -1401,8 +1376,7 @@ export function eventsToMessages(
      *
      * The id is built here rather than taken from `makeId`, and the difference matters. `makeId`
      * hands out `${sessionId}:${seq}:${partIndex}` from a shared set, so an extra draw would
-     * renumber every later message that shares a `seq` — the same churn `thinkingRun` reserves a
-     * slot to avoid. `cadre-time:` is a namespace of its own, one per event, so the messages are
+     * renumber every later message that shares a `seq`. `cadre-time:` is a namespace of its own, one per event, so the messages are
      * numbered exactly as they would be if separators did not exist.
      */
     const separate = (words: string): void => {
@@ -1449,8 +1423,7 @@ export function eventsToMessages(
      * that skipped its id would renumber every later message sharing that `seq` — and since the
      * filter is the *setting*, moving the level from `info` to `debug` would re-key rows the change
      * has nothing to do with and remount them under the reader. Reserving the slot keeps every
-     * message on exactly the id it would have had at any other level, which is the same reason
-     * `thinkingRun` reserves one for a continuing fragment above.
+     * message on exactly the id it would have had at any other level.
      *
      * Filtering here rather than in the renderer is deliberate: assistant-ui caches on message
      * identity and `convert.perf.test.ts` guards the conversion ratio at 8k events, so emitting
@@ -1463,34 +1436,13 @@ export function eventsToMessages(
       out.push(dataMessage(reserved, DATA_PART.log, row));
     };
 
-    // Anything at all closes the open reasoning block: text, a tool call, another status, the next
-    // turn. Reasoning resumed after the agent did something is a *second* thought, and gluing it
-    // onto the first would produce a paragraph the model never wrote in one piece.
-    //
-    // The run keeps its *first* member's id - what the library itself does to a chunked message,
-    // and what stops every arriving token from re-keying the row under the reader. A folded row's
-    // id therefore follows the earliest event in the fold, so a late, lower-`seq` member re-keys it
-    // (one remount of one row, on out-of-order delivery only). Accepted rather than overlooked: it
-    // is inherent to folding, `tool_result` folding onto its call has the same property, and the
-    // alternative - keying on the newest member - would re-key on *every* streamed chunk instead.
-    const piece = thinkingPiece(kind, d);
-    if (piece === undefined) {
-      thinkingRun = undefined;
-    } else if (thinkingRun) {
-      id();
-      if (piece.continues) thinkingRun.segments[thinkingRun.segments.length - 1] += piece.text;
-      else thinkingRun.segments.push(piece.text);
-      thinkingRun.endedAt = event.ts;
-      return;
-    } else {
-      thinkingRun = { segments: [piece.text], startedAt: event.ts, endedAt: event.ts };
-      out.push(dataMessage(id(), DATA_PART.thinking, thinkingRun));
-      return;
-    }
+    // Live phases are not transcript messages. Keep structured-mode notices, which also use status.
+    if (kind === "status" && d.structured === undefined &&
+      (d.phase === THINKING_PHASE || d.phase === THINKING_HEARTBEAT_PHASE || d.phase === "responding")) return;
 
     switch (kind) {
       case "assistant_text": {
-        out.push(assistantMessage(id(), [{ type: "text", text: str(d.text) }]));
+        out.push(assistantMessage(id(), [{ type: "text", text: str(d.text), providerMetadata: { cadre: { sourceSeq: event.seq } } }]));
         break;
       }
 
@@ -1603,6 +1555,7 @@ export function eventsToMessages(
           startedAt: event.ts,
           promptIndex: index,
           endedAt: close?.endedAt ?? event.ts,
+          ...(close?.durationMs === undefined ? {} : { durationMs: close.durationMs }),
           // Spread rather than always written: a round with no lifecycle edge behind it must carry
           // no `outcome` key at all, so an archive from before this landed and a live round still
           // running are the same shape to every reader.
@@ -2017,9 +1970,7 @@ export function eventsToMessages(
       }
 
       case "agent_thought_chunk": {
-        // Unreachable: the thinking fold above returns on every chunk, folded or not. Named anyway,
-        // so the `never` fence below keeps covering every kind and a chunk that somehow reached the
-        // switch degrades to nothing rather than to an `unknown` part.
+        // Reasoning fragments are live activity only.
         break;
       }
 

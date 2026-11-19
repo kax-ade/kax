@@ -12875,7 +12875,13 @@ export const SCENARIOS: Scenario[] = [
         { kind: "tool_result", data: { toolCallId: "background", output: "Chunk ID: bg\nWall time: 1 seconds\nProcess running with session ID 99\nOutput:\nCheck started.\n" } },
         { kind: "tool_call", data: { toolCallId: "background-poll", name: "write_stdin", input: { session_id: 99, chars: "yes\n" } } },
         { kind: "tool_result", data: { toolCallId: "background-poll", output: "Chunk ID: bg\nWall time: 2 seconds\nProcess exited with code 0\nFinal output:\nCheck finished." } },
+        { kind: "assistant_text", data: { text: "Inspecting the result." } },
+        { kind: "tool_call", data: { toolCallId: "js", name: "js", input: { title: "Reading the test results", code: "console.log(results)" } } },
+        { kind: "tool_result", data: { toolCallId: "js", output: "16 tests passed" } },
+        { kind: "tool_call", data: { toolCallId: "unfinished", name: "exec_command", input: { cmd: "check-detached-process" } } },
+        { kind: "tool_result", data: { toolCallId: "unfinished", output: "Chunk ID: detached\nWall time: 1 seconds\nProcess running with session ID 11\nOutput:\nProcess started." } },
         { kind: "assistant_text", data: { text: "Finished." } },
+        { kind: "status", data: { phase: "task_complete", durationMs: 82_000 } },
         { kind: "state_update", data: { state: "idle", stopReason: "end_turn" } },
       ], { vendor: "codex", state: "alive" });
       return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} />);
