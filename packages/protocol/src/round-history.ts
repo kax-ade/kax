@@ -18,6 +18,8 @@ export const SessionRoundSummary = z.object({
   notices: z.array(SessionHistoryEvent).optional(),
   startedAt: Timestamp,
   endedAt: Timestamp,
+  /** Vendor-measured duration for a completed turn, in milliseconds. */
+  durationMs: z.number().int().nonnegative().optional(),
   toolCalls: z.number().int().nonnegative(),
   complete: z.boolean(),
   outcome: z.enum(["done", "cancelled", "failed", "unknown"]).optional(),

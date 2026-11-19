@@ -45,6 +45,9 @@ export interface ToolDescription {
   activities?: readonly ToolDescription[];
   kind: ToolKind;
   verb: ToolVerb;
+  /** A JavaScript tool's supplied title replaces the verb and target in its row. */
+  title?: string;
+  script?: true;
   /**
    * What the call acted on, whole: the command, the path, the query. `undefined` when there is
    * nothing worth naming. The header truncates it in CSS while collapsed and shows it in full on
@@ -278,6 +281,11 @@ export function describeTool(toolName: string, input: unknown, providerMetadata?
 
 function describeDirectTool(toolName: string, input: unknown, result?: unknown): ToolDescription {
   const fields = record(input);
+  if (toolName === "js" || /^mcp__.+__js$/u.test(toolName)) {
+    const title = text(fields?.title);
+    return { kind: "shell", verb: "ran", keep: "head", script: true,
+      ...(title === undefined ? { target: "JavaScript" } : { title }) };
+  }
   if (SHELL.has(toolName)) {
     const command = commandOf(input, toolName === "commandExecution");
     const classified = commandAction(input, command);

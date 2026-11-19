@@ -14,10 +14,10 @@ function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown,
   return { type: "session.event", sessionId: "s-1", seq, ts, event: { kind, data } };
 }
 
-function mount(events: SessionEventMsg[], extensions?: readonly ToolRowExtension[]) {
+function mount(events: SessionEventMsg[], extensions?: readonly ToolRowExtension[], settled = false) {
   const thread = (
     <TranscriptRuntimeProvider events={events} sessionId="s-1" logLevel="trace">
-      <TranscriptThread />
+      <TranscriptThread settled={settled} />
     </TranscriptRuntimeProvider>
   );
   return render(extensions ? <ToolRowExtensionsProvider extensions={extensions}>{thread}</ToolRowExtensionsProvider> : thread);
@@ -47,6 +47,51 @@ function header(container: HTMLElement, id = "Bash"): HTMLButtonElement {
 }
 
 describe("a tool row", () => {
+  it("settles an unfinished command and tool group when their round ends", () => {
+    const events = [
+      evt(0, "user_message", { text: "Run checks" }),
+      evt(1, "tool_call", { toolCallId: "command", name: "exec_command", input: { cmd: "background check" } }),
+      result(2, "command", "Chunk ID: run\nWall time: 1 seconds\nProcess running with session ID 12\nOutput:\nCheck started"),
+      bash(3, "other", "second check"),
+    ];
+    const view = mount(events);
+    expect(view.container.querySelector('[data-tool-call="exec_command"]')?.getAttribute("data-tool-state")).toBe("running");
+    view.unmount();
+    const completed = mount([
+      ...events, evt(4, "assistant_text", { text: "Checks initiated." }),
+      evt(5, "status", { phase: "turn/completed", detail: { turn: { durationMs: 82_000, status: "completed" } } }, "2026-06-08T10:05:00Z"),
+      evt(6, "status", { phase: "task_complete" }, "2026-06-08T10:05:00Z"),
+      evt(7, "status", { phase: "thread_goal_updated" }, "2026-06-08T10:08:00Z"),
+    ], undefined, true);
+    fireEvent.click(completed.container.querySelector("[data-round-header] button")!);
+    openRuns(completed);
+    expect(completed.container.querySelector("[data-tool-run-label]")?.textContent).toBe("Ran 2 commands");
+    expect(completed.container.querySelector("[data-tool-spinner]")).toBeNull();
+    expect(completed.container.querySelector('[data-tool-call="exec_command"]')?.getAttribute("data-tool-state")).toBe("finished");
+    expect(completed.container.querySelector('[data-tool-call="Bash"]')?.getAttribute("data-tool-state")).toBe("finished");
+    expect(completed.container.querySelector("[data-round-header]")?.textContent).toContain("1m 22s");
+    fireEvent.click(header(completed.container, "exec_command"));
+    expect(completed.container.querySelector("[data-tool-result]")?.textContent).toContain("Check started");
+  });
+
+  it("uses a JavaScript title as the row and keeps the actual tool and code in its card", () => {
+    const view = openRuns(mount([
+      evt(0, "tool_call", { toolCallId: "a", name: "js", input: { title: "Reading the window", code: "await readWindow()" } }),
+      result(1, "a", "window result"),
+      evt(2, "tool_call", { toolCallId: "b", name: "mcp__node_repl__js", input: { title: "Checking the result", code: "console.log(result)" } }),
+      result(3, "b", "ok"),
+    ]));
+    expect(view.container.querySelector("[data-tool-run-label]")?.textContent).toBe("Ran 2 commands");
+    expect(view.container.querySelector('[data-tool-call="js"] [data-tool-activity]')?.textContent).toBe("Reading the window");
+    const js = header(view.container, "mcp__node_repl__js");
+    expect(js.querySelector("[data-tool-activity]")?.textContent).toBe("Checking the result");
+    expect(screen.queryByText("console.log(result)", { exact: false })).toBeNull();
+    fireEvent.click(js);
+    expect(js.querySelector("[data-tool-activity]")?.textContent).toBe("Checking the result");
+    const card = view.container.querySelector('[data-tool-call="mcp__node_repl__js"] [data-tool-card]');
+    expect(card?.textContent).toContain("mcp__node_repl__js");
+    expect(card?.textContent).toContain("console.log(result)");
+  });
   it("folds polling and sent input into the original command across assistant messages", () => {
     const running = (id: number, output: string) =>
       "Chunk ID: run\nWall time: 1 seconds\nProcess running with session ID " + id + "\nOutput:\n" + output;
@@ -524,7 +569,7 @@ describe("a run of tool calls", () => {
       evt(seq, "tool_call", { toolCallId: id, name: "Edit", input: { file_path: `${id}.ts`, old_string: "a", new_string: "b" } });
     const thread = (events: SessionEventMsg[]) => (
       <TranscriptRuntimeProvider events={events} sessionId="s-1" logLevel="trace">
-        <TranscriptThread />
+        <TranscriptThread settled={false} />
       </TranscriptRuntimeProvider>
     );
     const label = (root: HTMLElement) => root.querySelector("[data-tool-run-label]")?.textContent;
@@ -614,7 +659,7 @@ describe("the tool row's extension slots", () => {
 });
 
 describe("live reasoning between tool runs", () => {
-  it("shows reasoning outside tool runs and groups the calls when the round finishes", () => {
+  it("keeps reasoning out of the transcript and groups calls throughout the round", () => {
     const events = [
       evt(0, "status", { phase: "thinking", detail: "**Locating the bundled runtime**" }),
       bash(1, "t1", "where python"),
@@ -629,16 +674,8 @@ describe("live reasoning between tool runs", () => {
       </TranscriptRuntimeProvider>
     );
     const view = render(thread(true));
-    const thinking = screen.getAllByRole("button", { name: /Thinking/ });
-    const runs = view.container.querySelectorAll("[data-tool-run]");
-    expect(thinking).toHaveLength(2);
-    expect(thinking.map((button) => button.closest("[data-tool-run]"))).toEqual([null, null]);
-    expect(runs).toHaveLength(2);
-    const follows = (earlier: Element, later: Element) =>
-      Boolean(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(follows(thinking[0]!, runs[0]!)).toBe(true);
-    expect(follows(runs[0]!, thinking[1]!)).toBe(true);
-    expect(follows(thinking[1]!, runs[1]!)).toBe(true);
+    expect(view.container.querySelectorAll("[data-tool-run]")).toHaveLength(1);
+    expect(screen.queryByText(/Thinking|bundled runtime|bundled version/)).toBeNull();
 
     view.rerender(thread(false));
     expect(view.container.querySelectorAll("[data-tool-run]")).toHaveLength(1);
@@ -648,27 +685,5 @@ describe("live reasoning between tool runs", () => {
     expect(view.container.querySelectorAll('[data-tool-call="Bash"]')).toHaveLength(2);
     expect(screen.queryByText("Thinking")).toBeNull();
     expect(screen.queryByText(/bundled runtime|bundled version/)).toBeNull();
-  });
-});
-
-describe("an opened thought as a turn streams in", () => {
-  it("stays open and separate when a tool call arrives after it", async () => {
-    const thought = evt(0, "agent_thought_chunk", { text: "Weighing where the ack should move." });
-    const view = render(
-      <TranscriptRuntimeProvider events={[thought]} sessionId="s-1" logLevel="trace">
-        <TranscriptThread running />
-      </TranscriptRuntimeProvider>,
-    );
-    const toggle = () => screen.getByRole("button", { name: /Thinking/ });
-    fireEvent.click(toggle());
-    expect(toggle().getAttribute("aria-expanded")).toBe("true");
-    view.rerender(
-      <TranscriptRuntimeProvider events={[thought, bash(1, "t1", "ls")]} sessionId="s-1" logLevel="trace">
-        <TranscriptThread running />
-      </TranscriptRuntimeProvider>,
-    );
-    await waitFor(() => expect(document.querySelector('[data-tool-call="Bash"]')).not.toBeNull());
-    expect(toggle().closest("[data-tool-run]")).toBeNull();
-    expect(toggle().getAttribute("aria-expanded")).toBe("true");
   });
 });

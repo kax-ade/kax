@@ -130,6 +130,7 @@ export function RoundBlock({
   const round = summary === undefined ? renderedRound : {
     ...renderedRound, key: summary.id, toolCalls: summary.toolCalls,
     startedAt: summary.startedAt, endedAt: summary.endedAt,
+    durationMs: summary.durationMs ?? renderedRound.durationMs,
     outcome: summary.outcome ?? renderedRound.outcome,
     collapsible: true, hasIntermediate: true,
   };
@@ -544,6 +545,6 @@ function useRoundDuration(round: Round, running: boolean): string | undefined {
     if (started === undefined || Number.isNaN(started)) return undefined;
     return formatElapsed(now - started, tr);
   }
-  const span = elapsedMs(round.startedAt, round.endedAt);
+  const span = round.durationMs ?? elapsedMs(round.startedAt, round.endedAt);
   return span === undefined ? undefined : formatElapsed(span, tr);
 }

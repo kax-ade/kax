@@ -1150,3 +1150,16 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
 .dark .gear-cadre-logo-mark { fill: #ffffff; color: #ffffff; }
 .dark .gear-cadre-logo-gear { fill: #eef5f5; }
 .dark .gear-cadre-logo-cadre { fill: #80eaff; }
+/* Reveal the rendered reply without reflowing Markdown or duplicating the text for selection. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-response-reveal] {
+    mask-image: linear-gradient(to bottom, #000 45%, transparent 55%);
+    mask-size: 100% 250%;
+    animation: response-reveal 550ms ease-out both;
+  }
+}
+
+@keyframes response-reveal {
+  from { mask-position: 0 100%; }
+  to { mask-position: 0 0; }
+}

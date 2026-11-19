@@ -61,8 +61,9 @@ export function ToolRun({
   children: ReactNode;
 }) {
   const tr = useT();
-  const { running } = useRoundState();
-  const { count, allShell, inFlight, failed } = summary;
+  const { running, settled } = useRoundState();
+  const { count, allShell, failed } = summary;
+  const inFlight = summary.inFlight && (running || settled !== true);
   // Only the *collapsed header* is summarised; the calls under it keep their own per-call verbs.
   const grouped = count > 1;
   const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), inFlight || (running && latest));
@@ -72,7 +73,7 @@ export function ToolRun({
   const open = !grouped || expanded;
 
   // "Ran 3 commands", "Edited 2 files", "Ran 3 commands, edited 2 files" — see `formatRunSummary`.
-  const label = formatRunSummary(tr, summary);
+  const label = formatRunSummary(tr, { ...summary, inFlight });
   const Icon = inFlight ? LoaderCircle : allShell ? SquareTerminal : Layers;
 
   return (
@@ -89,6 +90,7 @@ export function ToolRun({
         <button
           type="button"
           data-tool-toggle={expanded}
+          aria-expanded={expanded}
           ref={anchor.ref}
           onClick={() => anchor.hold(toggle)}
           className={cn(

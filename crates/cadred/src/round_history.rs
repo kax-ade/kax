@@ -122,6 +122,7 @@ pub fn build_index_attributed(
                     notices: None,
                     started_at: event.ts.clone(),
                     ended_at: event.ts.clone(),
+                    duration_ms: None,
                     tool_calls: 0,
                     complete: false,
                     outcome: None,
@@ -232,23 +233,46 @@ pub fn build_index_attributed(
                         Some("_error") => SessionRoundSummaryOutcome::Failed,
                         _ => SessionRoundSummaryOutcome::Unknown,
                     };
-                    round.summary.outcome = Some(outcome);
+                    if outcome != SessionRoundSummaryOutcome::Unknown
+                        || round.summary.outcome.is_none()
+                    {
+                        round.summary.outcome = Some(outcome);
+                    }
                 } else {
                     round.summary.complete = false;
                     round.summary.outcome = None;
+                    round.summary.duration_ms = None;
                 }
             }
             EventKind::Status => {
+                let data = event.event.data.as_ref();
+                let phase = data
+                    .and_then(|data| data.get("phase"))
+                    .and_then(serde_json::Value::as_str);
+                if matches!(phase, Some("task_started" | "turn/started")) {
+                    round.summary.duration_ms = None;
+                } else if matches!(
+                    phase,
+                    Some("task_complete" | "turn_aborted" | "turn/completed")
+                ) {
+                    let duration_ms = data
+                        .and_then(|data| {
+                            if phase == Some("turn/completed") {
+                                data.pointer("/detail/turn/durationMs")
+                            } else {
+                                data.get("durationMs")
+                            }
+                        })
+                        .and_then(serde_json::Value::as_i64)
+                        .filter(|ms| *ms >= 0);
+                    round.summary.duration_ms = duration_ms.or(round.summary.duration_ms);
+                }
                 if matches!(
-                    event
-                        .event
-                        .data
-                        .as_ref()
-                        .and_then(|data| data.get("phase"))
-                        .and_then(serde_json::Value::as_str),
+                    phase,
                     Some(
                         "result"
                             | "turn_complete"
+                            | "turn/completed"
                             | "task_complete"
                             | "completed"
                             | "turn_aborted"
@@ -257,19 +281,27 @@ pub fn build_index_attributed(
                     )
                 ) {
                     round.summary.complete = true;
-                    let phase = event
-                        .event
-                        .data
-                        .as_ref()
-                        .and_then(|d| d.get("phase"))
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default();
-                    let outcome = if matches!(phase, "turn_aborted" | "interrupted" | "exited") {
-                        SessionRoundSummaryOutcome::Cancelled
-                    } else {
-                        SessionRoundSummaryOutcome::Done
-                    };
-                    round.summary.outcome = Some(outcome);
+                    let turn_status = data
+                        .and_then(|d| d.pointer("/detail/turn/status"))
+                        .and_then(serde_json::Value::as_str);
+                    let outcome =
+                        if matches!(phase, Some("turn_aborted" | "interrupted" | "exited"))
+                            || turn_status == Some("interrupted")
+                        {
+                            SessionRoundSummaryOutcome::Cancelled
+                        } else if turn_status == Some("failed") {
+                            SessionRoundSummaryOutcome::Failed
+                        } else {
+                            SessionRoundSummaryOutcome::Done
+                        };
+                    if outcome != SessionRoundSummaryOutcome::Done
+                        || matches!(
+                            round.summary.outcome,
+                            None | Some(SessionRoundSummaryOutcome::Unknown)
+                        )
+                    {
+                        round.summary.outcome = Some(outcome);
+                    }
                 }
             }
             _ => {}
@@ -554,12 +586,14 @@ mod tests {
                 &index,
             );
             assert!(!details.events.is_empty());
-            assert!(details.events.iter().all(|event| event
-                .event
-                .data
-                .as_ref()
-                .and_then(|data| data.get("_historyUndated"))
-                .is_none()));
+            assert!(details.events.iter().all(|event| {
+                event
+                    .event
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.get("_historyUndated"))
+                    .is_none()
+            }));
         }
     }
 
@@ -622,12 +656,17 @@ mod tests {
                 }
             }
             records.push(codex("response_item", json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": format!("answer {turn}") }] })));
+            records.push(codex(
+                "event_msg",
+                json!({ "type": "task_complete", "duration_ms": 82_777 + turn }),
+            ));
             records.push(codex("event_msg", json!({ "type": "task_complete" })));
         }
         let (_dir, path) = fixture(records);
         let index = build_index(&path, Vendor::Codex, "s").unwrap();
         assert_eq!(index.len(), 3);
         assert_eq!(index[1].summary.tool_calls, 1200);
+        assert_eq!(index[1].summary.duration_ms, Some(82_778));
         let summary = reply(&cmd(None, None), &path, Vendor::Codex, &index);
         assert_eq!(summary.count, 3);
         assert!(summary.events.is_empty());
