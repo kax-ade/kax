@@ -2323,6 +2323,11 @@ servers, hot reload and hidden automated playtests remain separate work. See [li
 Everything in this section needs **Settings › Experiments › Remote workspaces** switched on in the
 desktop app ([Connectivity](#1-connectivity)).
 
+Picking a workspace in the rail switches the view immediately. Workspaces on the same relay
+account reuse the live connection. When CADRE needs a new connection, it shows the selected
+workspace while its machine list loads. If the relay is unreachable, the **Relay network disconnected**
+banner appears below the title bar. It dates the cached view, when available, and offers **Retry**.
+
 ### Inviting somebody to your workspace
 
 1. Open the machine switcher at the top of the sidebar and choose **Invite people…** (or

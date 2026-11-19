@@ -4,7 +4,7 @@ import { PluginAgentTargetDialog } from "./PluginAgentTargetDialog.js";
 import { EvidenceReviewDialog } from "./EvidenceReviewDialog.js";
 import { PluginConfirmDialog } from "./PluginConfirmDialog.js";
 import { PluginTargetDialog } from "./PluginTargetDialog.js";
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { SessionSidebarFrame } from "./SessionSidebarFrame.js";
 import { toggleRailAutoHide as toggleRailAutoHideIn, toggleSessionSidebar as toggleSessionSidebarIn } from "./sessionSidebarToggle.js";
@@ -179,8 +179,23 @@ export function AppShell() {
   // The frameless window's layout (`platform/windowChrome.ts`); inactive in a browser.
   const windowChrome = useWindowChrome();
   const editorColumn = useRef<HTMLDivElement>(null);
+  const drawnNoticeRef = useRef<HTMLDivElement>(null);
+  const [drawnNoticeHeight, setDrawnNoticeHeight] = useState(0);
   const flushTopRight = windowChrome.active && !windowChrome.native && windowChrome.right.length > 0 && windowChrome.maximized;
   useEffect(() => startWindowChrome(), []);
+  useLayoutEffect(() => {
+    if (!windowChrome.active || windowChrome.native || setup !== undefined) {
+      setDrawnNoticeHeight(0);
+      return;
+    }
+    const element = drawnNoticeRef.current;
+    if (!element) return;
+    const measure = () => setDrawnNoticeHeight(element.getBoundingClientRect().height);
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(element);
+    return () => observer?.disconnect();
+  }, [windowChrome.active, windowChrome.native, setup]);
   // `server` stays for the (correctly relay-scoped) registry effect below.
   const server = useSessionState(selectActiveServer);
   const setMachines = useSessionState((s) => s.setMachines);
@@ -188,6 +203,8 @@ export function AppShell() {
   const setRelayReachability = useSessionState((s) => s.setRelayReachability);
   const setDaemonBindings = useSessionState((s) => s.setDaemonBindings);
   const connection = useSessionState((s) => s.connection);
+  const loadingRelayRoster = useSessionState((s) => s.relayScoped && s.machines.size === 0
+    && s.relayReachability === "unknown" && (s.connection === "connecting" || s.connection === "connected"));
   const connectionError = useSessionState((s) => s.connectionError);
   const daemonUrl = useSessionState((s) => s.daemonUrl);
   const activeContextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
@@ -859,14 +876,15 @@ export function AppShell() {
     // time, and a stylesheet that reads it cannot get into the state where two modes' rules both
     // apply. Written on the shell root so the workbench, which mounts below it, is in scope.
     <AppProvider value={{ store, controller: backgroundController }}><div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
-      {windowChrome.native && !setup ? <MacTitleBar editorColumn={editorColumn} pageOpen={workspaceRoute !== undefined} /> : null}
-      <BundledPluginNotices />
-      {/*
-        Above the workbench and outside it, because it explains the state of everything below: the
-        sidebar's cached rows, the greyed relay controls, and the read-only conversations all point
-        back at this one sentence.
-      */}
-      <RelayOfflineBar />
+      {windowChrome.native && !setup ? <>
+        <MacTitleBar editorColumn={editorColumn} pageOpen={workspaceRoute !== undefined} />
+        <RelayOfflineBar />
+        <BundledPluginNotices />
+      </> : null}
+      {!windowChrome.active && !setup ? <>
+        <RelayOfflineBar />
+        <BundledPluginNotices />
+      </> : null}
       {/*
         §3's panel gaps: 6px between the three columns and 6px around them, with the app
         background showing through. The radius is on `.cadre-part-host` (styles.css) and
@@ -888,12 +906,35 @@ export function AppShell() {
       */}
       <div className={cn("relative flex min-h-0 flex-1 gap-1.5 bg-background p-1.5", flushTopRight && "pr-0 pt-0")}>
         {/*
+          Drawn chrome has no separate DOM title bar: the sidebar head and editor strip share this
+          row. Keep the relay notice at the row's bottom instead of putting it in either column -
+          otherwise it was only sidebar-wide, or fell to the bottom when the sidebar was hidden.
+          The notice is deliberately an overlay: the workbench already owns the row below the
+          title. Its measured height is reserved in both columns, so it never covers content or
+          rebuilds the active editor.
+        */}
+        {windowChrome.active && !windowChrome.native && !setup ? (
+          <div
+            ref={drawnNoticeRef}
+            className="pointer-events-none absolute inset-x-0 z-20"
+            style={{ top: (flushTopRight ? 0 : 6) + TAB_HEIGHT }}
+          >
+            <div className="pointer-events-auto">
+              <RelayOfflineBar />
+              <BundledPluginNotices />
+            </div>
+          </div>
+        ) : null}
+        {/*
           The rail sits on the window background or, auto-hidden, slides in as an overlay from
           the window's left edge (`RailHost`). Its hot zone and
           overlay start below the top row - the sidebar's head row, or the editor strip while the
           list is hidden - so the rail never covers the window controls or the chat-list toggle.
         */}
-        <RailHost top={(flushTopRight ? 0 : 6) + TAB_HEIGHT}>
+        <RailHost
+          top={(flushTopRight ? 0 : 6) + TAB_HEIGHT + drawnNoticeHeight}
+          pinnedTopOffset={drawnNoticeHeight > 0 ? TAB_HEIGHT + drawnNoticeHeight : 0}
+        >
           <WorkspaceRail onOpenSettings={() => openSettings()} openNotificationEditor={openSessionEditor} />
         </RailHost>
         {/* A definite width - the stored one, or the drag's - so the sidebar part has a box to lay
@@ -905,6 +946,7 @@ export function AppShell() {
             The machine switcher is the second row.
           */}
           <SidebarHead hideWindowControls={!!setup || windowChrome.native} />
+          {drawnNoticeHeight > 0 ? <div aria-hidden style={{ height: drawnNoticeHeight }} className="shrink-0" /> : null}
           <MachineSwitcher />
           {/*
             Under the workspace title, above everything that lists conversations.
@@ -945,6 +987,9 @@ export function AppShell() {
             onOpenSettings={() => openSettings("connection")}
           />
           <SpawnFailureNotice />
+          {loadingRelayRoster ? (
+            <p role="status" className="px-3 py-2 text-sm text-muted-foreground">{t("workspace.start.createPending")}</p>
+          ) : null}
           {/* One view, permanently visible (`workbench/views.tsx`), so there is no
               hidden-section state left for this column to explain. */}
           <div className="min-h-0 flex-1">
@@ -953,7 +998,12 @@ export function AppShell() {
         </SessionSidebarFrame>
         {/* Same, and for the same reason - see the sidebar above. */}
         <div ref={editorColumn} data-editor-column className={cn("relative min-w-0 flex-1 overflow-hidden rounded-lg", flushTopRight && "rounded-tr-none")}>
-          <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
+          <div
+            className="h-full w-full"
+            style={{ paddingTop: drawnNoticeHeight > 0 ? TAB_HEIGHT + drawnNoticeHeight : 0 }}
+          >
+            <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
+          </div>
           {/* Before the two notices below, deliberately: a settings page you cannot use because
               the relay is unreachable must not cover the notice that says so. */}
           <WorkspacePageHost underneath={pageUnderneath} />

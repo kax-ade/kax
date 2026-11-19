@@ -2,6 +2,41 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 import { machineNewChat, selectMachine } from "./_newChat.js";
 
+for (const [windowChrome, selector] of [
+  ["right", "[data-window-controls=right]"],
+  ["mac", "[data-window-title-bar]"],
+]) {
+  test(`relay banner stays below ${windowChrome} title bar`, async ({ page }) => {
+    await gotoScenario(page, "relay-offline-shell", { query: { windowChrome } });
+    const title = page.locator(selector);
+    const bar = page.getByTestId("relay-offline-bar");
+    await expect(title).toBeVisible();
+    await expect(bar).toBeVisible();
+    await expect(bar).toHaveCount(1);
+    const titleBox = (await title.boundingBox())!;
+    const barBox = (await bar.boundingBox())!;
+    expect(barBox.x).toBe(0);
+    expect(barBox.width).toBe(page.viewportSize()!.width);
+    expect(Math.abs(barBox.y - (titleBox.y + titleBox.height))).toBeLessThanOrEqual(1);
+    expect((await page.locator('[data-workbench-part="editor"]').boundingBox())!.y).toBeGreaterThanOrEqual(barBox.y + barBox.height - 1);
+
+    if (windowChrome === "right") {
+      expect((await page.getByLabel("Switch machine").boundingBox())!.y).toBeGreaterThanOrEqual(barBox.y + barBox.height - 1);
+      await page.locator("[data-session-sidebar-toggle=sidebar]").click();
+      await expect(page.locator("[data-session-sidebar-toggle=strip]")).toBeVisible();
+      await expect(bar).toBeVisible();
+      const hiddenTitle = (await title.boundingBox())!;
+      expect(hiddenTitle.y).toBe(titleBox.y);
+      const hiddenBar = (await bar.boundingBox())!;
+      await expect(bar).toHaveCount(1);
+      expect(hiddenBar.x).toBe(0);
+      expect(hiddenBar.width).toBe(page.viewportSize()!.width);
+      expect(Math.abs(hiddenBar.y - (hiddenTitle.y + hiddenTitle.height))).toBeLessThanOrEqual(1);
+      expect((await page.locator('[data-workbench-part="editor"]').boundingBox())!.y).toBeGreaterThanOrEqual(hiddenBar.y + hiddenBar.height - 1);
+    }
+  });
+}
+
 /**
  * **A relay workspace whose relay is unreachable.**
  *

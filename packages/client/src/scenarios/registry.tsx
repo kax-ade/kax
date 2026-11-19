@@ -15175,6 +15175,17 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "relay-offline-shell",
+    title: "Offline relay below window chrome",
+    description: "The offline banner in the full desktop shell, below the window controls.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      activateServer(store);
+      store.getState().setRelayReachability("offline", RELAY_USER.serverId);
+      return renderApp(store, controller);
+    },
+  },
+  {
     /**
      * **A cached conversation, opened.**
      *
