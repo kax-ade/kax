@@ -44,6 +44,7 @@ export async function bootConnect(
   // to one are the same act, and two copies of "which workspace does this server open on" would
   // drift into a restore that lands somewhere the menu would never take you.
   const remote = selectRemoteFeatures(state, platform);
+  if (remote && servers.length > 0) void controller.preloadRelayWorkspaces?.();
   const wanted = remote && lastContextId && lastContextId !== "local"
     ? selectScopeForServer(state, lastContextId)
     : undefined;
