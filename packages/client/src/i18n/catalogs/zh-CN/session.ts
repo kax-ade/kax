@@ -230,6 +230,7 @@ export const session = {
     categoryOffline: "离线",
     categoryOfflineAria: "离线机器",
     unavailableAria: "对话不可用",
+    loadingWorkspace: "正在加载工作区…",
     connecting: "正在连接守护进程——你的项目和对话将显示在这里。",
     disconnected: "未连接到守护进程，所以此列表为空是因为这个原因，而不是因为没有内容可显示。",
     noProjects: "还没有项目。点击上方“项目”旁的 + 添加一个。",

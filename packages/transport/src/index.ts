@@ -32,6 +32,7 @@ export {
 } from "./relay-ws-socket.js";
 export {
   MultiMachineTransport,
+  attributeMachineRecords,
   DIAL_BASE_MS,
   DIAL_MAX_MS,
   type MachineDialChange,

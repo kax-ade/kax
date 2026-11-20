@@ -40,10 +40,18 @@ export function useRailHold(held: boolean): void {
   }, [held, context]);
 }
 
-export function RailHost({ top, children }: { top: number; children: ReactNode }) {
+export function RailHost({ top, pinnedTopOffset = 0, children }: { top: number; pinnedTopOffset?: number; children: ReactNode }) {
   const autoHide = useSessionState((s) => s.workspaceRailAutoHide);
   if (!autoHide) {
-    return <div data-rail-host="pinned" className="flex shrink-0">{children}</div>;
+    return (
+      <div
+        data-rail-host="pinned"
+        className="relative z-30 flex shrink-0"
+        style={pinnedTopOffset > 0 ? { marginTop: pinnedTopOffset } : undefined}
+      >
+        {children}
+      </div>
+    );
   }
   return <RailOverlay top={top}>{children}</RailOverlay>;
 }
