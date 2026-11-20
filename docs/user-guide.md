@@ -2331,6 +2331,9 @@ it shows your computer's hostname with a **This machine** badge and keeps the na
 reconnects. If the relay is unreachable, the **Relay network disconnected**
 banner appears below the title bar. It dates the cached view, when available, and offers **Retry**.
 
+Saved relay accounts preload their workspace names in the background, so their workspace buttons are
+visible in the rail while Local remains the active workspace.
+
 ### Inviting somebody to your workspace
 
 1. Open the machine switcher at the top of the sidebar and choose **Invite people…** (or

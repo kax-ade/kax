@@ -15,7 +15,8 @@ async function loadBootConnect() {
 
 function stubController() {
   const switchContext = vi.fn(async () => {});
-  return { controller: { switchContext } as unknown as Controller, switchContext };
+  const preloadRelayWorkspaces = vi.fn(async () => {});
+  return { controller: { switchContext, preloadRelayWorkspaces } as unknown as Controller, switchContext, preloadRelayWorkspaces };
 }
 
 const server = {
@@ -47,6 +48,30 @@ describe("bootConnect", () => {
 
     expect(switchContext).toHaveBeenCalledTimes(1);
     expect(switchContext).toHaveBeenCalledWith({ contextId: "local" });
+  });
+
+  it("preloads saved relay workspaces while opening Local", async () => {
+    const bootConnect = await loadBootConnect();
+    const store = createSessionStore();
+    withServer(store);
+    const { controller, switchContext, preloadRelayWorkspaces } = stubController();
+
+    await bootConnect(store, controller, { hasLocalDaemon: true });
+
+    expect(preloadRelayWorkspaces).toHaveBeenCalledOnce();
+    expect(switchContext).toHaveBeenCalledWith({ contextId: "local" });
+  });
+
+  it("does not preload relay workspaces when remote workspaces are disabled", async () => {
+    const bootConnect = await loadBootConnect();
+    const store = createSessionStore();
+    withServer(store);
+    store.getState().setRemoteFeaturesExperiment(false);
+    const { controller, preloadRelayWorkspaces } = stubController();
+
+    await bootConnect(store, controller, { hasLocalDaemon: true });
+
+    expect(preloadRelayWorkspaces).not.toHaveBeenCalled();
   });
 
   it("restores a relay lastContextId with a matching server and its pinned workspace", async () => {
