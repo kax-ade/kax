@@ -267,13 +267,12 @@ export function createEngine(options: EngineOptions = {}): Engine {
       // A deliberate disconnect has no reason to explain, and leaving the previous one behind
       // would have the UI blame the daemon for something the user did.
       closeReason = undefined;
+      const previous = client;
       detach();
-      try {
-        await client?.close();
-      } finally {
-        client = undefined;
-        setStatus("disconnected");
-      }
+      client = undefined;
+      // A replacement may connect while this socket is closing. Its state is not ours to reset.
+      setStatus("disconnected");
+      await previous?.close();
     },
     send(command) {
       const transport = client;

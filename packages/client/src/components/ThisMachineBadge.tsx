@@ -3,8 +3,7 @@ import { useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
-import { sameRelay } from "../daemon/enrolment.js";
-import { selectActiveRelayUrl } from "../store/context.js";
+import { selectBoundLocalMachineId } from "../store/context.js";
 
 /**
  * **Which roster row is the box the reader is sitting at.**
@@ -12,14 +11,8 @@ import { selectActiveRelayUrl } from "../store/context.js";
  * Worth a hook rather than a comparison at each call site, because the answer is spelled differently
  * in the two contexts and neither spelling is guessable from the row:
  *
- * - **Local context.** `undefined`, deliberately. There is exactly one machine, the synthesized
- *   `LOCAL_MACHINE`, and it is already *called* "This machine" -- so a badge saying the same
- *   thing beside it is noise with nothing to distinguish it from. Caught by the local-boot e2e, where
- *   the badge and the name became two elements reading the same words.
- * - **Relay context.** This box is enrolled under a *relay-minted* machine id, which only the daemon
- *   knows -- it holds one `(relayUrl, machineId)` binding per relay it is enrolled with
- *   (`daemon/enrolment.ts`). So the id is read from the binding for the **active** relay, and a box
- *   enrolled with two relays is correctly a different machine on each.
+ * The local picker can identify its direct socket without bindings. For relay views, use the same
+ * workspace-aware binding lookup as the offline loopback route.
  *
  * `undefined` when the daemon has not answered, or is too old to report bindings, or this box is not
  * enrolled with the active relay. That is the honest answer and it renders nothing: a badge that
@@ -27,14 +20,10 @@ import { selectActiveRelayUrl } from "../store/context.js";
  */
 export function useThisMachineId(): string | undefined {
   const daemon = useLocalDaemonControls();
-  const relayUrl = useSessionState(selectActiveRelayUrl);
-  const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
   const bindings = daemon.status?.info?.bindings;
-
-  // See the note above: one machine, already named for what this badge would say.
-  if (contextKind === "local") return undefined;
-  if (relayUrl === undefined) return undefined;
-  return bindings?.find((binding) => sameRelay(binding.relayUrl, relayUrl))?.machineId;
+  return useSessionState((s) => selectBoundLocalMachineId({
+    active: s.active, contexts: s.contexts, daemonBindings: bindings ?? s.daemonBindings,
+  }));
 }
 
 /**

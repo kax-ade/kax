@@ -143,6 +143,51 @@ describe("MachineSwitcher and sharing", () => {
 
 // Which machine is selected is said, not only drawn by a hidden checkmark.
 describe("MachineSwitcher selection", () => {
+  it("shows a local hostname with a This machine badge, ignoring a stored relay selection", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setMachines([{ machineId: "cms-local", name: "DESKTOP-TEST", capabilities: [], online: false, lastSeenAt: "" }]);
+    store.getState().setActiveMachineId("cms-stale");
+    store.getState().setConnection("connecting");
+    mount(store);
+    const trigger = screen.getByLabelText("Switch machine");
+    expect(trigger.textContent).toContain("DESKTOP-TEST");
+    expect(trigger.textContent).toContain("this machine");
+    await user.click(trigger);
+    expect((await screen.findByRole("menuitemradio", { name: "show DESKTOP-TEST" })).textContent).toContain("this machine");
+  });
+
+  it("does not turn old chat or checkout ids into machines, and badges the binding for this workspace", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seedRelayContext(store, orgTree(), "w-2");
+    store.getState().setMachines([
+      { machineId: "real", name: "DESKTOP-TEST", capabilities: [], online: true, lastSeenAt: "" },
+      { machineId: "peer", name: "Peer", capabilities: [], online: false, lastSeenAt: "" },
+    ]);
+    store.getState().setDaemonBindings([
+      { relayUrl: RELAY_URL, machineId: "cms-old", workspaceId: "w-1" },
+      { relayUrl: RELAY_URL, machineId: "real", workspaceId: "w-2" },
+    ]);
+    store.getState().applyEvent({ type: "session.list.result", sessions: [{
+      sessionId: "cached", machineId: "cms-old", name: "Cached", vendor: "claude", cwd: "/repo",
+      startedAt: "2026-06-25T00:00:00.000Z", state: "alive", status: "running", lastSeq: 0,
+    }] });
+    store.getState().applyEvent({ type: "project.list.result", projects: [{
+      projectId: "old-project", machineId: "cms-other", name: "Old", path: "/other",
+      health: "ok", vcs: { kind: "none", refKind: "none", capabilities: {
+        isolation: "none", branches: false, stage: false, fileStatus: false, aheadBehind: false, merge: false, needsConnection: false,
+      } },
+    }] });
+    mount(store);
+    await user.click(screen.getByLabelText("Switch machine"));
+    const rows = await screen.findAllByRole("menuitemradio", { name: /^show / });
+    expect(rows).toHaveLength(2);
+    expect(screen.getByRole("menuitemradio", { name: "show DESKTOP-TEST" }).textContent).toContain("this machine");
+    expect(screen.getByRole("menuitemradio", { name: "show Peer" }).textContent).not.toContain("this machine");
+    expect(store.getState().sessions.has("cached")).toBe(true);
+  });
+
   it("marks the selected machine as checked", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();

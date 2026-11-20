@@ -14,6 +14,7 @@ import { Tooltip } from "./ui/tooltip.js";
 import { SearchButton } from "./WorkspaceNav.js";
 import { MachineAccessMark } from "./MachineSharingToggle.js";
 import { CachedBadge } from "./MachineRowMarks.js";
+import { ThisMachineBadge, useThisMachineId } from "./ThisMachineBadge.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
 import { FOCUS_RING_INSET } from "./ui/focus.js";
 import type { HostGroup } from "./session-list.js";
@@ -90,6 +91,7 @@ export function MachineSwitcherView({
   const showAutomated = useSessionState((s) => s.showAutomatedSessions);
   const setShowAutomated = useSessionState((s) => s.setShowAutomatedSessions);
   const workspace = useActiveWorkspace();
+  const boundMachineId = useThisMachineId();
   const view = useMachineSessionView(active?.machineId ?? "");
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const scopeId = useId();
@@ -97,6 +99,9 @@ export function MachineSwitcherView({
   const canCreateWorkspace = org !== undefined;
   const canInvite = !workspace.local;
   const entries = [...machines.online, ...machines.offline];
+  const isThisMachine = (host: HostGroup) => workspace.local
+    ? entries.length === 1 && host.name !== "This machine"
+    : host.machineId === boundMachineId;
   /*
     What the one line says when there is no machine to name, and it distinguishes the two reasons
     there might not be. With no socket open, "no machines" is a statement about the roster that this
@@ -104,7 +109,9 @@ export function MachineSwitcherView({
   */
   const label = active?.name
     ?? (connection === "connected" ? t("project.machineSwitcher.noMachines") : t("project.machineSwitcher.notConnected"));
-  const scopeTooltip = active ? `${workspace.name} - ${active.name}` : workspace.name;
+  const scopeTooltip = active
+    ? `${workspace.name} - ${active.name}${isThisMachine(active) ? ` (${t("session.chatList.thisMachineBadge")})` : ""}`
+    : workspace.name;
 
   return (
     <div className="p-2 pt-0">
@@ -123,6 +130,7 @@ export function MachineSwitcherView({
               {active ? <MachineAccessMark machineId={active.machineId} interactive={false} /> : null}
             </span>
             <span className="min-w-0 flex-1 truncate text-sm font-medium">{label}</span>
+            {active && isThisMachine(active) ? <ThisMachineBadge /> : null}
             {active ? <CachedBadge seeded={active.seeded} takenAt={snapshotTakenAt} /> : null}
             <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
             <span id={scopeId} className="sr-only">{scopeTooltip}</span>
@@ -138,7 +146,7 @@ export function MachineSwitcherView({
                 value={host.machineId}
                 aria-label={t("project.machineSwitcher.selectMachineAria", { name: host.name })}
                 // The liveness word is read with the name, which the label would otherwise hide.
-                aria-describedby={`${scopeId}-access-${host.machineId} ${scopeId}-live-${host.machineId}`}
+                aria-describedby={`${scopeId}-access-${host.machineId} ${scopeId}-live-${host.machineId}${isThisMachine(host) ? ` ${scopeId}-here-${host.machineId}` : ""}`}
                 closeOnClick
                 className={`relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none transition-colors data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 ${FOCUS_RING_INSET}`}
               >
@@ -153,6 +161,7 @@ export function MachineSwitcherView({
                   <MachineAccessMark machineId={host.machineId} interactive={false} />
                 </span>
                 <span data-slot="name" className="min-w-0 flex-1 text-sm [overflow-wrap:anywhere]">{host.name}</span>
+                {isThisMachine(host) ? <span id={`${scopeId}-here-${host.machineId}`}><ThisMachineBadge /></span> : null}
                 {/*
                   Liveness as a word per row rather than as the ONLINE/OFFLINE headings the chat list
                   used to stack. The headings existed because the roster was the list; here the

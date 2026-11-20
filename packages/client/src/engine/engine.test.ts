@@ -159,6 +159,23 @@ describe("createEngine", () => {
     expect(engine.transportInfo()).toBeUndefined();
   });
 
+  it("does not clear a replacement transport when the old close finishes", async () => {
+    const engine = createEngine();
+    const first = new ReplayableTransport();
+    const second = new ReplayableTransport();
+    let finishClose!: () => void;
+    first.close = () => new Promise<void>((resolve) => { finishClose = resolve; });
+
+    await engine.connectWith(first);
+    const closing = engine.disconnect();
+    expect(engine.status()).toBe("disconnected");
+    await engine.connectWith(second);
+    finishClose();
+    await closing;
+    expect(engine.status()).toBe("connected");
+    expect(engine.send({ type: "session.list" })).toBe(true);
+  });
+
   it("drops a replaced transport's subscriptions, so its late events reach nobody", async () => {
     // `connectWith` used to install handlers and discard the unsubscribe functions. A socket that
     // is closing still delivers what it had queued, and a relay client still finishes a decrypt in

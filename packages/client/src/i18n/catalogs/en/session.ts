@@ -450,6 +450,7 @@ export const session = {
     categoryOffline: "Offline",
     categoryOfflineAria: "offline machines",
     unavailableAria: "chats unavailable",
+    loadingWorkspace: "Loading workspace…",
     connecting: "Connecting to the daemon - your projects and conversations will appear here.",
     disconnected:
       "Not connected to the daemon, so this list is empty for that reason rather than because there is nothing to show.",

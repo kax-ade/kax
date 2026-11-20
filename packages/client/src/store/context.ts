@@ -1094,11 +1094,10 @@ export function selectRelayOffline(state: {
  * fan-out reconciler is not a component and cannot call a hook. Kept here rather than duplicated so
  * the badge and the offline bypass cannot disagree about which row is the reader's own machine.
  *
- * The daemon holds one `(relayUrl, machineId)` binding per relay it is enrolled with, so a box
- * enrolled with two relays is correctly a different machine on each (`daemon/enrolment.ts`), and
- * `sameRelay` is what stops a trailing slash splitting one relay into two.
+ * A daemon can have multiple bindings on one relay. Prefer the current workspace, and use the
+ * current membership's roster to disambiguate when more than one binding could serve it.
  *
- * `undefined` for the local context - one machine, already called "This machine" - and `undefined`
+ * `undefined` for the local context, and `undefined`
  * whenever the daemon has not answered, is too old to report bindings, or is not enrolled with this
  * relay. That costs a feature rather than inventing one: a guess here would point a loopback socket
  * at somebody else's machine id, and every session it listed would be filed under their row.
@@ -1106,13 +1105,23 @@ export function selectRelayOffline(state: {
 export function selectBoundLocalMachineId(state: {
   active: ActiveScope;
   contexts: Map<ContextId, RelayContext>;
-  daemonBindings?: readonly { relayUrl: string; machineId: string }[];
+  daemonBindings?: readonly { relayUrl: string; machineId: string; workspaceId?: string }[];
 }): string | undefined {
   const context = state.contexts.get(state.active.contextId);
   if (context?.kind !== "relay") return undefined;
   const relayUrl = context.relayUrl;
   if (relayUrl === undefined) return undefined;
-  return state.daemonBindings?.find((binding) => sameRelay(binding.relayUrl, relayUrl))?.machineId;
+  const bindings = state.daemonBindings?.filter((binding) => sameRelay(binding.relayUrl, relayUrl)) ?? [];
+  const workspaceId = state.active.workspaceId ?? context.org?.workspaces[0]?.workspaceId;
+  const compatible = bindings.filter((binding) =>
+    workspaceId === undefined || binding.workspaceId === undefined || binding.workspaceId === workspaceId);
+  // A populated roster is evidence of membership. Only fall back to daemon bindings alone on
+  // cold offline boot, which can legitimately have no roster to match against yet.
+  const eligible = context.machines.size === 0 ? compatible : compatible.filter((binding) =>
+    context.machines.has(binding.machineId));
+  const exact = workspaceId === undefined ? [] : eligible.filter((binding) => binding.workspaceId === workspaceId);
+  const matches = exact.length > 0 ? exact : eligible;
+  return matches.length === 1 ? matches[0]?.machineId : undefined;
 }
 
 /**
@@ -1130,7 +1139,7 @@ export function selectBoundLocalMachineId(state: {
 export function selectLoopbackMachineId(state: {
   active: ActiveScope;
   contexts: Map<ContextId, RelayContext>;
-  daemonBindings?: readonly { relayUrl: string; machineId: string }[];
+  daemonBindings?: readonly { relayUrl: string; machineId: string; workspaceId?: string }[];
 }): string | undefined {
   return selectRelayOffline(state) ? selectBoundLocalMachineId(state) : undefined;
 }

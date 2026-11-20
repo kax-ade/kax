@@ -670,12 +670,17 @@ async function main(): Promise<void> {
    */
   let syncedRoots: string | undefined;
   let syncingRoots = false;
-  store.subscribe(() => {
+  let refreshQueued = false;
+  let rootsChangedDuringSync = false;
+  function refreshWorkbench(): void {
     // Unconditionally, before the guard: it is a plain publish with no service call behind it, it
     // diffs itself and stays silent when nothing changed, and the roots signature would not notice a
     // file's status changing inside an unchanged root - which is exactly when a badge has to appear.
     publishFileDecorations();
-    if (syncingRoots) return;
+    if (syncingRoots) {
+      rootsChangedDuringSync = true;
+      return;
+    }
     const signature = rootSignature();
     if (signature === syncedRoots) return;
     syncingRoots = true;
@@ -688,8 +693,24 @@ async function main(): Promise<void> {
       .then((ok) => {
         syncingRoots = false;
         if (ok) syncedRoots = signature;
+        if (rootsChangedDuringSync) {
+          rootsChangedDuringSync = false;
+          scheduleWorkbenchRefresh();
+        }
       });
-  });
+  }
+
+  function scheduleWorkbenchRefresh(): void {
+    if (refreshQueued) return;
+    refreshQueued = true;
+    // The store publishes synchronously. Coalesce teardown, selection and connect writes, and do
+    // not build the full project model inside the click handler that changes the visible scope.
+    setTimeout(() => {
+      refreshQueued = false;
+      refreshWorkbench();
+    }, 0);
+  }
+  store.subscribe(scheduleWorkbenchRefresh);
 
   // D9: outside React on purpose. StrictMode double-invokes effects, and switchContext starts with
   // `await disconnectEngine()`, so an AppShell effect would race connect against disconnect. Runs
