@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ChevronDown, Layers, LoaderCircle, SquareTerminal } from "lucide-react";
 
 import { useT } from "../../i18n/index.js";
@@ -61,12 +61,12 @@ export function ToolRun({
   children: ReactNode;
 }) {
   const tr = useT();
-  const countDescriptionId = useId();
-  const { running, settled, vendor } = useRoundState();
+  const { running, settled } = useRoundState();
   const { count, allShell, failed } = summary;
   const inFlight = summary.inFlight && (running || settled !== true);
   // Only the *collapsed header* is summarised; the calls under it keep their own per-call verbs.
   const grouped = count > 1;
+  const commandGroup = allShell && grouped;
   const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), inFlight || (running && latest));
   // Twenty calls unfolding below this row used to shove it off the top of the pane; the header holds
   // still instead. See {@link useAnchoredToggle}.
@@ -74,8 +74,6 @@ export function ToolRun({
   const open = !grouped || expanded;
 
   // "Ran 3 commands", "Edited 2 files", "Ran 3 commands, edited 2 files" — see `formatRunSummary`.
-  const commandGroup = vendor === "codex" && allShell && grouped;
-  const compactLabel = commandGroup && !inFlight ? tr("session.tool.ranCommandGroup") : undefined;
   const detailedLabel = formatRunSummary(tr, { ...summary, inFlight });
   const Icon = inFlight ? LoaderCircle : allShell ? SquareTerminal : Layers;
 
@@ -94,8 +92,6 @@ export function ToolRun({
           type="button"
           data-tool-toggle={expanded}
           aria-expanded={expanded}
-          aria-label={compactLabel}
-          aria-describedby={compactLabel ? countDescriptionId : undefined}
           ref={anchor.ref}
           onClick={() => anchor.hold(toggle)}
           className={cn(
@@ -112,14 +108,7 @@ export function ToolRun({
               inFlight ? "animate-spin motion-reduce:animate-none" : "opacity-80",
             )}
           />
-          {compactLabel ? (
-            <span className="grid min-w-0">
-              <span data-tool-run-label aria-hidden="true" className="col-start-1 row-start-1 truncate group-hover/tool-toggle:invisible group-focus-visible/tool-toggle:invisible">{compactLabel}</span>
-              <span id={countDescriptionId} aria-hidden="true" className="invisible col-start-1 row-start-1 truncate text-primary-ink group-hover/tool-toggle:visible group-focus-visible/tool-toggle:visible">{detailedLabel}</span>
-            </span>
-          ) : (
-            <span data-tool-run-label className="min-w-0 truncate group-hover/tool-toggle:text-primary-ink group-focus-visible/tool-toggle:text-primary-ink">{detailedLabel}</span>
-          )}
+          <span data-tool-run-label className="min-w-0 truncate">{splitSummaryCounts(detailedLabel)}</span>
           {failed ? (
             <span data-tool-run-failed className="shrink-0 text-destructive opacity-0 group-hover/tool-toggle:opacity-100">{`· ${tr("session.round.someFailed")}`}</span>
           ) : null}
@@ -146,5 +135,14 @@ export function ToolRun({
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Keep the sentence in the normal text colour and highlight only its numeric counts. */
+function splitSummaryCounts(text: string): ReactNode {
+  return text.split(/(\d[\d,.]*)/u).map((part, index) =>
+    /^\d[\d,.]*$/u.test(part)
+      ? <span key={index} className="font-medium text-primary-ink">{part}</span>
+      : part,
   );
 }
