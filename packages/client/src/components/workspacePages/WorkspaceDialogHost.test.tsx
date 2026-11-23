@@ -9,6 +9,7 @@ import {
   getWorkspaceDialog,
   getWorkspaceRoute,
   openPluginStore,
+  openLocalHome,
   openWorkspacePage,
   resetWorkspacePage,
 } from "./route.js";
@@ -19,6 +20,9 @@ vi.mock("./PluginStorePage.js", () => ({
   PluginStorePage: ({ preferredMachineId }: { preferredMachineId?: string }) => <div>plugin store for {preferredMachineId ?? "any"}</div>,
 }));
 vi.mock("./ArchivedPage.js", () => ({ ArchivedPage: () => <div>archived body</div> }));
+vi.mock("./WorkspaceSettingsPage.js", () => ({
+  WorkspaceSettingsPage: ({ section }: { section?: string }) => <div data-section={section ?? "default"}>settings body</div>,
+}));
 
 beforeEach(() => resetWorkspacePage());
 
@@ -46,22 +50,30 @@ describe("WorkspaceDialogHost", () => {
     ["search", "Search all chats"],
     ["plugins", "Plugin Store"],
     ["archived", "Archived"],
+    ["settings", "Workspace settings"],
   ] as const)("opens %s as a dialog named for it", (id, title) => {
     mount();
     act(() => openWorkspacePage(id));
     expect(screen.getByRole("dialog", { name: title })).toBeDefined();
   });
 
+  it("passes the selected settings section into the dialog body", () => {
+    mount();
+    act(() => openWorkspacePage("settings", "members"));
+    expect(screen.getByText("settings body").getAttribute("data-section")).toBe("members");
+  });
+
   it("leaves the page under it where it was, and closes back to it", async () => {
     mount();
+    act(() => openLocalHome());
     act(() => openWorkspacePage("settings"));
-    act(() => openWorkspacePage("archived"));
-    expect(getWorkspaceRoute()?.page).toBe("settings");
+    expect(screen.getByRole("dialog", { name: "Workspace settings" })).toBeDefined();
+    expect(getWorkspaceRoute()?.page).toBe("home");
 
     // No tooltip on the close button, like every close button; it is found by its label alone.
     await userEvent.setup().click(screen.getByTestId("workspace-dialog-close"));
     expect(getWorkspaceDialog()).toBeUndefined();
-    expect(getWorkspaceRoute()?.page).toBe("settings");
+    expect(getWorkspaceRoute()?.page).toBe("home");
   });
 
   it("closes on Escape", async () => {

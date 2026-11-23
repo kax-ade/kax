@@ -13,18 +13,20 @@ test("General leads grouped machine settings and excludes local folders and View
   await expect(settings.getByRole("button",{name:"View",exact:true})).toHaveCount(0);
   await expect(settings.getByRole("button",{name:"Browse…",exact:true})).toHaveCount(0);
   await page.keyboard.press("Escape");
-  // These are list preferences, available directly in the machine selector rather than settings.
+  // Chat list preferences are local workspace settings.
   await page.getByLabel("Switch machine").click();
-  const recent = page.getByRole("menuitemradio", { name: "Last 7 days", exact: true });
-  const created = page.getByRole("menuitemradio", { name: "Date created", exact: true });
-  await expect(recent).toHaveAttribute("aria-checked", "false");
+  await page.getByRole("menuitem", { name: "workspace settings" }).click();
+  await page.getByRole("button", { name: "Chat list", exact: true }).click();
+  const recent = page.getByRole("radio", { name: "Last 7 days", exact: true });
+  const created = page.getByRole("radio", { name: "Date created", exact: true });
+  await expect(recent).not.toBeChecked();
   await recent.click();
   await created.click();
-  await expect(recent).toHaveAttribute("aria-checked", "true");
-  await expect(created).toHaveAttribute("aria-checked", "true");
-  await page.getByRole("menuitemradio",{name:"All time",exact:true}).click();
-  await expect(page.getByRole("menuitemradio",{name:"All time",exact:true})).toHaveAttribute("aria-checked","true");
-  await expect(created).toHaveAttribute("aria-checked", "true");
+  await expect(recent).toBeChecked();
+  await expect(created).toBeChecked();
+  await page.getByRole("radio",{name:"All time",exact:true}).click();
+  await expect(page.getByRole("radio",{name:"All time",exact:true})).toBeChecked();
+  await expect(created).toBeChecked();
 });
 
 test("local workspace permissions lists only the local owner",async({page})=>{

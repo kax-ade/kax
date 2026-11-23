@@ -1,3 +1,4 @@
+import { openPluginStore } from "./_plugin-menu.js";
 /**
  * The two panel contribution kinds, end to end: a `panelSection` in the Summary card's host-drawn
  * chrome, a `panelView` as a real right-panel tab, and the theme/locale contract both read.
@@ -90,7 +91,7 @@ test.describe("plugin panel view", () => {
 
     // Opened through the same resolver an editor uses, via the Plugin Store's own action -- whose
     // label names the *plugin*, not the contribution (`workspace.pluginStore.openAria`).
-    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await openPluginStore(page);
     await page.getByRole("button", { name: "Open Panel Fixture", exact: true }).click();
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
@@ -122,14 +123,14 @@ test.describe("plugin panel view", () => {
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     const view = page.locator("iframe[title='Fixture commit']");
 
-    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await openPluginStore(page);
     await page.getByRole("button", { name: "Open Panel Fixture", exact: true }).click();
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await expect(view).toHaveCount(1);
     await expect(view).toBeVisible();
 
     // Another plugin tab takes the group's active slot. A retained frame would still be in the DOM.
-    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await openPluginStore(page);
     await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
@@ -160,13 +161,13 @@ test.describe("plugin panel view", () => {
     const view = page.locator("iframe[title='Fixture commit']");
     await page.evaluate(() => window.__cadreWorkbench!.patchMachinePluginContribution("cadre.panel-fixture", "cadre.panel-fixture.commit", { kind: "editor" }));
 
-    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await openPluginStore(page);
     await page.getByRole("button", { name: "Open Panel Fixture", exact: true }).click();
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await expect(view).toHaveCount(1);
 
     // A native editor is retained across the switch: that is the editor's allowance, working.
-    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await openPluginStore(page);
     await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
@@ -194,7 +195,7 @@ test.describe("plugin panel view", () => {
     const view = page.locator("iframe[title='Fixture commit']");
     await page.evaluate(() => window.__cadreWorkbench!.patchMachinePluginContribution("cadre.panel-fixture", "cadre.panel-fixture.commit", { kind: "editor" }));
 
-    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await openPluginStore(page);
     await page.getByRole("button", { name: "Open Panel Fixture", exact: true }).click();
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await expect(view).toHaveCount(1);
@@ -207,7 +208,7 @@ test.describe("plugin panel view", () => {
     // A different element: the retained one was torn down, not kept.
     expect(await view.evaluate((frame, old) => frame !== old, retained)).toBe(true);
 
-    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await openPluginStore(page);
     await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();
@@ -219,7 +220,7 @@ test.describe("plugin panel view", () => {
     // arm that already worked. Asset Studio is a real `editor` in the bundled roster.
     await gotoScenario(page, "buddy-plugin-pane");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-    await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+    await openPluginStore(page);
     await page.getByRole("button", { name: "Open 2D Asset Studio", exact: true }).click();
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     await expect(page.locator("[data-cadre-plugin-pane] iframe[title='2D Asset Studio']")).toBeVisible();

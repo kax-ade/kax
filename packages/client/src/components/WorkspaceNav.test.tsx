@@ -35,8 +35,7 @@ function Probe() {
   const route = useWorkspaceRoute();
   const dialog = useMachineSettingsDialog();
   const open = useWorkspaceDialog();
-  const section = route?.page === "settings" && route.section ? `#${route.section}` : "";
-  const shown = dialog !== undefined ? "machine" : open ? open.page : route ? `${route.page}${section}` : "none";
+  const shown = dialog !== undefined ? "machine" : open ? open.page : route ? `${route.page}` : "none";
   return <span data-testid="page">{shown}</span>;
 }
 
@@ -84,7 +83,6 @@ describe("WorkspaceNav", () => {
     // machine switcher (owner, 2026-10-28).
     expect([...nav.querySelectorAll("button")].map((row) => row.getAttribute("aria-label") ?? row.textContent)).toEqual([
       "new chat on Studio",
-      "Plugin Store",
       "Machine settings",
       "Archived",
     ]);
@@ -108,7 +106,6 @@ describe("WorkspaceNav", () => {
   });
 
   it.each([
-    ["Plugin Store", "plugins"],
     ["Archived", "archived"],
     ["Machine settings", "machine"],
   ])("opens the %s dialog and marks its row as current", async (label, id) => {
@@ -146,9 +143,9 @@ describe("WorkspaceNav", () => {
     const user = userEvent.setup();
 
     await user.click(screen.getByRole("button", { name: "Search" }));
-    await user.click(screen.getByRole("button", { name: "Plugin Store" }));
+    await user.click(screen.getByRole("button", { name: "Archived" }));
 
-    expect(page()).toBe("plugins");
+    expect(page()).toBe("archived");
     expect(screen.getAllByRole("button", { current: "page" })).toHaveLength(1);
   });
 
@@ -250,9 +247,6 @@ describe("WorkspaceNav", () => {
   it("publishes no intent when another dialog opens", async () => {
     mount();
     const user = userEvent.setup();
-
-    await user.click(screen.getByRole("button", { name: "Plugin Store" }));
-    expect(takeSearchIntent()).toBeUndefined();
 
     await user.click(screen.getByRole("button", { name: "Machine settings" }));
     expect(takeSearchIntent()).toBeUndefined();

@@ -454,6 +454,11 @@ export const workspace = {
     packageAddingAria: "正在向 {{machine}} 添加 {{plugin}}…",
   },
   section: {
+    view: "聊天列表",
+    local: "本地设置",
+    remote: "远程设置",
+    localDescription: "保存在此计算机上。",
+    remoteDescription: "保存在服务器上，与工作区成员共享。",
     general: "常规",
     invite: "邀请",
     connection: "连接",

@@ -51,28 +51,19 @@ import {
   closeWorkspacePage,
   takeProjectPanelOpener,
   useWorkspaceRoute,
-  type PlainWorkspacePageId,
   type WorkspaceRoute,
 } from "./route.js";
 import { LocalHomePage } from "./LocalHomePage.js";
 import { WorkspaceHomePage } from "./WorkspaceHomePage.js";
 import { ImportProjectsPage } from "./ImportProjectsPage.js";
-import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
 import { NewProjectPage } from "../project/NewProjectPage.js";
 import { ProjectSettingsPage } from "../project/ProjectSettingsPage.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
-const TITLES: Record<PlainWorkspacePageId | "home", MessageKey> = {
-  home: "workspace.page.homeTitle",
-  settings: "workspace.page.settingsTitle",
-};
-
 export function WorkspacePageHost({
-  fetchImpl,
   underneath: underneathProp,
 }: {
-  fetchImpl?: typeof fetch;
   /**
    * What closing a page will reveal, from `AppShell`, which is what decides it: a conversation or a
    * draft, a content editor (a file, a plugin tab), or -- with none of those -- home again. Without
@@ -299,9 +290,6 @@ export function WorkspacePageHost({
       <div className="min-h-0 flex-1 overflow-hidden">
         {route.page === "home" && local && !setupActive ? <LocalHomePage /> : null}
         {route.page === "home" && !local ? <WorkspaceHomePage /> : null}
-        {route.page === "settings" ? (
-          <WorkspaceSettingsPage section={route.section} nonce={route.nonce} fetchImpl={fetchImpl} />
-        ) : null}
         {route.page === "importProjects" ? <ImportProjectsPage /> : null}
         {/* Keyed on the opening: a second press of `+` is a fresh form, and a create still in flight
             from an abandoned one has nothing left to close. */}
@@ -324,7 +312,7 @@ function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
   if (route.page === "project") return t("project.panel.editTitle", { name: route.projectName });
   if (route.page === "newProject") return t("project.panel.newTitle");
   if (route.page === "importProjects") return t("workspace.page.importProjectsTitle");
-  return t(TITLES[route.page]);
+  return t("workspace.page.homeTitle");
 }
 
 /**

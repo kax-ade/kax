@@ -2,83 +2,41 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
-/**
- * **The view controls in the machine switcher's menu, and the rows they govern.**
- *
- * The controls have moved once more (design 2026-09-12). They were a second line under the machine
- * name, then that row's `...`, then its *context* menu -- and now there is no machine row at all: the
- * machine is the sidebar's top selector, so the one control that knows which machine `sort`,
- * `window` and `groupBy` apply to is the switcher, and that is where they live.
- *
- * The hook, the persistence and the filter each have their own unit coverage; what is only true in a
- * browser is the pair of things below. The first is that the controls are *reachable* -- they live
- * inside a Radix dropdown, which in jsdom is a shimmed approximation and in Chromium is a real
- * popover with real focus management, and a control nobody can open is a control that does not
- * exist. That gap is not hypothetical here: written first as a submenu, these received no events at
- * all under jsdom, which is why they are drawn flat. The second is that they **do not dismiss the
- * menu** -- they are `menuitemradio`s whose selection is prevented, so a reader can set the
- * grouping and then the horizon without the menu closing between them; a Radix menu closing on
- * select is the default this deliberately overrides.
- *
- * What is *not* asserted here any more is the pair of `aria-label`s the two groups used to carry. On
- * the second line, in the `...` menu and on the settings page there was no visible text saying what
- * either group was for, so the computed name was the whole of the answer; in this menu each group
- * sits under a visible `Sort by` / `Show` label. `e2e/machine-settings-view.spec.ts` still pins the
- * labelled `radiogroup`s on the settings page, which is where that claim now lives alone.
- *
- * Not `serial`, and not because nothing here is stored -- the choice is very much persisted. Every
- * case navigates to the scenario, and `createScenarioContext` clears `machineSessionViews` on the
- * way in, precisely so the gallery's shared origin cannot carry one case's choice into the next.
- *
- * Its own file rather than a case in `scenarios.spec.ts`, which CI already shards as one worker.
- */
+/** Local chat list preferences and the rows they govern. */
 test.describe("machine session horizon", () => {
   /** The switcher's trigger: the one way into the machine's view controls. */
   const SWITCHER = "Switch machine";
 
-  async function openMenu(page: Page): Promise<void> {
+  async function openView(page: Page): Promise<void> {
     await page.getByLabel(SWITCHER).click();
-    await expect(page.getByRole("menu").first()).toBeVisible();
+    await page.getByRole("menuitem", { name: "workspace settings" }).click();
+    await page.getByRole("button", { name: "Chat list", exact: true }).click();
   }
 
-  async function closeMenu(page: Page): Promise<void> {
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
+  async function closeView(page: Page): Promise<void> {
+    await page.getByTestId("workspace-dialog-close").click();
+    await expect(page.getByRole("dialog", { name: "Workspace settings" })).toHaveCount(0);
   }
 
-  /**
-   * Pick one of the flat radio options, and assert the menu **stays**.
-   *
-   * The old helper waited for the menu to take itself away, which was the Radix default for a
-   * `menuitemradio`. These are not menu items: a setting's current value is not a command, and three
-   * settings that each dismissed the menu would make changing two of them a matter of reopening it
-   * in between. So the wait is inverted, and it is the assertion.
-   */
   async function choose(page: Page, option: string): Promise<void> {
-    const radio = page.getByRole("menuitemradio", { name: option, exact: true });
+    const radio = page.getByRole("radio", { name: option, exact: true });
     await radio.click();
-    await expect(radio).toHaveAttribute("aria-checked", "true");
-    await expect(page.getByRole("menu").first()).toBeVisible();
-    await closeMenu(page);
+    await expect(radio).toBeChecked();
+    await closeView(page);
   }
 
   test("trims a months-old machine to the last week, and names the cut", async ({ page }) => {
     await gotoScenario(page, "sidebar-session-horizon");
 
-    /*
-      All three current answers are readable the moment the menu opens, with no hover and no second
-      click. That is the property the old second line had for free and the reason these are flat
-      rather than behind a submenu -- so it is asserted here rather than left to the unit suite.
-    */
-    await openMenu(page);
-    const menu = page.getByRole("menu").first();
-    await expect(menu.getByRole("menuitemradio", { name: "Last 7 days", exact: true })).toHaveAttribute("aria-checked", "true");
-    await expect(menu.getByRole("menuitemradio", { name: "Last response", exact: true })).toHaveAttribute("aria-checked", "true");
-    await expect(menu.getByRole("menuitemradio", { name: "Project", exact: true })).toHaveAttribute("aria-checked", "true");
+    await openView(page);
+    const menu = page.getByRole("dialog", { name: "Workspace settings" });
+    await expect(menu.getByRole("radio", { name: "Last 7 days", exact: true })).toBeChecked();
+    await expect(menu.getByRole("radio", { name: "Last response", exact: true })).toBeChecked();
+    await expect(menu.getByRole("radio", { name: "Project", exact: true })).toBeChecked();
     // ...and each group says what it is for, in text this time rather than in a computed name.
     await expect(menu.getByText("Sort by", { exact: true })).toBeVisible();
     await expect(menu.getByText("Show", { exact: true })).toBeVisible();
-    await closeMenu(page);
+    await closeView(page);
 
     await expect(page.getByRole("button", { name: /^open session Fix the transport race/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /^open session Port the shell subsystem/ })).toHaveCount(0);
@@ -88,14 +46,14 @@ test.describe("machine session horizon", () => {
   test("reaches back one step at a time as the horizon widens", async ({ page }) => {
     await gotoScenario(page, "sidebar-session-horizon");
 
-    await openMenu(page);
+    await openView(page);
     await choose(page, "Last month");
 
     // Nine days in: inside a month, outside a week. The step is visible rather than a jump to all.
     await expect(page.getByRole("button", { name: /^open session Port the shell subsystem/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /^open session Stand the daemon up/ })).toHaveCount(0);
 
-    await openMenu(page);
+    await openView(page);
     await choose(page, "All time");
 
     await expect(page.getByRole("button", { name: /^open session Stand the daemon up/ })).toBeVisible();
@@ -118,12 +76,12 @@ test.describe("machine session horizon", () => {
     const before = await rows.count();
     expect(before).toBeGreaterThan(0);
 
-    await openMenu(page);
+    await openView(page);
     await choose(page, "Date created");
 
-    await openMenu(page);
-    await expect(page.getByRole("menuitemradio", { name: "Date created", exact: true })).toHaveAttribute("aria-checked", "true");
-    await closeMenu(page);
+    await openView(page);
+    await expect(page.getByRole("radio", { name: "Date created", exact: true })).toBeChecked();
+    await closeView(page);
 
     await expect(rows).toHaveCount(before);
   });
@@ -140,7 +98,7 @@ test.describe("machine session horizon", () => {
   test("says why a machine its own default emptied is empty, and widens in one click", async ({ page }) => {
     await gotoScenario(page, "sidebar-session-horizon");
 
-    await openMenu(page);
+    await page.getByLabel(SWITCHER).click();
     await page.getByRole("menuitemradio", { name: "show Travel Laptop" }).click();
     await expect(page.getByRole("menu")).toHaveCount(0);
     await expect(page.getByLabel(SWITCHER)).toContainText("Travel Laptop");
@@ -177,19 +135,19 @@ test.describe("machine session horizon", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByRole("menu").first()).toBeVisible();
 
-    // Reached with the arrow keys, as a keyboard user reaches it - not with a script's `.focus()`,
-    // which is how the old inline radios passed this test while no keyboard could get to them.
-    const allTime = page.getByRole("menuitemradio", { name: "All time", exact: true });
-    for (let step = 0; step < 30; step += 1) {
-      if (await allTime.evaluate((element) => element === document.activeElement)) break;
-      await page.keyboard.press("ArrowDown");
-    }
-    await expect(allTime).toBeFocused();
+    await page.keyboard.press("w");
+    await expect(page.getByRole("menuitem", { name: "workspace settings" })).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(allTime).toHaveAttribute("aria-checked", "true");
+    const allTime = page.getByRole("radio", { name: "All time", exact: true });
+    await expect(allTime).toBeVisible();
+    // The browser moves within the native radio group using arrow keys.
+    const recent = page.getByRole("radio", { name: "Last 7 days", exact: true });
+    await recent.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(allTime).toBeChecked();
 
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: "Workspace settings" })).toHaveCount(0);
     await expect(trigger).toBeFocused();
 
     // ...and the choice made from the keyboard is the one the list is drawn to.

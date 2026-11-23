@@ -782,6 +782,11 @@ export const workspace = {
    * heading is one word and a job of its own; translating the controls under it is not.
    */
   section: {
+    view: "Chat list",
+    local: "Local settings",
+    remote: "Remote settings",
+    localDescription: "Saved on this computer.",
+    remoteDescription: "Saved on the server and shared with workspace members.",
     general: "General",
     invite: "Invite",
     connection: "Connection",
