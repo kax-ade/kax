@@ -1697,6 +1697,7 @@ export const session = {
      * every call in it ran a command; a mixed run is "tools".
      */
     ranCommands_one: "{{count}} コマンドを実行しました",
+    ranCommandGroup: "コマンドを実行しました",
     ranCommands_other: "{{count}} コマンドを実行しました",
     runningCommands_one: "{{count}} コマンドを実行中",
     runningCommands_other: "{{count}} コマンドを実行中",

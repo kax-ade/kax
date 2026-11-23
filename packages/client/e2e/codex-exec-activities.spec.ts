@@ -12,7 +12,10 @@ for (const width of [1440, 560]) {
     await expect(page.locator("[data-tool-spinner]")).toHaveCount(0);
     const script = page.locator('[data-tool-call="js"]');
     await expect(script.locator("[data-tool-activity]")).toHaveText("Reading the test results");
-    await expect(page.locator("[data-tool-run]").filter({ has: script }).locator(":scope > button")).toContainText("Ran 2 commands");
+    const groupHeader = page.locator("[data-tool-run]").filter({ has: script }).locator(":scope > button");
+    await expect(groupHeader).toContainText("Ran 2 commands");
+    const count = groupHeader.locator("[data-tool-run-label] .text-primary-ink");
+    await expect(count).toHaveText("2");
     await script.locator("button[data-tool-toggle]").click();
     await expect(script.locator("[data-tool-card]")).toContainText("console.log(results)");
     await expect(script.locator("[data-tool-result]")).toContainText("16 tests passed");

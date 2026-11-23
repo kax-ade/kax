@@ -190,7 +190,7 @@ function parseCalls(input: string): ContainedToolCall[] {
         && awaited?.type === "AwaitExpression" && call?.type === "CallExpression"
         && member?.type === "MemberExpression" && object?.type === "Identifier" && object.name === "tools";
     });
-    return sequential || emitsPromiseResults(body, calls.length)
+    return sequential || emitsPromiseResults(body.slice(-1), calls.length) || emitsPromiseResults(body.slice(-2), calls.length)
       ? calls.map((call, outputIndex) => ({ ...call, outputIndex })) : calls;
   } catch {
     // A partial streaming input or a future syntax extension stays an ordinary exec call.
@@ -204,7 +204,15 @@ type ExtractNode = Node & Record<string, unknown>;
 function emitsPromiseResults(body: readonly Node[], count: number): boolean {
   const first = body[0] as ExtractNode | undefined;
   if (body.length === 1 && first?.type === "ExpressionStatement") {
-    return promiseSize(textArgument(first.expression as ExtractNode)) === count;
+    const expression = first.expression as ExtractNode;
+    const member = expression.callee as ExtractNode | undefined;
+    const args = expression.arguments as ExtractNode[] | undefined;
+    const method = member?.property as ExtractNode | undefined;
+    if (expression.type === "CallExpression" && member?.type === "MemberExpression" && !member.computed
+      && method?.name === "forEach" && args?.length === 1 && args[0]?.type === "Identifier" && args[0].name === "text") {
+      return promiseSize(member.object as ExtractNode) === count;
+    }
+    return promiseSize(textArgument(expression)) === count;
   }
   if (body.length !== 2 || first?.type !== "VariableDeclaration") return false;
   const declarations = first.declarations as ExtractNode[];

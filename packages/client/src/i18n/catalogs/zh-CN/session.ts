@@ -875,6 +875,7 @@ export const session = {
     showFullOutput: "显示完整输出",
     showLessOutput: "收起",
     ranCommands_one: "已运行 {{count}} 条命令",
+    ranCommandGroup: "已运行命令",
     ranCommands_other: "已运行 {{count}} 条命令",
     runningCommands_one: "正在运行 {{count}} 条命令",
     runningCommands_other: "正在运行 {{count}} 条命令",

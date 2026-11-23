@@ -136,6 +136,33 @@ pub fn human_turn(full: &str, extract: impl Fn(&str) -> HumanInput) -> Vec<Norma
     )]
 }
 
+/// Add media carried by a vendor's user-content item without changing the shared text/injection rules.
+pub fn human_turn_with_attachments(
+    full: &str,
+    extract: impl Fn(&str) -> HumanInput,
+    attachments: Option<serde_json::Value>,
+) -> Vec<NormalizedEvent> {
+    if full.trim().is_empty() {
+        return attachments.map_or_else(Vec::new, |attachments| {
+            vec![NormalizedEvent::new(
+                EventKind::UserMessage,
+                json!({ "text": "", "attachments": attachments }),
+            )]
+        });
+    }
+    let mut events = human_turn(full, extract);
+    if let Some(attachments) = attachments {
+        for event in &mut events {
+            if event.kind == EventKind::UserMessage {
+                if let Some(data) = event.data.as_object_mut() {
+                    data.insert("attachments".into(), attachments.clone());
+                }
+            }
+        }
+    }
+    events
+}
+
 /// When the vendor says one transcript record happened, as an RFC 3339 UTC instant — or `None` when
 /// the record carries nothing this build can read as one.
 ///

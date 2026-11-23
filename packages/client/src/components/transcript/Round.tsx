@@ -24,6 +24,7 @@ import { RoundHistoryContext } from "./roundHistory.js";
  * whole record would let it start deriving things the round has already decided.
  */
 export interface RoundState {
+  vendor?: ResponseIdentity["vendor"] | undefined;
   details?: ReactNode;
   /** Whether the round's intermediate work is on screen. */
   expanded: boolean;
@@ -188,6 +189,7 @@ export function RoundBlock({
           expanded: round.collapsible ? expanded : true,
           running,
           settled,
+          vendor: identity?.vendor,
           tailMessageId: round.tailMessageId,
           closingMessageId: round.closingMessageId,
           lastMessageId: round.messageIds[round.messageIds.length - 1],

@@ -227,6 +227,26 @@ describe("normalizeCodexRollout", () => {
     expect((events[0]!.data as { text: string }).text).toBe("run the tests");
   });
 
+  it("preserves input images as user-message attachments", () => {
+    const line = JSON.stringify({
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: {
+          type: "UserMessage",
+          content: [
+            { type: "input_image", image_url: "data:image/png;base64,AAAA" },
+            { type: "text", text: "Inspect this" },
+          ],
+        },
+      },
+    });
+    expect(normalizeCodexRollout(line)).toEqual([{ kind: "user_message", data: {
+      text: "Inspect this",
+      attachments: [{ mediaType: "image/png", base64: "AAAA", name: "image-1" }],
+    }}]);
+  });
+
   // `AgentMessage` and `Reasoning` items have exact `response_item` twins that
   // are already rendered, so claiming those here would print every agent paragraph twice.
   it("leaves a non-user item_completed as the status it always was", () => {

@@ -1,5 +1,5 @@
 import type { SessionEventMsg } from "@cadre/protocol";
-import { codexExecCalls, codexExecResults, type ContainedToolCall } from "./codexExec.js";
+import { codexExecCalls, codexExecOutput, codexExecResults, type ContainedToolCall } from "./codexExec.js";
 
 export type CodexCommand = {
   id: string;
@@ -30,39 +30,47 @@ export function readCodexCommand(value: unknown): CodexCommand | undefined {
 }
 
 /** Native command items occur inside an exec call's lifetime. Ambiguous items stay independent. */
-export function linkCodexCommands(events: readonly SessionEventMsg[]) {
-  type NestedCommand = { script: string; cwd: unknown; result?: Record<string, unknown> };
-  const pending = new Map<string, { index: number; input: unknown; nested: NestedCommand[] }>();
-  const coveredByCall = new Map<number, number[]>();
-  const nestedById = new Map<string, NestedCommand>();
+export function linkCodexCommands(
+  events: readonly SessionEventMsg[],
+  waits: { outputs: ReadonlyMap<number, string>; settledAt: ReadonlyMap<number, number> } = { outputs: new Map(), settledAt: new Map() },
+) {
+  type Cell = { index: number; input: unknown; turn: number; end?: number; output?: unknown; safe?: boolean };
+  const pending = new Map<string, Cell>();
+  const cells: Cell[] = [];
+  const items = new Map<string, { index: number; turn: number; cwd: unknown; script: string; result?: Record<string, unknown> }>();
   const commands = new Map<string, { command: CodexCommand; owner?: number; index: number }>();
+  let turn = 0;
   events.forEach((event, index) => {
     const raw = event.event.data;
     const data = typeof raw === "object" && raw !== null ? raw as Record<string, unknown> : {};
-    if (event.event.kind === "user_message") pending.clear();
-    if (event.event.kind === "tool_call" && (data.name === "exec" || data.name === "functions.exec") && typeof data.toolCallId === "string") {
-      pending.set(data.toolCallId, { index, input: data.input, nested: [] });
+    if (event.event.kind === "user_message") {
+      turn += 1;
+      pending.clear();
+    }
+    if (event.event.kind === "tool_call" && typeof data.toolCallId === "string") {
+      if (data.name === "exec" || data.name === "functions.exec") {
+        const cell = { index, input: data.input, turn };
+        pending.set(data.toolCallId, cell);
+        cells.push(cell);
+      }
+      const native = data.input as { command?: unknown; cwd?: unknown } | undefined;
+      if (data.name === "commandExecution" && data.toolCallId.startsWith("exec-")
+        && !items.has(data.toolCallId) && typeof native?.command === "string") {
+        items.set(data.toolCallId, { index, turn, script: unwrapPowerShell(native.command), cwd: native.cwd });
+      }
     }
     if (event.event.kind === "tool_result" && typeof data.toolCallId === "string") {
-      const nested = nestedById.get(data.toolCallId);
-      if (nested && !nested.result) nested.result = data;
+      const item = items.get(data.toolCallId);
+      if (item && !item.result) item.result = data;
       const cell = pending.get(data.toolCallId);
       if (cell) {
         pending.delete(data.toolCallId);
-        const covered = coveredCommandIndexes(cell.input, data.output, cell.nested);
-        if (covered.length > 0) coveredByCall.set(cell.index, covered);
+        cell.end = waits.settledAt.get(index) ?? index;
+        cell.output = waits.outputs.get(index) ?? data.output;
+        cell.safe = data.isError !== true && data.attachments === undefined;
       }
     }
     const owner = pending.size === 1 ? pending.values().next().value : undefined;
-    if (event.event.kind === "tool_call" && data.name === "commandExecution"
-      && typeof data.toolCallId === "string" && data.toolCallId.startsWith("exec-") && !nestedById.has(data.toolCallId)) {
-      const native = data.input as { command?: unknown; cwd?: unknown } | undefined;
-      if (owner && typeof native?.command === "string") {
-        const nested = { script: unwrapPowerShell(native.command), cwd: native.cwd };
-        nestedById.set(data.toolCallId, nested);
-        owner.nested.push(nested);
-      }
-    }
     if (event.event.kind !== "status" || data.phase !== "codex_command_completed") return;
     const command = readCodexCommand(data.detail);
     if (!command) return;
@@ -75,37 +83,89 @@ export function linkCodexCommands(events: readonly SessionEventMsg[]) {
     if (owner === undefined) independent.set(index, command);
     else byCall.set(owner, [...(byCall.get(owner) ?? []), command]);
   }
-  return { byCall, independent, coveredByCall };
+  return { byCall, independent, ...coverRolloutCommands(cells, items.values()) };
 }
 
-/** Suppress only indexed results already represented by an unambiguous, completed native item. */
-function coveredCommandIndexes(input: unknown, output: unknown, native: readonly {
-  script: string; cwd: unknown; result?: Record<string, unknown>;
-}[]): number[] {
-  if (native.length === 0) return [];
-  const calls = codexExecCalls(input);
-  const results = codexExecResults(output, calls.length, calls.every((call, index) => call.outputIndex === index));
-  const matches = new Map<number, number>();
+/** Native completions can land after their wrapper returns a process ID. Match within the turn
+ * using command/workdir and result evidence, retaining the native row in completion order. */
+function coverRolloutCommands(
+  cells: readonly { index: number; input: unknown; turn: number; end?: number; output?: unknown; safe?: boolean }[],
+  items: Iterable<{ index: number; turn: number; cwd: unknown; script: string; result?: Record<string, unknown> }>,
+) {
+  const slots = new Map<number, Map<string, {
+    cell: number; slot: number; start: number; end: number; cwd: unknown;
+    emitted?: Record<string, unknown>; stdout?: string;
+  }[]>>();
+  const counts = new Map<number, number>();
+  for (const cell of cells) {
+    if (cell.end === undefined || !cell.safe) continue;
+    const calls = codexExecCalls(cell.input);
+    if (calls.length === 0) continue;
+    counts.set(cell.index, calls.length);
+    const results = codexExecResults(cell.output, calls.length, calls.length === 1 || calls.every((call, index) => call.outputIndex === index));
+    const body = typeof cell.output === "string" && /^Script completed\r?\n/u.test(cell.output) ? codexExecOutput(cell.output) : undefined;
+    calls.forEach((call, slot) => {
+      const args = call.input as { cmd?: unknown; workdir?: unknown; work_dir?: unknown } | undefined;
+      if (call.name.replace(/^functions\./u, "") !== "exec_command" || typeof args?.cmd !== "string") return;
+      const emitted = results[slot];
+      const value = emitted?.result as Record<string, unknown> | undefined;
+      const commandResult = !emitted?.isError && typeof value?.chunk_id === "string" && typeof value.output === "string" ? value : undefined;
+      const stdout = calls.length === 1 ? body : undefined;
+      if (!commandResult && stdout === undefined) return;
+      const byScript = slots.get(cell.turn) ?? new Map();
+      slots.set(cell.turn, byScript);
+      const key = lines(args.cmd);
+      const candidates = byScript.get(key) ?? [];
+      byScript.set(key, candidates);
+      candidates.push({ cell: cell.index, slot, start: cell.index, end: cell.end!, cwd: args.workdir ?? args.work_dir,
+        ...(commandResult === undefined ? {} : { emitted: commandResult }), ...(stdout === undefined ? {} : { stdout }) });
+    });
+  }
+  const coveredByCall = new Map<number, number[]>();
+  const claimed = new Map<number, Set<number>>();
+  const nativeByTurn = new Map<number, Map<string, number>>();
+  const native = [...items];
+  for (const item of native) {
+    const scripts = nativeByTurn.get(item.turn) ?? new Map<string, number>();
+    const script = lines(item.script);
+    scripts.set(script, (scripts.get(script) ?? 0) + 1);
+    nativeByTurn.set(item.turn, scripts);
+  }
   for (const item of native) {
     const result = item.result;
-    if (!result || typeof result.exitCode !== "number") continue;
-    const candidates = calls.flatMap((call, index) => {
-      const args = call.input as { cmd?: unknown; workdir?: unknown; work_dir?: unknown } | undefined;
-      const emitted = results[index];
-      const value = emitted?.result as Record<string, unknown> | undefined;
-      if (!COMMAND_TOOLS.has(call.name.replace(/^functions\./u, "")) || args?.cmd !== item.script
-        || !sameWorkdir(args.workdir ?? args.work_dir, item.cwd) || typeof value?.chunk_id !== "string"
-        || value.session_id !== undefined || value.exit_code !== result.exitCode || value.output !== result.output
-        || emitted?.isError || (result.isError === true) !== (result.exitCode !== 0)) return [];
-      return [index];
+    if (typeof result?.output !== "string") continue;
+    const output = lines(result.output).trimEnd();
+    const script = lines(item.script);
+    const candidates = slots.get(item.turn)?.get(script) ?? [];
+    const matches = candidates.filter((candidate) => {
+      if (candidate.start >= item.index || !sameWorkdir(candidate.cwd, item.cwd)) return false;
+      const emitted = candidate.emitted;
+      if (emitted?.session_id !== undefined) {
+        // Older normalized events did not retain the process ID. In that case require a unique
+        // command in the turn and corroborate it using the initial chunk of process output.
+        if (result.processId !== undefined) return String(emitted.session_id) === String(result.processId);
+        return candidates.length === 1 && nativeByTurn.get(item.turn)?.get(script) === 1
+          && typeof emitted.output === "string" && output.startsWith(lines(emitted.output).trimEnd());
+      }
+      if (item.index >= candidate.end) return false;
+      if (emitted) return emitted.exit_code === result.exitCode && lines(String(emitted.output)).trimEnd() === output;
+      return candidate.stdout !== undefined && lines(candidate.stdout) === output.trimStart();
     });
-    if (candidates.length === 1) {
-      const index = candidates[0]!;
-      matches.set(index, (matches.get(index) ?? 0) + 1);
-    }
+    if (matches.length !== 1) continue;
+    const { cell, slot } = matches[0]!;
+    const set = claimed.get(cell) ?? new Set<number>();
+    set.add(slot);
+    claimed.set(cell, set);
   }
-  return [...matches].flatMap(([index, count]) => count === 1 ? [index] : []);
+  const hidden = new Set<number>();
+  for (const [cell, set] of claimed) {
+    if (set.size === counts.get(cell)) hidden.add(cell);
+    else coveredByCall.set(cell, [...set]);
+  }
+  return { hidden, coveredByCall };
 }
+
+const lines = (value: string) => value.replaceAll("\r\n", "\n");
 
 function sameWorkdir(requested: unknown, observed: unknown): boolean {
   if (typeof requested !== "string") return true;

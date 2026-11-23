@@ -23,7 +23,8 @@ use serde_json::{json, Value};
 
 use crate::mirror::human_input::extract_codex_human_input;
 use crate::mirror::transcript::{
-    human_turn, stamped, unclassified_record, vendor_timestamp, TranscriptNormalizeOptions,
+    human_turn, human_turn_with_attachments, stamped, unclassified_record, vendor_timestamp,
+    TranscriptNormalizeOptions,
 };
 use crate::types::NormalizedEvent;
 
@@ -176,10 +177,11 @@ fn event_msg(
                 return events;
             }
             if item_kind == Some("UserMessage") {
-                let text = text_of_content(item.and_then(|i| i.get("content")));
+                let content = item.and_then(|i| i.get("content"));
+                let text = text_of_content(content);
                 // Through `human_turn` like the event above it, so an `<agents-instructions>` wrapper
                 // is stripped by the same rules rather than by a second copy of them.
-                human_turn(&text, extract_codex_human_input)
+                human_turn_with_attachments(&text, extract_codex_human_input, input_attachments(content))
             } else {
                 vec![NormalizedEvent::new(
                     EventKind::Status,
@@ -474,6 +476,21 @@ pub(crate) fn text_of_content(content: Option<&Value>) -> String {
             .join("\n"),
         _ => String::new(),
     }
+}
+
+fn input_attachments(content: Option<&Value>) -> Option<Value> {
+    let parts = content?.as_array()?;
+    let mut image_number = 0;
+    let attachments: Vec<Value> = parts.iter().filter_map(|part| {
+        let object = part.as_object()?;
+        if object.get("type").and_then(Value::as_str) != Some("input_image") { return None; }
+        let raw = object.get("image_url").or_else(|| object.get("data"))?.as_str()?;
+        let (header, base64) = raw.split_once(',')?;
+        let media_type = header.strip_prefix("data:")?.strip_suffix(";base64")?;
+        image_number += 1;
+        Some(json!({ "mediaType": media_type, "base64": base64, "name": format!("image-{}", image_number) }))
+    }).collect();
+    (!attachments.is_empty()).then(|| Value::Array(attachments))
 }
 
 fn json_of(value: Option<&Value>) -> String {

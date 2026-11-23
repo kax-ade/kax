@@ -91,6 +91,7 @@ function commandExecution(id: string, item: Json): NormalizedEvent[] {
     isError: exitCode !== undefined ? exitCode !== 0 || item.status === "failed" : item.status !== "completed",
   };
   if (exitCode !== undefined) result.exitCode = exitCode;
+  if (typeof item.process_id === "string") result.processId = item.process_id;
   const ms = durationMs(item.duration);
   if (ms !== undefined) result.durationMs = ms;
   return [

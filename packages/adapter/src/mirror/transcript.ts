@@ -71,8 +71,8 @@ export interface TranscriptNormalizeOptions {
  * A payload that is blank to begin with yields nothing at all — there is no event to attribute.
  * Anything else always produces an event, so no path here can drop what the model was sent.
  */
-export function humanTurn(full: string, extract: (full: string) => HumanInput): NormalizedEvent[] {
-  if (full.trim().length === 0) return [];
+export function humanTurn(full: string, extract: (full: string) => HumanInput, extra?: Record<string, unknown>): NormalizedEvent[] {
+  if (full.trim().length === 0) return extra === undefined ? [] : [{ kind: "user_message", data: { text: "", ...extra } }];
 
   const { text, injected } = extract(full);
   if (text.length === 0) {
@@ -88,8 +88,9 @@ export function humanTurn(full: string, extract: (full: string) => HumanInput): 
   // `text === full` rather than an empty `injected`: a slash command is *rewritten* to the line the
   // human typed without any of it being injected context, and the markup it replaced still has to
   // reach the wire.
-  if (text === full) return [{ kind: "user_message", data: { text } }];
-  return [{ kind: "user_message", data: { text, fullText: full, injected } }];
+  const data = extra === undefined ? { text } : { text, ...extra };
+  if (text === full) return [{ kind: "user_message", data }];
+  return [{ kind: "user_message", data: { ...data, fullText: full, injected } }];
 }
 
 const warned = new Set<string>();

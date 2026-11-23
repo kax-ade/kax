@@ -140,7 +140,8 @@ function eventMsg(
       if (item && typeof item === "object" && (item as { type?: unknown }).type === "UserMessage") {
         // Through `humanTurn` like the event above it, so an `<agents-instructions>` wrapper is
         // stripped by the same rules rather than by a second copy of them.
-        return humanTurn(textOfContent((item as { content?: unknown }).content), extractCodexHumanInput);
+      const content = (item as { content?: unknown }).content;
+      return humanTurn(textOfContent(content), extractCodexHumanInput, contentAttachments(content));
       }
       return [{ kind: "status", data: { phase: "item_completed" } }];
     }
@@ -318,6 +319,22 @@ function textOfContent(content: unknown): string {
     .filter((p) => p && typeof p === "object" && typeof (p as { text?: unknown }).text === "string")
     .map((p) => (p as { text: string }).text)
     .join("\n");
+}
+
+function contentAttachments(content: unknown): Record<string, unknown> | undefined {
+  if (!Array.isArray(content)) return undefined;
+  let imageNumber = 0;
+  const attachments = content.flatMap((part) => {
+    if (!part || typeof part !== "object") return [];
+    const value = part as Record<string, unknown>;
+    if (value.type !== "input_image") return [];
+    const raw = typeof value.image_url === "string" ? value.image_url : typeof value.data === "string" ? value.data : "";
+    const match = /^data:([^;,]+);base64,(.+)$/u.exec(raw);
+    if (!match) return [];
+    imageNumber += 1;
+    return [{ mediaType: match[1]!, base64: match[2]!, name: `image-${imageNumber}` }];
+  });
+  return attachments.length > 0 ? { attachments } : undefined;
 }
 
 function jsonOf(value: unknown): string {
