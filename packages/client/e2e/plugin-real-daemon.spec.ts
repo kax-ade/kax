@@ -1,3 +1,4 @@
+import { openPluginStore } from "./_plugin-menu.js";
 /**
  * Asset Studio's browser-to-real-daemon seam.
  *
@@ -147,7 +148,7 @@ async function expectSavedThroughWriteConfirmation(page: Page, footer: Locator, 
 
 for (const install of ["fresh", "upgraded"] as const) test(`${install} install enables the full core set and preserves Disable when reopened`, async ({ page }) => {
   await boot(page, false, false, install === "fresh" ? undefined : ["cadre.asset-studio", "cadre.git-panel", "cadre.core", "cadre.claude"]);
-  await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+  await openPluginStore(page);
   const store = page.getByRole("dialog", { name: "Plugin Store" });
   await expect(store.getByRole("button", { name: "Disable Core", exact: true })).toBeVisible();
   await expect(store.getByRole("button", { name: "Uninstall Core", exact: true })).toHaveCount(0);
@@ -163,14 +164,14 @@ for (const install of ["fresh", "upgraded"] as const) test(`${install} install e
   await expect(store.getByRole("button", { name: "Enable Core", exact: true })).toBeVisible();
   const reopened = await page.context().newPage();
   await reopened.goto(`${dist.origin}/index.html`);
-  await reopened.getByRole("button", { name: "Plugin Store", exact: true }).click();
+  await openPluginStore(reopened);
   await expect(reopened.getByRole("dialog", { name: "Plugin Store" }).getByRole("button", { name: "Enable Core", exact: true })).toBeVisible();
   await expect(reopened.getByRole("dialog", { name: "Plugin Store" }).getByRole("button", { name: "Enable Codex", exact: true })).toBeVisible();
 });
 
 for (const mode of ["session", "project without chats", "ended chat"]) test(`${mode}: edits and generates 2D resources through the real supervised service`, async ({ page }) => {
   await boot(page, mode === "project without chats", mode === "ended chat");
-  await page.getByRole("button", { name: "Plugin Store" }).click();
+  await openPluginStore(page);
   const store = page.getByRole("dialog", { name: "Plugin Store" });
   await store.getByRole("button", { name: "Enable 2D Asset Studio" }).click();
   await expect(store.getByRole("button", { name: "Install Pixel Studio" })).toHaveCount(0);
@@ -206,7 +207,7 @@ for (const mode of ["session", "project without chats", "ended chat"]) test(`${m
   expect(existsSync(join(scratch[0]!, "potion.png"))).toBe(true);
   expect(existsSync(join(scratch[0]!, ".cadre", "asset-studio", "projects", ".migrated-from-dsh"))).toBe(true);
   expect(existsSync(join(scratch[0]!, ".dsh"))).toBe(false);
-  await page.getByRole("button", { name: "Plugin Store" }).click();
+  await openPluginStore(page);
   await store.getByRole("button", { name: "Disable 2D Asset Studio" }).click();
   await expect(store.getByRole("button", { name: "Enable 2D Asset Studio" })).toBeVisible();
   await expect(frame).toHaveCount(0);

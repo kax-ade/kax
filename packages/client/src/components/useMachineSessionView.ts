@@ -14,8 +14,8 @@ import {
  * Backed by `machineSessionViews` in the store, which rides in `PersistedSettings` beside
  * `collapsedMachines` -- so a machine narrowed to the last week stays narrowed across a restart.
  *
- * Its own module rather than local state in the switcher, because the controls live in the machine
- * switcher's menu and the rows they filter are built in `ChatList`. Two components reading the same
+ * Its own module rather than local state in the switcher, because the controls live in the workspace
+ * settings dialog and the rows they filter are built in `ChatList`. Two components reading the same
  * per-machine answer is what a hook over the store is for.
  */
 export interface MachineSessionViewControls {

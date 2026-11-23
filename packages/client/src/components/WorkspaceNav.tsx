@@ -1,30 +1,7 @@
-/**
- * The places the sidebar can send you, between the workspace title and the chat list.
- *
- * # Why it sits there
- *
- * The Plugin Store, Machine settings and Archived are all *about the scope named directly above
- * them* - the machine switcher. Search, which spans every machine in the workspace, is the icon
- * beside the switcher instead (owner, 2026-10-28). Below the title and above the chat list is the one spot that reads as
- * "this scope, these things"; below the chat list it would read as a footer, and in the dropdown
- * (where two of the three used to live) it reads as nowhere at all.
- *
- * # Why the rows are toggles
- *
- * A row that only ever opened would leave the close button as the sole way back, and the second
- * press of a control that is visibly already on is a request to turn it off in every other part of
- * this app. `aria-current="page"` marks the open one, which is the affordance the retired workspace
- *  settings modal used for its section nav.
- *
- * # Why there is no workspace Settings row
- *
- * The row that used to open workspace settings is **Machine settings** now (owner, 2026-10-19), and
- * workspace settings -- with Members a rail entry inside it -- is reached from the machine switcher's
- * menu alone. Two doors to one page put two marks on it and two places to keep in step.
- */
+/** Sidebar shortcuts for the selected machine. */
 
 import { Fragment, useId } from "react";
-import { Archive, Puzzle, Search, Settings, SquarePen } from "lucide-react";
+import { Archive, Search, Settings, SquarePen } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -50,7 +27,7 @@ import {
  * switcher names** (owner, 2026-10-19). Workspace settings is not a row: the switcher's menu is its
  * one entrance, so the sidebar does not offer a second door to it.
  */
-type NavTarget = "plugins" | "archived" | "machineSettings";
+type NavTarget = "archived" | "machineSettings";
 
 /** The machine a row acts on: the switcher's, as `useMachineRoster` resolves it. */
 type RowMachine = { machineId: string; name: string; known: boolean } | undefined;
@@ -90,7 +67,6 @@ function machineSettingsReason(machine: RowMachine, t: ReturnType<typeof useT>):
 }
 
 const ROWS: { id: NavTarget; icon: LucideIcon; label: MessageKey }[] = [
-  { id: "plugins", icon: Puzzle, label: "workspace.nav.plugins" },
   { id: "machineSettings", icon: Settings, label: "workspace.nav.machineSettings" },
   { id: "archived", icon: Archive, label: "workspace.nav.archived" },
 ];
@@ -98,10 +74,7 @@ const ROWS: { id: NavTarget; icon: LucideIcon; label: MessageKey }[] = [
 /**
  * Are these rows dead ends right now? (design 2026-09-06 §D6)
  *
- * True in a **local** context that is not connected. Every one of the four needs a connection to
- * answer — Search asks each reachable daemon, the Plugin Store reads a machine's roster, Machine
- * settings reads the machine itself — so with nothing on the other end all four open a page
- * that can say nothing. Offering them there is offering four ways to get lost while the one thing
+ * True in a **local** context that is not connected. Search, the Plugin Store, Machine settings and Archived need a connection to answer. Offering them there is offering four ways to get lost while the one thing
  * that matters is on the home page behind them.
  *
  * # Why the connection and not the daemon probe
@@ -136,15 +109,6 @@ export function WorkspaceNav() {
   const blocked = navBlocked(contextKind, connection);
   const blockedId = useId();
   const { machine } = useMachineRoster();
-  /*
-    How many installed packages the registry has something newer for.
-
-    Written by the Plugin Store, which is the only surface that knows *which machine's* roster the
-    catalog was compared against -- so the badge appears once the Store has been opened and the
-    daily check has run, and never on its own. That is deliberate: a nav row is not a place to
-    start network requests from, and nothing in this product installs by itself.
-  */
-  const updates = useSessionState((s) => s.pluginUpdateCount);
 
   return (
     <nav aria-label={t("workspace.nav.regionAria")} className="grid gap-0.5 px-2 pb-2">
@@ -180,20 +144,6 @@ export function WorkspaceNav() {
           >
             <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
             <span className="min-w-0 truncate">{t(label)}</span>
-            {/*
-              A count, not a dot: "3" says how much is waiting, and the label a screen reader hears
-              says what the number is about -- a bare numeral beside "Plugin Store" reads as nothing
-              at all without it.
-            */}
-            {id === "plugins" && updates > 0 ? (
-              <span
-                data-testid="plugin-update-badge"
-                aria-label={t("workspace.pluginStore.catalogUpdatesAria", { count: updates })}
-                className="ml-auto shrink-0 rounded-full bg-accent px-1.5 text-2xs font-medium text-foreground"
-              >
-                {updates}
-              </span>
-            ) : null}
           </button>
         );
         // Only an inert row has something to add: the others say what they are in their own text.

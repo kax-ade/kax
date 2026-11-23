@@ -11,7 +11,7 @@ import { createSessionStore } from "../../store/store.js";
 import { pickOption } from "../../test-support/select.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
 import {
-  getWorkspaceRoute,
+  getWorkspaceDialog,
   openWorkspacePage,
   resetWorkspacePage,
   type WorkspaceSettingsSection,
@@ -112,11 +112,13 @@ describe("WorkspaceSettingsPage layout", () => {
     });
   });
 
-  it("draws a rail of five sections, Members among them, and shows the first", () => {
+  it("separates local and remote sections and opens on General", () => {
     mount(seed("owner"));
 
-    expect(railRows()).toEqual(["General", "Invite", "Connection", "Machines", "Members"]);
+    expect(railRows()).toEqual(["Chat list", "Connection", "General", "Invite", "Machines", "Members"]);
     expect(marked()).toBe("General");
+    expect(screen.getByText("Local settings")).toBeDefined();
+    expect(screen.getByText("Remote settings")).toBeDefined();
     // One section on screen, not four stacked: the rail is what chooses between them.
     expect(sections()).toEqual(["general"]);
     expect(screen.getByRole("heading", { level: 2, name: "General" })).toBeDefined();
@@ -167,34 +169,25 @@ describe("WorkspaceSettingsPage layout", () => {
     await changeLocale("zh-CN");
     mount(seed("owner"));
 
-    expect(railRows()).toEqual(["常规", "邀请", "连接", "机器", "成员"]);
+    expect(railRows()).toEqual(["聊天列表", "连接", "常规", "邀请", "机器", "成员"]);
     expect(screen.getByRole("navigation", { name: "工作区设置分区" })).toBeDefined();
     expect(screen.getByRole("heading", { level: 2, name: "常规" })).toBeDefined();
     expect(screen.queryByText("General")).toBeNull();
   });
 
-  /*
-   * The local (direct-daemon) context has no workspace, so General and Invite are *absent* rather
-   * than disabled - there is no id to rename and nothing to invite anyone to. Members stays, because
-   * the sidebar's Members row still leads here and has to land on something that answers it.
-   */
-  it("offers Connection, Machines and Members when there is no workspace to configure", () => {
+  it("offers only local settings without a shared workspace", () => {
     mount(seed(undefined));
 
-    expect(railRows()).toEqual(["Connection", "Machines", "Members"]);
-    expect(sections()).toEqual(["connection"]);
+    expect(railRows()).toEqual(["Chat list", "Connection"]);
+    expect(sections()).toEqual(["view"]);
     expect(screen.queryByLabelText("workspace name")).toBeNull();
     expect(screen.queryByLabelText("create invite")).toBeNull();
   });
 
-  /**
-   * Remote workspaces off: Machines goes from the local rail, because all it holds there is "join a
-   * server from the corner of the rail" - and that corner is hidden.
-   */
-  it("drops Machines from the local rail while remote workspaces are off", () => {
+  it("keeps local settings when remote workspaces are off", () => {
     mount(seed(undefined, {}, false));
 
-    expect(railRows()).toEqual(["Connection", "Members"]);
+    expect(railRows()).toEqual(["Chat list", "Connection"]);
     expect(screen.queryByText(/corner of the rail/)).toBeNull();
   });
 
@@ -219,8 +212,8 @@ describe("WorkspaceSettingsPage layout", () => {
   it("falls back to the first section when the one asked for is not offered here", () => {
     mount(seed(undefined), { section: "invite" });
 
-    expect(marked()).toBe("Connection");
-    expect(sections()).toEqual(["connection"]);
+    expect(marked()).toBe("Chat list");
+    expect(sections()).toEqual(["view"]);
   });
 
   /*
@@ -250,12 +243,12 @@ describe("WorkspaceSettingsPage layout", () => {
   it("reports a rail click to the open route, without bumping its nonce", async () => {
     const seeded = seed("owner", { listWorkspaceMembers: vi.fn(async () => []) });
     openWorkspacePage("settings");
-    const before = getWorkspaceRoute();
+    const before = getWorkspaceDialog();
     mount(seeded, { nonce: before?.nonce });
 
     await userEvent.setup().click(rail("Members"));
 
-    expect(getWorkspaceRoute()).toMatchObject({ page: "settings", section: "members", nonce: before?.nonce });
+    expect(getWorkspaceDialog()).toMatchObject({ page: "settings", section: "members", nonce: before?.nonce });
   });
 
   /*
@@ -267,7 +260,7 @@ describe("WorkspaceSettingsPage layout", () => {
 
     await userEvent.setup().click(rail("Members"));
 
-    expect(getWorkspaceRoute()).toBeUndefined();
+    expect(getWorkspaceDialog()).toBeUndefined();
   });
 });
 

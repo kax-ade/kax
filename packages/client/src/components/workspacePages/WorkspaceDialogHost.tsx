@@ -22,8 +22,10 @@ import { closeWorkspaceDialog, useWorkspaceDialog, type WorkspaceDialogId } from
 import { ArchivedPage } from "./ArchivedPage.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { SearchPage } from "./SearchPage.js";
+import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
 
 const TITLES: Record<WorkspaceDialogId, MessageKey> = {
+  settings: "workspace.page.settingsTitle",
   search: "workspace.page.searchTitle",
   plugins: "workspace.page.pluginsTitle",
   archived: "workspace.page.archivedTitle",
@@ -79,7 +81,7 @@ export function WorkspaceDialogHost() {
               The dialog's name, for the ear only: the Store and Archived draw their own page heading,
               and a visible second one would say the name twice.
             */}
-            <DialogTitle className="sr-only">{title}</DialogTitle>
+            <DialogTitle className={dialog.page === "settings" ? "flex h-11 shrink-0 items-center border-b px-4 pr-12 text-sm font-semibold" : "sr-only"}>{title}</DialogTitle>
             {/* Search draws no heading of its own, and its query row runs the full width: a header
                 row gives it a name to the eye and keeps the box clear of the `x`. */}
             {dialog.page === "search" ? (
@@ -87,6 +89,7 @@ export function WorkspaceDialogHost() {
             ) : null}
             <div className="min-h-0 flex-1 overflow-hidden">
               {dialog.page === "search" ? <SearchPage /> : null}
+              {dialog.page === "settings" ? <WorkspaceSettingsPage section={dialog.section} nonce={dialog.nonce} /> : null}
               {dialog.page === "plugins" ? <PluginStorePage preferredMachineId={dialog.machineId} /> : null}
               {dialog.page === "archived" ? <ArchivedPage /> : null}
             </div>

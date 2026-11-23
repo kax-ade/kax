@@ -1,3 +1,4 @@
+import { openPluginStore } from "./_plugin-menu.js";
 import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
@@ -53,7 +54,7 @@ test("spot comment captures real fixture pixels, stops before annotation, saves 
 
 test("model comments retain rendered pixels and label resource association unverified", async ({ page }) => {
   await gotoScenario(page, "buddy-spot-evidence");
-  await page.getByRole("button", { name: "Plugin Store", exact: true }).click();
+  await openPluginStore(page);
   await page.getByRole("button", { name: "Open 3D Asset Studio", exact: true }).click();
   const frame = page.locator('iframe[title="3D Asset Studio"]').contentFrame();
   await expect(frame.getByTestId("3d-previewer")).toHaveAttribute("data-pbr-ready", "1");
