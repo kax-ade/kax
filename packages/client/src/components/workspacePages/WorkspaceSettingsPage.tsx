@@ -1,41 +1,3 @@
-/**
- * Everything a workspace is and who is in it, on one page with a rail down its left side.
- *
- * # History, because the shape has moved twice
- *
- * It began as `WorkspaceSettingsModal`, a 560x820 dialog with a five-row section nav. That became two
- * pages: this one, stacking four sections in one scroll, and `MembersPage`, the roster, with a nav
- * row of its own. Two pages about one workspace meant two titles, two nav rows marking two places,
- * and a reader on one with no way to the other but back out through the sidebar.
- *
- * So they are one page again, and the rail came back with them - this time the same rail the
- * machine page and the app/project settings already draw (`NAV_ROW`, `bg-accent`, `aria-current`),
- * because five sections of which one is a whole roster is past the size where stacking them is the
- * cheaper affordance. A caller that used to *scroll* to a heading (Invite people…, a machine page's
- * way back to Machines before that page got its own close) now *selects* it; `section` is the same
- * contract with a better name.
- *
- * Members is the rail's last entry, reached from inside the page. It had a nav row of its own while it
- * was a page; the sidebar's Settings row opens this page now, and the roster is one rail click down.
- *
- * ## Two things it is not
- *
- * It is **not** a second app Settings. `RelayOnlySwitch`, the theme and the keybindings stay in
- * `SettingsModal`; what landed here from the retired `ConnectionBar`/`RelayControls` pair is only
- * what had no other home: Connect/Disconnect, the fan-out connect, and the machine roster with its
- * sharing.
- *
- * It is **not** gated as a whole. Every section renders for every member, and the *controls* that
- * need `owner`/`admin` render disabled with a title saying so. A viewer who cannot see that
- * renaming and inviting exist has no way to know what to ask for, or whom - and Members, one rail
- * row down, is the answer to "whom".
- *
- * In a local (direct-daemon) context there is no workspace at all, so General and Invite are not
- * merely disabled but absent. Members stays, to say there is nobody here, because it is still a
- * section of the one settings page and a page that dropped it would be a smaller page than a local
- * workspace deserves.
- */
-
 import { useState } from "react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
@@ -50,7 +12,8 @@ import { MachinesSection } from "../workspace/MachinesSection.js";
 import { MembersPage } from "./MembersPage.js";
 import { selectWorkspaceSettingsSection, type WorkspaceSettingsSection } from "./route.js";
 import { NAV_ROW, navRowState } from "../ui/nav.js";
-import { useRemoteFeatures } from "../use-remote-features.js";
+import { WorkspaceViewSection } from "../workspace/WorkspaceViewSection.js";
+import { EYEBROW } from "../ui/typography.js";
 
 /*
  * Keys, not the words. The page's title comes from the catalog, so labels left as English literals
@@ -58,6 +21,7 @@ import { useRemoteFeatures } from "../use-remote-features.js";
  * locale but this one. `WorkspacePageHost` holds the same map for the page titles.
  */
 const LABELS: Record<WorkspaceSettingsSection, MessageKey> = {
+  view: "workspace.section.view",
   general: "workspace.section.general",
   invite: "workspace.section.invite",
   connection: "workspace.section.connection",
@@ -65,10 +29,8 @@ const LABELS: Record<WorkspaceSettingsSection, MessageKey> = {
   members: "workspace.section.members",
 };
 
-/** Everything a workspace has; the local context keeps only what is not about a workspace. */
-const RELAY_SECTIONS: WorkspaceSettingsSection[] = ["general", "invite", "connection", "machines", "members"];
-const LOCAL_SECTIONS: WorkspaceSettingsSection[] = ["connection", "machines", "members"];
-const LOCAL_ONLY_SECTIONS: WorkspaceSettingsSection[] = ["connection", "members"];
+const LOCAL_SECTIONS = ["view", "connection"] as const;
+const REMOTE_SECTIONS = ["general", "invite", "machines", "members"] as const;
 
 /**
  * The section a request lands on: the one asked for when this context offers it, else the first.
@@ -99,10 +61,7 @@ export function WorkspaceSettingsPage({
   const t = useT();
   const workspace = useActiveWorkspace();
   const canManage = canManageWorkspace(workspace);
-  const remote = useRemoteFeatures();
-  // Machines, in a local context, is only an invitation to join a server - which is hidden while
-  // remote workspaces are off, so the section would point at a control that is not there.
-  const sections = workspace.local ? (remote ? LOCAL_SECTIONS : LOCAL_ONLY_SECTIONS) : RELAY_SECTIONS;
+  const sections = workspace.local ? LOCAL_SECTIONS : [...LOCAL_SECTIONS, ...REMOTE_SECTIONS];
 
   /*
    * Local state seeded from the request, and re-seeded only when a *caller* asks again (a new
@@ -122,7 +81,7 @@ export function WorkspaceSettingsPage({
   // and switching back lands on Invite again, because the choice itself was never overwritten.
   // The nav cannot be misled by that: Members, the one section it marks separately, is offered in
   // every context, so it is never the one fallen back from.
-  const current = landOn(sections, chosen);
+  const current = landOn(sections, chosen ?? (workspace.local ? "view" : "general"));
 
   function choose(next: WorkspaceSettingsSection): void {
     setChosen(next);
@@ -134,7 +93,7 @@ export function WorkspaceSettingsPage({
     <div className="flex h-full">
       <nav
         aria-label={t("workspace.page.settingsNavAria")}
-        className="scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2"
+        className="scrollbar-monaco w-28 shrink-0 sm:w-44 overflow-y-auto bg-accent p-2"
       >
         {/* The workspace's name at the top of the rail, as `ProjectSettingsModal` does for a project:
             the page header says "Workspace settings", and this is the one place that says *which*
@@ -145,19 +104,8 @@ export function WorkspaceSettingsPage({
         >
           {workspace.name}
         </div>
-        {sections.map((id) => (
-          <button
-            key={id}
-            type="button"
-            aria-current={id === current ? "page" : undefined}
-            // `bg-background` for the selected row, like its siblings: the rail is `bg-accent`,
-            // so accent on accent would make the selection invisible.
-            className={cn(NAV_ROW, "px-2", navRowState(id === current))}
-            onClick={() => choose(id)}
-          >
-            {t(LABELS[id])}
-          </button>
-        ))}
+        {renderSection("local", LOCAL_SECTIONS, current, choose, t)}
+        {!workspace.local ? renderSection("remote", REMOTE_SECTIONS, current, choose, t) : null}
       </nav>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-2 px-4 py-2">
@@ -171,9 +119,10 @@ export function WorkspaceSettingsPage({
         <section
           key={current}
           data-workspace-section={current}
-          className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto p-4"
+          className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto p-3 sm:p-4"
         >
           <div className="mx-auto grid max-w-2xl gap-2">
+            {current === "view" ? <WorkspaceViewSection /> : null}
             {current === "general" ? (
               <GeneralSection workspace={workspace} canManage={canManage} />
             ) : null}
@@ -184,6 +133,35 @@ export function WorkspaceSettingsPage({
           </div>
         </section>
       </div>
+    </div>
+  );
+}
+
+function renderSection(
+  kind: "local" | "remote",
+  ids: readonly WorkspaceSettingsSection[],
+  current: WorkspaceSettingsSection,
+  choose: (section: WorkspaceSettingsSection) => void,
+  t: ReturnType<typeof useT>,
+) {
+  const headingId = `workspace-settings-${kind}`;
+  return (
+    <div role="group" aria-labelledby={headingId} className={kind === "remote" ? "mt-2 border-t pt-1" : undefined}>
+      <h3 id={headingId} className={cn(EYEBROW, "px-2 pb-1 pt-2")}>
+        {t(kind === "local" ? "workspace.section.local" : "workspace.section.remote")}
+      </h3>
+      <p className="sr-only">{t(kind === "local" ? "workspace.section.localDescription" : "workspace.section.remoteDescription")}</p>
+      {ids.map((id) => (
+        <button
+          key={id}
+          type="button"
+          aria-current={id === current ? "page" : undefined}
+          className={cn(NAV_ROW, "px-2", navRowState(id === current))}
+          onClick={() => choose(id)}
+        >
+          {t(LABELS[id])}
+        </button>
+      ))}
     </div>
   );
 }

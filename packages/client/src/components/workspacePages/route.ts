@@ -37,7 +37,7 @@ import type { MachineSettingsSection } from "../machine/sections.js";
 import type { AddProjectTarget } from "../project/addProjectTarget.js";
 import { openMachineSettingsDialog, type MachineSettingsRequest } from "../machine/machineSettingsDialogStore.js";
 
-export type WorkspacePageId = "settings" | "home" | "newProject" | "project" | "importProjects";
+export type WorkspacePageId = "home" | "newProject" | "project" | "importProjects";
 
 /**
  * **Search, the Plugin Store and Archived are dialogs**, not pages (owner, 2026-10-28). They open over
@@ -49,18 +49,7 @@ export type WorkspacePageId = "settings" | "home" | "newProject" | "project" | "
  * {@link openPluginStore} their callers already used, so the chord, the nav rows and every "open the
  * store" button are unchanged. One at a time: opening one replaces another.
  */
-export type WorkspaceDialogId = "search" | "plugins" | "archived";
-
-/**
- * The page that is opened by name alone: workspace settings, reached from the machine switcher's
- * menu. The dialogs above are opened by name too, through the same function.
- *
- * `home` is excluded because it is not a destination
- * anybody navigates *to*. It is what a local workspace shows when nothing is open, opened by
- * `AppShell` rather than by a row, so a nav entry for it would be a button that means "stop looking
- * at what you are looking at". See {@link openLocalHome}.
- */
-export type PlainWorkspacePageId = Exclude<WorkspacePageId, "home" | "newProject" | "project" | "importProjects">;
+export type WorkspaceDialogId = "settings" | "search" | "plugins" | "archived";
 
 /**
  * A section of the workspace settings page, picked from the rail down its left side.
@@ -70,7 +59,7 @@ export type PlainWorkspacePageId = Exclude<WorkspacePageId, "home" | "newProject
  * this workspace" are one place with two rows rather than two places. The machine switcher's
  * **Workspace settings…** opens the page, and the roster is a rail click from there.
  */
-export type WorkspaceSettingsSection = "general" | "invite" | "connection" | "machines" | "members";
+export type WorkspaceSettingsSection = "view" | "general" | "invite" | "connection" | "machines" | "members";
 
 /**
  * Which page of machine settings is open. Defined beside the section list it indexes, and
@@ -171,22 +160,11 @@ export type WorkspaceRoute =
     page's Projects section; no nav row, because it is an action on this machine's folders rather
     than a place in the workspace.
   */
-  | (RouteCommon & { readonly page: "importProjects" })
-  | (RouteCommon & {
-      readonly page: "settings";
-      /**
-       * Which rail entry is selected. `undefined` means the first one the context offers.
-       *
-       * Written by the caller that opens the page, and *also* by the page's own rail through
-       * {@link selectWorkspaceSettingsSection}, so the route records where the reader is rather than
-       * only where they arrived. Nothing in the sidebar reads it: the page is opened from the machine
-       * switcher's menu, not a nav row - so this is the honest state of the page, not a nav input.
-       */
-      readonly section?: WorkspaceSettingsSection;
-    });
+  | (RouteCommon & { readonly page: "importProjects" });
 
 /** The dialog open over the editor area, if any. See {@link WorkspaceDialogId}. */
 export type WorkspaceDialog =
+  | (RouteCommon & { readonly page: "settings"; readonly section?: WorkspaceSettingsSection })
   | (RouteCommon & { readonly page: "search" })
   | (RouteCommon & { readonly page: "plugins"; readonly machineId?: string })
   /*
@@ -224,12 +202,12 @@ function emit(): void {
  * call and still rejects a section on the others, which is the whole of what this is for.
  */
 export function openWorkspacePage(id: "settings", section?: WorkspaceSettingsSection): void;
-export function openWorkspacePage(id: PlainWorkspacePageId | WorkspaceDialogId): void;
-export function openWorkspacePage(id: PlainWorkspacePageId | WorkspaceDialogId, section?: WorkspaceSettingsSection): void {
+export function openWorkspacePage(id: WorkspaceDialogId): void;
+export function openWorkspacePage(id: WorkspaceDialogId, section?: WorkspaceSettingsSection): void {
   nonce += 1;
   // A dialog leaves the page under it where it was; see `WorkspaceDialogId`.
   if (id !== "settings") dialog = { page: id, nonce };
-  else route = { page: id, ...(section === undefined ? {} : { section }), nonce };
+  else dialog = { page: id, ...(section === undefined ? {} : { section }), nonce };
   emit();
 }
 
@@ -249,8 +227,8 @@ export function openWorkspacePage(id: PlainWorkspacePageId | WorkspaceDialogId, 
  * registry, the unit suites) cannot conjure a route into existence by being clicked.
  */
 export function selectWorkspaceSettingsSection(section: WorkspaceSettingsSection): void {
-  if (route?.page !== "settings" || route.section === section) return;
-  route = { ...route, section };
+  if (dialog?.page !== "settings" || dialog.section === section) return;
+  dialog = { ...dialog, section };
   emit();
 }
 

@@ -1,3 +1,4 @@
+import { openPluginStore } from "./_plugin-menu.js";
 /**
  * UI Studio's browser-to-real-daemon seam.
  *
@@ -110,7 +111,7 @@ async function boot(page: Page, projectOnly: boolean): Promise<string> {
 for (const projectOnly of [false, true]) test(`${projectOnly ? "project without chats" : "session"}: installs UI Studio and loads and saves the bound project through the real supervised service`, async ({ page }) => {
   const cwd = await boot(page, projectOnly);
 
-  await page.getByRole("button", { name: "Plugin Store" }).click();
+  await openPluginStore(page);
   const pluginStore = page.getByRole("dialog", { name: "Plugin Store" });
   await expect(pluginStore).toBeVisible();
   await pluginStore.getByRole("button", { name: "Enable UI Studio" }).click();
@@ -146,7 +147,7 @@ for (const projectOnly of [false, true]) test(`${projectOnly ? "project without 
 
   // Turning the plugin off closes its tab and stops its service; the saved layout remains.
 
-  await page.getByRole("button", { name: "Plugin Store" }).click();
+  await openPluginStore(page);
   await expect(pluginStore).toBeVisible();
   await pluginStore.getByRole("button", { name: "Disable UI Studio" }).click();
   await expect(pluginStore.getByRole("button", { name: "Enable UI Studio" })).toBeVisible();

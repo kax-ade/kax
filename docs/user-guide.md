@@ -139,7 +139,7 @@ Providers, Prompt enhancement and Computer use; **System** contains Daemon, Node
 workspace, with your local user as the sole owner with full access.
 
 Folders belong to projects and are managed from project controls, not machine settings. Chat-list
-order and history range are in the **machine switcher** menu above the sidebar.
+order and history range are under **Switch machine → Workspace settings → Chat list**.
 Only one of the two settings dialogs is open at a time: opening one closes the other.
 Select a task within the tutorial to revisit it. Import does not require agent sign-in. Setup sets
 up the machine running the desktop app. From a shared workspace, setup temporarily shows
@@ -362,7 +362,7 @@ The list's first row holds the Gear Cadre logo and, on Windows and Linux, the bu
 sidebar. The machine selector is the second row, with a search button on its right that opens **Search all chats** (also
 **Cmd+Shift+F** on macOS / **Ctrl+Shift+F** elsewhere).
 
-Search, the **Plugin Store** and **Archived** open as dialogs over whatever you were looking at.
+Search, the **Plugin Store**, **Workspace settings** and **Archived** open as dialogs over whatever you were looking at.
 Press **Esc** or the **×** to close one, and you are back where you were.
 
 You can move the window by dragging the empty part of the list's top row (the logo included) or
@@ -1136,8 +1136,9 @@ below a project to reveal the next batch; hover over it to see how many more cha
 
 Press **New chat**, the first row in the sidebar, above **Projects**. It starts the chat on the
 machine picked in the switcher at the top; there is no separate **+** beside the switcher any more.
-Below it, **Machine settings** opens the settings dialog of that same machine. Workspace settings are in the
-switcher's menu (**Workspace settings…**, and **Invite people…** for its Invite section).
+Each machine in the menu shows its name on the first line and its badges and status on the second.
+The menu also opens **Plugin Store** for the selected machine, followed by **Workspace settings…**.
+Below the switcher, **Machine settings** opens the settings dialog for the selected machine.
 To start one inside a project instead, press the **+** on that project's heading. The composer asks for three things: the **Folder** to work in, the **Provider**
 (Claude or Codex), and optionally a **Model**. Underneath is **Approvals for this conversation**:
 
@@ -1748,7 +1749,8 @@ A machine that runs `claude -p`, Agent SDK jobs or `codex exec` (an agent review
 script) writes a transcript for every run, and CADRE would mirror each one. So those are **hidden by
 default**: CADRE reads which program started each conversation from the transcript itself, and
 leaves the non-interactive ones out of the session list, search results and the **Import projects**
-list. Open **Switch machine** and turn on **Show sessions started by scripts and agents** to see
+list. Open **Switch machine → Workspace settings → Chat list** and turn on
+**Show sessions started by scripts and agents** to see
 them. Sessions CADRE started, sessions you take over, and sessions CADRE cannot classify remain
 listed. Hiding automated sessions does not close their open tabs.
 
@@ -2353,11 +2355,11 @@ per person, just before you send it.
 
 ### Seeing who is in a workspace
 
-Workspace settings is one page with a list of sections down its left side — **General**, **Invite**,
-**Connection**, **Machines** and **Members**. **Members** lists everyone in the workspace, what their
-role lets them do, and which of your machines they can reach; the owner and admins can change a
-person's role or remove them there. Open the page from the machine switcher's menu
-(**Workspace settings…**) and pick **Members** from the list on the left.
+Open **Workspace settings…** from the machine switcher. **Local settings** apply only to this
+computer and contain **Chat list** and **Connection**. **Remote settings** are saved on the server
+and shared with workspace members: **General**, **Invite**, **Machines**, and **Members**. Pick
+**Members** to see who is in the workspace, their roles, and which of your machines they can reach.
+Workspace owners and admins can change roles or remove members there.
 
 ### Sharing a machine
 

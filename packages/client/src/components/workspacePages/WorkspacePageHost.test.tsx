@@ -10,18 +10,14 @@ import { createSessionStore } from "../../store/store.js";
 import {
   getWorkspaceRoute,
   openMachineSettings,
+  openNewProject,
   openWorkspacePage,
   resetWorkspacePage,
   useWorkspacePage,
 } from "./route.js";
 import { pageUnderneathOf, WorkspacePageHost } from "./WorkspacePageHost.js";
 
-vi.mock("./WorkspaceSettingsPage.js", () => ({
-  // The section it was handed, on an attribute, so a case can tell Members from the rest of it.
-  WorkspaceSettingsPage: ({ section }: { section?: string }) => (
-    <div data-section={section ?? ""}>settings body</div>
-  ),
-}));
+vi.mock("../project/NewProjectPage.js", () => ({ NewProjectPage: () => <div>project body</div> }));
 
 beforeEach(() => {
   resetWorkspacePage();
@@ -32,6 +28,7 @@ function Probe() {
   return <span data-testid="page">{useWorkspacePage() ?? "none"}</span>;
 }
 
+const target = { kind: "local" } as const;
 const page = () => screen.getByTestId("page").textContent;
 
 function mount({ strict = false, underneath, shared = false }: { strict?: boolean; underneath?: "conversation" | "editor" | "home"; shared?: boolean } = {}) {
@@ -103,38 +100,16 @@ describe("WorkspacePageHost", () => {
 
   it("renders nothing at all until a page is asked for", () => {
     mount();
-    expect(screen.queryByText("settings body")).toBeNull();
+    expect(screen.queryByText("project body")).toBeNull();
     expect(screen.queryByRole("region")).toBeNull();
   });
 
-  it("frames the settings page with its own title", () => {
-    mount();
-    act(() => openWorkspacePage("settings"));
-
-    expect(screen.getByRole("region", { name: "Workspace settings" })).toBeDefined();
-    expect(screen.getByText("settings body")).toBeDefined();
-  });
-
   // Search, the Plugin Store and Archived are dialogs (owner, 2026-10-28): `WorkspaceDialogHost`.
-  it.each(["search", "plugins", "archived"] as const)("frames nothing for %s, which is a dialog", (id) => {
+  it.each(["search", "plugins", "archived", "settings"] as const)("frames nothing for %s, which is a dialog", (id) => {
     mount();
     act(() => openWorkspacePage(id));
     expect(getWorkspaceRoute()).toBeUndefined();
     expect(screen.queryByRole("region")).toBeNull();
-  });
-
-  /*
-    Members was a page with its own title; it is a section of the settings page now. Asked for, it
-    frames the *settings* page and hands it the section to land on - one page, one title, whichever
-    door it was opened from.
-  */
-  it("frames Members as the settings page, opened on its Members section", () => {
-    mount();
-    act(() => openWorkspacePage("settings", "members"));
-
-    expect(screen.getByRole("region", { name: "Workspace settings" })).toBeDefined();
-    expect(screen.getByText("settings body").getAttribute("data-section")).toBe("members");
-    expect(page()).toBe("settings");
   });
 
   /*
@@ -146,7 +121,7 @@ describe("WorkspacePageHost", () => {
   it("closes to the conversation, and offers no back chevron", async () => {
     const store = mount();
     act(() => store.getState().setActiveSession("s-1"));
-    act(() => openWorkspacePage("settings", "members"));
+    act(() => openNewProject(target));
 
     expect(screen.queryByLabelText("back to the conversation")).toBeNull();
     await userEvent.setup().click(screen.getByLabelText("close, back to the conversation"));
@@ -167,13 +142,13 @@ describe("WorkspacePageHost", () => {
     const store = mount();
     // A conversation underneath, so the label is the plain one and not one of the home variants.
     act(() => store.getState().setActiveSession("s-1"));
-    act(() => openWorkspacePage("settings"));
+    act(() => openNewProject(target));
 
     const close = screen.getByLabelText("close, back to the conversation");
     expect(close.querySelector(".lucide-x")).toBeTruthy();
     expect(close.querySelector(".lucide-chevron-left")).toBeNull();
 
-    const title = screen.getByRole("heading", { name: "Workspace settings" });
+    const title = screen.getByRole("heading", { name: "New project" });
     expect(title.compareDocumentPosition(close) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -184,7 +159,7 @@ describe("WorkspacePageHost", () => {
   */
   it("names this machine's page when nothing is open in a local workspace", async () => {
     mount();
-    act(() => openWorkspacePage("settings"));
+    act(() => openNewProject(target));
 
     await userEvent.setup().click(screen.getByLabelText("close, back to this machine's page"));
     expect(page()).toBe("none");
@@ -192,7 +167,7 @@ describe("WorkspacePageHost", () => {
 
   it("names Start when nothing is open in a shared workspace", () => {
     mount({ shared: true });
-    act(() => openWorkspacePage("settings"));
+    act(() => openNewProject(target));
 
     expect(screen.getByLabelText("close, back to Start")).toBeDefined();
   });
@@ -202,7 +177,7 @@ describe("WorkspacePageHost", () => {
     const store = mount();
     act(() => store.getState().setActiveDraft("m-1"));
     expect(store.getState().activeDraftMachineId).toBe("m-1");
-    act(() => openWorkspacePage("settings"));
+    act(() => openNewProject(target));
 
     expect(screen.getByLabelText("close, back to the conversation")).toBeDefined();
   });
@@ -210,7 +185,7 @@ describe("WorkspacePageHost", () => {
   // A file or plugin tab keeps home away too, which only `AppShell` can see; it says so.
   it("names the editor when AppShell reports one underneath", () => {
     mount({ underneath: "editor" });
-    act(() => openWorkspacePage("settings"));
+    act(() => openNewProject(target));
 
     expect(screen.getByLabelText("close, back to the editor")).toBeDefined();
   });
@@ -229,7 +204,7 @@ describe("WorkspacePageHost", () => {
 
   it("closes on Escape", () => {
     mount();
-    act(() => openWorkspacePage("settings"));
+    act(() => openNewProject(target));
 
     act(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
@@ -245,7 +220,7 @@ describe("WorkspacePageHost", () => {
    */
   it("leaves Escape alone once a nearer handler has claimed it", () => {
     mount();
-    act(() => openWorkspacePage("settings"));
+    act(() => openNewProject(target));
 
     act(() => {
       const event = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
@@ -253,13 +228,13 @@ describe("WorkspacePageHost", () => {
       window.dispatchEvent(event);
     });
 
-    expect(page()).toBe("settings");
+    expect(page()).toBe("newProject");
   });
 
   /** Every route into a conversation goes through the active session, so one rule covers them all. */
   it("closes when the user goes to a conversation", () => {
     const store = mount();
-    act(() => openWorkspacePage("settings", "members"));
+    act(() => openNewProject(target));
 
     act(() => store.getState().setActiveSession("s-1"));
 
@@ -275,18 +250,18 @@ describe("WorkspacePageHost", () => {
   it("stays open when the active session merely goes away", () => {
     const store = mount();
     act(() => store.getState().setActiveSession("s-1"));
-    act(() => openWorkspacePage("settings", "members"));
+    act(() => openNewProject(target));
 
     act(() => store.getState().setActiveSession(undefined));
 
-    expect(page()).toBe("settings");
+    expect(page()).toBe("newProject");
   });
 
   /* And the remembered value still moves, so the *next* real arrival closes it. */
   it("still closes on the next conversation after one went away", () => {
     const store = mount();
     act(() => store.getState().setActiveSession("s-1"));
-    act(() => openWorkspacePage("settings", "members"));
+    act(() => openNewProject(target));
     act(() => store.getState().setActiveSession(undefined));
 
     act(() => store.getState().setActiveSession("s-2"));
@@ -300,9 +275,9 @@ describe("WorkspacePageHost", () => {
    * works only because the listener is on the window. Focusing the region moves the user *into* the
    * page, which is what a keyboard user needs and what a screen reader announces.
    */
-  it("moves focus into the settings page", () => {
+  it("moves focus into the project page", () => {
     mount();
-    act(() => openWorkspacePage("settings"));
+    act(() => openNewProject(target));
 
     const region = screen.getByRole("region");
     expect(document.activeElement === region).toBe(true);
@@ -312,9 +287,9 @@ describe("WorkspacePageHost", () => {
     const store = mount();
     act(() => store.getState().setActiveSession("s-1"));
 
-    act(() => openWorkspacePage("settings", "members"));
+    act(() => openNewProject(target));
 
-    expect(page()).toBe("settings");
+    expect(page()).toBe("newProject");
   });
 
   /*
@@ -327,12 +302,12 @@ describe("WorkspacePageHost", () => {
    * because the session did not change. Development-only, and therefore easy to ship.
    */
   it("keeps an already-open page through StrictMode's replayed effects", () => {
-    openWorkspacePage("settings");
+    openNewProject(target);
 
     mount({ strict: true });
 
-    expect(page()).toBe("settings");
-    expect(screen.getByText("settings body")).toBeDefined();
+    expect(page()).toBe("newProject");
+    expect(screen.getByText("project body")).toBeDefined();
   });
 });
 

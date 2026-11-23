@@ -447,6 +447,11 @@ export const workspace = {
     packageAddingAria: "{{machine}} に {{plugin}} を追加中…"
   },
   section: {
+    view: "チャット一覧",
+    local: "ローカル設定",
+    remote: "リモート設定",
+    localDescription: "このコンピューターに保存されます。",
+    remoteDescription: "サーバーに保存され、ワークスペースのメンバーと共有されます。",
     general: "一般",
     invite: "招待",
     connection: "接続",

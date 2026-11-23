@@ -6,6 +6,7 @@ import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { emptyContext } from "../store/context.js";
+import { getWorkspaceDialog, resetWorkspacePage } from "./workspacePages/route.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 
 /**
@@ -75,28 +76,25 @@ function mount(store = createSessionStore(), controller = stubController()) {
 }
 
 // `activeMachineId` is persisted, so one test's selection would be the next test's start state.
-beforeEach(() => localStorage.clear());
+beforeEach(() => { localStorage.clear(); resetWorkspacePage(); });
 
 describe("MachineSwitcher list settings", () => {
-  // The list settings are reachable from the keyboard, and choosing one keeps the menu open.
-  it("reaches the list settings with the arrow keys and keeps the menu open on a choice", async () => {
+  it("opens the Plugin Store for the selected machine from above Workspace settings", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     store.getState().setMachines([{ machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" }]);
+    store.getState().setConnection("connected");
     mount(store);
 
-    screen.getByLabelText("Switch machine").focus();
+    const trigger = screen.getByLabelText("Switch machine");
+    trigger.focus();
     await user.keyboard("{Enter}");
-    const allTime = await screen.findByRole("menuitemradio", { name: "All time" });
-    for (let step = 0; step < 30 && document.activeElement !== allTime; step += 1) {
-      await user.keyboard("{ArrowDown}");
-    }
-    expect(document.activeElement).toBe(allTime);
-    await user.keyboard("{Enter}");
-
-    expect(store.getState().machineSessionViews["local"]).toBeUndefined();
-    expect(await screen.findByRole("menu")).toBeDefined();
-    expect(screen.getByRole("menuitemradio", { name: "All time" }).getAttribute("aria-checked")).toBe("true");
+    const pluginStore = await screen.findByRole("menuitem", { name: "Plugin Store" });
+    const settings = screen.getByRole("menuitem", { name: "workspace settings" });
+    expect(pluginStore.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByRole("menuitemcheckbox")).toBeNull();
+    await user.click(pluginStore);
+    expect(getWorkspaceDialog()).toMatchObject({ page: "plugins", machineId: "local" });
   });
 
   // Add project left this menu for the `+` in the PROJECTS header (`ChatList.add-project.test.tsx`),

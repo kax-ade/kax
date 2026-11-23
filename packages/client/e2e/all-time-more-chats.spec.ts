@@ -5,7 +5,11 @@ test("all time is selected by default and includes months-old chats", async ({ p
   await gotoScenario(page, "sidebar-all-time-default");
   await expect(page.getByRole("button", { name: /^open session Stand the daemon up/ })).toBeVisible();
   await page.getByLabel("Switch machine").click();
-  await expect(page.getByRole("menuitemradio", { name: "All time", exact: true })).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("menuitem", { name: "workspace settings" }).click();
+  await page.getByRole("button", { name: "Chat list", exact: true }).click();
+  await expect(page.getByRole("radio", { name: "All time", exact: true })).toBeChecked();
+  await page.getByTestId("workspace-dialog-close").click();
+  await page.getByLabel("Switch machine").click();
   await page.getByRole("menuitemradio", { name: "show Travel Laptop" }).click();
   await expect(page.getByRole("button", { name: /^open session Port the CLI smoke test/ })).toBeVisible();
   await expect(page.getByText("No sessions in the last 7 days")).toHaveCount(0);

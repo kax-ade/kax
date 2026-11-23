@@ -2,8 +2,9 @@ import type { Page } from "@playwright/test";
 
 /** Open plugins from the store, the shared entry point for sessions and projects. */
 export async function openPluginStore(page: Page): Promise<void> {
-  const nav = page.getByRole("button", { name: "Plugin Store", exact: true });
-  if (await nav.getAttribute("aria-current") !== "page") await nav.click();
+  if (await page.getByRole("dialog", { name: "Plugin Store", exact: true }).isVisible()) return;
+  await page.getByRole("button", { name: "Switch machine" }).click();
+  await page.getByRole("menuitem", { name: "Plugin Store", exact: true }).click();
 }
 
 export async function openPluginEditor(page: Page, title: string): Promise<void> {

@@ -1,5 +1,5 @@
 /**
- * Automated sessions use the same filter after restoring a selection and when the machine menu changes it.
+ * Automated sessions use the same filter after restoring a selection and when local workspace settings change it.
  */
 
 import { emptyConfigStore } from "../store/configStore.js";
@@ -14,6 +14,8 @@ import { createSessionStore, settingsFromDocument } from "../store/store.js";
 import { PlatformProvider } from "../platform/context.js";
 import type { Platform } from "../platform/types.js";
 import { ChatList } from "./ChatList.js";
+import { WorkspaceDialogHost } from "./workspacePages/WorkspaceDialogHost.js";
+import { resetWorkspacePage } from "./workspacePages/route.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 
 const webPlatform: Platform = {
@@ -88,7 +90,7 @@ function renderWith(store: ReturnType<typeof createSessionStore>, node: React.Re
   );
 }
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => { localStorage.clear(); resetWorkspacePage(); });
 
 describe("automated sessions in the list", () => {
   it("hides them by default without a footer, while unclassified sessions stay", () => {
@@ -99,12 +101,13 @@ describe("automated sessions in the list", () => {
     expect(screen.queryByText(/from scripts and agents hidden/)).toBeNull();
   });
 
-  it("toggles them from Switch machine and persists the choice", async () => {
+  it("toggles them from local workspace settings and persists the choice", async () => {
     const store = seeded();
-    renderWith(store, <><MachineSwitcher /><ChatList onOpenSession={vi.fn()} /></>);
+    renderWith(store, <><MachineSwitcher /><ChatList onOpenSession={vi.fn()} /><WorkspaceDialogHost /></>);
     const user = userEvent.setup();
     await user.click(screen.getByLabelText("Switch machine"));
-    const toggle = screen.getByRole("menuitemcheckbox", { name: "Show sessions started by scripts and agents" });
+    await user.click(screen.getByRole("menuitem", { name: "workspace settings" }));
+    const toggle = await screen.findByRole("switch", { name: "Show sessions started by scripts and agents" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     await user.click(toggle);
     expect(screen.getByText("Review the sidebar diff")).toBeDefined();
