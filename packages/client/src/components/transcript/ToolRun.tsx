@@ -66,6 +66,7 @@ export function ToolRun({
   const inFlight = summary.inFlight && (running || settled !== true);
   // Only the *collapsed header* is summarised; the calls under it keep their own per-call verbs.
   const grouped = count > 1;
+  const commandGroup = allShell && grouped;
   const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), inFlight || (running && latest));
   // Twenty calls unfolding below this row used to shove it off the top of the pane; the header holds
   // still instead. See {@link useAnchoredToggle}.
@@ -73,7 +74,7 @@ export function ToolRun({
   const open = !grouped || expanded;
 
   // "Ran 3 commands", "Edited 2 files", "Ran 3 commands, edited 2 files" — see `formatRunSummary`.
-  const label = formatRunSummary(tr, { ...summary, inFlight });
+  const detailedLabel = formatRunSummary(tr, { ...summary, inFlight });
   const Icon = inFlight ? LoaderCircle : allShell ? SquareTerminal : Layers;
 
   return (
@@ -107,7 +108,7 @@ export function ToolRun({
               inFlight ? "animate-spin motion-reduce:animate-none" : "opacity-80",
             )}
           />
-          <span data-tool-run-label className="min-w-0 truncate">{label}</span>
+          <span data-tool-run-label className="min-w-0 truncate">{splitSummaryCounts(detailedLabel)}</span>
           {failed ? (
             <span data-tool-run-failed className="shrink-0 text-destructive opacity-0 group-hover/tool-toggle:opacity-100">{`· ${tr("session.round.someFailed")}`}</span>
           ) : null}
@@ -115,7 +116,8 @@ export function ToolRun({
             role="presentation"
             data-tool-chevron
             className={cn(
-              "h-3.5 w-3.5 shrink-0 opacity-0 transition-transform group-hover/tool-toggle:opacity-60 motion-reduce:transition-none",
+              "h-3.5 w-3.5 shrink-0 transition-transform group-hover/tool-toggle:opacity-60 motion-reduce:transition-none",
+              commandGroup ? "opacity-60" : "opacity-0 group-focus-visible/tool-toggle:opacity-60",
               expanded ? undefined : "-rotate-90",
             )}
           />
@@ -128,10 +130,19 @@ export function ToolRun({
         states, so a call keeps its ancestry as the run grows past one.
       */}
       {open ? (
-        <div className={cn("min-w-0", grouped && "flex flex-col")}>
+        <div className={cn("min-w-0", grouped && "flex flex-col", commandGroup && "scrollbar-monaco max-h-64 overflow-y-auto")}>
           {children}
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Keep the sentence in the normal text colour and highlight only its numeric counts. */
+function splitSummaryCounts(text: string): ReactNode {
+  return text.split(/(\d[\d,.]*)/u).map((part, index) =>
+    /^\d[\d,.]*$/u.test(part)
+      ? <span key={index} className="font-medium text-primary-ink">{part}</span>
+      : part,
   );
 }

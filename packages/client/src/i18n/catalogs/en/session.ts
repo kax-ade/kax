@@ -1711,6 +1711,7 @@ export const session = {
      * every call in it ran a command; a mixed run is "tools".
      */
     ranCommands_one: "Ran {{count}} command",
+    ranCommandGroup: "Ran commands",
     ranCommands_other: "Ran {{count}} commands",
     runningCommands_one: "Running {{count}} command",
     runningCommands_other: "Running {{count}} commands",

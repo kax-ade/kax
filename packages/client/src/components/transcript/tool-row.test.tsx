@@ -139,6 +139,35 @@ describe("a tool row", () => {
     expect(commands[1]!.querySelector("[data-tool-result]")?.textContent).toContain("second start\nsecond output");
   });
 
+  it("renders native rollout commands once, in completion order, across a yielding cell", () => {
+    const wrapped = (seq: number, script: string) =>
+      evt(seq, "tool_call", { toolCallId: "cell", name: "exec", input: { input: script } });
+    const native = (seq: number, id: number, cmd: string, output: string) => [
+      evt(seq, "tool_call", { toolCallId: `exec-${id}`, name: "commandExecution", input: { command: cmd, cwd: "/D:/work" } }),
+      result(seq + 1, `exec-${id}`, output, { processId: String(id), exitCode: 0, durationMs: 750 }),
+    ];
+    const envelope = (id: number, output: string, running = false) => JSON.stringify({
+      status: "fulfilled", value: { chunk_id: String(id), output, wall_time_seconds: 0.5, ...(running ? { session_id: id } : { exit_code: 0 }) },
+    });
+    const script = 'const w = "D:\\\\work"; (await Promise.allSettled([tools.exec_command({cmd:"slow",workdir:w}),tools.exec_command({cmd:"fast",workdir:w})])).forEach(text);';
+    const view = openRuns(mount([
+      wrapped(0, script),
+      result(1, "cell", "Script running with cell ID example:1\nWall time: 0.1 seconds\nOutput:\n"),
+      ...native(2, 17, "fast", "fast output"),
+      evt(4, "tool_call", { toolCallId: "wait", name: "wait", input: { cell_id: "example:1" } }),
+      result(5, "wait", "Script completed\nWall time: 0.2 seconds\nOutput:\n" + [envelope(18, "", true), envelope(17, "fast output")].join("\n")),
+      ...native(6, 18, "slow", "slow output"),
+      evt(8, "tool_call", { toolCallId: "external", name: "wait", input: { id: "external-job" } }),
+      result(9, "external", "external result"),
+    ]));
+    expect(view.container.querySelectorAll('[data-tool-call="exec"]')).toHaveLength(0);
+    expect(view.container.querySelectorAll('[data-tool-call="wait"]')).toHaveLength(1);
+    const rows = [...view.container.querySelectorAll('[data-tool-call="commandExecution"]')];
+    expect(rows.map((row) => row.querySelector("[data-tool-target]")?.textContent)).toEqual(["fast", "slow"]);
+    fireEvent.click(rows[1]!.querySelector("button")!);
+    expect(rows[1]!.querySelector("[data-tool-result]")?.textContent).toContain("slow output");
+  });
+
   it("retains polling output when the originating command is outside the loaded history", () => {
     const view = mount([
       evt(0, "tool_call", { toolCallId: "poll", name: "write_stdin", input: { session_id: 99, chars: "" } }),

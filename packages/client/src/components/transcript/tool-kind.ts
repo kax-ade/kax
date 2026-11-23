@@ -542,6 +542,8 @@ export interface RunSummary {
    * names only what happened, and a zero entry would be a phrase about nothing.
    */
   counts: Partial<Record<ToolVerb, number>>;
+  /** First appearance of each verb in the group, for mixed-summary ordering. */
+  order?: readonly ToolVerb[];
   /** Every call ran a command, so the header can say "commands" rather than "tools". */
   allShell: boolean;
   /** Some call has no result yet. */
@@ -582,7 +584,7 @@ export const VERB_ORDER: readonly ToolVerb[] = [
  */
 export const RUN_SUMMARY_CAP = 2;
 
-/** A run's groups, largest first, and how many of them did not fit on the header's line. */
+/** A run's groups, in first-appearance order, and how many did not fit on the header's line. */
 export interface RunGroups {
   /** The groups to name. At most {@link RUN_SUMMARY_CAP}, which is all of them for a uniform run. */
   groups: { verb: ToolVerb; count: number }[];
@@ -593,16 +595,15 @@ export interface RunGroups {
 /**
  * Which groups a run's header names, and in what order.
  *
- * **Largest first, and it is the *counts* that decide — never the order the calls arrived in.** So the
- * same two calls in the opposite order produce the same header, and a tie falls back to
- * {@link VERB_ORDER}. This is a pure function of the multiset of verbs, which is what makes the header
- * safe to re-render on every streamed token: it can only change when the counts themselves change.
+ * **First appearance decides the order.** The sentence follows the operations the reader sees, and a
+ * later call of an existing verb cannot move that verb's clause while a turn streams.
  */
-export function runGroups({ counts }: RunSummary): RunGroups {
-  const present = VERB_ORDER.filter((verb) => (counts[verb] ?? 0) > 0).map((verb) => ({ verb, count: counts[verb]! }));
-  // `Array.prototype.sort` is stable, so equal counts keep the canonical order `present` is built in.
-  const ranked = [...present].sort((a, b) => b.count - a.count);
-  return { groups: ranked.slice(0, RUN_SUMMARY_CAP), more: Math.max(0, present.length - RUN_SUMMARY_CAP) };
+export function runGroups({ counts, order = VERB_ORDER }: RunSummary): RunGroups {
+  const seen = new Set<ToolVerb>();
+  const completeOrder = [...order, ...VERB_ORDER].filter((verb) => !seen.has(verb) && seen.add(verb));
+  const present = completeOrder.filter((verb) => (counts[verb] ?? 0) > 0)
+    .map((verb) => ({ verb, count: counts[verb]! }));
+  return { groups: present.slice(0, RUN_SUMMARY_CAP), more: Math.max(0, present.length - RUN_SUMMARY_CAP) };
 }
 
 /**
@@ -621,6 +622,7 @@ export function summarizeRun(parts: readonly unknown[]): RunSummary {
   let inFlight = false;
   let failed = false;
   let count = 0;
+  const order: ToolVerb[] = [];
   for (const [index, part] of parts.entries()) {
     const raw = (part ?? {}) as RawToolPart;
     const name = typeof raw.toolName === "string" ? raw.toolName : "";
@@ -648,6 +650,7 @@ export function summarizeRun(parts: readonly unknown[]): RunSummary {
       } else {
         counts[verb] = (counts[verb] ?? 0) + 1;
       }
+      if (!order.includes(verb)) order.push(verb);
       if (kind !== "shell" || verb !== "ran") allShell = false;
     }
     const outcome = toolOutcome(description.activities ? "other" : description.kind, raw.result, raw.isError === true, raw.providerMetadata);
@@ -661,5 +664,5 @@ export function summarizeRun(parts: readonly unknown[]): RunSummary {
       if (outcomes.some((item) => item.running)) inFlight = true;
     }
   }
-  return { count, counts, allShell, inFlight, failed };
+  return { count, counts, order, allShell, inFlight, failed };
 }

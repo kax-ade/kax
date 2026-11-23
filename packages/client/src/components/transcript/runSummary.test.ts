@@ -55,19 +55,18 @@ describe("a mixed run", () => {
     );
   });
 
-  it("orders by count rather than by which call arrived first", () => {
-    // Edits first in the stream, but there are more commands — so commands lead.
+  it("orders mixed groups by their first appearance", () => {
+    // Edits first in the stream, so edits lead even though there are more commands.
     expect(formatRunSummary(t, summary(edit(), edit(), bash(), bash(), bash()))).toBe(
-      "Ran 3 commands, edited 2 files",
+      "Edited 2 files, ran 3 commands",
     );
   });
 
-  it("breaks a tie by the fixed kind order, so the same calls in either order read the same", () => {
+  it("keeps the first operation first when counts tie", () => {
     const one = formatRunSummary(t, summary(edit(), bash()));
     const other = formatRunSummary(t, summary(bash(), edit()));
-    expect(one).toBe(other);
-    // `VERB_ORDER` puts "ran" before "edited".
-    expect(one).toBe("Ran 1 command, edited 1 file");
+    expect(one).toBe("Edited 1 file, ran 1 command");
+    expect(other).toBe("Ran 1 command, edited 1 file");
   });
 
   /**

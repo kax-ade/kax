@@ -3,6 +3,7 @@ import type { ThreadMessageLike } from "@cadre/assistant-ui-base";
 import type { MessageKey } from "../../i18n/index.js";
 import { isSubagentEvent } from "../../store/subagents.js";
 import { commandInput, commandMetadata, linkCodexCommands, type CodexCommand } from "./codexCommands.js";
+import { foldCodexCellWaits } from "./codexCellWaits.js";
 import { planCodexProcessRows } from "./codexProcesses.js";
 import {
   DEFAULT_LOG_LEVEL,
@@ -1265,8 +1266,9 @@ export function eventsToMessages(
   // A subagent's events are its own, not rows of this transcript (#1033). Dropped before every
   // pass, so tool pairing and orphan detection see the same set the rows are built from.
   const events = allEvents.filter((event) => !isSubagentEvent(event));
-  const nativeCommands = linkCodexCommands(events);
-  const processes = planCodexProcessRows(events);
+  const waits = foldCodexCellWaits(events);
+  const nativeCommands = linkCodexCommands(events, waits);
+  const processes = planCodexProcessRows(events, waits.outputs);
   const automatic = automaticallyApproved(events);
   const out: ConverterMessage[] = [];
   const usedIds = new Set<string>();
@@ -1286,7 +1288,7 @@ export function eventsToMessages(
       toolCallId: uniqueToolCallId(wireId ?? `cadre-tool:${sessionId}:${event.seq}`, event.seq, usedToolCallIds),
       runId: -1,
       consumed: false,
-      hidden: (typeof data.name === "string" && HIDDEN_TOOLS.has(data.name) && promoted.has(index)) || execCells.has(index) || processes.hidden.has(index),
+      hidden: (typeof data.name === "string" && HIDDEN_TOOLS.has(data.name) && promoted.has(index)) || execCells.has(index) || nativeCommands.hidden.has(index) || waits.hidden.has(index) || processes.hidden.has(index),
     };
     recordByIndex.set(index, record);
     // A call with no id at all is unpairable - registering it under "" would let it swallow an
@@ -1483,7 +1485,7 @@ export function eventsToMessages(
         // only because `result === undefined` is how the library spells "still running"; an
         // explicit `null` is a real value and is passed through.
         const projected = processes.results.get(index);
-        const result = projected ? projected.result : d.output === undefined ? "" : d.output;
+        const result = projected ? projected.result : waits.outputs.get(index) ?? (d.output === undefined ? "" : d.output);
         const isError = projected ? projected.isError : d.isError === true;
         const wireId = rawToolCallId(d);
         const record = takeCall(wireId);

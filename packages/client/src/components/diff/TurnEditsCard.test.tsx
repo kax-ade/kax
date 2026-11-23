@@ -98,6 +98,11 @@ describe("the turn card", () => {
     ]);
   });
 
+  it("orders the file list by path like the desktop review", () => {
+    mount(turn(edit("z", "/repo/z.ts", "a", "b"), edit("a", "/repo/a.ts", "a", "b")));
+    expect(rows(cards()[0]!)).toEqual(["a.ts", "z.ts"]);
+  });
+
   it("opens the Review at its own turn, and at the file a row names", () => {
     mount(twoTurns);
     fireEvent.click(within(cards()[0]!).getByRole("button", { name: "Review" }));
@@ -186,7 +191,7 @@ describe("where the turn's files lie", () => {
     const toggle = card.querySelector<HTMLElement>("[data-turn-edits-outside-toggle]")!;
     expect(toggle.textContent).toContain("2 other files");
     fireEvent.click(toggle);
-    expect(rows(card)).toEqual(["src/a.ts", "/Users/me/.zshrc", "/tmp/scratch.sh"]);
+    expect(rows(card)).toEqual(["src/a.ts", "/tmp/scratch.sh", "/Users/me/.zshrc"]);
     expect(card.querySelector('[data-turn-edits-file="/tmp/scratch.sh"] [data-turn-edits-temp]')).not.toBeNull();
     expect(card.querySelector('[data-turn-edits-file="/Users/me/.zshrc"] [data-turn-edits-temp]')).toBeNull();
   });
@@ -279,7 +284,7 @@ describe("where the turn's files lie", () => {
     ));
     const card = cards()[0]!;
     await waitFor(() => expect(card.textContent).toContain("Edited 2 files"));
-    expect(rows(card)).toEqual(["src/a.ts", ".github/ci.yml"]);
+    expect(rows(card)).toEqual([".github/ci.yml", "src/a.ts"]);
     const toggle = card.querySelector<HTMLElement>("[data-turn-edits-outside-toggle]")!;
     expect(toggle.textContent).toContain("2 other files");
     fireEvent.click(toggle);
