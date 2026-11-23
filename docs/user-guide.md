@@ -1355,7 +1355,8 @@ with the original script and result available when expanded.
 Polling a running command or sending it input updates the original command line. Open that
 line to see the combined output and final exit code.
 In Codex chats, commands with a matching native record appear once, with their output and status
-on the command row. Expand **Ran commands** to browse a long group without scrolling the chat.
+on the command row. Hover over **Ran commands** or focus it with the keyboard to see the count.
+Expand the group to browse a long list without scrolling the chat.
 
 Completed rounds stop animating tool calls even if their final result wasn't recorded. JavaScript
 tools count as commands and show their activity title; expand a row to inspect the script and output.

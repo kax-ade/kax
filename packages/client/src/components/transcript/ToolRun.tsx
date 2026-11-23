@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { ChevronDown, Layers, LoaderCircle, SquareTerminal } from "lucide-react";
 
 import { useT } from "../../i18n/index.js";
@@ -61,6 +61,7 @@ export function ToolRun({
   children: ReactNode;
 }) {
   const tr = useT();
+  const countDescriptionId = useId();
   const { running, settled, vendor } = useRoundState();
   const { count, allShell, failed } = summary;
   const inFlight = summary.inFlight && (running || settled !== true);
@@ -74,7 +75,8 @@ export function ToolRun({
 
   // "Ran 3 commands", "Edited 2 files", "Ran 3 commands, edited 2 files" — see `formatRunSummary`.
   const commandGroup = vendor === "codex" && allShell && grouped;
-  const label = commandGroup && !inFlight ? tr("session.tool.ranCommandGroup") : formatRunSummary(tr, { ...summary, inFlight });
+  const compactLabel = commandGroup && !inFlight ? tr("session.tool.ranCommandGroup") : undefined;
+  const detailedLabel = formatRunSummary(tr, { ...summary, inFlight });
   const Icon = inFlight ? LoaderCircle : allShell ? SquareTerminal : Layers;
 
   return (
@@ -92,6 +94,8 @@ export function ToolRun({
           type="button"
           data-tool-toggle={expanded}
           aria-expanded={expanded}
+          aria-label={compactLabel}
+          aria-describedby={compactLabel ? countDescriptionId : undefined}
           ref={anchor.ref}
           onClick={() => anchor.hold(toggle)}
           className={cn(
@@ -108,7 +112,14 @@ export function ToolRun({
               inFlight ? "animate-spin motion-reduce:animate-none" : "opacity-80",
             )}
           />
-          <span data-tool-run-label className="min-w-0 truncate">{label}</span>
+          {compactLabel ? (
+            <span className="grid min-w-0">
+              <span data-tool-run-label aria-hidden="true" className="col-start-1 row-start-1 truncate group-hover/tool-toggle:invisible group-focus-visible/tool-toggle:invisible">{compactLabel}</span>
+              <span id={countDescriptionId} aria-hidden="true" className="invisible col-start-1 row-start-1 truncate text-primary-ink group-hover/tool-toggle:visible group-focus-visible/tool-toggle:visible">{detailedLabel}</span>
+            </span>
+          ) : (
+            <span data-tool-run-label className="min-w-0 truncate group-hover/tool-toggle:text-primary-ink group-focus-visible/tool-toggle:text-primary-ink">{detailedLabel}</span>
+          )}
           {failed ? (
             <span data-tool-run-failed className="shrink-0 text-destructive opacity-0 group-hover/tool-toggle:opacity-100">{`· ${tr("session.round.someFailed")}`}</span>
           ) : null}
