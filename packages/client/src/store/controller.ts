@@ -150,6 +150,7 @@ import {
   selectLoopbackMachineId,
   selectRelayOffline,
   type ActiveScope,
+  type JoinedServer,
   type ContextId,
   type PromptEnhancementSnapshot,
   type RelayContext,
@@ -472,6 +473,8 @@ export interface Controller {
    * A no-op in a local context, which has no relay to ask and is never locked for want of one.
    */
   refreshMachineAccess(): Promise<void>;
+  /** Populate saved relay contexts so the rail can show their workspaces before a relay is selected. */
+  preloadRelayWorkspaces?(): Promise<void>;
   disconnect(): Promise<void>;
   switchContext(scope: ActiveScope): Promise<void>;
   disconnectContext(contextId: string): Promise<void>;
@@ -3310,8 +3313,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   const orgTreeSeq = new Map<string, number>();
 
-  async function refreshOrgTree(): Promise<void> {
-    const server = selectActiveServer(store.getState());
+  async function refreshOrgTree(serverOverride?: JoinedServer): Promise<void> {
+    const server = serverOverride ?? selectActiveServer(store.getState());
     if (!server) {
       cancelOrgRetry();
       store.getState().setOrgTree(undefined);
@@ -6997,6 +7000,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const server = selectActiveServer(store.getState());
       if (!server) return;
       await refreshMachineAccess(server);
+    },
+    async preloadRelayWorkspaces() {
+      const servers = [...store.getState().servers];
+      await Promise.allSettled(servers.map(async (server) => {
+        store.getState().ensureContextForServer(server);
+        const context = store.getState().contexts.get(server.serverId);
+        if (context?.org === undefined) {
+          const held = await snapshots?.load(server.serverId);
+          if (held !== undefined) store.getState().seedRelaySnapshot(server.serverId, held);
+        }
+        await refreshOrgTree(server);
+      }));
     },
     replyCommands,
     disconnect: disconnectEngine,

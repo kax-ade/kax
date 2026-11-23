@@ -77,6 +77,24 @@ function fakeRelayFetch(routes: Record<string, (init?: RequestInit) => { status?
 }
 
 describe("controller", () => {
+  it("preloads a saved relay workspace without changing the active local context", async () => {
+    const store = createSessionStore();
+    const server = relayUser();
+    store.getState().addServer(server);
+    const fetchImpl = fakeRelayFetch({
+      "/org": () => ({ body: { workspaces: [{
+        workspaceId: "ws-1", name: "Remote workspace", role: "owner", createdAt: "2026-08-08T00:00:00.000Z", projects: [],
+      }] } }),
+    });
+    const controller = createController(store, fakeEngine(), { fetchImpl, reconnect: { enabled: false } });
+
+    await controller.preloadRelayWorkspaces?.();
+
+    expect(store.getState().active).toEqual({ contextId: "local" });
+    expect(store.getState().contexts.get(server.serverId)?.org?.workspaces[0]?.name).toBe("Remote workspace");
+    controller.dispose?.();
+  });
+
   it("connect sends session.list and routes events into the store", async () => {
     const store = createSessionStore();
     const engine = fakeEngine();
