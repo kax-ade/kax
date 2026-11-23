@@ -177,6 +177,9 @@ fn command_execution(id: &str, item: &Value) -> Vec<NormalizedEvent> {
     if let Some(code) = exit_code {
         result["exitCode"] = json!(code);
     }
+    if let Some(pid) = item.get("process_id").and_then(Value::as_str) {
+        result["processId"] = json!(pid);
+    }
     if let Some(ms) = duration_ms(item.get("duration")) {
         result["durationMs"] = json!(ms);
     }

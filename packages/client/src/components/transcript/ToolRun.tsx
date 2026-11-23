@@ -61,7 +61,7 @@ export function ToolRun({
   children: ReactNode;
 }) {
   const tr = useT();
-  const { running, settled } = useRoundState();
+  const { running, settled, vendor } = useRoundState();
   const { count, allShell, failed } = summary;
   const inFlight = summary.inFlight && (running || settled !== true);
   // Only the *collapsed header* is summarised; the calls under it keep their own per-call verbs.
@@ -73,7 +73,8 @@ export function ToolRun({
   const open = !grouped || expanded;
 
   // "Ran 3 commands", "Edited 2 files", "Ran 3 commands, edited 2 files" — see `formatRunSummary`.
-  const label = formatRunSummary(tr, { ...summary, inFlight });
+  const commandGroup = vendor === "codex" && allShell && grouped;
+  const label = commandGroup && !inFlight ? tr("session.tool.ranCommandGroup") : formatRunSummary(tr, { ...summary, inFlight });
   const Icon = inFlight ? LoaderCircle : allShell ? SquareTerminal : Layers;
 
   return (
@@ -115,7 +116,8 @@ export function ToolRun({
             role="presentation"
             data-tool-chevron
             className={cn(
-              "h-3.5 w-3.5 shrink-0 opacity-0 transition-transform group-hover/tool-toggle:opacity-60 motion-reduce:transition-none",
+              "h-3.5 w-3.5 shrink-0 transition-transform group-hover/tool-toggle:opacity-60 motion-reduce:transition-none",
+              commandGroup ? "opacity-60" : "opacity-0 group-focus-visible/tool-toggle:opacity-60",
               expanded ? undefined : "-rotate-90",
             )}
           />
@@ -128,7 +130,7 @@ export function ToolRun({
         states, so a call keeps its ancestry as the run grows past one.
       */}
       {open ? (
-        <div className={cn("min-w-0", grouped && "flex flex-col")}>
+        <div className={cn("min-w-0", grouped && "flex flex-col", commandGroup && "scrollbar-monaco max-h-64 overflow-y-auto")}>
           {children}
         </div>
       ) : null}

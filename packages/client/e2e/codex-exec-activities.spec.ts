@@ -12,7 +12,7 @@ for (const width of [1440, 560]) {
     await expect(page.locator("[data-tool-spinner]")).toHaveCount(0);
     const script = page.locator('[data-tool-call="js"]');
     await expect(script.locator("[data-tool-activity]")).toHaveText("Reading the test results");
-    await expect(page.locator("[data-tool-run]").filter({ has: script }).locator(":scope > button")).toContainText("Ran 2 commands");
+    await expect(page.locator("[data-tool-run]").filter({ has: script }).locator(":scope > button")).toContainText("Ran commands");
     await script.locator("button[data-tool-toggle]").click();
     await expect(script.locator("[data-tool-card]")).toContainText("console.log(results)");
     await expect(script.locator("[data-tool-result]")).toContainText("16 tests passed");
@@ -55,7 +55,7 @@ for (const width of [1440, 560]) {
     await expect(background.locator("[data-tool-result]").getByText(/Check started\.\s+Check finished\./)).toBeVisible();
     const commands = rows.nth(2).locator('[data-tool-call="exec_command"]');
     const batchGroup = page.locator("[data-tool-run]").filter({ has: page.locator('[data-tool-call="exec_command"] [data-tool-target]', { hasText: "git diff --check" }) });
-    await expect(batchGroup.locator(":scope > button")).toContainText("Ran 3 commands");
+    await expect(batchGroup.locator(":scope > button")).toContainText("Ran commands");
     await commands.nth(0).locator("button[data-tool-toggle]").click();
     await expect(commands.nth(0).locator("button[data-tool-toggle]")).toContainText("Ran command in 1.2s");
     await expect(commands.nth(0).locator("button[data-tool-toggle]")).not.toContainText("pnpm test");

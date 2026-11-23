@@ -63,7 +63,7 @@ function readProcessResult(result: ContainedToolResult | undefined, directData?:
 }
 
 /** Fold proven continuations across separate tool calls without rewriting the stored transcript. */
-export function planCodexProcessRows(events: readonly SessionEventMsg[]) {
+export function planCodexProcessRows(events: readonly SessionEventMsg[], cellOutput?: ReadonlyMap<number, string>) {
   const callCounts = new Map<string, number>();
   const resultCounts = new Map<string, number>();
   for (const { event } of events) {
@@ -96,7 +96,7 @@ export function planCodexProcessRows(events: readonly SessionEventMsg[]) {
       if (!call) continue;
       calls.delete(id);
       const { operations, targets, wrapper } = call;
-      const outputs = wrapper ? codexExecResults(data.output, operations.length,
+      const outputs = wrapper ? codexExecResults(cellOutput?.get(index) ?? data.output, operations.length,
         operations.length === 1 || operations.every((operation, slot) => operation.outputIndex === slot))
         : [{ result: data.output, isError: data.isError === true }];
       hidden.delete(call.index);
