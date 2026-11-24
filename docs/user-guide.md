@@ -1577,8 +1577,8 @@ did not answer in time, and **Retry** reads it again once it responds.
 Hover your message or its action area to reveal its sent time, **Copy**, and **Branch in new chat**.
 Keyboard focus also reveals the actions; on touch devices they remain visible. Response actions
 remain visible, with tool-use count and completion time revealed on hover or focus.
-The gap before the response header reserves just the human message's action row, so revealing the
-icons does not move the chat or leave extra blank space.
+The response header is separated from the prompt by a fixed gap on desktop, so revealing the
+message actions does not move the chat.
 The compact response header shows the provider, recorded model and reasoning effort when available,
 and how long the response took. Provider icons animate while the agent works (unless reduced motion
 is enabled). Response-header icons also animate while their session is working.

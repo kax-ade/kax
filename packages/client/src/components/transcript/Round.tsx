@@ -172,7 +172,7 @@ export function RoundBlock({
       {...(running ? { "data-round-running": "" } : {})}
       {...(broken ? { "data-round-failed": "" } : {})}
     >
-      {prompt}
+      {round.collapsible && prompt != null ? <div data-round-prompt>{prompt}</div> : prompt}
       {round.collapsible ? (
         <RoundHeader
           sessionId={sessionId}
@@ -465,9 +465,8 @@ function RoundHeader({
       into `static`, silently. So the band is the column's width, which is the width every other row
       in the transcript has anyway.
 
-      The viewport has no top padding, so `top-0` pins the band flush to its top without adding a
-      spacer above the label. The human message already reserves a row for its hidden action icons;
-      the agent header follows that row directly.
+      The viewport has no top padding, so `top-0` pins the band flush to its top. The prompt
+      wrapper provides the normal-flow gap without adding space to the sticky band itself.
 
       `z-10` puts it over the messages it covers and under the composer and every popover, which sit
       outside this scroll box entirely.

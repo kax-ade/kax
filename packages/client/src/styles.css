@@ -1058,8 +1058,15 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
     display: flex;
   }
 }
+[data-round-prompt] {
+  padding-bottom: 0.5rem;
+}
+
 /* On fine pointers the prompt actions float; touch keeps its actions in flow. */
 @media (hover: hover) and (pointer: fine) {
+  [data-round-prompt] {
+    padding-bottom: 1.75rem;
+  }
   [data-message-actions="user"].message-hover-only {
     position: absolute;
     top: 100%;
