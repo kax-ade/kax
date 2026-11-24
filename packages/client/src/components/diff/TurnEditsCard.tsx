@@ -13,6 +13,8 @@ import type { Round } from "../transcript/rounds.js";
 import type { TurnSummarySectionProps } from "../transcript/TurnSummary.js";
 import { openReview } from "../openReview.js";
 import { DiffCounts } from "./DiffCounts.js";
+import { DiffBlock } from "./DiffBlock.js";
+import { Tooltip } from "../ui/tooltip.js";
 import { useSessionEdits } from "./useSessionEdits.js";
 
 /** More files than this start folded behind "Show N files". */
@@ -79,8 +81,8 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
     under an "Edited 0 files" header.
   */
   const allOutside = scope.workspace.length === 0;
-  const listed = allOutside ? scope.outside : scope.workspace;
-  const folded = allOutside ? [] : scope.outside;
+  const listed = orderFiles(allOutside ? scope.outside : scope.workspace);
+  const folded = allOutside ? [] : orderFiles(scope.outside);
   /*
     Folded by default only while nobody has chosen: the project and worktree listings can land
     after the card mounts and move files between the lists, and a default fixed at the first render
@@ -127,7 +129,7 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
             ? scope.checkouts.map((checkout) => (
                 <li key={checkout.root} data-turn-edits-group={checkout.name}>
                   <div className="truncate px-3 pt-1 text-xs font-medium text-muted-foreground" title={checkout.root}>{checkout.name}</div>
-                  <ul>{scope.workspace.filter((entry) => entry.checkout === checkout).map(row)}</ul>
+                  <ul>{orderFiles(scope.workspace.filter((entry) => entry.checkout === checkout)).map(row)}</ul>
                 </li>
               ))
             : listed.map(row)}
@@ -168,6 +170,11 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
   );
 }
 
+/** ChatGPT's file card uses stable path order, independent of tool completion timing. */
+function orderFiles(files: readonly ScopedFile[]): ScopedFile[] {
+  return [...files].sort((a, b) => a.display.localeCompare(b.display, "en", { sensitivity: "base" }));
+}
+
 const NO_PROJECTS: ReadonlyMap<string, ProjectInfo> = new Map();
 const NO_WORKTREES: ReadonlyMap<string, WorktreeInfo[]> = new Map();
 
@@ -192,6 +199,11 @@ function FileRow({ entry, sessionId, scope }: { entry: ScopedFile; sessionId: st
         data-turn-edits-file={file.path}
         className={cn("flex w-full items-center gap-2 px-3 py-1 text-left text-xs hover:bg-accent", FOCUS_RING_INSET)}
       >
+        <Tooltip label={file.path} maxWidth={520} render={() => (
+          <div className="max-h-72 max-w-[32rem] overflow-auto rounded border border-border bg-card p-2 shadow-lg">
+            <DiffBlock path={file.path} edits={file.edits} maxRows={18} context={2} />
+          </div>
+        )}>
         <span className="min-w-0 flex-1 truncate font-mono">
           <span className="text-muted-foreground">{dir}</span>
           {/* Coloured by what **this turn** did to the file (owner, 2026-10-21), not by its VCS
@@ -199,6 +211,7 @@ function FileRow({ entry, sessionId, scope }: { entry: ScopedFile; sessionId: st
               untouched. The words beside it still say added/deleted, so colour is never the only cue. */}
           <span className={CHANGE_COLOR[file.change]} data-turn-edits-change={file.change}>{name}</span>
         </span>
+        </Tooltip>
         {entry.temp && <span className="shrink-0 text-muted-foreground" data-turn-edits-temp="">{t("session.review.card.temp")}</span>}
         {entry.ignored && <span className="shrink-0 text-muted-foreground" data-turn-edits-ignored="">{t("session.review.card.ignored")}</span>}
         {file.change === "added" && <span className="shrink-0 text-ok">{t("session.review.added")}</span>}
