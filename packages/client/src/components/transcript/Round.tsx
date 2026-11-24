@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { LoaderCircle } from "lucide-react";
 
 import type { TFunction } from "i18next";
 import { SessionProviderIcon } from "../ProviderIcon.js";
@@ -196,11 +197,13 @@ export function RoundBlock({
           details,
         }}
       >
-        {expanded && history?.hasMore.has(round.key) ? (
-          <button type="button" disabled={history.loading.has(round.key)} className={`py-2 text-xs text-muted-foreground underline ${FOCUS_RING_ROW}`} onClick={() => history.loadMore(round.key)}>{tr("session.round.earlierDetails")}</button>
-        ) : null}
         {summary?.truncated && !history?.loaded.has(round.key) ? <p className="py-1 text-xs text-muted-foreground">{tr("session.round.previewShortened")}</p> : null}
-        {expanded && history?.loading.has(round.key) ? <p role="status" className="py-2 text-xs text-muted-foreground">{tr("session.round.loadingDetails")}</p> : null}
+        {expanded && history?.cached !== true && summaryId !== undefined && !loaded && !error ? (
+          <p role="status" className="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">
+            <LoaderCircle aria-hidden className="size-3.5 shrink-0 motion-safe:animate-spin" />
+            {tr("session.round.loadingDetails")}
+          </p>
+        ) : null}
         {expanded && history?.errors.has(round.key) ? (
           <p role="alert" className="py-2 text-xs text-destructive">
             {history.errors.get(round.key)}{" "}

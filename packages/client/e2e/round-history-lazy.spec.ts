@@ -47,7 +47,7 @@ test("all dots load from the index, with no detail requests and folded conversat
 });
 
 test("the first dot mounts a bounded group and expansion fetches only that round", async ({ page }) => {
-  await gotoScenario(page, "session-rounds-lazy");
+  await gotoScenario(page, "session-rounds-lazy", { query: { deferDetails: "1" } });
   await expect(page.locator("[data-round-dot]")).toHaveCount(40);
   // Focus first: it slides an off-screen dot into the rail, as a keyboard user's Tab does.
   await page.locator("[data-round-dot]").first().focus();
@@ -60,15 +60,23 @@ test("the first dot mounts a bounded group and expansion fetches only that round
   await expect(round.getByRole("heading", { name: "Session summary" })).toBeVisible();
   await header.click();
   await expect(header).toHaveAttribute("aria-expanded", "true");
-  await expect.poll(() => page.evaluate(() => window.__cadreRoundReads?.filter((read) => read.roundId !== undefined))).toEqual([{ roundId: "indexed-0" }]);
-  await expect(round.getByRole("button", { name: "Load earlier work" })).toBeVisible();
-  await round.getByRole("button", { name: "Load earlier work" }).click();
-  await expect.poll(() => page.evaluate(() => window.__cadreRoundReads?.filter((read) => read.roundId !== undefined))).toEqual([{ roundId: "indexed-0" }, { roundId: "indexed-0", cursor: "older" }]);
+  await expect.poll(() => page.evaluate(() => window.__cadreRoundReads?.filter((read) => read.roundId !== undefined))).toEqual([
+    { roundId: "indexed-0", cursor: "forward:" },
+    { roundId: "indexed-0", cursor: "forward:8000" },
+  ]);
+  await expect(round.getByText("Loading round details...")).toBeVisible();
+  const work = round.getByRole("button", { name: /Read (earlier|newer)-work\.ts/ });
+  await expect(work).toHaveCount(0);
   await expect(round.getByRole("button", { name: "Load earlier work" })).toHaveCount(0);
+  await page.screenshot({ path: "screenshots/session-rounds-loading.png" });
+  await page.evaluate(() => window.__cadreLoadRoundDetails!());
+  await expect(work).toHaveText([/earlier-work\.ts/, /newer-work\.ts/]);
+  await expect(round.getByText("Loading round details...")).toHaveCount(0);
+  await expect(round.getByRole("button", { name: "Load earlier work" })).toHaveCount(0);
+  await page.screenshot({ path: "screenshots/session-rounds-lazy-expanded.png" });
   await header.click();
   await expect(header).toHaveAttribute("aria-expanded", "false");
   await expect(round.getByText("Final answer 1", { exact: false }).first()).toBeVisible();
-  await page.screenshot({ path: "screenshots/session-rounds-lazy-expanded.png" });
 });
 
 test("retargeted round elements continue to participate in the dot scroll spy", async ({ page }) => {

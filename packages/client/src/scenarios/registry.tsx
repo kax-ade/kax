@@ -248,6 +248,7 @@ declare global {
     __cadreStreamEvent?: (event: { kind: string; data: unknown }) => void;
     /** Release the deferred history index in the lazy-rounds loading scenario. */
     __cadreLoadRoundIndex?: () => void;
+    __cadreLoadRoundDetails?: () => void;
     /** Proof that a start which reported `running` reconnected through the controller. */
     __cadreDaemonReconnects?: number;
     /** Every `cadre daemon <verb>` a daemon scenario's stub was asked to run. */
@@ -10306,6 +10307,9 @@ export const SCENARIOS: Scenario[] = [
       const indexReady = new URLSearchParams(window.location.search).has("deferHistory")
         ? new Promise<void>((resolve) => { window.__cadreLoadRoundIndex = resolve; })
         : Promise.resolve();
+      const detailsReady = new URLSearchParams(window.location.search).has("deferDetails")
+        ? new Promise<void>((resolve) => { window.__cadreLoadRoundDetails = resolve; })
+        : Promise.resolve();
       const indexedController: Controller = { ...controller,
         async readSessionRounds(_session, roundId, cursor) {
           reads.push({ roundId, cursor });
@@ -10317,12 +10321,14 @@ export const SCENARIOS: Scenario[] = [
               cursor: start + 32 < 40 ? String(start + 32) : undefined };
           }
           const position = Number(roundId.slice("indexed-".length));
-          const seq = position * 10_000 + (cursor === undefined ? 8000 : 4000);
+          const first = cursor === "forward:";
+          if (!first) await detailsReady;
+          const seq = position * 10_000 + (first ? 4000 : 8000);
           return { type: "session.rounds.result", machineId: "machine-local", requestId: "details", sessionId, roundId,
             count: 40, rounds: [], events: [
-              { seq, ts, event: { kind: "tool_call", data: { toolCallId: `lazy-${seq}`, name: "Read", input: { file_path: cursor === undefined ? "/repo/newer-work.ts" : "/repo/earlier-work.ts" } } } },
+              { seq, ts, event: { kind: "tool_call", data: { toolCallId: `lazy-${seq}`, name: "Read", input: { file_path: first ? "/repo/earlier-work.ts" : "/repo/newer-work.ts" } } } },
               { seq: seq + 1, ts, event: { kind: "tool_result", data: { toolCallId: `lazy-${seq}`, output: "Lazy tool payload" } } },
-            ], hasMore: cursor === undefined, cursor: cursor === undefined ? "older" : undefined };
+            ], hasMore: first, cursor: first ? "forward:8000" : undefined };
         },
       };
       return renderComponent(store, indexedController, <SessionPanel sessionId={sessionId} />);

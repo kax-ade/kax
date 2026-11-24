@@ -307,22 +307,41 @@ describe("round history loading", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  it("fetches one page on expansion, retains the prompt and answer, and fetches older work only on request", async () => {
+  it("fetches every detail page on expansion and publishes earliest work first", async () => {
     const { controller, read } = harness(1);
     read.mockImplementation(async (_s, id, cursor) => id === undefined ? result([summary(0)]) : {
-      ...result([], id, [{ seq: cursor === undefined ? 80 : 20, ts, event: { kind: "tool_call", data: { toolCallId: "t", name: "Read", input: { file_path: "/a" } } } }]),
-      hasMore: cursor === undefined, cursor: cursor === undefined ? "20:s" : undefined,
+      ...result([], id, [{ seq: cursor === "forward:" ? 20 : 80, ts, event: { kind: "tool_call", data: { toolCallId: "t", name: "Read", input: { file_path: "/a" } } } }]),
+      hasMore: cursor === "forward:", cursor: cursor === "forward:" ? "forward:80:s" : undefined,
     });
     const { result: hook } = renderHook(() => useRoundHistory("s", controller, []));
     await waitFor(() => expect(hook.current?.rounds).toHaveLength(1));
     act(() => { hook.current?.expand("round-0"); hook.current?.expand("round-0"); });
-    await waitFor(() => expect(hook.current?.hasMore.has("round-0")).toBe(true));
-    expect(read).toHaveBeenCalledTimes(2);
-    expect(hook.current?.events.map((entry) => entry.seq)).toEqual([0, 80, 90]);
-    act(() => hook.current?.loadMore("round-0"));
-    await waitFor(() => expect(hook.current?.hasMore.has("round-0")).toBe(false));
+    await waitFor(() => expect(hook.current?.loaded.has("round-0")).toBe(true));
+    expect(read).toHaveBeenCalledTimes(3);
     expect(hook.current?.events.map((entry) => entry.seq)).toEqual([0, 20, 80, 90]);
-    expect(read).toHaveBeenLastCalledWith("s", "round-0", "20:s");
+    expect(read.mock.calls.filter((call) => call[1] === "round-0")).toEqual([
+      ["s", "round-0", "forward:"],
+      ["s", "round-0", "forward:80:s"],
+    ]);
+  });
+
+  it("loads and orders older-engine pages without exposing a manual paging action", async () => {
+    const { controller, read } = harness(1);
+    read.mockImplementation(async (_session, id, cursor) => {
+      if (id === undefined) return result([summary(0)]);
+      if (cursor === "forward:") return { ...result([], id), error: "invalid round detail cursor" };
+      return {
+        ...result([], id, [event(cursor === undefined ? 80 : 20, "assistant_text", "work")]),
+        hasMore: cursor === undefined,
+        cursor: cursor === undefined ? "older" : undefined,
+      };
+    });
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []));
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(1));
+    act(() => hook.current?.expand("round-0"));
+    await waitFor(() => expect(hook.current?.loaded.has("round-0")).toBe(true));
+    expect(hook.current?.events.map((entry) => entry.seq)).toEqual([0, 20, 80, 90]);
+    expect(read.mock.calls.slice(1).map((call) => call[2])).toEqual(["forward:", undefined, "older"]);
   });
 
   it("releases details outside the visible group and fetches them again on returning", async () => {

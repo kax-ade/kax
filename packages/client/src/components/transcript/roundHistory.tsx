@@ -1,5 +1,5 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SessionEventMsg, SessionRoundSummaryMsg } from "@cadre/protocol";
+import type { SessionEventMsg, SessionRoundSummaryMsg, SessionRoundsResultMsg } from "@cadre/protocol";
 import type { Controller } from "../../store/controller.js";
 import type { CachedTranscript } from "../../store/relaySnapshot.js";
 import { SUMMARY_ANSWER_LIMIT, SUMMARY_PROMPT_LIMIT, summaryText, type RoundStub, type RoundSummary } from "./rounds.js";
@@ -8,7 +8,8 @@ import { mergeRoundReviewEvents } from "./roundReview.js";
 
 export const ROUND_PREVIEW_WINDOW = 12;
 const EMPTY_EVENTS: readonly SessionEventMsg[] = [];
-type Detail = { events: readonly SessionEventMsg[]; cursor?: string };
+const FORWARD_DETAIL_CURSOR = "forward:";
+type Detail = { events: readonly SessionEventMsg[] };
 
 export interface RoundHistoryState {
   /** Presentation only: never resolve a branch or fetch detail from a previous run's index. */
@@ -23,7 +24,6 @@ export interface RoundHistoryState {
   byId: ReadonlyMap<string, SessionRoundSummaryMsg>;
   loading: ReadonlySet<string>;
   errors: ReadonlyMap<string, string>;
-  hasMore: ReadonlySet<string>;
   loaded: ReadonlySet<string>;
   hasLater: boolean;
   advance(): void;
@@ -37,7 +37,6 @@ export interface RoundHistoryState {
   extend(): void;
   expand(id: string): void;
   retry(id: string): void;
-  loadMore(id: string): void;
 }
 
 export const RoundHistoryContext = createContext<RoundHistoryState | undefined>(undefined);
@@ -174,6 +173,7 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     setErrors(new Map());
     pending.current.clear();
     versions.current.clear();
+    return () => { generation.current += 1; };
   }, [scope, controller]);
 
   useEffect(() => {
@@ -257,25 +257,48 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     return () => { cancelled = true; clearInterval(timer); };
   }, [sessionId, scope, controller, readRounds]);
 
-  const readDetails = useCallback((id: string, more: boolean) => {
+  /** Fetch every page before replacing the preview, so the reader never sees an incomplete round. */
+  const readDetails = useCallback((id: string) => {
     if (readRounds === undefined) return;
     const cached = held.current.get(id);
-    if (pending.current.has(id) || (!more && cached !== undefined) || (more && cached?.cursor === undefined)) return;
-    const cursor = more ? cached?.cursor : undefined;
+    if (pending.current.has(id) || cached !== undefined) return;
     const token = generation.current;
     const version = versions.current.get(id);
+    const stillCurrent = () => generation.current === token &&
+      versions.current.get(id) === version && visible.current.has(id);
     pending.current.add(id);
     setLoading((cache) => new Set(cache).add(id));
     setErrors((cache) => { const next = new Map(cache); next.delete(id); return next; });
-    void readRounds.call(controller, sessionId, id, cursor).then((page) => {
-      if (generation.current !== token) return;
-      if (versions.current.get(id) !== version || !visible.current.has(id)) return;
-      if (page.error !== undefined) throw new Error(page.error);
-      if (page.hasMore && (page.cursor === undefined || page.cursor === cursor)) throw new Error("round details did not advance");
-      const events = [...page.events.map((event) => frame(sessionId, event)), ...(more ? cached?.events ?? [] : [])];
+    void (async () => {
+      const pages: SessionEventMsg[][] = [];
+      const seenCursors = new Set<string>();
+      let cursor: string | undefined = FORWARD_DETAIL_CURSOR;
+      let forward = true;
+      for (;;) {
+        const page: SessionRoundsResultMsg = await readRounds.call(controller, sessionId, id, cursor);
+        if (!stillCurrent()) return undefined;
+        // Older engines reject the forward entry cursor. Their pages can still be loaded
+        // automatically and published in chronological order once the read is complete.
+        if (cursor === FORWARD_DETAIL_CURSOR && page.error === "invalid round detail cursor") {
+          cursor = undefined;
+          forward = false;
+          continue;
+        }
+        if (page.error !== undefined) throw new Error(page.error);
+        pages.push(page.events.map((event) => frame(sessionId, event)));
+        if (!page.hasMore) break;
+        if (page.cursor === undefined || page.cursor === cursor || seenCursors.has(page.cursor)) {
+          throw new Error("round details did not advance");
+        }
+        seenCursors.add(page.cursor);
+        cursor = page.cursor;
+      }
+      return (forward ? pages : pages.reverse()).flat();
+    })().then((events) => {
+      if (events === undefined || !stillCurrent()) return;
       setDetails((cache) => {
-        if (versions.current.get(id) !== version || !visible.current.has(id)) return cache;
-        return new Map(cache).set(id, { events, cursor: page.hasMore ? page.cursor : undefined });
+        if (!stillCurrent()) return cache;
+        return new Map(cache).set(id, { events });
       });
     }).catch((error: unknown) => {
       if (generation.current === token && versions.current.get(id) === version && visible.current.has(id)) setErrors((cache) => new Map(cache).set(id, String(error)));
@@ -285,9 +308,8 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
       setLoading((cache) => { const next = new Set(cache); next.delete(id); return next; });
     });
   }, [sessionId, controller, readRounds]);
-  const expand = useCallback((id: string) => readDetails(id, false), [readDetails]);
-  const loadMore = useCallback((id: string) => readDetails(id, true), [readDetails]);
-  const retry = useCallback((id: string) => readDetails(id, held.current.get(id)?.cursor !== undefined), [readDetails]);
+  const expand = useCallback((id: string) => readDetails(id), [readDetails]);
+  const retry = useCallback((id: string) => readDetails(id), [readDetails]);
 
   const fresh = index?.scope === scope ? index : undefined;
   const initialReplay = useRef({ scope, controller, watermark: live.at(-1)?.seq ?? -1 });
@@ -350,15 +372,15 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
       }
     }
     return { cached: showingCache, initialLoading: current === undefined, events, historyEvents, liveEvents, rounds, summaries, byId, loading, errors,
-      hasMore: new Set([...details].filter(([, detail]) => detail.cursor !== undefined).map(([id]) => id)), loaded: new Set(details.keys()),
-      expand: showingCache ? () => {} : expand, retry: showingCache ? () => {} : retry, loadMore: showingCache ? () => {} : loadMore,
+      loaded: new Set(details.keys()),
+      expand: showingCache ? () => {} : expand, retry: showingCache ? () => {} : retry,
       hasLater: begin + ROUND_PREVIEW_WINDOW < rounds.length,
       advance: () => { if (!showingCache) setStart(Math.min(Math.max(0, rounds.length - ROUND_PREVIEW_WINDOW), begin + ROUND_PREVIEW_WINDOW / 2)); },
       reveal: (position: number) => { if (!showingCache) setStart(Math.max(0, Math.min(position, rounds.length - ROUND_PREVIEW_WINDOW))); },
       followLatest: () => setStart(undefined),
       extend: () => { if (!showingCache) setStart(Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)); },
     };
-  }, [current, showingCache, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry, loadMore]);
+  }, [current, showingCache, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry]);
   useEffect(() => {
     if (fresh === undefined || contextId === undefined) return;
     // A reply received during the request is not represented by this index yet.

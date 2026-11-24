@@ -1982,7 +1982,6 @@ export const session = {
     loadingDetails: "Loading round details...",
     loadingLaterRounds: "Loading later conversations…",
     retryDetails: "Retry",
-    earlierDetails: "Load earlier work",
     laterRounds: "Later conversations",
     previewShortened: "Response preview",
     durationSeconds: "{{count}}s",

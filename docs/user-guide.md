@@ -1395,9 +1395,10 @@ gap between the dots and the chat. A transcript loaded mid-reply also has a dot 
 Space for the rail stays reserved while history loads, keeping the chat and composer width stable.
 Opening a session loads an index of its rounds and their final replies. The rail includes rounds
 outside the initial replay window, even when a single round contains thousands of tool calls.
-Expanding a round fetches its original messages and tool output; **Load earlier work** fetches
-another page of a long round. Long prompts and replies may initially show a preview; expansion
-loads the original text. Navigation mounts a small group of rounds around the selected dot.
+Expanding a round automatically fetches all of its original messages and tool output from earliest
+to latest. A spinner stays visible while a long round is loading; no manual paging link is needed.
+Long prompts and replies may initially show a preview; expansion loads the original text. Navigation
+mounts a small group of rounds around the selected dot.
 Sessions without a readable transcript, or on an older engine, use replay and history paging.
 Replay matching also handles older transcripts whose timestamps must be synthesized.
 File-edit and image summaries derived from tool output appear once that round's details are loaded.

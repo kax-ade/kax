@@ -120,8 +120,8 @@ describe("transcript rendering", () => {
         { key: "s-1:0:0", index: 0, prompt: "first", outcome: undefined },
         { key: "s-1:2:0", index: 1, prompt: "later", outcome: undefined },
       ],
-      summaries: new Map(), byId: new Map(), loading: new Set(), errors: new Map(), hasMore: new Set(), loaded: new Set(),
-      hasLater: true, advance, reveal: vi.fn(), followLatest: vi.fn(), extend: vi.fn(), expand: vi.fn(), retry: vi.fn(), loadMore: vi.fn(),
+      summaries: new Map(), byId: new Map(), loading: new Set(), errors: new Map(), loaded: new Set(),
+      hasLater: true, advance, reveal: vi.fn(), followLatest: vi.fn(), extend: vi.fn(), expand: vi.fn(), retry: vi.fn(),
     } satisfies RoundHistoryState;
     render(<TranscriptRuntimeProvider events={events} sessionId="s-1" roundHistory={history}>
       <TranscriptThread />
