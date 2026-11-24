@@ -74,7 +74,10 @@ test.describe.serial("turn diffs", () => {
     const preview = page.locator("[role=tooltip] [data-diff-block]");
     await expect(preview).toBeVisible();
     await expect(preview.locator("[data-diff-line]").first()).toBeVisible();
-    await expect(preview.locator("[data-diff-line]").first()).toContainText(/\d/);
+    await expect(preview.locator("[data-diff-line] .tabular-nums").first()).toHaveText(/\d/);
+
+    await row.focus();
+    await expect(preview).toBeVisible();
   });
 });
 
