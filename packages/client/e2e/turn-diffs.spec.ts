@@ -64,5 +64,17 @@ test.describe.serial("turn diffs", () => {
     await expect(pane.locator("[data-review-scope]")).toHaveText(/One tool call/);
     await expect(pane.locator("[data-review-file]")).toHaveCount(1);
   });
+
+  test("an edited-file row previews its numbered diff on hover", async ({ page }) => {
+    await gotoScenario(page, "buddy-turn-edits-card-dark");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const row = page.locator("[data-turn-edits]").nth(1).locator("[data-turn-edits-file]").first();
+    await row.hover();
+    const preview = page.locator("[role=tooltip] [data-diff-block]");
+    await expect(preview).toBeVisible();
+    await expect(preview.locator("[data-diff-line]").first()).toBeVisible();
+    await expect(preview.locator("[data-diff-line]").first()).toContainText(/\d/);
+  });
 });
 

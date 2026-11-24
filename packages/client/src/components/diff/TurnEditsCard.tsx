@@ -192,36 +192,36 @@ function FileRow({ entry, sessionId, scope }: { entry: ScopedFile; sessionId: st
   const { dir, name } = splitDisplayPath(entry.display);
   return (
     <li>
-      <button
-        type="button"
-        title={file.path}
-        onClick={() => void openReview(sessionId, scope, file.path)}
-        data-turn-edits-file={file.path}
-        className={cn("flex w-full items-center gap-2 px-3 py-1 text-left text-xs hover:bg-accent", FOCUS_RING_INSET)}
-      >
-        <Tooltip label={file.path} maxWidth={520} render={() => (
+      <Tooltip label={file.path} maxWidth={520} render={() => (
           <div className="max-h-72 max-w-[32rem] overflow-auto rounded border border-border bg-card p-2 shadow-lg">
             <DiffBlock path={file.path} edits={file.edits} maxRows={18} context={2} />
           </div>
         )}>
-        <span className="min-w-0 flex-1 truncate font-mono">
-          <span className="text-muted-foreground">{dir}</span>
-          {/* Coloured by what **this turn** did to the file (owner, 2026-10-21), not by its VCS
-              state now: the card is a record of the turn, and a file committed since would read as
-              untouched. The words beside it still say added/deleted, so colour is never the only cue. */}
-          <span className={CHANGE_COLOR[file.change]} data-turn-edits-change={file.change}>{name}</span>
-        </span>
-        </Tooltip>
-        {entry.temp && <span className="shrink-0 text-muted-foreground" data-turn-edits-temp="">{t("session.review.card.temp")}</span>}
-        {entry.ignored && <span className="shrink-0 text-muted-foreground" data-turn-edits-ignored="">{t("session.review.card.ignored")}</span>}
-        {file.change === "added" && <span className="shrink-0 text-ok">{t("session.review.added")}</span>}
-        {file.change === "deleted" && <span className="shrink-0 text-destructive">{t("session.review.deleted")}</span>}
-        {file.binary ? (
-          <span className="shrink-0 text-muted-foreground">{t("session.review.card.binary")}</span>
-        ) : (
-          <DiffCounts added={file.added} removed={file.removed} className="shrink-0" />
-        )}
-      </button>
+        <button
+          type="button"
+          title={file.path}
+          onClick={() => void openReview(sessionId, scope, file.path)}
+          data-turn-edits-file={file.path}
+          className={cn("flex w-full items-center gap-2 px-3 py-1 text-left text-xs hover:bg-accent", FOCUS_RING_INSET)}
+        >
+          <span className="min-w-0 flex-1 truncate font-mono">
+            <span className="text-muted-foreground">{dir}</span>
+            {/* Coloured by what **this turn** did to the file (owner, 2026-10-21), not by its VCS
+                state now: the card is a record of the turn, and a file committed since would read as
+                untouched. The words beside it still say added/deleted, so colour is never the only cue. */}
+            <span className={CHANGE_COLOR[file.change]} data-turn-edits-change={file.change}>{name}</span>
+          </span>
+          {entry.temp && <span className="shrink-0 text-muted-foreground" data-turn-edits-temp="">{t("session.review.card.temp")}</span>}
+          {entry.ignored && <span className="shrink-0 text-muted-foreground" data-turn-edits-ignored="">{t("session.review.card.ignored")}</span>}
+          {file.change === "added" && <span className="shrink-0 text-ok">{t("session.review.added")}</span>}
+          {file.change === "deleted" && <span className="shrink-0 text-destructive">{t("session.review.deleted")}</span>}
+          {file.binary ? (
+            <span className="shrink-0 text-muted-foreground">{t("session.review.card.binary")}</span>
+          ) : (
+            <DiffCounts added={file.added} removed={file.removed} className="shrink-0" />
+          )}
+        </button>
+      </Tooltip>
     </li>
   );
 }
