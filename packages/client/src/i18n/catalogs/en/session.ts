@@ -1693,6 +1693,7 @@ export const session = {
     agentInput: "Agent input",
     arguments: "Arguments",
     cliOutput: "CLI output",
+    openCommandPreview: "Open command in the right panel",
     runningCommand: "Running command",
     ranCommand: "Ran command",
     ranCommandIn: "Ran command in {{duration}}",

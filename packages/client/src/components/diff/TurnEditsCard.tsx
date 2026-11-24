@@ -15,6 +15,7 @@ import { openReview } from "../openReview.js";
 import { DiffCounts } from "./DiffCounts.js";
 import { DiffBlock } from "./DiffBlock.js";
 import { Tooltip } from "../ui/tooltip.js";
+import { DisclosureBody } from "../ui/DisclosureBody.js";
 import { useSessionEdits } from "./useSessionEdits.js";
 
 /** More files than this start folded behind "Show N files". */
@@ -123,7 +124,7 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
           {t("session.review.card.review")}
         </Button>
       </div>
-      {open && (
+      <DisclosureBody open={open}>
         <ul className="border-t border-divider py-1">
           {grouped
             ? scope.checkouts.map((checkout) => (
@@ -134,8 +135,7 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
               ))
             : listed.map(row)}
         </ul>
-      )}
-      {open && folded.length > 0 && (
+      {folded.length > 0 && (
         <div className="border-t border-divider" data-turn-edits-outside={folded.length}>
           <button
             type="button"
@@ -150,9 +150,10 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
             {outsideOpen ? <ChevronDown aria-hidden className="h-3.5 w-3.5" /> : <ChevronRight aria-hidden className="h-3.5 w-3.5" />}
             {t("session.review.card.outside", { count: folded.length })}
           </button>
-          {outsideOpen && <ul className="pb-1">{folded.map(row)}</ul>}
+          <DisclosureBody open={outsideOpen}><ul className="pb-1">{folded.map(row)}</ul></DisclosureBody>
         </div>
       )}
+      </DisclosureBody>
       <button
         type="button"
         aria-expanded={open}
@@ -190,16 +191,14 @@ function FileRow({ entry, sessionId, scope }: { entry: ScopedFile; sessionId: st
   const t = useT();
   const { file } = entry;
   const { dir, name } = splitDisplayPath(entry.display);
+  const hasPreview = !file.binary && file.edits.some((edit) => edit.hunks.some((hunk) => hunk.lines.length > 0));
   return (
     <li>
-      <Tooltip label={file.path} maxWidth={520} render={() => (
-          <div className="max-h-72 max-w-[32rem] overflow-auto rounded border border-border bg-card p-2 shadow-lg">
-            <DiffBlock path={file.path} edits={file.edits} maxRows={18} context={2} />
-          </div>
-        )}>
+      <Tooltip label={file.path} anchorClassName="flex min-w-0 w-full" maxWidth={520} dismissOnPointerLeave
+        render={hasPreview ? () => <DiffBlock path={file.path} edits={file.edits} maxRows={12} context={2} preview /> : undefined}>
         <button
           type="button"
-          title={file.path}
+          aria-label={file.path}
           onClick={() => void openReview(sessionId, scope, file.path)}
           data-turn-edits-file={file.path}
           className={cn("flex w-full items-center gap-2 px-3 py-1 text-left text-xs hover:bg-accent", FOCUS_RING_INSET)}

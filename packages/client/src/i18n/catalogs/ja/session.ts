@@ -1679,6 +1679,7 @@ export const session = {
     agentInput: "エージェントへの入力",
     arguments: "引数",
     cliOutput: "CLI 出力",
+    openCommandPreview: "右側のパネルでコマンドを開く",
     runningCommand: "コマンドを実行中",
     ranCommand: "コマンドを実行しました",
     ranCommandIn: "コマンドを {{duration}} で実行しました",

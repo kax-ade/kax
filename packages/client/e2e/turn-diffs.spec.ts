@@ -76,8 +76,23 @@ test.describe.serial("turn diffs", () => {
     await expect(preview.locator("[data-diff-line]").first()).toBeVisible();
     await expect(preview.locator("[data-diff-line] .tabular-nums").first()).toHaveText(/\d/);
 
+    await page.mouse.move(0, 0);
+    await expect(preview).toHaveCount(0);
     await row.focus();
     await expect(preview).toBeVisible();
+  });
+
+  test("a completed command opens its highlighted input and decoded output in the right panel", async ({ page }) => {
+    await gotoScenario(page, "buddy-codex-turn-edits");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const command = page.locator('[data-tool-call="commandExecution"]');
+    await command.getByRole("button", { name: "Open command in the right panel" }).click();
+    const preview = page.locator("[data-cadre-review-pane] [data-command-preview]");
+    await expect(preview.locator("[data-command-code]")).toContainText("sed -n '1,80p'");
+    await expect(preview.locator('[data-command-code] [class^="mtk"]').first()).toBeVisible();
+    await expect(preview.locator("[data-command-preview-output]")).toContainText("const BASE_MS");
+    await expect(preview).toContainText("Exit code 0");
+    await page.screenshot({ path: test.info().outputPath("command-preview.png") });
   });
 });
 

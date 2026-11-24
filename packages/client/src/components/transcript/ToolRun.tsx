@@ -10,6 +10,7 @@ import type { RunSummary } from "./tool-kind.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
 import { useRoundExpansion } from "./useRoundExpansion.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
+import { DisclosureBody } from "../ui/DisclosureBody.js";
 
 /**
  * A run of consecutive tool calls: Codex's "Ran commands" group (#1029).
@@ -129,11 +130,11 @@ export function ToolRun({
         output, and a `hidden` subtree is still all of that DOM. The wrapper itself is present in both
         states, so a call keeps its ancestry as the run grows past one.
       */}
-      {open ? (
-        <div className={cn("min-w-0", grouped && "flex flex-col", commandGroup && "scrollbar-monaco max-h-64 overflow-y-auto")}>
+      <DisclosureBody open={open}>
+        <div className={cn("min-w-0", grouped && "flex flex-col")}>
           {children}
         </div>
-      ) : null}
+      </DisclosureBody>
     </div>
   );
 }

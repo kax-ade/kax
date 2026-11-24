@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   ChevronDown,
@@ -38,6 +38,8 @@ import { partAttachments } from "./turnImages.js";
 import { FileToolCall } from "../diff/FileToolCall.js";
 import { editsOfToolCall, isEditToolName } from "../../diff/fileEdits.js";
 import { FilePathTooltip } from "../ui/tooltip.js";
+import { CommandCode } from "../diff/CommandCode.js";
+import { DisclosureBody } from "../ui/DisclosureBody.js";
 
 /**
  * One tool call: a quiet header line, and a card underneath it when opened (#1029).
@@ -50,9 +52,7 @@ import { FilePathTooltip } from "../ui/tooltip.js";
  * Codex cuts long output lines at the card's edge and hangs a horizontal scrollbar under them, so the
  * end of a stderr line — usually the part that says what went wrong — is off screen. Every block in
  * this card wraps (`pre-wrap` keeps the indentation, `overflow-wrap: anywhere` breaks an unbroken
- * token such as a path or base64), and long output is bounded *vertically* instead: folded behind a
- * "Show full output" control, clipped rather than scrolled (#1064). Nothing in the card is a scroll
- * container, so a wheel over an open card always scrolls the transcript.
+ * token such as a path or base64). CLI output scrolls vertically within a compact region.
  *
  * # Colour and type (#1064)
  *
@@ -151,6 +151,9 @@ function ToolCallRow({
   const { failed, exitCode, durationMs, output } = outcome;
   const unresolved = outcome.running && round.settled === true && !round.running;
   const running = outcome.running && !unresolved;
+  const command = description.command;
+  const cli = command !== undefined && !description.script && !description.activities;
+  const language = toolName === "PowerShell" ? "powershell" : "shellscript";
 
   const attachments = useMemo(() => partAttachments(providerMetadata), [providerMetadata]);
   const view: ToolCallView = useMemo(
@@ -166,9 +169,14 @@ function ToolCallRow({
       running,
       failed,
       ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(cli && !running && !unresolved ? { commandPreview: {
+        command, language, output, failed, sharedOutput,
+        ...(batchOutput?.output ? { combinedOutput: batchOutput.output } : {}),
+        ...(exitCode !== undefined ? { exitCode } : {}),
+      } } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
     }),
-    [toolCallId, toolName, description, args, result, sharedOutput, output, running, failed, exitCode, attachments],
+    [toolCallId, toolName, description, args, result, sharedOutput, output, running, failed, exitCode, attachments, cli, unresolved, command, language, batchOutput],
   );
   const extensions = useToolRowExtensions(view);
   // A link only where the vendor's schema says the value is a path; `trustedFileRef` refuses one it
@@ -251,6 +259,7 @@ function ToolCallRow({
             <button
               type="button"
               data-tool-toggle={open}
+              aria-expanded={open}
               ref={anchor.ref}
               onClick={() => anchor.hold(() => setOpen((was) => !was))}
               className={cn(
@@ -274,7 +283,7 @@ function ToolCallRow({
           )}
         </div>
       )}
-      {hasBody && shown ? (
+      {hasBody ? <DisclosureBody open={shown}>
         <div
           data-tool-card
           className="group/tool-card mb-1.5 mt-1 min-w-0 overflow-hidden rounded-md border border-border bg-muted/40"
@@ -294,7 +303,7 @@ function ToolCallRow({
           <div className="min-w-0 space-y-2 px-3 py-2 font-mono text-xs">
             {description.command === undefined && (input === undefined || hidesInput) ? null : <section data-tool-input className="space-y-2">
               <h4 className="font-sans text-2xs font-medium text-muted-foreground">{t(description.kind === "shell" ? "session.tool.agentInput" : "session.tool.input")}</h4>
-              {description.command === undefined ? null : <Wrapped className="text-foreground">{`$ ${description.command}`}</Wrapped>}
+              {command === undefined ? null : <CommandCode command={command} language={language} className="text-foreground" />}
               {input === undefined || hidesInput ? null : <>
                 {description.command === undefined ? null : <h5 className="font-sans text-2xs text-muted-foreground">{t("session.tool.arguments")}</h5>}
                 <CappedBlock text={input} className="text-muted-foreground" />
@@ -307,18 +316,18 @@ function ToolCallRow({
             {batchInput === undefined ? null : <CappedBlock text={batchInput} className="text-muted-foreground" />}
             {batchOutput === undefined ? null : <div data-tool-combined-output className="space-y-2">
               <p className="font-sans italic text-muted-foreground">{t("session.tool.combinedOutput")}</p>
-              {batchOutput.output.length === 0 ? null : <CappedBlock text={batchOutput.output} linked className="text-muted-foreground" />}
+              {batchOutput.output.length === 0 ? null : <CappedBlock text={batchOutput.output} linked scrollable className="text-muted-foreground" />}
               {batchOutput.failed ? <span className="text-destructive opacity-0 group-hover/tool-card:opacity-100">{t("session.tool.failed")}</span> : null}
             </div>}
             {output.length === 0 && (running || unresolved || batchOutput !== undefined) ? null : <section data-tool-result className="space-y-2 border-t border-border/60 pt-2">
               <h4 className="font-sans text-2xs font-medium text-muted-foreground">{t(description.kind === "shell" && !description.script ? "session.tool.cliOutput" : "session.tool.output")}</h4>
-              {output.length > 0 ? <CappedBlock text={output} linked className="text-muted-foreground" />
+              {output.length > 0 ? <CappedBlock text={output} linked scrollable={cli} label={cli ? t("session.tool.cliOutput") : undefined} className="text-muted-foreground" />
                 : <p className="font-sans italic text-muted-foreground">{t(sharedOutput ? "session.tool.sharedOutput" : "session.tool.noOutput")}</p>}
             </section>}
           </div>
           <CardFooter running={running} failure={failure} exitCode={exitCode} duration={description.verb === "ran" ? undefined : duration} />
         </div>
-      ) : null}
+      </DisclosureBody> : null}
     </div>
   );
   return !orphan && extensions.some((extension) => extension.id === "diff" || extension.id === "diff-write")
@@ -364,23 +373,10 @@ function CardFooter({
 }
 
 /**
- * A block that wraps rather than scrolling sideways. `pre-wrap` keeps a payload's indentation;
- * `overflow-wrap: anywhere` breaks an unbroken token (a path, a hash, base64) at the edge — the
- * `break-word` value would not, because it does not count toward a min-content width in a flex item.
- */
-function Wrapped({ className, children }: { className?: string; children: ReactNode }) {
-  return (
-    <div className={cn("min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]", className)}>{children}</div>
-  );
-}
-
-/**
- * Wrapped output, folded when it is long: no scroll of its own (#1064).
+ * Wrapped output. CLI output stays bounded and scrollable; other output retains the older fold.
  *
- * It used to be capped at `max-h-64` with `overflow-y: auto`, and that inner scroll caught the wheel
- * and fought the transcript's. Now a long block is **clipped** at the same height (`overflow:
- * hidden`, which the wheel cannot scroll) under a fade, with "Show full output" to unfold it in
- * place; everything else renders at its full height and the transcript does the scrolling.
+ * CLI output is capped at a compact height so a large command cannot dominate an expanded row. The
+ * output itself owns the scroll, while input and non-CLI payloads keep their existing fold behavior.
  *
  * The fold is applied in CSS, because a dozen short lines can still wrap into forty on a narrow pane;
  * the *control* appears when the text is long by count (what jsdom can check) or when the clipped box
@@ -393,11 +389,13 @@ export function CappedBlock({
   text,
   label,
   linked = false,
+  scrollable = false,
   className,
 }: {
   text: string;
   label?: string;
   linked?: boolean;
+  scrollable?: boolean;
   className?: string;
 }) {
   const t = useT();
@@ -416,15 +414,15 @@ export function CappedBlock({
   const [overflows, setOverflows] = useState(false);
   useEffect(() => {
     const node = box.current;
-    if (!node || full) return undefined;
+    if (!node || full || scrollable) return undefined;
     const measure = (): void => setOverflows(node.scrollHeight > node.clientHeight + 1);
     measure();
     if (typeof ResizeObserver === "undefined") return undefined;
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [full, text]);
-  const long = isLongOutput(text) || overflows;
+  }, [full, text, scrollable]);
+  const long = !scrollable && (isLongOutput(text) || overflows);
   const folded = long && !full;
   const lines = useMemo(() => outputLines(text), [text]);
   return (
@@ -433,14 +431,15 @@ export function CappedBlock({
         ref={box}
         data-tool-output
         data-tool-output-folded={folded ? "" : undefined}
-        role={label === undefined ? undefined : "region"}
-        aria-label={label}
+        role={label === undefined && !scrollable ? undefined : "region"}
+        aria-label={label ?? (scrollable ? t("session.tool.output") : undefined)}
+        tabIndex={scrollable ? 0 : undefined}
+        data-cli-output={scrollable ? "" : undefined}
         className={cn(
           "min-w-0 whitespace-pre-wrap rounded-sm [overflow-wrap:anywhere]",
-          // Folded: clipped at the cap, never scrolled - and the fade only when the box is really
-          // cut, so a block that is "long" by count but fits under the cap does not end in a
-          // groundless shadow. Unfolded: no cap, so nothing is clipped, and no scroll box either.
-          full ? "overflow-clip" : cn("max-h-64 overflow-hidden", overflows && MASK_FADE),
+          // CLI output is deliberately a small inner scroll region; other blocks retain the
+          // fade-and-toggle behavior and do not steal the transcript's wheel.
+          scrollable ? "max-h-40 overflow-y-auto scrollbar-monaco" : full ? "overflow-clip" : cn("max-h-64 overflow-hidden", overflows && MASK_FADE),
           className,
         )}
       >

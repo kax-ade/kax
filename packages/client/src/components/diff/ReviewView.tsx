@@ -26,6 +26,8 @@ import { DiffCounts } from "./DiffCounts.js";
 import { useSessionEdits } from "./useSessionEdits.js";
 import { useGitDiff } from "../git/useGitView.js";
 import { diffToFileDiffs, VCS_COMMIT_PREFIX, VCS_WORKTREE_PREFIX } from "../git/gitModel.js";
+import { CommandPreviewView } from "./CommandPreview.js";
+import { DisclosureBody } from "../ui/DisclosureBody.js";
 
 export { useSessionEdits };
 
@@ -51,6 +53,8 @@ export function resolveScope(edits: SessionEdits, scope: ReviewScope): ResolvedS
       return { value: "session", files: aggregateEdits(edits.turns.flatMap((turn) => turn.edits)) };
     case "tool":
       return { value: `tool:${scope.toolCallId}`, files: aggregateEdits(edits.byToolCall.get(scope.toolCallId) ?? []) };
+    case "command":
+      return { value: "command", files: [] };
     case "turn": {
       const turn = edits.turns.find((t) => t.key === scope.key);
       if (turn) return { value: `turn:${turn.key}`, files: turn.files };
@@ -71,6 +75,13 @@ export function resolveScope(edits: SessionEdits, scope: ReviewScope): ResolvedS
  * `diff/fileEdits.ts`.
  */
 export function ReviewView({ sessionId }: { sessionId: string }) {
+  const target = useReviewTarget(sessionId);
+  return target.scope.kind === "command"
+    ? <CommandPreviewView key={target.nonce} details={target.scope.details} />
+    : <ReviewFilesView sessionId={sessionId} />;
+}
+
+function ReviewFilesView({ sessionId }: { sessionId: string }) {
   const t = useT();
   const controller = useController();
   const known = useSessionState((s) => s.sessions.has(sessionId));
@@ -247,7 +258,7 @@ export function ReviewView({ sessionId }: { sessionId: string }) {
                   {file.rewritten && <RewrittenBadge />}
                   <DiffCounts added={file.added} removed={file.removed} className="ml-1 shrink-0" />
                 </button>
-                {!isCollapsed && <FileBody file={file} />}
+                <DisclosureBody open={!isCollapsed}><FileBody file={file} /></DisclosureBody>
               </section>
             );
           })

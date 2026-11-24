@@ -48,6 +48,7 @@ import { RoundBlock, useRoundState } from "./Round.js";
 import { RoundNav } from "./RoundNav.js";
 import { RoundHistoryContext, indexedRoundSummary, roundMessageKey, type RoundHistoryState } from "./roundHistory.js";
 import { VIEWPORT_ATTR } from "./useAnchoredToggle.js";
+import { DisclosureBody } from "../ui/DisclosureBody.js";
 import {
   indexRounds,
   planAgentRun,
@@ -980,24 +981,28 @@ function AssistantMessage() {
         // answer, and `closing` is the last act of a round that never produced one. See
         // `ALWAYS_VISIBLE` in `rounds.ts` for why the first of those exists.
         if (slot.kind === "tool-run") {
-          if (!expanded && !closing) return null;
           const first = content[slot.indices[0] ?? 0];
           return (
-            <ToolRun
-              key={`run-${slot.indices[0] ?? 0}`}
-              toolCallId={toolCallIdOf(first) ?? `${id}:${slot.indices[0] ?? 0}`}
-              sessionId={sessionId}
-              summary={summarizeRun(slot.indices.map((index) => content[index]))}
-              // The round's latest group: its message is the round's last, and nothing follows it in it.
-              latest={position === lastSlot && id === lastMessageId}
-            >
-              {slot.indices.map((index) => (
-                <AssistantPart key={index} part={content[index]} partIndex={index} />
-              ))}
-            </ToolRun>
+            <DisclosureBody key={`run-${slot.indices[0] ?? 0}`} open={expanded || closing} className="flow-root w-full min-w-0">
+              <ToolRun
+                toolCallId={toolCallIdOf(first) ?? `${id}:${slot.indices[0] ?? 0}`}
+                sessionId={sessionId}
+                summary={summarizeRun(slot.indices.map((index) => content[index]))}
+                // The round's latest group: its message is the round's last, and nothing follows it in it.
+                latest={position === lastSlot && id === lastMessageId}
+              >
+                {slot.indices.map((index) => (
+                  <AssistantPart key={index} part={content[index]} partIndex={index} />
+                ))}
+              </ToolRun>
+            </DisclosureBody>
           );
         }
-        if (slot.visibility === "intermediate" && !expanded && !closing) return null;
+        if (slot.visibility === "intermediate" && !closing) return (
+          <DisclosureBody key={slot.index} open={expanded} className="flow-root w-full min-w-0">
+            <AssistantPart part={content[slot.index]} partIndex={slot.index} />
+          </DisclosureBody>
+        );
         return <AssistantPart key={slot.index} part={content[slot.index]} partIndex={slot.index} />;
       })}
       {answers ? (

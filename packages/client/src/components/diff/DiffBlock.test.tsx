@@ -19,11 +19,14 @@ describe("DiffBlock", () => {
     expect(view.container.querySelectorAll("[data-diff-line]").length).toBe(19);
   });
 
-  it("numbers removed lines from the old side and the rest from the new side", () => {
-    const view = render(<DiffBlock path="a.ts" edits={[{ hunks: parseUnifiedDiff("@@ -40,2 +40,2 @@\n-a\n+b\n c\n") }]} />);
-    const rows = [...view.container.querySelectorAll("[data-diff-line]")].map((r) => `${r.getAttribute("data-diff-line")} ${r.textContent}`);
-    // The sr-only words say which side a changed line is on; the drawn marker is hidden from readers.
-    expect(rows).toEqual(["del 40-Removed:a", "add 40+Added:b", "context 41c"]);
+  it("keeps old and new file positions separate when a hunk shifts lines", () => {
+    const view = render(<DiffBlock path="a.ts" edits={[{ hunks: parseUnifiedDiff("@@ -40,2 +42,2 @@\n-a\n+b\n c\n") }]} />);
+    const rows = [...view.container.querySelectorAll("[data-diff-line]")].map((r) => [
+      r.getAttribute("data-diff-line"),
+      r.querySelector("[data-diff-old-line]")?.textContent,
+      r.querySelector("[data-diff-new-line]")?.textContent,
+    ]);
+    expect(rows).toEqual([["del", "40", ""], ["add", "", "42"], ["context", "41", "43"]]);
   });
 
   it("counts the file's own lines between two positioned hunks, and separates edits", () => {

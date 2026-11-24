@@ -862,6 +862,7 @@ export const session = {
     agentInput: "代理输入",
     arguments: "参数",
     cliOutput: "命令行输出",
+    openCommandPreview: "在右侧面板中打开命令",
     runningCommand: "正在运行命令",
     ranCommand: "已运行命令",
     ranCommandIn: "已运行命令，耗时 {{duration}}",

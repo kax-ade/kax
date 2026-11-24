@@ -38,6 +38,7 @@ import { type LogLevel } from "./levels.js";
 import { dataPartName } from "./rounds.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
+import { DisclosureBody } from "../ui/DisclosureBody.js";
 
 /**
  * Renderers for every part the converter emits (spec §8.1).
@@ -598,6 +599,7 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
   const [canExpand, setCanExpand] = useState(false);
   const contentId = useId();
   const userContentRef = useRef<HTMLDivElement>(null);
+  const contentMotion = useRef<{ from: number; animation?: Animation } | undefined>(undefined);
   const mentionsJson = useAuiState(selectMentionsJson);
   const automationOrigin = useAuiState(selectAutomationOrigin);
   /*
@@ -645,11 +647,42 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
   );
   const attachedImages = useGalleryImages(attached);
   const showBubble = text.length > 0 || (attachedImages.length === 0 && carriedFiles.length === 0);
+  function toggleContent() {
+    const node = userContentRef.current;
+    if (node?.animate && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      const from = node.getBoundingClientRect().height;
+      contentMotion.current?.animation?.cancel();
+      contentMotion.current = { from };
+    }
+    setExpanded((open) => !open);
+  }
+  useLayoutEffect(() => {
+    const node = userContentRef.current;
+    const motion = contentMotion.current;
+    if (!node || !motion || motion.animation) return;
+    const to = node.getBoundingClientRect().height;
+    if (to === motion.from) {
+      contentMotion.current = undefined;
+      return;
+    }
+    motion.animation = node.animate(
+      [{ height: `${motion.from}px`, maxHeight: "none", overflow: "clip" }, { height: `${to}px`, maxHeight: "none", overflow: "clip" }],
+      { duration: 160, easing: "ease-out" },
+    );
+    motion.animation.onfinish = () => {
+      if (contentMotion.current === motion) {
+        contentMotion.current = undefined;
+        if (!expanded) setCanExpand(node.scrollHeight > node.clientHeight);
+      }
+    };
+  }, [expanded]);
   useLayoutEffect(() => {
     const content = userContentRef.current;
     const inner = content?.firstElementChild;
     if (expanded || !content || !inner) return;
-    const measure = () => setCanExpand(content.scrollHeight > content.clientHeight);
+    const measure = () => {
+      if (!contentMotion.current?.animation) setCanExpand(content.scrollHeight > content.clientHeight);
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     // Watch the unclipped content too: late markdown media can grow without resizing the clip.
@@ -714,7 +747,7 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
             "mt-2 flex w-fit cursor-pointer items-center gap-1 rounded text-xs font-medium hover:underline",
             FOCUS_RING,
           )}
-          onClick={() => setExpanded((open) => !open)}
+          onClick={toggleContent}
         >
           {t(expanded ? "session.transcript.showLess" : "session.transcript.showMore")}
           <ChevronDown
@@ -1026,11 +1059,11 @@ const LogPart: DataMessagePartComponent<CadreLogData> = (props) => {
           <span aria-hidden className="flex-1" />
         </button>
       )}
-      {body !== undefined && open ? (
+      {body !== undefined ? <DisclosureBody open={open}>
         <div id={bodyId} data-log-card className="mb-1.5 mt-1 min-w-0 overflow-hidden rounded-md border border-border bg-muted/40 px-3 py-2 font-mono">
           <CappedBlock text={body} label={prose} />
         </div>
-      ) : null}
+      </DisclosureBody> : null}
     </div>
   );
 };

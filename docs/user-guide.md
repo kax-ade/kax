@@ -418,8 +418,9 @@ labels; **Settings > Appearance > Transcript detail** controls which activity le
 
 Codex calls containing several operations appear under a summary such as **Ran 3 commands**,
 with independently expandable cards for each operation. An expanded command's header says
-**Ran command in ...**. **Agent input** shows the command and its arguments; **CLI output** shows
-what the command returned. Current Codex sessions use native execution items to keep each output,
+**Ran command in ...**. **Agent input** shows the syntax-highlighted command and its arguments;
+**CLI output** scrolls within the card. The command's panel icon opens its input, full output, and
+exit status in the right-hand Review panel. Current Codex sessions use native execution items to keep each output,
 exit code, and duration attached to its actual command, even when parallel commands finish out of
 order or their wrapper does not print the results. When individual results
 cannot be identified, the first operation retains the original batch input and clearly labelled
@@ -1349,8 +1350,8 @@ existing run; an unacknowledged start cannot be run again until its status is kn
 Each command, file read, edit or search the agent makes shows up in the chat as one short line, for
 example "Ran cargo test" or "Read src/App.tsx". A spinning icon means the command is still running,
 and a failed one says so in red, with its exit code when the tool reported one. Click a line (or
-press Enter on it) to see the full command, its output and how long it took. Long output wraps to
-the width of the chat and scrolls within its own box. Use **Show full output** to see all of it.
+press Enter on it) to see the full command, its output and how long it took. Long CLI output wraps
+to the width of the chat and scrolls within its own box.
 A burst of calls in a row collapses into a single "Ran 3 commands" line that opens the same way.
 Codex calls wrapped in `exec` show the contained activities, such as file edits and commands,
 with the original script and result available when expanded.
