@@ -8990,7 +8990,8 @@ function chatImagesScenario(themeMode: "light" | "dark"): ReactElement {
   const sessionId = `session-chat-images-${themeMode}`;
   seedMachines(store, [MACHINES[0]]);
   seedSession(store, claudeSession(sessionId, EDITOR_CWD, { machineId: "machine-studio", lastSeq: 9 }), { active: true });
-  seedTranscript(store, sessionId, chatImagesTranscript());
+  const clipboard = new URLSearchParams(window.location.search).has("codexClipboard");
+  seedTranscript(store, sessionId, chatImagesTranscript(clipboard));
   installChatImageFileSystem();
   return renderComponent(
     store,

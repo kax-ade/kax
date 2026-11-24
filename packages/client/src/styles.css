@@ -1058,15 +1058,28 @@ html:not([data-surface="pop"]) .monaco-workbench .part.editor > .content .editor
     display: flex;
   }
 }
-/* Keep hidden actions in flow and usable on touch devices and keyboard focus. */
+/* On fine pointers the prompt actions float; touch keeps its actions in flow. */
 @media (hover: hover) and (pointer: fine) {
+  [data-message-actions="user"].message-hover-only {
+    position: absolute;
+    top: 100%;
+    right: 0;
+    z-index: 20;
+    max-width: 100%;
+    border-radius: 0.375rem;
+    background: var(--background);
+    pointer-events: none;
+  }
+  [data-response-details].message-hover-only { display: none; }
+  .group\/message:hover [data-response-details].message-hover-only,
+  .group\/message:focus-within [data-response-details].message-hover-only { display: inline-flex; }
   .message-hover-only { opacity: 0; }
   .group\/message:hover .message-hover-only,
   .group\/message:focus-within .message-hover-only,
   .group\/actions:hover .message-hover-only,
   .group\/actions:focus-within .message-hover-only,
   .message-hover-only:hover,
-  .message-hover-only:focus-within { opacity: 1; }
+  .message-hover-only:focus-within { opacity: 1; pointer-events: auto; }
 }
 
 /* ---------------------------------------------------------------------------

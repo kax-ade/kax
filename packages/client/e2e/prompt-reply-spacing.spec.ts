@@ -3,7 +3,7 @@ import { gotoScenario } from "./_ready.js";
 
 for (const width of [390, 1280]) {
   for (const scenario of ["session-rounds", "session-rounds-running", "session-rounds-lazy"]) {
-    test(`${scenario} reserves only the action row before the agent header at ${width}px`, async ({ page }) => {
+    test(`${scenario} does not reserve the hover action row at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });
       await gotoScenario(page, scenario);
       const viewport = page.locator("[data-transcript-viewport]");
@@ -22,15 +22,13 @@ for (const width of [390, 1280]) {
         return { gap: label.top - bubble.bottom, actionHeight: actions.height,
           actionTop: actions.top - bubble.bottom, afterActions: label.top - actions.bottom };
       });
-      // Leave the normal 4px between the bubble and its 24px controls; the header adds no spacer.
-      await expect.poll(async () => (await measure()).afterActions).toBeCloseTo(0, 0);
+      await expect.poll(async () => (await measure()).gap).toBeLessThan(24);
       const geometry = await measure();
       expect(geometry.actionHeight).toBe(24);
-      expect(geometry.actionTop).toBe(4);
-      expect(geometry.gap).toBe(28);
+      expect(Math.abs(geometry.actionTop)).toBeLessThan(1);
 
       const actions = round.locator('[data-message-actions="user"]');
-      await actions.hover();
+      await round.locator('[data-turn="user"]').hover();
       await expect(actions).toHaveCSS("opacity", "1");
       const hovered = await measure();
       expect(hovered).toEqual(geometry);

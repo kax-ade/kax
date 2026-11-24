@@ -222,12 +222,12 @@ function ToolCallRow({
           {index !== 0 ? null : <>
             {/* Keep the wrapper's verdict outside the truncated target. */}
             {failure === undefined ? null : (
-              <span data-tool-failed className="shrink-0 text-destructive opacity-0 group-hover/tool-toggle:opacity-100">{failure}</span>
+              <span data-tool-failed className="hidden shrink-0 text-destructive group-hover/tool-toggle:inline group-focus-visible/tool-toggle:inline">{failure}</span>
             )}
             {duration === undefined || (open && activity.verb === "ran" && !activity.script) ? null : (
               <span className="shrink-0 text-2xs tabular-nums opacity-70">{duration}</span>
             )}
-            {!hasBody ? null : <ChevronDown role="presentation" data-tool-chevron className={cn("h-3.5 w-3.5 shrink-0 opacity-0 transition-transform group-hover/tool-toggle:opacity-60 motion-reduce:transition-none", open ? undefined : "-rotate-90")} />}
+            {!hasBody ? null : <ChevronDown role="presentation" data-tool-chevron className={cn("hidden h-3.5 w-3.5 shrink-0 opacity-60 group-hover/tool-toggle:block group-focus-visible/tool-toggle:block", open ? undefined : "-rotate-90")} />}
           </>}
         </span>
       ))}

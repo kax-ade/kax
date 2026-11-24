@@ -79,8 +79,8 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
     under an "Edited 0 files" header.
   */
   const allOutside = scope.workspace.length === 0;
-  const listed = orderFiles(allOutside ? scope.outside : scope.workspace);
-  const folded = allOutside ? [] : orderFiles(scope.outside);
+  const listed = allOutside ? scope.outside : scope.workspace;
+  const folded = allOutside ? [] : scope.outside;
   /*
     Folded by default only while nobody has chosen: the project and worktree listings can land
     after the card mounts and move files between the lists, and a default fixed at the first render
@@ -127,7 +127,7 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
             ? scope.checkouts.map((checkout) => (
                 <li key={checkout.root} data-turn-edits-group={checkout.name}>
                   <div className="truncate px-3 pt-1 text-xs font-medium text-muted-foreground" title={checkout.root}>{checkout.name}</div>
-                  <ul>{orderFiles(scope.workspace.filter((entry) => entry.checkout === checkout)).map(row)}</ul>
+                  <ul>{scope.workspace.filter((entry) => entry.checkout === checkout).map(row)}</ul>
                 </li>
               ))
             : listed.map(row)}
@@ -166,15 +166,6 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
       </button>
     </section>
   );
-}
-
-/** Match ChatGPT's stable path order while keeping checkout grouping and edit metadata intact. */
-function orderFiles(files: readonly ScopedFile[]): ScopedFile[] {
-  return [...files].sort((a, b) => {
-    const left = a.display.toLowerCase();
-    const right = b.display.toLowerCase();
-    return left < right ? -1 : left > right ? 1 : a.display < b.display ? -1 : a.display > b.display ? 1 : 0;
-  });
 }
 
 const NO_PROJECTS: ReadonlyMap<string, ProjectInfo> = new Map();

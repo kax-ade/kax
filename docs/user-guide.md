@@ -1402,6 +1402,9 @@ mounts a small group of rounds around the selected dot.
 Sessions without a readable transcript, or on an older engine, use replay and history paging.
 Replay matching also handles older transcripts whose timestamps must be synthesized.
 File-edit and image summaries derived from tool output appear once that round's details are loaded.
+Completed Codex rounds can show their edited files in first-edit order without opening the work.
+Pasted images in mirrored Codex prompts can be previewed when their files are still available on
+the session's machine and the viewer has permission to read them.
 Finished rounds fold their intermediate work while keeping the answer visible; a mirrored Claude or Codex turn folds
 when its transcript reports completion. Session and compaction summaries stay expanded as markdown
 in the conversation, without a tool-call frame.

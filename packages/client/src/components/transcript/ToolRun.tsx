@@ -110,14 +110,14 @@ export function ToolRun({
           />
           <span data-tool-run-label className="min-w-0 truncate">{splitSummaryCounts(detailedLabel)}</span>
           {failed ? (
-            <span data-tool-run-failed className="shrink-0 text-destructive opacity-0 group-hover/tool-toggle:opacity-100">{`· ${tr("session.round.someFailed")}`}</span>
+            <span data-tool-run-failed className="hidden shrink-0 text-destructive group-hover/tool-toggle:inline group-focus-visible/tool-toggle:inline">{`· ${tr("session.round.someFailed")}`}</span>
           ) : null}
           <ChevronDown
             role="presentation"
             data-tool-chevron
             className={cn(
               "h-3.5 w-3.5 shrink-0 transition-transform group-hover/tool-toggle:opacity-60 motion-reduce:transition-none",
-              commandGroup ? "opacity-60" : "opacity-0 group-focus-visible/tool-toggle:opacity-60",
+              commandGroup ? "opacity-60" : "hidden opacity-60 group-hover/tool-toggle:block group-focus-visible/tool-toggle:block",
               expanded ? undefined : "-rotate-90",
             )}
           />

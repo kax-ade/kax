@@ -324,10 +324,13 @@ function textOfContent(content: unknown): string {
 function contentAttachments(content: unknown): Record<string, unknown> | undefined {
   if (!Array.isArray(content)) return undefined;
   let imageNumber = 0;
-  const attachments = content.flatMap((part) => {
+  const attachments = content.flatMap<Record<string, unknown>>((part) => {
     if (!part || typeof part !== "object") return [];
     const value = part as Record<string, unknown>;
-    if (value.type !== "input_image") return [];
+    if (value.type === "local_image" && typeof value.path === "string" && value.path.length > 0 && value.path.length <= 4096) {
+      return [{ mediaType: "image/*", path: value.path }];
+    }
+    if (value.type !== "input_image" && value.type !== "image") return [];
     const raw = typeof value.image_url === "string" ? value.image_url : typeof value.data === "string" ? value.data : "";
     const match = /^data:([^;,]+);base64,(.+)$/u.exec(raw);
     if (!match) return [];

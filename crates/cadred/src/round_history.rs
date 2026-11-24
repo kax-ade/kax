@@ -7,6 +7,7 @@ use cadre_protocol::generated::{
     EventKind, SessionHistoryEvent, SessionRoundSummary, SessionRoundSummaryOutcome,
     SessionRoundsCmd, SessionRoundsResult, Vendor,
 };
+use serde_json::Value;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -35,6 +36,8 @@ use std::path::Path;
 /// ceiling, and typical pages are far smaller, but it is a spike rather than a non-event.
 pub const ROUND_INDEX_PAGE: usize = 256;
 const FORWARD_DETAIL_CURSOR: &str = "forward:";
+// Full small patches support the folded file card without loading the round's tool output.
+const ROUND_EDIT_PREVIEW_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct IndexedRound {
@@ -43,6 +46,7 @@ pub struct IndexedRound {
     pub end: u64,
     pub event_seqs: HashSet<i64>,
     pub thread_markers: Vec<SessionHistoryEvent>,
+    edit_preview: Option<(usize, Vec<SessionHistoryEvent>)>,
 }
 
 #[cfg(test)]
@@ -110,6 +114,7 @@ pub fn build_index_attributed(
                 end: indexed.record_end,
                 event_seqs: HashSet::new(),
                 thread_markers: Vec::new(),
+                edit_preview: Some((0, Vec::new())),
                 summary: SessionRoundSummary {
                     id: HistoryCursor {
                         offset: start,
@@ -150,6 +155,36 @@ pub fn build_index_attributed(
                 .is_some_and(|phase| matches!(phase, "rewound" | "subagent_start" | "subagent_end"))
         {
             round.thread_markers.push(event.clone());
+        }
+        if vendor == Vendor::Codex
+            && matches!(
+                event.event.kind,
+                EventKind::ToolCall | EventKind::ToolResult
+            )
+        {
+            if let Some(data) = &event.event.data {
+                let native_call = event.event.kind == EventKind::ToolCall
+                    && data.get("name").and_then(Value::as_str) == Some("fileChange");
+                let native_result =
+                    event.event.kind == EventKind::ToolResult && data.get("changes").is_some();
+                if let Some((bytes, previews)) = &mut round.edit_preview {
+                    if native_call || native_result {
+                        let mut edit = event.clone();
+                        if native_call {
+                            edit.event.data = Some(serde_json::json!({
+                                "name": "fileChange", "toolCallId": data.get("toolCallId")
+                            }));
+                        }
+                        *bytes += serde_json::to_vec(&edit)
+                            .map_or(ROUND_EDIT_PREVIEW_BYTES, |value| value.len());
+                        if *bytes <= ROUND_EDIT_PREVIEW_BYTES {
+                            previews.push(edit);
+                        } else {
+                            round.edit_preview = None;
+                        }
+                    }
+                }
+            }
         }
         round.summary.tail = preview(event.clone(), 256, &mut false);
         round.summary.ended_at = event.ts.clone();
@@ -324,6 +359,15 @@ pub fn build_index_attributed(
         }
     }
     for round in &mut rounds {
+        if let Some((_, edits)) = round.edit_preview.take() {
+            if !edits.is_empty() {
+                round
+                    .summary
+                    .notices
+                    .get_or_insert_with(Vec::new)
+                    .extend(edits);
+            }
+        }
         let mut seqs: Vec<_> = round.event_seqs.iter().copied().collect();
         seqs.sort_unstable();
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -374,9 +418,22 @@ fn preview(
                         | "automation"
                         | "origin"
                         | "pluginOrigin"
+                        | "attachments"
                         | "_historyUndated"
                 )
             });
+            if let Some(attachments) = data.get_mut("attachments").and_then(Value::as_array_mut) {
+                let mut available = 16 * 1024;
+                attachments.retain(|attachment| {
+                    let size =
+                        serde_json::to_vec(attachment).map_or(usize::MAX, |value| value.len());
+                    if size > available {
+                        return false;
+                    }
+                    available -= size;
+                    true
+                });
+            }
         }
     }
     if let Some(data) = event
@@ -577,7 +634,7 @@ pub fn failure(cmd: &SessionRoundsCmd, error: &str) -> SessionRoundsResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::json;
     use std::io::Write;
 
     fn fixture(records: Vec<Value>) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -1018,6 +1075,49 @@ mod tests {
                 .error
                 .is_some());
         }
+    }
+
+    #[test]
+    fn codex_round_previews_keep_clipboard_paths_and_native_edit_pairs() {
+        let (_dir, path) = fixture(vec![
+            codex("session_meta", json!({"id":"s"})),
+            codex(
+                "event_msg",
+                json!({"type":"item_completed","item":{
+                    "type":"UserMessage","id":"u","content":[{"type":"local_image","path":"C:/Temp/paste.png"},{"type":"text","text":"fix it"}]
+                }}),
+            ),
+            codex(
+                "event_msg",
+                json!({"type":"item_completed","item":{
+                    "type":"FileChange","id":"exec-a","status":"completed","changes":{
+                        "z.ts":{"type":"update","unified_diff":"@@ -1 +1 @@\n-a\n+b"},
+                        "a.ts":{"type":"add","content":"new\n"}
+                    }
+                }}),
+            ),
+            codex(
+                "event_msg",
+                json!({"type":"agent_message","message":"done"}),
+            ),
+        ]);
+        let index = build_index(&path, Vendor::Codex, "s").unwrap();
+        let round = &index[0].summary;
+        assert_eq!(
+            round.prompt.as_ref().unwrap().event.data.as_ref().unwrap()["attachments"][0]["path"],
+            "C:/Temp/paste.png"
+        );
+        let edits = round.notices.as_ref().unwrap();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[0].event.kind, EventKind::ToolCall);
+        assert_eq!(edits[1].event.kind, EventKind::ToolResult);
+        assert_eq!(
+            edits[1].event.data.as_ref().unwrap()["changes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]

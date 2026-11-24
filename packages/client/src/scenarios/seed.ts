@@ -1748,6 +1748,7 @@ const CHAT_IMAGE_ATTACHMENT_SVG = `<svg xmlns="http://www.w3.org/2000/svg" width
 export const CHAT_IMAGE_CHART_PATH = `${EDITOR_CWD}/docs/img/frames.svg`;
 export const CHAT_IMAGE_SPRITE_PATH = "C:/Users/me/.codex/generated_images/s1/ig_sprite.svg";
 export const CHAT_IMAGE_ATTACHMENT_PATH = `${EDITOR_CWD}/.cadre/attachments/relay-status.svg`;
+const CODEX_CLIPBOARD_PATH = "C:/Temp/codex-clipboard.svg";
 /** A path the viewer's role may not read: the scenario's filesystem refuses it with `EACCES`. */
 export const CHAT_IMAGE_DENIED_PATH = "C:/Users/someone/Pictures/private.png";
 
@@ -1757,6 +1758,7 @@ export function chatImageFiles(): Record<string, string> {
     [CHAT_IMAGE_CHART_PATH]: CHAT_IMAGE_CHART_SVG,
     [CHAT_IMAGE_SPRITE_PATH]: CHAT_IMAGE_SPRITE_SVG,
     [CHAT_IMAGE_ATTACHMENT_PATH]: CHAT_IMAGE_ATTACHMENT_SVG,
+    [CODEX_CLIPBOARD_PATH]: CHAT_IMAGE_ATTACHMENT_SVG,
   };
 }
 
@@ -1764,7 +1766,7 @@ export function chatImageFiles(): Record<string, string> {
  * A round that produced images three ways — a `Write`, a Codex-style generation, and an image block
  * in a tool result — with a markdown image in the answer, one that is refused, and an attachment.
  */
-export function chatImagesTranscript(): SeedTranscriptEvent[] {
+export function chatImagesTranscript(codexClipboard = false): SeedTranscriptEvent[] {
   return [
     { kind: "status", data: { phase: "session started" } },
     {
@@ -1772,7 +1774,9 @@ export function chatImagesTranscript(): SeedTranscriptEvent[] {
       data: {
         userId: "gui-scenario",
         name: "You",
-        text: `The relay drops the first frame - here is what I see. Chart it and make a mascot for the README.\n\n${CHAT_IMAGE_ATTACHMENT_PATH}`,
+        text: "The relay drops the first frame - here is what I see. Chart it and make a mascot for the README."
+          + (codexClipboard ? "" : `\n\n${CHAT_IMAGE_ATTACHMENT_PATH}`),
+        ...(codexClipboard ? { attachments: [{ mediaType: "image/*", path: CODEX_CLIPBOARD_PATH }] } : {}),
       },
     },
     { kind: "tool_call", data: { toolCallId: "toolu_shot", name: "mcp__playwright__browser_take_screenshot", input: {} } },

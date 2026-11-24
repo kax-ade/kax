@@ -554,6 +554,7 @@ const selectAttachmentsKey = (state: TurnState): string => {
         a.name ?? "",
         a.size ?? "",
         a.missing ?? "",
+        a.path ?? "",
         a.base64 === undefined ? "" : `${a.base64.length}:${a.base64.slice(0, 24)}:${a.base64.slice(-24)}`,
       ].join("|"),
     )
@@ -633,13 +634,14 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
   const attachmentsKey = useAuiState(selectAttachmentsKey);
   const carried = useMemo(() => (attachmentsKey === "" ? [] : (ATTACHMENTS_BY_KEY.get(attachmentsKey) ?? [])), [attachmentsKey]);
   const carriedImages = useMemo(() => attachmentImages(carried, `carried:${attachmentsKey}`, t("session.images.attachments")), [carried, attachmentsKey, t]);
-  const carriedFiles = useMemo(() => carried.filter((attachment) => !isDrawnImage(attachment)), [carried]);
+  const carriedFiles = useMemo(() => carried.filter((attachment) => attachment.path === undefined && !isDrawnImage(attachment)), [carried]);
   const attached = useMemo<TurnImage[]>(
     () => [
-      ...split.paths.map((path): TurnImage => ({ kind: "file", key: `attachment:${path}`, path, name: baseName(path) })),
+      ...[...new Set([...split.paths, ...carried.flatMap((attachment) => attachment.path === undefined ? [] : [attachment.path])])]
+        .map((path): TurnImage => ({ kind: "file", key: `attachment:${path}`, path, name: baseName(path) })),
       ...carriedImages,
     ],
-    [split.paths, carriedImages],
+    [split.paths, carried, carriedImages],
   );
   const attachedImages = useGalleryImages(attached);
   const showBubble = text.length > 0 || (attachedImages.length === 0 && carriedFiles.length === 0);

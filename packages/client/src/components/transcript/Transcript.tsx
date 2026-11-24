@@ -1141,7 +1141,7 @@ function UserMessage() {
   const { name, userId, mine, grouped, plugin, automation } = useUserTurn();
   return (
     <MessagePrimitive.Root
-      className={cn("group/message flex w-full flex-col items-end gap-1", grouped ? "mt-1" : "mt-4")}
+      className={cn("group/message relative flex w-full flex-col items-end gap-1", grouped ? "mt-1" : "mt-4")}
     >
       <SpeakerName name={humanSpeaker(tr, name, mine)} userId={userId} visible />
       <ComposedBy plugin={plugin} automation={automation} />
