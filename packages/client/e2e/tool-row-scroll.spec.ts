@@ -22,6 +22,8 @@ test("a wheel over long CLI output scrolls inside the output", async ({ page }) 
   await page.mouse.wheel(0, 50);
   await expect.poll(() => output.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
   expect(await viewport.evaluate((el) => el.scrollTop)).toBe(before);
+  await expect(output).toHaveCSS("scrollbar-width", "thin");
+  await expect(output).toHaveCSS("white-space", "pre");
 });
 
 test("a closed tool row has no scroll container either", async ({ page }) => {
@@ -45,5 +47,6 @@ test("an inline diff in a tool card scrolls sideways at most, never vertically",
   // but `overflow-x: auto` alone would compute `overflow-y: auto` and catch the wheel.
   const overflow = await diff.evaluate((el) => ({ x: getComputedStyle(el).overflowX, y: getComputedStyle(el).overflowY }));
   expect(overflow).toEqual({ x: "auto", y: "hidden" });
+  await expect(diff).toHaveCSS("scrollbar-width", "thin");
   expect(await innerScrollers(page)).toEqual([]);
 });

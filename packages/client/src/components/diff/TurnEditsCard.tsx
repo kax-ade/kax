@@ -194,7 +194,7 @@ function FileRow({ entry, sessionId, scope }: { entry: ScopedFile; sessionId: st
   const hasPreview = !file.binary && file.edits.some((edit) => edit.hunks.some((hunk) => hunk.lines.length > 0));
   return (
     <li>
-      <Tooltip label={file.path} anchorClassName="flex min-w-0 w-full" maxWidth={520} dismissOnPointerLeave
+      <Tooltip label={file.path} anchorClassName="flex min-w-0 w-full" maxWidth={520} dismissOnPointerLeave interactive
         render={hasPreview ? () => <DiffBlock path={file.path} edits={file.edits} maxRows={12} context={2} preview /> : undefined}>
         <button
           type="button"

@@ -71,8 +71,13 @@ test.describe.serial("turn diffs", () => {
 
     const row = page.locator("[data-turn-edits]").nth(1).locator("[data-turn-edits-file]").first();
     await row.hover();
-    const preview = page.locator("[role=tooltip] [data-diff-block]");
+    const preview = page.locator("[data-tooltip-rich] [data-diff-block]");
     await expect(preview).toBeVisible();
+    const previewBox = await preview.boundingBox();
+    expect(previewBox).not.toBeNull();
+    await page.mouse.move(previewBox!.x + 12, previewBox!.y + 12, { steps: 12 });
+    await expect(preview).toBeVisible();
+    await expect(page.locator("[data-tooltip-rich]")).toBeVisible();
     await expect(preview.locator("[data-diff-line]").first()).toBeVisible();
     await expect(preview.locator("[data-diff-line] .tabular-nums").first()).toHaveText(/\d/);
 

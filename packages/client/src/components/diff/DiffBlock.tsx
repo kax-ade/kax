@@ -71,7 +71,13 @@ export function DiffBlock({ path, edits, maxRows = DEFAULT_MAX_ROWS, context = 3
   const hidden = expanded.length - shown.length;
 
   return (
-    <div className={cn("overflow-x-auto overflow-y-hidden", className)} data-diff-block="">
+    <div
+      className={cn("scrollbar-monaco overflow-x-auto overflow-y-hidden", className)}
+      data-diff-block=""
+      role="region"
+      aria-label={path}
+      tabIndex={0}
+    >
       <div className="w-max min-w-full font-mono text-xs leading-5">
         {shown.map((row, i) => {
           switch (row.type) {

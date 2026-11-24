@@ -31,7 +31,7 @@ export function CommandPreviewView({ details }: { details: CommandDetails }) {
               {t(details.sharedOutput && !details.combinedOutput ? "session.tool.sharedOutput" : "session.tool.noOutput")}
             </p>
           ) : (
-            <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]" data-command-preview-output>
+            <pre className="max-w-full overflow-x-auto whitespace-pre scrollbar-monaco" data-command-preview-output tabIndex={0} role="region" aria-label={t("session.tool.cliOutput")}>
               {lines.join("\n")}
             </pre>
           )}
@@ -39,7 +39,7 @@ export function CommandPreviewView({ details }: { details: CommandDetails }) {
         {details.combinedOutput ? (
           <section className="mt-3 space-y-1.5 border-t border-divider pt-3">
             <h2 className="font-sans text-2xs font-medium text-muted-foreground">{t("session.tool.combinedOutput")}</h2>
-            <pre className="whitespace-pre-wrap [overflow-wrap:anywhere]">{outputLines(details.combinedOutput).join("\n")}</pre>
+            <pre className="max-w-full overflow-x-auto whitespace-pre scrollbar-monaco" tabIndex={0} role="region" aria-label={t("session.tool.combinedOutput")}>{outputLines(details.combinedOutput).join("\n")}</pre>
           </section>
         ) : null}
         {details.failed || details.exitCode !== undefined ? (

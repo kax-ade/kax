@@ -436,10 +436,10 @@ export function CappedBlock({
         tabIndex={scrollable ? 0 : undefined}
         data-cli-output={scrollable ? "" : undefined}
         className={cn(
-          "min-w-0 whitespace-pre-wrap rounded-sm [overflow-wrap:anywhere]",
+          scrollable ? "min-w-0 max-w-full whitespace-pre rounded-sm overflow-x-auto overflow-y-auto scrollbar-monaco" : "min-w-0 whitespace-pre-wrap rounded-sm [overflow-wrap:anywhere]",
           // CLI output is deliberately a small inner scroll region; other blocks retain the
           // fade-and-toggle behavior and do not steal the transcript's wheel.
-          scrollable ? "max-h-40 overflow-y-auto scrollbar-monaco" : full ? "overflow-clip" : cn("max-h-64 overflow-hidden", overflows && MASK_FADE),
+          scrollable ? "max-h-40" : full ? "overflow-clip" : cn("max-h-64 overflow-hidden", overflows && MASK_FADE),
           className,
         )}
       >

@@ -2,16 +2,13 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 /**
- * Tool rows wrap; nothing in them scrolls sideways (#1029).
+ * Tool inputs wrap; CLI output and diffs keep long code lines in a thin horizontal scroll region.
  *
  * The owner's reference is Codex's desktop app, which cuts a long output line at the card's edge and
- * hangs a horizontal scrollbar under it. Ours has to wrap. jsdom has no layout, so the unit tests can
- * only check the class names; this measures the boxes: every output block, every card and the
- * transcript itself must have `scrollWidth <= clientWidth` with a line of more than 500 characters on
- * screen.
+ * hangs a horizontal scrollbar under it. Inputs remain wrapped; output is intentionally unwrapped.
  */
 for (const scenario of ["tool-rows", "tool-rows-narrow"]) {
-  test(`${scenario}: a 500-character output line wraps without horizontal overflow`, async ({ page }) => {
+  test(`${scenario}: wrapped tool cards stay within the chat width`, async ({ page }) => {
     await gotoScenario(page, scenario);
     const measured = await page.evaluate(() => {
       const overflow = (selector: string) =>
@@ -20,11 +17,11 @@ for (const scenario of ["tool-rows", "tool-rows-narrow"]) {
           scroll: el.scrollWidth,
           client: el.clientWidth,
         }));
-      const outputs = [...document.querySelectorAll<HTMLElement>("[data-tool-output]")];
+    const outputs = [...document.querySelectorAll<HTMLElement>("[data-tool-output]")];
       const longest = Math.max(0, ...outputs.flatMap((el) => (el.textContent ?? "").split("\n").map((line) => line.length)));
       return {
         longest,
-        outputs: overflow("[data-tool-output]"),
+        outputs: overflow("[data-tool-output]:not([data-cli-output])"),
         cards: overflow("[data-tool-card]"),
         rows: overflow("[data-tool-call]"),
         viewport: overflow("[data-transcript-viewport]"),
@@ -32,10 +29,12 @@ for (const scenario of ["tool-rows", "tool-rows-narrow"]) {
     });
     // The fixture really does carry the line this is about, or the rest proves nothing.
     expect(measured.longest).toBeGreaterThan(500);
-    expect(measured.outputs.length).toBeGreaterThan(0);
-    for (const group of [measured.outputs, measured.cards, measured.rows, measured.viewport]) {
+    for (const group of [measured.cards, measured.rows, measured.viewport]) {
       for (const box of group) expect(box.scroll, box.element).toBeLessThanOrEqual(box.client);
     }
+    const cli = page.locator('[data-tool-call="exec_command"] [data-cli-output]');
+    await expect(cli).toHaveCSS("white-space", "pre");
+    await expect(cli).toHaveCSS("scrollbar-width", "thin");
   });
 }
 
@@ -47,6 +46,7 @@ test("long CLI output stays compact and does not need a Show full output button"
   expect(capped.client).toBeLessThanOrEqual(160);
   expect(capped.y).toBe("auto");
   await expect(output).toHaveAttribute("tabindex", "0");
+  expect(await output.evaluate((el) => el.scrollWidth)).toBeGreaterThan(await output.evaluate((el) => el.clientWidth));
   await expect(page.locator('[data-tool-call="exec_command"] [data-tool-result] [data-tool-output-toggle]')).toHaveCount(0);
 });
 
