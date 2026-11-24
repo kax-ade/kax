@@ -14,6 +14,8 @@ composer widths consistent whether a conversation is empty, short, or scrollable
 History dots highlight every round currently visible in the chat viewport. A round stays highlighted
 when its agent response is visible even if its user message has scrolled out of view. Scrolling and
 resizing update the highlighted range together.
+Long user messages initially show about 20 lines. Select **Show more** to read the full message
+or **Show less** to fold it again. Attachments remain visible either way.
 
 This guide assumes you have installed CADRE and followed the quick start in the
 [README](../README.md#quick-start-about-five-minutes). It covers what each part of the app does,

@@ -733,6 +733,8 @@ export const session = {
     announcement: "{{speaker}}：{{words}}",
     composerReadOnly: "无法从这里向此会话写入。",
     messageAria: "消息",
+    showMore: "显示更多",
+    showLess: "收起",
     placeholder: "输入消息…",
     sendAria: "发送消息",
     attachAria: "附加文件",

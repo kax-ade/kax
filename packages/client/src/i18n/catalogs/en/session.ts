@@ -1390,6 +1390,8 @@ export const session = {
     announcement: "{{speaker}}: {{words}}",
     composerReadOnly: "This session cannot be written to from here.",
     messageAria: "Message",
+    showMore: "Show more",
+    showLess: "Show less",
     placeholder: "Type a message...",
     sendAria: "Send message",
     attachAria: "Attach a file",

@@ -274,12 +274,9 @@ export function mirrorTranscriptSample(): SeedTranscriptEvent[] {
 /**
  * One short prompt and one long one, with an even longer agent reply between them.
  *
- * Both human turns render in full now (#1078, the owner: "always show full user prompt"). The long
- * turn is 300-odd characters of ordinary typed prose, which is exactly the shape that used to fold:
- * real transcripts run 290-499 characters with nothing injected, so they buried the reply the
- * reader came for - and the owner's answer is that the wall is the message, so the transcript shows
- * it whole. What the fixture still proves is the *other* half of the old rule: the agent's reply is
- * longer than the prompt and is drawn whole too, in the same shot.
+ * The long human turn is ordinary typed prose that exceeds the transcript's roughly twenty-line
+ * glanceable cap. The agent's reply remains fully expanded, so the scenario exercises both sides of
+ * the distinction in one shot.
  */
 export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
   return [
@@ -291,14 +288,8 @@ export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
         userId: "gui-scenario",
         name: "You",
         /*
-          Long enough to have been clamped **at the full width of the pane**, which is what the
-          measure is now: a bubble is the pane less a gutter rather than a fixed 75-character
-          column. At 384 characters this folded into a preview until the measure widened, at which
-          point it stopped - the case survived, the fixture no longer reached it, and the test that
-          read "expanded is taller than collapsed" went green-adjacent by measuring two identical
-          boxes. That test is gone with the clamp (#1078); the length stays, so the scenario still
-          exercises a prompt several times taller than the short turn above it. Sized against the
-          1280px viewport the suite runs at, with room to spare.
+          Long enough to exceed the twenty-line glanceable cap at the full width of the pane, while
+          keeping the same markdown and ownership coverage as the surrounding transcript tests.
         */
         text:
           "1. we should only show the files related to the current project in the file explorer. "
@@ -308,12 +299,14 @@ export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
           + "bottom of the pane every single time. 4. the same is true when I come back to a "
           + "conversation the next morning and scroll up through it: every one of my own turns is a "
           + "wall of text I have already read, and the thing I am actually looking for is the reply "
-          + "underneath it, so the prompts should be the part that folds away. 5. none of this "
-          + "should change what the agent said, which I do want in full, however long it runs.",
+          + "underneath it, so the prompts should be the part that folds away.\n\n"
+          + Array.from({ length: 24 }, (_, i) => `Follow-up note ${i + 1} for the current project.`).join("\n")
+          + "\n\nNone of this "
+          + "should change what the agent said, which I do want in full, however long it runs. "
+          + "[Project notes](https://example.test/project-notes).",
       },
     },
-    // Longer than the prompt above on purpose, and drawn whole too: the agent's answer is what the
-    // reader is here for, and one shot shows both rules.
+    // Expanding the user message must not affect the assistant response below it.
     {
       kind: "assistant_text",
       data: {
@@ -322,7 +315,7 @@ export function longPromptTranscriptSample(): SeedTranscriptEvent[] {
           + "selected, so a project's worktrees are the only roots and an unregistered directory is "
           + "its own entry rather than a stray sibling. Mirrored human turns carry no author at all "
           + "now, and the client decides ownership from the session's class and machine. The prompt "
-          + "above is the third one, folded.",
+          + "above can be expanded from its preview.",
       },
     },
   ];

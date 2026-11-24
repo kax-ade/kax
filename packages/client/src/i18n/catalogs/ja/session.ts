@@ -1376,6 +1376,8 @@ export const session = {
     announcement: "{{speaker}}: {{words}}",
     composerReadOnly: "このセッションにはここから入力できません。",
     messageAria: "メッセージ",
+    showMore: "さらに表示",
+    showLess: "折りたたむ",
     placeholder: "メッセージを入力…",
     sendAria: "メッセージを送信",
     attachAria: "ファイルを添付",

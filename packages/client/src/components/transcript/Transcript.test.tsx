@@ -724,38 +724,22 @@ describe("transcript rendering", () => {
     expect(container.querySelector("details")).toBeNull();
   });
 
-  /**
-   * A long typed prompt is drawn whole (#1078, the owner: "always show full user prompt").
-   *
-   * Replaces the clamp test. The old one was measured from a real transcript - the largest human
-   * turns run 290-499 characters - and the conclusion it drew was that they bury the reply. The
-   * owner's answer is that the wall is the message: the reader of a long prompt is its author, and
-   * a control pressed on every turn costs more than the scroll it saves.
-   */
-  it("draws a long human turn in full, with no control", () => {
+  it("keeps a long human turn behind a measured content cap", () => {
     const long = `${"word ".repeat(120)}end`;
-    mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: long })], { viewerUserId: "u-2" });
+    const { container } = mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: long })], { viewerUserId: "u-2" });
 
-    expect(screen.queryByRole("button", { name: /show the whole prompt/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
-    // The whole turn, and its last word - which only an unclamped render reaches.
     expect(screen.getByText(long)).toBeDefined();
-    expect(bubbleFor(long).textContent).toContain("end");
-    expect(bubbleFor(long).textContent).not.toContain("…");
+    expect(container.querySelector("[data-user-message-content]")?.className).toContain("max-h-[20lh]");
   });
 
-  it("draws a 5,000-character prompt in full, with nothing to press", () => {
-    // The owner's own shape of a wall - a pasted document rather than a typed sentence.
+  it("uses the same cap for a pasted document", () => {
     const huge = Array.from({ length: 100 }, (_, i) => `Paragraph ${i}: ${"lorem ipsum dolor sit amet ".repeat(15)}`).join(
       "\n\n",
     );
     expect(huge.length).toBeGreaterThan(5000);
     const { container } = mount([evt(0, "user_message", { userId: "u-2", name: "Grace", text: huge })]);
     expect(container.textContent).toContain("Paragraph 99");
-    expect(screen.queryByRole("button", { name: /show the whole prompt/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Show less" })).toBeNull();
-    // Nothing written on the way: there is no state for this turn at all any more.
-    expect(container.textContent).not.toContain("…\nParagraph");
+    expect(container.querySelector("[data-user-message-content]")?.className).toContain("max-h-[20lh]");
   });
 
   it("leaves a short human turn and every agent turn unclamped", () => {
@@ -766,17 +750,14 @@ describe("transcript rendering", () => {
       ],
       { viewerUserId: "u-2" },
     );
-    expect(screen.queryByRole("button", { name: /show the whole prompt/i })).toBeNull();
     expect(screen.getByText(`${"word ".repeat(120)}end`)).toBeDefined();
   });
 
   /**
-   * "What I typed" and "what the model received" are different questions, and removing the prompt
-   * clamp leaves the **second** control standing: it is the only thing that can answer "what was
-   * the agent actually sent", and collapsing the two is how injected machine output comes to read
-   * as something a person said (#1078 removed the first, not this one).
+   * "What I typed" and "what the model received" are different questions. The prompt's own
+   * height control must not replace the separate payload disclosure below it.
    */
-  it("keeps the payload disclosure, and no longer offers a prompt toggle beside it", () => {
+  it("keeps the payload disclosure separate from the typed text", () => {
     const long = `${"word ".repeat(120)}end`;
     const { container } = mount(
       [evt(0, "user_message", { userId: "u-2", name: "Grace", text: long, fullText: `<agents-instructions/>\n${long}`, injected: [{ kind: "agents_instructions", chars: 22 }] })],
@@ -784,10 +765,7 @@ describe("transcript rendering", () => {
     );
     expect(container.querySelector("details")).not.toBeNull();
     expect(screen.getByText(/full input sent to the model/)).toBeDefined();
-    // The prompt itself is on screen in full, not behind a control - the two are now one control
-    // apart where they used to be two.
     expect(screen.getByText(long)).toBeDefined();
-    expect(screen.queryByRole("button", { name: /show the whole prompt/i })).toBeNull();
   });
 
   /** A rewritten slash command strips nothing, so the toggle must not be gated on `injected`. */
@@ -1354,7 +1332,6 @@ describe("transcript markdown", () => {
     expect(container.querySelector("pre")).not.toBeNull();
     expect(container.querySelector("pre")!.textContent).toContain("SELECT col");
     expect(container.textContent).not.toContain("```sql");
-    expect(screen.queryByRole("button", { name: /show the whole prompt/i })).toBeNull();
   });
 });
 

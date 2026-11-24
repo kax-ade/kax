@@ -1,7 +1,7 @@
 import { FOCUS_RING } from "../ui/focus.js";
 import { ReplyCommandProvider } from "./replyCommands.js";
 import { useRoundState } from "./Round.js";
-import { useContext, useId, useMemo, useState, type ReactNode } from "react";
+import { useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ResponseRevealContext } from "./responseReveal.js";
 import { useAuiState } from "@cadre/assistant-ui-base";
 import { Bug, ChevronDown, CircleAlert, FileText, Info, ScrollText, TriangleAlert, type LucideIcon } from "lucide-react";
@@ -572,22 +572,6 @@ const selectSentFullText = (state: TurnState): string => sentOf(state.message)?.
 const selectSentInjectedChars = (state: TurnState): number =>
   (sentOf(state.message)?.injected ?? []).reduce((n, span) => n + span.chars, 0);
 
-/*
-  A human turn used to be clamped to a 240-character `previewOf` cut, behind a "Show the whole
-  prompt" toggle. **The owner removed it (2026-10-01): "always show full user prompt".** The
-  reasoning behind the constant is worth keeping because it is what would argue for bringing it
-  back, and because the number it cites is why a re-measure rather than the same 240 would be
-  needed: over a real 46-turn transcript the largest human turns *after* injected material is
-  stripped were 499, 427, 358, 338 and 290 characters.
-
-  What that got wrong is the thing the reader is doing. A transcript is read top-down as it
-  arrives, and the reader of a long prompt *is* its author: the wall is the message, and folding it
-  behind a control they must press on every turn costs more than the scroll it saves. The preview
-  also had to stay plain text rather than markdown - a cut at a character count lands inside an
-  unterminated fence or table often enough to matter - so expanding changed how the same words were
-  drawn. Now every human turn is markdown, at every length.
-*/
-
 /**
  * A human turn's text: a bubble, the whole prompt, over the one disclosure that must never be
  * confused with the text itself.
@@ -599,17 +583,20 @@ const selectSentInjectedChars = (state: TurnState): number =>
  * into one control would re-create the bug where injected machine output reads as something a
  * person said.
  *
- * The first no longer has one: the prompt clamp was removed (#1078), so what is drawn here is the
- * whole turn at every length, as markdown. `UserMessage` aligns the column (`items-end` for the
- * reader's own turns) and every element here is bounded by `MEASURE`. Bounded, not fixed - a bubble
- * is still as wide as its content, so a turn whose lines all happen to be short does not become a
- * full-width slab. Nothing *moves* when a turn arrives, which is the property that matters.
+ * The first is capped at roughly twenty visual lines and can be expanded in place. The cap is
+ * measured from the rendered markdown rather than a character count, so wrapped prose, lists and
+ * code blocks follow the same rule. `UserMessage` aligns the column (`items-end` for the reader's
+ * own turns) and every element here is bounded by `MEASURE`.
  */
 export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => {
   const { mine } = useUserTurn();
   const t = useT();
   const fullText = useAuiState(selectSentFullText);
   const injectedChars = useAuiState(selectSentInjectedChars);
+  const [expanded, setExpanded] = useState(false);
+  const [canExpand, setCanExpand] = useState(false);
+  const contentId = useId();
+  const userContentRef = useRef<HTMLDivElement>(null);
   const mentionsJson = useAuiState(selectMentionsJson);
   const automationOrigin = useAuiState(selectAutomationOrigin);
   /*
@@ -655,13 +642,27 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
     [split.paths, carriedImages],
   );
   const attachedImages = useGalleryImages(attached);
+  const showBubble = text.length > 0 || (attachedImages.length === 0 && carriedFiles.length === 0);
+  useLayoutEffect(() => {
+    const content = userContentRef.current;
+    const inner = content?.firstElementChild;
+    if (expanded || !content || !inner) return;
+    const measure = () => setCanExpand(content.scrollHeight > content.clientHeight);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    // Watch the unclipped content too: late markdown media can grow without resizing the clip.
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    observer.observe(inner);
+    return () => observer.disconnect();
+  }, [expanded, text, held, showBubble, automationOrigin]);
   if (automationOrigin === "reply_command") return <details className="max-w-full rounded border border-border p-2 text-xs text-muted-foreground" data-command-result>
     <summary className={`cursor-pointer rounded ${FOCUS_RING}`}>{t("misc.replyCommand.result")}</summary>
     <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words" tabIndex={0}>{sent}</pre>
   </details>;
   return (
     <>
-    {text.length > 0 || (attachedImages.length === 0 && carriedFiles.length === 0) ? (
+    {showBubble ? (
     <div
       data-turn="user"
       /*
@@ -679,31 +680,47 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text: sent }) => 
         mine ? "bg-primary text-primary-foreground [--ring:var(--primary-foreground)]" : "bg-primary/25 text-foreground",
       )}
     >
-      {/*
-        **Every human turn is markdown now, at every length (#1078).** The branch that used to sit
-        here drew a `previewOf` cut as *plain text*, and not as an oversight: a cut at a character
-        count is not a character-local grammar, so cutting at 240 lands inside an unterminated fence
-        or table about as often as a long prompt contains one - and an unterminated fence swallows
-        everything after it, which is a worse lie than showing three backticks. Sanitizing the cut
-        was the other option and is strictly guesswork about text the reader has not asked to see.
-
-        With no cut there is no half-parsed markdown to avoid, so the two branches collapse into one
-        and the trade that comment recorded - expanding changed how the same text was drawn - is
-        gone with it.
-      */}
-      {held ? (
-        // A held turn is drawn as **linked plain text, never markdown**. Two reasons, and the second
-        // is the load-bearing one: the whole content of such a message is typically one sentence
-        // addressed to a person, so markdown buys nothing; and a mention has to be an interactive
-        // element at a known offset, which a markdown renderer is free to re-wrap, re-order or drop.
-        // Handing those offsets to a renderer that may not honour them is how a link ends up over
-        // the wrong words.
-        <MentionedText text={text} mentions={mentions} />
-      ) : (
-        // See `BUBBLE_PROSE`: prose sets its own colour, and inside a filled bubble that is the
-        // wrong one.
-        <MarkdownContent text={text} className={BUBBLE_PROSE} />
-      )}
+      {/* Markdown remains intact inside the height cap, so expanding never reparses a character cut. */}
+      <div
+        ref={userContentRef}
+        id={contentId}
+        data-user-message-content
+        className={cn(!expanded && "max-h-[20lh] overflow-clip")}
+        onFocusCapture={(event) => {
+          // Keyboard focus must not land on an invisible link or code action.
+          if (!expanded && event.target.getBoundingClientRect().bottom > event.currentTarget.getBoundingClientRect().bottom) {
+            setExpanded(true);
+          }
+        }}
+      >
+        <div>
+          {held ? (
+            // Held turns preserve mention offsets, which markdown can re-wrap or reorder.
+            <MentionedText text={text} mentions={mentions} />
+          ) : (
+            <MarkdownContent text={text} className={BUBBLE_PROSE} />
+          )}
+        </div>
+      </div>
+      {canExpand || expanded ? (
+        <button
+          type="button"
+          data-user-message-toggle
+          aria-controls={contentId}
+          aria-expanded={expanded}
+          className={cn(
+            "mt-2 flex w-fit cursor-pointer items-center gap-1 rounded text-xs font-medium hover:underline",
+            FOCUS_RING,
+          )}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          {t(expanded ? "session.transcript.showLess" : "session.transcript.showMore")}
+          <ChevronDown
+            aria-hidden
+            className={cn("h-3.5 w-3.5 transition-transform motion-reduce:transition-none", expanded && "rotate-180")}
+          />
+        </button>
+      ) : null}
     </div>
     ) : null}
       {attachedImages.length > 0 ? (
