@@ -26,6 +26,8 @@
 //! `hosts` in the plugin's settings adds hosts beyond `github.com` / `gitlab.com`. Hosts are compared
 //! exactly, case-insensitively -- never by suffix, which is how a look-alike host is accepted.
 
+mod github_preview;
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -845,7 +847,8 @@ impl Router {
                 format!("{} was turned off.", inner.forge.name()),
             ));
         }
-        if call.method != "reviewRequests" {
+        let link_preview = inner.forge == Forge::GitHub && call.method == "linkPreview";
+        if call.method != "reviewRequests" && !link_preview {
             return Err(StudioError::new(
                 "UNKNOWN_METHOD",
                 format!("{} has no '{}' endpoint.", inner.forge.name(), call.method),
@@ -872,6 +875,15 @@ impl Router {
                     inner.forge.name()
                 ),
             ));
+        }
+        if link_preview {
+            return github_preview::read(
+                &inner.program,
+                call.params.as_ref(),
+                &workspace.root,
+                workspace.role == Role::Owner,
+            )
+            .await;
         }
         Ok(self
             .review_requests(&workspace.root, &session_id, &config)
@@ -1043,9 +1055,9 @@ impl ServicePlugin for Router {
         crate::asset_studio::router::reply_unroutable(ctx, call, message);
     }
 
-    /// `reviewRequests` is the only method, and it reads.
     fn writes(&self, method: &str) -> Option<bool> {
-        (method == "reviewRequests").then_some(false)
+        (method == "reviewRequests" || self.0.forge == Forge::GitHub && method == "linkPreview")
+            .then_some(false)
     }
 }
 

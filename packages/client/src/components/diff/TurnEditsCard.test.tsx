@@ -9,6 +9,8 @@ import { TranscriptRuntimeProvider, TranscriptThread } from "../transcript/Trans
 import { sessionEdits } from "../../diff/fileEdits.js";
 import { turnOfRound } from "./TurnEditsCard.js";
 import { resetIgnoredPaths } from "../../diff/useIgnoredPaths.js";
+import { setMachinePlugins } from "../../workbench/pluginRegistry.js";
+import { BUNDLED_MANIFESTS } from "#bundled-plugins/manifests";
 
 const openReview = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../openReview.js", () => ({ openReview }));
@@ -67,6 +69,7 @@ beforeEach(() => {
   vcsStatus.mockClear();
   ignoredUnder = {};
   resetIgnoredPaths();
+  setMachinePlugins("m-1", BUNDLED_MANIFESTS.filter((manifest) => manifest.id === "cadre.git-panel").map((manifest) => ({ enabled: true, manifest })));
 });
 
 describe("the turn card", () => {
@@ -206,17 +209,25 @@ describe("where the turn's files lie", () => {
     expect(card.querySelector("[data-turn-edits-outside-toggle]")).toBeNull();
   });
 
-  it("strips a worktree's prefix and names the worktree once", () => {
+  it("strips a worktree's prefix and shows its name and branch only on focus", () => {
     mount(turn(edit("e1", "/repo/.claude/worktrees/fix-a/crates/x.rs", "a", "b"), edit("e2", "/repo/.claude/worktrees/fix-a/README.md", "a", "b")), false, WORKTREES);
     const card = cards()[0]!;
     expect(rows(card)).toEqual(["crates/x.rs", "README.md"]);
-    expect(card.querySelector("[data-turn-edits-checkout]")!.textContent).toBe("in fix-a");
+    const badge = card.querySelector("[data-turn-edits-checkout]")!;
+    expect(badge.getAttribute("data-turn-edits-checkout")).toBe(BUNDLED_MANIFESTS.length ? "worktree" : "folder");
+    expect(card.textContent).not.toContain("fix-a");
+    fireEvent.focus(badge);
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("fix-a");
+    if (BUNDLED_MANIFESTS.length) expect(document.querySelector("[data-checkout-branch]")?.textContent).toBe("Branch: b");
     expect(card.querySelector("[data-turn-edits-group]")).toBeNull();
   });
 
-  it("names no checkout when the files are in the session's own", () => {
+  it("uses a branch icon in the primary checkout when Git is enabled", () => {
     mount(turn(edit("e1", "/repo/src/a.ts", "a", "b")), false, WORKTREES);
-    expect(cards()[0]!.querySelector("[data-turn-edits-checkout]")).toBeNull();
+    const badge = cards()[0]!.querySelector("[data-turn-edits-checkout]")!;
+    expect(badge.getAttribute("data-turn-edits-checkout")).toBe(BUNDLED_MANIFESTS.length ? "branch" : "folder");
+    act(() => setMachinePlugins("m-1", []));
+    expect(cards()[0]!.querySelector('[data-turn-edits-checkout="folder"]')).not.toBeNull();
   });
 
   it("groups by checkout when one turn edits several, so two README.md stay two", () => {
@@ -227,7 +238,7 @@ describe("where the turn's files lie", () => {
     expect(groups.map((group) => [group.getAttribute("data-turn-edits-group"), rows(group)])).toEqual([
       ["repo", ["README.md"]], ["fix-a", ["README.md"]], ["repo-sibling", ["README.md"]],
     ]);
-    expect(card.querySelector("[data-turn-edits-checkout]")).toBeNull();
+    expect(card.querySelectorAll("[data-turn-edits-checkout]")).toHaveLength(3);
     expect(card.querySelector("[data-turn-edits-toggle]")).toBeNull();
   });
 

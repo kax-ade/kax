@@ -17320,10 +17320,10 @@ export const SCENARIOS: Scenario[] = [
     title: `Buddy - the edited-files card when a turn reached beyond its folder (${mode})`,
     description:
       "Two turns whose files are not all the session's own. The first worked in the project's sibling "
-      + "worktree: its rows drop the worktree's path, the header says \"in cadre-sidebar\" once, and the "
+      + "worktree: its rows drop the worktree's path, a location icon reveals the checkout on hover, and the "
       + "temp script and the home-directory edit sit under an unfolded \"2 files outside the workspace\" "
       + "row, the temp one marked. The second changed one file in two checkouts, so its rows are grouped "
-      + "under each checkout's name rather than reading as one file twice.",
+      + "under each checkout's icon rather than reading as one file twice.",
     render() {
       return workbenchScenario({ themeMode: mode, layoutMode: "buddy", scopedEdits: true });
     },

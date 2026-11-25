@@ -1016,6 +1016,7 @@ export const session = {
     summaryMore: "，另有 {{count}} 类",
   },
   review: {
+    linkPreview: { loading: "正在加载预览…", unavailable: "无法预览", open: "打开", closed: "已关闭", merged: "已合并", draft: "草稿" },
     tabTitle: "更改",
     scopeAria: "选择要审阅的修改",
     lastTurn: "上一轮",
@@ -1053,7 +1054,7 @@ export const session = {
       expand_one: "再显示 {{count}} 个文件",
       expand_other: "再显示 {{count}} 个文件",
       binary: "二进制",
-      checkout: "位于 {{name}}",
+      location: { folder: "文件夹：{{name}}", branch: "分支：{{name}}", worktree: "工作树：{{name}}" },
       outside_one: "其他 {{count}} 个文件",
       outside_other: "其他 {{count}} 个文件",
       temp: "临时",

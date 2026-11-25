@@ -41,11 +41,43 @@ export function mergeRoundReviewEvents(previous: readonly SessionEventMsg[], inc
 
 /** Indexed seqs are byte offsets; live seqs are a different namespace. Match replay by content. */
 export function joinRoundReviewEvents(history: readonly SessionEventMsg[], live: readonly SessionEventMsg[]): readonly SessionEventMsg[] {
+  // Codex gives each nested file-change item an execution UUID. The live call is stamped on
+  // start, while the rollout stamps both records on completion. Match this identity before
+  // timestamp-based joining; consume just one replay of each kind, even if completions interleave.
+  const indexedEdits = new Map<string, number>();
+  const indexedCalls = new Set(history.flatMap((event) => {
+    const data = event.event.data as { name?: string; toolCallId?: string } | undefined;
+    return event.event.kind === "tool_call" && data?.name === "fileChange" &&
+      /^exec-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(data.toolCallId ?? "") ? [data.toolCallId!] : [];
+  }));
+  const identity = (event: SessionEventMsg): string | undefined => {
+    const data = event.event.data as { name?: string; toolCallId?: string; changes?: unknown } | undefined;
+    if (!data?.toolCallId || !indexedCalls.has(data.toolCallId)) return undefined;
+    if (event.event.kind === "tool_call" && data.name === "fileChange" ||
+      event.event.kind === "tool_result" && Array.isArray(data.changes)) return `${event.event.kind}:${data.toolCallId}`;
+    return undefined;
+  };
+  for (const event of history) {
+    const key = identity(event);
+    if (!key) continue;
+    indexedEdits.set(key, (indexedEdits.get(key) ?? 0) + 1);
+  }
+  // A partial detail page may not contain the result. Keep both live records in that case
+  // so they can still pair. Indexed review pages normally contain the whole file-change pair.
+  const replayed = new Set<string>();
   const merged: SessionEventMsg[] = [];
   const calls = new Map<string, boolean[]>();
   let cursor = 0;
   let anchored = false;
   for (const event of live) {
+    const key = identity(event);
+    if (key && !replayed.has(key) && indexedEdits.get(key) === 1) {
+      const id = (event.event.data as { toolCallId: string }).toolCallId;
+      if (indexedEdits.get(`tool_call:${id}`) === 1 && indexedEdits.get(`tool_result:${id}`) === 1) {
+        replayed.add(key);
+        continue;
+      }
+    }
     const data = event.event.data as Record<string, unknown> | undefined;
     const wire = String(data?.toolCallId ?? data?.id ?? "");
     const unmatchedCall = event.event.kind === "tool_result" && calls.get(wire)?.shift() === true;

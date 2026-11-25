@@ -1852,6 +1852,7 @@ export const session = {
    * "Turn" is the word the owner's request uses for one prompt and everything it caused.
    */
   review: {
+    linkPreview: { loading: "プレビューを読み込み中…", unavailable: "プレビューを表示できません", open: "オープン", closed: "クローズ", merged: "マージ済み", draft: "下書き" },
     tabTitle: "変更",
     scopeAria: "レビューする編集の範囲",
     lastTurn: "最後のターン",
@@ -1892,7 +1893,7 @@ export const session = {
       expand_other: "残り {{count}} ファイルを表示",
       binary: "バイナリ",
       /** After the title when every file lies in one worktree that is not the session's own. */
-      checkout: "{{name}} 内",
+      location: { folder: "フォルダー: {{name}}", branch: "ブランチ: {{name}}", worktree: "ワークツリー: {{name}}" },
       /** The folded row holding files outside the session's folder and its project's worktrees. */
       outside_one: "他 {{count}} ファイル",
       outside_other: "他 {{count}} ファイル",

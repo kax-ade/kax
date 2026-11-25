@@ -57,6 +57,7 @@ import {
   VIDEO_MENTIONS_TAG,
 } from "./videoMentions.js";
 import { MentionedVideos } from "../chatImages/MentionedVideos.js";
+import { ChatLinkPreview } from "./ChatLinkPreview.js";
 
 /**
  * The video a file link names, as `videoMentions.ts` asks: the path without its `:42` suffix, when
@@ -278,7 +279,7 @@ function Link({ href, children, className }: AnchorHTMLAttributes<HTMLAnchorElem
     });
   };
   const concealed = concealedDestination(flatten(children), target);
-  return (
+  const anchor = (
     <a
       href={target}
       // Never navigated, but if a future change ever lets one through, it must not carry a
@@ -308,6 +309,7 @@ function Link({ href, children, className }: AnchorHTMLAttributes<HTMLAnchorElem
       ) : null}
     </a>
   );
+  return concealed ? anchor : <ChatLinkPreview href={target}>{anchor}</ChatLinkPreview>;
 }
 
 /**

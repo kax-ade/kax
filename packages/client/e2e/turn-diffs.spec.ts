@@ -29,6 +29,18 @@ test.describe.serial("turn diffs", () => {
     await expect(more).toHaveAttribute("aria-expanded", "false");
     await page.screenshot({ path: testInfo.outputPath("changes-card.png"), animations: "disabled" });
 
+    const location = cards.nth(1).locator("[data-turn-edits-checkout]");
+    await expect(location).toBeVisible();
+    await expect(location).toHaveText("");
+    await location.hover();
+    const label = page.getByRole("tooltip").filter({ has: page.locator("[data-checkout-name]") });
+    await expect(label).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("changes-location.png"), animations: "disabled" });
+    await page.mouse.move(0, 0);
+    await expect(label).toHaveCount(0);
+    await location.focus();
+    await expect(label).toBeVisible();
+
     await cards.nth(1).getByRole("button", { name: "View changes" }).click();
     const pane = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
     await expect(pane).toHaveCount(1);

@@ -1419,11 +1419,19 @@ A turn that changed files ends with an **Edited N files** card. It shows the lin
 in the turn, and the same counts for each file. The first three files are visible by default;
 **Show X more files** reveals the rest. **View changes** opens the full diff in the **Changes**
 tab. Hover a file in the card for a chat-width preview, or click it to open the diff at that file.
+For positioned Codex edits, the counts reflect the net line changes rather than counting the
+same line again each time Codex revises it.
+
+With the GitHub plugin enabled, hover or focus an issue, pull request, or commit link to
+`github.com` in a chat to see its title and other available details. Clicking still opens the
+original link. The machine looks up details using its GitHub CLI credentials and the plugin's
+sharing settings.
 
 The card counts and lists the files in the chat's **workspace**: its folder, plus every worktree of
-its project. Each path is shown from the top of its own checkout. When all of a turn's files are in
-another worktree, the card names that worktree once, e.g. "in feat-sidebar". When a turn edited more
-than one checkout, the files are grouped under each checkout's name. Each file name is coloured by
+its project. Each path is shown from the top of its own checkout. When a turn edits several
+checkouts, their files are grouped under separate location icons. Hover or focus an icon for its
+name and path. With the Git plugin enabled, the icon distinguishes branches and linked worktrees
+and the tooltip shows the actual branch when known. Each file name is coloured by
 what that turn did to it: green when it created the file, yellow when it edited or renamed it, red
 when it deleted it. Files outside the workspace — a config in your home folder, a scratch script —
 and files the checkout's version control ignores (build output, a `.gitignore`d log) sit under a

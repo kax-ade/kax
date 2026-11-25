@@ -23,6 +23,8 @@ export interface Checkout {
   root: string;
   /** What a person calls it: the folder's last segment. */
   name: string;
+  /** Daemon-supplied Git checkout data, only when the path is an exact match. */
+  git?: Pick<WorktreeInfo, "ref" | "isPrimary">;
 }
 
 export interface ScopedFile {
@@ -94,11 +96,12 @@ export function sessionCheckouts(context: ScopeContext): Checkout[] {
   if (context.repoRoot) roots.push(context.repoRoot);
   const projectId = context.projectId ?? (context.cwd ? projectIdForCwd(context.cwd, [...context.projects], new Map(context.worktrees)) : undefined);
   const project = projectId === undefined ? undefined : context.projects.find((p) => p.projectId === projectId);
+  const worktrees = project ? context.worktrees.get(project.projectId) ?? [] : [];
   // Worktrees only for a project of this machine, which is what `projects` is: the worktree map is
   // every machine's, and an id that is not here says nothing about this session's folders.
   if (project) {
     roots.push(project.path);
-    for (const worktree of context.worktrees.get(project.projectId) ?? []) roots.push(worktree.path);
+    for (const worktree of worktrees) roots.push(worktree.path);
   }
   // The session's own folder is a checkout only when no repository holds it: a session started in
   // `/repo/packages/client` is in `/repo`'s checkout, and naming it a second one would split one
@@ -110,7 +113,8 @@ export function sessionCheckouts(context: ScopeContext): Checkout[] {
     const key = normalizePath(root);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    checkouts.push({ root: tidy(root), name: folderName(root) });
+    const git = project?.vcs.kind === "git" ? worktrees.find((tree) => normalizePath(tree.path) === key) : undefined;
+    checkouts.push({ root: tidy(root), name: folderName(root), ...(git ? { git: { ref: git.ref, isPrimary: git.isPrimary } } : {}) });
   }
   return checkouts;
 }

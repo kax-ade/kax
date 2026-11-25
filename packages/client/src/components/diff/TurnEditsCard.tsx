@@ -1,13 +1,15 @@
 import { useMemo, useState } from "react";
 import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
-import { ChevronDown, ChevronRight, ChevronUp, FileDiff as FileDiffIcon } from "lucide-react";
+import { ChevronDown, ChevronRight, ChevronUp, FileDiff as FileDiffIcon, Folder, GitBranch, GitFork } from "lucide-react";
+import { gitCheckoutBadge } from "#bundled-plugins/chatPreviews";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { useOptionalSessionState } from "../../react/context.js";
 import { Button } from "../ui/button.js";
 import { FOCUS_RING_INSET } from "../ui/focus.js";
 import { splitDisplayPath, type FileDiff, type SessionEdits, type TurnEdits } from "../../diff/fileEdits.js";
-import { scopeTurnFiles, type ScopedFile } from "../../diff/editScope.js";
+import { scopeTurnFiles, type Checkout, type ScopedFile } from "../../diff/editScope.js";
+import { useMachinePlugin } from "../../plugins/useMachinePlugin.js";
 import { useIgnoredPaths } from "../../diff/useIgnoredPaths.js";
 import type { Round } from "../transcript/rounds.js";
 import type { TurnSummarySectionProps } from "../transcript/TurnSummary.js";
@@ -61,6 +63,7 @@ export function turnOfRound(edits: SessionEdits, round: Pick<Round, "promptEvent
 function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
   const t = useT();
   const session = useOptionalSessionState((s) => s.sessions.get(sessionId), undefined);
+  const git = useMachinePlugin(session?.machineId, "cadre.git-panel") !== undefined;
   const projects = useOptionalSessionState((s) => s.projects, NO_PROJECTS);
   const worktrees = useOptionalSessionState((s) => s.worktrees, NO_WORKTREES);
   const context = useMemo(() => ({
@@ -93,9 +96,7 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
   const review = { kind: "turn", key: turn.key } as const;
   const count = listed.length;
   const totals = listed.reduce((sum, { file }) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
-  // Grouped by checkout when the turn spans more than one; named once when its one is not the session's own.
   const only = scope.checkouts.length === 1 ? scope.checkouts[0] : undefined;
-  const elsewhere = !allOutside && only !== undefined && only !== scope.home ? only : undefined;
   const row = (entry: ScopedFile) => <FileRow key={entry.file.path} entry={entry} sessionId={sessionId} scope={review} />;
   const renderFiles = (files: ScopedFile[], continued?: ScopedFile["checkout"]) => grouped
     ? scope.checkouts.map((checkout) => {
@@ -104,7 +105,7 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
         return (
           <li key={checkout.root} data-turn-edits-group={checkout !== continued ? checkout.name : undefined}>
             {checkout !== continued && (
-              <div className="truncate px-3 pt-1 text-xs font-medium text-muted-foreground" title={checkout.root}>{checkout.name}</div>
+              <div className="px-3 pt-1"><CheckoutBadge checkout={checkout} git={git} /></div>
             )}
             <ul aria-label={checkout.name}>{entries.map(row)}</ul>
           </li>
@@ -121,13 +122,9 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
       <div className="flex items-center gap-3 px-3 py-2">
         <FileDiffIcon aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-baseline gap-1.5">
+          <div className="flex min-w-0 items-center gap-1.5">
             <span className="shrink-0 font-medium">{t("session.review.card.title", { count })}</span>
-            {elsewhere && (
-              <span className="truncate text-xs text-muted-foreground" title={elsewhere.root} data-turn-edits-checkout={elsewhere.name}>
-                {t("session.review.card.checkout", { name: elsewhere.name })}
-              </span>
-            )}
+            {only && <CheckoutBadge checkout={only} git={git} />}
           </div>
           <DiffCounts added={totals.added} removed={totals.removed} />
         </div>
@@ -175,6 +172,31 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
         </div>
       )}
     </section>
+  );
+}
+
+function CheckoutBadge({ checkout, git }: { checkout: Checkout; git: boolean }) {
+  const t = useT();
+  const badge = git ? gitCheckoutBadge(checkout.name, checkout.git) : undefined;
+  const kind = badge?.kind ?? "folder";
+  const name = badge?.name ?? checkout.name;
+  const label = t(`session.review.card.location.${kind}`, { name });
+  const [Icon, color] = kind === "branch" ? [GitBranch, "text-sky-600 dark:text-sky-400"] :
+    kind === "worktree" ? [GitFork, "text-violet-600 dark:text-violet-400"] :
+      [Folder, "text-amber-700 dark:text-amber-400"];
+  return (
+    <Tooltip label={label} render={() => (
+      <div className="[overflow-wrap:anywhere]">
+        <div className={cn("font-medium", color)} data-checkout-name="">{label}</div>
+        {badge?.detail && <div data-checkout-branch="">{t("session.review.card.location.branch", { name: badge.detail })}</div>}
+        <div className="text-muted-foreground">{checkout.root}</div>
+      </div>
+    )}>
+      <span tabIndex={0} aria-label={label} data-turn-edits-checkout={kind}
+        className={cn("inline-flex rounded-sm p-0.5", FOCUS_RING_INSET, color)}>
+        <Icon aria-hidden className="size-3.5" />
+      </span>
+    </Tooltip>
   );
 }
 
