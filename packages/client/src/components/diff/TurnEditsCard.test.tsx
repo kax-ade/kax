@@ -105,7 +105,7 @@ describe("the turn card", () => {
 
   it("opens the Review at its own turn, and at the file a row names", () => {
     mount(twoTurns);
-    fireEvent.click(within(cards()[0]!).getByRole("button", { name: "Review" }));
+    fireEvent.click(within(cards()[0]!).getByRole("button", { name: "View changes" }));
     expect(openReview).toHaveBeenLastCalledWith(SESSION, { kind: "turn", key: "e1" });
     fireEvent.click(cards()[1]!.querySelector('[data-turn-edits-file="/repo/src/c.ts"]')!);
     expect(openReview).toHaveBeenLastCalledWith(SESSION, { kind: "turn", key: "e2" }, "/repo/src/c.ts");
@@ -122,16 +122,18 @@ describe("the turn card", () => {
     expect(cards()).toEqual([]);
   });
 
-  it("folds a long file list and opens it on request", () => {
+  it("shows the first three files and expands or collapses only the rest", () => {
     const many = Array.from({ length: 8 }, (_, i) => edit(`m${i}`, `/repo/f${i}.ts`, "a", "b")).flat();
     mount([{ kind: "user_message", data: { text: "go" } }, ...many, { kind: "assistant_text", data: { text: "ok" } }, idle]);
     const card = cards()[0]!;
-    expect(card.querySelectorAll("[data-turn-edits-file]").length).toBe(0);
+    expect(rows(card)).toEqual(["f0.ts", "f1.ts", "f2.ts"]);
     const toggle = card.querySelector<HTMLElement>("[data-turn-edits-toggle]")!;
-    expect(toggle.textContent).toContain("Show 8 files");
+    expect(toggle.textContent).toContain("Show 5 more files");
     fireEvent.click(toggle);
     expect(card.querySelectorAll("[data-turn-edits-file]").length).toBe(8);
-    expect(toggle.textContent).toContain("Collapse files");
+    expect(toggle.textContent).toContain("Show fewer files");
+    fireEvent.click(toggle);
+    expect(rows(card)).toEqual(["f0.ts", "f1.ts", "f2.ts"]);
   });
 
   it("leaves a refused edit out of the count", () => {
@@ -226,9 +228,10 @@ describe("where the turn's files lie", () => {
       ["repo", ["README.md"]], ["fix-a", ["README.md"]], ["repo-sibling", ["README.md"]],
     ]);
     expect(card.querySelector("[data-turn-edits-checkout]")).toBeNull();
+    expect(card.querySelector("[data-turn-edits-toggle]")).toBeNull();
   });
 
-  it("re-decides the fold when the worktree listing lands after the card, until the reader chooses", () => {
+  it("caps the combined list when the worktree listing arrives after the card", () => {
     const many = Array.from({ length: 7 }, (_, i) => edit(`w${i}`, `/repo-sibling/f${i}.ts`, "a", "b"));
     const { store } = mount(turn(...many, edit("e1", "/repo/a.ts", "a", "b")));
     const card = () => cards()[0]!;
@@ -240,9 +243,11 @@ describe("where the turn's files lie", () => {
       store.getState().applyEvent({ type: "worktree.list.result", projectId: REPO.projectId, worktrees: WORKTREES });
     });
     expect(card().textContent).toContain("Edited 8 files");
-    expect(rows(card())).toEqual([]);
+    expect(rows(card())).toEqual(["f0.ts", "f1.ts", "f2.ts"]);
+    expect(card().textContent).toContain("Show 5 more files");
     fireEvent.click(card().querySelector("[data-turn-edits-toggle]")!);
-    expect(rows(card())).toHaveLength(8);
+    expect(rows(card())).toEqual(["f0.ts", "f1.ts", "f2.ts", "f3.ts", "f4.ts", "f5.ts", "f6.ts", "a.ts"]);
+    expect(card().querySelectorAll('[data-turn-edits-group="repo-sibling"]')).toHaveLength(1);
   });
 
   /** By what the turn did (owner, 2026-10-21): created green, edited yellow, deleted red. */
@@ -262,6 +267,7 @@ describe("where the turn's files lie", () => {
         { kind: "tool_result", data: { toolCallId: "r", output: "ok" } },
       ],
     ));
+    fireEvent.click(within(cards()[0]!).getByRole("button", { name: "Show 1 more file" }));
     const colour = (path: string) => cards()[0]!.querySelector(`[data-turn-edits-file="${path}"] [data-turn-edits-change]`)!.className;
     expect(cards()[0]!.querySelector('[data-turn-edits-file="/repo/after.ts"] [data-turn-edits-change]')!.getAttribute("data-turn-edits-change")).toBe("renamed");
     expect(colour("/repo/after.ts")).toContain("text-warn");

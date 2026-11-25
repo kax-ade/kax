@@ -420,7 +420,7 @@ Codex calls containing several operations appear under a summary such as **Ran 3
 with independently expandable cards for each operation. An expanded command's header says
 **Ran command in ...**. **Agent input** shows the syntax-highlighted command and its arguments;
 **CLI output** scrolls within the card. The command's panel icon opens its input, full output, and
-exit status in the right-hand Review panel. Current Codex sessions use native execution items to keep each output,
+exit status in the right-hand **Changes** tab. Current Codex sessions use native execution items to keep each output,
 exit code, and duration attached to its actual command, even when parallel commands finish out of
 order or their wrapper does not print the results. When individual results
 cannot be identified, the first operation retains the original batch input and clearly labelled
@@ -1416,9 +1416,9 @@ messages carry no time — the line above the answer already says when the turn 
 turns after a gap of more than an hour, or the first of a new day, are marked.
 
 A turn that changed files ends with an **Edited N files** card. It shows the lines added and removed
-in the turn, and the same counts for each file. **Review** opens the turn's changes in the right
-panel as a diff, one file after another. Hover a file in the card for a chat-width diff preview,
-or click it to open the diff at that file.
+in the turn, and the same counts for each file. The first three files are visible by default;
+**Show X more files** reveals the rest. **View changes** opens the full diff in the **Changes**
+tab. Hover a file in the card for a chat-width preview, or click it to open the diff at that file.
 
 The card counts and lists the files in the chat's **workspace**: its folder, plus every worktree of
 its project. Each path is shown from the top of its own checkout. When all of a turn's files are in
@@ -1428,11 +1428,11 @@ what that turn did to it: green when it created the file, yellow when it edited 
 when it deleted it. Files outside the workspace — a config in your home folder, a scratch script —
 and files the checkout's version control ignores (build output, a `.gitignore`d log) sit under a
 folded **N other files** row, marked **temp** or **ignored** where that applies. A file is not
-folded just because its name starts with a dot: `.github/` is real work. The Review still shows
+folded just because its name starts with a dot: `.github/` is real work. The Changes tab still shows
 every file. The
-menu at the top of the Review tab switches to an earlier turn, or to every change the session has
+menu at the top of the Changes tab switches to an earlier turn, or to every change the session has
 made. An edit in the chat shows the same thing for one change: open its line to see the change as a
-small diff, or use the panel button on the line to open just that change in the Review tab. The
+small diff, or use the panel button on the line to open just that change in the Changes tab. The
 counts add up each edit the agent made, in order, so a line edited twice in one turn
 counts twice. Anyone who can read the chat can see these diffs, including a viewer of a shared
 machine. They come from the chat itself, not from reading your files.
@@ -2174,7 +2174,7 @@ others are cut from — and it cannot be removed from here.
 - **New chat here** opens a chat draft set to run in that checkout, so the agent works there rather
   than in the folder you are browsing.
 - **Review changes** shows that checkout's uncommitted changes for the chat that is using it. A
-  worktree with no chat says so: the Review tab belongs to a conversation.
+  worktree with no chat says so: the Changes tab belongs to a conversation.
 - **Remove…** deletes the checkout. The confirmation says what goes: **anything you have not
   committed in that folder is lost, and there is no undo.** If there are uncommitted changes you are
   asked a second time before they are deleted. You may also tick **Also delete the branch**, which is

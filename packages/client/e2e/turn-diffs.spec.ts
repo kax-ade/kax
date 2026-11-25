@@ -1,7 +1,7 @@
 /**
- * Per-turn diffs (#1028): the edited-files card at the end of a turn opens the Review tab in the
+ * Per-turn diffs (#1028): the edited-files card at the end of a turn opens the Changes tab in the
  * right group, at that turn, and at the file a row names. The jsdom tests pin the card's contents and
- * the view's scopes; this file is about the real workbench - that the click lands a Review tab beside
+ * the view's scopes; this file is about the real workbench - that the click lands a Changes tab beside
  * the chat, retargets the one tab rather than opening a second, and scrolls it to the file.
  *
  * `serial` for `subagents.spec.ts`'s reason: every case opens editors into one persisted layout.
@@ -17,15 +17,19 @@ test.use({ viewport: { width: 1920, height: 800 } });
 const FILES = "[data-cadre-review-pane] [data-review-file]";
 
 test.describe.serial("turn diffs", () => {
-  test("a turn's Review opens that turn beside the chat, and a file row opens it at that file", async ({ page }) => {
+  test("View changes opens the turn's Changes tab, and a file row opens it at that file", async ({ page }, testInfo) => {
     await gotoScenario(page, "buddy-turn-edits-card-dark");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
     const cards = page.locator("[data-turn-edits]");
     await expect(cards).toHaveCount(2);
     await expect(cards.nth(1)).toContainText("Edited 4 files");
+    await expect(cards.nth(1).locator("[data-turn-edits-file]")).toHaveCount(3);
+    const more = cards.nth(1).getByRole("button", { name: "Show 1 more file" });
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+    await page.screenshot({ path: testInfo.outputPath("changes-card.png"), animations: "disabled" });
 
-    await cards.nth(1).getByRole("button", { name: "Review" }).click();
+    await cards.nth(1).getByRole("button", { name: "View changes" }).click();
     const pane = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
     await expect(pane).toHaveCount(1);
     await expect(pane.locator("[data-review-scope]")).toHaveText(/Last turn/);
@@ -39,13 +43,19 @@ test.describe.serial("turn diffs", () => {
     await cards.nth(0).locator("[data-turn-edits-file]").first().click();
     await expect(pane.locator("[data-review-scope]")).toHaveText(/Turn 2/);
     await expect(page.locator(FILES)).toHaveCount(1);
-    await expect(page.locator(".tabs-container > .tab").filter({ hasText: "Review" })).toHaveCount(1);
+    await expect(page.locator(".tabs-container > .tab").filter({ hasText: "Changes" })).toHaveCount(1);
 
-    // A row of the last turn scrolls the list to the file it names.
-    await cards.nth(1).locator('[data-turn-edits-file$="known-limitations.md"]').click();
+    // Revealing the last row lets it scroll the changes list to the file it names.
+    await more.click();
+    await expect(cards.nth(1).locator("[data-turn-edits-file]")).toHaveCount(4);
+    const lastRow = cards.nth(1).locator("[data-turn-edits-file]").last();
+    const path = (await lastRow.getAttribute("data-turn-edits-file"))!;
+    await lastRow.click();
     await expect(pane.locator("[data-review-scope]")).toHaveText(/Last turn/);
-    const target = pane.locator('[data-review-file$="known-limitations.md"]');
+    const target = pane.locator(`[data-review-file=${JSON.stringify(path)}]`);
     await expect(target).toBeInViewport();
+    await cards.nth(1).getByRole("button", { name: "Show fewer files" }).click();
+    await expect(cards.nth(1).locator("[data-turn-edits-file]")).toHaveCount(3);
   });
 
   test("an edit call's Open diff opens the Review on that one call", async ({ page }) => {

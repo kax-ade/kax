@@ -1852,7 +1852,7 @@ export const session = {
    * "Turn" is the word the owner's request uses for one prompt and everything it caused.
    */
   review: {
-    tabTitle: "レビュー",
+    tabTitle: "変更",
     scopeAria: "レビューする編集の範囲",
     lastTurn: "最後のターン",
     turn: "ターン {{number}}",
@@ -1886,10 +1886,10 @@ export const session = {
       aria_other: "このターンで {{count}} ファイルを編集",
       title_one: "{{count}} ファイルを編集しました",
       title_other: "{{count}} ファイルを編集しました",
-      review: "レビュー",
-      collapse: "ファイルを折りたたむ",
-      expand_one: "{{count}} ファイルを表示",
-      expand_other: "{{count}} ファイルを表示",
+      review: "変更を表示",
+      collapse: "表示するファイルを減らす",
+      expand_one: "残り {{count}} ファイルを表示",
+      expand_other: "残り {{count}} ファイルを表示",
       binary: "バイナリ",
       /** After the title when every file lies in one worktree that is not the session's own. */
       checkout: "{{name}} 内",

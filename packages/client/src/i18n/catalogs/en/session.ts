@@ -1866,7 +1866,7 @@ export const session = {
    * "Turn" is the word the owner's request uses for one prompt and everything it caused.
    */
   review: {
-    tabTitle: "Review",
+    tabTitle: "Changes",
     scopeAria: "Which edits to review",
     lastTurn: "Last turn",
     turn: "Turn {{number}}",
@@ -1900,10 +1900,10 @@ export const session = {
       aria_other: "{{count}} files edited in this turn",
       title_one: "Edited {{count}} file",
       title_other: "Edited {{count}} files",
-      review: "Review",
-      collapse: "Collapse files",
-      expand_one: "Show {{count}} file",
-      expand_other: "Show {{count}} files",
+      review: "View changes",
+      collapse: "Show fewer files",
+      expand_one: "Show {{count}} more file",
+      expand_other: "Show {{count}} more files",
       binary: "binary",
       /** After the title when every file lies in one worktree that is not the session's own. */
       checkout: "in {{name}}",

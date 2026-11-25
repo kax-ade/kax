@@ -18,11 +18,10 @@ import { Tooltip } from "../ui/tooltip.js";
 import { DisclosureBody } from "../ui/DisclosureBody.js";
 import { useSessionEdits } from "./useSessionEdits.js";
 
-/** More files than this start folded behind "Show N files". */
-const OPEN_UP_TO = 6;
+const VISIBLE_FILES = 3;
 
 /**
- * "Edited N files +a −b" at the end of a turn that changed files: a Review button that opens the
+ * "Edited N files +a −b" at the end of a turn that changed files: a View changes button that opens the
  * turn's diff in the right panel, and one row per file that opens it scrolled to that file.
  *
  * The header and the open list are the **workspace** - the session's folder and its project's
@@ -82,24 +81,36 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
     under an "Edited 0 files" header.
   */
   const allOutside = scope.workspace.length === 0;
-  const listed = orderFiles(allOutside ? scope.outside : scope.workspace);
+  const grouped = !allOutside && scope.checkouts.length > 1;
+  const listed = grouped
+    ? scope.checkouts.flatMap((checkout) => orderFiles(scope.workspace.filter((entry) => entry.checkout === checkout)))
+    : orderFiles(allOutside ? scope.outside : scope.workspace);
   const folded = allOutside ? [] : orderFiles(scope.outside);
-  /*
-    Folded by default only while nobody has chosen: the project and worktree listings can land
-    after the card mounts and move files between the lists, and a default fixed at the first render
-    would be a decision about a list that no longer exists.
-  */
-  const [chosen, setOpen] = useState<boolean | undefined>(undefined);
-  const open = chosen ?? listed.length <= OPEN_UP_TO;
+  const [open, setOpen] = useState(false);
+  const first = listed.slice(0, VISIBLE_FILES);
+  const more = listed.slice(VISIBLE_FILES);
   const [outsideOpen, setOutsideOpen] = useState(false);
   const review = { kind: "turn", key: turn.key } as const;
   const count = listed.length;
   const totals = listed.reduce((sum, { file }) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
   // Grouped by checkout when the turn spans more than one; named once when its one is not the session's own.
-  const grouped = !allOutside && scope.checkouts.length > 1;
   const only = scope.checkouts.length === 1 ? scope.checkouts[0] : undefined;
   const elsewhere = !allOutside && only !== undefined && only !== scope.home ? only : undefined;
   const row = (entry: ScopedFile) => <FileRow key={entry.file.path} entry={entry} sessionId={sessionId} scope={review} />;
+  const renderFiles = (files: ScopedFile[], continued?: ScopedFile["checkout"]) => grouped
+    ? scope.checkouts.map((checkout) => {
+        const entries = files.filter((entry) => entry.checkout === checkout);
+        if (entries.length === 0) return null;
+        return (
+          <li key={checkout.root} data-turn-edits-group={checkout !== continued ? checkout.name : undefined}>
+            {checkout !== continued && (
+              <div className="truncate px-3 pt-1 text-xs font-medium text-muted-foreground" title={checkout.root}>{checkout.name}</div>
+            )}
+            <ul aria-label={checkout.name}>{entries.map(row)}</ul>
+          </li>
+        );
+      })
+    : files.map(row);
   return (
     <section
       data-turn-summary-section="edits"
@@ -124,17 +135,27 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
           {t("session.review.card.review")}
         </Button>
       </div>
-      <DisclosureBody open={open}>
-        <ul className="border-t border-divider py-1">
-          {grouped
-            ? scope.checkouts.map((checkout) => (
-                <li key={checkout.root} data-turn-edits-group={checkout.name}>
-                  <div className="truncate px-3 pt-1 text-xs font-medium text-muted-foreground" title={checkout.root}>{checkout.name}</div>
-                  <ul>{orderFiles(scope.workspace.filter((entry) => entry.checkout === checkout)).map(row)}</ul>
-                </li>
-              ))
-            : listed.map(row)}
-        </ul>
+      <ul className="border-t border-divider pt-1">{renderFiles(first)}</ul>
+      {more.length > 0 && (
+        <>
+          <DisclosureBody open={open}>
+            <ul>{renderFiles(more, first.at(-1)?.checkout)}</ul>
+          </DisclosureBody>
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((value) => !value)}
+            data-turn-edits-toggle=""
+            className={cn(
+              "flex w-full items-center gap-1 border-t border-divider px-3 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
+              FOCUS_RING_INSET,
+            )}
+          >
+            {open ? t("session.review.card.collapse") : t("session.review.card.expand", { count: more.length })}
+            {open ? <ChevronUp aria-hidden className="h-3.5 w-3.5" /> : <ChevronDown aria-hidden className="h-3.5 w-3.5" />}
+          </button>
+        </>
+      )}
       {folded.length > 0 && (
         <div className="border-t border-divider" data-turn-edits-outside={folded.length}>
           <button
@@ -153,20 +174,6 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
           <DisclosureBody open={outsideOpen}><ul className="pb-1">{folded.map(row)}</ul></DisclosureBody>
         </div>
       )}
-      </DisclosureBody>
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        data-turn-edits-toggle=""
-        className={cn(
-          "flex w-full items-center gap-1 border-t border-divider px-3 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
-          FOCUS_RING_INSET,
-        )}
-      >
-        {open ? t("session.review.card.collapse") : t("session.review.card.expand", { count })}
-        {open ? <ChevronUp aria-hidden className="h-3.5 w-3.5" /> : <ChevronDown aria-hidden className="h-3.5 w-3.5" />}
-      </button>
     </section>
   );
 }
