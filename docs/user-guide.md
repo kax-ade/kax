@@ -1838,7 +1838,9 @@ with CADRE and is on by default; turn it off in the Store and the card has no gi
 **Git** section. It uses the same controls and theme as the rest
 of the card: a collapsible Git header, a branch summary, and aligned, collapsible headings for
 commits, changes and pull requests. Hover a section heading or focus its toggle to reveal the
-chevron. A `?` beside a Git heading explains any limits on the history that was searched.
+chevron. Hovering a relevant Git heading also reveals a `?` with a tooltip explaining any
+limits on the history that was searched. Use the chat header's Summary button to open or
+close the card.
 In the task panel and the chat list, overflow rows show three dots until hovered or focused.
 Both lists animate their folds, respecting reduced-motion settings.
 Uncommitted changes show one row per file in the chat's checkout. Commits attributed

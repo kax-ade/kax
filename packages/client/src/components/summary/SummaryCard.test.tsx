@@ -299,7 +299,9 @@ describe("what the Summary card remembers", () => {
 
   it("remembers closing it in wide mode, for the next chat", () => {
     const { store, unmount } = mount();
-    fireEvent.click(within(card()!).getByTestId("summary-close"));
+    expect(within(card()!).queryByTestId("summary-close")).toBeNull();
+    act(() => toggle().focus());
+    fireEvent.click(toggle());
     expect(card()).toBeNull();
     expect(document.activeElement).toBe(toggle());
     expect(store.getState().summaryCard.wide).toBe(false);

@@ -85,7 +85,10 @@ export function PluginPanelContent({ document, namespace, onAction }: {
   );
   const help = (value: PluginPanelSection["help"]) => value === undefined ? null : (
     <Tooltip label={text(value)} anchorClassName="shrink-0" dismissOnPointerLeave>
-      <button type="button" data-panel-help="" aria-label={text(value)} className={cn("grid size-5 place-items-center rounded-sm hover:text-foreground", FOCUS_RING)}>
+      <button type="button" data-panel-help="" aria-label={text(value)} className={cn(
+        "grid size-5 place-items-center rounded-sm opacity-0 hover:text-foreground group-hover/disclosure:opacity-100 focus-visible:opacity-100",
+        FOCUS_RING,
+      )}>
         <CircleHelp className="size-3.5" aria-hidden />
       </button>
     </Tooltip>

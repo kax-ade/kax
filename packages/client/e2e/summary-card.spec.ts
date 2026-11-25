@@ -107,11 +107,12 @@ test.describe("the Summary card", () => {
     await expect(page.locator(toggle)).toHaveAttribute("data-mode", "narrow");
   });
 
-  test("closes from its own button and hands focus to the toggle, without moving the text", async ({ page }) => {
+  test("closes from the chat header without moving the text", async ({ page }) => {
     await page.setViewportSize({ width: 1500, height: 900 });
     await gotoScenario(page, "session-summary-card-wide");
     const before = await page.locator("[role='log'] p").first().boundingBox();
-    await page.locator("[data-testid='summary-close']").click();
+    await expect(page.getByTestId("summary-close")).toHaveCount(0);
+    await page.locator(toggle).click();
     await expect(page.locator(card)).toHaveCount(0);
     await expect(page.locator(toggle)).toBeFocused();
     await expect(page.locator(toggle)).toHaveAttribute("aria-expanded", "false");

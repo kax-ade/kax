@@ -142,7 +142,7 @@ export function SectionGroup({
       data-summary-group={id}
       data-folded={folded ? "" : undefined}
       aria-label={title}
-      className={cn(SUMMARY_SECTION_DIVIDER, first && "border-t-0 [&>h3]:mr-7")}
+      className={cn(SUMMARY_SECTION_DIVIDER, first && "border-t-0")}
     >
       <SectionHeading title={title} aside={aside} testId="summary-group-toggle" open={!folded} bodyId={bodyId} toggle={toggle} />
       <DisclosureBody id={bodyId} open={!folded}><NestedSection.Provider value>{children}</NestedSection.Provider></DisclosureBody>
@@ -166,7 +166,7 @@ export function MoreAgents({
   label: string;
   onClick: () => void;
 }) {
-  return <RevealMoreButton label={label} data-testid={testId} onClick={onClick} />;
+  return <RevealMoreButton label={label} className="pl-0" data-testid={testId} onClick={onClick} />;
 }
 
 /** A row that is a button when it opens something and a plain line when it does not. */
@@ -233,7 +233,7 @@ export function Overflow<T>({ items, render }: { items: readonly T[]; render: (i
       <ul role="list">{items.slice(0, LIST_LIMIT).map(render)}</ul>
       {hidden > 0 ? <>
         <DisclosureBody id={bodyId} open={all}><ul role="list">{items.slice(LIST_LIMIT).map(render)}</ul></DisclosureBody>
-        <RevealMoreButton label={all ? t("summary.card.less") : t("summary.card.more", { count: hidden })}
+        <RevealMoreButton label={all ? t("summary.card.less") : t("summary.card.more", { count: hidden })} className="pl-0"
           data-testid="summary-more" aria-expanded={all} aria-controls={all ? bodyId : undefined} onClick={() => setAll((was) => !was)} />
       </> : null}
     </>

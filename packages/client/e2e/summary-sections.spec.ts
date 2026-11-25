@@ -30,7 +30,7 @@ test.describe.serial("the card's sections", () => {
     await expect(page.locator(`${card} [data-testid='summary-plan']`)).toHaveCount(0);
     await expect(page.locator(`${card} [data-summary-section='outputs']`)).not.toHaveAttribute("data-folded", "");
 
-    await page.locator("[data-testid='summary-close']").click();
+    await page.locator(toggle).click();
     await expect(page.locator(card)).toHaveCount(0);
     await page.locator(toggle).click();
     await expect(page.locator(card)).toBeVisible();

@@ -42,16 +42,24 @@ test("session commits show bounded-search help only when requested", async ({ pa
   const help = heading.locator("[data-panel-help]");
   const tooltip = page.getByRole("tooltip").filter({ hasText: "The search was not exhaustive" });
   await expect(panel.getByText(/The search was not exhaustive/)).toHaveCount(0);
+  await expect(help).toHaveCSS("opacity", "0");
+  await heading.hover();
+  await expect(help).toHaveCSS("opacity", "1");
   await help.hover();
   await expect(tooltip).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("task-panel-help.png"), animations: "disabled" });
   await page.mouse.move(0, 0);
   await expect(tooltip).toHaveCount(0);
+  await expect(help).toHaveCSS("opacity", "0");
   await help.focus();
   await expect(tooltip).toBeVisible();
+  await expect(help).toHaveCSS("opacity", "1");
   const prs = panel.getByRole("heading", { name: "Pull requests", exact: true });
+  const prHelp = prs.locator("[data-panel-help]");
   await expect(panel.getByText(/Only this session's recent history/)).toHaveCount(0);
-  await prs.locator("[data-panel-help]").hover();
+  await expect(prHelp).toHaveCSS("opacity", "0");
+  await prHelp.hover();
+  await expect(prHelp).toHaveCSS("opacity", "1");
   await expect(page.getByRole("tooltip").filter({ hasText: "Only this session's recent history" })).toBeVisible();
 });
 
@@ -94,6 +102,7 @@ test("the Git group and its aligned subsections share right-side chevrons and fo
 test("refresh keeps content and subsection overflow in place", async ({ page }) => {
   const { panel } = await openPanel(page);
   const more = panel.locator("[data-summary-section$='.changes']").getByTestId("summary-more");
+  await expect(more).toHaveCSS("padding-left", "0px");
   await expect(more.locator("[data-reveal-more-rest]")).toBeVisible();
   await expect(more.locator("[data-reveal-more-label]")).toBeHidden();
   await more.hover();
@@ -108,7 +117,7 @@ test("refresh keeps content and subsection overflow in place", async ({ page }) 
 test("reopening shows cached Git rows before a slow read and replaces them with the fresh result", async ({ page }) => {
   const { panel } = await openPanel(page, "plugin-git-panel-cache");
   await expect(panel.getByRole("heading", { name: "Pull requests", exact: true })).toBeVisible();
-  await page.getByTestId("summary-close").click();
+  await page.getByTestId("summary-toggle").click();
   await expect(panel).toHaveCount(0);
   await page.getByRole("button", { name: "Show the chat summary", exact: true }).click();
   const refresh = panel.getByRole("button", { name: "Refresh git status" });
