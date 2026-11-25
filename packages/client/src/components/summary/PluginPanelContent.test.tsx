@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { PluginPanelContent } from "./PluginPanelContent.js";
 import type { PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
 
@@ -40,16 +40,27 @@ describe("host-rendered plugin panels", () => {
     expect(screen.getByRole("button", { name: "Safe PR" }).getAttribute("title")).toBe("https://github.com/o/r/pull/1");
     expect(screen.queryByRole("button", { name: "Unsafe PR" })).toBeNull();
   });
-  it("flat groups use quiet labels and one group control without inset subsections", () => {
+  it("flat groups have independent subsection folds with no inset headings", () => {
     const onAction = vi.fn();
     const { container } = render(<PluginPanelContent document={{ version: 1, blocks: [{ kind: "group", id: "flat", title: "Git", layout: "flat", refresh: { id: "refresh", label: "Refresh git" }, sections: [{ kind: "section", id: "branch", title: "Branch", heading: "hidden", lines: [{ text: "main" }] }, { kind: "section", id: "commits", title: "Commits", rows: [{ id: "one", text: "Fix", action: { id: "commit:aaaaaaa" } }] }] }] }} namespace="flat:summary" onAction={onAction} />);
     expect(screen.queryByRole("button", { name: "Branch" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Commits" })).toBeNull();
+    const commits = screen.getByRole("button", { name: "Commits" });
+    fireEvent.click(commits);
+    expect(screen.queryByText("Fix")).toBeNull();
+    expect(screen.getByText("main")).toBeDefined();
     expect(screen.getByRole("heading", { name: "Commits" })).toBeDefined();
     expect(container.querySelectorAll("[data-panel-flat-section]")).toHaveLength(2);
     fireEvent.click(screen.getByRole("button", { name: "Refresh git" }));
     expect(onAction).toHaveBeenCalledWith("refresh");
     fireEvent.click(screen.getByRole("button", { name: "Git" }));
     expect(screen.queryByText("main")).toBeNull();
+  });
+  it("puts help beside the title, and only displays the copy when focused", () => {
+    render(<PluginPanelContent document={{ version: 3, blocks: [{ kind: "section", id: "commits", title: "Commits", help: "The search was not exhaustive." }] }} namespace="help:summary" />);
+    expect(screen.queryByText("The search was not exhaustive.")).toBeNull();
+    const help = screen.getByRole("button", { name: "The search was not exhaustive." });
+    expect(screen.getByRole("heading", { name: "Commits" }).contains(help)).toBe(true);
+    act(() => help.focus());
+    expect(screen.getByRole("tooltip").textContent).toBe("The search was not exhaustive.");
   });
 });

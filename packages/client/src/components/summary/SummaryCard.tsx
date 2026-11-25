@@ -460,7 +460,7 @@ function SummaryBody({
   const sections = withPluginSections([
     ...builtinSections.filter((section) => !coreIds.has(section.id)),
     { kind: "builtin", id: "core", order: SUMMARY_SECTION_ORDER.plan, node: (
-      <SectionGroup id="core" title={t("summary.core.groupTitle")}>
+      <SectionGroup id="core" title={t("summary.core.groupTitle")} first>
         {core.map((section) => section.kind === "builtin" && <Fragment key={section.id}>{section.node}</Fragment>)}
       </SectionGroup>
     ) },
@@ -729,7 +729,7 @@ function SubagentsSection({
       owner's bound is that region, so state three stays scrollable rather than capped: an invented
       row limit would hide agents and leave the two controls' counts lying about what is left.
     */
-    <Section id="subagents" title={t("summary.subagents.title")}>
+    <Section id="subagents" title={t("summary.subagents.title")} animateResize>
       {body}
     </Section>
   );

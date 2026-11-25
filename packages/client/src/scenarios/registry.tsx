@@ -8222,6 +8222,7 @@ interface VcsFixtureOptions {
   readonly slowSummaryReopen?: boolean;
   readonly notRepo?: boolean;
   readonly sessionCommits?: number | "unknown";
+  readonly partialCommits?: boolean;
   readonly gh?: "ok" | "absent";
 }
 
@@ -8249,7 +8250,7 @@ interface VcsFixtureOptions {
  * never exercised. The answer carries the **same** PR `gh` reports, which is the dogfooding case:
  * one row, marked with both sources.
  */
-function answerPluginHistory(mock: MockSessionTransport, sessionId: string, vendor: "claude" | "codex" = "claude"): void {
+function answerPluginHistory(mock: MockSessionTransport, sessionId: string, vendor: "claude" | "codex" = "claude", partial = false): void {
   const send = mock.send.bind(mock);
   (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
     send(command as never);
@@ -8276,7 +8277,7 @@ function answerPluginHistory(mock: MockSessionTransport, sessionId: string, vend
             }),
           },
         }],
-        hasMore: false,
+        hasMore: partial,
       } as never);
     }, 0);
   };
@@ -8426,7 +8427,7 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, options: boole
     behind: 1,
     commits,
     commitsTruncated: false,
-    ...(mine === undefined ? {} : { sessionCommits: mine, sessionCommitsComplete: true }),
+    ...(mine === undefined ? {} : { sessionCommits: mine, sessionCommitsComplete: !opts.partialCommits }),
     changes,
     changesTruncated: false,
   };
@@ -17178,6 +17179,7 @@ export const SCENARIOS: Scenario[] = [
   */
   ...([
     ["plugin-git-panel", "the section drawing this chat's commits and the branch behind them", { sessionCommits: 2, gh: "ok", vendor: "claude" }],
+    ["plugin-git-panel-partial", "a bounded search explained by a heading tooltip", { sessionCommits: 2, partialCommits: true, gh: "ok", vendor: "claude" }],
     ["plugin-git-panel-cache", "the last results while a Git read is still pending", { sessionCommits: 2, gh: "ok", vendor: "claude", slowSummaryReopen: true }],
     ["plugin-git-panel-no-commits", "a chat that has not committed: said in words, never claimed", { sessionCommits: 0, gh: "ok", vendor: "claude" }],
     ["plugin-git-panel-codex", "a Codex chat with native command evidence", { sessionCommits: 2, gh: "ok", vendor: "codex" }],
@@ -17192,7 +17194,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller, mock } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, `session-${options.vendor}`, summaryCardTranscript(), { vendor: options.vendor, model: options.vendor === "codex" ? "gpt-5.4" : "claude-sonnet-4" });
       answerVcs(mock, sessionId, options);
-      answerPluginHistory(mock, sessionId, options.vendor);
+      answerPluginHistory(mock, sessionId, options.vendor, "partialCommits" in options && options.partialCommits);
       // The plugin must be installed *and* enabled for its section to be offered: the roster marks
       // every bundled package `enabled: false` (the fresh-machine default), and the contribution is
       // only placed for an installed, enabled plugin at the session level.

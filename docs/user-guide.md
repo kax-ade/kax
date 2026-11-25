@@ -1836,8 +1836,12 @@ when selected. **Outputs** lists files the chat produced. For mirrored Codex cha
 title saved by Codex when available. When the chat's folder is a Git repository and the **Git** plugin is on (it comes
 with CADRE and is on by default; turn it off in the Store and the card has no git), the card has a
 **Git** section. It uses the same controls and theme as the rest
-of the card: one collapsible Git header, a branch summary, and flat labels for commits, changes and
-pull requests. Uncommitted changes show one row per file in the chat's checkout. Commits attributed
+of the card: a collapsible Git header, a branch summary, and aligned, collapsible headings for
+commits, changes and pull requests. Hover a section heading or focus its toggle to reveal the
+chevron. A `?` beside a Git heading explains any limits on the history that was searched.
+In the task panel and the chat list, overflow rows show three dots until hovered or focused.
+Both lists animate their folds, respecting reduced-motion settings.
+Uncommitted changes show one row per file in the chat's checkout. Commits attributed
 to the chat can come from another branch or linked worktree in the same repository. Click a commit
 or changed file to open its diff in Review; the refresh button beside
 the header updates the data. These work the same in Claude and Codex chats.

@@ -21,8 +21,8 @@ test("Git uses native sections and rows; its sandbox only supplies data", async 
   await expect(panel.locator("[data-panel-flat-section]")).toHaveCount(4);
   const prs = panel.locator("[data-panel-flat-section][data-summary-section$='.prs']");
   await expect(prs.getByRole("heading", { name: "Pull requests", exact: true })).toBeVisible();
-  await expect(prs.getByRole("button", { name: "Pull requests", exact: true })).toHaveCount(0);
-  expect(await prs.evaluate((node) => getComputedStyle(node).borderTopWidth)).toBe("0px");
+  await expect(prs.getByRole("button", { name: "Pull requests", exact: true })).toHaveAttribute("aria-expanded", "true");
+  expect(await prs.evaluate((node) => getComputedStyle(node).borderTopWidth)).toBe("1px");
   await expect(panel.locator("[data-panel-row^='change:']")).toHaveCount(5);
   const controller = section.locator("iframe");
   await expect(controller).toHaveAttribute("sandbox", "allow-scripts");
@@ -31,29 +31,54 @@ test("Git uses native sections and rows; its sandbox only supplies data", async 
   await page.screenshot({ path: "screenshots/plugin-git-native-panel.png" });
 });
 
-test("session commits lead, with overflow and folded branch history", async ({ page }) => {
-  const { panel } = await openPanel(page);
-  await expect(panel.getByRole("heading", { name: "Commits by this chat", exact: true })).toBeVisible();
+test("session commits show bounded-search help only when requested", async ({ page }, testInfo) => {
+  const { panel } = await openPanel(page, "plugin-git-panel-partial");
+  const heading = panel.getByRole("heading", { name: "Commits by this chat", exact: true });
+  await expect(heading).toBeVisible();
   const mine = panel.locator("[data-panel-row^='session:']");
   await expect(mine).toHaveCount(2);
   await expect(mine.nth(0)).toContainText("4f2a1c9");
   await expect(mine.nth(1)).toContainText("2d0a9f7");
-  const history = panel.getByRole("button", { name: "Branch history (6 commits)", exact: true });
-  await expect(history).toHaveAttribute("aria-expanded", "false");
-  await expect(panel.locator("[data-panel-row^='branch:']")).toHaveCount(0);
-  await history.click();
-  await expect(panel.locator("[data-panel-row^='branch:']")).toHaveCount(5);
-  await panel.locator("[data-summary-section$='.commits']").getByTestId("summary-more").click();
-  await expect(panel.locator("[data-panel-row^='branch:']")).toHaveCount(6);
+  const help = heading.locator("[data-panel-help]");
+  const tooltip = page.getByRole("tooltip").filter({ hasText: "The search was not exhaustive" });
+  await expect(panel.getByText(/The search was not exhaustive/)).toHaveCount(0);
+  await help.hover();
+  await expect(tooltip).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("task-panel-help.png"), animations: "disabled" });
+  await page.mouse.move(0, 0);
+  await expect(tooltip).toHaveCount(0);
+  await help.focus();
+  await expect(tooltip).toBeVisible();
+  const prs = panel.getByRole("heading", { name: "Pull requests", exact: true });
+  await expect(panel.getByText(/Only this session's recent history/)).toHaveCount(0);
+  await prs.locator("[data-panel-help]").hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: "Only this session's recent history" })).toBeVisible();
 });
 
-test("the Git group folds with one host control and its subsections stay flat", async ({ page }) => {
+test("the Git group and its aligned subsections share right-side chevrons and folds", async ({ page }) => {
   const { panel } = await openPanel(page);
   const group = panel.getByRole("button", { name: "Git", exact: true });
-  await group.click();
+  const chevron = group.locator("[data-disclosure-chevron]");
+  await expect(chevron).toHaveCSS("opacity", "0");
+  await group.hover();
+  await expect(chevron).toHaveCSS("opacity", "1");
+  const foldAnimations = () => group.evaluate((button) => {
+    const element = document.getElementById(button.getAttribute("aria-controls")!)!;
+    const frames: unknown[][] = [];
+    const original = element.animate.bind(element);
+    element.animate = (keyframes, options) => {
+      if (Array.isArray(keyframes)) frames.push(keyframes);
+      return original(keyframes, options);
+    };
+    (button as HTMLButtonElement).click();
+    return new Promise<unknown[][]>((resolve) => requestAnimationFrame(() => resolve(frames)));
+  });
+  expect(await foldAnimations()).toEqual([[expect.objectContaining({ height: expect.stringMatching(/^[1-9]/) }), expect.objectContaining({ height: "0px" })]]);
   await expect(panel.getByText("summary-git-width", { exact: true })).toHaveCount(0);
   await expect(panel.locator("[data-panel-row^='pr:']")).toHaveCount(0);
   await expect(group).toHaveAttribute("aria-expanded", "false");
+  await page.mouse.move(0, 0);
+  await expect(chevron).toHaveCSS("opacity", "0");
   await group.click();
   await expect(panel.getByText("summary-git-width", { exact: true })).toBeVisible();
   await expect(panel.locator("[data-panel-row^='pr:']")).toHaveCount(1);
@@ -61,16 +86,23 @@ test("the Git group folds with one host control and its subsections stay flat", 
   await expect(panel.getByRole("heading", { name: "Commits by this chat", exact: true })).toBeVisible();
   const offsets = await panel.locator("[data-panel-flat-section]").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().left));
   expect(new Set(offsets).size).toBe(1);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await foldAnimations()).toEqual([]);
+  await expect(panel.getByText("summary-git-width", { exact: true })).toHaveCount(0);
 });
 
-test("refresh keeps content and branch-history expansion in place", async ({ page }) => {
+test("refresh keeps content and subsection overflow in place", async ({ page }) => {
   const { panel } = await openPanel(page);
-  const history = panel.getByRole("button", { name: "Branch history (6 commits)", exact: true });
-  await history.click();
+  const more = panel.locator("[data-summary-section$='.changes']").getByTestId("summary-more");
+  await expect(more.locator("[data-reveal-more-rest]")).toBeVisible();
+  await expect(more.locator("[data-reveal-more-label]")).toBeHidden();
+  await more.hover();
+  await expect(more.locator("[data-reveal-more-label]")).toBeVisible();
+  await more.click();
   await panel.getByRole("button", { name: "Refresh git status" }).click();
   await expect(panel.getByText("summary-git-width", { exact: true })).toBeVisible();
-  await expect(history).toHaveAttribute("aria-expanded", "true");
-  await expect(panel.locator("[data-panel-row^='branch:']")).toHaveCount(5);
+  await expect(more).toHaveAttribute("aria-expanded", "true");
+  await expect(panel.locator("[data-panel-row^='change:']")).toHaveCount(7);
 });
 
 test("reopening shows cached Git rows before a slow read and replaces them with the fresh result", async ({ page }) => {
@@ -102,18 +134,14 @@ test("pull requests preserve their sources and open through a host link gesture"
 
 test("a chat with no commits states the earned absence", async ({ page }) => {
   const { panel } = await openPanel(page, "plugin-git-panel-no-commits");
-  await expect(panel.getByText("This chat has not committed on this branch", { exact: true })).toBeVisible();
+  await expect(panel.getByText("This chat has not made any commits in this repository", { exact: true })).toBeVisible();
   await expect(panel.locator("[data-panel-row^='session:']")).toHaveCount(0);
 });
 
-for (const vendor of ["claude", "codex"] as const) test(`${vendor} supports Git data, refresh, history, overflow and PR links`, async ({ page }) => {
+for (const vendor of ["claude", "codex"] as const) test(`${vendor} supports Git data, refresh, overflow and PR links`, async ({ page }) => {
   const { panel } = await openPanel(page, vendor === "codex" ? "plugin-git-panel-codex" : "plugin-git-panel");
   await expect(panel.locator("[data-panel-row^='session:']")).toHaveCount(2);
-  const history = panel.getByRole("button", { name: "Branch history (6 commits)", exact: true });
-  await history.click();
-  await expect(panel.locator("[data-panel-row^='branch:']")).toHaveCount(5);
   await panel.getByRole("button", { name: "Refresh git status" }).click();
-  await expect(history).toHaveAttribute("aria-expanded", "true");
   await panel.locator("[data-summary-section$='.changes']").getByTestId("summary-more").click();
   await expect(panel.locator("[data-panel-row^='change:']")).toHaveCount(7);
   const pr = panel.locator("[data-panel-row^='pr:']").first();

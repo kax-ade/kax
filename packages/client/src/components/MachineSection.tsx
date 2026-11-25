@@ -1,5 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, Loader2 } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import { DisclosureBody } from "./ui/DisclosureBody.js";
+import { DisclosureChevron } from "./ui/ListDisclosure.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { useSessionState } from "../react/context.js";
@@ -208,7 +210,7 @@ export function MachineSection({
           which at 12px only made them look washed out. */}
       <h3
         ref={rowRef}
-        className={`${SECTION_LABEL} group flex items-center gap-1.5 px-2 py-1`}
+        className={`${SECTION_LABEL} group group/disclosure flex items-center gap-1.5 px-2 py-1`}
         /*
           **The one liveness claim left on the row**, and it is here because the category above it
           cannot make it. A machine the roster never described (`known: false`) sits under OFFLINE
@@ -331,11 +333,7 @@ export function MachineSection({
           className={`shrink-0 rounded p-0.5 hover:bg-accent hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
           onClick={toggle}
         >
-          {collapsed ? (
-            <ChevronRight className="h-3 w-3" aria-hidden />
-          ) : (
-            <ChevronDown className="h-3 w-3" aria-hidden />
-          )}
+          <DisclosureChevron open={!collapsed} />
         </button></Tooltip>
         {/* The gap that separates identity from state. `aria-hidden` and empty: it is layout, and a
             screen reader announcing a blank element between the name and the count would be reading
@@ -394,7 +392,7 @@ export function MachineSection({
       {/* Unmounted rather than hidden while collapsed: these rows carry per-session subscriptions and
           a hidden list that still re-renders on every transcript event is the cost a fold exists to
           avoid. */}
-      {collapsed ? null : <ul>{children}</ul>}
+      <DisclosureBody open={!collapsed} as="ul">{children}</DisclosureBody>
     </div>
   );
 }

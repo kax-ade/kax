@@ -1,12 +1,13 @@
-import { useState } from "react";
-import { Circle, CircleCheck, CircleDot, CircleX, ExternalLink, FileDiff, GitBranch, GitCommitHorizontal, Hash, RefreshCw } from "lucide-react";
+import { useId, useState } from "react";
+import { Circle, CircleCheck, CircleDot, CircleHelp, CircleX, ExternalLink, FileDiff, GitBranch, GitCommitHorizontal, Hash, RefreshCw } from "lucide-react";
 import type { PluginPanelDocumentMsg, PluginPanelRow, PluginPanelSection } from "@cadre/protocol/plugin-panel";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { usePlatform } from "../../platform/context.js";
 import { cn } from "../../lib/utils.js";
 import { buttonVariants } from "../ui/button.js";
 import { FOCUS_RING } from "../ui/focus.js";
-import { Overflow, Row, Section, SectionGroup } from "./SectionKit.js";
+import { Overflow, Row, Section, SectionGroup, SectionHeading } from "./SectionKit.js";
+import { DisclosureBody } from "../ui/DisclosureBody.js";
 import { Tooltip } from "../ui/tooltip.js";
 
 const ICONS = {
@@ -82,16 +83,22 @@ export function PluginPanelContent({ document, namespace, onAction }: {
   const badge = (value: PluginPanelSection["badge"]) => value === undefined ? null : (
     <span data-panel-badge className="tabular-nums text-2xs">{text(value)}</span>
   );
+  const help = (value: PluginPanelSection["help"]) => value === undefined ? null : (
+    <Tooltip label={text(value)} anchorClassName="shrink-0" dismissOnPointerLeave>
+      <button type="button" data-panel-help="" aria-label={text(value)} className={cn("grid size-5 place-items-center rounded-sm hover:text-foreground", FOCUS_RING)}>
+        <CircleHelp className="size-3.5" aria-hidden />
+      </button>
+    </Tooltip>
+  );
   const section = (block: PluginPanelSection, group?: string, flat = false) => {
     // Block IDs are slugs with no `.` (`blockId` in the schema), so this join cannot collide.
     const id = `${namespace}.sections.${group === undefined ? "" : `${group}.`}${block.id}`;
-    if (flat) return <section key={block.id} data-summary-section={id} data-panel-flat-section aria-label={text(block.title)} className="pb-1.5">
-      {block.heading === "hidden" ? null : <h4 className="flex items-baseline gap-2 px-1 pb-0.5 pt-2 text-2xs font-medium text-muted-foreground">{text(block.title)}{badge(block.badge)}{refresh(block.refresh)}</h4>}
-      {block.heading === "hidden" && block.refresh !== undefined ? <div className="flex px-1">{refresh(block.refresh)}</div> : null}
+    if (block.heading === "hidden") return <section key={block.id} data-summary-section={id} data-panel-flat-section={flat ? "" : undefined} aria-label={text(block.title)} className="pb-1.5">
+      {block.refresh !== undefined ? <div className="flex px-1">{refresh(block.refresh)}</div> : null}
       {body(block)}
     </section>;
-    const aside = block.badge === undefined ? refresh(block.refresh) : <>{badge(block.badge)}{refresh(block.refresh)}</>;
-    return <Section key={block.id} id={id} title={text(block.title)} aside={aside}>{body(block)}</Section>;
+    const aside = <>{badge(block.badge)}{help(block.help)}{refresh(block.refresh)}</>;
+    return <Section key={block.id} id={id} title={text(block.title)} flat={flat} aside={aside}>{body(block)}</Section>;
   };
   return <div data-cadre-native-panel className="contents">{document.blocks.map((block) => block.kind === "section" ? section(block) : (
     <SectionGroup key={block.id} id={`${namespace}.groups.${block.id}`} title={text(block.title)} aside={refresh(block.refresh)}>{block.sections.map((child) => section(child, block.id, block.layout === "flat"))}</SectionGroup>
@@ -104,8 +111,9 @@ function httpUrl(value: string): string | undefined {
 
 function PanelDisclosure({ title, rows, render }: { title: string; rows: PluginPanelRow[]; render: (row: PluginPanelRow) => React.ReactNode }) {
   const [open, setOpen] = useState(false);
+  const id = useId();
   return <>
-    <button type="button" data-panel-disclosure aria-expanded={open} onClick={() => setOpen((was) => !was)} className={cn("mt-0.5 rounded-sm px-1 text-xs text-muted-foreground hover:text-foreground", FOCUS_RING)}>{title}</button>
-    {open ? <Overflow items={rows} render={render} /> : null}
+    <SectionHeading title={title} nested open={open} bodyId={id} toggle={() => setOpen((was) => !was)} />
+    <DisclosureBody open={open} id={id}><Overflow items={rows} render={render} /></DisclosureBody>
   </>;
 }
