@@ -59,13 +59,14 @@ const MAX_WIDTH_PX = 288;
 export function Tooltip({
   label,
   render,
-  maxWidth = MAX_WIDTH_PX,
+  maxWidth,
   side = "top",
   className,
   anchorClassName,
   dismissOnPointerLeave = false,
   hoverOnly = false,
   interactive = false,
+  matchAnchorWidth = false,
   children,
 }: {
   /** The visible text. Callers pass an existing catalog value; this adds no strings of its own. */
@@ -96,6 +97,8 @@ export function Tooltip({
   hoverOnly?: boolean;
   /** Keep a rich disclosure open while the pointer enters it, allowing selection and copy. */
   interactive?: boolean;
+  /** Size a rich disclosure to its trigger's width, useful for previews that mirror a chat column. */
+  matchAnchorWidth?: boolean;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -132,12 +135,15 @@ export function Tooltip({
       offset(GAP_PX),
       flip({ padding: EDGE_PX }),
       shift({ padding: EDGE_PX }),
-      // Shrink to fit the text, but never past what the window can show: on a narrow pane the label
-      // wraps rather than running off the edge.
+      // Match the anchor for wide previews; size ordinary labels to their contents. Both stay
+      // within the available viewport width.
       size({
         padding: EDGE_PX,
-        apply({ availableWidth, elements }) {
-          elements.floating.style.maxWidth = `${Math.max(0, Math.min(maxWidth, availableWidth))}px`;
+        apply({ availableWidth, elements, rects }) {
+          const limit = maxWidth ?? (matchAnchorWidth ? rects.reference.width : MAX_WIDTH_PX);
+          const width = Math.max(0, Math.min(limit, availableWidth));
+          elements.floating.style.maxWidth = `${width}px`;
+          elements.floating.style.width = matchAnchorWidth ? `${Math.min(width, rects.reference.width)}px` : "";
         },
       }),
     ],

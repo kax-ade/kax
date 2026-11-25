@@ -65,7 +65,9 @@ test.describe.serial("turn diffs", () => {
     await expect(pane.locator("[data-review-file]")).toHaveCount(1);
   });
 
-  test("an edited-file row previews its numbered diff on hover", async ({ page }) => {
+  for (const width of [1920, 880]) test(`an edited-file preview matches the chat width at ${width}px`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.emulateMedia({ reducedMotion: "reduce" });
     await gotoScenario(page, "buddy-turn-edits-card-dark");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
@@ -73,6 +75,14 @@ test.describe.serial("turn diffs", () => {
     await row.hover();
     const preview = page.locator("[data-tooltip-rich] [data-diff-block]");
     await expect(preview).toBeVisible();
+    const surface = page.locator('[data-tooltip-rich][data-state="open"]');
+    await expect(surface).toBeVisible();
+    const rowBox = (await row.boundingBox())!;
+    const surfaceBox = (await surface.boundingBox())!;
+    expect(Math.abs(surfaceBox.width - rowBox.width)).toBeLessThan(2);
+    expect(Math.abs(surfaceBox.x - rowBox.x)).toBeLessThan(2);
+    expect(surfaceBox.x).toBeGreaterThanOrEqual(0);
+    expect(surfaceBox.x + surfaceBox.width).toBeLessThanOrEqual(width);
     const previewBox = await preview.boundingBox();
     expect(previewBox).not.toBeNull();
     await page.mouse.move(previewBox!.x + 12, previewBox!.y + 12, { steps: 12 });
@@ -80,6 +90,7 @@ test.describe.serial("turn diffs", () => {
     await expect(page.locator("[data-tooltip-rich]")).toBeVisible();
     await expect(preview.locator("[data-diff-line]").first()).toBeVisible();
     await expect(preview.locator("[data-diff-line] .tabular-nums").first()).toHaveText(/\d/);
+    await page.screenshot({ path: testInfo.outputPath("file-preview.png"), animations: "disabled" });
 
     await page.mouse.move(0, 0);
     await expect(preview).toHaveCount(0);

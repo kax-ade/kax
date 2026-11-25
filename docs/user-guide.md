@@ -1417,7 +1417,8 @@ turns after a gap of more than an hour, or the first of a new day, are marked.
 
 A turn that changed files ends with an **Edited N files** card. It shows the lines added and removed
 in the turn, and the same counts for each file. **Review** opens the turn's changes in the right
-panel as a diff, one file after another. Click a file in the card to open the diff at that file.
+panel as a diff, one file after another. Hover a file in the card for a chat-width diff preview,
+or click it to open the diff at that file.
 
 The card counts and lists the files in the chat's **workspace**: its folder, plus every worktree of
 its project. Each path is shown from the top of its own checkout. When all of a turn's files are in
