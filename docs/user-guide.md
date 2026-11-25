@@ -1438,8 +1438,11 @@ and files the checkout's version control ignores (build output, a `.gitignore`d 
 folded **N other files** row, marked **temp** or **ignored** where that applies. A file is not
 folded just because its name starts with a dot: `.github/` is real work. The Changes tab still shows
 every file. The
-menu at the top of the Changes tab switches to an earlier turn, or to every change the session has
-made. An edit in the chat shows the same thing for one change: open its line to see the change as a
+menu at the top of the Changes tab switches between the last edited turn, earlier turns, and the
+whole chat. In a Git checkout it also offers uncommitted, unstaged, and staged changes, recent
+commits, and a branch comparison. The **Branch** view lets you search for either side of the
+comparison without switching the checkout. An edit in the chat shows the same thing for one change:
+open its line to see the change as a
 small diff, or use the panel button on the line to open just that change in the Changes tab. The
 counts add up each edit the agent made, in order, so a line edited twice in one turn
 counts twice. Anyone who can read the chat can see these diffs, including a viewer of a shared

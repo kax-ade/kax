@@ -8420,6 +8420,8 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, options: boole
     repoName: "gear-cadre",
     root: "C:/work/cadre",
     branch: "summary-git-width",
+    comparisonRefs: ["refs/heads/summary-git-width", "refs/remotes/origin/main", "refs/heads/main", "refs/heads/other-topic"],
+    comparisonBase: "refs/heads/main",
     isWorktree: true,
     mainRoot: "C:/work/gear-cadre",
     upstream: "origin/main",
@@ -8475,10 +8477,10 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, options: boole
               },
             ];
           })()
-        : (() => {
+        : target.startsWith("worktree:") ? (() => {
             const named = changes.find((change) => `worktree:${change.path}` === target) ?? changes[0]!;
             return [{ ...named, patch: patch.replace("GitSections.tsx", named.path.split("/").at(-1) ?? named.path) }];
-          })();
+          })() : [{ ...changes[0]!, path: target.startsWith("branch:") ? "branch-comparison.ts" : target.split(":")[0] + ".ts", patch }];
       setTimeout(() => {
         mock.emit({ type: "vcs.diff.result", requestId: command.requestId, machineId: command.machineId, sessionId, target, files } as never);
       }, 0);
@@ -17387,10 +17389,9 @@ export const SCENARIOS: Scenario[] = [
     id: "buddy-review-scope-menu",
     title: "Buddy - the Review tab's scope menu",
     description:
-      "The scope menu open: every turn that edited files, newest first with its prompt and totals, then "
-      + "the whole session.",
+      "The Changes menu, with transcript turns, working tree scopes, commits and branch comparison.",
     render() {
-      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", edits: true, openReview: { openScopeMenu: true } });
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", edits: true, vcs: true, openReview: { openScopeMenu: true } });
     },
   },
   {

@@ -30,6 +30,8 @@ export interface RepoView {
   readonly repoName: string;
   readonly root: string;
   readonly branch: string;
+  readonly comparisonRefs?: readonly string[] | undefined;
+  readonly comparisonBase?: string | undefined;
   readonly detachedSha?: string | undefined;
   readonly isWorktree: boolean;
   readonly mainRoot?: string | undefined;
@@ -59,6 +61,8 @@ export function repoSummary(result: VcsSummaryResultMsg): RepoView | undefined {
     repoName: repo.repoName,
     root: repo.root,
     branch: repo.branch,
+    comparisonRefs: repo.comparisonRefs,
+    comparisonBase: repo.comparisonBase,
     ...(repo.detachedSha === undefined ? {} : { detachedSha: repo.detachedSha }),
     isWorktree: repo.isWorktree,
     ...(repo.mainRoot === undefined ? {} : { mainRoot: repo.mainRoot }),

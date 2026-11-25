@@ -209,7 +209,7 @@ describe("where the turn's files lie", () => {
     expect(card.querySelector("[data-turn-edits-outside-toggle]")).toBeNull();
   });
 
-  it("strips a worktree's prefix and shows its name and branch only on focus", () => {
+  it("uses the worktree's branch in the preview and keeps the checkout name in the tooltip", () => {
     mount(turn(edit("e1", "/repo/.claude/worktrees/fix-a/crates/x.rs", "a", "b"), edit("e2", "/repo/.claude/worktrees/fix-a/README.md", "a", "b")), false, WORKTREES);
     const card = cards()[0]!;
     expect(rows(card)).toEqual(["crates/x.rs", "README.md"]);
@@ -220,6 +220,15 @@ describe("where the turn's files lie", () => {
     expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("fix-a");
     if (BUNDLED_MANIFESTS.length) expect(document.querySelector("[data-checkout-branch]")?.textContent).toBe("Branch: b");
     expect(card.querySelector("[data-turn-edits-group]")).toBeNull();
+    fireEvent.blur(badge);
+    act(() => card.querySelector<HTMLElement>("[data-turn-edits-file]")!.focus());
+    if (BUNDLED_MANIFESTS.length) {
+      const previewBadge = document.querySelector("[data-checkout-preview] [data-turn-edits-checkout]");
+      expect(previewBadge?.getAttribute("data-turn-edits-checkout")).toBe("worktree");
+      expect(previewBadge?.textContent).toBe("b");
+      act(() => (previewBadge as HTMLElement).focus());
+      expect(previewBadge?.closest("[data-tooltip-anchor]")?.getAttribute("data-tooltip-label")).toBe("Worktree: fix-a");
+    }
   });
 
   it("uses a branch icon in the primary checkout when Git is enabled", () => {

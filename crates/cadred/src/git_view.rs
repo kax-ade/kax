@@ -517,8 +517,20 @@ impl GitView {
         };
 
         // Let both runners finish even if one fails, so each reaps its own child process.
-        let (commits_result, changes_result) =
-            tokio::join!(self.commits(at_root), self.changes(at_root));
+        let (commits_result, changes_result, comparison_refs) = tokio::join!(
+            self.commits(at_root),
+            self.changes(at_root),
+            self.comparison_refs(at_root)
+        );
+        let comparison_base = comparison_refs
+            .as_ref()
+            .and_then(|refs| {
+                refs.iter()
+                    .find(|r| r.as_str() == "refs/remotes/origin/HEAD")
+                    .or_else(|| refs.iter().find(|r| r.as_str() == "refs/heads/main"))
+                    .or_else(|| refs.iter().find(|r| r.as_str() == "refs/heads/master"))
+            })
+            .cloned();
         let (commits, commits_truncated) = commits_result?;
         let (changes, changes_truncated) = changes_result?;
         // A bounded transcript read or an unresolved commit leaves the answer partial.
@@ -536,6 +548,8 @@ impl GitView {
             ahead,
             behind,
             branch,
+            comparison_refs,
+            comparison_base,
             changes,
             changes_truncated: changes_truncated.then_some(true),
             commits,
@@ -547,6 +561,29 @@ impl GitView {
             root: root.to_owned(),
             upstream,
         })))
+    }
+
+    async fn comparison_refs(&self, root: &Path) -> Option<Vec<String>> {
+        let out = self
+            .checked(
+                root,
+                &[
+                    "for-each-ref",
+                    "--count=300",
+                    "--sort=-committerdate",
+                    "--format=%(refname)",
+                    "refs/heads",
+                    "refs/remotes",
+                ],
+            )
+            .await
+            .ok()?;
+        Some(
+            out.lines()
+                .filter(|name| valid_comparison_ref(name))
+                .map(str::to_owned)
+                .collect(),
+        )
     }
 
     /// The newest [`VCS_COMMIT_LIMIT`] commits, newest first, and whether the cap cut rows.
@@ -763,7 +800,146 @@ impl GitView {
         match target {
             Target::Worktree(path) => self.diff_worktree(at_root, path, budget).await,
             Target::Commit(sha) => self.diff_commit(at_root, sha, budget, offset).await,
+            Target::Checkout(mode) => {
+                let base = if *mode == CheckoutDiff::All && self.head_is_unborn(at_root).await? {
+                    self.empty_tree(at_root).await?
+                } else {
+                    "HEAD".to_owned()
+                };
+                let revisions = match mode {
+                    CheckoutDiff::All => vec![base.as_str()],
+                    CheckoutDiff::Staged => vec!["--cached"],
+                    CheckoutDiff::Unstaged => vec![],
+                };
+                self.diff_range(
+                    at_root,
+                    &revisions,
+                    *mode != CheckoutDiff::Staged,
+                    budget,
+                    offset,
+                )
+                .await
+            }
+            Target::Branch(base, head) => {
+                let base = self.comparison_oid(at_root, base).await?;
+                let head = self.comparison_oid(at_root, head).await?;
+                let range = format!("{base}...{head}");
+                self.diff_range(at_root, &[&range], false, budget, offset)
+                    .await
+            }
         }
+    }
+
+    async fn comparison_oid(&self, root: &Path, name: &str) -> Result<String, Failed> {
+        let commit = format!("{name}^{{commit}}");
+        let oid = self
+            .checked(
+                root,
+                &["rev-parse", "--verify", "--end-of-options", &commit],
+            )
+            .await?;
+        validate_sha(oid.trim()).map_err(Failed)
+    }
+
+    async fn diff_range(
+        &self,
+        root: &Path,
+        revisions: &[&str],
+        include_untracked: bool,
+        budget: usize,
+        offset: usize,
+    ) -> Result<(Vec<VcsDiffFile>, bool, usize, usize), Failed> {
+        let args = |format| {
+            let mut args = vec![
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--find-renames",
+                format,
+                "-z",
+            ];
+            args.extend_from_slice(revisions);
+            args.push("--");
+            args
+        };
+        let (listing, counts) = tokio::try_join!(
+            async { self.checked(root, &args("--name-status")).await },
+            async { self.checked(root, &args("--numstat")).await },
+        )?;
+        let mut files = parse_name_status_z(&listing);
+        let counts = parse_numstat_z(&counts);
+        let mut mixed_paths = false;
+        if include_untracked {
+            let untracked = self
+                .checked(root, &["ls-files", "--others", "--exclude-standard", "-z"])
+                .await?;
+            // After `git rm --cached`, a path can be both a tracked deletion and an untracked
+            // file. Keep one row per path and disclose that this view omits the untracked half.
+            let tracked: std::collections::HashSet<_> =
+                files.iter().map(|(path, _, _)| path.as_str()).collect();
+            let additions = untracked
+                .split_terminator('\0')
+                .filter(|name| !name.is_empty())
+                .filter_map(|name| {
+                    if tracked.contains(name) {
+                        mixed_paths = true;
+                        None
+                    } else {
+                        Some((name.to_owned(), VcsChangeStatus::Untracked, None))
+                    }
+                })
+                .collect::<Vec<_>>();
+            files.extend(additions);
+        }
+        let total = files.len();
+        let mut left = budget;
+        let mut omitted = 0;
+        let mut result = Vec::new();
+        for (path, status, old_path) in files.into_iter().skip(offset).take(VCS_DIFF_FILE_LIMIT) {
+            let untracked = status == VcsChangeStatus::Untracked;
+            let readable =
+                !untracked || validate_path(&path).is_ok() && path_is_inside(root, &path);
+            let counts = if untracked && readable && left > 0 {
+                self.untracked_probe(root, &path).await
+            } else {
+                counts_for(&counts, &[], &path)
+            };
+            let binary = counts.is_some_and(Counts::binary);
+            let patch = if binary {
+                String::new()
+            } else if left == 0 || !readable {
+                omitted += 1;
+                String::new()
+            } else if untracked {
+                self.untracked_patch(root, &path).await.unwrap_or_default()
+            } else {
+                let literal = literal_pathspec(&path);
+                let old = old_path.as_deref().map(literal_pathspec);
+                let mut args = args("--patch");
+                args.push(&literal);
+                if let Some(old) = &old {
+                    args.push(old);
+                }
+                self.checked(root, &args).await?
+            };
+            let file = VcsDiffFile {
+                added: counts.and_then(|counts| counts.added),
+                removed: counts.and_then(|counts| counts.removed),
+                binary: binary.then_some(true),
+                old_path,
+                patch,
+                path,
+                status,
+            };
+            let (mut bounded, _, cut) = cap_patch(vec![file], left);
+            let file = bounded.pop().expect("one file");
+            omitted += cut;
+            left -= file.patch.len();
+            result.push(file);
+        }
+        let truncated = mixed_paths || offset.saturating_add(result.len()) < total || omitted > 0;
+        Ok((result, truncated, omitted, total))
     }
 
     /// One file's uncommitted changes.
@@ -1052,7 +1228,7 @@ impl GitView {
     /// `1` means the two files differ, which is what every call here is asking about; `> 1` is where
     /// git puts a real failure. Both operands follow `--`, so neither is read as an option.
     async fn no_index(&self, root: &Path, args: &[&str]) -> Option<RunResult> {
-        let mut argv = vec!["diff", "--no-index"];
+        let mut argv = vec!["diff", "--no-index", "--no-ext-diff", "--no-textconv"];
         argv.extend_from_slice(args);
         let result = self.git(root, &argv).await.ok()?;
         (result.code <= 1).then_some(result)
@@ -1340,6 +1516,30 @@ pub enum Target {
     Worktree(String),
     /// `commit:<sha>` — every file that commit touched.
     Commit(String),
+    Checkout(CheckoutDiff),
+    Branch(String, String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckoutDiff {
+    All,
+    Staged,
+    Unstaged,
+}
+
+/// Accept only complete branch refs (or HEAD), never revision syntax or arbitrary paths.
+fn valid_comparison_ref(name: &str) -> bool {
+    name == "HEAD"
+        || name.len() <= 255
+            && (name.starts_with("refs/heads/") || name.starts_with("refs/remotes/"))
+            && !name.contains("..")
+            && name
+                .split('/')
+                .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+            && !name.ends_with('.')
+            && !name
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || "~^:?*[\\".contains(c) || c == '@')
 }
 
 /// Parse and validate a `vcs.diff` target.
@@ -1370,6 +1570,16 @@ pub fn parse_target(raw: &str) -> Result<Target, String> {
     match kind {
         "worktree" => validate_path(value).map(Target::Worktree),
         "commit" => validate_sha(value).map(Target::Commit),
+        "uncommitted" if value.is_empty() => Ok(Target::Checkout(CheckoutDiff::All)),
+        "staged" if value.is_empty() => Ok(Target::Checkout(CheckoutDiff::Staged)),
+        "unstaged" if value.is_empty() => Ok(Target::Checkout(CheckoutDiff::Unstaged)),
+        "branch" => {
+            let (base, head) = value
+                .split_once(':')
+                .filter(|(base, head)| valid_comparison_ref(base) && valid_comparison_ref(head))
+                .ok_or_else(|| "a branch diff requires two branch refs or HEAD".to_owned())?;
+            Ok(Target::Branch(base.to_owned(), head.to_owned()))
+        }
         other => Err(format!(
             "unknown diff target kind `{other}`; expected `worktree` or `commit`"
         )),
@@ -2701,6 +2911,105 @@ mod tests {
         GitView::new()
             .diff(&diff_cmd(target), Some(dir.display().to_string()))
             .await
+    }
+
+    #[tokio::test]
+    async fn changes_scopes_compare_the_right_git_trees() {
+        if !git_available() {
+            return;
+        }
+        let dir = repo("changes-scopes");
+        let root = dir.path();
+        std::fs::write(root.join("tracked.txt"), "on main\n").unwrap();
+        git(root, &["add", "tracked.txt"]);
+        git(root, &["commit", "-m", "main change"]);
+        git(root, &["switch", "-c", "review/topic"]);
+        std::fs::write(root.join("tracked.txt"), "on branch\n").unwrap();
+        git(root, &["add", "tracked.txt"]);
+        git(root, &["commit", "-m", "branch change"]);
+        std::fs::write(root.join("tracked.txt"), "in index\n").unwrap();
+        git(root, &["add", "tracked.txt"]);
+        std::fs::write(root.join("tracked.txt"), "in checkout\n").unwrap();
+        std::fs::write(root.join("new.txt"), "untracked\n").unwrap();
+        let summary = summary_of(root).await;
+        assert_eq!(summary.comparison_base.as_deref(), Some("refs/heads/main"));
+        assert!(summary
+            .comparison_refs
+            .unwrap()
+            .contains(&"refs/heads/review/topic".to_owned()));
+
+        for (target, before, after, untracked) in [
+            ("uncommitted:", "on branch", "in checkout", true),
+            ("unstaged:", "in index", "in checkout", true),
+            ("staged:", "on branch", "in index", false),
+            (
+                "branch:refs/heads/main:refs/heads/review/topic",
+                "on main",
+                "on branch",
+                false,
+            ),
+        ] {
+            let result = diff_of(root, target).await;
+            assert!(result.error.is_none(), "{target}: {result:?}");
+            let file = result
+                .files
+                .iter()
+                .find(|file| file.path == "tracked.txt")
+                .unwrap();
+            assert!(
+                file.patch.contains(&format!("-{before}")),
+                "{target}: {}",
+                file.patch
+            );
+            assert!(
+                file.patch.contains(&format!("+{after}")),
+                "{target}: {}",
+                file.patch
+            );
+            assert_eq!((file.added, file.removed), (Some(1), Some(1)));
+            assert_eq!(
+                result
+                    .files
+                    .iter()
+                    .any(|file| file.path == "new.txt" && file.patch.contains("+untracked")),
+                untracked
+            );
+        }
+        assert_eq!(
+            git(root, &["branch", "--show-current"]).trim(),
+            "review/topic"
+        );
+    }
+
+    #[test]
+    fn comparison_targets_accept_only_branch_refs_or_head() {
+        assert!(parse_target("branch:refs/remotes/origin/main:HEAD").is_ok());
+        for raw in [
+            "branch:main:HEAD",
+            "branch:refs/heads/main~1:HEAD",
+            "branch:refs/tags/v1:HEAD",
+            "branch:refs/heads/main:refs/heads/a:b",
+            "staged:some/path",
+        ] {
+            assert!(parse_target(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cached_removal_that_left_the_file_has_no_duplicate_row() {
+        if !git_available() {
+            return;
+        }
+        let dir = repo("removed-from-index");
+        git(dir.path(), &["rm", "--cached", "tracked.txt"]);
+        let all = diff_of(dir.path(), "uncommitted:").await;
+        assert!(all.error.is_none(), "{all:?}");
+        assert_eq!(all.files.len(), 1);
+        assert_eq!(all.files[0].status, VcsChangeStatus::Deleted);
+        assert_eq!(all.truncated, Some(true));
+        let unstaged = diff_of(dir.path(), "unstaged:").await;
+        assert_eq!(unstaged.files.len(), 1);
+        assert_eq!(unstaged.files[0].status, VcsChangeStatus::Untracked);
     }
 
     /// {@link diff_of} with a caller-declared byte budget — the plugin bridge's case.

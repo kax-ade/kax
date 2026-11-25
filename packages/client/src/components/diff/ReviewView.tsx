@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, ChevronRight, GitBranch, Search } from "lucide-react";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
@@ -11,7 +11,13 @@ import {
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuLabel,
 } from "../ui/dropdown-menu.js";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.js";
+import { relativeTime } from "../session-list.js";
 import {
   aggregateEdits,
   displayPath,
@@ -24,7 +30,7 @@ import { setReviewTarget, useReviewTarget, type ReviewScope } from "../../diff/r
 import { DiffBlock } from "./DiffBlock.js";
 import { DiffCounts } from "./DiffCounts.js";
 import { useSessionEdits } from "./useSessionEdits.js";
-import { useGitDiff } from "../git/useGitView.js";
+import { useGitDiff, useGitSummary } from "../git/useGitView.js";
 import { diffToFileDiffs, VCS_COMMIT_PREFIX, VCS_WORKTREE_PREFIX } from "../git/gitModel.js";
 import { CommandPreviewView } from "./CommandPreview.js";
 import { DisclosureBody } from "../ui/DisclosureBody.js";
@@ -87,6 +93,10 @@ function ReviewFilesView({ sessionId }: { sessionId: string }) {
   const known = useSessionState((s) => s.sessions.has(sessionId));
   const cwd = useSessionState((s) => s.sessions.get(sessionId)?.cwd);
   const edits = useSessionEdits(sessionId);
+  const target = useReviewTarget(sessionId);
+  const gitTarget = target.scope.kind === "diff" ? target.scope.target : "";
+  const [menuOpened, setMenuOpened] = useState(false);
+  const gitSummary = useGitSummary(sessionId, known && (menuOpened || gitTarget !== "") && typeof controller.readVcsSummary === "function").state;
   // Subscribed for as long as the tab is open, as `SessionPanel` is: a Review restored or kept open
   // without its chat would otherwise show a transcript nobody is receiving. Counted by the
   // controller, so the chat and the Review attaching together is one subscription.
@@ -95,14 +105,7 @@ function ReviewFilesView({ sessionId }: { sessionId: string }) {
     controller.attach(sessionId);
     return () => controller.detach(sessionId);
   }, [controller, sessionId, known]);
-  const target = useReviewTarget(sessionId);
-  /*
-    A git scope reads the daemon instead of the transcript (#1063). The hook is called on every render
-    (rules of hooks) with an empty target when the tab is showing edits, and `enabled` keeps it from
-    asking: a session whose Review tab is open on a turn must make no `git` call at all.
-  */
-  const gitTarget = target.scope.kind === "diff" ? target.scope.target : "";
-  const git = useGitDiff(sessionId, gitTarget, gitTarget !== "");
+  const git = useGitDiff(sessionId, gitTarget, gitTarget !== "", target.nonce);
   const resolved = resolveScope(edits, target.scope);
   const value = resolved.value;
   // The daemon's answer when it has one; the resolved (empty) list while it is still coming, so the
@@ -137,12 +140,16 @@ function ReviewFilesView({ sessionId }: { sessionId: string }) {
   }, [target.path, target.nonce, value]);
 
   const scopeLabel = (() => {
+    if (target.scope.kind === "last") return t("session.review.lastTurn");
     if (value === "session") return t("session.review.wholeSession");
     if (value.startsWith("tool:")) return t("session.review.toolCall");
     // A git target, said in words: `worktree:src/app.ts` is the file's uncommitted changes;
     // `commit:<sha>` is that commit's own message, which the answer carries.
-    if (gitTarget.startsWith(VCS_WORKTREE_PREFIX)) return t("session.review.uncommitted");
-    if (gitTarget.startsWith(VCS_COMMIT_PREFIX)) return t("session.review.commit");
+    if (gitTarget === "uncommitted:" || gitTarget.startsWith(VCS_WORKTREE_PREFIX)) return t("session.review.uncommitted");
+    if (gitTarget === "staged:") return t("session.review.staged");
+    if (gitTarget === "unstaged:") return t("session.review.unstaged");
+    if (gitTarget.startsWith(VCS_COMMIT_PREFIX)) return t("session.review.committed");
+    if (gitTarget.startsWith("branch:")) return t("session.review.branch");
     const key = value.slice("turn:".length);
     if (key === lastKey) return t("session.review.lastTurn");
     const turn = edits.turns.find((x) => x.key === key);
@@ -150,48 +157,94 @@ function ReviewFilesView({ sessionId }: { sessionId: string }) {
   })();
 
   const choose = (next: string) => {
-    if (next === "session") setReviewTarget(sessionId, { scope: { kind: "session" } });
+    if (next === "last") setReviewTarget(sessionId, { scope: { kind: "last" } });
+    else if (next === "session") setReviewTarget(sessionId, { scope: { kind: "session" } });
     else if (next.startsWith("turn:")) setReviewTarget(sessionId, { scope: { kind: "turn", key: next.slice(5) } });
+    else if (next.startsWith("diff:")) setReviewTarget(sessionId, { scope: { kind: "diff", target: next.slice(5) } });
   };
+  const turns = [...edits.turns].reverse();
+  const repo = gitSummary.repo;
+  const refs = repo?.comparisonRefs;
+  const current = repo?.branch ? "refs/heads/" + repo.branch : "HEAD";
+  const head = refs?.includes(current) ? current : "HEAD";
+  const defaultBranch = ["branch", repo?.comparisonBase ?? refs?.find((ref) => ref !== head) ?? "HEAD", head].join(":");
+  const comparison = gitTarget.startsWith("branch:") ? gitTarget.split(":") : undefined;
+  const commits = [...new Map([...(repo?.commits ?? []), ...(repo?.sessionCommits ?? [])].map((commit) => [commit.sha, commit])).values()]
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const selected = comparison ? "diff:branch"
+    : target.scope.kind === "last" || (lastKey !== undefined && value === "turn:" + lastKey) ? "last" : value;
+  const branchChoice = comparison === undefined ? "diff:" + defaultBranch : "diff:branch";
+  const branchBase = comparison?.[1];
+  const branchHead = comparison?.[2];
+  const compare = (base: string, headRef: string) => choose("diff:" + ["branch", base, headRef].join(":"));
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-review-view={sessionId}>
-      <div className="flex shrink-0 items-center gap-2 border-b border-divider px-3 py-1.5 text-xs">
-        {gitTarget === "" ? (
-        <DropdownMenu>
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-divider px-3 py-1.5 text-xs">
+        <div className="inline-flex shrink-0 items-center gap-1 rounded-full border border-divider p-0.5 pr-2">
+        <DropdownMenu onOpenChange={(open) => { if (open) setMenuOpened(true); }}>
           <DropdownMenuTrigger
             aria-label={t("session.review.scopeAria")}
-            className={cn("inline-flex h-7 items-center gap-1 rounded-md px-2 font-medium hover:bg-accent", FOCUS_RING_INSET)}
+            className={cn("inline-flex h-7 items-center gap-1 rounded-full bg-accent/60 px-2.5 font-medium hover:bg-accent", FOCUS_RING_INSET)}
             data-review-scope=""
+            data-review-git-scope={gitTarget || undefined}
           >
             {scopeLabel}
             <ChevronDown aria-hidden className="h-3.5 w-3.5 text-muted-foreground" />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="max-h-80 max-w-sm overflow-y-auto">
-            <DropdownMenuRadioGroup value={value} onValueChange={choose}>
-              {[...edits.turns].reverse().map((turn) => (
-                <DropdownMenuRadioItem key={turn.key} value={`turn:${turn.key}`} className="gap-2">
-                  <span className="shrink-0 font-medium">
-                    {turn.key === lastKey ? t("session.review.lastTurn") : t("session.review.turn", { number: turn.number })}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-muted-foreground">{turn.prompt}</span>
-                  <DiffCounts added={turn.added} removed={turn.removed} />
-                </DropdownMenuRadioItem>
-              ))}
-              {edits.turns.length > 0 && <DropdownMenuSeparator />}
-              <DropdownMenuRadioItem value="session">{t("session.review.wholeSession")}</DropdownMenuRadioItem>
+          <DropdownMenuContent align="start" className="w-48">
+            <DropdownMenuRadioGroup value={selected} onValueChange={choose}>
+              <DropdownMenuRadioItem indicator="check-end" value="last">{t("session.review.lastTurn")}</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>{t("session.review.turns")}</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent side="left" align="start" className="max-h-[min(24rem,var(--available-height))] w-80 max-w-[calc(100vw-1rem)]">
+                  <DropdownMenuRadioGroup value={value} onValueChange={choose}>
+                    {turns.map((turn) => (
+                      <DropdownMenuRadioItem key={turn.key} value={"turn:" + turn.key} className="gap-2">
+                        <span className="shrink-0 font-medium">{t("session.review.turn", { number: turn.number })}</span>
+                        <span className="min-w-0 flex-1 truncate text-muted-foreground">{turn.prompt}</span>
+                        <DiffCounts added={turn.added} removed={turn.removed} />
+                      </DropdownMenuRadioItem>
+                    ))}
+                    {turns.length > 0 && <DropdownMenuSeparator />}
+                    <DropdownMenuRadioItem value="session">{t("session.review.wholeSession")}</DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            <DropdownMenuSeparator />
+            <DropdownMenuRadioGroup value={selected} onValueChange={choose}>
+              <DropdownMenuRadioItem indicator="check-end" disabled={!refs} value="diff:uncommitted:">{t("session.review.uncommittedScope")}</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem indicator="check-end" disabled={!refs} value="diff:unstaged:">{t("session.review.unstaged")}</DropdownMenuRadioItem>
+              <DropdownMenuRadioItem indicator="check-end" disabled={!refs} value="diff:staged:">{t("session.review.staged")}</DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger>{t("session.review.committed")}</DropdownMenuSubTrigger>
+              <DropdownMenuSubContent side="left" align="start" className="max-h-[min(20rem,var(--available-height))] w-[28rem] max-w-[calc(100vw-1rem)]">
+                <DropdownMenuRadioGroup value={selected} onValueChange={choose}>
+                  {commits.length ? commits.map((commit) => (
+                    <DropdownMenuRadioItem indicator="check-end" key={commit.sha} value={"diff:" + VCS_COMMIT_PREFIX + commit.sha}>
+                      <span className="min-w-0 flex-1 truncate" title={commit.subject}>{commit.subject || commit.shortSha}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground" title={commit.at}>{relativeTime(commit.at)}</span>
+                    </DropdownMenuRadioItem>
+                  )) : <DropdownMenuLabel>{t(gitSummary.load === "loading" ? "summary.git.loading" : "session.review.noCommits")}</DropdownMenuLabel>}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuRadioGroup value={selected} onValueChange={choose}>
+              <DropdownMenuRadioItem indicator="check-end" disabled={!refs?.length} value={branchChoice}>{t("session.review.branch")}</DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
         </DropdownMenu>
-        ) : (
-          // A git diff has no scopes to choose between; the label says which one is open, and the
-          // way back to the session's own edits is the card or the turn summary that opened it.
-          <span data-review-git-scope={gitTarget} className="inline-flex h-7 items-center gap-1 rounded-md px-2 font-medium">
-            {scopeLabel}
-          </span>
-        )}
         <DiffCounts added={sum.added} removed={sum.removed} />
-        <span className="ml-auto text-2xs text-muted-foreground">{t("session.review.fileCount", { count: files.length })}</span>
+        </div>
+        {branchBase && branchHead && <div data-review-compare="" className="flex min-w-0 items-center gap-1 rounded-full border border-divider p-0.5">
+          <BranchPicker refs={refs ?? []} value={branchBase} label={t("session.review.baseBranch")} onPick={(base) => compare(base, branchHead)} />
+          <ArrowRight aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+          <BranchPicker refs={refs ?? []} value={branchHead} label={t("session.review.headBranch")} onPick={(headRef) => compare(branchBase, headRef)} />
+        </div>}
+        <span className="ml-auto shrink-0 text-2xs text-muted-foreground">{t("session.review.fileCount", { count: files.length })}</span>
       </div>
       {/* `relative`, so it is its files' offset parent and `offsetTop` is a position in this list. */}
       {toolStatus !== undefined && (
@@ -199,6 +252,7 @@ function ReviewFilesView({ sessionId }: { sessionId: string }) {
           {toolStatus === "failed" ? t("session.review.toolFailed") : t("session.review.toolPending")}
         </p>
       )}
+      {gitTarget !== "" && git.result?.truncated && <p role="status" className="shrink-0 border-b border-divider px-3 py-1.5 text-xs text-warn">{t("session.review.partialDiff")}</p>}
       <div ref={listRef} className="relative min-h-0 flex-1 overflow-y-auto" data-review-files="" data-review-source={gitTarget === "" ? "edits" : "git"}>
         {git.load === "loading" && gitTarget !== "" ? (
           <p data-testid="review-git-loading" className="p-4 text-xs text-muted-foreground">{t("summary.git.loading")}</p>
@@ -207,7 +261,7 @@ function ReviewFilesView({ sessionId }: { sessionId: string }) {
             {t("summary.git.failed", { reason: git.error ?? git.result?.error ?? "" })}
           </p>
         ) : files.length === 0 ? (
-          <p className="p-4 text-xs text-muted-foreground">{t("session.review.empty")}</p>
+          <p className="p-4 text-xs text-muted-foreground">{t(gitTarget ? "session.review.noGitChanges" : "session.review.empty")}</p>
         ) : (
           files.map((file) => {
             const shown = displayPath(file.path, cwd);
@@ -266,6 +320,43 @@ function ReviewFilesView({ sessionId }: { sessionId: string }) {
       </div>
     </div>
   );
+}
+
+function shortRef(ref: string) {
+  return ref.replace(/^refs\/(heads|remotes)\//u, "");
+}
+
+function BranchPicker({ refs, value, label, onPick }: { refs: readonly string[]; value: string; label: string; onPick: (ref: string) => void }) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const search = useRef<HTMLInputElement>(null);
+  const matches = [...new Set([value, ...refs])].filter((ref) => shortRef(ref).toLowerCase().includes(query.trim().toLowerCase()));
+  return <Popover open={open} onOpenChange={(next) => { setOpen(next); if (next) setQuery(""); }}>
+    <PopoverTrigger aria-label={label} title={shortRef(value)} className="inline-flex h-7 min-w-0 items-center gap-1 rounded-full px-2.5 font-medium hover:bg-accent">
+      <span className="truncate">{shortRef(value)}</span>
+      <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+    </PopoverTrigger>
+    <PopoverContent align="end" initialFocus={search} className="w-72 max-w-[calc(100vw-1rem)] p-1.5" aria-label={label}>
+      <label className="flex items-center gap-2 px-2 py-1.5">
+        <Search aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+        <input ref={search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t("session.review.searchBranches")}
+          aria-label={t("session.review.searchBranches")} className={cn("w-full rounded-sm bg-transparent text-sm", FOCUS_RING_INSET)} />
+      </label>
+      <div className="max-h-64 overflow-y-auto scrollbar-monaco">
+        {matches.length === 0 && <p className="px-2 py-1.5 text-xs text-muted-foreground">{t("session.review.noBranches")}</p>}
+        {matches.map((ref) => (
+          <button type="button" key={ref} aria-pressed={ref === value} title={ref}
+            className={cn("flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent", FOCUS_RING_INSET)}
+            onClick={() => { onPick(ref); setOpen(false); }}>
+            <GitBranch aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate">{shortRef(ref)}</span>
+            {ref === value && <Check aria-hidden className="size-3.5 shrink-0" />}
+          </button>
+        ))}
+      </div>
+    </PopoverContent>
+  </Popover>;
 }
 
 function ChangeBadge({ file, cwd }: { file: FileDiff; cwd: string | undefined }) {

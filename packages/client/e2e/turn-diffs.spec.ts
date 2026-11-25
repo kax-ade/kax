@@ -17,6 +17,56 @@ test.use({ viewport: { width: 1920, height: 800 } });
 const FILES = "[data-cadre-review-pane] [data-review-file]";
 
 test.describe.serial("turn diffs", () => {
+  test("Changes switches among turns, working tree, commits, and searchable branches", async ({ page }, testInfo) => {
+    await gotoScenario(page, "buddy-review-scope-menu");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const pane = page.locator("[data-cadre-review-pane]");
+    const picker = pane.getByRole("button", { name: "Which edits to review" });
+    const item = (name: string) => page.getByRole("menuitemradio", { name, exact: true });
+    const menu = async () => {
+      if (await picker.getAttribute("aria-expanded") !== "true") await picker.click();
+    };
+    await menu();
+    await expect(item("Last turn")).toHaveAttribute("aria-checked", "true");
+    await page.screenshot({ path: testInfo.outputPath("changes-scopes.png"), animations: "disabled" });
+    await page.getByRole("menuitem", { name: "Turns", exact: true }).hover();
+    await page.getByRole("menuitemradio", { name: /^Turn 2/ }).click();
+    await expect(picker).toHaveText("Turn 2");
+    for (const [label, path] of [["Uncommitted", "uncommitted.ts"], ["Unstaged", "unstaged.ts"], ["Staged", "staged.ts"]]) {
+      await menu();
+      await item(label!).click();
+      await expect(pane.locator("[data-review-file]")).toHaveAttribute("data-review-file", path!);
+      await menu();
+      await expect(item(label!)).toHaveAttribute("aria-checked", "true");
+    }
+    await menu();
+    await page.getByRole("menuitem", { name: "Committed", exact: true }).hover();
+    const commit = page.getByRole("menuitemradio", { name: /keep the session name draft/ }).first();
+    await expect(commit).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("changes-commits.png"), animations: "disabled" });
+    await commit.click();
+    await expect(pane.locator("[data-review-file]")).toHaveAttribute("data-review-file", /4f2a1c9\.tsx$/);
+    await menu();
+    await page.getByRole("menuitem", { name: "Committed", exact: true }).hover();
+    await expect(commit).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
+    await menu();
+    await item("Branch").click();
+    await expect(pane.locator("[data-review-file]")).toHaveAttribute("data-review-file", "branch-comparison.ts");
+    const selector = pane.getByRole("button", { name: "Compare branch", exact: true });
+    await expect(selector).toHaveText("summary-git-width");
+    await selector.click();
+    await page.getByRole("textbox", { name: "Search branches" }).fill("other-topic");
+    await expect(page.getByRole("button", { name: "summary-git-width", exact: true })).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("changes-branches.png"), animations: "disabled" });
+    await page.getByRole("button", { name: "other-topic", exact: true }).click();
+    await expect(selector).toHaveText("other-topic");
+    await expect(picker).toHaveAttribute("data-review-git-scope", "branch:refs/heads/main:refs/heads/other-topic");
+    await menu();
+    await item("Last turn").click();
+    await expect(picker).toHaveText("Last turn");
+  });
+
   test("View changes opens the turn's Changes tab, and a file row opens it at that file", async ({ page }, testInfo) => {
     await gotoScenario(page, "buddy-turn-edits-card-dark");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());

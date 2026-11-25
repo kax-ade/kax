@@ -69,6 +69,17 @@ describe("ReviewView", () => {
     expect(files()).toEqual(["/repo/src/three.ts"]);
   });
 
+  it("groups the Changes scope menu like the desktop review", () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: /Which edits to review/ }));
+    expect(screen.getByText("Turns")).toBeDefined();
+    expect(screen.getByText("Uncommitted")).toBeDefined();
+    expect(screen.getByText("Staged")).toBeDefined();
+    expect(screen.getByText("Unstaged")).toBeDefined();
+    expect(screen.getByText("Committed")).toBeDefined();
+    expect(screen.getByText("Branch")).toBeDefined();
+  });
+
   it("never shows another session's edits, whatever it is asked for", () => {
     setup();
     act(() => setReviewTarget("s-a", { scope: { kind: "tool", toolCallId: "b1" } }));

@@ -97,7 +97,7 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
   const count = listed.length;
   const totals = listed.reduce((sum, { file }) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
   const only = scope.checkouts.length === 1 ? scope.checkouts[0] : undefined;
-  const row = (entry: ScopedFile) => <FileRow key={entry.file.path} entry={entry} sessionId={sessionId} scope={review} />;
+  const row = (entry: ScopedFile) => <FileRow key={entry.file.path} entry={entry} sessionId={sessionId} scope={review} git={git} />;
   const renderFiles = (files: ScopedFile[], continued?: ScopedFile["checkout"]) => grouped
     ? scope.checkouts.map((checkout) => {
         const entries = files.filter((entry) => entry.checkout === checkout);
@@ -175,7 +175,7 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
   );
 }
 
-function CheckoutBadge({ checkout, git }: { checkout: Checkout; git: boolean }) {
+function CheckoutBadge({ checkout, git, showName = false }: { checkout: Checkout; git: boolean; showName?: boolean }) {
   const t = useT();
   const badge = git ? gitCheckoutBadge(checkout.name, checkout.git) : undefined;
   const kind = badge?.kind ?? "folder";
@@ -185,16 +185,17 @@ function CheckoutBadge({ checkout, git }: { checkout: Checkout; git: boolean }) 
     kind === "worktree" ? [GitFork, "text-violet-600 dark:text-violet-400"] :
       [Folder, "text-amber-700 dark:text-amber-400"];
   return (
-    <Tooltip label={label} render={() => (
+    <Tooltip label={label} anchorClassName="min-w-0" className="text-sm" render={() => (
       <div className="[overflow-wrap:anywhere]">
-        <div className={cn("font-medium", color)} data-checkout-name="">{label}</div>
+        <div className="font-medium text-foreground" data-checkout-name="">{label}</div>
         {badge?.detail && <div data-checkout-branch="">{t("session.review.card.location.branch", { name: badge.detail })}</div>}
         <div className="text-muted-foreground">{checkout.root}</div>
       </div>
     )}>
       <span tabIndex={0} aria-label={label} data-turn-edits-checkout={kind}
-        className={cn("inline-flex rounded-sm p-0.5", FOCUS_RING_INSET, color)}>
-        <Icon aria-hidden className="size-3.5" />
+        className={cn("group/checkout inline-flex min-w-0 items-center rounded-sm p-0.5 text-xs text-foreground", FOCUS_RING_INSET)}>
+        <Icon aria-hidden className={cn("size-3.5 shrink-0", color)} />
+        {badge && <span className={cn("truncate pl-1.5", !showName && "hidden group-hover/checkout:inline group-focus-visible/checkout:inline")}>{badge.detail ?? badge.name}</span>}
       </span>
     </Tooltip>
   );
@@ -216,7 +217,7 @@ const CHANGE_COLOR: Record<FileDiff["change"], string> = {
   deleted: "text-destructive",
 };
 
-function FileRow({ entry, sessionId, scope }: { entry: ScopedFile; sessionId: string; scope: { kind: "turn"; key: string } }) {
+function FileRow({ entry, sessionId, scope, git }: { entry: ScopedFile; sessionId: string; scope: { kind: "turn"; key: string }; git: boolean }) {
   const t = useT();
   const { file } = entry;
   const { dir, name } = splitDisplayPath(entry.display);
@@ -225,7 +226,10 @@ function FileRow({ entry, sessionId, scope }: { entry: ScopedFile; sessionId: st
     <li>
       <Tooltip label={file.path} anchorClassName="flex min-w-0 w-full" dismissOnPointerLeave
         interactive={hasPreview} matchAnchorWidth={hasPreview} className="[overflow-wrap:anywhere]"
-        render={hasPreview ? () => <DiffBlock path={file.path} edits={file.edits} maxRows={12} context={2} preview /> : undefined}>
+        render={hasPreview ? () => <>
+          {entry.checkout?.git && git && <div className="border-b border-divider px-2 py-1" data-checkout-preview=""><CheckoutBadge checkout={entry.checkout} git showName /></div>}
+          <DiffBlock path={file.path} edits={file.edits} maxRows={12} context={2} preview />
+        </> : undefined}>
         <button
           type="button"
           aria-label={file.path}
