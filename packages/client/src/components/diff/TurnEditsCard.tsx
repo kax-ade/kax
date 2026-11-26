@@ -105,7 +105,7 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
         return (
           <li key={checkout.root} data-turn-edits-group={checkout !== continued ? checkout.name : undefined}>
             {checkout !== continued && (
-              <div className="px-3 pt-1"><CheckoutBadge checkout={checkout} git={git} /></div>
+              <div className="group/checkout-title px-3 pt-1" data-checkout-title=""><CheckoutBadge checkout={checkout} git={git} /></div>
             )}
             <ul aria-label={checkout.name}>{entries.map(row)}</ul>
           </li>
@@ -119,7 +119,7 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
       aria-label={t("session.review.card.aria", { count })}
       className="overflow-hidden rounded-md border border-border bg-card text-sm"
     >
-      <div className="flex items-center gap-3 px-3 py-2">
+      <div className="group/checkout-title flex items-center gap-3 px-3 py-2" data-checkout-title="">
         <FileDiffIcon aria-hidden className="h-4 w-4 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -175,7 +175,7 @@ function Card({ sessionId, turn }: { sessionId: string; turn: TurnEdits }) {
   );
 }
 
-function CheckoutBadge({ checkout, git, showName = false }: { checkout: Checkout; git: boolean; showName?: boolean }) {
+function CheckoutBadge({ checkout, git }: { checkout: Checkout; git: boolean }) {
   const t = useT();
   const badge = git ? gitCheckoutBadge(checkout.name, checkout.git) : undefined;
   const kind = badge?.kind ?? "folder";
@@ -185,7 +185,9 @@ function CheckoutBadge({ checkout, git, showName = false }: { checkout: Checkout
     kind === "worktree" ? [GitFork, "text-violet-600 dark:text-violet-400"] :
       [Folder, "text-amber-700 dark:text-amber-400"];
   return (
-    <Tooltip label={label} anchorClassName="min-w-0" className="text-sm" render={() => (
+    <Tooltip label={label} dismissOnPointerLeave
+      anchorClassName="min-w-0 pointer-events-none opacity-0 group-hover/checkout-title:pointer-events-auto group-hover/checkout-title:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100"
+      className="text-sm" render={() => (
       <div className="[overflow-wrap:anywhere]">
         <div className="font-medium text-foreground" data-checkout-name="">{label}</div>
         {badge?.detail && <div data-checkout-branch="">{t("session.review.card.location.branch", { name: badge.detail })}</div>}
@@ -193,9 +195,9 @@ function CheckoutBadge({ checkout, git, showName = false }: { checkout: Checkout
       </div>
     )}>
       <span tabIndex={0} aria-label={label} data-turn-edits-checkout={kind}
-        className={cn("group/checkout inline-flex min-w-0 items-center rounded-sm p-0.5 text-xs text-foreground", FOCUS_RING_INSET)}>
+        className={cn("inline-flex min-w-0 items-center rounded-sm p-0.5 text-xs text-foreground", FOCUS_RING_INSET)}>
         <Icon aria-hidden className={cn("size-3.5 shrink-0", color)} />
-        {badge && <span className={cn("truncate pl-1.5", !showName && "hidden group-hover/checkout:inline group-focus-visible/checkout:inline")}>{badge.detail ?? badge.name}</span>}
+        {badge && <span className="truncate pl-1.5">{badge.detail ?? badge.name}</span>}
       </span>
     </Tooltip>
   );
@@ -227,7 +229,7 @@ function FileRow({ entry, sessionId, scope, git }: { entry: ScopedFile; sessionI
       <Tooltip label={file.path} anchorClassName="flex min-w-0 w-full" dismissOnPointerLeave
         interactive={hasPreview} matchAnchorWidth={hasPreview} className="[overflow-wrap:anywhere]"
         render={hasPreview ? () => <>
-          {entry.checkout?.git && git && <div className="border-b border-divider px-2 py-1" data-checkout-preview=""><CheckoutBadge checkout={entry.checkout} git showName /></div>}
+          {entry.checkout?.git && git && <div className="group/checkout-title border-b border-divider px-2 py-1" data-checkout-preview=""><CheckoutBadge checkout={entry.checkout} git /></div>}
           <DiffBlock path={file.path} edits={file.edits} maxRows={12} context={2} preview />
         </> : undefined}>
         <button

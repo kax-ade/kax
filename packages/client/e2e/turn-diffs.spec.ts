@@ -80,18 +80,28 @@ test.describe.serial("turn diffs", () => {
     await page.screenshot({ path: testInfo.outputPath("changes-card.png"), animations: "disabled" });
 
     const location = cards.nth(1).locator("[data-turn-edits-checkout]");
-    await expect(location).toBeVisible();
+    const badge = cards.nth(1).locator("[data-checkout-title] [data-tooltip-anchor]");
+    await expect(badge).toHaveCSS("opacity", "0");
     await expect(location).toHaveText("");
+    await cards.nth(1).getByText("Edited 4 files").hover();
+    await expect(badge).toHaveCSS("opacity", "1");
     await location.hover();
     const label = page.getByRole("tooltip").filter({ has: page.locator("[data-checkout-name]") });
     await expect(label).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath("changes-location.png"), animations: "disabled" });
     await page.mouse.move(0, 0);
     await expect(label).toHaveCount(0);
+    await expect(badge).toHaveCSS("opacity", "0");
     await location.focus();
     await expect(label).toBeVisible();
+    await expect(badge).toHaveCSS("opacity", "1");
 
-    await cards.nth(1).getByRole("button", { name: "View changes" }).click();
+    const viewChanges = cards.nth(1).getByRole("button", { name: "View changes" });
+    await page.keyboard.press("Tab");
+    await expect(viewChanges).toBeFocused();
+    await expect(badge).toHaveCSS("opacity", "0");
+    await expect(label).toHaveCount(0);
+    await viewChanges.click();
     const pane = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
     await expect(pane).toHaveCount(1);
     await expect(pane.locator("[data-review-scope]")).toHaveText(/Last turn/);
@@ -118,6 +128,29 @@ test.describe.serial("turn diffs", () => {
     await expect(target).toBeInViewport();
     await cards.nth(1).getByRole("button", { name: "Show fewer files" }).click();
     await expect(cards.nth(1).locator("[data-turn-edits-file]")).toHaveCount(3);
+  });
+
+  test("a preview reveals its worktree badge across the title and not over the diff", async ({ page }, testInfo) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await gotoScenario(page, "buddy-turn-edits-scoped-dark");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const row = page.locator('[data-turn-edits-file$="/Sidebar.tsx"]').first();
+    await row.hover();
+    const title = page.locator("[data-checkout-preview]");
+    const trigger = title.locator("[data-tooltip-anchor]");
+    const badge = title.locator('[data-turn-edits-checkout="worktree"]');
+    const tooltip = page.getByRole("tooltip").filter({ has: page.locator("[data-checkout-name]") });
+    await expect(trigger).toHaveCSS("opacity", "0");
+    await title.hover({ position: { x: 180, y: 8 } });
+    await expect(trigger).toHaveCSS("opacity", "1");
+    await expect(badge).toHaveText("feat/sidebar");
+    await expect(badge.locator("svg")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("preview-title-hover.png"), animations: "disabled" });
+    await badge.getByText("feat/sidebar").hover();
+    await expect(tooltip).toContainText("cadre-sidebar");
+    await page.locator("[data-tooltip-rich] [data-diff-line]").first().hover();
+    await expect(trigger).toHaveCSS("opacity", "0");
+    await expect(tooltip).toHaveCount(0);
   });
 
   test("an edit call's Open diff opens the Review on that one call", async ({ page }) => {

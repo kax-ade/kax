@@ -1429,9 +1429,10 @@ sharing settings.
 
 The card counts and lists the files in the chat's **workspace**: its folder, plus every worktree of
 its project. Each path is shown from the top of its own checkout. When a turn edits several
-checkouts, their files are grouped under separate location icons. Hover or focus an icon for its
-name and path. With the Git plugin enabled, the icon distinguishes branches and linked worktrees
-and the tooltip shows the actual branch when known. Each file name is coloured by
+checkouts, their files are grouped by location. Hover the card or preview header to reveal its
+location badge. Hover or focus the badge for the checkout details. With the Git plugin enabled,
+the badge distinguishes branches and linked worktrees and shows the actual branch when known.
+Each file name is coloured by
 what that turn did to it: green when it created the file, yellow when it edited or renamed it, red
 when it deleted it. Files outside the workspace — a config in your home folder, a scratch script —
 and files the checkout's version control ignores (build output, a `.gitignore`d log) sit under a

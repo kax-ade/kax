@@ -216,11 +216,10 @@ describe("where the turn's files lie", () => {
     const badge = card.querySelector("[data-turn-edits-checkout]")!;
     expect(badge.getAttribute("data-turn-edits-checkout")).toBe(BUNDLED_MANIFESTS.length ? "worktree" : "folder");
     expect(card.textContent).not.toContain("fix-a");
-    fireEvent.focus(badge);
+    act(() => (badge as HTMLElement).focus());
     expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("fix-a");
     if (BUNDLED_MANIFESTS.length) expect(document.querySelector("[data-checkout-branch]")?.textContent).toBe("Branch: b");
     expect(card.querySelector("[data-turn-edits-group]")).toBeNull();
-    fireEvent.blur(badge);
     act(() => card.querySelector<HTMLElement>("[data-turn-edits-file]")!.focus());
     if (BUNDLED_MANIFESTS.length) {
       const previewBadge = document.querySelector("[data-checkout-preview] [data-turn-edits-checkout]");
