@@ -209,16 +209,14 @@ describe("where the turn's files lie", () => {
     expect(card.querySelector("[data-turn-edits-outside-toggle]")).toBeNull();
   });
 
-  it("uses the worktree's branch in the preview and keeps the checkout name in the tooltip", () => {
+  it("uses the worktree's branch in the preview and only its directory in the tooltip", () => {
     mount(turn(edit("e1", "/repo/.claude/worktrees/fix-a/crates/x.rs", "a", "b"), edit("e2", "/repo/.claude/worktrees/fix-a/README.md", "a", "b")), false, WORKTREES);
     const card = cards()[0]!;
     expect(rows(card)).toEqual(["crates/x.rs", "README.md"]);
     const badge = card.querySelector("[data-turn-edits-checkout]")!;
     expect(badge.getAttribute("data-turn-edits-checkout")).toBe(BUNDLED_MANIFESTS.length ? "worktree" : "folder");
     expect(card.textContent).not.toContain("fix-a");
-    act(() => (badge as HTMLElement).focus());
-    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain("fix-a");
-    if (BUNDLED_MANIFESTS.length) expect(document.querySelector("[data-checkout-branch]")?.textContent).toBe("Branch: b");
+    expect(badge.closest("[data-tooltip-anchor]")?.getAttribute("data-tooltip-label")).toBe(BUNDLED_MANIFESTS.length ? "/repo/.claude/worktrees/fix-a" : undefined);
     expect(card.querySelector("[data-turn-edits-group]")).toBeNull();
     act(() => card.querySelector<HTMLElement>("[data-turn-edits-file]")!.focus());
     if (BUNDLED_MANIFESTS.length) {
@@ -226,7 +224,7 @@ describe("where the turn's files lie", () => {
       expect(previewBadge?.getAttribute("data-turn-edits-checkout")).toBe("worktree");
       expect(previewBadge?.textContent).toBe("b");
       act(() => (previewBadge as HTMLElement).focus());
-      expect(previewBadge?.closest("[data-tooltip-anchor]")?.getAttribute("data-tooltip-label")).toBe("Worktree: fix-a");
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("/repo/.claude/worktrees/fix-a");
     }
   });
 
@@ -234,6 +232,13 @@ describe("where the turn's files lie", () => {
     mount(turn(edit("e1", "/repo/src/a.ts", "a", "b")), false, WORKTREES);
     const badge = cards()[0]!.querySelector("[data-turn-edits-checkout]")!;
     expect(badge.getAttribute("data-turn-edits-checkout")).toBe(BUNDLED_MANIFESTS.length ? "branch" : "folder");
+    expect(badge.closest("[data-tooltip-anchor]")).toBeNull();
+    if (BUNDLED_MANIFESTS.length) {
+      act(() => cards()[0]!.querySelector<HTMLElement>("[data-turn-edits-file]")!.focus());
+      const previewBadge = document.querySelector('[data-checkout-preview] [data-turn-edits-checkout="branch"]');
+      expect(previewBadge?.textContent).toBe("b");
+      expect(previewBadge?.closest("[data-tooltip-anchor]")).toBeNull();
+    }
     act(() => setMachinePlugins("m-1", []));
     expect(cards()[0]!.querySelector('[data-turn-edits-checkout="folder"]')).not.toBeNull();
   });

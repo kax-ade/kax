@@ -16,7 +16,7 @@ import type { TurnSummarySectionProps } from "../transcript/TurnSummary.js";
 import { openReview } from "../openReview.js";
 import { DiffCounts } from "./DiffCounts.js";
 import { DiffBlock } from "./DiffBlock.js";
-import { Tooltip } from "../ui/tooltip.js";
+import { FilePathTooltip, Tooltip } from "../ui/tooltip.js";
 import { DisclosureBody } from "../ui/DisclosureBody.js";
 import { useSessionEdits } from "./useSessionEdits.js";
 
@@ -184,23 +184,17 @@ function CheckoutBadge({ checkout, git }: { checkout: Checkout; git: boolean }) 
   const [Icon, color] = kind === "branch" ? [GitBranch, "text-sky-600 dark:text-sky-400"] :
     kind === "worktree" ? [GitFork, "text-violet-600 dark:text-violet-400"] :
       [Folder, "text-amber-700 dark:text-amber-400"];
-  return (
-    <Tooltip label={label} dismissOnPointerLeave
-      anchorClassName="min-w-0 pointer-events-none opacity-0 group-hover/checkout-title:pointer-events-auto group-hover/checkout-title:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100"
-      className="text-sm" render={() => (
-      <div className="[overflow-wrap:anywhere]">
-        <div className="font-medium text-foreground" data-checkout-name="">{label}</div>
-        {badge?.detail && <div data-checkout-branch="">{t("session.review.card.location.branch", { name: badge.detail })}</div>}
-        <div className="text-muted-foreground">{checkout.root}</div>
-      </div>
-    )}>
-      <span tabIndex={0} aria-label={label} data-turn-edits-checkout={kind}
-        className={cn("inline-flex min-w-0 items-center rounded-sm p-0.5 text-xs text-foreground", FOCUS_RING_INSET)}>
-        <Icon aria-hidden className={cn("size-3.5 shrink-0", color)} />
-        {badge && <span className="truncate pl-1.5">{badge.detail ?? badge.name}</span>}
-      </span>
-    </Tooltip>
+  const reveal = "min-w-0 pointer-events-none opacity-0 group-hover/checkout-title:pointer-events-auto group-hover/checkout-title:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100";
+  const trigger = (
+    <span tabIndex={0} aria-label={label} data-turn-edits-checkout={kind}
+      className={cn("inline-flex min-w-0 items-center rounded-sm p-0.5 text-xs text-foreground", FOCUS_RING_INSET)}>
+      <Icon aria-hidden className={cn("size-3.5 shrink-0", color)} />
+      {badge && <span className="truncate pl-1.5">{badge.detail ?? badge.name}</span>}
+    </span>
   );
+  return badge && checkout.git?.isPrimary === false
+    ? <FilePathTooltip label={checkout.root} anchorClassName={reveal} dismissOnPointerLeave>{trigger}</FilePathTooltip>
+    : <span className={cn("inline-flex", reveal)}>{trigger}</span>;
 }
 
 /** ChatGPT's file card uses stable path order, independent of tool completion timing. */

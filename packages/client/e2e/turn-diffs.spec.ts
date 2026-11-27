@@ -80,27 +80,27 @@ test.describe.serial("turn diffs", () => {
     await page.screenshot({ path: testInfo.outputPath("changes-card.png"), animations: "disabled" });
 
     const location = cards.nth(1).locator("[data-turn-edits-checkout]");
-    const badge = cards.nth(1).locator("[data-checkout-title] [data-tooltip-anchor]");
+    const badge = location.locator("..");
     await expect(badge).toHaveCSS("opacity", "0");
     await expect(location).toHaveText("");
     await cards.nth(1).getByText("Edited 4 files").hover();
     await expect(badge).toHaveCSS("opacity", "1");
     await location.hover();
-    const label = page.getByRole("tooltip").filter({ has: page.locator("[data-checkout-name]") });
-    await expect(label).toBeVisible();
+    await expect(badge).not.toHaveAttribute("data-tooltip-label");
+    // Wait past the tooltip's hover delay before checking that nothing appeared.
+    await page.waitForTimeout(500);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("changes-location.png"), animations: "disabled" });
     await page.mouse.move(0, 0);
-    await expect(label).toHaveCount(0);
     await expect(badge).toHaveCSS("opacity", "0");
     await location.focus();
-    await expect(label).toBeVisible();
     await expect(badge).toHaveCSS("opacity", "1");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
 
     const viewChanges = cards.nth(1).getByRole("button", { name: "View changes" });
     await page.keyboard.press("Tab");
     await expect(viewChanges).toBeFocused();
     await expect(badge).toHaveCSS("opacity", "0");
-    await expect(label).toHaveCount(0);
     await viewChanges.click();
     const pane = page.locator("[data-cadre-review-pane][data-session-id='session-editor']");
     await expect(pane).toHaveCount(1);
@@ -139,15 +139,15 @@ test.describe.serial("turn diffs", () => {
     const title = page.locator("[data-checkout-preview]");
     const trigger = title.locator("[data-tooltip-anchor]");
     const badge = title.locator('[data-turn-edits-checkout="worktree"]');
-    const tooltip = page.getByRole("tooltip").filter({ has: page.locator("[data-checkout-name]") });
+    const tooltip = page.getByRole("tooltip").filter({ hasText: "C:/work/cadre-sidebar" });
     await expect(trigger).toHaveCSS("opacity", "0");
     await title.hover({ position: { x: 180, y: 8 } });
     await expect(trigger).toHaveCSS("opacity", "1");
     await expect(badge).toHaveText("feat/sidebar");
     await expect(badge.locator("svg")).toBeVisible();
-    await page.screenshot({ path: testInfo.outputPath("preview-title-hover.png"), animations: "disabled" });
     await badge.getByText("feat/sidebar").hover();
-    await expect(tooltip).toContainText("cadre-sidebar");
+    await expect(tooltip).toHaveText("C:/work/cadre-sidebar");
+    await page.screenshot({ path: testInfo.outputPath("worktree-directory-tooltip.png"), animations: "disabled" });
     await page.locator("[data-tooltip-rich] [data-diff-line]").first().hover();
     await expect(trigger).toHaveCSS("opacity", "0");
     await expect(tooltip).toHaveCount(0);
