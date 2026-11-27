@@ -16648,6 +16648,16 @@
         "branch": {
           "type": "string"
         },
+        "comparisonRefs": {
+          "maxItems": 300,
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "comparisonBase": {
+          "type": "string"
+        },
         "detachedSha": {
           "type": "string"
         },

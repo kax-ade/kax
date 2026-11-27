@@ -181,7 +181,11 @@ fn event_msg(
                 let text = text_of_content(content);
                 // Through `human_turn` like the event above it, so an `<agents-instructions>` wrapper
                 // is stripped by the same rules rather than by a second copy of them.
-                human_turn_with_attachments(&text, extract_codex_human_input, input_attachments(content))
+                human_turn_with_attachments(
+                    &text,
+                    extract_codex_human_input,
+                    input_attachments(content),
+                )
             } else {
                 vec![NormalizedEvent::new(
                     EventKind::Status,
@@ -483,7 +487,13 @@ fn input_attachments(content: Option<&Value>) -> Option<Value> {
     let mut image_number = 0;
     let attachments: Vec<Value> = parts.iter().filter_map(|part| {
         let object = part.as_object()?;
-        if object.get("type").and_then(Value::as_str) != Some("input_image") { return None; }
+        let kind = object.get("type")?.as_str()?;
+        if kind == "local_image" {
+            let path = object.get("path")?.as_str()?;
+            if path.is_empty() || path.len() > 4096 { return None; }
+            return Some(json!({ "mediaType": "image/*", "path": path }));
+        }
+        if !matches!(kind, "input_image" | "image") { return None; }
         let raw = object.get("image_url").or_else(|| object.get("data"))?.as_str()?;
         let (header, base64) = raw.split_once(',')?;
         let media_type = header.strip_prefix("data:")?.strip_suffix(";base64")?;

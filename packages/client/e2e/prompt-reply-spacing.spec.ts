@@ -3,7 +3,7 @@ import { gotoScenario } from "./_ready.js";
 
 for (const width of [390, 1280]) {
   for (const scenario of ["session-rounds", "session-rounds-running", "session-rounds-lazy"]) {
-    test(`${scenario} reserves only the action row before the agent header at ${width}px`, async ({ page }) => {
+    test(`${scenario} keeps the prompt-to-header gap stable at ${width}px`, async ({ page }, testInfo) => {
       await page.setViewportSize({ width, height: 800 });
       await gotoScenario(page, scenario);
       const viewport = page.locator("[data-transcript-viewport]");
@@ -22,15 +22,15 @@ for (const width of [390, 1280]) {
         return { gap: label.top - bubble.bottom, actionHeight: actions.height,
           actionTop: actions.top - bubble.bottom, afterActions: label.top - actions.bottom };
       });
-      // Leave the normal 4px between the bubble and its 24px controls; the header adds no spacer.
-      await expect.poll(async () => (await measure()).afterActions).toBeCloseTo(0, 0);
+      await expect.poll(async () => (await measure()).gap).toBeGreaterThanOrEqual(28);
       const geometry = await measure();
+      expect(geometry.gap).toBeLessThan(36);
       expect(geometry.actionHeight).toBe(24);
-      expect(geometry.actionTop).toBe(4);
-      expect(geometry.gap).toBe(28);
+      expect(Math.abs(geometry.actionTop)).toBeLessThan(1);
+      expect(geometry.afterActions).toBeGreaterThanOrEqual(4);
 
       const actions = round.locator('[data-message-actions="user"]');
-      await actions.hover();
+      await round.locator('[data-turn="user"]').hover();
       await expect(actions).toHaveCSS("opacity", "1");
       const hovered = await measure();
       expect(hovered).toEqual(geometry);
@@ -41,8 +41,31 @@ for (const width of [390, 1280]) {
         return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
       })).toBe(true);
       if (scenario === "session-rounds" && width === 1280) {
-        await page.screenshot({ path: "screenshots/compact-prompt-reply-gap.png", animations: "disabled" });
+        await page.screenshot({ path: testInfo.outputPath("prompt-reply-gap.png"), animations: "disabled" });
       }
     });
   }
 }
+
+test.describe("touch prompts", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 800 } });
+
+  test("keeps the actions in flow with a small gap below them", async ({ page }) => {
+    await gotoScenario(page, "session-rounds");
+    await page.locator("[data-transcript-viewport]").evaluate((element) => {
+      element.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -1000 }));
+      element.scrollTop = 0;
+    });
+    const round = page.locator("[data-round]").first();
+    const actions = round.locator('[data-message-actions="user"]');
+    await expect(actions).toHaveCSS("opacity", "1");
+    await expect(actions).not.toHaveCSS("position", "absolute");
+    const gap = await round.evaluate((element) => {
+      const actions = element.querySelector('[data-message-actions="user"]')!.getBoundingClientRect();
+      const label = element.querySelector("[data-round-label]")!.getBoundingClientRect();
+      return label.top - actions.bottom;
+    });
+    expect(gap).toBeGreaterThanOrEqual(8);
+    expect(gap).toBeLessThan(16);
+  });
+});

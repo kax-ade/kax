@@ -1,5 +1,5 @@
 /**
- * The card's presentational kit: one titled section, one row, and the `↓ N more` overflow (#1063).
+ * The card's presentational kit: a titled section, a row, and a shared list overflow control.
  *
  * Extracted from `SummaryCard.tsx` when the git sections moved in beside the plan and subagents. Not
  * tidiness for its own sake - the git boundary is meant to be movable wholesale into a plugin
@@ -8,18 +8,48 @@
  * both depend on it rather than on each other.
  */
 
-import { ChevronDown, ChevronRight } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { createContext, useContext, useId, useState, type ReactNode } from "react";
 
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { truncateForTooltip } from "../../lib/tooltip.js";
-import { FOCUS_RING, FOCUS_RING_INSET, FOCUS_RING_ROW } from "../ui/focus.js";
+import { FOCUS_RING_INSET, FOCUS_RING_ROW } from "../ui/focus.js";
+import { DisclosureBody } from "../ui/DisclosureBody.js";
+import { DisclosureChevron, RevealMoreButton } from "../ui/ListDisclosure.js";
 import { useSectionFold } from "./useSummaryPrefs.js";
 import type { SummarySectionId } from "./summaryModel.js";
 
-/** Rows a list shows before the Claude CLI's `↓ N more`. */
+/** Number of rows visible before the overflow control. */
 export const LIST_LIMIT = 5;
+
+const NestedSection = createContext(false);
+
+export const SUMMARY_SECTION_DIVIDER = "mx-3 border-t border-border/60 py-1.5";
+
+export function SectionHeading({ title, leading, aside, open, bodyId, toggle, testId, ariaLabel, nested = false }: {
+  title: string;
+  leading?: ReactNode;
+  aside?: ReactNode;
+  open?: boolean;
+  bodyId?: string;
+  toggle?: () => void;
+  testId?: string;
+  ariaLabel?: string;
+  nested?: boolean;
+}) {
+  const Heading = nested ? "h4" : "h3";
+  return (
+    <Heading aria-label={title} className={cn("group/disclosure relative flex items-center gap-1 text-xs font-medium text-muted-foreground", toggle && "pr-4")}>
+      {toggle ? <button type="button" data-testid={testId} aria-label={ariaLabel} aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={toggle}
+        className={cn("flex min-w-0 flex-1 items-center gap-1.5 rounded-sm py-1 text-left hover:text-foreground after:absolute after:inset-y-0 after:right-0 after:w-4", FOCUS_RING_INSET)}>
+        {leading}
+        <span className="truncate">{title}</span>
+        <DisclosureChevron open={open === true} className="pointer-events-none absolute right-0" />
+      </button> : <span className="flex min-w-0 flex-1 items-center gap-1.5 py-1">{leading}<span className="truncate">{title}</span></span>}
+      {aside}
+    </Heading>
+  );
+}
 
 /**
  * One titled section of the card, which the reader can fold away by pressing its title.
@@ -39,13 +69,20 @@ export function Section({
   title,
   aside,
   children,
+  className,
+  flat,
+  animateResize,
 }: {
   id: SummarySectionId;
   title: string;
   aside?: ReactNode;
   children: ReactNode;
+  className?: string;
+  flat?: boolean;
+  animateResize?: boolean;
 }) {
   const { folded, toggle } = useSectionFold(id);
+  const nested = useContext(NestedSection);
   /*
     **Per instance, not per section id.** The id names the body this button controls, and two open
     cards - buddy mode beside a panel, or two panes of a split - would otherwise write the same
@@ -56,42 +93,15 @@ export function Section({
   */
   const bodyId = `summary-section-${id}-${useId()}`;
   return (
-    // Hairline seams between sections, inset like Codex's; none above the first.
     <section
       data-summary-section={id}
+      data-panel-flat-section={flat ? "" : undefined}
       data-folded={folded ? "" : undefined}
       aria-label={title}
-      className="mx-3 border-border/60 py-1.5 [&:not(:first-of-type)]:border-t"
+      className={cn(nested ? "border-border/50 py-1 [&:not(:first-child)]:border-t" : SUMMARY_SECTION_DIVIDER, className)}
     >
-      {/*
-        `pr-7` keeps the first section's title clear of the close button in the corner. It stays on
-        the *button* rather than the heading: the padding is what keeps the hit target off the ✕,
-        and moving it to the wrapper would leave the two overlapping again.
-      */}
-      <h3 className="flex items-baseline gap-2 text-xs font-medium text-muted-foreground">
-        <button
-          type="button"
-          data-testid="summary-section-toggle"
-          aria-expanded={!folded}
-          aria-controls={folded ? undefined : bodyId}
-          onClick={toggle}
-          className={cn(
-            "flex min-w-0 flex-1 items-baseline gap-1 rounded-sm py-1 pr-7 text-left hover:text-foreground",
-            FOCUS_RING_INSET,
-          )}
-        >
-          {/* `mt-px` rather than `items-center`: the heading is baselined, and a centred chevron
-              sits a pixel high against the title's cap height. */}
-          {folded ? (
-            <ChevronRight aria-hidden className="mt-px size-3 shrink-0" />
-          ) : (
-            <ChevronDown aria-hidden className="mt-px size-3 shrink-0" />
-          )}
-          <span className="truncate">{title}</span>
-        </button>
-        {aside}
-      </h3>
-      {folded ? null : <div id={bodyId}>{children}</div>}
+      <SectionHeading title={title} aside={aside} nested={nested} testId="summary-section-toggle" open={!folded} bodyId={bodyId} toggle={toggle} />
+      <DisclosureBody id={bodyId} open={!folded} animateResize={animateResize ?? false}>{children}</DisclosureBody>
     </section>
   );
 }
@@ -107,7 +117,7 @@ export function Section({
  *
  * It carries the same seam class as {@link Section} so it sits in the card's list as one entry, and
  * it is deliberately **not** a `Section`: a `Section`'s body is leaf content, while this body is a
- * list of sections, and the extra `mx-3` on each of those nests them under the group's title.
+ * list of sections whose headings align with the group's title.
  *
  * The fold is the same persisted `useSectionFold`, keyed by the group id -- which is why `id` is a
  * `SummarySectionId` the loader must know, or a stored "folded" for the group would be dropped.
@@ -117,11 +127,13 @@ export function SectionGroup({
   title,
   aside,
   children,
+  first = false,
 }: {
   id: SummarySectionId;
   title: string;
   aside?: ReactNode;
   children: ReactNode;
+  first?: boolean;
 }) {
   const { folded, toggle } = useSectionFold(id);
   const bodyId = `summary-group-${id}-${useId()}`;
@@ -130,32 +142,10 @@ export function SectionGroup({
       data-summary-group={id}
       data-folded={folded ? "" : undefined}
       aria-label={title}
-      className="mx-3 border-border/60 py-1.5 [&:not(:first-of-type)]:border-t"
+      className={cn(SUMMARY_SECTION_DIVIDER, first && "border-t-0")}
     >
-      <h3 className="flex items-baseline gap-2 text-xs font-medium text-muted-foreground">
-        <button
-          type="button"
-          // A distinct testid from `summary-section-toggle`: the group's row is not a section's, and
-          // a locator that counted sections must not start counting the group.
-          data-testid="summary-group-toggle"
-          aria-expanded={!folded}
-          aria-controls={folded ? undefined : bodyId}
-          onClick={toggle}
-          className={cn(
-            "flex min-w-0 flex-1 items-baseline gap-1 rounded-sm py-1 pr-7 text-left hover:text-foreground",
-            FOCUS_RING_INSET,
-          )}
-        >
-          {folded ? (
-            <ChevronRight aria-hidden className="mt-px size-3 shrink-0" />
-          ) : (
-            <ChevronDown aria-hidden className="mt-px size-3 shrink-0" />
-          )}
-          <span className="truncate">{title}</span>
-        </button>
-        {aside}
-      </h3>
-      {folded ? null : <div id={bodyId}>{children}</div>}
+      <SectionHeading title={title} aside={aside} testId="summary-group-toggle" open={!folded} bodyId={bodyId} toggle={toggle} />
+      <DisclosureBody id={bodyId} open={!folded}><NestedSection.Provider value>{children}</NestedSection.Provider></DisclosureBody>
     </section>
   );
 }
@@ -163,7 +153,7 @@ export function SectionGroup({
 /**
  * The control that unfolds a list further: "N more running agents", "N more completed agents".
  *
- * Quiet, like the `↓ N more` overflow it sits beside, and a *button* rather than an `aria-expanded`
+ * Like the generic overflow control, but a *button* rather than an `aria-expanded`
  * disclosure because it moves a state machine rather than opening a body - the count in its name is
  * the whole of what it promises, and the state it lands in is what actually changes.
  */
@@ -176,19 +166,7 @@ export function MoreAgents({
   label: string;
   onClick: () => void;
 }) {
-  return (
-    <button
-      type="button"
-      data-testid={testId}
-      onClick={onClick}
-      className={cn(
-        "mt-0.5 rounded-sm px-1 text-xs text-muted-foreground hover:text-foreground",
-        FOCUS_RING,
-      )}
-    >
-      {label}
-    </button>
-  );
+  return <RevealMoreButton label={label} className="pl-0" data-testid={testId} onClick={onClick} />;
 }
 
 /** A row that is a button when it opens something and a plain line when it does not. */
@@ -244,26 +222,20 @@ export function Row({
   );
 }
 
-/** The first {@link LIST_LIMIT} rows, then `↓ N more` — the Claude CLI's overflow. */
+/** The first {@link LIST_LIMIT} rows followed by an animated disclosure for the rest. */
 export function Overflow<T>({ items, render }: { items: readonly T[]; render: (item: T) => ReactNode }) {
   const t = useT();
   const [all, setAll] = useState(false);
-  const shown = all ? items : items.slice(0, LIST_LIMIT);
-  const hidden = items.length - shown.length;
+  const bodyId = useId();
+  const hidden = items.length - LIST_LIMIT;
   return (
     <>
-      <ul role="list">{shown.map(render)}</ul>
-      {items.length > LIST_LIMIT ? (
-        <button
-          type="button"
-          data-testid="summary-more"
-          aria-expanded={all}
-          onClick={() => setAll((was) => !was)}
-          className={cn("mt-0.5 rounded-sm px-1 text-xs text-muted-foreground hover:text-foreground", FOCUS_RING)}
-        >
-          {all ? t("summary.card.less") : `↓ ${t("summary.card.more", { count: hidden })}`}
-        </button>
-      ) : null}
+      <ul role="list">{items.slice(0, LIST_LIMIT).map(render)}</ul>
+      {hidden > 0 ? <>
+        <DisclosureBody id={bodyId} open={all}><ul role="list">{items.slice(LIST_LIMIT).map(render)}</ul></DisclosureBody>
+        <RevealMoreButton label={all ? t("summary.card.less") : t("summary.card.more", { count: hidden })} className="pl-0"
+          data-testid="summary-more" aria-expanded={all} aria-controls={all ? bodyId : undefined} onClick={() => setAll((was) => !was)} />
+      </> : null}
     </>
   );
 }

@@ -13,6 +13,21 @@ function edit(seq: number, id: string) {
     event(seq + 1, "tool_result", { toolCallId: id, output: "done", isError: false })];
 }
 describe("indexed Review history", () => {
+  it("uses one complete Codex edit when live start and persisted completion differ", () => {
+    const id = "exec-52b8dced-20f5-46ab-b3ce-959531ff4a56";
+    const changes = [{ path: "/repo/a.ts", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-before\n+after\n" }];
+    const prompt = event(0, "user_message", { text: "first" });
+    const call = event(1, "tool_call", { toolCallId: id, name: "fileChange" });
+    const result = event(2, "tool_result", { toolCallId: id, output: "completed", changes, isError: false });
+    const live = [
+      { ...call, seq: 91, ts: "2026-10-01T09:59:59.999Z", event: { ...call.event, data: { ...call.event.data as object, input: { changes: [] } } } },
+      { ...result, seq: 92, ts: "2026-10-01T10:00:00.012Z" },
+    ];
+    const joined = joinRoundReviewEvents([prompt, call, result], live);
+    expect(joined).toEqual([prompt, call, result]);
+    expect(sessionEdits(joined).turns[0]).toMatchObject({ added: 1, removed: 1 });
+    expect(joinRoundReviewEvents([prompt, call], live)).toContain(live[0]);
+  });
   it("retains loaded edits and full prompts when navigating away while stripping unrelated tool output", () => {
     const loaded = [event(0, "user_message", { text: "the full prompt" }), ...edit(1, "a"),
       event(3, "tool_call", { toolCallId: "read", name: "Read", input: "x".repeat(10000) }),

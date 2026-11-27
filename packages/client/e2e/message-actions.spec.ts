@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
-/** Reserved hover actions on prompts, always-visible response buttons, and accessible tooltips. */
+/** Floating hover actions on prompts, always-visible response buttons, and accessible tooltips. */
 
 /** The reader's own prompt's row. */
 const USER_ROW = "[data-message-actions='user']";
@@ -29,24 +29,23 @@ async function hittable(page: Page, selector: string): Promise<boolean> {
   }, selector);
 }
 
-test("user actions reveal over the message or reserved action area without reflow", async ({ page }) => {
+test("user actions reveal over the message without reserving space or reflowing", async ({ page }) => {
   await gotoScenario(page, "message-actions-at-rest");
   const row = page.locator(USER_ROW).first();
   await expect(row).toBeVisible();
   // Measure after the font settles so a font swap is not mistaken for hover reflow.
   await page.evaluate(() => document.fonts.ready);
 
-  // Invisible actions still reserve their geometry and accept pointer/focus input.
-  expect(await hittable(page, `${USER_ROW} [data-testid='message-copy']`)).toBe(true);
-  expect(await hittable(page, `${USER_ROW} [data-testid='message-branch']`)).toBe(true);
+  expect(await hittable(page, `${USER_ROW} [data-testid='message-copy']`)).toBe(false);
 
   const opacity = await row.evaluate((el) => getComputedStyle(el).opacity);
   expect(opacity).toBe("0");
   const bounds = await row.boundingBox();
-  await row.locator("xpath=..").hover();
+  await row.locator("xpath=..").locator('[data-turn="user"]').hover();
   await expect(row).toHaveCSS("opacity", "1");
   await page.mouse.move(0, 0);
   await expect(row).toHaveCSS("opacity", "0");
+  await row.locator("xpath=..").locator('[data-turn="user"]').hover();
   await row.hover();
   await expect(row).toHaveCSS("opacity", "1");
   expect(await row.boundingBox()).toEqual(bounds);
@@ -60,7 +59,7 @@ test("assistant actions stay visible while footer metadata reveals on hover", as
   const row = page.locator(ASSISTANT_ROW).last();
   const details = row.locator("[data-response-details]");
   await expect(row).toHaveCSS("opacity", "1");
-  await expect(details).toHaveCSS("opacity", "0");
+  await expect(details).toHaveCSS("display", "none");
   await expect(details).toContainText(/tool use/);
   await expect(details.locator(":scope > span").first()).toHaveText(/\d+ tool uses?/);
   await expect(details).not.toContainText(/\b\d+(?:ms|s|m|h)\b/);
@@ -74,19 +73,7 @@ test("assistant actions stay visible while footer metadata reveals on hover", as
   await page.screenshot({ path: "screenshots/response-footer-metadata.png" });
 });
 
-test("the row is in the message's layout from the first paint", async ({ page }) => {
-  /*
-    The defect this guards is not "the buttons are missing" but "the message moves". There are two
-    ways to get a row that appears on hover, and they fail differently: holding it at `opacity-0`
-    (what shipped) leaves its box in the flow so nothing reflows but nothing is discoverable either;
-    *rendering* it on hover inserts its height into the message at the moment the pointer arrives, so
-    the bubble shifts under the cursor.
-
-    So this measures both halves. The row must be inside its message's own box at first paint -- that
-    is what makes it part of the layout rather than an overlay -- and the message's box must then be
-    unchanged by a hover. A conditionally-rendered row fails the first; it would also fail the second,
-    which is the visible symptom.
-  */
+test("the hover row is outside the message layout", async ({ page }) => {
   await gotoScenario(page, "message-actions-at-rest");
   const message = page.locator(USER_ROW).first().locator("xpath=..");
 
@@ -94,11 +81,9 @@ test("the row is in the message's layout from the first paint", async ({ page })
   const row = await page.locator(USER_ROW).first().boundingBox();
   expect(atRest).not.toBeNull();
   expect(row).not.toBeNull();
-  // In the flow: the message's box reaches at least to the bottom of its action row.
-  expect(row!.y + row!.height).toBeLessThanOrEqual(atRest!.y + atRest!.height + 0.5);
-  expect(atRest!.height).toBeGreaterThan(row!.height);
+  expect(row!.y).toBeCloseTo(atRest!.y + atRest!.height, 0);
 
-  await page.locator(USER_ROW).first().hover();
+  await message.locator('[data-turn="user"]').hover();
   await page.waitForTimeout(150);
   const hovered = await message.boundingBox();
   // `boundingBox()` answers `{x, y, width, height}`, so `y` is the message's top edge.
@@ -111,6 +96,7 @@ test("the tooltip appears on hover, and goes away again", async ({ page }) => {
   const copy = page.locator(`${USER_ROW} [data-testid='message-copy']`).first();
   await expect(page.getByRole("tooltip")).toHaveCount(0);
 
+  await copy.locator('xpath=ancestor::*[@data-message-actions]/..').locator('[data-turn="user"]').hover();
   await copy.hover();
   // Delayed on purpose -- the point is that it does *not* appear the instant the pointer crosses.
   const tooltip = page.getByRole("tooltip");
@@ -145,6 +131,7 @@ test("the tooltip survives the pointer and the keyboard arriving in either order
   await gotoScenario(page, "message-actions-at-rest");
   const copy = page.locator(`${USER_ROW} [data-testid='message-copy']`).first();
 
+  await copy.locator('xpath=ancestor::*[@data-message-actions]/..').locator('[data-turn="user"]').hover();
   await copy.hover();
   await expect(page.getByRole("tooltip")).toBeVisible();
   await copy.focus();
@@ -158,6 +145,7 @@ test("the tooltip survives the pointer and the keyboard arriving in either order
 
 test("the branch tooltip says what branching from a prompt does", async ({ page }) => {
   await gotoScenario(page, "message-actions-at-rest");
+  await page.locator(USER_ROW).first().locator("xpath=..").locator('[data-turn="user"]').hover();
   // The long form on purpose: on your own prompt a branch also pre-fills it to edit and resend,
   // which the reader has to be told before opening the dialog.
   await page.locator(`${USER_ROW} [data-testid='message-branch']`).first().hover();
@@ -178,6 +166,7 @@ test("the row survives a long prompt and a narrow pane", async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 800 });
   await gotoScenario(page, "message-actions-narrow");
   const row = page.locator(USER_ROW).first();
+  await row.locator("xpath=..").locator('[data-turn="user"]').hover();
   await expect(row).toBeVisible();
   expect(await hittable(page, `${USER_ROW} [data-testid='message-copy']`)).toBe(true);
 
@@ -260,6 +249,7 @@ test("the tooltips are the catalog's strings in Chinese", async ({ page }) => {
   await gotoScenario(page, "message-actions-at-rest");
   await page.waitForFunction(() => document.documentElement.lang === "zh-CN", null, { timeout: 10_000 });
 
+  await page.locator(USER_ROW).first().locator("xpath=..").locator('[data-turn="user"]').hover();
   await page.locator(`${USER_ROW} [data-testid='message-copy']`).first().hover();
   await expect(page.getByRole("tooltip")).toHaveText("复制");
 

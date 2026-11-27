@@ -507,6 +507,8 @@ impl HistoryService {
                         .map(|round| {
                             serde_json::to_vec(&round.summary).map_or(0, |value| value.len())
                                 + round.event_seqs.capacity() * 24
+                                + serde_json::to_vec(&round.thread_markers)
+                                    .map_or(0, |value| value.len())
                         })
                         .sum();
                     const CACHE_MAX_BYTES: usize = ROUND_INDEX_CACHE_MAX_BYTES;

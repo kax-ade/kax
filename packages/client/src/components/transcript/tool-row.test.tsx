@@ -498,17 +498,17 @@ describe("a tool row", () => {
       },
     });
     try {
-      const { container } = mount([bash(0, "t1", "ls"), result(1, "t1", "ok")]);
-      fireEvent.click(header(container));
-      const toggle = () => container.querySelector<HTMLButtonElement>("[data-tool-output-toggle]");
+      const { container } = mount([evt(0, "tool_call", { toolCallId: "t1", name: "Read", input: { file_path: "a.ts" } }), result(1, "t1", "ok")]);
+      fireEvent.click(header(container, "Read"));
+      const toggle = () => container.querySelector<HTMLButtonElement>("[data-tool-result] [data-tool-output-toggle]");
       // Short by count, so this control is here on the strength of the measurement alone.
       expect(toggle()).not.toBeNull();
       fireEvent.click(toggle()!);
       expect(toggle()?.getAttribute("data-tool-toggle")).toBe("true");
-      expect(container.querySelector("[data-tool-output]")?.className).not.toContain("max-h-64");
+      expect(container.querySelector("[data-tool-result] [data-tool-output]")?.className).not.toContain("max-h-64");
       fireEvent.click(toggle()!);
       expect(toggle()?.getAttribute("data-tool-toggle")).toBe("false");
-      expect(container.querySelector("[data-tool-output]")?.className).toContain("max-h-64");
+      expect(container.querySelector("[data-tool-result] [data-tool-output]")?.className).toContain("max-h-64");
     } finally {
       Object.defineProperty(Element.prototype, "scrollHeight", scrollHeight);
       Object.defineProperty(Element.prototype, "clientHeight", clientHeight);

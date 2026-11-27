@@ -13,6 +13,7 @@ import { openReview } from "../openReview.js";
 import { DiffBlock } from "./DiffBlock.js";
 import { DiffCounts } from "./DiffCounts.js";
 import { useCallEdits } from "./toolRowDiff.js";
+import { DisclosureBody } from "../ui/DisclosureBody.js";
 
 /** Recognized edits have one independently expandable row per file, with the diff as their body. */
 export function FileToolCall({ call, fallback, batchFailure, extras = [] }: { call: ToolCallView; fallback: ReactNode; batchFailure?: string; extras?: readonly ToolRowExtension[] }) {
@@ -39,7 +40,7 @@ function FileRow({ edit, call, cwd, sessionId, extras }: { edit: ToolFileEdit; c
   return (
     <div data-tool-file-row={edit.path} className="min-w-0">
       <div className="flex min-w-0 items-center gap-1">
-        <button type="button" ref={anchor.ref} data-tool-toggle={open}
+        <button type="button" ref={anchor.ref} data-tool-toggle={open} aria-expanded={open}
           onClick={() => anchor.hold(() => setOpen((was) => !was))}
           className={cn("group/tool-toggle flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-1 py-0.5 text-left text-muted-foreground hover:bg-accent/60 hover:text-foreground", FOCUS_RING_ROW)}>
           <Icon role="presentation" className={cn("h-3.5 w-3.5 shrink-0", call.running && "animate-spin motion-reduce:animate-none")} />
@@ -65,7 +66,7 @@ function FileRow({ edit, call, cwd, sessionId, extras }: { edit: ToolFileEdit; c
         })}
         </div>
       </div>
-      {open && <div data-tool-diff data-tool-diff-file={edit.path} className="mb-1.5 mt-1 min-w-0 overflow-hidden">
+      <DisclosureBody open={open}><div data-tool-diff data-tool-diff-file={edit.path} className="mb-1.5 mt-1 min-w-0 overflow-hidden">
         <div data-tool-diff-frame className="overflow-hidden rounded-sm border border-border bg-background">
           <div data-tool-diff-heading className="flex min-w-0 items-center gap-2 border-b border-divider px-2 py-1 text-xs">
             <FilePathTooltip label={edit.path} anchorClassName="min-w-0 flex-1">
@@ -85,7 +86,7 @@ function FileRow({ edit, call, cwd, sessionId, extras }: { edit: ToolFileEdit; c
           const Body = extension.Body;
           return Body ? <Body key={extension.id} call={call} /> : null;
         })}
-      </div>}
+      </div></DisclosureBody>
     </div>
   );
 }

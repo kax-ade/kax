@@ -236,6 +236,7 @@ describe("normalizeCodexRollout", () => {
           type: "UserMessage",
           content: [
             { type: "input_image", image_url: "data:image/png;base64,AAAA" },
+            { type: "local_image", path: "C:\\Temp\\codex-clipboard.png" },
             { type: "text", text: "Inspect this" },
           ],
         },
@@ -243,7 +244,10 @@ describe("normalizeCodexRollout", () => {
     });
     expect(normalizeCodexRollout(line)).toEqual([{ kind: "user_message", data: {
       text: "Inspect this",
-      attachments: [{ mediaType: "image/png", base64: "AAAA", name: "image-1" }],
+      attachments: [
+        { mediaType: "image/png", base64: "AAAA", name: "image-1" },
+        { mediaType: "image/*", path: "C:\\Temp\\codex-clipboard.png" },
+      ],
     }}]);
   });
 

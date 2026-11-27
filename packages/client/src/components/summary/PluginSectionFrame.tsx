@@ -22,24 +22,21 @@
  * room is not collapsible, because collapsing it is the only thing "compact" changes.
  */
 
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ChevronDown } from "lucide-react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { PluginAnchors } from "@cadre/protocol";
 import { truncatePluginAnchors } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
-import { cn } from "../../lib/utils.js";
 import { useSessionState } from "../../react/context.js";
 import { PluginFrameController } from "../../workbench/pluginPane.js";
 import { pluginHostRuntime } from "../../plugins/hostRuntime.js";
 import { onMachinePluginsChanged, machinePlugin, machineReportingPlugin } from "../../workbench/pluginRegistry.js";
 import { contributionScope } from "../../workbench/pluginScope.js";
 import { PluginTabPlaceholder, type PluginTabPlaceholderProps } from "../PluginTabPlaceholder.js";
-import { FOCUS_RING } from "../ui/focus.js";
-import { HIT_TARGET_24 } from "../ui/hit-target.js";
 import { PluginSectionIcon } from "./summarySectionIcon.js";
 import type { PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
 import { PluginPanelContent } from "./PluginPanelContent.js";
-import { Tooltip } from "../ui/tooltip.js";
+import { DisclosureBody } from "../ui/DisclosureBody.js";
+import { SectionHeading, SUMMARY_SECTION_DIVIDER } from "./SectionKit.js";
 
 /** The two things a placeholder needs, held together so one `useState` covers both. */
 type PlaceholderShown = Pick<PluginTabPlaceholderProps, "state" | "target">;
@@ -86,6 +83,7 @@ export function PluginSectionFrame({
 }: PluginSectionFrameProps) {
   const collapsed = collapsible && requestedCollapsed;
   const t = useT();
+  const bodyId = useId();
   /*
     The machine comes from **this section's own session**, not from whichever chat is in front.
     A section is drawn inside one session's card, and the frame's identity carries that session --
@@ -177,31 +175,18 @@ export function PluginSectionFrame({
       data-cadre-plugin-section={`${pluginId}:${contributionId}`}
       role="group"
       aria-label={title}
-      className={panelDocument?.blocks.length === 0 ? "hidden" : panelDocument === undefined || collapsible ? "mx-3 border-border/60 py-1.5 [&:not(:first-of-type)]:border-t" : "contents"}
+      className={panelDocument?.blocks.length === 0 && !collapsible ? "hidden" : panelDocument === undefined || collapsible ? SUMMARY_SECTION_DIVIDER : "contents"}
     >
       {/*
         The title row is the host's, and it is the same row a built-in section gets: `text-xs
         font-medium text-muted-foreground`, the icon at `h-3 w-3` beside it. A plugin cannot restyle
         it, which is what keeps two sections from two authors looking like two products.
       */}
-      {panelDocument === undefined || collapsible ? <h3 className="flex items-baseline gap-2 py-1 pr-7 text-xs font-medium text-muted-foreground">
-        <PluginSectionIcon icon={icon} />
-        <span>{title}</span>
-        {collapsible ? (
-          <Tooltip label={collapsed ? t("summary.section.expand") : t("summary.section.collapse")} anchorClassName="ml-auto -mr-1"><button
-            type="button"
-            data-testid={`summary-section-toggle-${pluginId}-${contributionId}`}
-            aria-expanded={!collapsed}
-            aria-label={collapsed ? t("summary.section.expand") : t("summary.section.collapse")}
-            onClick={onToggle}
-            className={cn("flex items-center justify-center rounded-sm text-muted-foreground hover:text-foreground", HIT_TARGET_24, FOCUS_RING)}
-          >
-            <ChevronDown aria-hidden className={cn("h-3 w-3 transition-transform", collapsed && "-rotate-90")} />
-          </button></Tooltip>
-        ) : null}
-      </h3> : null}
-      {panelState === undefined || collapsed ? null : <PluginPanelContent document={panelState.document} namespace={`${pluginId}:${contributionId}`} onAction={panelState.onAction} />}
-      {collapsed ? null : (
+      {panelDocument === undefined || collapsible ? <SectionHeading title={title} leading={<PluginSectionIcon icon={icon} />}
+        {...(collapsible ? { open: !collapsed, bodyId, toggle: onToggle, testId: `summary-section-toggle-${pluginId}-${contributionId}`,
+          ariaLabel: collapsed ? t("summary.section.expand") : t("summary.section.collapse") } : {})} /> : null}
+      <DisclosureBody open={!collapsed} id={bodyId} className={collapsible ? "flow-root min-w-0" : "contents"}>
+        {panelState === undefined ? null : <PluginPanelContent document={panelState.document} namespace={`${pluginId}:${contributionId}`} onAction={panelState.onAction} />}
         <div className="relative" data-cadre-plugin-section-body="">
           {placeholder === undefined ? null : (
             <PluginTabPlaceholder
@@ -215,7 +200,7 @@ export function PluginSectionFrame({
           )}
           <div ref={host} aria-hidden={panelDocument === undefined ? undefined : true} className={panelDocument === undefined ? "min-h-16" : "hidden"} style={{ height: "100%" }} />
         </div>
-      )}
+      </DisclosureBody>
     </div>
   );
 }

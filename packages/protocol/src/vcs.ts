@@ -320,6 +320,9 @@ export const VcsRepoSummary = z.object({
   root: z.string(),
   /** `""` when `HEAD` is detached; see {@link detachedSha}. */
   branch: z.string(),
+  /** Bounded local and remote refs available for read-only branch comparisons. */
+  comparisonRefs: z.array(z.string()).max(300).optional(),
+  comparisonBase: z.string().optional(),
   /** The abbreviated `HEAD` when the checkout is detached, and absent otherwise. */
   detachedSha: z.string().optional(),
   /** True when `root` is a **linked** worktree — a `git worktree add` checkout, not the main one. */
@@ -410,6 +413,8 @@ export const VcsDiffCmd = z.object({
   /**
    * `worktree:<path>` — that file's uncommitted changes, staged and unstaged, plus its whole
    * content when it is untracked. `commit:<sha>` — every file that commit touched.
+   * `uncommitted:`, `unstaged:`, and `staged:` compare the whole checkout.
+   * `branch:<base ref>:<head ref>` compares committed trees from their merge base.
    *
    * The path is relative to the session's checkout (`git status`'s spelling) and the sha is a
    * 7..40 character hex abbreviation. **Untrusted**: the daemon validates both before either
@@ -431,8 +436,7 @@ export const VcsDiffCmd = z.object({
   /**
    * Skip this many files before the reply starts — how a capped `commit:<sha>` is continued.
    *
-   * **Only meaningful for a commit**, which is the one target that can carry more files than one
-   * reply holds. A `worktree:<path>` names a single file, so an offset against one is ignored
+   * A `worktree:<path>` names a single file, so an offset against one is ignored
    * rather than refused: the caller asked for a thing that exists, and the offset is not a wrong
    * path, only a field that does not apply.
    *

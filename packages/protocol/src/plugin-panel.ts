@@ -40,6 +40,8 @@ const section = z.object({
   kind: z.literal("section"), id: blockId, title: text,
   /** A short figure beside the title, as the built-in Goals section shows `2/5`. */
   badge: text.optional(),
+  /** Short explanatory copy shown by the host beside a visible section title. */
+  help: text.optional(),
   heading: z.enum(["visible", "hidden"]).optional(),
   lines: z.array(z.object({ text, icon: icon.optional(), mono: z.boolean().optional(), meta: z.array(text).max(8).optional() }).strict()).max(16).optional(),
   rows: rows.optional(), empty: text.optional(), tone: z.enum(["muted", "negative"]).optional(), notes: z.array(text).max(16).optional(),
@@ -52,12 +54,13 @@ const section = z.object({
  *
  * `version` is what a document needs from its host. `2` adds the row `emphasis` and `status`, the
  * section `badge`, the `circle`/`circle-check`/`circle-x` icons and the `summary.core.*` strings.
+ * `3` adds section title help.
  * A document that relies on any of them says `2`. A host older than them accepts only `1`, so it
  * refuses that document outright, and the plugin falls back to its own frame, rather than accepting
  * a document whose keys it would show untranslated.
  */
 export const PluginPanelDocument = z.object({
-  version: z.union([z.literal(1), z.literal(2)]),
+  version: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   blocks: z.array(z.discriminatedUnion("kind", [
     section,
     z.object({ kind: z.literal("group"), id: blockId, title: text, layout: z.enum(["nested", "flat"]).optional(), refresh: refresh.optional(), sections: z.array(section).max(16) }).strict(),
@@ -71,6 +74,9 @@ export const PluginPanelDocument = z.object({
     });
   };
   const checkSection = (block: z.infer<typeof section>, path: (string | number)[]) => {
+    if (block.help !== undefined && (document.version < 3 || block.heading === "hidden")) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: [...path, "help"], message: "Section help requires version 3 and a visible heading" });
+    }
     if (block.rows !== undefined) unique(block.rows, [...path, "rows"]);
     if (block.disclosure !== undefined) unique(block.disclosure.rows, [...path, "disclosure", "rows"]);
   };

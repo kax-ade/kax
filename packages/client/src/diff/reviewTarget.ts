@@ -1,5 +1,16 @@
 import { useSyncExternalStore } from "react";
 
+/** A snapshot of the displayed command, including operations synthesized from a Codex batch. */
+export interface CommandDetails {
+  command: string;
+  language: string;
+  output: string;
+  combinedOutput?: string;
+  sharedOutput?: boolean;
+  failed: boolean;
+  exitCode?: number;
+}
+
 /**
  * What a session's Review tab is showing: which slice of the session's edits, and which file to
  * bring into view.
@@ -18,6 +29,8 @@ export type ReviewScope =
   | { kind: "session" }
   /** One tool call's edits. */
   | { kind: "tool"; toolCallId: string }
+  /** One shell command, rendered in the same right-hand preview tab as file edits. */
+  | { kind: "command"; details: CommandDetails }
   /**
    * A git diff rather than a slice of the session's edits (#1063): `worktree:<path>` for a file's
    * uncommitted changes, `commit:<sha>` for a commit.

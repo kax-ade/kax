@@ -33,7 +33,6 @@ import {
   ListTodo,
   Plug,
   Terminal,
-  X,
 } from "lucide-react";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
@@ -226,13 +225,7 @@ export function SummaryCard(props: SummaryCardProps) {
           "absolute top-3 z-20 max-h-[calc(100%-1.5rem)] w-72 [right:var(--summary-card-right,0.75rem)]",
         )}
       >
-        <SummaryBody
-          {...props}
-          onClose={() => {
-            state.setOpen(false);
-            toggle.current?.focus();
-          }}
-        />
+        <SummaryBody {...props} />
       </aside>
     );
   }
@@ -254,13 +247,13 @@ export function SummaryCard(props: SummaryCardProps) {
           left it open last time must not pull focus out of the composer on every chat they open.
         */
         event.preventDefault();
-        // The card itself rather than its first control, so the ✕ does not light up on every open.
+        // Start on the card, letting Tab reach the first action.
         if (state.takeFocusRequest()) (event.currentTarget as HTMLElement | null)?.focus();
       }}
       onCloseAutoFocus={(event) => {
         /*
           The anchor is not a Radix trigger, so the primitive has nowhere to return focus: say where.
-          Back to the toggle after Esc, the ✕ or the toggle itself - but not after a press or a Tab
+          Back to the toggle after Esc or the toggle itself, but not after a press or a Tab
           outside, which already put focus where the reader was going (the composer, most often).
         */
         event.preventDefault();
@@ -275,7 +268,7 @@ export function SummaryCard(props: SummaryCardProps) {
       tabIndex={-1}
       className={cn(CARD_SURFACE, "w-72 p-0 max-h-[min(var(--available-height),40rem)]")}
     >
-      <SummaryBody {...props} onClose={() => state.setOpen(false)} />
+      <SummaryBody {...props} />
     </PopoverContent>
   );
 }
@@ -353,8 +346,7 @@ function SummaryBody({
   onOpenImage = openImageInPanel,
   onLoopStatus = () => {},
   readOnly = false,
-  onClose,
-}: SummaryCardProps & { onClose: () => void }) {
+}: SummaryCardProps) {
   const t = useT();
   const { board, subagents, outputs, servers } = content;
   // Opens only a child of this session (`useOpenSubagentInPanel`); a test may inject its own.
@@ -460,7 +452,7 @@ function SummaryBody({
   const sections = withPluginSections([
     ...builtinSections.filter((section) => !coreIds.has(section.id)),
     { kind: "builtin", id: "core", order: SUMMARY_SECTION_ORDER.plan, node: (
-      <SectionGroup id="core" title={t("summary.core.groupTitle")}>
+      <SectionGroup id="core" title={t("summary.core.groupTitle")} first>
         {core.map((section) => section.kind === "builtin" && <Fragment key={section.id}>{section.node}</Fragment>)}
       </SectionGroup>
     ) },
@@ -468,19 +460,6 @@ function SummaryBody({
 
   return (
     <div className="relative py-1.5 text-xs">
-      <button
-        type="button"
-        data-testid="summary-close"
-        aria-label={t("summary.card.close")}
-        onClick={onClose}
-        className={cn(
-          buttonVariants({ variant: "ghost", size: "icon" }),
-          "absolute right-1.5 top-1.5 z-10 h-6 w-6 text-muted-foreground hover:text-foreground [&_svg]:size-3.5",
-          FOCUS_RING,
-        )}
-      >
-        <X aria-hidden />
-      </button>
       {sections.map((section) => (
         <Fragment key={section.id}>
           {section.kind === "builtin" ? (
@@ -729,7 +708,7 @@ function SubagentsSection({
       owner's bound is that region, so state three stays scrollable rather than capped: an invented
       row limit would hide agents and leave the two controls' counts lying about what is left.
     */
-    <Section id="subagents" title={t("summary.subagents.title")}>
+    <Section id="subagents" title={t("summary.subagents.title")} animateResize>
       {body}
     </Section>
   );

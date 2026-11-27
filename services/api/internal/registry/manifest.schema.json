@@ -1552,6 +1552,10 @@
         "mode": {
           "$ref": "#/$defs/SessionMode"
         },
+        "profileId": {
+          "type": "string",
+          "minLength": 1
+        },
         "model": {
           "type": "string",
           "minLength": 1
@@ -11502,6 +11506,10 @@
         "mode": {
           "$ref": "#/$defs/SessionMode"
         },
+        "profileId": {
+          "type": "string",
+          "minLength": 1
+        },
         "model": {
           "type": "string",
           "minLength": 1
@@ -14105,6 +14113,11 @@
         "endedAt": {
           "$ref": "#/$defs/Timestamp"
         },
+        "durationMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
         "toolCalls": {
           "type": "integer",
           "minimum": 0,
@@ -14675,6 +14688,10 @@
         "mode": {
           "$ref": "#/$defs/SessionMode"
         },
+        "profileId": {
+          "type": "string",
+          "minLength": 1
+        },
         "model": {
           "type": "string",
           "minLength": 1
@@ -14700,6 +14717,10 @@
           "$ref": "#/$defs/SessionId"
         },
         "parentToolCallId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "subagentPath": {
           "type": "string",
           "minLength": 1
         },
@@ -15532,6 +15553,10 @@
       "type": "object",
       "properties": {
         "adapterId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "profileId": {
           "type": "string",
           "minLength": 1
         },
@@ -16621,6 +16646,16 @@
           "type": "string"
         },
         "branch": {
+          "type": "string"
+        },
+        "comparisonRefs": {
+          "maxItems": 300,
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "comparisonBase": {
           "type": "string"
         },
         "detachedSha": {

@@ -46,8 +46,9 @@ export const TOOLTIP_SHOW_DELAY_MS = 400;
 export const TOOLTIP_HIDE_DELAY_MS = 80;
 
 /** Give paths the full window width before wrapping. */
-export function FilePathTooltip({ label, anchorClassName, children }: Pick<React.ComponentProps<typeof Tooltip>, "label" | "anchorClassName" | "children">) {
-  return <Tooltip label={label} anchorClassName={anchorClassName} maxWidth={Number.POSITIVE_INFINITY} className="[overflow-wrap:anywhere]">{children}</Tooltip>;
+export function FilePathTooltip({ label, anchorClassName, dismissOnPointerLeave, children }: Pick<React.ComponentProps<typeof Tooltip>, "label" | "anchorClassName" | "dismissOnPointerLeave" | "children">) {
+  return <Tooltip label={label} anchorClassName={anchorClassName} dismissOnPointerLeave={dismissOnPointerLeave}
+    maxWidth={Number.POSITIVE_INFINITY} className="[overflow-wrap:anywhere]">{children}</Tooltip>;
 }
 
 /** The gap between the control and its label, and the margin it keeps from the window's edge. */
@@ -59,12 +60,14 @@ const MAX_WIDTH_PX = 288;
 export function Tooltip({
   label,
   render,
-  maxWidth = MAX_WIDTH_PX,
+  maxWidth,
   side = "top",
   className,
   anchorClassName,
   dismissOnPointerLeave = false,
   hoverOnly = false,
+  interactive = false,
+  matchAnchorWidth = false,
   children,
 }: {
   /** The visible text. Callers pass an existing catalog value; this adds no strings of its own. */
@@ -93,6 +96,10 @@ export function Tooltip({
   dismissOnPointerLeave?: boolean;
   /** Keep the label tied to the pointer; focus alone never opens or holds it open. */
   hoverOnly?: boolean;
+  /** Keep a rich disclosure open while the pointer enters it, allowing selection and copy. */
+  interactive?: boolean;
+  /** Size a rich disclosure to its trigger's width, useful for previews that mirror a chat column. */
+  matchAnchorWidth?: boolean;
   children: React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
@@ -109,6 +116,7 @@ export function Tooltip({
   const showTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const hideTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const anchor = React.useRef<HTMLSpanElement | null>(null);
+  const floating = React.useRef<HTMLDivElement | null>(null);
 
   const { refs, floatingStyles, placement, isPositioned } = useFloating({
     open,
@@ -128,12 +136,15 @@ export function Tooltip({
       offset(GAP_PX),
       flip({ padding: EDGE_PX }),
       shift({ padding: EDGE_PX }),
-      // Shrink to fit the text, but never past what the window can show: on a narrow pane the label
-      // wraps rather than running off the edge.
+      // Match the anchor for wide previews; size ordinary labels to their contents. Both stay
+      // within the available viewport width.
       size({
         padding: EDGE_PX,
-        apply({ availableWidth, elements }) {
-          elements.floating.style.maxWidth = `${Math.max(0, Math.min(maxWidth, availableWidth))}px`;
+        apply({ availableWidth, elements, rects }) {
+          const limit = maxWidth ?? (matchAnchorWidth ? rects.reference.width : MAX_WIDTH_PX);
+          const width = Math.max(0, Math.min(limit, availableWidth));
+          elements.floating.style.maxWidth = `${width}px`;
+          elements.floating.style.width = matchAnchorWidth ? `${Math.min(width, rects.reference.width)}px` : "";
         },
       }),
     ],
@@ -175,7 +186,7 @@ export function Tooltip({
       mousedown would otherwise leave `focused` set and the label up after the pointer has gone.
     */
     const onPointerDown = (event: PointerEvent) => {
-      if (anchor.current?.contains(event.target as Node)) return;
+      if (anchor.current?.contains(event.target as Node) || (interactive && floating.current?.contains(event.target as Node))) return;
       hovering.current = false;
       focused.current = false;
       clearTimers();
@@ -187,7 +198,7 @@ export function Tooltip({
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [open, clearTimers]);
+  }, [open, clearTimers, interactive]);
 
   const openNow = () => {
     clearTimers();
@@ -257,14 +268,28 @@ export function Tooltip({
       {open
         ? createPortal(
             <div
-              ref={refs.setFloating}
+              ref={(node) => {
+                refs.setFloating(node);
+                floating.current = node;
+              }}
+              onPointerEnter={interactive ? () => {
+                hovering.current = true;
+                clearTimers();
+              } : undefined}
+              onPointerLeave={interactive ? () => {
+                hovering.current = false;
+                closeIfIdle();
+              } : undefined}
               /*
                 No `aria-describedby` back to the trigger on purpose. Every caller already gives its
                 control the same string as its accessible name (or, for a refusal, as its
                 description), so pointing at the label would have a screen reader read it twice. The
                 tooltip is for the eye; the name is for the ear, and they come from one catalog key.
               */
-              role="tooltip"
+              role={interactive ? "dialog" : "tooltip"}
+              tabIndex={interactive ? 0 : undefined}
+              aria-label={interactive ? label : undefined}
+              data-tooltip-rich={interactive ? "" : undefined}
               /*
                 Where the label actually went, after `flip`: the entrance moves *away from the
                 trigger* along that side, so a label beside a rail button eases out to the right,
@@ -294,7 +319,7 @@ export function Tooltip({
                   Turned on, it would also flicker: a label that can sit under the pointer takes the
                   hover off the trigger, which closes it, which puts the pointer back on the trigger.
                 */
-                "surface-pop pointer-events-none z-50 w-max min-w-0 text-2xs",
+                cn("surface-pop z-50 w-max min-w-0 text-2xs", interactive ? "pointer-events-auto select-text" : "pointer-events-none"),
                 "rounded-md bg-popover px-2 py-1 text-popover-foreground shadow-md",
                 /*
                   The entrance: a 4px ease-out from the trigger, a slight zoom and a fade, quick

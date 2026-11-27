@@ -1,8 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
-import { ChevronDown, ChevronRight, Folder, FolderGit2, FolderPlus, Icon as SvgIcon, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
-import type { IconNode } from "lucide-react";
+import { Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
 import { Tooltip } from "./ui/tooltip.js";
 import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
 import { CARD_EXEMPT, onCardExemptControl, useCardClickPause, useSoleHoverCard } from "./hoverCard.js";
@@ -26,13 +25,8 @@ import { selectLocalMachineId } from "../store/context.js";
 import { contributionAvailability, openPlugin } from "./openPlugin.js";
 import { closeWorkspacePage, openProjectSettings } from "./workspacePages/route.js";
 import { SECTION_LABEL } from "./ui/typography.js";
-
-// Keep the standard dot diameter, with a little more room between centers.
-const MORE_CHATS_ICON: IconNode = [
-  ["circle", { cx: "5", cy: "12", r: "1", key: "left" }],
-  ["circle", { cx: "15", cy: "12", r: "1", key: "center" }],
-  ["circle", { cx: "25", cy: "12", r: "1", key: "right" }],
-];
+import { DisclosureBody } from "./ui/DisclosureBody.js";
+import { DisclosureChevron, RevealMoreButton } from "./ui/ListDisclosure.js";
 
 /**
  * **One heading in the chat list, and everything that acts on what is under it.**
@@ -370,16 +364,13 @@ export function SessionGroup({
           aria-expanded={!collapsed}
           aria-controls={collapsed ? undefined : listId}
           aria-describedby={cardOpen ? cardId : undefined}
-          className={cn("flex min-w-0 items-center gap-1.5 rounded text-left hover:text-foreground", FOCUS_RING, HIT_TARGET_24)}
+          className={cn("group/disclosure flex min-w-0 items-center gap-1.5 rounded text-left hover:text-foreground", FOCUS_RING, HIT_TARGET_24)}
           onPointerDown={(event) => {
             // On the press, not the click: the press focuses the name, and focus arriving opens the card.
             if (event.button === 0) cardPause.pause();
           }}
           onClick={toggleCollapsed}
         >
-          {collapsed
-            ? <ChevronRight className="h-3 w-3 shrink-0" aria-hidden />
-            : <ChevronDown className="h-3 w-3 shrink-0" aria-hidden />}
           <Icon className="h-3 w-3 shrink-0" aria-hidden />
           <span className="min-w-0 truncate">{group.name}</span>
           {/* The pin is on the heading as well as in the card, because a pinned group needs to
@@ -404,6 +395,7 @@ export function SessionGroup({
           {collapsed && group.sessions.length > 0 ? (
             <span className="shrink-0 font-normal tabular-nums text-muted-foreground">{group.sessions.length}</span>
           ) : null}
+          <DisclosureChevron open={!collapsed} />
         </button>
 
         <span className="flex-1" />
@@ -568,35 +560,15 @@ export function SessionGroup({
           </button>
         </p>
       ) : null}
-      {/* Unmounted rather than hidden while folded, as `MachineSection` does with its rows: each one
-          carries per-session subscriptions that a folded project has no reason to keep paying for. */}
-      {collapsed ? null : <ul ref={listRef} id={listId}>{group.sessions.slice(0, shown).map(renderRow)}</ul>}
-      {/*
-        The rest, and how much of it there is.
-
-        A quiet continuation marker at rest, with the remaining count on hover. The accessible name
-        always includes the count and project; the row has no fold chevron to confuse with a heading.
-      */}
-      {!collapsed && remaining > 0 ? (
-        <button
-          type="button"
-          data-more-chats
+      <DisclosureBody open={!collapsed} animateResize>
+        <ul ref={listRef} id={listId}>{group.sessions.slice(0, shown).map(renderRow)}</ul>
+        {remaining > 0 ? <RevealMoreButton data-more-chats="" label={t("session.chatList.loadMore", { count: remaining })}
           aria-label={t("session.chatList.loadMoreAria", { count: remaining, name: group.name })}
-          className={cn(
-            "group/more flex w-full items-center rounded-md py-1.5 pl-[1.875rem] pr-2 text-left text-xs text-muted-foreground hover:bg-accent",
-            FOCUS_RING,
-          )}
           onClick={() => {
             focusFrom.current = shown;
             setBatches((held) => held + 1);
-          }}
-        >
-          <span aria-hidden data-more-chats-content className="inline-flex h-4 min-w-0 items-center opacity-60">
-            <SvgIcon iconNode={MORE_CHATS_ICON} viewBox="0 0 30 24" data-more-chats-rest className="h-4 w-5 group-hover/more:hidden" />
-            <span data-more-chats-label className="hidden min-w-0 truncate group-hover/more:block">{t("session.chatList.loadMore", { count: remaining })}</span>
-          </span>
-        </button>
-      ) : null}
+          }} /> : null}
+      </DisclosureBody>
       {/* Held outside both the menu and the popover, which Radix unmounts the moment an item is
           selected — state owned in there is destroyed in the same tick it is set. */}
       {addFolderOpen && canAddFolder && group.entry && machine ? (

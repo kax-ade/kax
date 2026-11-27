@@ -2,7 +2,7 @@ import { OUT_OF_BAND_SEQ, type MentionRef, type SessionEventMsg } from "@cadre/p
 import type { ThreadMessageLike } from "@cadre/assistant-ui-base";
 import type { MessageKey } from "../../i18n/index.js";
 import { isSubagentEvent } from "../../store/subagents.js";
-import { commandInput, commandMetadata, linkCodexCommands, type CodexCommand } from "./codexCommands.js";
+import { commandInput, commandMetadata, linkCodexCommands, readCodexCommand, type CodexCommand } from "./codexCommands.js";
 import { foldCodexCellWaits } from "./codexCellWaits.js";
 import { planCodexProcessRows } from "./codexProcesses.js";
 import {
@@ -429,6 +429,7 @@ export type CadreAttachment = {
   readonly name?: string;
   readonly size?: number;
   readonly base64?: string;
+  readonly path?: string;
   readonly missing?: string;
 };
 
@@ -442,14 +443,16 @@ export function attachmentsOf(d: Record<string, unknown>): readonly CadreAttachm
     const a = entry as Record<string, unknown>;
     if (typeof a["mediaType"] !== "string" || a["mediaType"].length === 0) continue;
     const base64 = typeof a["base64"] === "string" ? a["base64"] : undefined;
+    const path = a["mediaType"] === "image/*" && typeof a["path"] === "string" && a["path"].length > 0 && a["path"].length <= 4096
+      ? a["path"] : undefined;
     const missing = typeof a["missing"] === "string" && a["missing"].length > 0 ? a["missing"].slice(0, 32) : undefined;
-    if ((base64 === undefined) === (missing === undefined)) continue;
+    if ([base64, missing, path].filter((value) => value !== undefined).length !== 1) continue;
     out.push({
       ...(typeof a["id"] === "string" && /^[0-9a-f]{64}$/.test(a["id"]) ? { id: a["id"] } : {}),
       mediaType: a["mediaType"].slice(0, 100),
       ...(typeof a["name"] === "string" && a["name"].length > 0 ? { name: a["name"].slice(0, 200) } : {}),
       ...(typeof a["size"] === "number" && Number.isFinite(a["size"]) && a["size"] >= 0 ? { size: a["size"] } : {}),
-      ...(base64 === undefined ? { missing: missing as string } : { base64 }),
+      ...(path !== undefined ? { path } : base64 === undefined ? { missing: missing as string } : { base64 }),
     });
   }
   return out.length > 0 ? out : undefined;
@@ -603,11 +606,11 @@ const ITEM_TOOLS = new Set(["apply_patch", "exec_command", "view_image"]);
  * cell, because a kept cell costs one redundant row and a wrongly hidden one loses the only record. Results pair with calls **earliest-unanswered-first**, as the transcript pairs them, so a reused
  * id cannot hide the wrong cell.
  */
-function drawnExecCells(events: readonly SessionEventMsg[]): Set<number> {
+function drawnExecCells(events: readonly SessionEventMsg[], outputs: ReadonlyMap<number, string>): Set<number> {
   const drawn = new Set<number>();
   // Every call under each id, in order; `undefined` for one that is not an eligible cell, so a result
   // still consumes its turn in the queue.
-  const queues = new Map<string, ({ index: number; commands: number } | undefined)[]>();
+  const queues = new Map<string, ({ index: number; commands: number | undefined } | undefined)[]>();
   events.forEach((event, index) => {
     const kind = event.event.kind;
     if (kind !== "tool_call" && kind !== "tool_result") return;
@@ -615,20 +618,29 @@ function drawnExecCells(events: readonly SessionEventMsg[]): Set<number> {
     const id = rawToolCallId(data);
     if (id === undefined) return;
     if (kind === "tool_call") {
-      const tools = data.name === "exec" ? itemToolCalls(data.input) : undefined;
-      const entry = tools === undefined ? undefined : { index, commands: tools.filter((tool) => tool === "exec_command").length };
+      const cell = data.name === "exec" || data.name === "functions.exec";
+      const tools = cell ? itemToolCalls(data.input) : undefined;
+      const entry = cell ? { index, commands: tools?.filter((tool) => tool === "exec_command").length } : undefined;
       const queue = queues.get(id);
       if (queue) queue.push(entry);
       else queues.set(id, [entry]);
       return;
     }
     const cell = queues.get(id)?.shift();
-    if (cell === undefined) return;
-    if (typeof data.output !== "string" || !/^Script completed\r?\n/u.test(data.output)) return;
-    if (LEFT_RUNNING.test(data.output)) return;
-    if (exitedCommands(data.output) < cell.commands) return;
+    if (!cell || data.isError === true || data.attachments !== undefined) return;
+    const output = outputs.get(index) ?? data.output;
+    if (typeof output !== "string") return;
+    if (/^Script running with cell ID \S+\r?\n/u.test(output) && cell.commands !== undefined) {
+      drawn.add(cell.index);
+      return;
+    }
+    if (cell.commands === undefined || !/^Script completed\r?\n/u.test(output)) return;
+    if (LEFT_RUNNING.test(output)) return;
+    if (exitedCommands(output) < cell.commands) return;
     drawn.add(cell.index);
   });
+  // Pending wrappers have no visible outcome; their native tools can still render independently.
+  for (const queue of queues.values()) for (const cell of queue) if (cell) drawn.add(cell.index);
   return drawn;
 }
 
@@ -1279,7 +1291,10 @@ export function eventsToMessages(
   const recordByIndex = new Map<number, CallRecord>();
   const callsByWireId = new Map<string, CallRecord[]>();
   const promoted = promotedTodoWrites(events);
-  const execCells = drawnExecCells(events);
+  const execCells = drawnExecCells(events, waits.outputs);
+  const unwrappedCommands = new Map([...nativeCommands.byCall]
+    .filter(([index]) => execCells.has(index))
+    .flatMap(([, commands]) => commands.map((command) => [command.id, command] as const)));
   events.forEach((event, index) => {
     if (event.event.kind !== "tool_call") return;
     const data = dataOf(event);
@@ -1637,7 +1652,10 @@ export function eventsToMessages(
 
       case "status": {
         if (d.phase === "codex_command_completed") {
-          const command = nativeCommands.independent.get(index);
+          const reported = unwrappedCommands.size > 0 ? readCodexCommand(d.detail) : undefined;
+          const command = nativeCommands.independent.get(index) ??
+            (reported === undefined ? undefined : unwrappedCommands.get(reported.id));
+          if (reported !== undefined) unwrappedCommands.delete(reported.id);
           if (command) out.push(assistantMessage(id(), [{
             type: "tool-call", toolCallId: uniqueToolCallId(command.id, event.seq, usedToolCallIds),
             toolName: "commandExecution", argsText: jsonText(commandInput(command)), result: command.output,
