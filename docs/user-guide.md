@@ -356,6 +356,11 @@ the list is hidden.
 Hovering over a chat in the session list opens its details. Moving away closes the details
 immediately; you can still move into the details to select text, or keep them open with keyboard focus.
 
+Right-click text to **Copy** it or **Select All** within the text you clicked, such as one
+message or code block. Text fields also offer **Paste** when editable. On an image, right-click to
+open it in a Cadre tab, copy the image itself, add it to the chat draft without sending, or
+download it. **Open in Explorer** is available for images backed by a file on the local desktop.
+
 ### The top of the list
 
 The list's first row holds the Gear Cadre logo and, on Windows and Linux, the button that hides the

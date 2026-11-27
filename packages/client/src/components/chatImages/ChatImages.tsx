@@ -38,6 +38,7 @@ import { Button } from "../ui/button.js";
 import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import { pinned, useImage, type GalleryImage, type ImageFailure, type ImageState, type LoadedImage } from "./source.js";
 import { openImageInPanel } from "./openImageInPanel.js";
+import { useImageContextMenu } from "./imageContextActions.js";
 import { GifPlayer, useAnimatedGif } from "./ChatGif.js";
 import { Tooltip } from "../ui/tooltip.js";
 
@@ -117,6 +118,7 @@ export function ChatImageTile({
   const [attempt, setAttempt] = useState(0);
   const state = useImage(image.source, attempt);
   const ready = state.status === "ready" ? state.image : undefined;
+  const contextMenu = useImageContextMenu(image, ready);
   useEffect(() => {
     if (ready !== undefined) onLoaded?.(ready);
     // Once per drawn version; the callback is the gallery's and may be a fresh closure per render.
@@ -130,6 +132,9 @@ export function ChatImageTile({
       <button
         type="button"
         onClick={onOpen}
+        onContextMenu={(event) => contextMenu(event, undefined, onOpenInPanel && ready
+          ? () => onOpenInPanel(pinned(image, ready))
+          : undefined)}
         aria-label={t("session.images.open", { name: label })}
         title={image.name}
         // The whole tile in a row, whose tiles are wider than their pictures: a click beside the
@@ -169,6 +174,9 @@ export function ChatImageTile({
               name={image.name}
               size={size}
               onOpen={onOpen}
+              onContextMenu={(event) => contextMenu(event, undefined, onOpenInPanel && ready
+                ? () => onOpenInPanel(pinned(image, ready))
+                : undefined)}
               fallback={picture}
             />
           ) : (
@@ -407,6 +415,7 @@ export function ImageLightbox({
   const open = index !== undefined && images[index] !== undefined;
   const current = open ? images[index] : undefined;
   const state = useImage(current?.source);
+  const contextMenu = useImageContextMenu(current, state.status === "ready" ? state.image : undefined);
   const count = images.length;
 
   // A different image starts fitted: "actual size" was a choice about the previous one.
@@ -517,6 +526,11 @@ export function ImageLightbox({
                 src={state.image.url}
                 alt={label}
                 data-lightbox-image=""
+                onContextMenu={(event) => contextMenu(event, opener.current, () => {
+                  if (!current) return;
+                  onIndexChange(undefined);
+                  void openImageInPanel(pinned(current, state.image));
+                })}
                 data-lightbox-zoom={actual ? "actual" : "fit"}
                 onError={() => state.markBroken()}
                 onClick={() => setActual((value) => !value)}

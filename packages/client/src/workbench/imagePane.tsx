@@ -22,6 +22,7 @@ import { Maximize2, Minimize2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/ui/button.js";
 import { sourceKey, useImage, type GalleryImage } from "../components/chatImages/source.js";
+import { useImageContextMenu } from "../components/chatImages/imageContextActions.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { isWorkbenchStarted } from "./host.js";
@@ -65,6 +66,7 @@ function ImagePaneBody({ image }: { image: GalleryImage }) {
   const [actual, setActual] = useState(false);
   const label = image.alt || image.name;
   const readyImage = state.status === "ready" ? state.image : undefined;
+  const contextMenu = useImageContextMenu(image, readyImage);
   const evidenceHost = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!readyImage || !evidenceHost.current) return;
@@ -101,6 +103,7 @@ function ImagePaneBody({ image }: { image: GalleryImage }) {
             src={state.image.url}
             alt={label}
             data-image-pane-img=""
+            onContextMenu={(event) => contextMenu(event)}
             style={{ imageOrientation: "none" }}
             onError={() => state.markBroken()}
             onClick={() => setActual((value) => !value)}

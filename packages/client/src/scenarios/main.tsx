@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { ContentContextMenu } from "../components/ContentContextMenu.js";
 import { SCENARIOS, scenarioWorkspaceSource } from "./registry.js";
 import { createWorkbenchHost } from "../workbench/host.js";
 import { initWorkbench, setWorkspaceSource } from "../workbench/services.js";
@@ -301,7 +302,7 @@ if (scenario?.startsWorkbench !== false) {
   });
 }
 
-root.render(<ScenarioMount>{element}</ScenarioMount>);
+root.render(<ScenarioMount>{element}<ContentContextMenu /></ScenarioMount>);
 // The entry's own answer, captured here rather than sampled later: see `workbenchHandle`.
 void markReady(scenario?.startsWorkbench !== false);
 /*

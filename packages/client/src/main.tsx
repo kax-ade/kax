@@ -2,6 +2,7 @@ import React from "react";
 import { openPanelViewForFrame } from "./components/openPlugin.js";
 import { setReviewTarget } from "./diff/reviewTarget.js";
 import { createRoot } from "react-dom/client";
+import { ContentContextMenu } from "./components/ContentContextMenu.js";
 import { App } from "./App.js";
 import { ErrorBoundary, installGlobalErrorReporting } from "./components/ErrorBoundary.js";
 import { AppProvider } from "./react/context.js";
@@ -751,6 +752,7 @@ async function main(): Promise<void> {
                 onRunning={() => void controller.connect()}
               >
                 <App key={appGeneration} />
+                <ContentContextMenu />
               </LocalDaemonProvider>
             </AppProvider>
           </PlatformProvider>
