@@ -46,6 +46,7 @@ pub mod run_verb;
 pub mod run_wrapper;
 pub mod session_client;
 pub mod session_format;
+pub mod session_verb;
 pub mod spawn_verb;
 pub mod terminal;
 

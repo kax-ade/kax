@@ -241,13 +241,7 @@ impl RelayRest {
     /// the failure mode that is invisible until someone reads a packet capture.
     #[must_use]
     pub fn websocket_url(&self) -> String {
-        if let Some(rest) = self.relay_url.strip_prefix("https://") {
-            return format!("wss://{rest}");
-        }
-        if let Some(rest) = self.relay_url.strip_prefix("http://") {
-            return format!("ws://{rest}");
-        }
-        self.relay_url.clone()
+        websocket_origin(&self.relay_url)
     }
 
     /// Challenge → sign → verify → JWT, **always a new one**, which then becomes the token every
@@ -1054,6 +1048,16 @@ mod tests {
             unreachable!("this test performs no request")
         }
     }
+}
+
+pub(crate) fn websocket_origin(url: &str) -> String {
+    if let Some(rest) = url.strip_prefix("https://") {
+        return format!("wss://{rest}");
+    }
+    if let Some(rest) = url.strip_prefix("http://") {
+        return format!("ws://{rest}");
+    }
+    url.to_owned()
 }
 
 /// What `GET /machines/:id/relay-key` answered (issue #980).

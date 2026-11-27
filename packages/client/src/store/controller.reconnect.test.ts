@@ -244,6 +244,21 @@ describe("controller reconnect", () => {
     expect(engine.sent.filter((c) => c.type === "session.attach")).toHaveLength(2);
   });
 
+  it("refreshes the roster when the transport reconnects in place", async () => {
+    const { store, engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-existing"));
+    engine.sent.length = 0;
+
+    // The transport recovered without running the controller's connect path again. A session
+    // created by another client during the gap never sent its lifecycle event to this client.
+    engine.comeBack();
+    expect(engine.sent).toContainEqual({ type: "session.list" });
+    engine.fire(listResult("s-existing", "s-created-during-gap"));
+
+    expect([...store.getState().sessions.keys()]).toEqual(["s-existing", "s-created-during-gap"]);
+  });
+
   it("does not re-attach on a reconnect after the user disconnected, or after dispose", async () => {
     const { engine, controller } = setup();
     await controller.connect();
