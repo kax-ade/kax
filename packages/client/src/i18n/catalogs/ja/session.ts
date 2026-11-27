@@ -1949,8 +1949,7 @@ export const session = {
     openLarger: "拡大して開く",
     retry: "再試行",
     open: "{{name}} を拡大して開く",
-    openInPanel: "右パネルで開く",
-    openInPanelFailed: "右パネルで画像を開けませんでした",
+    openInPanelFailed: "新しいタブで画像を開けませんでした",
     toolImages: "このツール呼び出しの画像",
     /** Consecutive images in one answer, laid out side by side (#1381). */
     rowLabel: "この回答の画像",

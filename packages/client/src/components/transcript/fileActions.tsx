@@ -3,7 +3,7 @@
  *
  * A click on a file link still does what it always did — open it in Cadre. This is the *other*
  * ways to open it, drawn over the link on hover or focus: show it in the file manager, open it with
- * the program the OS associates with it, copy its path. The same toolbar sits on an image or video
+ * the program the OS associates with it, copy its path. The same toolbar sits on a video
  * tile whose bytes came from a file, which is what "the artifact" means in those issues.
  *
  * # Who decides what

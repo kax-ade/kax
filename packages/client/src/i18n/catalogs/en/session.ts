@@ -1930,7 +1930,7 @@ export const session = {
       ignored: "ignored",
     },
   },
-  /** Images drawn in the chat: inline, in the per-turn strip, in the lightbox and the right panel. */
+  /** Images drawn in the chat, the per-turn strip, the lightbox and image tabs. */
   images: {
     loading: "Loading image",
     denied: "No permission to read this image on {{machine}}",
@@ -1963,8 +1963,7 @@ export const session = {
     openLarger: "Open larger",
     retry: "Retry",
     open: "Open {{name}} larger",
-    openInPanel: "Open in right panel",
-    openInPanelFailed: "Could not open the image in the right panel",
+    openInPanelFailed: "Could not open the image in a new tab",
     toolImages: "Images from this tool call",
     /** Consecutive images in one answer, laid out side by side (#1381). */
     rowLabel: "Images in this answer",
