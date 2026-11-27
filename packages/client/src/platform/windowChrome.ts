@@ -18,6 +18,8 @@ import { useSyncExternalStore } from "react";
 export type ChromeButton = "minimize" | "maximize" | "close";
 export type DoubleClickAction = "maximize" | "minimize" | "none";
 
+export const MAC_TITLE_BAR_HEIGHT = 48;
+
 export interface WindowChrome {
   /** Whether the window is frameless at all. False in a browser tab. */
   active: boolean;

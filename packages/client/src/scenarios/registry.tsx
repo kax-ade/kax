@@ -9898,17 +9898,17 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * **The file toolbar (#1378, #1379, #1386).** Hover a path in the reply, or an image tile, and a
-     * small toolbar offers Open in Cadre, Show in folder, Open with default app and Copy path. The
+     * **The file toolbar (#1378, #1379, #1386).** Hover a path in the reply and a small
+     * toolbar offers Open in Cadre, Show in folder, Open with default app and Copy path. The
      * scenario pretends to be the desktop app (`setNativeShellForScenarios`) on the session's own
      * machine, so the two native buttons are live; the mock daemon refuses to *open* the `.bat`
      * until the "Run it?" dialog is answered. `screenshots.spec.ts` hovers the link and the tile.
      */
     id: "session-file-actions",
-    title: "Session - the file toolbar on a link and an image",
+    title: "Session - file toolbar on a link and tab action on an image",
     description:
-      "Hovering a file path or an image tile shows Open in Cadre, Show in folder, Open with default app and "
-      + "Copy path. The session is on this machine, so all four are live.",
+      "Hovering a file path shows Open in Cadre, Show in folder, Open with default app and "
+      + "Copy path. Hovering the image shows Open in new tab.",
     render() {
       const { store, controller } = createScenarioContext();
       installFileActionsFileSystem();
@@ -12251,8 +12251,8 @@ export const SCENARIOS: Scenario[] = [
     id: "buddy-chat-images",
     title: "Buddy - images in the conversation",
     description:
-      "The chat-image round inside the workbench, so a tile's open-in-right-panel button has a right "
-      + "panel to open into. `e2e/chat-images.spec.ts` presses it.",
+      "The chat-image round inside the workbench, where a tile's Open in new tab button opens an image tab. "
+      + "`e2e/chat-images.spec.ts` presses it.",
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", imageTranscript: true });
     },

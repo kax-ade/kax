@@ -1,6 +1,6 @@
 /**
  * Images in a chat: read from the session's machine through the reader seam, drawn as a tile that
- * says what went wrong when it cannot be, and opened larger in a lightbox or in the right panel.
+ * says what went wrong when it cannot be, and opened larger in a lightbox or in a tab.
  *
  * The reader is injected (`ImageReaderProvider`) the way `fileLinks.test.tsx` injects its host, so
  * "a remote machine" here is a fake whose calls we can see: every byte a tile draws went through it.
@@ -221,7 +221,7 @@ describe("the lightbox", () => {
     expect(document.querySelector("[data-lightbox-image]")?.getAttribute("data-lightbox-zoom")).toBe("actual");
   });
 
-  it("opens the image in the right panel from the lightbox, and from the tile", async () => {
+  it("opens the image in a new tab from the lightbox and from the tile", async () => {
     const images = gallery();
     const { container } = mountStrip(images);
     await waitFor(() => expect(container.querySelectorAll("[data-chat-image-img]")).toHaveLength(3));
@@ -232,7 +232,7 @@ describe("the lightbox", () => {
     fireEvent.click(screen.getByRole("button", { name: "Open one.png larger" }));
     await screen.findByRole("dialog");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Open in right panel" }));
+      fireEvent.click(screen.getByRole("button", { name: "Open in new tab" }));
     });
     expect(openImageInPanel).toHaveBeenLastCalledWith(images[0]);
     // The panel is the other destination, not an addition to the lightbox.

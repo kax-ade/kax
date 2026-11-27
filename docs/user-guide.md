@@ -1525,8 +1525,9 @@ returned). The images a turn produced are also collected as thumbnails at the en
 When an answer shows several images one after another, with only blank lines or line breaks
 between them, they sit side by side and wrap onto the next line when the chat is too narrow. A video
 among them keeps its own player. Click an image to see it larger over the app. Use the arrow keys to move
-between the images in that row (or the turn's thumbnails), and Esc or a click outside to close. The panel button on an image, or in the larger view,
-opens it in a tab in the right panel instead.
+between the images in that row (or the turn's thumbnails), and Esc or a click outside to close.
+Choose **Open in new tab** on an image or in the larger view to keep it open in a Cadre tab.
+The larger view places its toolbar below the desktop window controls.
 
 An image stored on the machine is read from that machine with your own access. If your role on a
 shared machine does not let you read that file, you see "No permission to read this image" in its
@@ -1545,8 +1546,8 @@ A file path in a reply is underlined once the session's machine confirms the fil
 relative path is looked up first in the chat's working folder, then in the project's folders. Paths
 written right against Chinese text, such as `见games/a.gif里`, are found too. Windows paths work
 with either slash (`C:\Users\me\.tools\a.png` or `C:/Users/me/.tools/a.png`), and the backslashes
-are kept, so a folder like `\.tools` stays `.tools`. Click a path to open it: an image opens in an
-image tab in the right panel, and any other file opens in Cadre's editor.
+are kept, so a folder like `\.tools` stays `.tools`. Click a path to open it: an image opens in a
+Cadre tab, and any other file opens in Cadre's editor.
 
 Hover a path, or tab to it, and a small toolbar appears above it with four buttons:
 
@@ -1556,8 +1557,8 @@ Hover a path, or tab to it, and a small toolbar appears above it with four butto
 - **Open with default app** opens the file in the program your system uses for it.
 - **Copy path** copies the full path.
 
-An image or video tile made from a file has the same toolbar in its top-left corner when you hover
-it, without **Open in Cadre** (click the picture for that).
+Video tiles backed by a file also offer a file toolbar on hover. For images, use the right-click
+menu for file actions such as **Open in Explorer** when the original is on this computer.
 
 **Show in folder** and **Open with default app** work only in the desktop app, only for a chat on
 this computer, and only for a file inside the chat's project, one of its worktrees or the chat's

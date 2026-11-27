@@ -1,5 +1,5 @@
 /**
- * The file toolbar on an image or video tile (#1379, #1386): "show the artifact in its folder" and
+ * The file toolbar on a video tile (#1386): "show the artifact in its folder" and
  * "open it with the default program", beside the picture the agent made.
  *
  * Only for a tile whose bytes came from a **file on the conversation's machine** — an inline image

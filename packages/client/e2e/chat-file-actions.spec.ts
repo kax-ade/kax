@@ -52,14 +52,12 @@ test("opening a script asks first, and runs it only once the person agrees", asy
   expect((await sentOpenNative(page))[0]).not.toHaveProperty("allowExecutable");
 });
 
-test("an image tile carries the toolbar, without a second Open in Cadre", async ({ page }) => {
+test("an image tile only shows Open in new tab on hover", async ({ page }) => {
   await gotoScenario(page, "session-file-actions");
   const tile = page.locator("[data-chat-image=ready]").first();
   await tile.hover();
-  const toolbar = tile.locator("[data-cadre-file-actions]");
-  await expect(toolbar).toBeVisible();
-  await expect(toolbar.locator('[data-cadre-file-action="cadre"]')).toHaveCount(0);
-  await expect(toolbar.locator('[data-cadre-file-action="reveal"]')).toBeVisible();
+  await expect(tile.getByRole("button", { name: "Open in new tab" })).toBeVisible();
+  await expect(tile.locator("[data-cadre-file-actions]")).toHaveCount(0);
 });
 
 test("a session on another machine greys the native pair and sends nothing", async ({ page }) => {

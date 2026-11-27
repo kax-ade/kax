@@ -3,7 +3,7 @@
  *
  * The unit tests prove what is read and from where; what only this can prove is that the bytes the
  * seam returned actually paint (`naturalWidth > 0`) from a `blob:` URL, that the lightbox is a
- * modal over the app rather than a tab, and that "open in right panel" makes a real workbench tab in
+ * modal over the app rather than a tab, and that "Open in new tab" makes a real workbench tab in
  * buddy mode's right group.
  *
  * `serial`: the buddy case restores a persisted editor layout, like `mcp-column.spec.ts`.
@@ -78,13 +78,13 @@ test.describe.serial("chat images", () => {
     await expect(strip.locator("[data-chat-image=ready] button:not([data-chat-image-panel])").first()).toBeFocused();
   });
 
-  test("open in right panel makes an image tab in the right group", async ({ page }) => {
+  test("Open in new tab makes an image tab in the right group", async ({ page }) => {
     await gotoScenario(page, "buddy-chat-images");
     await expect(page.locator(".editor-group-container")).toHaveCount(1);
     const tile = page.locator("[data-turn-summary-section=images] [data-chat-image=ready]").nth(1);
     await expect(tile).toBeVisible();
     await tile.hover();
-    await tile.locator("[data-chat-image-panel]").click();
+    await tile.getByRole("button", { name: "Open in new tab" }).click();
 
     await expect(page.locator(".editor-group-container")).toHaveCount(2);
     const pane = page.locator("[data-cadre-image-pane]");
@@ -99,7 +99,7 @@ test.describe.serial("chat images", () => {
 
     // A second press is a focus, not a second tab.
     await tile.hover();
-    await tile.locator("[data-chat-image-panel]").click();
+    await tile.getByRole("button", { name: "Open in new tab" }).click();
     await expect(page.locator("[data-cadre-image-pane]")).toHaveCount(1);
   });
 });
