@@ -3,6 +3,7 @@ import { baseCsp, shippedCsp } from './scripts/plugin-frame-csp.mjs';
 // @ts-expect-error plain ESM build helper: the package walk and the loader's output directory.
 import { LOADER_DIST, listPackages, packageIconFile } from "./scripts/build-plugin-packages.mjs";
 import { defineConfig, type Plugin, type UserConfig } from "vite";
+import { assertDesktopDevPort } from "./scripts/desktop-dev-origin.mjs";
 import react from "@vitejs/plugin-react";
 import importMetaUrlPlugin from "@codingame/esbuild-import-meta-url-plugin";
 import { createRequire } from "node:module";
@@ -364,8 +365,7 @@ function sourceRevision(): { commit: string; committedAt: string } {
 /**
  * The dev server's port, named once because the sign-in default below is an origin built from it.
  *
- * `tauri.conf.json`'s `devUrl` is the third copy and cannot import this, so it stays a literal;
- * `e2e/dev-gateway.test.ts` is what stops the two drifting.
+ * Keep this in sync with Tauri's `devUrl` and the deployed relay's exact CORS allowlist.
  */
 const DEV_PORT = 3000;
 
@@ -472,6 +472,13 @@ export default defineConfig(({ mode, command }) => {
     // build is not merely redundant but breaks the app outright.
     // The phone app carries no plugin frames: its entry runs no plugin host.
     plugins: [
+      {
+        name: "cadre-desktop-dev-origin",
+        apply: "serve",
+        configResolved(config) {
+          if (process.env.CADRE_TAURI_DEV === "1") assertDesktopDevPort(config.server.port, DEV_PORT);
+        },
+      },
       gamePreviewEvidenceCssAsString, vscodeCssNamedSubpaths, vscodeCssAsString, katexWoff2Only, react(),
       ...(isCapacitor ? [capacitorCspMeta, mobileEntryAsIndex] : [pluginFrames, ...(isWeb ? [cspMeta] : [])]),
     ],

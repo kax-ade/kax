@@ -28,7 +28,11 @@ function runPnpm(argv) {
   const result = spawnPnpmSync(argv, {
     cwd: PACKAGE_DIR,
     stdio: "inherit",
-    env: { ...process.env, ...(packaging ? { CADRE_DESKTOP_PACKAGING: "1" } : {}) },
+    env: {
+      ...process.env,
+      ...(packaging ? { CADRE_DESKTOP_PACKAGING: "1" } : {}),
+      ...(args[0] === "dev" ? { CADRE_TAURI_DEV: "1" } : {}),
+    },
   });
   if (result.error !== undefined) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
