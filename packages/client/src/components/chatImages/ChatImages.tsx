@@ -3,10 +3,10 @@
  *
  * # Two actions, deliberately apart
  *
- * Clicking an image opens it **larger, over the app** — the lightbox. Putting it in the right panel
+ * Clicking an image opens it **larger, over the app** — the lightbox. Opening it in a tab
  * is a separate, named button on the tile and in the lightbox, because the two answer different
  * questions: "let me look at this properly" is momentary and should cost nothing to leave, while a
- * right-panel tab is a thing the reader decided to keep beside the conversation.
+ * tab is a thing the reader decided to keep beside the conversation.
  *
  * # No layout jump
  *
@@ -16,7 +16,6 @@
  * never moves the transcript under the reader.
  */
 
-import { TileFileActions } from "./TileFileActions.js";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { ChevronLeft, ChevronRight, Download, Image as ImageIcon, ImageOff, Maximize2, Minimize2, PanelRight, X } from "lucide-react";
 import {
@@ -38,6 +37,10 @@ import { Button } from "../ui/button.js";
 import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import { pinned, useImage, type GalleryImage, type ImageFailure, type ImageState, type LoadedImage } from "./source.js";
 import { openImageInPanel } from "./openImageInPanel.js";
+import { DragSpacer } from "../chrome/DragSpacer.js";
+import { WindowControls } from "../chrome/WindowControls.js";
+import { MAC_TITLE_BAR_HEIGHT, useWindowChrome } from "../../platform/windowChrome.js";
+import { TAB_HEIGHT } from "../../workbench/chrome.js";
 import { useImageContextMenu } from "./imageContextActions.js";
 import { GifPlayer, useAnimatedGif } from "./ChatGif.js";
 import { Tooltip } from "../ui/tooltip.js";
@@ -96,7 +99,7 @@ export function retryable(reason: ImageFailure): boolean {
 /**
  * One image in the chat.
  *
- * `onOpen` is the lightbox; `onOpenInPanel` the right panel. Both are the caller's, because the
+ * `onOpen` is the lightbox; `onOpenInPanel` opens a tab. Both are the caller's, because the
  * caller knows the gallery the image belongs to.
  */
 export function ChatImageTile({
@@ -182,14 +185,13 @@ export function ChatImageTile({
           ) : (
             picture
           )}
-          <TileFileActions source={image.source} />
           {onOpenInPanel ? (
-            <Tooltip label={t("session.images.openInPanel")} anchorClassName="absolute right-1 top-1"><Button
+            <Tooltip label={t("common.contextMenu.openTab")} anchorClassName="absolute right-1 top-1"><Button
               type="button"
               variant="secondary"
               size="xs"
               onClick={() => onOpenInPanel(pinned(image, ready))}
-              aria-label={t("session.images.openInPanel")}
+              aria-label={t("common.contextMenu.openTab")}
               data-chat-image-panel=""
               className={cn(
                 // Opaque and bordered: it sits on the picture, whose colours are anyone's.
@@ -408,6 +410,7 @@ export function ImageLightbox({
   onIndexChange: (index: number | undefined) => void;
 }) {
   const t = useT();
+  const chrome = useWindowChrome();
   const failureText = useFailureText();
   const opener = useRef<HTMLElement | null>(null);
   const closeRef = useRef<HTMLButtonElement | null>(null);
@@ -473,7 +476,20 @@ export function ImageLightbox({
           }}
           className="fixed inset-0 z-50 flex flex-col text-white outline-none"
         >
-          <div className="flex h-12 shrink-0 items-center gap-2 px-3">
+          {chrome.active && !chrome.fullscreen ? (
+            // The full-window dialog covers the app's caption buttons. Keep drawn controls usable
+            // inside the dialog; on macOS AppKit still owns the original top-left traffic lights.
+            <div
+              data-lightbox-window-chrome=""
+              className={cn("flex shrink-0 items-stretch text-white", !chrome.native && "border-b border-white/10 bg-neutral-900")}
+              style={{ height: chrome.native ? MAC_TITLE_BAR_HEIGHT : TAB_HEIGHT }}
+            >
+              {!chrome.native ? <WindowControls side="left" tone="lightbox" /> : null}
+              <DragSpacer drag={!chrome.native} />
+              {!chrome.native ? <WindowControls side="right" tone="lightbox" /> : null}
+            </div>
+          ) : null}
+          <div data-lightbox-toolbar="" className={cn("flex h-12 shrink-0 items-center gap-2 px-3", chrome.active && !chrome.native && !chrome.fullscreen && "mt-2")}>
             <DialogPrimitive.Title className="min-w-0 flex-1 truncate text-sm font-medium" title={current?.name}>
               {label}
             </DialogPrimitive.Title>
@@ -497,7 +513,7 @@ export function ImageLightbox({
             ) : null}
             {current ? (
               <LightboxButton
-                label={t("session.images.openInPanel")}
+                label={t("common.contextMenu.openTab")}
                 data-lightbox-panel=""
                 onClick={() => {
                   onIndexChange(undefined);

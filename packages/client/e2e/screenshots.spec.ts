@@ -230,7 +230,7 @@ for (const id of SCENARIO_IDS) {
       await page.screenshot({ path: `screenshots/${id}-named.png`, fullPage: false });
     }
     if (id === "session-file-actions" || id === "session-file-actions-remote") {
-      // The toolbar on a path (#1378), then on an image tile (#1379, #1386), then the "Run it?" ask.
+      // The toolbar on a path, then the image's tab action, then the "Run it?" ask.
       const link = page.locator('[data-cadre-file-link="C:/work/cadre/games/rust-town/README.md"]');
       await link.hover();
       await page.locator('[data-cadre-file-actions="C:/work/cadre/games/rust-town/README.md"]').waitFor();

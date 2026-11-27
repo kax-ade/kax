@@ -1,5 +1,5 @@
 /**
- * An image from the chat, as a tab in the right panel.
+ * An image from the chat, as a workbench tab.
  *
  * # Shape
  *

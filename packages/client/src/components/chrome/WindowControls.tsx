@@ -4,7 +4,7 @@ import { cn } from "../../lib/utils.js";
 import { useWindowChrome, windowActions, type ChromeButton } from "../../platform/windowChrome.js";
 import { Tooltip } from "../ui/tooltip.js";
 
-const BUTTON = "flex h-full w-[46px] items-center justify-center text-foreground/80 outline-none transition-colors hover:bg-accent focus-visible:bg-accent";
+const BUTTON = "flex h-full w-[46px] items-center justify-center outline-none transition-colors";
 
 /**
  * Minimize / maximize / close, drawn by the page where the OS no longer does (Windows, Linux).
@@ -16,12 +16,15 @@ const BUTTON = "flex h-full w-[46px] items-center justify-center text-foreground
  *
  * Close has no tooltip, like every close button (owner, 2026-10-28); the other two keep theirs.
  */
-export function WindowControls({ side, className }: { side: "left" | "right"; className?: string }) {
+export function WindowControls({ side, className, tone }: { side: "left" | "right"; className?: string; tone?: "lightbox" }) {
   const t = useT();
   const chrome = useWindowChrome();
   const buttons = chrome[side];
   if (!chrome.active || chrome.native || buttons.length === 0) return null;
   const actions = windowActions();
+  const buttonClass = cn(BUTTON, tone === "lightbox"
+    ? "text-white/90 hover:bg-white/15 focus-visible:bg-white/15"
+    : "text-foreground/80 hover:bg-accent focus-visible:bg-accent");
   // A press here must not reach a drag spacer or VS Code's group focus behind it.
   const stop = (event: { stopPropagation(): void }) => event.stopPropagation();
   const label = (button: Exclude<ChromeButton, "close">): string =>
@@ -37,7 +40,7 @@ export function WindowControls({ side, className }: { side: "left" | "right"; cl
             data-window-button="close"
             onMouseDown={stop}
             onClick={() => void actions.close()}
-            className={BUTTON}
+            className={buttonClass}
           >
             <X className="h-4 w-4" aria-hidden />
           </button>
@@ -49,7 +52,7 @@ export function WindowControls({ side, className }: { side: "left" | "right"; cl
               data-window-button={button}
               onMouseDown={stop}
               onClick={() => void (button === "minimize" ? actions.minimize() : actions.toggleMaximize())}
-              className={BUTTON}
+              className={buttonClass}
             >
               {button === "minimize" ? <Minus className="h-4 w-4" aria-hidden /> : null}
               {button === "maximize"

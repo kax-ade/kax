@@ -1,6 +1,7 @@
 import { useEffect, useState, type RefObject } from "react";
 import { Folder } from "lucide-react";
 import { useLocale } from "../../i18n/index.js";
+import { MAC_TITLE_BAR_HEIGHT } from "../../platform/windowChrome.js";
 import { useSessionState } from "../../react/context.js";
 import { draftLabel } from "../sessionLabels.js";
 import { sessionTitle } from "../session-list.js";
@@ -33,7 +34,7 @@ export function MacTitleBar({ editorColumn, pageOpen }: { editorColumn: RefObjec
   }, [editorColumn]);
 
   return (
-    <div data-window-title-bar className="relative flex h-12 shrink-0 items-stretch border-b border-divider bg-background">
+    <div data-window-title-bar className="relative flex shrink-0 items-stretch border-b border-divider bg-background" style={{ height: MAC_TITLE_BAR_HEIGHT }}>
       <LeftControlsHost inset={16} />
       <ChatListToggle placement="titlebar" className="ml-2 self-center" />
       <DragSpacer />

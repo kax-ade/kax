@@ -1,7 +1,7 @@
 import type { GalleryImage } from "./source.js";
 
 /**
- * Put an image in a right-panel tab, or focus the tab already showing it.
+ * Open an image tab, or focus the tab already showing it.
  *
  * Dynamic for the reason `openMcp.ts` gives: the pane module reaches into the workbench at load, and
  * the tiles that call this render in jsdom suites with no business loading VS Code. A failure is
