@@ -262,6 +262,17 @@ impl std::fmt::Debug for RelayTransportClientOptions {
 }
 
 impl RelayTransportClientOptions {
+    /// Use a single connection. A replay consumer can then observe a drop and explicitly attach
+    /// from its saved cursor; a transparent relay room rejoin does not replay daemon history.
+    #[must_use]
+    pub fn without_reconnect(mut self) -> Self {
+        let options = self.relay_client.get_or_insert_with(|| {
+            RelayClientOptions::new(crate::rest::websocket_origin(&self.relay_url))
+        });
+        options.reconnect.enabled = false;
+        self
+    }
+
     /// The four required fields, with every optional one defaulted.
     #[must_use]
     pub fn new(
