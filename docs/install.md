@@ -339,7 +339,7 @@ to stderr. The surface:
 | `cadre provider-accounts [--state-dir p] create\|list\|login\|select\|retire` | Isolated Claude/Codex logins; login runs locally. Owner controls and quota are also in Providers. Separate from relay accounts. See [provider accounts](./user-guide.md#separate-provider-login-accounts). |
 | `cadre workspaces [create <name>]` | List or create workspaces. |
 | `cadre invite [list\|revoke <keyId>]` | Mint, list or revoke workspace auth keys (see [§13](#13-adding-people-and-machines)). |
-| `cadre ps [--url <relay-url>] [--account <id>]` | Every machine you can reach and the sessions on it. |
+| `cadre ps [--url <relay-url>] [--account <id>] [--timeout-ms <ms>]` | Every machine you can reach and the sessions on it. Online machines are queried in parallel; `--timeout-ms` bounds the wait after relay discovery (default 5,000 ms). |
 | `cadre attach <sessionId> [--account <id>] [--relay-only]` | Join a session that is already running, here or on another machine. |
 | `cadre session history <sessionId> [--machine <id>] [--before <cursor>]` | Read a page of the stored conversation as JSON. |
 | `cadre session send <sessionId> [--machine <id>] --text <message>` | Send one message and wait for the daemon's delivery receipt. |

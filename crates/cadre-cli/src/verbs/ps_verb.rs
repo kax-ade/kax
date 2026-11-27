@@ -1,19 +1,8 @@
 //! `cadre ps` — every machine on the relay, and the sessions each is running.
 //!
-//! The shape is `cli.ts:1177-1210`: authenticate to the relay, `GET /machines`, dial every machine
-//! that is **online**, wait a fixed grace period for `session.list.result` frames to arrive, and
-//! print the roster. The grace period is the whole synchronisation mechanism in the original —
-//! there is no "every machine has answered" signal to wait on, because a machine that never
-//! answers is indistinguishable from one that is merely slow.
-//!
-//! # Why a machine can appear with nothing under it
-//!
-//! `MultiMachineTransport::add_machine` fires and forgets: a failed dial resolves rather than
-//! erroring, because the fan-out reconciler that normally drives it runs off a store subscription
-//! and has nobody to report to. A machine listed `online` that does not answer therefore costs one
-//! grace period and prints with no sessions beneath it. That is the TypeScript's behaviour and the
-//! honest rendering — "offline" and "online but silent" are different facts, and collapsing them
-//! would hide a machine that is up and wedged.
+//! Query the relay directory, dial online machines concurrently, and print when they have all
+//! answered or the snapshot deadline has passed. An online machine that did not answer remains
+//! distinguishable from one that answered with no sessions.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,12 +18,14 @@ use super::ps::{format_ps_json, format_ps_roster, PsSessions};
 use super::relay_rest::fetch_machines;
 use crate::errors::{DaemonControlErrorKind, Failure};
 
-/// `PS_GRACE_MS` in `cli.ts`. Copied rather than re-tuned: it decides how much of the answer a
-/// user sees, and a different value here would make the two CLIs disagree about the same relay
-/// while both ship.
-const PS_GRACE_MS: u64 = 1_500;
+const MAX_PARALLEL_DIALS: usize = 16;
 
-pub async fn run_ps(relay_url_override: Option<&str>, account: Option<&str>, json: bool) -> u8 {
+pub async fn run_ps(
+    relay_url_override: Option<&str>,
+    account: Option<&str>,
+    json: bool,
+    timeout_ms: u64,
+) -> u8 {
     // Resolved **once** and threaded down. Resolving again inside `ps` ran the legacy migration
     // twice per invocation and left a window where the second answer could be a different account
     // -- and with the desktop app able to move the active pointer at any moment, a second read is
@@ -43,7 +34,14 @@ pub async fn run_ps(relay_url_override: Option<&str>, account: Option<&str>, jso
         Ok(account) => account,
         Err(code) => return code,
     };
-    match ps(&account, relay_url_override, json).await {
+    match ps(
+        &account,
+        relay_url_override,
+        json,
+        Duration::from_millis(timeout_ms),
+    )
+    .await
+    {
         Ok(()) => 0,
         Err(failure) => crate::cli::report_failure(&failure, json),
     }
@@ -61,6 +59,7 @@ async fn ps(
     user: &cadred::paths::Account,
     relay_url_override: Option<&str>,
     json: bool,
+    timeout: Duration,
 ) -> Result<(), Failure> {
     let relay_url = relay_url_override.unwrap_or(&user.relay_url).to_string();
     let http: Arc<dyn cadre_archive::HttpTransport> =
@@ -130,6 +129,8 @@ async fn ps(
     });
 
     let collector = Arc::clone(&sessions);
+    let changes = Arc::new(tokio::sync::Notify::new());
+    let notify = Arc::clone(&changes);
     // `on_machine_event`, not `on_event`: the roster is grouped by the machine that **answered**,
     // and that is a fact the pool knows from the subscription the frame arrived on. Reading
     // `summary.machine_id` instead is issue #177's empty roster — see [`PsSessions::add`] — and
@@ -149,21 +150,31 @@ async fn ps(
             for summary in &result.sessions {
                 held.add(machine_id, summary.clone());
             }
+            drop(held);
+            notify.notify_one();
         }
     });
 
-    // No `session.list` is sent from here, and that is deliberate rather than an omission.
-    // `add_machine` sends one to each member **as its own dial completes**, immediately after the
-    // `client.hello` — so every machine is asked exactly once, at the only moment it can answer.
-    //
-    // Broadcasting one from this loop instead looks equivalent and is strictly worse: the dial is
-    // fire-and-forget, so a single `pool.send` reaches only the machines already connected, and a
-    // machine that finishes dialling during the grace period is never asked and renders with no
-    // sessions. The TypeScript sends nothing here either (`cli.ts:1198-1202`), for the same reason.
-    for machine in machines.iter().filter(|machine| machine.online) {
-        pool.add_machine(&machine.machine_id).await;
+    let online: Vec<_> = machines
+        .iter()
+        .filter(|machine| machine.online)
+        .map(|machine| machine.machine_id.clone())
+        .collect();
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_PARALLEL_DIALS));
+    let mut dials = tokio::task::JoinSet::new();
+    for id in &online {
+        let (pool, semaphore, id) = (pool.clone(), semaphore.clone(), id.clone());
+        dials.spawn(async move {
+            let _permit = semaphore
+                .acquire()
+                .await
+                .expect("dial semaphore remains open");
+            // Each member requests its own roster immediately after connecting.
+            pool.add_machine(&id).await;
+        });
     }
-    tokio::time::sleep(Duration::from_millis(PS_GRACE_MS)).await;
+    wait_for_roster(&online, &sessions, &changes, timeout).await;
+    dials.shutdown().await;
 
     // Two renderings of the same collected state, and only the one that was asked for is built.
     // `--json` used to print `format_ps_roster`'s lines inside a JSON array, which handed a script
@@ -177,4 +188,71 @@ async fn ps(
         }
     }
     Ok(())
+}
+
+async fn wait_for_roster(
+    online: &[String],
+    sessions: &Mutex<PsSessions>,
+    changes: &tokio::sync::Notify,
+    timeout: Duration,
+) {
+    let _ = tokio::time::timeout(timeout, async {
+        loop {
+            let ready = {
+                let sessions = sessions.lock().expect("ps sessions");
+                online.iter().all(|id| sessions.answered(id))
+            };
+            if ready {
+                return;
+            }
+            changes.notified().await;
+        }
+    })
+    .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn waits_for_the_slowest_answer_without_a_fixed_tail() {
+        let online = [String::from("one"), String::from("two")];
+        let sessions = Mutex::new(PsSessions::new());
+        let changes = tokio::sync::Notify::new();
+        let start = tokio::time::Instant::now();
+        let reply = async {
+            for id in &online {
+                tokio::time::sleep(Duration::from_millis(900)).await;
+                sessions.lock().unwrap().mark_answered(id);
+                changes.notify_one();
+            }
+        };
+        tokio::join!(
+            wait_for_roster(&online, &sessions, &changes, Duration::from_secs(5)),
+            reply
+        );
+        assert_eq!(start.elapsed(), Duration::from_millis(1800));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn stops_at_the_deadline_with_partial_answers_and_does_not_wait_for_offline_machines() {
+        let sessions = Mutex::new(PsSessions::new());
+        let changes = tokio::sync::Notify::new();
+        let start = tokio::time::Instant::now();
+        let budget = Duration::from_secs(5);
+        wait_for_roster(&[], &sessions, &changes, budget).await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        sessions.lock().unwrap().mark_answered("one");
+        wait_for_roster(
+            &["one".into(), "silent".into()],
+            &sessions,
+            &changes,
+            budget,
+        )
+        .await;
+        assert_eq!(start.elapsed(), budget);
+        assert!(sessions.lock().unwrap().answered("one"));
+        assert!(!sessions.lock().unwrap().answered("silent"));
+    }
 }

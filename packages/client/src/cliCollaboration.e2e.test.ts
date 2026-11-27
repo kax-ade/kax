@@ -1,7 +1,7 @@
 // A real CLI and the desktop controller exercise the same loopback protocol. The real-relay
 // fan-out tests in cadre-forwarder separately cover routing those frames to two machines.
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,7 +12,7 @@ import { createEngine } from "./engine/engine.js";
 import { createController } from "./store/controller.js";
 import { createSessionStore } from "./store/store.js";
 import {
-  DAEMON_TEST_TIMEOUT_MS, loopbackTokenOf, resolveCadreBinary, startDaemon, writeClaudeTranscript,
+  DAEMON_TEST_TIMEOUT_MS, loopbackTokenOf, resolveCadreBinary, startDaemon,
 } from "./test-support/rust-daemon.js";
 
 const exec = promisify(execFile);
@@ -48,10 +48,19 @@ it("the desktop sees a CLI send, and both clients read the same conversation his
   const controller = createController(store, engine, { loopbackToken: loopbackTokenOf });
   let daemon: Awaited<ReturnType<typeof startDaemon>> | undefined;
   try {
-    const historicalId = "cli-collaboration-history";
+    const historicalId = "11111111-2222-3333-4444-555555555555";
     const historyText = "The transcript belongs to this test.";
-    writeClaudeTranscript(home, { sessionId: historicalId, cwd: home, assistantText: historyText });
-    daemon = await startDaemon({ home, mirror: true, fake: { keepOpen: true } });
+    const codexHome = join(home, ".codex");
+    const day = join(codexHome, "sessions", "2026", "11", "28");
+    const timestamp = "2026-11-28T00:00:00Z";
+    await mkdir(day, { recursive: true });
+    await writeFile(join(day, `rollout-2026-11-28T00-00-00-${historicalId}.jsonl`), [
+      { timestamp, type: "session_meta", payload: { id: historicalId, cwd: home, timestamp } },
+      { timestamp, type: "event_msg", payload: { type: "user_message", message: "Read this transcript." } },
+      { timestamp, type: "event_msg", payload: { type: "agent_message", message: historyText } },
+    ].map((record) => JSON.stringify(record)).join("\n") + "\n");
+    daemon = await startDaemon({ home, mirror: true, env: { CODEX_HOME: codexHome },
+      fake: { vendor: "codex", keepOpen: true } });
     const target = daemon;
     store.getState().setDaemonUrl(target.url);
     store.getState().setUserId("desktop-test");
@@ -69,7 +78,7 @@ it("the desktop sees a CLI send, and both clients read the same conversation his
     expect(fromCli.events).toEqual(fromDesktop.events);
     expect(JSON.stringify(fromCli.events)).toContain(historyText);
 
-    controller.spawn("local", "claude", home);
+    controller.spawn("local", "codex", home);
     const spawned = () => [...store.getState().sessions.keys()].find((id) => id !== historicalId);
     await target.waitFor(() => Boolean(spawned()), "desktop never saw the spawned session");
     const liveId = spawned()!;

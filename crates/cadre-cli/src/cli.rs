@@ -677,6 +677,9 @@ pub struct PsArgs {
     /// Act as this account -- an id from `cadre accounts list`. Defaults to the active account.
     #[arg(long, value_name = "ACCOUNT_ID")]
     pub account: Option<String>,
+    /// Time budget for online machines to connect and answer, after relay discovery.
+    #[arg(long, default_value_t = 5_000, value_parser = clap::value_parser!(u64).range(1..=300_000))]
+    pub timeout_ms: u64,
     #[arg(long)]
     pub json: bool,
 }
@@ -883,7 +886,7 @@ pub async fn run(command: Command) -> u8 {
             DaemonVerb::Disable(args) => crate::autostart::run_disable(&args).await,
         },
         Command::Ps(args) => {
-            crate::verbs::ps_verb::run_ps(args.url.as_deref(), args.account.as_deref(), args.json)
+            crate::verbs::ps_verb::run_ps(args.url.as_deref(), args.account.as_deref(), args.json, args.timeout_ms)
                 .await
         }
         Command::Spawn(args) => crate::verbs::spawn_verb::run_spawn(&args).await,
