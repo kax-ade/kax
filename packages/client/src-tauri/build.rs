@@ -214,7 +214,22 @@ fn check_core_plugins() {
     });
 }
 
+fn check_dev_origin() {
+    println!("cargo:rerun-if-env-changed=CADRE_TAURI_DEV");
+    if std::env::var("CADRE_TAURI_DEV").as_deref() != Ok("1") {
+        return;
+    }
+    let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+    let config = read_config(Path::new(&dir)).expect("the effective Tauri config is valid JSON");
+    let url = config["build"]["devUrl"].as_str();
+    assert!(
+        matches!(url, Some("http://localhost:3000" | "http://localhost:3000/")),
+        "CADRE desktop dev requires http://localhost:3000, the relay's allowed development origin. Remove the build.devUrl override.",
+    );
+}
+
 fn main() {
+    check_dev_origin();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         let probe = std::env::var_os("CARGO_FEATURE_GODOT_EMBED_PROBE").is_some();
         let mut native = cc::Build::new();
