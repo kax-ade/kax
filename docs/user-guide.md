@@ -2369,6 +2369,8 @@ picker shows registered machines for the selected workspace, even when they're o
 it shows your computer's hostname with a **This machine** badge and keeps the name visible during
 reconnects. If the relay is unreachable, the **Relay network disconnected**
 banner appears below the title bar. It dates the cached view, when available, and offers **Retry**.
+After reconnecting, the app refreshes the session list so it can see chats created by other clients
+while it was disconnected.
 
 Saved relay accounts preload their workspace names in the background, so their workspace buttons are
 visible in the rail while Local remains the active workspace.
