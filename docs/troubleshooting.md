@@ -487,6 +487,14 @@ drive your agents. Anything other than `0` or `false` — unset, `1`, a typo —
 `CADRE_ALLOWED_ORIGINS` takes exact origins, comma-separated; there is no wildcard, and `*` matches
 nothing. An origin you add there can drive the daemon from a web page, subject to the token.
 
+## Both relay lists fail in desktop development
+
+If the machine and workspace lists both report `Failed to fetch` but CLI commands still reach
+the relay, check the desktop dev URL. The relay allows `http://localhost:3000` for the Tauri dev
+webview. An arbitrary Vite port is a different origin, and the webview cannot read relay responses
+from it. Free port 3000 and run `pnpm dev:gui` without a dev URL or port override. This
+does not change the relay's allowlist or affect packaged apps.
+
 ## A stale build makes the app behave like old code
 
 The trap that costs the most time, because nothing reports an error — the app simply acts
