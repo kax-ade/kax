@@ -28,7 +28,7 @@ correlates one send with its receipt; it is not an idempotency key.
 
 `packages/client/src/cliCollaboration.e2e.test.ts` uses the shipping CLI and desktop controller
 against a disposable daemon. It compares history and checks that the desktop sees a CLI message
-that the adapter received exactly once. `one_client_drives_two_machines_through_the_real_relay`
+that the Codex test adapter received exactly once. `one_client_drives_two_machines_through_the_real_relay`
 in `crates/cadre-forwarder/tests/live_relay.rs` exercises two machine uplinks, roster aggregation,
 and machine-specific routing through a Go relay on loopback.
 
@@ -62,3 +62,17 @@ This is read-only until you add `--write`, which sends one test message to each 
 checks both live delivery to a separate watcher and replay on reconnect. To exercise another
 person's view, pass `--watch-account <id>` for an account with read access to both sessions.
 The script does not install anything on either machine, change shares, or restart daemons.
+
+The runner prints wall-clock times for roster, history, attach, send receipt, live observation,
+and replay. These include CLI startup and a fresh relay connection, not model response time.
+Compare runs under the same delay and account configuration, and space out repeats so relay
+rate limiting does not skew the results.
+
+In a Windows and macOS test through an isolated Go relay on a third host, `ps` returned both
+rosters in a median 209 ms, down from 1,737 ms (three runs per build). With 100 ms of proxy
+delay on each REST request and in each direction of the client's WebSocket, the median fell
+from 3,968 ms to 1,678 ms. At that delay, the smoke checks took about 1.5-1.7 s each for
+history, attach, send receipt, live observation, and replay. A Codex-only fixture rerun also
+passed, including rejecting observer writes on both machines. The macOS daemon was an older
+compatible build; these checks did not require live model credentials or measure a native build
+of this branch on that host.

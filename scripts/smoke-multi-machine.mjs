@@ -12,6 +12,11 @@ Without --write, only list the roster and read history. With --write, send one
 test message to each session. Use two disposable, idle SDK sessions.`;
 
 const timeoutMs = 30_000;
+const timed = async (operation) => {
+  const start = performance.now();
+  const value = await operation();
+  return { value, ms: Math.round(performance.now() - start) };
+};
 
 function call(binary, args) {
   return new Promise((resolve, reject) => {
@@ -99,21 +104,22 @@ async function main() {
   const relay = (account) => ["--url", v.url, ...(account ? ["--account", account] : [])];
   const sender = relay(v.account);
   const reader = relay(v["watch-account"] ?? v.account);
-  const roster = await call(v.cadre, ["ps", "--json", ...sender]);
+  const { value: roster, ms: rosterMs } = await timed(() => call(v.cadre, ["ps", "--json", ...sender]));
+  console.log(`Roster: ${rosterMs} ms`);
 
   // Finish read-only checks for both machines before either session gets a message.
-  for (const [i, machineId] of v.machine.entries()) {
+  await Promise.all(v.machine.map(async (machineId, i) => {
     const sessionId = v.session[i];
     const machine = roster.machines.find((m) => m.machineId === machineId);
     assert(machine?.online && machine.answered, `${machineId} did not answer the roster`);
     assert(machine.sessions.some((s) => s.sessionId === sessionId), `${sessionId} was not listed on ${machineId}`);
-    const history = await call(v.cadre, ["session", "history", sessionId, "--machine", machineId, ...reader]);
+    const { value: history, ms } = await timed(() => call(v.cadre, ["session", "history", sessionId, "--machine", machineId, ...reader]));
     assert.equal(history.type, "session.history.result");
     assert.equal(history.sessionId, sessionId);
     assert.equal(history.machineId, machineId);
     assert(Array.isArray(history.events) && !history.error, `${sessionId} failed to load history`);
-    console.log(`${machineId}: roster and history confirmed (${history.events.length} history events)`);
-  }
+    console.log(`${machineId}: history ${ms} ms (${history.events.length} events)`);
+  }));
   if (!v.write) return;
 
   for (const [i, machineId] of v.machine.entries()) {
@@ -126,23 +132,28 @@ async function main() {
     let fromSeq;
     let seen;
     try {
-      ({ fromSeq } = await live.attached());
-      const receipt = await call(v.cadre, ["session", "send", ...target, ...sender, "--text", text, "--client-msg-id", id]);
+      const { value: attached, ms: attachMs } = await timed(() => live.attached());
+      ({ fromSeq } = attached);
+      const [{ value: receipt, ms: sendMs }, { value: seenLive, ms: liveMs }] = await Promise.all([
+        timed(() => call(v.cadre, ["session", "send", ...target, ...sender, "--text", text, "--client-msg-id", id])),
+        timed(() => live.message()),
+      ]);
       assert.equal(receipt.type, "session.inputAccepted");
       assert.equal(receipt.sessionId, sessionId);
       assert.equal(receipt.clientMsgId, id);
-      seen = await live.message();
+      seen = seenLive;
       assert(seen.seq >= fromSeq, "the matching message was not a live event");
       assert.equal(seen.event.data.text, text);
+      console.log(`${machineId}: attach ${attachMs} ms, send receipt ${sendMs} ms, observed live ${liveMs} ms`);
     } finally { await live.stop(); }
 
     const replay = open(fromSeq);
     try {
-      const frame = await replay.message();
+      const { value: frame, ms } = await timed(() => replay.message());
       assert.equal(frame.seq, seen.seq);
       assert.deepEqual(frame.event, seen.event);
+      console.log(`${machineId}: replay ${ms} ms`);
     } finally { await replay.stop(); }
-    console.log(`${machineId}: message accepted, observed live, and replayed on reconnect`);
   }
 }
 
