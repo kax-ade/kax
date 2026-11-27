@@ -9,6 +9,8 @@ import { TranscriptRuntimeProvider, TranscriptThread } from "../transcript/Trans
 import { sessionEdits } from "../../diff/fileEdits.js";
 import { turnOfRound } from "./TurnEditsCard.js";
 import { resetIgnoredPaths } from "../../diff/useIgnoredPaths.js";
+import { setMachinePlugins } from "../../workbench/pluginRegistry.js";
+import { BUNDLED_MANIFESTS } from "#bundled-plugins/manifests";
 
 const openReview = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../openReview.js", () => ({ openReview }));
@@ -67,6 +69,7 @@ beforeEach(() => {
   vcsStatus.mockClear();
   ignoredUnder = {};
   resetIgnoredPaths();
+  setMachinePlugins("m-1", BUNDLED_MANIFESTS.filter((manifest) => manifest.id === "cadre.git-panel").map((manifest) => ({ enabled: true, manifest })));
 });
 
 describe("the turn card", () => {
@@ -98,14 +101,14 @@ describe("the turn card", () => {
     ]);
   });
 
-  it("orders the file list by path like the desktop review", () => {
+  it("orders the file list by first edit like the desktop review", () => {
     mount(turn(edit("z", "/repo/z.ts", "a", "b"), edit("a", "/repo/a.ts", "a", "b")));
     expect(rows(cards()[0]!)).toEqual(["a.ts", "z.ts"]);
   });
 
   it("opens the Review at its own turn, and at the file a row names", () => {
     mount(twoTurns);
-    fireEvent.click(within(cards()[0]!).getByRole("button", { name: "Review" }));
+    fireEvent.click(within(cards()[0]!).getByRole("button", { name: "View changes" }));
     expect(openReview).toHaveBeenLastCalledWith(SESSION, { kind: "turn", key: "e1" });
     fireEvent.click(cards()[1]!.querySelector('[data-turn-edits-file="/repo/src/c.ts"]')!);
     expect(openReview).toHaveBeenLastCalledWith(SESSION, { kind: "turn", key: "e2" }, "/repo/src/c.ts");
@@ -122,16 +125,18 @@ describe("the turn card", () => {
     expect(cards()).toEqual([]);
   });
 
-  it("folds a long file list and opens it on request", () => {
+  it("shows the first three files and expands or collapses only the rest", () => {
     const many = Array.from({ length: 8 }, (_, i) => edit(`m${i}`, `/repo/f${i}.ts`, "a", "b")).flat();
     mount([{ kind: "user_message", data: { text: "go" } }, ...many, { kind: "assistant_text", data: { text: "ok" } }, idle]);
     const card = cards()[0]!;
-    expect(card.querySelectorAll("[data-turn-edits-file]").length).toBe(0);
+    expect(rows(card)).toEqual(["f0.ts", "f1.ts", "f2.ts"]);
     const toggle = card.querySelector<HTMLElement>("[data-turn-edits-toggle]")!;
-    expect(toggle.textContent).toContain("Show 8 files");
+    expect(toggle.textContent).toContain("Show 5 more files");
     fireEvent.click(toggle);
     expect(card.querySelectorAll("[data-turn-edits-file]").length).toBe(8);
-    expect(toggle.textContent).toContain("Collapse files");
+    expect(toggle.textContent).toContain("Show fewer files");
+    fireEvent.click(toggle);
+    expect(rows(card)).toEqual(["f0.ts", "f1.ts", "f2.ts"]);
   });
 
   it("leaves a refused edit out of the count", () => {
@@ -204,17 +209,38 @@ describe("where the turn's files lie", () => {
     expect(card.querySelector("[data-turn-edits-outside-toggle]")).toBeNull();
   });
 
-  it("strips a worktree's prefix and names the worktree once", () => {
+  it("uses the worktree's branch in the preview and only its directory in the tooltip", () => {
     mount(turn(edit("e1", "/repo/.claude/worktrees/fix-a/crates/x.rs", "a", "b"), edit("e2", "/repo/.claude/worktrees/fix-a/README.md", "a", "b")), false, WORKTREES);
     const card = cards()[0]!;
     expect(rows(card)).toEqual(["crates/x.rs", "README.md"]);
-    expect(card.querySelector("[data-turn-edits-checkout]")!.textContent).toBe("in fix-a");
+    const badge = card.querySelector("[data-turn-edits-checkout]")!;
+    expect(badge.getAttribute("data-turn-edits-checkout")).toBe(BUNDLED_MANIFESTS.length ? "worktree" : "folder");
+    expect(card.textContent).not.toContain("fix-a");
+    expect(badge.closest("[data-tooltip-anchor]")?.getAttribute("data-tooltip-label")).toBe(BUNDLED_MANIFESTS.length ? "/repo/.claude/worktrees/fix-a" : undefined);
     expect(card.querySelector("[data-turn-edits-group]")).toBeNull();
+    act(() => card.querySelector<HTMLElement>("[data-turn-edits-file]")!.focus());
+    if (BUNDLED_MANIFESTS.length) {
+      const previewBadge = document.querySelector("[data-checkout-preview] [data-turn-edits-checkout]");
+      expect(previewBadge?.getAttribute("data-turn-edits-checkout")).toBe("worktree");
+      expect(previewBadge?.textContent).toBe("b");
+      act(() => (previewBadge as HTMLElement).focus());
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("/repo/.claude/worktrees/fix-a");
+    }
   });
 
-  it("names no checkout when the files are in the session's own", () => {
+  it("uses a branch icon in the primary checkout when Git is enabled", () => {
     mount(turn(edit("e1", "/repo/src/a.ts", "a", "b")), false, WORKTREES);
-    expect(cards()[0]!.querySelector("[data-turn-edits-checkout]")).toBeNull();
+    const badge = cards()[0]!.querySelector("[data-turn-edits-checkout]")!;
+    expect(badge.getAttribute("data-turn-edits-checkout")).toBe(BUNDLED_MANIFESTS.length ? "branch" : "folder");
+    expect(badge.closest("[data-tooltip-anchor]")).toBeNull();
+    if (BUNDLED_MANIFESTS.length) {
+      act(() => cards()[0]!.querySelector<HTMLElement>("[data-turn-edits-file]")!.focus());
+      const previewBadge = document.querySelector('[data-checkout-preview] [data-turn-edits-checkout="branch"]');
+      expect(previewBadge?.textContent).toBe("b");
+      expect(previewBadge?.closest("[data-tooltip-anchor]")).toBeNull();
+    }
+    act(() => setMachinePlugins("m-1", []));
+    expect(cards()[0]!.querySelector('[data-turn-edits-checkout="folder"]')).not.toBeNull();
   });
 
   it("groups by checkout when one turn edits several, so two README.md stay two", () => {
@@ -225,10 +251,11 @@ describe("where the turn's files lie", () => {
     expect(groups.map((group) => [group.getAttribute("data-turn-edits-group"), rows(group)])).toEqual([
       ["repo", ["README.md"]], ["fix-a", ["README.md"]], ["repo-sibling", ["README.md"]],
     ]);
-    expect(card.querySelector("[data-turn-edits-checkout]")).toBeNull();
+    expect(card.querySelectorAll("[data-turn-edits-checkout]")).toHaveLength(3);
+    expect(card.querySelector("[data-turn-edits-toggle]")).toBeNull();
   });
 
-  it("re-decides the fold when the worktree listing lands after the card, until the reader chooses", () => {
+  it("caps the combined list when the worktree listing arrives after the card", () => {
     const many = Array.from({ length: 7 }, (_, i) => edit(`w${i}`, `/repo-sibling/f${i}.ts`, "a", "b"));
     const { store } = mount(turn(...many, edit("e1", "/repo/a.ts", "a", "b")));
     const card = () => cards()[0]!;
@@ -240,9 +267,11 @@ describe("where the turn's files lie", () => {
       store.getState().applyEvent({ type: "worktree.list.result", projectId: REPO.projectId, worktrees: WORKTREES });
     });
     expect(card().textContent).toContain("Edited 8 files");
-    expect(rows(card())).toEqual([]);
+    expect(rows(card())).toEqual(["f0.ts", "f1.ts", "f2.ts"]);
+    expect(card().textContent).toContain("Show 5 more files");
     fireEvent.click(card().querySelector("[data-turn-edits-toggle]")!);
-    expect(rows(card())).toHaveLength(8);
+    expect(rows(card())).toEqual(["f0.ts", "f1.ts", "f2.ts", "f3.ts", "f4.ts", "f5.ts", "f6.ts", "a.ts"]);
+    expect(card().querySelectorAll('[data-turn-edits-group="repo-sibling"]')).toHaveLength(1);
   });
 
   /** By what the turn did (owner, 2026-10-21): created green, edited yellow, deleted red. */
@@ -262,6 +291,7 @@ describe("where the turn's files lie", () => {
         { kind: "tool_result", data: { toolCallId: "r", output: "ok" } },
       ],
     ));
+    fireEvent.click(within(cards()[0]!).getByRole("button", { name: "Show 1 more file" }));
     const colour = (path: string) => cards()[0]!.querySelector(`[data-turn-edits-file="${path}"] [data-turn-edits-change]`)!.className;
     expect(cards()[0]!.querySelector('[data-turn-edits-file="/repo/after.ts"] [data-turn-edits-change]')!.getAttribute("data-turn-edits-change")).toBe("renamed");
     expect(colour("/repo/after.ts")).toContain("text-warn");

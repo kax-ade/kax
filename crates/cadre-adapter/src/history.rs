@@ -191,38 +191,7 @@ pub fn read_window(
     vendor: Vendor,
     req: &HistoryRequest,
 ) -> Result<HistoryWindow, HistoryError> {
-    if vendor == Vendor::Gemini {
-        return Err(HistoryError::UnsupportedVendor(vendor));
-    }
-    let mut file = std::fs::File::open(path).map_err(|_| HistoryError::Unreadable)?;
-    let size = file.metadata().map_err(|_| HistoryError::Unreadable)?.len();
-    // The one timestamp fallback available for a record that carries none, matching what
-    // `crate::search` does with the same problem.
-    let modified_ms = file
-        .metadata()
-        .ok()
-        .and_then(|meta| meta.modified().ok())
-        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |since| {
-            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-        });
-
-    // Line 0's extent, for Codex: `floor` is the offset below which there is nothing left to page.
-    let floor = if vendor == Vendor::Codex {
-        let (line, end) = first_line(&mut file)?;
-        let record = serde_json::from_str::<Value>(line.trim()).ok();
-        if record
-            .and_then(|r| r.get("type").and_then(Value::as_str).map(str::to_owned))
-            .as_deref()
-            != Some("session_meta")
-        {
-            return Err(HistoryError::NotARollout);
-        }
-        end
-    } else {
-        0
-    };
-
+    let (mut file, size, floor, modified_ms) = open_history(path, vendor)?;
     let upper = req.before.unwrap_or(size).min(size);
     let max_bytes = req.max_bytes.clamp(1, HISTORY_MAX_BYTES_MAX);
     let raw_start = upper.saturating_sub(max_bytes).max(floor);
@@ -287,6 +256,101 @@ pub fn read_window(
         has_more: start > floor,
         start,
     })
+}
+
+fn open_history(
+    path: &Path,
+    vendor: Vendor,
+) -> Result<(std::fs::File, u64, u64, i64), HistoryError> {
+    if vendor == Vendor::Gemini {
+        return Err(HistoryError::UnsupportedVendor(vendor));
+    }
+    let mut file = std::fs::File::open(path).map_err(|_| HistoryError::Unreadable)?;
+    let metadata = file.metadata().map_err(|_| HistoryError::Unreadable)?;
+    let modified_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        });
+    let floor = if vendor == Vendor::Codex {
+        let (line, end) = first_line(&mut file)?;
+        let record = serde_json::from_str::<Value>(line.trim()).ok();
+        if record
+            .as_ref()
+            .and_then(|r| r.get("type"))
+            .and_then(Value::as_str)
+            != Some("session_meta")
+        {
+            return Err(HistoryError::NotARollout);
+        }
+        end
+    } else {
+        0
+    };
+    Ok((file, metadata.len(), floor, modified_ms))
+}
+
+/// Read forward from an indexed record boundary, returning the first unread record's offset.
+/// A record crossing the byte budget is left whole for the next page.
+/// Claude branch selection comes from the whole-transcript index, not this page.
+pub fn read_round_page_forward(
+    path: &Path,
+    vendor: Vendor,
+    start: u64,
+    end: u64,
+    max_lines: usize,
+) -> Result<(Vec<SessionHistoryEvent>, u64), HistoryError> {
+    let (mut file, size, floor, modified_ms) = open_history(path, vendor)?;
+    if start < floor || end > size || start > end {
+        return Err(HistoryError::Unreadable);
+    }
+    if start > floor {
+        file.seek(SeekFrom::Start(start - 1))
+            .map_err(|_| HistoryError::Unreadable)?;
+        let mut previous = [0];
+        file.read_exact(&mut previous)
+            .map_err(|_| HistoryError::Unreadable)?;
+        if previous[0] != b'\n' {
+            return Err(HistoryError::Unreadable);
+        }
+    }
+    file.seek(SeekFrom::Start(start))
+        .map_err(|_| HistoryError::Unreadable)?;
+    let mut reader = std::io::BufReader::new(file.take((end - start).min(HISTORY_MAX_BYTES_MAX)));
+    let mut buf = Vec::new();
+    for _ in 0..max_lines.clamp(1, HISTORY_MAX_LINES_MAX) {
+        let boundary = buf.len();
+        if reader
+            .read_until(b'\n', &mut buf)
+            .map_err(|_| HistoryError::Unreadable)?
+            == 0
+        {
+            break;
+        }
+        if buf.last() != Some(&b'\n') {
+            buf.truncate(boundary);
+            break;
+        }
+    }
+    let lines = split_lines(&buf, start);
+    let events = match vendor {
+        Vendor::Claude => {
+            let opts = TranscriptNormalizeOptions::raw(false).with_reporter(|_| {});
+            let mut seq = SeqCursor::default();
+            let mut events = Vec::new();
+            for line in &lines {
+                for event in &normalize_claude_transcript_line(&line.text, &opts) {
+                    events.push(wire_event(seq.at(line.offset), event, modified_ms));
+                }
+            }
+            events
+        }
+        Vendor::Codex => resolve_codex(&lines, modified_ms),
+        Vendor::Gemini => Vec::new(),
+    };
+    Ok((events, start + buf.len() as u64))
 }
 
 /// One line of a transcript and where it sits in the file.

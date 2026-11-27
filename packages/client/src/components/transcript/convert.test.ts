@@ -1467,6 +1467,15 @@ describe("eventsToMessages - tool call/result pairing", () => {
     ]);
   });
 
+  it("shows a live native command without its pending exec wrapper", () => {
+    const messages = eventsToMessages([
+      evt(0, "tool_call", { toolCallId: "cell", name: "exec", input: "tools.exec_command({cmd: 'cargo test'})" }),
+      evt(1, "status", { phase: "codex_command_completed", detail: { id: "native", command: ["cargo", "test"], output: "ok" } }),
+    ], SESSION);
+    const calls = messages.flatMap((message) => parts(message)).filter((part) => part.type === "tool-call");
+    expect(calls.map((call) => call.toolName)).toEqual(["commandExecution"]);
+  });
+
   it("pairs a reused cell id earliest-first, so a later failure is not what gets hidden", () => {
     const script = "text(await tools.apply_patch(…))";
     const messages = eventsToMessages(

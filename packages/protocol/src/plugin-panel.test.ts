@@ -34,10 +34,17 @@ describe("native plugin panel documents", () => {
     const row = { id: "g", text: "Build it", icon: "circle-check", emphasis: "struck", status: { message: "session.agent.planTaskDone" } };
     const v2 = { version: 2, blocks: [{ kind: "section", id: "plan", title: "Goals", badge: "1/2", rows: [row] }] };
     expect(PluginPanelDocument.safeParse(v2).success).toBe(true);
-    expect(PluginPanelDocument.safeParse({ ...v2, version: 3 }).success).toBe(false);
+    expect(PluginPanelDocument.safeParse({ ...v2, version: 4 }).success).toBe(false);
     for (const emphasis of ["highlight", "struck", "muted"]) {
       expect(PluginPanelDocument.safeParse(document({ id: "r", text: "x", emphasis })).success, emphasis).toBe(true);
     }
     expect(PluginPanelDocument.safeParse(document({ id: "r", text: "x", emphasis: "bold" })).success).toBe(false);
   });
+});
+
+it("admits bounded section help on visible version 3 headings", () => {
+  const section = { kind: "section", id: "commits", title: "Commits", help: "Partial history" };
+  expect(PluginPanelDocument.safeParse({ version: 3, blocks: [section] }).success).toBe(true);
+  expect(PluginPanelDocument.safeParse({ version: 2, blocks: [section] }).success).toBe(false);
+  expect(PluginPanelDocument.safeParse({ version: 3, blocks: [{ ...section, heading: "hidden" }] }).success).toBe(false);
 });

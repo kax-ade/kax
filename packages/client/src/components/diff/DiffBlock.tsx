@@ -37,6 +37,8 @@ export interface DiffBlockProps {
   maxRows?: number;
   /** Unchanged lines kept either side of a change. */
   context?: number;
+  /** A non-interactive glance; the full diff remains available in Review. */
+  preview?: boolean;
   className?: string;
 }
 
@@ -48,7 +50,7 @@ type Row =
 
 const DEFAULT_MAX_ROWS = 400;
 
-export function DiffBlock({ path, edits, maxRows = DEFAULT_MAX_ROWS, context = 3, className }: DiffBlockProps) {
+export function DiffBlock({ path, edits, maxRows = DEFAULT_MAX_ROWS, context = 3, preview = false, className }: DiffBlockProps) {
   const t = useT();
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const [limit, setLimit] = useState(maxRows);
@@ -69,14 +71,24 @@ export function DiffBlock({ path, edits, maxRows = DEFAULT_MAX_ROWS, context = 3
   const hidden = expanded.length - shown.length;
 
   return (
-    <div className={cn("overflow-x-auto overflow-y-hidden", className)} data-diff-block="">
+    <div
+      className={cn("scrollbar-monaco overflow-x-auto overflow-y-hidden", className)}
+      data-diff-block=""
+      role="region"
+      aria-label={path}
+      tabIndex={0}
+    >
       <div className="w-max min-w-full font-mono text-xs leading-5">
         {shown.map((row, i) => {
           switch (row.type) {
             case "line":
               return <LineRow key={`l${row.index}`} line={row.line} html={tokens?.[row.index] ?? null} labels={labels} />;
             case "fold":
-              return (
+              return preview ? (
+                <div key={row.id} className="bg-muted/60 px-3 font-sans text-muted-foreground">
+                  {t("session.review.unmodified", { count: row.lines.length })}
+                </div>
+              ) : (
                 <button
                   key={row.id}
                   type="button"
@@ -102,7 +114,7 @@ export function DiffBlock({ path, edits, maxRows = DEFAULT_MAX_ROWS, context = 3
               return <div key={`b${i}`} aria-hidden className="h-2 border-t border-dashed border-divider" />;
           }
         })}
-        {hidden > 0 && (
+        {hidden > 0 && !preview && (
           <button
             type="button"
             data-diff-more=""
@@ -120,7 +132,6 @@ export function DiffBlock({ path, edits, maxRows = DEFAULT_MAX_ROWS, context = 3
 }
 
 function LineRow({ line, html, labels }: { line: DiffLine; html: string | null; labels: { add: string; del: string } }) {
-  const number = line.kind === "del" ? line.oldNo : (line.newNo ?? line.oldNo);
   const tint = line.kind === "add" ? "bg-ok/15" : line.kind === "del" ? "bg-destructive/15" : "";
   const bar = line.kind === "add" ? "border-ok" : line.kind === "del" ? "border-destructive" : "border-transparent";
   return (
@@ -129,12 +140,13 @@ function LineRow({ line, html, labels }: { line: DiffLine; html: string | null; 
       <span className="sticky left-0 z-10 shrink-0 select-none bg-background">
         <span
           className={cn(
-            "block w-12 border-l-2 pr-2 text-right tabular-nums",
+            "grid grid-cols-2 border-l-2 text-right tabular-nums",
             bar,
             line.kind === "add" ? "bg-ok/20 text-ok" : line.kind === "del" ? "bg-destructive/20 text-destructive" : "text-muted-foreground",
           )}
         >
-          {number ?? ""}
+          <span className="w-10 pr-2" data-diff-old-line>{line.oldNo ?? ""}</span>
+          <span className="w-10 pr-2" data-diff-new-line>{line.newNo ?? ""}</span>
         </span>
       </span>
       <span aria-hidden className="w-4 shrink-0 select-none text-center text-muted-foreground">

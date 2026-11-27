@@ -15026,6 +15026,10 @@ pub struct VcsRepoSummary {
     pub commits: Vec<VcsCommit>,
     #[serde(rename = "commitsTruncated", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub commits_truncated: Option<bool>,
+    #[serde(rename = "comparisonBase", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub comparison_base: Option<String>,
+    #[serde(rename = "comparisonRefs", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub comparison_refs: Option<Vec<String>>,
     #[serde(rename = "detachedSha", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub detached_sha: Option<String>,
     #[serde(rename = "isWorktree")]

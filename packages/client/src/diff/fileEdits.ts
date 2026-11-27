@@ -2,6 +2,7 @@ import type { SessionEventMsg } from "@cadre/protocol";
 import { diffLines, diffStats, splitLines, type DiffLine, type DiffStats } from "./lineDiff.js";
 import { uniqueToolCallId } from "../components/transcript/convert.js";
 import { isSubagentEvent } from "../store/subagents.js";
+import { netEditStats } from "./netEditStats.js";
 
 /**
  * Which files an agent edited, read off the session's own events.
@@ -17,10 +18,9 @@ import { isSubagentEvent } from "../store/subagents.js";
  * can be refused to that same viewer. It also means the diff of turn 3 is still turn 3's after turn
  * 7 rewrote the file, which no snapshot of the working tree could say.
  *
- * The price is that a turn's total is the **sum of its edits**, not a net diff of the file: an
- * `Edit` that changes a line another `Edit` in the same turn added is counted twice. That is the
- * honest reading of what the agent did - each edit is shown as it ran, in order - and it needs no
- * access to the file beyond the session itself.
+ * Positioned Codex updates can be composed to count the net changed lines. Other edits may not
+ * have enough information to compose, so those counts remain the sum of the recorded operations.
+ * Individual tool diffs always show each operation as it ran.
  */
 
 export type FileChangeKind = "modified" | "added" | "deleted" | "renamed";
@@ -268,6 +268,13 @@ export function aggregateEdits(edits: readonly ToolFileEdit[]): FileDiff[] {
     file.edits.push(edit);
     files.set(file.path, file);
     if (file.change === "deleted" && file.edits[0]!.change === "added") files.delete(file.path);
+  }
+  for (const file of files.values()) {
+    const net = netEditStats(file.edits);
+    if (net) {
+      file.added = net.added;
+      file.removed = net.removed;
+    }
   }
   return [...files.values()];
 }

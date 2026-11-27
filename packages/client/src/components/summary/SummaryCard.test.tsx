@@ -299,7 +299,9 @@ describe("what the Summary card remembers", () => {
 
   it("remembers closing it in wide mode, for the next chat", () => {
     const { store, unmount } = mount();
-    fireEvent.click(within(card()!).getByTestId("summary-close"));
+    expect(within(card()!).queryByTestId("summary-close")).toBeNull();
+    act(() => toggle().focus());
+    fireEvent.click(toggle());
     expect(card()).toBeNull();
     expect(document.activeElement).toBe(toggle());
     expect(store.getState().summaryCard.wide).toBe(false);
@@ -404,7 +406,7 @@ describe("the Summary card's sections", () => {
     expect(card()!.querySelectorAll("[data-testid='summary-section-empty']")).toHaveLength(1);
   });
 
-  it("folds a long list behind ↓ N more", () => {
+  it("folds a long list behind the shared dots and count control", () => {
     const many = Array.from({ length: 7 }, (_, index) => [
       evt(index * 2 + 1, "tool_call", { toolCallId: `w${index}`, name: "Write", input: { file_path: `/repo/f${index}.ts` } }),
       evt(index * 2 + 2, "tool_result", { toolCallId: `w${index}`, output: "ok" }),
@@ -413,6 +415,7 @@ describe("the Summary card's sections", () => {
     expect(screen.getAllByTestId("summary-output")).toHaveLength(5);
     const more = screen.getByTestId("summary-more");
     expect(more.textContent).toContain("2 more");
+    expect(more.querySelector("[data-reveal-more-rest]")).not.toBeNull();
     fireEvent.click(more);
     expect(screen.getAllByTestId("summary-output")).toHaveLength(7);
   });

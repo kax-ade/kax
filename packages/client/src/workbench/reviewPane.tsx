@@ -190,13 +190,13 @@ export function registerReviewPane(): Promise<ReviewPaneApi> {
 
     const registrations: Disposable[] = [];
     const pending: (() => Disposable)[] = [
-      () => registerEditorPane(REVIEW_EDITOR_TYPE_ID, "Review", ReviewEditorPane, [ReviewEditorInput]),
+      () => registerEditorPane(REVIEW_EDITOR_TYPE_ID, t("session.review.tabTitle"), ReviewEditorPane, [ReviewEditorInput]),
       () =>
         registerEditor(
           REVIEW_RESOURCE_GLOB,
           {
             id: REVIEW_EDITOR_TYPE_ID,
-            label: "Review",
+            label: t("session.review.tabTitle"),
             priority: {
               editor: RegisteredEditorPriority.exclusive,
               diff: RegisteredEditorPriority.exclusive,

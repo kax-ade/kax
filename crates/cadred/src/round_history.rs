@@ -1,12 +1,13 @@
 use cadre_adapter::history::{
-    read_round_index_events, read_window, HistoryCursor, HistoryRequest, HISTORY_MAX_BYTES_MAX,
-    HISTORY_MAX_LINES_MAX,
+    read_round_index_events, read_round_page_forward, read_window, HistoryCursor, HistoryRequest,
+    HISTORY_MAX_BYTES_MAX, HISTORY_MAX_LINES_MAX,
 };
 use cadre_daemon_support::turn_attribution::SessionAttributions;
 use cadre_protocol::generated::{
     EventKind, SessionHistoryEvent, SessionRoundSummary, SessionRoundSummaryOutcome,
     SessionRoundsCmd, SessionRoundsResult, Vendor,
 };
+use serde_json::Value;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -34,6 +35,9 @@ use std::path::Path;
 /// pathological 256-round page approaches 25 MB. That is inside the transport's 64 MiB frame
 /// ceiling, and typical pages are far smaller, but it is a spike rather than a non-event.
 pub const ROUND_INDEX_PAGE: usize = 256;
+const FORWARD_DETAIL_CURSOR: &str = "forward:";
+// Full small patches support the folded file card without loading the round's tool output.
+const ROUND_EDIT_PREVIEW_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct IndexedRound {
@@ -41,6 +45,8 @@ pub struct IndexedRound {
     pub start: u64,
     pub end: u64,
     pub event_seqs: HashSet<i64>,
+    pub thread_markers: Vec<SessionHistoryEvent>,
+    edit_preview: Option<(usize, Vec<SessionHistoryEvent>)>,
 }
 
 #[cfg(test)]
@@ -107,6 +113,8 @@ pub fn build_index_attributed(
                 start,
                 end: indexed.record_end,
                 event_seqs: HashSet::new(),
+                thread_markers: Vec::new(),
+                edit_preview: Some((0, Vec::new())),
                 summary: SessionRoundSummary {
                     id: HistoryCursor {
                         offset: start,
@@ -135,6 +143,49 @@ pub fn build_index_attributed(
         };
         round.end = indexed.record_end;
         round.event_seqs.insert(event.seq);
+        // These markers are emitted by the full Claude DAG pass, not by any individual record.
+        if vendor == Vendor::Claude
+            && event.event.kind == EventKind::Status
+            && event
+                .event
+                .data
+                .as_ref()
+                .and_then(|d| d.get("phase"))
+                .and_then(|p| p.as_str())
+                .is_some_and(|phase| matches!(phase, "rewound" | "subagent_start" | "subagent_end"))
+        {
+            round.thread_markers.push(event.clone());
+        }
+        if vendor == Vendor::Codex
+            && matches!(
+                event.event.kind,
+                EventKind::ToolCall | EventKind::ToolResult
+            )
+        {
+            if let Some(data) = &event.event.data {
+                let native_call = event.event.kind == EventKind::ToolCall
+                    && data.get("name").and_then(Value::as_str) == Some("fileChange");
+                let native_result =
+                    event.event.kind == EventKind::ToolResult && data.get("changes").is_some();
+                if let Some((bytes, previews)) = &mut round.edit_preview {
+                    if native_call || native_result {
+                        let mut edit = event.clone();
+                        if native_call {
+                            edit.event.data = Some(serde_json::json!({
+                                "name": "fileChange", "toolCallId": data.get("toolCallId")
+                            }));
+                        }
+                        *bytes += serde_json::to_vec(&edit)
+                            .map_or(ROUND_EDIT_PREVIEW_BYTES, |value| value.len());
+                        if *bytes <= ROUND_EDIT_PREVIEW_BYTES {
+                            previews.push(edit);
+                        } else {
+                            round.edit_preview = None;
+                        }
+                    }
+                }
+            }
+        }
         round.summary.tail = preview(event.clone(), 256, &mut false);
         round.summary.ended_at = event.ts.clone();
         if notice {
@@ -308,6 +359,15 @@ pub fn build_index_attributed(
         }
     }
     for round in &mut rounds {
+        if let Some((_, edits)) = round.edit_preview.take() {
+            if !edits.is_empty() {
+                round
+                    .summary
+                    .notices
+                    .get_or_insert_with(Vec::new)
+                    .extend(edits);
+            }
+        }
         let mut seqs: Vec<_> = round.event_seqs.iter().copied().collect();
         seqs.sort_unstable();
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -358,9 +418,22 @@ fn preview(
                         | "automation"
                         | "origin"
                         | "pluginOrigin"
+                        | "attachments"
                         | "_historyUndated"
                 )
             });
+            if let Some(attachments) = data.get_mut("attachments").and_then(Value::as_array_mut) {
+                let mut available = 16 * 1024;
+                attachments.retain(|attachment| {
+                    let size =
+                        serde_json::to_vec(attachment).map_or(usize::MAX, |value| value.len());
+                    if size > available {
+                        return false;
+                    }
+                    available -= size;
+                    true
+                });
+            }
         }
     }
     if let Some(data) = event
@@ -418,6 +491,58 @@ pub fn reply(
         let Some(round) = index.iter().find(|round| &round.summary.id == id) else {
             return failure(cmd, "that round is no longer in this session");
         };
+        if let Some(raw) = cmd
+            .cursor
+            .as_deref()
+            .and_then(|raw| raw.strip_prefix(FORWARD_DETAIL_CURSOR))
+        {
+            let start = if raw.is_empty() {
+                round.start
+            } else {
+                match HistoryCursor::parse(raw) {
+                    Some(cursor)
+                        if cursor.session == cmd.session_id
+                            && cursor.offset > round.start
+                            && cursor.offset < round.end =>
+                    {
+                        cursor.offset
+                    }
+                    _ => return failure(cmd, "invalid round detail cursor"),
+                }
+            };
+            let (events, next) = match read_round_page_forward(path, vendor, start, round.end, 500)
+            {
+                Ok(page) => page,
+                Err(error) => return failure(cmd, &error.to_string()),
+            };
+            if next == start && start < round.end {
+                return failure(
+                    cmd,
+                    "a transcript record exceeds the 8 MiB detail page limit",
+                );
+            }
+            result.events = events
+                .into_iter()
+                .filter(|event| round.event_seqs.contains(&event.seq))
+                .collect();
+            result.events.extend(
+                round
+                    .thread_markers
+                    .iter()
+                    .filter(|event| (event.seq as u64) >= start && (event.seq as u64) < next)
+                    .cloned(),
+            );
+            result.events.sort_unstable_by_key(|event| event.seq);
+            result.has_more = next < round.end;
+            result.cursor = result.has_more.then(|| {
+                let cursor = HistoryCursor {
+                    offset: next,
+                    session: cmd.session_id.clone(),
+                };
+                format!("{FORWARD_DETAIL_CURSOR}{}", cursor.encode())
+            });
+            return result;
+        }
         let upper = match &cmd.cursor {
             None => round.end,
             Some(raw) => match HistoryCursor::parse(raw) {
@@ -509,7 +634,7 @@ pub fn failure(cmd: &SessionRoundsCmd, error: &str) -> SessionRoundsResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::json;
     use std::io::Write;
 
     fn fixture(records: Vec<Value>) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -813,6 +938,105 @@ mod tests {
     }
 
     #[test]
+    fn forward_detail_pages_cover_only_the_requested_round_in_file_order() {
+        let mut records = vec![
+            codex("session_meta", json!({"id":"s"})),
+            codex(
+                "event_msg",
+                json!({"type":"user_message","message":"prompt"}),
+            ),
+        ];
+        for i in 0..510 {
+            records.push(codex(
+                "event_msg",
+                json!({"type":"agent_message","message":format!("work {i}")}),
+            ));
+        }
+        records.push(codex(
+            "event_msg",
+            json!({"type":"user_message","message":"next prompt"}),
+        ));
+        let (_dir, path) = fixture(records);
+        let index = build_index(&path, Vendor::Codex, "s").unwrap();
+        let id = Some(index[0].summary.id.clone());
+        let first = reply(
+            &cmd(id.clone(), Some(FORWARD_DETAIL_CURSOR.into())),
+            &path,
+            Vendor::Codex,
+            &index,
+        );
+        assert_eq!(first.error, None);
+        assert!(first.has_more);
+        assert_eq!(first.events.len(), 500);
+        assert_eq!(text(&first.events[0]), "prompt");
+        assert_eq!(text(first.events.last().unwrap()), "work 498");
+        let last = reply(&cmd(id, first.cursor), &path, Vendor::Codex, &index);
+        assert_eq!(last.error, None);
+        assert!(!last.has_more);
+        assert_eq!(last.events.len(), 11);
+        assert_eq!(text(&last.events[0]), "work 499");
+        assert_eq!(text(last.events.last().unwrap()), "work 509");
+    }
+
+    #[test]
+    fn forward_claude_pages_keep_indexed_thread_markers_and_exclude_pruned_records() {
+        let assistant = |id: &str, parent: &str, body: &str| {
+            json!({
+                "type":"assistant", "uuid":id, "parentUuid":parent,
+                "message":{"id":id,"role":"assistant","content":[{"type":"text","text":body}]}
+            })
+        };
+        let mut side = assistant("side", "prompt", "subagent work");
+        side["isSidechain"] = json!(true);
+        side["agentId"] = json!("agent-1");
+        let mut records = vec![
+            json!({"type":"user", "uuid":"prompt", "parentUuid":null, "message":{"role":"user","content":"prompt"}}),
+            side,
+        ];
+        records.extend((0..498).map(|_| json!({"type":"file-history-snapshot"})));
+        records.push(assistant("discarded", "prompt", "discarded response"));
+        records.push(assistant("answer", "prompt", "final answer"));
+        let (_dir, path) = fixture(records);
+        let index = build_index(&path, Vendor::Claude, "s").unwrap();
+        let id = Some(index[0].summary.id.clone());
+        let first = reply(
+            &cmd(id.clone(), Some(FORWARD_DETAIL_CURSOR.into())),
+            &path,
+            Vendor::Claude,
+            &index,
+        );
+        assert_eq!(first.error, None);
+        assert!(first.has_more);
+        let last = reply(&cmd(id, first.cursor), &path, Vendor::Claude, &index);
+        assert_eq!(last.error, None);
+        assert!(!last.has_more);
+        let labels: Vec<_> = first
+            .events
+            .iter()
+            .chain(&last.events)
+            .map(|event| {
+                event
+                    .event
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.get("phase"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| text(event))
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "prompt",
+                "subagent_start",
+                "subagent work",
+                "subagent_end",
+                "final answer"
+            ]
+        );
+    }
+
+    #[test]
     fn index_pages_and_detail_cursors_are_session_scoped() {
         // One page plus a remainder, so the cursor is still exercised now that a page is 256 rounds
         // rather than 32. 70 rounds was two pages at the old size and would be a single page here,
@@ -851,6 +1075,49 @@ mod tests {
                 .error
                 .is_some());
         }
+    }
+
+    #[test]
+    fn codex_round_previews_keep_clipboard_paths_and_native_edit_pairs() {
+        let (_dir, path) = fixture(vec![
+            codex("session_meta", json!({"id":"s"})),
+            codex(
+                "event_msg",
+                json!({"type":"item_completed","item":{
+                    "type":"UserMessage","id":"u","content":[{"type":"local_image","path":"C:/Temp/paste.png"},{"type":"text","text":"fix it"}]
+                }}),
+            ),
+            codex(
+                "event_msg",
+                json!({"type":"item_completed","item":{
+                    "type":"FileChange","id":"exec-a","status":"completed","changes":{
+                        "z.ts":{"type":"update","unified_diff":"@@ -1 +1 @@\n-a\n+b"},
+                        "a.ts":{"type":"add","content":"new\n"}
+                    }
+                }}),
+            ),
+            codex(
+                "event_msg",
+                json!({"type":"agent_message","message":"done"}),
+            ),
+        ]);
+        let index = build_index(&path, Vendor::Codex, "s").unwrap();
+        let round = &index[0].summary;
+        assert_eq!(
+            round.prompt.as_ref().unwrap().event.data.as_ref().unwrap()["attachments"][0]["path"],
+            "C:/Temp/paste.png"
+        );
+        let edits = round.notices.as_ref().unwrap();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[0].event.kind, EventKind::ToolCall);
+        assert_eq!(edits[1].event.kind, EventKind::ToolResult);
+        assert_eq!(
+            edits[1].event.data.as_ref().unwrap()["changes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]

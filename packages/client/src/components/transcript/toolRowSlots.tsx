@@ -30,8 +30,10 @@ import { createContext, useContext, type ComponentType, type ReactNode } from "r
 import { TOOL_ROW_IMAGES } from "../chatImages/toolRowImages.js";
 import type { CadreAttachment } from "./convert.js";
 import { TOOL_ROW_DIFF, TOOL_ROW_WRITE_DIFF } from "../diff/toolRowDiff.js";
+import { TOOL_ROW_COMMAND_PREVIEW } from "../diff/CommandPreview.js";
 import type { ToolKind } from "./tool-kind.js";
 import { SUBAGENT_TOOL_ROW } from "./SubagentOpenAction.js";
+import type { CommandDetails } from "../../diff/reviewTarget.js";
 
 /** Everything an extension may read about one call. Untrusted model output throughout: render as text. */
 export interface ToolCallView {
@@ -53,6 +55,7 @@ export interface ToolCallView {
   running: boolean;
   failed: boolean;
   exitCode?: number;
+  commandPreview?: CommandDetails;
   /** Media an archive carried beside the result: a screenshot, a generated picture. */
   attachments?: readonly CadreAttachment[];
 }
@@ -75,7 +78,7 @@ export interface ToolRowExtension {
  * diff work (#1028) draws an edit call's inline diff in place of its raw input, and an "Open diff"
  * button on its header; a delegation's header gets the subagent "Open" (#1035).
  */
-export const DEFAULT_TOOL_ROW_EXTENSIONS: readonly ToolRowExtension[] = [TOOL_ROW_DIFF, TOOL_ROW_WRITE_DIFF, TOOL_ROW_IMAGES, SUBAGENT_TOOL_ROW];
+export const DEFAULT_TOOL_ROW_EXTENSIONS: readonly ToolRowExtension[] = [TOOL_ROW_DIFF, TOOL_ROW_WRITE_DIFF, TOOL_ROW_COMMAND_PREVIEW, TOOL_ROW_IMAGES, SUBAGENT_TOOL_ROW];
 
 const ToolRowExtensionsContext = createContext<readonly ToolRowExtension[]>(DEFAULT_TOOL_ROW_EXTENSIONS);
 

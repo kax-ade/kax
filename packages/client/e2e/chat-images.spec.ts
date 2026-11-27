@@ -12,6 +12,14 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 test.describe.serial("chat images", () => {
+  test("a Codex clipboard path paints beside the user prompt", async ({ page }) => {
+    await gotoScenario(page, "chat-images", { query: { codexClipboard: "1" } });
+    const preview = page.getByRole("button", { name: /codex-clipboard\.svg/i }).first();
+    await expect(preview).toBeVisible();
+    await expect(preview.locator("img")).toHaveJSProperty("complete", true);
+    expect(await preview.locator("img").evaluate((node: HTMLImageElement) => node.naturalWidth)).toBeGreaterThan(0);
+    await page.screenshot({ path: "screenshots/codex-clipboard-preview.png" });
+  });
   test("every image paints from a blob: URL, and a refused read is an error tile", async ({ page }) => {
     await gotoScenario(page, "chat-images");
 

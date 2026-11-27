@@ -310,9 +310,10 @@ export function useGitDiff(
   sessionId: string,
   target: string,
   enabled: boolean,
+  revision = 0,
 ): { load: GitLoad; result?: VcsDiffResultMsg; error?: string } {
   const controller = useController();
-  const key = `${sessionId}\u0000${target}`;
+  const key = `${sessionId}\u0000${target}\u0000${revision}`;
   const [state, setState] = useState<DiffState>({ load: "idle" });
   useEffect(() => {
     if (!enabled || target === "") return undefined;

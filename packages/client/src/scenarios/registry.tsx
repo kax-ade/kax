@@ -248,6 +248,7 @@ declare global {
     __cadreStreamEvent?: (event: { kind: string; data: unknown }) => void;
     /** Release the deferred history index in the lazy-rounds loading scenario. */
     __cadreLoadRoundIndex?: () => void;
+    __cadreLoadRoundDetails?: () => void;
     /** Proof that a start which reported `running` reconnected through the controller. */
     __cadreDaemonReconnects?: number;
     /** Every `cadre daemon <verb>` a daemon scenario's stub was asked to run. */
@@ -8221,6 +8222,7 @@ interface VcsFixtureOptions {
   readonly slowSummaryReopen?: boolean;
   readonly notRepo?: boolean;
   readonly sessionCommits?: number | "unknown";
+  readonly partialCommits?: boolean;
   readonly gh?: "ok" | "absent";
 }
 
@@ -8248,7 +8250,7 @@ interface VcsFixtureOptions {
  * never exercised. The answer carries the **same** PR `gh` reports, which is the dogfooding case:
  * one row, marked with both sources.
  */
-function answerPluginHistory(mock: MockSessionTransport, sessionId: string, vendor: "claude" | "codex" = "claude"): void {
+function answerPluginHistory(mock: MockSessionTransport, sessionId: string, vendor: "claude" | "codex" = "claude", partial = false): void {
   const send = mock.send.bind(mock);
   (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
     send(command as never);
@@ -8275,7 +8277,7 @@ function answerPluginHistory(mock: MockSessionTransport, sessionId: string, vend
             }),
           },
         }],
-        hasMore: false,
+        hasMore: partial,
       } as never);
     }, 0);
   };
@@ -8418,6 +8420,8 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, options: boole
     repoName: "gear-cadre",
     root: "C:/work/cadre",
     branch: "summary-git-width",
+    comparisonRefs: ["refs/heads/summary-git-width", "refs/remotes/origin/main", "refs/heads/main", "refs/heads/other-topic"],
+    comparisonBase: "refs/heads/main",
     isWorktree: true,
     mainRoot: "C:/work/gear-cadre",
     upstream: "origin/main",
@@ -8425,7 +8429,7 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, options: boole
     behind: 1,
     commits,
     commitsTruncated: false,
-    ...(mine === undefined ? {} : { sessionCommits: mine, sessionCommitsComplete: true }),
+    ...(mine === undefined ? {} : { sessionCommits: mine, sessionCommitsComplete: !opts.partialCommits }),
     changes,
     changesTruncated: false,
   };
@@ -8473,10 +8477,10 @@ function answerVcs(mock: MockSessionTransport, sessionId: string, options: boole
               },
             ];
           })()
-        : (() => {
+        : target.startsWith("worktree:") ? (() => {
             const named = changes.find((change) => `worktree:${change.path}` === target) ?? changes[0]!;
             return [{ ...named, patch: patch.replace("GitSections.tsx", named.path.split("/").at(-1) ?? named.path) }];
-          })();
+          })() : [{ ...changes[0]!, path: target.startsWith("branch:") ? "branch-comparison.ts" : target.split(":")[0] + ".ts", patch }];
       setTimeout(() => {
         mock.emit({ type: "vcs.diff.result", requestId: command.requestId, machineId: command.machineId, sessionId, target, files } as never);
       }, 0);
@@ -8989,7 +8993,8 @@ function chatImagesScenario(themeMode: "light" | "dark"): ReactElement {
   const sessionId = `session-chat-images-${themeMode}`;
   seedMachines(store, [MACHINES[0]]);
   seedSession(store, claudeSession(sessionId, EDITOR_CWD, { machineId: "machine-studio", lastSeq: 9 }), { active: true });
-  seedTranscript(store, sessionId, chatImagesTranscript());
+  const clipboard = new URLSearchParams(window.location.search).has("codexClipboard");
+  seedTranscript(store, sessionId, chatImagesTranscript(clipboard));
   installChatImageFileSystem();
   return renderComponent(
     store,
@@ -10306,6 +10311,9 @@ export const SCENARIOS: Scenario[] = [
       const indexReady = new URLSearchParams(window.location.search).has("deferHistory")
         ? new Promise<void>((resolve) => { window.__cadreLoadRoundIndex = resolve; })
         : Promise.resolve();
+      const detailsReady = new URLSearchParams(window.location.search).has("deferDetails")
+        ? new Promise<void>((resolve) => { window.__cadreLoadRoundDetails = resolve; })
+        : Promise.resolve();
       const indexedController: Controller = { ...controller,
         async readSessionRounds(_session, roundId, cursor) {
           reads.push({ roundId, cursor });
@@ -10317,12 +10325,14 @@ export const SCENARIOS: Scenario[] = [
               cursor: start + 32 < 40 ? String(start + 32) : undefined };
           }
           const position = Number(roundId.slice("indexed-".length));
-          const seq = position * 10_000 + (cursor === undefined ? 8000 : 4000);
+          const first = cursor === "forward:";
+          if (!first) await detailsReady;
+          const seq = position * 10_000 + (first ? 4000 : 8000);
           return { type: "session.rounds.result", machineId: "machine-local", requestId: "details", sessionId, roundId,
             count: 40, rounds: [], events: [
-              { seq, ts, event: { kind: "tool_call", data: { toolCallId: `lazy-${seq}`, name: "Read", input: { file_path: cursor === undefined ? "/repo/newer-work.ts" : "/repo/earlier-work.ts" } } } },
+              { seq, ts, event: { kind: "tool_call", data: { toolCallId: `lazy-${seq}`, name: "Read", input: { file_path: first ? "/repo/earlier-work.ts" : "/repo/newer-work.ts" } } } },
               { seq: seq + 1, ts, event: { kind: "tool_result", data: { toolCallId: `lazy-${seq}`, output: "Lazy tool payload" } } },
-            ], hasMore: cursor === undefined, cursor: cursor === undefined ? "older" : undefined };
+            ], hasMore: first, cursor: first ? "forward:8000" : undefined };
         },
       };
       return renderComponent(store, indexedController, <SessionPanel sessionId={sessionId} />);
@@ -15715,8 +15725,7 @@ export const SCENARIOS: Scenario[] = [
     id: "long-prompt",
     title: "Long prompt",
     description:
-      "A long typed prompt drawn whole, beside a short turn that is left alone and an even longer "
-      + "agent reply that is also drawn whole.",
+      "A long typed prompt with a twenty-line preview, beside a short turn and an unclamped agent reply.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       const sessionId = "session-long-prompt";
@@ -17172,6 +17181,7 @@ export const SCENARIOS: Scenario[] = [
   */
   ...([
     ["plugin-git-panel", "the section drawing this chat's commits and the branch behind them", { sessionCommits: 2, gh: "ok", vendor: "claude" }],
+    ["plugin-git-panel-partial", "a bounded search explained by a heading tooltip", { sessionCommits: 2, partialCommits: true, gh: "ok", vendor: "claude" }],
     ["plugin-git-panel-cache", "the last results while a Git read is still pending", { sessionCommits: 2, gh: "ok", vendor: "claude", slowSummaryReopen: true }],
     ["plugin-git-panel-no-commits", "a chat that has not committed: said in words, never claimed", { sessionCommits: 0, gh: "ok", vendor: "claude" }],
     ["plugin-git-panel-codex", "a Codex chat with native command evidence", { sessionCommits: 2, gh: "ok", vendor: "codex" }],
@@ -17186,7 +17196,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller, mock } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, `session-${options.vendor}`, summaryCardTranscript(), { vendor: options.vendor, model: options.vendor === "codex" ? "gpt-5.4" : "claude-sonnet-4" });
       answerVcs(mock, sessionId, options);
-      answerPluginHistory(mock, sessionId, options.vendor);
+      answerPluginHistory(mock, sessionId, options.vendor, "partialCommits" in options && options.partialCommits);
       // The plugin must be installed *and* enabled for its section to be offered: the roster marks
       // every bundled package `enabled: false` (the fresh-machine default), and the contribution is
       // only placed for an installed, enabled plugin at the session level.
@@ -17314,12 +17324,12 @@ export const SCENARIOS: Scenario[] = [
     title: `Buddy - the edited-files card when a turn reached beyond its folder (${mode})`,
     description:
       "Two turns whose files are not all the session's own. The first worked in the project's sibling "
-      + "worktree: its rows drop the worktree's path, the header says \"in cadre-sidebar\" once, and the "
+      + "worktree: its rows drop the worktree's path and hovering the title reveals the checkout badge. The "
       + "temp script and the home-directory edit sit under an unfolded \"2 files outside the workspace\" "
       + "row, the temp one marked. The second changed one file in two checkouts, so its rows are grouped "
-      + "under each checkout's name rather than reading as one file twice.",
+      + "under each checkout's icon rather than reading as one file twice.",
     render() {
-      return workbenchScenario({ themeMode: mode, layoutMode: "buddy", scopedEdits: true });
+      return workbenchScenario({ themeMode: mode, layoutMode: "buddy", scopedEdits: true, pluginEnabled: true, gitPanelEnabled: true, vcs: true });
     },
   })),
   ...(["dark", "light"] as const).map((mode) => ({
@@ -17379,10 +17389,9 @@ export const SCENARIOS: Scenario[] = [
     id: "buddy-review-scope-menu",
     title: "Buddy - the Review tab's scope menu",
     description:
-      "The scope menu open: every turn that edited files, newest first with its prompt and totals, then "
-      + "the whole session.",
+      "The Changes menu, with transcript turns, working tree scopes, commits and branch comparison.",
     render() {
-      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", edits: true, openReview: { openScopeMenu: true } });
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", edits: true, vcs: true, openReview: { openScopeMenu: true } });
     },
   },
   {

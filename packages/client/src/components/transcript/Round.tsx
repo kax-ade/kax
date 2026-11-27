@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { LoaderCircle } from "lucide-react";
 
 import type { TFunction } from "i18next";
 import { SessionProviderIcon } from "../ProviderIcon.js";
@@ -171,7 +172,7 @@ export function RoundBlock({
       {...(running ? { "data-round-running": "" } : {})}
       {...(broken ? { "data-round-failed": "" } : {})}
     >
-      {prompt}
+      {round.collapsible && prompt != null ? <div data-round-prompt>{prompt}</div> : prompt}
       {round.collapsible ? (
         <RoundHeader
           sessionId={sessionId}
@@ -196,11 +197,13 @@ export function RoundBlock({
           details,
         }}
       >
-        {expanded && history?.hasMore.has(round.key) ? (
-          <button type="button" disabled={history.loading.has(round.key)} className={`py-2 text-xs text-muted-foreground underline ${FOCUS_RING_ROW}`} onClick={() => history.loadMore(round.key)}>{tr("session.round.earlierDetails")}</button>
-        ) : null}
         {summary?.truncated && !history?.loaded.has(round.key) ? <p className="py-1 text-xs text-muted-foreground">{tr("session.round.previewShortened")}</p> : null}
-        {expanded && history?.loading.has(round.key) ? <p role="status" className="py-2 text-xs text-muted-foreground">{tr("session.round.loadingDetails")}</p> : null}
+        {expanded && history?.cached !== true && summaryId !== undefined && !loaded && !error ? (
+          <p role="status" className="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">
+            <LoaderCircle aria-hidden className="size-3.5 shrink-0 motion-safe:animate-spin" />
+            {tr("session.round.loadingDetails")}
+          </p>
+        ) : null}
         {expanded && history?.errors.has(round.key) ? (
           <p role="alert" className="py-2 text-xs text-destructive">
             {history.errors.get(round.key)}{" "}
@@ -462,9 +465,8 @@ function RoundHeader({
       into `static`, silently. So the band is the column's width, which is the width every other row
       in the transcript has anyway.
 
-      The viewport has no top padding, so `top-0` pins the band flush to its top without adding a
-      spacer above the label. The human message already reserves a row for its hidden action icons;
-      the agent header follows that row directly.
+      The viewport has no top padding, so `top-0` pins the band flush to its top. The prompt
+      wrapper provides the normal-flow gap without adding space to the sticky band itself.
 
       `z-10` puts it over the messages it covers and under the composer and every popover, which sit
       outside this scroll box entirely.

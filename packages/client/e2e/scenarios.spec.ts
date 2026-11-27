@@ -512,16 +512,8 @@ test("a mirror from another machine is not drawn as the reader's own", async ({ 
   expect(theirsFill).not.toBe(mineFill);
 });
 
-/**
- * A long typed prompt is drawn **whole** (#1078, the owner: "always show full user prompt").
- *
- * What this replaces asserted the opposite - a preview, a control, and that expanding moved
- * nothing - so the parts worth keeping are kept: the turn is still on the right, still inside the
- * measure, and its whole text is on screen with no control anywhere near it. The test that named
- * the removed feature is gone rather than rewritten, because "there is no toggle" is one assertion
- * and the interesting claim is that the *last words* of a 600-character prompt are on screen.
- */
-test("a long prompt is drawn in full, with no control to reveal it", async ({ page }) => {
+/** A long prompt is capped at about twenty lines and expands in place. */
+test("a long prompt offers a hoverable show-more control", async ({ page }) => {
   await gotoScenario(page, "long-prompt");
   const viewport = page.getByLabel("transcript");
   /**
@@ -530,12 +522,24 @@ test("a long prompt is drawn in full, with no control to reveal it", async ({ pa
    */
   const bubble = viewport.locator("[data-turn=user]").filter({ hasText: "we should only show the files" });
 
-  // No control of either name, on any turn: the whole feature is gone, not merely defaulted off.
-  await expect(page.getByRole("button", { name: /show the whole prompt/i })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Show less" })).toHaveCount(0);
+  const content = bubble.locator("[data-user-message-content]");
+  const height = () => content.evaluate((element) => element.clientHeight);
+  const toggle = bubble.getByRole("button", { name: "Show more" });
+  await expect(viewport.getByRole("button", { name: "Show more" })).toHaveCount(1);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle.locator("svg")).toBeVisible();
+  await toggle.hover();
+  await expect(toggle).toHaveCSS("text-decoration-line", "underline");
 
-  // The end of the turn, which only the *last* of the prompt's five numbered points reaches. A
-  // truncated or re-clamped render would keep the opening and drop this.
+  const capped = await height();
+  const lineHeight = await content.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight));
+  expect(Math.abs(capped - lineHeight * 20)).toBeLessThanOrEqual(1);
+  await toggle.press("Enter");
+  const collapse = bubble.getByRole("button", { name: "Show less" });
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
+  expect(await height()).toBeGreaterThan(capped);
+
+  // The end of the turn becomes visible after expanding the capped content.
   await expect(viewport.getByText(/every single time/)).toBeVisible();
   await expect(viewport.getByText(/however long it runs\./)).toBeVisible();
   expect(await bubble.innerText()).not.toContain("…");
@@ -547,7 +551,16 @@ test("a long prompt is drawn in full, with no control to reveal it", async ({ pa
   expect(box.x).toBeGreaterThanOrEqual(column.left - EDGE_SLACK);
 
   // And the agent's reply below it - longer still - is drawn in full as it always was.
-  await expect(viewport.getByText(/The prompt above is the third one, folded\./)).toBeVisible();
+  await expect(viewport.getByText(/can be expanded from its preview\./)).toBeVisible();
+  await collapse.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(await height()).toBe(capped);
+
+  // Keyboard focus must not disappear behind the clip when a prompt contains a link.
+  const notes = bubble.getByRole("link", { name: "Project notes" });
+  await notes.focus();
+  await expect(notes).toBeFocused();
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
 });
 
 /**
@@ -1606,10 +1619,9 @@ test.describe("transcript markdown", () => {
     await expect(transcript.locator("ol li")).toHaveCount(2);
     /*
       Scoped to the **agent's** turn, and that scoping is load-bearing now (#1078). The fixture's
-      second human turn also opens a fence, and until the prompt clamp was removed that turn was
-      drawn as plain text - so `pre code` matched once, on the agent's block, by accident. With the
-      clamp gone both fences are real code blocks and an unscoped locator is a strict-mode
-      violation. The claim is about the agent's markdown, so say so.
+      second human turn also opens a fence, and both fences are real code blocks. An unscoped
+      locator is therefore a strict-mode violation; the claim is about the agent's markdown, so
+      scope it explicitly.
     */
     await expect(transcript.locator("[data-turn=assistant] pre code")).toContainText("socket.write(frame)");
     await expect(transcript.locator("table tbody tr")).toHaveCount(2);
@@ -1708,21 +1720,17 @@ test.describe("transcript markdown", () => {
   });
 
   /**
-   * A human turn that opens a fence it never closes is markdown like any other (#1078). It used to
-   * be the counter-example that kept the *preview* plain text: a cut at a character count lands
-   * inside the fence, and an unterminated one swallows the rest of the message. With the cut gone
-   * there is one rendering path, so the assertion is now simply that a human turn's fence is a real
-   * `<pre>` from the first paint rather than literal backticks.
+   * A human turn that opens a fence it never closes is markdown like any other. The height cap does
+   * not cut the source, so the fence remains a real `<pre>` from the first paint.
    */
   test("renders a human turn's unclosed fence as a code block", async ({ page }) => {
     await gotoScenario(page, "markdown-transcript");
     const transcript = page.getByLabel("transcript");
-    // The `sql` fence is in the *user* bubble - the reader's own turn, drawn whole.
+    // The `sql` fence is in the *user* bubble - the reader's own turn.
     const bubble = transcript.locator("[data-turn=user]").filter({ hasText: "WHERE session_id" });
     await expect(bubble.locator("pre code")).toContainText("SELECT session_id");
     // And the literal backticks are gone: nothing was left as unparsed text.
     expect(await bubble.innerText()).not.toContain("```");
-    await expect(transcript.getByRole("button", { name: /show the whole prompt/i })).toHaveCount(0);
   });
 });
 

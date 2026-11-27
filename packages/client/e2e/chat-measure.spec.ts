@@ -129,7 +129,7 @@ test.describe("the chat's measure", () => {
       };
       const close = async (): Promise<void> => {
         if ((await visible()) > 0) {
-          await page.locator("[data-testid='summary-close']").first().click();
+          await page.locator(toggle).first().click();
           await expect(page.locator(card)).toHaveCount(0);
         }
       };

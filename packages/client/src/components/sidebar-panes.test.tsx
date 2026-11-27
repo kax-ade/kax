@@ -1415,32 +1415,12 @@ describe("chat list horizon", () => {
     store.getState().applyEvent({ type: "session.list.result", sessions });
   }
 
-  /*
-    Open the switcher, pick a span. The spans are `menuitemradio`s - in the menu's own keyboard order -
-    whose selection is prevented from dismissing it, so `Group by`, `Sort by` and `Show` sit together
-    and a reader adjusting two of them does not have to reopen the menu in between.
-
-    Which is also why the Escape is not optional. Radix marks the rest of the document `aria-hidden`
-    while a menu is open, so without this every `getByLabelText` below looks into a hidden subtree
-    and fails for a reason that has nothing to do with the horizon.
-  */
-  async function chooseHorizon(
-    store: ReturnType<typeof createSessionStore>,
-    user: ReturnType<typeof userEvent.setup>,
-    option: string,
-    expected: string,
-  ): Promise<void> {
-    await user.click(screen.getByLabelText("Switch machine"));
-    await user.click(await screen.findByRole("menuitemradio", { name: option }));
-    // Guard: the pick landed. Without it a menu that swallowed the click would leave the cases below
-    // asserting the default horizon and calling it a pass.
-    expect(store.getState().machineSessionViews["m-1"]?.window ?? DEFAULT_MACHINE_SESSION_VIEW.window).toBe(expected);
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  // Workspace Settings owns the controls; this test exercises the list's response to the preference.
+  function chooseHorizon(store: ReturnType<typeof createSessionStore>, window: "7d" | "1m" | "all") {
+    act(() => store.getState().setMachineSessionView("m-1", { ...DEFAULT_MACHINE_SESSION_VIEW, window }));
   }
 
-  it("shows older sessions by default, and allows narrowing to a week", async () => {
-    const user = userEvent.setup();
+  it("shows older sessions by default, and allows narrowing to a week", () => {
     const store = createSessionStore();
     seedAges(store, [
       session("s-fresh", { name: "Fix the transport race" }),
@@ -1451,9 +1431,9 @@ describe("chat list horizon", () => {
     expect(screen.getByLabelText(/open session Fix the transport race/)).toBeDefined();
     expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
 
-    await chooseHorizon(store, user, "Last 7 days", "7d");
+    chooseHorizon(store, "7d");
     expect(screen.queryByLabelText(/open session Bump the bundle budget/)).toBeNull();
-    await chooseHorizon(store, user, "All time", "all");
+    chooseHorizon(store, "all");
 
     expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
     expect(screen.getByLabelText(/open session Fix the transport race/)).toBeDefined();
@@ -1463,8 +1443,7 @@ describe("chat list horizon", () => {
    * A month back still excludes a 25-day-old session's neighbour at 40 days, so this also proves the
    * middle option is wired to its own span rather than collapsing to one of the other two.
    */
-  it("reaches further back at last month without reaching all the way", async () => {
-    const user = userEvent.setup();
+  it("reaches further back at last month without reaching all the way", () => {
     const older = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
     const store = createSessionStore();
     seedAges(store, [
@@ -1473,7 +1452,7 @@ describe("chat list horizon", () => {
     ]);
     renderSidebar(store);
 
-    await chooseHorizon(store, user, "Last month", "1m");
+    chooseHorizon(store, "1m");
 
     expect(screen.getByLabelText(/open session Bump the bundle budget/)).toBeDefined();
     expect(screen.queryByLabelText(/open session Port the shell subsystem/)).toBeNull();

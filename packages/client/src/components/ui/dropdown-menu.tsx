@@ -67,13 +67,13 @@ const DropdownMenuCheckboxItem = React.forwardRef<HTMLElement, CheckboxProps>(({
     cancellation.current = closeOnClick && event.defaultPrevented;
   }} className={cn(rowClass, "pl-8", className)} {...props}><span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center"><Menu.CheckboxItemIndicator><Check className="h-4 w-4" /></Menu.CheckboxItemIndicator></span>{children}</Menu.CheckboxItem>;
 });
-const DropdownMenuRadioItem = React.forwardRef<HTMLElement, Menu.RadioItem.Props & { onSelect?: (event: React.MouseEvent<HTMLElement>) => void }>(({ className, children, onSelect, onClick, closeOnClick = true, ...props }, ref) => {
+const DropdownMenuRadioItem = React.forwardRef<HTMLElement, Menu.RadioItem.Props & { onSelect?: (event: React.MouseEvent<HTMLElement>) => void; indicator?: "check-end" }>(({ className, children, onSelect, onClick, closeOnClick = true, indicator, ...props }, ref) => {
   const cancellation = React.useContext(ItemCancellation);
   return <Menu.RadioItem ref={ref} closeOnClick={closeOnClick} onClick={(event) => {
     onClick?.(event);
     if (!event.defaultPrevented) onSelect?.(event);
     cancellation.current = closeOnClick && event.defaultPrevented;
-  }} className={cn(rowClass, "pl-8", className)} {...props}><span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center"><Menu.RadioItemIndicator><Circle className="h-2 w-2 fill-current" /></Menu.RadioItemIndicator></span>{children}</Menu.RadioItem>;
+  }} className={cn(rowClass, indicator === "check-end" ? "pr-8" : "pl-8", className)} {...props}><span aria-hidden className={cn("absolute flex h-3.5 w-3.5 items-center justify-center", indicator === "check-end" ? "right-2" : "left-2")}><Menu.RadioItemIndicator>{indicator === "check-end" ? <Check className="size-4" /> : <Circle className="h-2 w-2 fill-current" />}</Menu.RadioItemIndicator></span>{children}</Menu.RadioItem>;
 });
 const DropdownMenuLabel = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement> & { inset?: boolean }>(({ className, inset, ...props }, ref) => <div ref={ref} className={cn(`px-2 py-1.5 ${EYEBROW}`, inset && "pl-8", className)} {...props} />);
 const DropdownMenuSeparator = React.forwardRef<HTMLDivElement, Separator.Props>(({ className, ...props }, ref) => <Separator ref={ref} className={cn("-mx-1 my-1 h-px bg-border", className)} {...props} />);

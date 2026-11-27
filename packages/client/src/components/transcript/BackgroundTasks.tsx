@@ -15,6 +15,7 @@ import { truncateForTooltip } from "../../lib/tooltip.js";
 import { FOCUS_RING_ROW } from "../ui/focus.js";
 import { useSessionState } from "../../react/context.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
+import { DisclosureBody } from "../ui/DisclosureBody.js";
 import { formatElapsed } from "./elapsed.js";
 import { backgroundTasks, unsettled, type BackgroundTaskStatus } from "./background-tasks.js";
 import { stalledMinutes } from "./stall.js";
@@ -119,7 +120,7 @@ export function BackgroundTasks({ events }: { events: readonly SessionEventMsg[]
           {expanded ? "▾" : "▸"}
         </span>
       </button>
-      {expanded ? (
+      <DisclosureBody open={expanded}>
         <ul id={bodyId} role="list" className="mt-0.5 text-muted-foreground">
           {tasks.map((task) => {
             const end = task.endedAt === undefined ? now : Date.parse(task.endedAt);
@@ -160,7 +161,7 @@ export function BackgroundTasks({ events }: { events: readonly SessionEventMsg[]
             );
           })}
         </ul>
-      ) : null}
+      </DisclosureBody>
     </div>
   );
 }

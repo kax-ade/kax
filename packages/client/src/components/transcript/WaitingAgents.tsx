@@ -13,6 +13,7 @@ import { cn } from "../../lib/utils.js";
 import { truncateForTooltip } from "../../lib/tooltip.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "../ui/focus.js";
 import { useAnchoredToggle } from "./useAnchoredToggle.js";
+import { DisclosureBody } from "../ui/DisclosureBody.js";
 import { formatElapsed } from "./elapsed.js";
 import { backgroundAgents } from "./waiting-agents.js";
 import type { SubagentStatus } from "./board.js";
@@ -96,7 +97,7 @@ export function WaitingAgents({
           </span>
         </button>
       </div>
-      {expanded ? (
+      <DisclosureBody open={expanded}>
         <div id={bodyId} className="mt-0.5">
           <ul role="list" className="text-muted-foreground">
             {agents.all.map((agent) => (
@@ -162,7 +163,7 @@ export function WaitingAgents({
             ))}
           </ul>
         </div>
-      ) : null}
+      </DisclosureBody>
     </div>
   );
 }

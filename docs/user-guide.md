@@ -14,6 +14,8 @@ composer widths consistent whether a conversation is empty, short, or scrollable
 History dots highlight every round currently visible in the chat viewport. A round stays highlighted
 when its agent response is visible even if its user message has scrolled out of view. Scrolling and
 resizing update the highlighted range together.
+Long user messages initially show about 20 lines. Select **Show more** to read the full message
+or **Show less** to fold it again. Attachments remain visible either way.
 
 This guide assumes you have installed CADRE and followed the quick start in the
 [README](../README.md#quick-start-about-five-minutes). It covers what each part of the app does,
@@ -421,8 +423,9 @@ labels; **Settings > Appearance > Transcript detail** controls which activity le
 
 Codex calls containing several operations appear under a summary such as **Ran 3 commands**,
 with independently expandable cards for each operation. An expanded command's header says
-**Ran command in ...**. **Agent input** shows the command and its arguments; **CLI output** shows
-what the command returned. Current Codex sessions use native execution items to keep each output,
+**Ran command in ...**. **Agent input** shows the syntax-highlighted command and its arguments;
+**CLI output** scrolls within the card. The command's panel icon opens its input, full output, and
+exit status in the right-hand **Changes** tab. Current Codex sessions use native execution items to keep each output,
 exit code, and duration attached to its actual command, even when parallel commands finish out of
 order or their wrapper does not print the results. When individual results
 cannot be identified, the first operation retains the original batch input and clearly labelled
@@ -1352,8 +1355,8 @@ existing run; an unacknowledged start cannot be run again until its status is kn
 Each command, file read, edit or search the agent makes shows up in the chat as one short line, for
 example "Ran cargo test" or "Read src/App.tsx". A spinning icon means the command is still running,
 and a failed one says so in red, with its exit code when the tool reported one. Click a line (or
-press Enter on it) to see the full command, its output and how long it took. Long output wraps to
-the width of the chat and scrolls within its own box. Use **Show full output** to see all of it.
+press Enter on it) to see the full command, its output and how long it took. Long CLI output wraps
+to the width of the chat and scrolls within its own box.
 A burst of calls in a row collapses into a single "Ran 3 commands" line that opens the same way.
 Codex calls wrapped in `exec` show the contained activities, such as file edits and commands,
 with the original script and result available when expanded.
@@ -1398,12 +1401,16 @@ gap between the dots and the chat. A transcript loaded mid-reply also has a dot 
 Space for the rail stays reserved while history loads, keeping the chat and composer width stable.
 Opening a session loads an index of its rounds and their final replies. The rail includes rounds
 outside the initial replay window, even when a single round contains thousands of tool calls.
-Expanding a round fetches its original messages and tool output; **Load earlier work** fetches
-another page of a long round. Long prompts and replies may initially show a preview; expansion
-loads the original text. Navigation mounts a small group of rounds around the selected dot.
+Expanding a round automatically fetches all of its original messages and tool output from earliest
+to latest. A spinner stays visible while a long round is loading; no manual paging link is needed.
+Long prompts and replies may initially show a preview; expansion loads the original text. Navigation
+mounts a small group of rounds around the selected dot.
 Sessions without a readable transcript, or on an older engine, use replay and history paging.
 Replay matching also handles older transcripts whose timestamps must be synthesized.
 File-edit and image summaries derived from tool output appear once that round's details are loaded.
+Completed Codex rounds can show their edited files in first-edit order without opening the work.
+Pasted images in mirrored Codex prompts can be previewed when their files are still available on
+the session's machine and the viewer has permission to read them.
 Finished rounds fold their intermediate work while keeping the answer visible; a mirrored Claude or Codex turn folds
 when its transcript reports completion. Session and compaction summaries stay expanded as markdown
 in the conversation, without a tool-call frame.
@@ -1414,22 +1421,36 @@ messages carry no time — the line above the answer already says when the turn 
 turns after a gap of more than an hour, or the first of a new day, are marked.
 
 A turn that changed files ends with an **Edited N files** card. It shows the lines added and removed
-in the turn, and the same counts for each file. **Review** opens the turn's changes in the right
-panel as a diff, one file after another. Click a file in the card to open the diff at that file.
+in the turn, and the same counts for each file. The first three files are visible by default;
+**Show X more files** reveals the rest. **View changes** opens the full diff in the **Changes**
+tab. Hover a file in the card for a chat-width preview, or click it to open the diff at that file.
+For positioned Codex edits, the counts reflect the net line changes rather than counting the
+same line again each time Codex revises it.
+
+With the GitHub plugin enabled, hover or focus an issue, pull request, or commit link to
+`github.com` in a chat to see its title and other available details. Clicking still opens the
+original link. The machine looks up details using its GitHub CLI credentials and the plugin's
+sharing settings.
 
 The card counts and lists the files in the chat's **workspace**: its folder, plus every worktree of
-its project. Each path is shown from the top of its own checkout. When all of a turn's files are in
-another worktree, the card names that worktree once, e.g. "in feat-sidebar". When a turn edited more
-than one checkout, the files are grouped under each checkout's name. Each file name is coloured by
+its project. Each path is shown from the top of its own checkout. When a turn edits several
+checkouts, their files are grouped by location. Hover the card or preview header to reveal its
+location badge. With the Git plugin enabled, the badge distinguishes branches and linked
+worktrees and shows the actual branch when known. Only linked worktree badges have a tooltip,
+which shows the worktree directory.
+Each file name is coloured by
 what that turn did to it: green when it created the file, yellow when it edited or renamed it, red
 when it deleted it. Files outside the workspace — a config in your home folder, a scratch script —
 and files the checkout's version control ignores (build output, a `.gitignore`d log) sit under a
 folded **N other files** row, marked **temp** or **ignored** where that applies. A file is not
-folded just because its name starts with a dot: `.github/` is real work. The Review still shows
+folded just because its name starts with a dot: `.github/` is real work. The Changes tab still shows
 every file. The
-menu at the top of the Review tab switches to an earlier turn, or to every change the session has
-made. An edit in the chat shows the same thing for one change: open its line to see the change as a
-small diff, or use the panel button on the line to open just that change in the Review tab. The
+menu at the top of the Changes tab switches between the last edited turn, earlier turns, and the
+whole chat. In a Git checkout it also offers uncommitted, unstaged, and staged changes, recent
+commits, and a branch comparison. The **Branch** view lets you search for either side of the
+comparison without switching the checkout. An edit in the chat shows the same thing for one change:
+open its line to see the change as a
+small diff, or use the panel button on the line to open just that change in the Changes tab. The
 counts add up each edit the agent made, in order, so a line edited twice in one turn
 counts twice. Anyone who can read the chat can see these diffs, including a viewer of a shared
 machine. They come from the chat itself, not from reading your files.
@@ -1575,8 +1596,8 @@ did not answer in time, and **Retry** reads it again once it responds.
 Hover your message or its action area to reveal its sent time, **Copy**, and **Branch in new chat**.
 Keyboard focus also reveals the actions; on touch devices they remain visible. Response actions
 remain visible, with tool-use count and completion time revealed on hover or focus.
-The gap before the response header reserves just the human message's action row, so revealing the
-icons does not move the chat or leave extra blank space.
+The response header is separated from the prompt by a fixed gap on desktop, so revealing the
+message actions does not move the chat.
 The compact response header shows the provider, recorded model and reasoning effort when available,
 and how long the response took. Provider icons animate while the agent works (unless reduced motion
 is enabled). Response-header icons also animate while their session is working.
@@ -1825,8 +1846,14 @@ when selected. **Outputs** lists files the chat produced. For mirrored Codex cha
 title saved by Codex when available. When the chat's folder is a Git repository and the **Git** plugin is on (it comes
 with CADRE and is on by default; turn it off in the Store and the card has no git), the card has a
 **Git** section. It uses the same controls and theme as the rest
-of the card: one collapsible Git header, a branch summary, and flat labels for commits, changes and
-pull requests. Uncommitted changes show one row per file in the chat's checkout. Commits attributed
+of the card: a collapsible Git header, a branch summary, and aligned, collapsible headings for
+commits, changes and pull requests. Hover a section heading or focus its toggle to reveal the
+chevron. Hovering a relevant Git heading also reveals a `?` with a tooltip explaining any
+limits on the history that was searched. Use the chat header's Summary button to open or
+close the card.
+In the task panel and the chat list, overflow rows show three dots until hovered or focused.
+Both lists animate their folds, respecting reduced-motion settings.
+Uncommitted changes show one row per file in the chat's checkout. Commits attributed
 to the chat can come from another branch or linked worktree in the same repository. Click a commit
 or changed file to open its diff in Review; the refresh button beside
 the header updates the data. These work the same in Claude and Codex chats.
@@ -2171,7 +2198,7 @@ others are cut from — and it cannot be removed from here.
 - **New chat here** opens a chat draft set to run in that checkout, so the agent works there rather
   than in the folder you are browsing.
 - **Review changes** shows that checkout's uncommitted changes for the chat that is using it. A
-  worktree with no chat says so: the Review tab belongs to a conversation.
+  worktree with no chat says so: the Changes tab belongs to a conversation.
 - **Remove…** deletes the checkout. The confirmation says what goes: **anything you have not
   committed in that folder is lost, and there is no undo.** If there are uncommitted changes you are
   asked a second time before they are deleted. You may also tick **Also delete the branch**, which is
