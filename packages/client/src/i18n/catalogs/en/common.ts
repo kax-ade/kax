@@ -6,6 +6,17 @@
  * `typeof` this object (see catalogs/zh-CN/index.ts).
  */
 export const common = {
+  contextMenu: {
+    label: "Context menu",
+    copy: "Copy",
+    paste: "Paste",
+    selectAll: "Select All",
+    openTab: "Open in new tab",
+    openExplorer: "Open in Explorer",
+    addToChat: "Add to chat",
+    download: "Download",
+    failed: "Could not complete: {{action}}",
+  },
   attribution: {
     /**
      * A decider whose identity is only what their local connection claimed (#893): the daemon

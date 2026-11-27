@@ -2712,6 +2712,7 @@ function TranscriptComposerBase({
             // is the gate in jsdom, where events reach disabled elements, and the honest statement
             // of the rule either way.
             addAttachmentOnPaste={attachable}
+            {...(attachable ? { "data-cadre-attach-images": "" } : {})}
             {...{ [COMPOSER_FOCUS_ATTR]: "" }}
             className={cn(COMPOSER_FIELD, fieldOverlay !== undefined && "col-start-1 row-start-1")}
           />
