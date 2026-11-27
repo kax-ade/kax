@@ -529,6 +529,15 @@ export function DraftPanel({ machineId }: { machineId: string }) {
               mount, so without this, clicking back onto an open draft left the caret nowhere.
             */
             {...{ [COMPOSER_FOCUS_ATTR]: "" }}
+            {...(attachments.blocker === undefined && !inFlight && !planning.locked
+              ? { "data-cadre-attach-images": "" } : {})}
+            onPaste={(event) => {
+              if (attachments.blocker !== undefined || inFlight || planning.locked) return;
+              const images = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
+              if (images.length === 0) return;
+              event.preventDefault();
+              void attachments.add(images);
+            }}
             aria-label={t("spawn.draft.messageAria")}
             aria-describedby={[
               reason !== undefined ? reasonId : "",

@@ -36,14 +36,14 @@ const DropdownMenuRadioGroup = Menu.RadioGroup;
 
 const rowClass = `relative flex cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none transition-colors data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&>svg]:size-4 [&>svg]:shrink-0 ${FOCUS_RING_INSET}`;
 const DropdownMenuSubTrigger = React.forwardRef<HTMLElement, Menu.SubmenuTrigger.Props & { inset?: boolean }>(({ className, inset, children, ...props }, ref) => <Menu.SubmenuTrigger ref={ref} className={cn(rowClass, inset && "pl-8", className)} {...props}>{children}<ChevronRight className="ml-auto" /></Menu.SubmenuTrigger>);
-type ContentProps = Menu.Popup.Props & Omit<PopupEvents, "onOpenAutoFocus"> & Pick<Menu.Positioner.Props, "side" | "align" | "sideOffset" | "alignOffset" | "collisionPadding" | "anchor">;
+type ContentProps = Menu.Popup.Props & Omit<PopupEvents, "onOpenAutoFocus"> & Pick<Menu.Positioner.Props, "side" | "align" | "sideOffset" | "alignOffset" | "collisionPadding" | "anchor"> & Pick<Menu.Portal.Props, "container">;
 const DropdownMenuContent = React.forwardRef<HTMLDivElement, ContentProps>(({
-  className, sideOffset = 4, side = "bottom", align = "center", alignOffset, collisionPadding = 8, anchor,
+  className, sideOffset = 4, side = "bottom", align = "center", alignOffset, collisionPadding = 8, anchor, container,
   onCloseAutoFocus, onPointerDownOutside, onFocusOutside, onInteractOutside, onEscapeKeyDown,
   finalFocus, ...props
 }, ref) => {
   usePopupRegistration(MenuEvents, { onPointerDownOutside, onFocusOutside, onInteractOutside, onEscapeKeyDown });
-  return <Menu.Portal><Menu.Positioner className="z-50" anchor={anchor} side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={collisionPadding}>
+  return <Menu.Portal container={container}><Menu.Positioner className="z-50" anchor={anchor} side={side} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={collisionPadding}>
     <Menu.Popup ref={ref} finalFocus={finalFocus ?? (onCloseAutoFocus ? (() => { const event = popupEvent(document.activeElement); onCloseAutoFocus?.(event); return !event.defaultPrevented; }) : undefined)}
       className={cn("surface-pop max-h-[var(--available-height)] min-w-[8rem] overflow-y-auto overflow-x-hidden rounded-md bg-popover p-1 text-popover-foreground shadow-md outline-none origin-[var(--transform-origin)]", className)} {...props} />
   </Menu.Positioner></Menu.Portal>;

@@ -86,6 +86,7 @@ export function GifPlayer({
   name,
   size,
   onOpen,
+  onContextMenu,
   fallback,
 }: {
   bytes: Uint8Array;
@@ -95,6 +96,7 @@ export function GifPlayer({
   name: string;
   size: TileSize;
   onOpen: () => void;
+  onContextMenu?: React.MouseEventHandler<HTMLButtonElement>;
   /** The plain `<img>`, drawn instead when the canvas cannot be. */
   fallback: ReactNode;
 }) {
@@ -176,6 +178,7 @@ export function GifPlayer({
       <button
         type="button"
         onClick={onOpen}
+        onContextMenu={onContextMenu}
         aria-label={t("session.images.open", { name: label })}
         title={name}
         className={cn("flex h-full max-w-full items-center justify-center", size === "row" && "w-full", FOCUS_RING_ALWAYS)}
