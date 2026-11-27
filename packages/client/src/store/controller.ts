@@ -116,6 +116,8 @@ import {
   type CachedTranscript,
 } from "./relaySnapshot.js";
 import type { Engine } from "../engine/engine.js";
+import { createDaemonSessionApi } from "../daemon/sessionApi.js";
+export { ATTACH_BURST_MS } from "../daemon/sessionApi.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
 import {
   createSearchClient,
@@ -1654,22 +1656,7 @@ const SESSION_EVENT_FLUSH_MS = 16;
 /** What a command that never reached a transport is explained by. */
 const NO_CONNECTION_DETAIL = "There is no connection to the daemon, so nothing was sent. Reconnect and try again.";
 
-/**
- * Redial backoff after a connection that was **working** goes away.
- *
- * Doubling from a second and capped at half a minute. The cap, not an attempt limit, is what makes
- * this bounded: a laptop that sleeps for an hour should find its daemon again on waking without the
- * user pressing anything, and one dial per 30 s is not a hot loop. Giving up entirely would trade
- * this defect for its mirror image - a client that is quietly disconnected forever.
- */
-/**
- * How close together two attaches of one session on one connection count as one burst.
- *
- * One click attaches from three places within milliseconds (four in development); two seconds is
- * far longer than that burst and far shorter than a reader coming back to a conversation.
- */
-export const ATTACH_BURST_MS = 2_000;
-
+/** Redial backoff after a working connection drops. It doubles up to RECONNECT_MAX_MS. */
 export const RECONNECT_BASE_MS = 1_000;
 /**
  * How long after a drop a message sent before it may stay unconfirmed. Long enough for a redial and
@@ -1977,37 +1964,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * is the one signal that means "this connection can route this session", on all three transports.
    */
   const pendingResume = new Set<string>();
-  /**
-   * When this connection last sent `session.attach` for each session, so a **burst** sends one.
-   *
-   * One click on a conversation used to attach it three times over - the row's `openSession`, the
-   * panel mounting (`attach`), and `AppShell` mirroring the newly active tab back into `openSession`
-   * (four in development, where effects run twice) - and with nothing held yet each asked for the
-   * whole replay ring from seq 0. The daemon serialized up to a thousand events three times and the
-   * page parsed them three times, all on the path to the first paint.
-   *
-   * An attach is a subscription of the *connection*, so a second one while the first stands adds
-   * nothing but its replay. Only a **burst** is coalesced, though, not the life of the connection:
-   * `send` reporting `true` means a transport took the frame, not that the daemon subscribed - a
-   * fan-out can accept one before it knows where the session lives, and the daemon can refuse one -
-   * and every later open re-attaching is what used to recover from that. So a repeat inside
-   * {@link ATTACH_BURST_MS} is skipped and anything later is sent as it always was (from the highest
-   * seq held, so cheaply). Forgotten on a detach, and whenever the connection is lost, redialled or
-   * torn down, because the daemon drops every attachment with its socket.
-   */
-  const attachedHere = new Map<string, number>();
+  const sessionsApi = createDaemonSessionApi((command) => engine.send(command));
 
-  /**
-   * Attach `sessionId` unless this connection just did. `true` when an attach was sent now or within
-   * the burst (so the caller has nothing to resume), `false` when nothing carried it.
-   */
   function attachOnce(sessionId: string): boolean {
-    const at = attachedHere.get(sessionId);
-    // Monotonic: a wall clock stepped backwards would otherwise stretch the burst indefinitely.
-    if (at !== undefined && performance.now() - at < ATTACH_BURST_MS) return true;
-    const sent = engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) });
-    if (sent) attachedHere.set(sessionId, performance.now());
-    return sent;
+    return sessionsApi.attachOnce(sessionId, () => resumeSeq(sessionId));
   }
 
   /**
@@ -2357,9 +2317,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // Restated with every message, because a rule said once is what drifted in #1383. See
     // `replyLanguage.ts`.
     const replyLanguage = recoveredPreferences?.replyLanguage ?? replyLanguageForMessage(store.getState().replyLanguage, store.getState().locale, hostLanguageTags());
-    send(
-      {
-        type: "session.input",
+    reportDelivery(
+      sessionsApi.input({
         sessionId,
         userId,
         text,
@@ -2384,7 +2343,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         ...(pluginOrigin === undefined ? {} : { pluginOrigin }),
         ...(effort === undefined ? {} : { effort }),
         ...(replyLanguage === undefined ? {} : { replyLanguage }),
-      },
+      }),
       { sessionId, failure: () => ({ ...undelivered(sessionId, text, pluginOrigin, undefined, mentions), clientMsgId }) },
     );
     // A person's turn only: a plugin's is not theirs to resend (see `undelivered`), and a fork
@@ -2629,7 +2588,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * queue nobody can tell apart is not obviously better than the newest answer.
    */
   function send(command: ClientCommandMsg, report?: { sessionId: string; failure: () => SendFailure }): boolean {
-    const delivered = engine.send(command);
+    return reportDelivery(engine.send(command), report);
+  }
+
+  function reportDelivery(delivered: boolean, report?: { sessionId: string; failure: () => SendFailure }): boolean {
     if (!report) return delivered;
     const failure = report.failure();
     if (!mayDisplace(report.sessionId, failure.draft !== undefined)) return delivered;
@@ -2844,9 +2806,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   function resumeAttachments(sessionIds: Iterable<string>): void {
     for (const sessionId of sessionIds) {
       if (pendingResume.has(sessionId)
-        && engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) })) {
+        && sessionsApi.attach(sessionId, resumeSeq(sessionId))) {
         pendingResume.delete(sessionId);
-        attachedHere.set(sessionId, performance.now());
       }
       // No `fromSeq`: the terminal channel has none. The snapshot this answers with is the whole
       // recovery, and it is why a re-attached terminal shows a coherent screen rather than the
@@ -2946,10 +2907,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // as missing and asked for again, or worse, ignored as if it had arrived.
     flushSessionEvents();
     // The redialled socket carries none of the old attachments.
-    attachedHere.clear();
+    sessionsApi.resetAttachments();
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
     resumeAttachments(new Set([...attachCounts.keys(), ...ptyAttachCounts.keys()]));
+    // Replaying open chats cannot recover lifecycle changes for chats that were never open.
+    sessionsApi.list();
     suspectUnconfirmed();
   });
   const unsubscribeStatus = engine.onStatusChange?.((status) => {
@@ -2964,7 +2927,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     connectionExpected = false;
     suspectUnconfirmed();
     // The daemon dropped every attachment with the socket.
-    attachedHere.clear();
+    sessionsApi.resetAttachments();
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     /*
       Drop the @-mention badges, because the reconnect will re-seed them and a *clear* that happened
@@ -5360,7 +5323,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (recovered !== undefined) {
         store.getState().setForkDraft(id, { ...draft, sessionId: recovered.sessionId, submittedText: undefined,
           ...(draft.rewind ? { uncertain: undefined } : {}), error: undefined });
-        if (engine.send({ type: "session.attach", sessionId: recovered.sessionId, fromSeq: 0 })) attachedHere.set(recovered.sessionId, performance.now());
+        sessionsApi.attach(recovered.sessionId, 0);
       } else if (event.type === "session.lifecycle" && event.change === "created"
         && event.requestId !== undefined && event.requestId === draft.requestId
         && (draft.rewind === undefined || draft.sessionId === undefined)) {
@@ -5369,7 +5332,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           submittedText: waiting ? draft.submittedText : undefined,
           ...(draft.rewind ? { uncertain: undefined } : {}), error: undefined });
         // Listen before the daemon follows through with the first input, even if the pane closed.
-        if (engine.send({ type: "session.attach", sessionId: event.sessionId, fromSeq: 0 })) attachedHere.set(event.sessionId, performance.now());
+        sessionsApi.attach(event.sessionId, 0);
       } else if (event.type === "session.event" && event.event.kind === "error"
         && event.requestId !== undefined && event.requestId === draft.requestId && draft.sessionId === undefined) {
         store.getState().setForkDraft(id, { ...draft, requestId: undefined,
@@ -6457,7 +6420,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       void askName(machine.machineId, "local hostname", (requestId) => ({
         type: "machine.name.read", machineId: machine.machineId, requestId,
       })).catch(() => {});
-      engine.send({ type: "session.list" });
+      sessionsApi.list();
       engine.send({ type: "project.list" });
     } catch (err) {
       if (!isCurrent()) return;
@@ -6499,7 +6462,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       store.getState().setConnection("connected");
       store.getState().setTransportMode(engine.transportInfo());
       engine.send({ type: "client.hello", userId: server.userId, name: server.displayName });
-      engine.send({ type: "session.list" });
+      sessionsApi.list();
       engine.send({ type: "project.list" });
     } catch (err) {
       if (!isCurrent()) return;
@@ -6677,7 +6640,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     pendingResume.clear();
     pendingPtyResume.clear();
     // The next connection - to this daemon or another context's - carries no attachments yet.
-    attachedHere.clear();
+    sessionsApi.resetAttachments();
     /**
      * A spawn whose answer went with the socket is not outstanding any more.
      *
@@ -7150,7 +7113,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     setGoalStatus: goalSetStatus,
     setLoop: loopSet,
     recheckSession(sessionId) {
-      send({ type: "session.list" }, { sessionId, failure: () => ({ sessionId, what: translate("session.sessionPanel.occupiedRetry") }) });
+      reportDelivery(sessionsApi.list(), { sessionId, failure: () => ({ sessionId, what: translate("session.sessionPanel.occupiedRetry") }) });
     },
     attach(sessionId) {
       reopenTranscript(sessionId);
@@ -7200,8 +7163,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       pendingResume.delete(sessionId);
       dropHistory(sessionId);
       store.getState().setHistoryOpen(sessionId, false);
-      attachedHere.delete(sessionId);
-      engine.send({ type: "session.detach", sessionId });
+      sessionsApi.detach(sessionId);
       // A closed chat's history is now evictable, which may be the room a chat still open was
       // refused for (`historyRoomLeft`): offer the open ones their turn again. `queueHistory` skips
       // any with nothing left to read, so this is a no-op for the usual case.
@@ -8147,8 +8109,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
               resolve({ fetched: events.length, hasMore: result.hasMore });
             },
           });
-          const sent = engine.send({
-            type: "session.history",
+          const sent = engine.send(sessionsApi.history({
             machineId,
             requestId,
             sessionId,
@@ -8156,7 +8117,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
             // yet, and a second place that decides how big a page is would be a second thing to keep
             // in step with the protocol's ceilings.
             ...(held?.cursor === undefined ? {} : { before: held.cursor }),
-          });
+          }));
           if (!sent) {
             pendingHistory.delete(requestId);
             clearTimeout(timer);
@@ -8275,8 +8236,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       return askVcs<SessionHistoryResultMsg>(
         sessionId,
         `session.history ${sessionId}`,
-        (requestId, machineId) => ({
-          type: "session.history",
+        (requestId, machineId) => sessionsApi.history({
           machineId,
           requestId,
           sessionId,

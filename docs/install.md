@@ -341,12 +341,15 @@ to stderr. The surface:
 | `cadre invite [list\|revoke <keyId>]` | Mint, list or revoke workspace auth keys (see [§13](#13-adding-people-and-machines)). |
 | `cadre ps [--url <relay-url>] [--account <id>]` | Every machine you can reach and the sessions on it. |
 | `cadre attach <sessionId> [--account <id>] [--relay-only]` | Join a session that is already running, here or on another machine. |
+| `cadre session history <sessionId> [--machine <id>] [--before <cursor>]` | Read a page of the stored conversation as JSON. |
+| `cadre session send <sessionId> [--machine <id>] --text <message>` | Send one message and wait for the daemon's delivery receipt. |
+| `cadre session watch <sessionId> [--machine <id>] [--from-seq <n>]` | Stream replay and live updates as one JSON object per line. |
 | `cadre spawn --vendor claude\|codex [--machine <id> [--account <id>]] [--relay-only] …` | Start a session, locally or on another machine through the relay. |
 | `cadre run claude [-- <claude args>]` | Launch the real Claude CLI under an engine-owned terminal, with yours attached. Needs a TTY. Claude only. **Outside the alpha's scope**: terminal (PTY) sessions are [not supported](./known-limitations.md#not-in-the-alpha) in this release. |
 | `cadre uninstall [--purge] [--yes]` | Stop this machine's engine and remove its login entry. `--purge` also deletes the state directory, after naming the keys it holds and asking you to type `delete`. See [uninstall.md](./uninstall.md). |
 
 **Several accounts on one machine.** Every verb that talks to a relay (`ps`, `attach`,
-`spawn --machine`, `invite`, `workspaces`, `machine add`, `login --key`) acts as the active account
+`spawn --machine`, `session … --machine`, `invite`, `workspaces`, `machine add`, `login --key`) acts as the active account
 unless `--account <id>` names another (or `--url` names a relay holding exactly one of your
 accounts, which selects that one); `cadre accounts list` prints the ids. With two accounts on
 one relay, `--account` is the only way to choose between them. The account is chosen once, when the
@@ -354,6 +357,12 @@ command starts, so switching accounts in the desktop app does not move a command
 Every account failure exits 1 and names the account: none signed in, an active account that was
 signed out or cannot be chosen, an id this machine does not hold, and a device the relay revoked
 ("account <id> was revoked on this device by <relay>" — sign in again with `cadre login`).
+
+For `cadre session` commands, `--machine` selects the machine ID from `cadre ps --json`.
+In that mode `--url` is the relay URL. Without `--machine`, the commands use the local
+daemon and `--url`, if supplied, is its WebSocket URL. Use `--state-dir` for an isolated
+daemon or relay account. See [multi-machine development](./multi-machine-development.md)
+for the two-machine smoke runner and the difference between a history cursor and a live sequence.
 
 **Sharing a machine and managing people are desktop-app features.** There is no `cadre share`
 or `cadre users`: see [known limitations](./known-limitations.md#sharing-is-desktop-app-first).

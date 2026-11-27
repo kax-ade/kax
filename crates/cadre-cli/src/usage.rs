@@ -38,8 +38,7 @@
 //! line comes back and `every_verb_the_block_advertises_is_one_this_binary_accepts` stops being the
 //! thing that would have caught it.
 //!
-//! **One entry is not from `cli.ts` at all**: `cadre daemon mirror`, which this binary added after
-//! `packages/cli` was deleted.
+//! `cadre daemon mirror` and `cadre session` were added after `packages/cli` was deleted.
 
 /// The usage block, joined with `\n` as `cli.ts`'s `.join("\n")` did.
 pub const USAGE: &str = r#"usage:
@@ -105,6 +104,8 @@ pub const USAGE: &str = r#"usage:
     reaching another machine arrives with the plugin registry.
   cadre ps [--url <relay-url>] [--account <account-id>]
   cadre attach <sessionId> [--url <relay-url>] [--account <account-id>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]
+  cadre session <history|send|watch> --help
+    read a transcript page, send a message, or watch replay and live updates as JSON.
   cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--machine <machineId> [--account <account-id>]] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]
     --account <account-id> acts as one of this machine's accounts (`cadre accounts list` prints
     the ids) instead of the active one, which is the only way to choose between two accounts on

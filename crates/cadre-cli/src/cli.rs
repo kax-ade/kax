@@ -119,6 +119,8 @@ pub enum Command {
     Spawn(SpawnArgs),
     /// Join a session that already exists, wherever it is running.
     Attach(AttachArgs),
+    /// Read, send to, or watch a session without an interactive terminal.
+    Session(SessionArgs),
     /// Launch the real CLI under a daemon-owned terminal and attach this one to it.
     ///
     /// The session is shared from its first byte — no discovery, no take-over. Ctrl-] detaches and
@@ -560,6 +562,76 @@ pub struct AttachArgs {
     pub account: Option<String>,
 }
 
+#[derive(Debug, Args)]
+pub struct SessionArgs {
+    #[command(subcommand)]
+    pub verb: SessionVerb,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SessionVerb {
+    /// Read one conversation history page as JSON.
+    History {
+        #[command(flatten)]
+        target: SessionTargetArgs,
+        /// Opaque cursor from the previous page.
+        #[arg(long)]
+        before: Option<String>,
+    },
+    /// Send a message and print the daemon's delivery receipt as JSON.
+    Send {
+        #[command(flatten)]
+        target: SessionTargetArgs,
+        #[arg(long, allow_hyphen_values = true, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        text: String,
+        /// A correlation id to include in the receipt. Not an idempotency key.
+        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        client_msg_id: Option<String>,
+    },
+    /// Replay retained events and follow live updates as newline-delimited JSON.
+    Watch {
+        #[command(flatten)]
+        target: SessionTargetArgs,
+        /// First numbered live event to include (inclusive, not a history cursor).
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(i64).range(0..=9_007_199_254_740_991))]
+        from_seq: i64,
+    },
+}
+
+impl SessionVerb {
+    pub(crate) fn target(&self) -> &SessionTargetArgs {
+        match self {
+            Self::History { target, .. }
+            | Self::Send { target, .. }
+            | Self::Watch { target, .. } => target,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct SessionTargetArgs {
+    #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub session_id: String,
+    /// Target a specific machine via the relay; otherwise use the local daemon.
+    #[arg(long, value_name = "MACHINE_ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub machine: Option<String>,
+    /// Relay URL with --machine, local WebSocket URL otherwise.
+    #[arg(long)]
+    pub url: Option<String>,
+    /// Relay account to act as. Defaults to the active account.
+    #[arg(long, value_name = "ACCOUNT_ID", requires = "machine")]
+    pub account: Option<String>,
+    /// State directory for the local daemon or the relay account.
+    #[arg(long)]
+    pub state_dir: Option<PathBuf>,
+    /// Use the relay path only, without attempting a direct peer connection.
+    #[arg(long, requires = "machine")]
+    pub relay_only: bool,
+    /// Deadline for the receipt, history page, or initial watch attachment.
+    #[arg(long, default_value_t = 30_000, value_parser = clap::value_parser!(u64).range(1..=300_000))]
+    pub timeout_ms: u64,
+}
+
 /// `cadre run claude [flags] [-- <claude args>]`.
 ///
 /// `cli_args` is `last = true`: reachable **only** after `--`, which is `cli.ts:494-497`'s split
@@ -725,6 +797,7 @@ impl Command {
         match self {
             Self::Up(args) => args.state_dir.as_ref(),
             Self::ProviderAccounts(args) => args.state_dir.as_ref(),
+            Self::Session(args) => args.verb.target().state_dir.as_ref(),
             // These read the relay or a daemon socket, never a state dir: there is nothing local
             // for them to point at. `login` writes into one, but through `CADRE_CONFIG_DIR` alone
             // — `cli.ts:1088` sets the variable for `up` and `daemon` only.
@@ -815,6 +888,7 @@ pub async fn run(command: Command) -> u8 {
         }
         Command::Spawn(args) => crate::verbs::spawn_verb::run_spawn(&args).await,
         Command::Attach(args) => crate::verbs::attach_verb::run_attach(&args).await,
+        Command::Session(args) => crate::verbs::session_verb::run(args.verb).await,
         Command::Run(args) => crate::verbs::run_verb::run_run(&args).await,
         Command::Stop(args) => run_stop(&args).await,
         Command::Restart(args) => run_restart(&args).await,
