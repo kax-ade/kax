@@ -6035,6 +6035,7 @@ function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
       daemonProject("daemon-cadre-studio", "machine-studio", "C:/work/cadre"),
       daemonProject("daemon-cadre-laptop", "machine-laptop", "D:/work/cadre"),
       daemonProject("daemon-side", "machine-studio", "C:/work/side-quest"),
+      { ...daemonProject("daemon-local-only", "machine-studio", "C:/work/local-only"), name: "Local only" },
     ],
   });
 
@@ -6050,6 +6051,9 @@ function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
   // Another workspace's project: the switcher must not offer it and the list must not carry it.
   seedSession(store, claudeSession("chat-org-side", "C:/work/side-quest", {
     machineId: "machine-studio", projectId: "daemon-side", name: "Side quest", startedAt: minutesAgo(15),
+  }));
+  seedSession(store, claudeSession("chat-local-only", "C:/work/local-only", {
+    machineId: "machine-studio", projectId: "daemon-local-only", name: "Local scratch chat", startedAt: minutesAgo(20),
   }));
 }
 

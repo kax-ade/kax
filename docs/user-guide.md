@@ -2093,7 +2093,8 @@ in the field when you press **Create**, it is added too.
   list names the project, and the others are filed under it.
 - In a **shared workspace**, a project needs a name. Folders are optional and can be on different
   machines: choose the machine before you add each one. Each folder becomes a checkout of the
-  project.
+  project. The **Projects** section lists only projects created in that workspace. Registering a
+  folder locally does not make it a shared project or list its chats under a project there.
 
 If a folder cannot be added, the panel stops at that folder and shows why. The folders added before
 it stay added. Press **Create** again to add the rest to the same project.
