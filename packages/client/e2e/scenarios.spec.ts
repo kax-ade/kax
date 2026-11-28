@@ -411,6 +411,19 @@ test("one org project spanning two machines is one heading, one machine at a tim
   await expect(chats.getByText("Side quest")).toHaveCount(0);
 });
 
+test("the Projects heading opens every workspace project and its editor", async ({ page }) => {
+  await gotoScenario(page, "org-sidebar");
+
+  await page.getByRole("button", { name: "show all projects" }).click();
+  const projects = page.getByTestId("projects-page");
+  await expect(projects).toBeVisible();
+  await expect(projects.getByRole("button", { name: "edit cadre" })).toBeVisible();
+  await expect(projects.getByRole("button", { name: /edit relay/i })).toBeVisible();
+
+  await projects.getByRole("button", { name: /edit relay/i }).click();
+  await expect(page.getByRole("region", { name: /Edit relay/i })).toBeVisible();
+});
+
 /*
   `an unregistered directory scopes the window like a project` is **deleted**, not re-pointed.
 

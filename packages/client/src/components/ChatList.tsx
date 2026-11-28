@@ -24,7 +24,7 @@ import { SessionGroup } from "./SessionGroup.js";
 import { AddFolderHost } from "./project/AddFolderToProjectDialog.js";
 import { useAddProjectTarget } from "./project/addProjectTarget.js";
 import { PinnedPluginBand } from "./PinnedPluginBand.js";
-import { openNewProject, openWorkspacePage } from "./workspacePages/route.js";
+import { openNewProject, openProjects, openWorkspacePage } from "./workspacePages/route.js";
 import { useClock } from "../hooks/useClock.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 import { EYEBROW } from "./ui/typography.js";
@@ -167,9 +167,16 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
   */
   const projectsHeading = (
     <div className={cn("group flex min-w-0 items-center gap-1 px-3", headingHost ? "h-full w-full" : "pb-1 pt-2")}>
-      <h2 className={`${EYEBROW} min-w-0 flex-1 truncate`}>
-        {t("session.chatList.heading")}
-      </h2>
+      <button
+        type="button"
+        aria-label={t("session.chatList.projectsHeadingAria")}
+        className={`min-w-0 flex-1 truncate text-left hover:text-foreground ${FOCUS_RING}`}
+        onClick={() => openProjects()}
+      >
+        <span role="heading" aria-level={2} className={`${EYEBROW} block truncate`}>
+          {t("session.chatList.heading")}
+        </span>
+      </button>
       {addProject.offered ? (
         <Tooltip label={addProject.enabled ? t("session.chatList.addProject") : t("session.chatList.addProjectPending")}>
           <button
