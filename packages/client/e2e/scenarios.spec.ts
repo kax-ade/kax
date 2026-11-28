@@ -393,6 +393,8 @@ test("one org project spanning two machines is one heading, one machine at a tim
   const cadre = chats.getByRole("heading", { level: 3 }).filter({ hasText: /^cadre$/ });
   await expect(cadre).toHaveCount(1);
   await expect(chats.getByRole("button", { name: /^open session .*Fix the transport race/ })).toBeVisible();
+  await expect(chats.getByRole("heading", { name: "Local only", exact: true })).toHaveCount(0);
+  await expect(chats.getByRole("button", { name: /^open session .*Local scratch chat/ })).toHaveCount(0);
   // The laptop's checkout of the same project is not on screen: it is a machine away, not a heading away.
   await expect(chats.getByRole("button", { name: /^open session .*Port the CLI smoke test/ })).toHaveCount(0);
   // The other workspace's project is out of scope entirely - and that has nothing to do with the

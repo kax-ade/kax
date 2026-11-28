@@ -390,8 +390,9 @@ export interface ChatListInput {
    *
    * `local` is the default: an unclaimed session directory may become an `inferred` entry, and
    * {@link ChatListInput.inferredFolders} decides which ones do. `relay` suppresses them, because a workspace's project list is that
-   * workspace's projects and nothing else (design 2026-08-21 §2 D3). They are still computed and
-   * still reported, as {@link ChatListModel.discovered}.
+   * workspace's projects and nothing else (design 2026-08-21 §2 D3). Unclaimed directories are
+   * still reported as {@link ChatListModel.discovered}. Daemon projects can resolve workspace
+   * checkouts, but don't become workspace projects on their own.
    *
    * **Asked of the context, never inferred from `org`.** Presence-of-tree is the tempting signal and
    * it is the wrong one: the tree is fetched asynchronously and cleared on a failed fetch, so it
@@ -919,13 +920,9 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
  * workspace, each owning every checkout's daemon project. A relay `projects` map holds one
  * `ProjectInfo` per checkout, so listing it directly gave one "cadre" per machine and scoped the
  * list to a single host - unreachable grouping in exactly the multi-machine case it is for. The
- * two tails are unchanged either way: a session in a directory no project claims still gets an
- * entry, and one with no usable cwd still lands in "Not in project".
- *
- * ...except that the first of those two tails is **not listed in a relay context**
- * ({@link ChatListInput.contextKind}). It is still built, and every unclaimed folder is reported as
- * {@link ChatListModel.discovered} in every context, because being registerable and being a project
- * are different questions.
+ * daemon registry and session project IDs do not supply standalone entries in a relay context.
+ * Unclaimed directories are still reported as {@link ChatListModel.discovered}, and sessions with
+ * no usable cwd can still land in "Not in project".
  */
 export function buildChatListModel(input: ChatListInput): ChatListModel {
   const {
@@ -933,6 +930,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     contextKind = "local", seededMachines = new Set<string>(), worktrees = new Map<string, WorktreeInfo[]>(),
     inferredFolders = "all", automated, localProjectNames,
   } = input;
+  const listsDaemonProjects = contextKind !== "relay";
   /** Whether an inferred entry is one this context lists. See {@link ChatListInput.inferredFolders}. */
   const listsInferred = (entry: Pick<ProjectEntry, "key">): boolean =>
     contextKind !== "relay" && (inferredFolders === "all" || inferredFolders.has(entry.key));
@@ -1049,7 +1047,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     }));
     return localRecord({ projectId: entry.key, rootPath: root.project.path }, entry.name, folders);
   };
-  for (const project of projects) {
+  for (const project of listsDaemonProjects ? projects : []) {
     // The org tree already speaks for this checkout; adding the daemon's own copy is exactly the
     // one-entry-per-machine duplication the tree exists to collapse.
     if (index && orgMatchForPath(index, project.path) !== undefined) continue;
@@ -1166,6 +1164,10 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         }
         entry = orgMatch;
       } else if (project.projectId !== null) {
+        if (!listsDaemonProjects) {
+          for (const s of project.sessions) unlisted.add(s.sessionId);
+          continue;
+        }
         entry = registered.get(project.projectId) ?? filed.get(project.projectId);
         if (!entry) {
           // A session naming a project the list does not carry: keep it visible under its own name
@@ -1443,9 +1445,10 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
           const listedHere = orgMatch !== undefined
             ? orgMatch !== null
             : project.projectId !== null
-              || project.key === NO_DIRECTORY_KEY
-              || byPath.has(project.key.slice(NO_DIRECTORY_KEY.length))
-              || listsInferred(project);
+              ? listsDaemonProjects
+              : (project.key === NO_DIRECTORY_KEY
+                || byPath.has(project.key.slice(NO_DIRECTORY_KEY.length))
+                || listsInferred(project));
           if (!listedHere) for (const s of project.sessions) found.add(s.sessionId);
         }
       }
