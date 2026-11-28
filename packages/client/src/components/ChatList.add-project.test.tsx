@@ -154,6 +154,76 @@ describe("the PROJECTS header", () => {
     expect((await screen.findByRole("tooltip")).textContent).toBe("Add project");
   });
 
+  it("opens an all-projects page and edits a project from it", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seedRelayContext(store, {
+      workspaces: [{
+        workspaceId: "w-1",
+        name: "Core",
+        role: "owner",
+        createdAt: "2026-06-25T00:00:00.000Z",
+        projects: [
+          {
+            projectId: "op-cadre",
+            workspaceId: "w-1",
+            name: "Cadre",
+            createdAt: "2026-06-25T00:00:00.000Z",
+            checkouts: [{
+              checkoutId: "co-cadre",
+              projectId: "op-cadre",
+              machineId: "m-1",
+              path: "C:/work/cadre",
+              daemonProjectId: null,
+              createdAt: "2026-06-25T00:00:00.000Z",
+            }],
+          },
+          {
+            projectId: "op-empty",
+            workspaceId: "w-1",
+            name: "Empty",
+            createdAt: "2026-06-25T00:00:00.000Z",
+            checkouts: [],
+          },
+        ],
+      }],
+    }, "w-1");
+    store.getState().setMachines([{ machineId: "m-1", name: "Studio", capabilities: [], online: true, lastSeenAt: "" }]);
+    mount(store);
+
+    await user.click(screen.getByRole("button", { name: "show all projects" }));
+    const page = await screen.findByTestId("projects-page");
+    expect(within(page).getByRole("button", { name: /^Cadre$/ })).toBeDefined();
+    expect(within(page).getByRole("button", { name: /^Empty$/ })).toBeDefined();
+
+    await user.click(within(page).getByRole("button", { name: "edit Cadre" }));
+    expect(await screen.findByRole("region", { name: "Edit Cadre" })).toBeDefined();
+  });
+
+  it("lists an idle local project on the all-projects page", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    localMachine(store);
+    store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
+    mount(store);
+
+    await user.click(screen.getByRole("button", { name: "show all projects" }));
+    const page = await screen.findByTestId("projects-page");
+    expect(within(page).getByRole("button", { name: /^cadre$/i })).toBeDefined();
+  });
+
+  it("returns focus to the Projects heading when the page closes", async () => {
+    const user = userEvent.setup();
+    mount();
+    const heading = screen.getByRole("button", { name: "show all projects" });
+
+    await user.click(heading);
+    await screen.findByTestId("projects-page");
+    await user.click(screen.getByTestId("workspace-page-close"));
+
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
   /*
     **The same control as a project heading's `+`**, which is the point of the change: the PROJECTS
     `+` was VS Code's codicon in the workbench, a different glyph, box and visibility. Revealed on

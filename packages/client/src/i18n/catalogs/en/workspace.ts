@@ -381,6 +381,12 @@ export const workspace = {
     /** The `aria-label` of the rail down the settings page's left side. */
     settingsNavAria: "workspace settings sections",
     archivedTitle: "Archived",
+    projectsTitle: "Projects",
+    projectsCount: "{{count}} projects",
+    projectsEmpty: "No projects in this workspace yet.",
+    projectsAria: "workspace projects",
+    editProjectAria: "edit {{name}}",
+    projectDetails: "{{checkouts}} locations · {{sessions}} chats",
     importProjectsTitle: "Import projects",
     // Auto register on, on the Import projects page: nothing is registered while the page is open.
     importAutoOnHint: "Every detected folder becomes a project when you leave this page, and so does any folder detected later.",

@@ -58,6 +58,7 @@ import { WorkspaceHomePage } from "./WorkspaceHomePage.js";
 import { ImportProjectsPage } from "./ImportProjectsPage.js";
 import { NewProjectPage } from "../project/NewProjectPage.js";
 import { ProjectSettingsPage } from "../project/ProjectSettingsPage.js";
+import { ProjectsPage } from "../project/ProjectsPage.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 
@@ -181,7 +182,7 @@ export function WorkspacePageHost({
     const previous = lastPage.current;
     lastPage.current = page;
     // Import projects too: it is opened from home's own button, and closing it should land back there.
-    const panels: readonly (string | undefined)[] = ["newProject", "project", "importProjects"];
+    const panels: readonly (string | undefined)[] = ["projects", "newProject", "project", "importProjects"];
     if (previous === page || !panels.includes(previous)) return;
     if (panels.includes(page)) return;
     const { element: held, inPage } = takeProjectPanelOpener();
@@ -290,6 +291,7 @@ export function WorkspacePageHost({
       <div className="min-h-0 flex-1 overflow-hidden">
         {route.page === "home" && local && !setupActive ? <LocalHomePage /> : null}
         {route.page === "home" && !local ? <WorkspaceHomePage /> : null}
+        {route.page === "projects" ? <ProjectsPage /> : null}
         {route.page === "importProjects" ? <ImportProjectsPage /> : null}
         {/* Keyed on the opening: a second press of `+` is a fresh form, and a create still in flight
             from an abandoned one has nothing left to close. */}
@@ -309,6 +311,7 @@ export function WorkspacePageHost({
  * `Record` of message keys cannot name the project a panel is editing.
  */
 function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
+  if (route.page === "projects") return t("workspace.page.projectsTitle");
   if (route.page === "project") return t("project.panel.editTitle", { name: route.projectName });
   if (route.page === "newProject") return t("project.panel.newTitle");
   if (route.page === "importProjects") return t("workspace.page.importProjectsTitle");

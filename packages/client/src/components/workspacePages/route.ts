@@ -37,7 +37,7 @@ import type { MachineSettingsSection } from "../machine/sections.js";
 import type { AddProjectTarget } from "../project/addProjectTarget.js";
 import { openMachineSettingsDialog, type MachineSettingsRequest } from "../machine/machineSettingsDialogStore.js";
 
-export type WorkspacePageId = "home" | "newProject" | "project" | "importProjects";
+export type WorkspacePageId = "home" | "projects" | "newProject" | "project" | "importProjects";
 
 /**
  * **Search, the Plugin Store and Archived are dialogs**, not pages (owner, 2026-10-28). They open over
@@ -154,6 +154,7 @@ export type WorkspaceRoute =
   | NewProjectRoute
   | ProjectSettingsRoute
   | (RouteCommon & { readonly page: "home" })
+  | (RouteCommon & { readonly page: "projects" })
   /*
     **Import projects**: the local folders sessions ran in, offered as projects -- the quick setup's
     import step, given a page of its own so it can be reached after setup. Opened from the local home
@@ -208,6 +209,14 @@ export function openWorkspacePage(id: WorkspaceDialogId, section?: WorkspaceSett
   // A dialog leaves the page under it where it was; see `WorkspaceDialogId`.
   if (id !== "settings") dialog = { page: id, nonce };
   else dialog = { page: id, ...(section === undefined ? {} : { section }), nonce };
+  emit();
+}
+
+/** Show every registered project in the active local workspace or relay workspace. */
+export function openProjects(): void {
+  rememberOpener();
+  nonce += 1;
+  route = { page: "projects", nonce };
   emit();
 }
 
