@@ -3,7 +3,7 @@ import { useShallow } from "zustand/react/shallow";
 import { providerLabel, type SessionEventMsg } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
 import { Button } from "./ui/button.js";
-import { PathPicker } from "./PathPicker.js";
+import { BrowsePath } from "./BrowsePath.js";
 import { useT } from "../i18n/index.js";
 import { requestSearch } from "../search/intent.js";
 import { subagentsOf } from "../store/subagents.js";
@@ -245,7 +245,7 @@ export function PreviewEmpty({
         </p>
       ) : null}
       {picking ? (
-        <PathPicker
+        <BrowsePath
           machineId={picking.machineId}
           select="file"
           {...(picking.cwd ? { initialPath: picking.cwd } : {})}

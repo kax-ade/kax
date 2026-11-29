@@ -312,6 +312,8 @@ export const project = {
     signInLabel_other: "サインイン · {{machine}}"
   },
   pathPicker: {
+    nativeFailed: "ファイル選択画面を開けませんでした",
+    nativeFailedDescription: "システムのファイル選択画面は利用できません。",
     title: "{{machine}}を参照",
     entriesAria: "ディレクトリの内容",
     pathAria: "パス",

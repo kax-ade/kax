@@ -326,6 +326,8 @@ export const project = {
   },
 
   pathPicker: {
+    nativeFailed: "无法打开文件选择器",
+    nativeFailedDescription: "系统文件选择器不可用。",
     title: "浏览 {{machine}}",
     entriesAria: "目录条目",
     pathAria: "路径",

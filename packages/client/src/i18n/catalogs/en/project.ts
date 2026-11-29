@@ -65,7 +65,6 @@ export const project = {
     noMachine: "No machine is connected, so there is nowhere to add a folder.",
     pathLabel: "Folder",
     pathAria: "project path",
-    // D8: the picker, never a native dialog - so this opens `PathPicker` on the selected machine.
     browseCta: "Browse…",
     stageCta: "Add to list",
     suggestionsLabel: "Folders sessions have run in",
@@ -442,6 +441,8 @@ export const project = {
   },
 
   pathPicker: {
+    nativeFailed: "Could not open the file picker",
+    nativeFailedDescription: "The system file picker is unavailable.",
     title: "Browse {{machine}}",
     entriesAria: "directory entries",
     // The field above the tree. "Go" rather than "Open": it moves the tree to a path, and the thing
