@@ -2055,6 +2055,16 @@ describe("a session the daemon no longer lists", () => {
     expect(screen.getByText(/no longer available/)).toBeDefined();
   });
 
+  it("can close the unavailable chat when the workbench tab is hidden", () => {
+    const store = createSessionStore();
+    store.getState().setConnection("connected");
+    const onClose = vi.fn();
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-missing" onClose={onClose} /></AppProvider>);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close chat" }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   // Before the list arrives there is nothing to conclude, so it must not claim the session is gone.
   it("waits rather than declaring a session missing while still connecting", () => {
     const store = createSessionStore();

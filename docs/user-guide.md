@@ -2111,7 +2111,10 @@ machine's page; on for a new install), every folder a local
 session ran in becomes a project by itself once setup has been offered. With it off, your **local
 workspace** starts with no projects, and the Projects section says so. A conversation
 CADRE finds on disk (a mirrored session) does not create one: it is listed once its folder is in a
-project. When nothing is open, the editor area shows this machine's page, which offers **Create
+project. The sidebar does not show a project-specific empty message when there is no project on
+the selected machine. If a local chat disappears from the engine's session list after reconnecting,
+its tab shows **Close chat** instead of keeping the old composer open.
+When nothing is open, the editor area shows this machine's page, which offers **Create
 project** and **Import projects**. Import projects opens a page of its own with the same choices as
 the setup's Import sessions step: the Auto register switch, then every folder your local sessions ran
 in that no project holds, labelled and filtered as in the setup. None is ticked to start with: tick

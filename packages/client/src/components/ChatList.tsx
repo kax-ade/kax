@@ -305,16 +305,6 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
             </button>
           </p>
         ) : null}
-        {/* `archivedCount === 0` as well, or a machine whose only conversations are filed says "no
-            sessions" immediately above "1 archived" -- two sentences contradicting each other about
-            the same machine. The count below is the honest answer for that state and says where
-            they went. Raised by an independent review. */}
-        {/* And not with no entry at all, where the hint above has already said there is no project:
-            "no sessions in this project" under "no projects yet" names a project that is not there.
-            Since #944 that is how every fresh local workspace starts. */}
-        {groups.length === 0 && !noProjects && heldCount === 0 && archivedCount === 0 && !naming && connection === "connected" && machine !== undefined ? (
-          <p className="px-2 py-2 text-xs text-muted-foreground">{t("session.chatList.noSessions")}</p>
-        ) : null}
         {/*
           Where the rows that left went.
 

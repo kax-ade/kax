@@ -144,7 +144,7 @@ import {
   clearMachinePlugins as clearMirroredMachinePlugins,
   setMachinePlugins as mirrorMachinePlugins,
 } from "../workbench/pluginRegistry.js";
-import type { RelayUser, SendFailure, SessionState, TakeoverStop } from "./store.js";
+import { LOCAL_CONTEXT_ID, type RelayUser, type SendFailure, type SessionState, type TakeoverStop } from "./store.js";
 import { HISTORY_TOTAL_MAX_BYTES, historySliceBytes } from "./historyBudget.js";
 import {
   selectActiveServer,
@@ -2897,9 +2897,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * existed. Without this the viewer received what came after the gap and nothing from inside it,
    * permanently, with no sign anything was missing.
    *
-   * Resumed directly rather than on the next list result: the pool's routing survived (it is the
-   * same transport), so the re-attach can go now. One that cannot is left on {@link pendingResume},
-   * and the next list result retries it as it does after a redial.
+   * The relay pool's routing survived, so it can try immediately. On loopback a daemon restart
+   * can remove a session entirely; wait for the fresh roster before reattaching.
    */
   const unsubscribeReconnect = engine.onReconnect?.(() => {
     if (disposed || !connectionExpected) return;
@@ -2910,7 +2909,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     sessionsApi.resetAttachments();
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
-    resumeAttachments(new Set([...attachCounts.keys(), ...ptyAttachCounts.keys()]));
+    const state = store.getState();
+    if (lastConnect === connectLocal && state.active.contextId === LOCAL_CONTEXT_ID) {
+      const machineId = selectLocalMachineId(state);
+      if (machineId !== undefined) state.awaitSessionList(machineId);
+    } else {
+      resumeAttachments(new Set([...attachCounts.keys(), ...ptyAttachCounts.keys()]));
+    }
     // Replaying open chats cannot recover lifecycle changes for chats that were never open.
     sessionsApi.list();
     suspectUnconfirmed();
@@ -5310,7 +5315,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // re-attaches a terminal and re-reads its size, an `error` may be a refusal to route to a
     // terminal or a banner, and a correlated one settles a pending spawn. Returning early here
     // skipped all of that - it cost four PTY rebind tests, which is what caught it.
-    if (!deferred && !(event.type === "session.event" && transcriptClosed(event.sessionId))) store.getState().applyEvent(event);
+    if (!deferred && !(event.type === "session.event" && transcriptClosed(event.sessionId))) {
+      const state = store.getState();
+      // The successful dial, not just the selected workspace, identifies a complete local roster.
+      if (event.type === "session.list.result" && connectionExpected && lastConnect === connectLocal
+        && state.active.contextId === LOCAL_CONTEXT_ID) {
+        const reported = new Set(event.sessions.map((session) => session.sessionId));
+        for (const sessionId of state.sessions.keys()) {
+          if (!reported.has(sessionId)) writeTranscript(sessionId, LOCAL_CONTEXT_ID);
+        }
+        state.applyEvent(event, LOCAL_CONTEXT_ID, true);
+      } else {
+        state.applyEvent(event);
+      }
+    }
     settleTakeoverStops(event);
     store.getState().setTransportMode(engine.transportInfo());
     // Keep late creation answers after the branch promise times out. A retry must never spawn
