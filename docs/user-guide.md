@@ -2078,11 +2078,10 @@ folders, and a workspace **project** can have a folder on several machines. When
 under a workspace project, its path on that machine is registered on the relay, so that other
 people in the project can see where it lives (see [§6](#6-what-the-relay-can-see)).
 
-The sidebar's **Projects** section lists your conversations under the project each one belongs to.
+The sidebar groups conversations under the project each one belongs to.
 Select **Projects** beside **New chat** and **Machine settings** to see and edit all projects in
 the active workspace, including projects with no folders on any machine.
-To add a project, press the **+** beside the **Projects** heading. It is the one place a project is
-added from in the sidebar (it used to be an item in the machine menu at the top). The **New project**
+To add a project, open **Projects** and press **Add project**. The **New project**
 panel opens in the editor area, where a new chat opens, rather than in a dialog. Press **Escape** or
 **<** to close it.
 
@@ -2109,11 +2108,19 @@ it stay added. Press **Create** again to add the rest to the same project.
 With **Auto register** on (the setup's Import sessions step, or the switch under Projects on this
 machine's page; on for a new install), every folder a local
 session ran in becomes a project by itself once setup has been offered. With it off, your **local
-workspace** starts with no projects, and the Projects section says so. A conversation
+workspace** starts with no projects, and the **Projects** page says so. A conversation
 CADRE finds on disk (a mirrored session) does not create one: it is listed once its folder is in a
 project. The sidebar does not show a project-specific empty message when there is no project on
 the selected machine. If a local chat disappears from the engine's session list after reconnecting,
 its tab shows **Close chat** instead of keeping the old composer open.
+Use **Projects** in the sidebar to view or edit workspace projects. **New chat** brings the draft
+to the front, replacing the workspace page or another New chat tab. A draft started from the sidebar's
+**New chat** button is not listed as a conversation until it is sent.
+
+In the draft, choose a project, then one of its folders on the selected machine. The model control
+uses the same provider, model and effort picker as a running chat. Sending starts in the selected
+folder without creating a Git branch or worktree.
+
 When nothing is open, the editor area shows this machine's page, which offers **Create
 project** and **Import projects**. Import projects opens a page of its own with the same choices as
 the setup's Import sessions step: the Auto register switch, then every folder your local sessions ran
@@ -2130,7 +2137,7 @@ CADRE registers its folder as a project, so it is always listed.
 
 If you used CADRE before this change, your local workspace keeps listing every folder a conversation
 had run in before you updated, including older ones the engine finds after it starts. Each is listed
-as a project of its own, so the Projects section does not say there are none. A folder whose
+as a project of its own in the sidebar. A folder whose
 first conversation comes after the update is not added until you import it or add it.
 
 In a shared workspace, the editor area shows a **Start** page when nothing is open, with **Create

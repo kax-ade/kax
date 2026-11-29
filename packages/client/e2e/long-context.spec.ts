@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 import { test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
+import { openDraftModels } from "./_newChat.js";
 
 /**
  * **1M is a switch on the model's own row in the menu**, decided by what the CLI listed.
@@ -11,8 +12,8 @@ import { gotoScenario } from "./_ready";
  */
 test("a model's 1M form is a switch on its row, and the spawn sends the 1M id", async ({ page }) => {
   await gotoScenario(page, "spawn-draft-1m-on");
-  const picker = page.getByRole("combobox", { name: "model", exact: true });
-  await picker.click();
+  const picker = page.getByTestId("composer-model");
+  await openDraftModels(page);
 
   // One row per model: no separate "(1M context)" rows.
   await expect(page.getByRole("option", { name: /1M context/ })).toHaveCount(0);
@@ -26,10 +27,11 @@ test("a model's 1M form is a switch on its row, and the spawn sends the 1M id", 
   await expect(picker).toHaveText(/Sonnet · 1M/);
 
   // Clicking the chosen row turns 1M back off, and the switch turns it on again.
-  await picker.click();
+  await openDraftModels(page);
   await page.getByRole("option", { name: /^Sonnet/ }).click();
-  await expect(picker).toHaveText(/^Sonnet$/);
-  await picker.click();
+  await expect(picker).toContainText("Sonnet");
+  await expect(picker).not.toContainText("1M");
+  await openDraftModels(page);
   await page.getByRole("option", { name: /^Sonnet/ }).getByTestId("model-1m-switch").click();
   await expect(picker).toHaveText(/Sonnet · 1M/);
 

@@ -42,7 +42,7 @@
  * nothing to show or hide.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 import { ChatList } from "../components/ChatList.js";
 import { closeWorkspacePage } from "../components/workspacePages/route.js";
 import { useController } from "../react/context.js";
@@ -165,7 +165,7 @@ async function unhideChats(): Promise<void> {
  */
 function ChatsView({ body }: { body: HTMLElement }) {
   const controller = useController();
-  const headingHost = useOwnedPaneTitle(body);
+  useHideChatsTitle(body);
   /*
     The pane's title, in the current language, from inside the pane. The `languageChanged` hook in
     `registerSidebarViews` retitles a pane that exists; this covers the one that did not yet -- a
@@ -203,65 +203,33 @@ function ChatsView({ body }: { body: HTMLElement }) {
   }, [controller]);
   return (
     <ChatList
-      /*
-        PROJECTS and its `+` are drawn by `ChatList`, into the pane's own title strip, in place of
-        VS Code's label and its codicon `+` -- see `useOwnedPaneTitle`.
-      */
-      headingHost={headingHost}
+      heading={false}
       onOpenSession={openSession}
     />
   );
 }
 
-/** Set on the pane's title strip while `ChatList` draws its heading into it; `styles.css` keys on it. */
-export const OWNED_TITLE_CLASS = "cadre-owned-title";
-
-/**
- * The pane's title strip, taken over so `ChatList` can draw PROJECTS and its `+` there.
- *
- * Into a host `<div>` of ours appended to VS Code's `.composite.title`, rather than into the strip
- * itself: VS Code owns that element's own children and rewrites them (a retitle replaces the label),
- * and React would fight it for them. The strip is marked with {@link OWNED_TITLE_CLASS} so the
- * stylesheet hides VS Code's label and actions beside ours. Both are undone on unmount, so a pane
- * that is torn down and rebuilt does not inherit a hidden title with nothing in it.
- *
- * `null` until the strip is found. The body is handed to `renderBody` before VS Code has necessarily
- * attached it, so the lookup runs after mount and retries for a few frames; if the strip never
- * appears the heading is drawn nowhere -- the empty-state copy and the machine page's Create
- * project still reach the same panel, so that is a lost shortcut rather than a lost feature, and it
- * is said in the console.
- */
-function useOwnedPaneTitle(body: HTMLElement): HTMLElement | null {
-  const [host, setHost] = useState<HTMLElement | null>(null);
+/** Projects already has a navigation button; suppress the duplicate workbench title. */
+function useHideChatsTitle(body: HTMLElement): void {
   useEffect(() => {
     let frame = 0;
     let tries = 0;
-    let owned: { strip: Element; host: HTMLElement } | undefined;
+    let owned: Element | undefined;
     const find = () => {
       const strip = body.closest(".part.sidebar")?.querySelector(":scope > .composite.title");
       if (!strip) {
         if (++tries < 60) frame = requestAnimationFrame(find);
-        else console.warn("[cadre] the projects pane has no title strip to draw its heading into");
         return;
       }
-      const element = document.createElement("div");
-      element.className = "cadre-owned-title-host";
-      strip.classList.add(OWNED_TITLE_CLASS);
-      strip.append(element);
-      owned = { strip, host: element };
-      setHost(element);
+      strip.classList.add("cadre-chat-list-title");
+      owned = strip;
     };
     find();
     return () => {
       cancelAnimationFrame(frame);
-      if (owned) {
-        owned.host.remove();
-        owned.strip.classList.remove(OWNED_TITLE_CLASS);
-      }
-      setHost(null);
+      owned?.classList.remove("cadre-chat-list-title");
     };
   }, [body]);
-  return host;
 }
 
 /**

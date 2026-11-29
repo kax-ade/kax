@@ -14,9 +14,8 @@ test("a fresh local workspace lists no project for discovered sessions, and impo
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats.getByRole("heading", { level: 3 })).toHaveCount(0);
   await expect(chats.getByRole("button", { name: /^open session / })).toHaveCount(0);
-  await expect(chats).toContainText("No projects yet.");
-  // Pointing at the one place a project is added from: the `+` in the PROJECTS title bar.
-  await expect(chats).toContainText("+ beside Projects");
+  await expect(chats).not.toContainText("No sessions in this project");
+  await expect(page.getByRole("button", { name: "Projects", exact: true })).toBeVisible();
 
   const home = page.locator("[data-cadre-workspace-page='home']");
   // Home links to the page; the import itself is not on home.

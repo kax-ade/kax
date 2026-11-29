@@ -22,8 +22,9 @@ import { selectTriggerVariants } from "./ui/select.js";
 
 /** One popup for the next message's model and effort, following Gear Zero's two views. */
 export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, endpoint: currentEndpoint, label, effort, showDefaultEffort = false, writable, machineId = "",
-  modelDisabled: currentModelDisabled, why, whyId, atLongContext, openRequest, onModel, onEffort, providers }: {
+  modelDisabled: currentModelDisabled, why, whyId, atLongContext, openRequest, onModel, onEffort, providers, onConfigureProviders }: {
   providers?: ProviderForkControls;
+  onConfigureProviders?: () => void;
   machineId?: string;
   vendor: Vendor | undefined;
   model: ModelOption | undefined;
@@ -101,7 +102,7 @@ export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, en
     // Wait for the daemon's model report before displaying its effort capabilities.
     setOpen(false);
   };
-  return <Popover open={open} onOpenChange={(next) => { setOpen(next); typeahead.current = { text: "", at: 0 }; if (next) { setBrowsedVendor(undefined); setView("effort"); } }}>
+  return <Popover open={open} onOpenChange={(next) => { setOpen(next); typeahead.current = { text: "", at: 0 }; if (next) { setBrowsedVendor(undefined); setView(vendor === undefined && providers ? "models" : "effort"); } }}>
     <PopoverTrigger data-testid="composer-model" aria-label={t("session.transcript.modelAria")}
       disabled={!canOpen} title={why ?? (unsupportedEffort ? t("spawn.effort.notOffered") : undefined)} aria-describedby={why === undefined ? undefined : whyId}
       className={cn(selectTriggerVariants(), COMPOSER_PILL)}>
@@ -125,11 +126,15 @@ export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, en
           {providers ? <nav className="model-provider-rail" aria-label={t("session.transcript.providerAria")}>
             {providers.options.map((entry) => <div key={entry.vendor} className="model-provider-cell">
               <button type="button" aria-label={VENDOR_LABELS[entry.vendor]} aria-current={entry.vendor === listVendor ? "true" : undefined}
+                aria-describedby={entry.description === undefined ? undefined : `${rowPrefix}-provider-${entry.vendor}`}
                 disabled={entry.disabled} className="model-provider-choice" onClick={() => {
                   setBrowsedVendor(entry.vendor); setActiveId(undefined); typeahead.current = { text: "", at: 0 };
                 }}>
                 <ProviderIcon vendor={entry.vendor} /><span className="model-provider-name">{VENDOR_LABELS[entry.vendor]}</span>
               </button>
+              {entry.description === undefined ? null : (
+                <p id={`${rowPrefix}-provider-${entry.vendor}`} className="break-words px-2 text-2xs text-muted-foreground">{entry.description}</p>
+              )}
               {entry.vendor === vendor && providerProfiles.length > 0 ? (
                 <div className="ml-5 flex flex-col gap-0.5">
                   {providerProfiles.map((profile) => (
@@ -189,6 +194,12 @@ export function ModelEffortPicker({ vendor, model, models, menu: currentMenu, en
           </div>)}
         </div>
         </div>
+        {onConfigureProviders ? (
+          <button type="button" className="mt-1 w-full rounded-sm px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent"
+            onClick={() => { setOpen(false); onConfigureProviders(); }}>
+            {t("spawn.draft.configureProviders")}
+          </button>
+        ) : null}
       </div>}
     </PopoverContent>
   </Popover>;

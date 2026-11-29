@@ -89,36 +89,19 @@ test("an upgraded install's kept folders are listed as projects, with no claim t
  * as a project heading's `+`). Pressed for real, because a button in the right place that opened
  * nothing would still be visible.
  */
-test("the + in the workbench's Projects title bar opens the panel, sends project.add and gives focus back", async ({ page }) => {
+test("the workbench Projects button reaches the add-project flow", async ({ page }) => {
   // A workbench frame with a machine to add the folder to.
   await gotoScenario(page, "start-page-local-fresh");
 
-  const title = page.locator(".part.sidebar .composite.title");
-  await expect(title.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
-  const add = title.getByRole("button", { name: "add project", exact: true });
-
-  await add.click();
+  const projects = page.getByRole("button", { name: "Projects", exact: true });
+  await expect(page.locator(".part.sidebar .composite.title")).toBeHidden();
+  await projects.click();
+  await page.getByTestId("projects-page").getByRole("button", { name: "add project", exact: true }).click();
   const panel = page.getByRole("region", { name: "New project" });
   await expect(panel).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(panel).toHaveCount(0);
-  // A pointer press, and focus comes back to the `+`: it is an ordinary button of ours now, so it
-  // took focus on the press (VS Code's toolbar buttons did not, and needed help to get it back).
-  await expect(add).toBeFocused();
-
-  // And from the keyboard.
-  await add.focus();
-  await page.keyboard.press("Enter");
-  await expect(panel).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(panel).toHaveCount(0);
-  await expect(add).toBeFocused();
-
-  await add.click();
   await panel.getByLabel("project path").fill("C:/work/new-thing");
   await panel.getByRole("button", { name: "Create", exact: true }).click();
   await expect(panel).toHaveCount(0);
-  await expect(add).toBeFocused();
   await expect.poll(async () => page.evaluate(() =>
     (window.__cadreScenario?.sent ?? []).filter((command) => command.type === "project.add").map((command) => command.path),
   )).toEqual(["C:/work/new-thing"]);
@@ -130,24 +113,21 @@ test.describe("in Chinese", () => {
   // The heading in the title strip is ours and renders from the catalog, which for a non-English
   // locale can land after the workbench starts. The title and the `+` must follow it, or the
   // empty-state sentence -- which names the title -- would point at a word that is not on screen.
-  test("the workbench title and its + follow the locale", async ({ page }) => {
+  test("the Projects navigation button follows the locale", async ({ page }) => {
     await gotoScenario(page, "connected-empty");
 
     const title = page.locator(".part.sidebar .composite.title");
-    await expect(title.getByRole("heading", { name: "项目", exact: true })).toBeVisible();
-    await expect(title.getByRole("button", { name: "添加项目", exact: true })).toBeVisible();
-    await expect(page.getByRole("region", { name: "对话" })).toContainText("项目");
+    await expect(title).toBeHidden();
+    await expect(page.getByRole("button", { name: "项目", exact: true })).toBeVisible();
   });
 });
 
 // The same, switched mid-session: VS Code holds its own copies of the title and the action's label,
 // so without the `languageChanged` hooks they would stay English beside a translated sidebar.
-test("switching the language in Settings retitles the workbench section and its +", async ({ page }) => {
+test("switching language retitles the Projects button", async ({ page }) => {
   await gotoScenario(page, "start-page-local-fresh");
-  const title = page.locator(".part.sidebar .composite.title");
-  // Ours, drawn into the strip -- VS Code's own `.title-label` is hidden beside it.
-  const heading = title.locator(".cadre-owned-title-host h2");
-  await expect(heading).toHaveText("Projects");
+  const nav = page.locator("nav").filter({ has: page.getByRole("button", { name: "Projects", exact: true }) }).first();
+  await expect(nav.getByText("Projects", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "open settings" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Appearance", exact: true }).click();
@@ -155,7 +135,5 @@ test("switching the language in Settings retitles the workbench section and its 
   await page.getByRole("option", { name: /中文/ }).click();
 
   // Read by attribute: the Settings modal is still open, so the sidebar is `aria-hidden` behind it.
-  await expect(heading).toHaveText("项目");
-  await expect(title.locator('button[aria-label="添加项目"]')).toHaveCount(1);
-  await expect(title.locator('button[aria-label="add project"]')).toHaveCount(0);
+  await expect(page.locator("nav button").filter({ hasText: /^项目$/ })).toHaveCount(1);
 });

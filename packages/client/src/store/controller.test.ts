@@ -3190,6 +3190,17 @@ describe("a draft chat's first message", () => {
     expect(store.getState().drafts["m-1"]).toBeUndefined();
   });
 
+  it("uses the draft's effort on the first turn and keeps it selected", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    controller.spawnTo({ kind: "project", projectId: "p-1" }, "claude", {}, "m-1", { text: "hello", effort: "high" });
+    engine.fire(createdFor(requestIdOf(engine), "app-new"));
+
+    expect(inputs(engine)).toMatchObject([{ sessionId: "app-new", text: "hello", effort: "high" }]);
+    expect(store.getState().sessionEfforts["app-new"]).toBe("high");
+  });
+
   /**
    * The order matters: the pane has to be open and attached before the input goes out, or the
    * optimistic echo and the daemon's own turn arrive the wrong way round.

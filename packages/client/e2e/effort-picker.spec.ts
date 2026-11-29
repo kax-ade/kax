@@ -94,12 +94,12 @@ test("picking a reasoning effort shows on the pill and is saved for the vendor",
   await expect(pill).toBeFocused();
 });
 
-/** The pill lives in a chat's composer only; the new-chat card has none. */
-test("the new-chat card has no reasoning-effort pill", async ({ page }) => {
+test("the new-chat card opens the same model and effort popup", async ({ page }) => {
   await gotoScenario(page, "spawn-draft-1m-on");
-  await expect(page.getByRole("combobox", { name: "model", exact: true })).toBeVisible();
-  await expect(page.getByTestId("draft-effort")).toHaveCount(0);
-  await expect(page.getByTestId("composer-effort")).toHaveCount(0);
+  await page.getByTestId("composer-model").click();
+  await expect(page.locator(".effort-panel")).toBeVisible();
+  await page.locator(".effort-panel button[title]").click();
+  await expect(page.getByRole("option", { name: /^Sonnet/ })).toBeVisible();
 });
 
 test("one popup navigates between effort and the model list with keyboard focus", async ({ page }) => {

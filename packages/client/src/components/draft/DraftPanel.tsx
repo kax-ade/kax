@@ -20,7 +20,10 @@ import { modelOptionFor, useAvailableModels } from "../useAvailableModels.js";
 import { closeDraftPane } from "../../workbench/openDraft.js";
 import { MAX_DRAFT_TEXT, draftIsDurable, draftTextOverflows } from "../../store/drafts.js";
 import { ATTACH_REASONS, AttachButton, AttachmentChips } from "./DraftAttachments.js";
-import { DraftControls } from "./DraftControls.js";
+import { DraftFolderPicker, type DraftFolderGroup } from "./DraftFolderPicker.js";
+import { DraftModelControl } from "./DraftModelControl.js";
+import { PermissionModePicker } from "../PermissionModePicker.js";
+import { candidatePaths } from "../session-list.js";
 import { EnhancePromptButton } from "../EnhancePrompt.js";
 import { VENDOR_LABELS } from "../machine/sections.js";
 import { RecentFolders } from "./RecentFolders.js";
@@ -28,10 +31,7 @@ import { useDraftAttachments, withAttachmentPaths, type AttachBlocker } from "./
 import { draftIntent, draftLocalRefusal, useDraftCommands } from "./draftCommands.js";
 import {
   draftBlocker,
-  folderHasIsolation,
-  folderOptions,
   resolveModel,
-  resolveRunIn,
   selectedFolder,
   sendDraft,
   worktreeRunIn,
@@ -79,21 +79,17 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   const machine = useSessionState(useShallow((s) => s.machines.get(machineId)));
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
-  const machineProjects = useMemo(
-    () => projects.filter((project) => project.machineId === machineId),
-    [projects, machineId],
-  );
-  /*
-    The active project's paths on this machine, which is the only source that carries org checkouts -
-    including one whose `daemonProjectId` is still null. Read through the same model the chat list
-    reads, so the folder list and the row that opened this pane can never disagree about what exists.
-  */
-  const { active, hosts } = useChatListModel();
+  const { entries, hosts } = useChatListModel();
   const host = hosts.find((candidate) => candidate.machineId === machineId);
-  const folders = useMemo(
-    () => folderOptions(host?.paths ?? [], machineProjects),
-    [host?.paths, machineProjects],
-  );
+  const projectGroups = useMemo<DraftFolderGroup[]>(() => {
+    const daemonProjects = new Map(projects.map((project) => [`${project.machineId}:${project.projectId}`, project]));
+    return entries.flatMap((project) => {
+      if (project.kind === "none") return [];
+      const folders = candidatePaths(project, daemonProjects).get(machineId);
+      return folders?.length ? [{ key: project.key, name: project.name, folders }] : [];
+    });
+  }, [entries, projects, machineId]);
+  const folders = useMemo(() => projectGroups.flatMap((group) => group.folders), [projectGroups]);
   /**
    * The folder control's menu: **this machine's folders, and only this machine's.**
    *
@@ -231,10 +227,11 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     const kept = folders.find((option) => normalizePath(option.path) === normalizePath(remembered ?? ""));
     return kept?.path ?? folders[0]?.path;
   }, [folders, lastFolders, machineId]);
-  const folder = selectedFolder(folders, draft?.path ?? fallbackPath);
-  const worktrees = useSessionState(
-    useShallow((s) => s.worktrees.get(folder?.project?.projectId ?? "") ?? []),
-  );
+  const targetPath = draft?.path ?? fallbackPath;
+  const selectedProject = draft?.projectKey === undefined
+    ? projectGroups.find((group) => selectedFolder(group.folders, targetPath) !== undefined)
+    : projectGroups.find((group) => group.key === draft.projectKey);
+  const folder = selectedFolder(selectedProject?.folders ?? [], targetPath);
   const models = useAvailableModels(machineId, draft?.vendor);
   const model = resolveModel(draft?.model, models);
   /*
@@ -244,7 +241,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   // The stored id is sent as is: it is either a row's own id or that row's 1M variant.
   const selectedModel = modelOptionFor(models, model);
   const modelToSend = selectedModel === undefined ? undefined : model;
-  const runIn = resolveRunIn(draft?.runIn, worktrees);
+  const effort = useSessionState((s) => draft?.effort ?? (draft?.vendor === undefined ? undefined : s.effortByVendor[draft.vendor]));
   /*
     The `/` menu's two inputs. The command list is the machine's answer for this vendor and folder
     (`commands.list`), CADRE's six until it lands; the model rows are the same list the model control
@@ -285,7 +282,10 @@ export function DraftPanel({ machineId }: { machineId: string }) {
    *   exist until the spawn cuts it. That last case is the one the reader has to be told about,
    *   because it is the default for every git repository.
    */
-  const place = attachPlace(folder?.path, folderHasIsolation(folder), runIn, worktrees);
+  const place: { cwd: string | undefined; blocker: AttachBlocker | undefined } = {
+    cwd: folder?.path,
+    blocker: folder === undefined ? "folder" : undefined,
+  };
   const makeDir = useCallback(
     // Wrapped rather than handed over by reference, for the reason `SessionPanel` gives: these are
     // methods on the controller object, and a bare reference would be a hostage to the day one of
@@ -364,7 +364,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     && model !== undefined;
   const planning = usePlanReview({
     machineId, request: text,
-    identity: JSON.stringify([folder?.path, draft?.vendor, modelToSend, draft?.permissionMode, runIn, attachments.attachments.map((file) => file.id)]),
+    identity: JSON.stringify([selectedProject?.key, folder?.path, draft?.vendor, modelToSend, effort, draft?.permissionMode, attachments.attachments.map((file) => file.id)]),
     ...(folder?.path === undefined ? {} : { context: `${draft?.vendor ?? "claude"} chat in ${folder.path}` }),
     disabled: !sendable,
     dispatch: (approved) => { void send(approved); },
@@ -381,13 +381,9 @@ export function DraftPanel({ machineId }: { machineId: string }) {
    * guard stays anyway, because `decodeFolderValue` validates only the shape of what comes back
    * through Radix, and quietly doing nothing beats writing a path this pane cannot resolve.
    */
-  function pickFolder(target: string, path: string) {
+  function pickFolder(projectKey: string, path: string) {
     if (inFlight || planning.locked) return;
-    if (target !== machineId) return;
-    // `runIn` goes with the folder: a `worktree.existing:<id>` remembered for one repository names a
-    // worktree the next one has never heard of, and the spawn would be refused by the daemon with a
-    // message about an id nobody typed.
-    setDraft(machineId, { path, runIn: undefined });
+    setDraft(machineId, { path, projectKey, runIn: undefined });
   }
 
   async function send(approvedText?: string) {
@@ -452,8 +448,9 @@ export function DraftPanel({ machineId }: { machineId: string }) {
         draft,
         folder,
         model: modelToSend,
-        runIn,
-        orgProject: active?.orgProject,
+        runIn: "project",
+        orgProject: undefined,
+        effort: draft.effort,
         ...(outcome === undefined
           ? { text: withAttachmentPaths(message.trim(), staged) }
           : { text: undefined, firstIntent: outcome.intent }),
@@ -502,6 +499,17 @@ export function DraftPanel({ machineId }: { machineId: string }) {
         */}
         <div data-cadre-composer-root className={cn("relative w-full max-w-2xl", COMPOSER_CARD)}>
           {planning.card}
+          <div className="px-2 pt-2">
+            <DraftFolderPicker
+              groups={projectGroups}
+              selectedProject={selectedProject?.key}
+              folder={folder}
+              disabled={inFlight || planning.locked}
+              online={machine?.online ?? host?.online ?? false}
+              onPick={pickFolder}
+              onAdd={() => openMachineSettings({ machineId, machineName: machine?.name ?? host?.name ?? machineId, section: "general" })}
+            />
+          </div>
           <SlashCommandMenu
             commands={slashCommands}
             vendorName={draft?.vendor ?? "claude"}
@@ -570,75 +578,20 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           />
 
           <div className={COMPOSER_TOOLBAR}>
-            {draft !== undefined ? (
-              <DraftControls
-                draft={draft}
-                groups={groups}
-                folder={folder}
-                worktrees={worktrees}
-                models={models}
-                model={model}
-                runIn={runIn}
-                machine={machine}
-                /*
-                  Frozen while a send is in flight, and that is a correctness gate rather than polish.
-                  `sendDraft` closed over *this* render's folder, model and text, so a selection changed
-                  mid-flight would be controls showing one thing while a spawn carrying another is on
-                  the wire - and the `created` that lands retires the draft by machine id regardless,
-                  taking the newer selections with it.
-                */
+            <AttachButton
+              blocker={attachments.blocker}
+              disabled={inFlight || planning.locked}
+              onFiles={(files) => { if (!planning.locked) void attachments.add(files); }}
+            />
+            <div className="flex min-w-0 items-center">
+              <PermissionModePicker
+                vendor={draft?.vendor}
+                mode={draft?.permissionMode}
                 disabled={inFlight || planning.locked}
-                attach={
-                  <AttachButton
-                    blocker={attachments.blocker}
-                    disabled={inFlight || planning.locked}
-                    onFiles={(files) => { if (!planning.locked) void attachments.add(files); }}
-                  />
-                }
-                onPatch={(patch) => setDraft(machineId, patch)}
-                onPickFolder={pickFolder}
-                /*
-                  `Add folder…` goes to machine settings, not to a picker of its own (§3.4, §3.6).
-
-                  That section is the one place that lists, adds and removes this machine's folders,
-                  and it already carries the browse button, the discovered-folder offers and the
-                  claim check. Opening a second picker here would be a second way to do the one thing
-                  the design deliberately gave one home -- and the reader arriving from an empty menu
-                  is exactly the reader who benefits from seeing what is already registered.
-
-                  Chosen afterwards rather than here: adding a folder does not select it. The menu
-                  repopulates from the store, so the choice is one more click in the place the reader
-                  is already looking.
-
-                  A page now rather than a modal over this composer, which costs the draft its screen
-                  while the folder is registered. Accepted: the draft is store-backed and the pane is
-                  never unmounted, so it is where it was on the way back -- and a modal that covered
-                  the composer was not showing it either.
-                */
-                onAddFolder={() =>
-                  openMachineSettings({
-                    machineId,
-                    machineName: machine?.name ?? host?.name ?? machineId,
-                    section: "general",
-                  })
-                }
-                /*
-                  `Configure providers…` goes to the same place by the same route, and for the same
-                  reason `Add folder…` does: Providers is the one page that lists how each vendor
-                  authenticates, and it is now also the page that can *test* one. A reader whose
-                  Codex was refused in this menu arrives at the row that refused it, beside the Test
-                  button that will say whether the fix worked.
-                */
-                onConfigureProviders={() =>
-                  openMachineSettings({
-                    machineId,
-                    machineName: machine?.name ?? host?.name ?? machineId,
-                    section: "providers",
-                  })
-                }
+                onChange={(permissionMode) => setDraft(machineId, { permissionMode })}
               />
-            ) : null}
-            <span className="flex-1" />
+            </div>
+            <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center justify-end gap-1">
             {/*
               Enhance prompt (#1001), before Send. It runs on **the machine this chat will start on**
               -- this pane's `machineId` -- and renders nothing unless that machine has it switched
@@ -654,6 +607,17 @@ export function DraftPanel({ machineId }: { machineId: string }) {
                   : `${VENDOR_LABELS[draft?.vendor ?? "claude"]} chat`
               }
             />
+            {draft === undefined ? null : (
+              <DraftModelControl
+                draft={draft}
+                machine={machine}
+                models={models}
+                model={model}
+                disabled={inFlight || planning.locked}
+                onPatch={(patch) => setDraft(machineId, patch)}
+                onConfigureProviders={() => openMachineSettings({ machineId, machineName: machine?.name ?? host?.name ?? machineId, section: "providers" })}
+              />
+            )}
             {planning.action}
             <Tooltip label={t("spawn.draft.sendAria")}><button
               type="button"
@@ -664,6 +628,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
             >
               <SendHorizontal className="h-3.5 w-3.5" aria-hidden />
             </button></Tooltip>
+            </div>
           </div>
         </div>
 
@@ -714,7 +679,11 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           machineId={machineId}
           selected={folder?.path}
           disabled={inFlight || planning.locked}
-          onPick={pickFolder}
+          onPick={(_target, path) => {
+            const group = projectGroups.find((group) => group.key === selectedProject?.key && selectedFolder(group.folders, path))
+              ?? projectGroups.find((group) => selectedFolder(group.folders, path));
+            if (group !== undefined) pickFolder(group.key, path);
+          }}
         />
       </div>
 

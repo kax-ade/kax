@@ -411,7 +411,7 @@ export function SessionGroup({
               {...CARD_EXEMPT}
               aria-label={t("session.chatList.newChatIn", { name: group.name })}
               className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL)}
-              onClick={() => openNewChat(machine.machineId, group.folders[0]?.path)}
+              onClick={() => openNewChat(machine.machineId, group.folders[0]?.path, group.entry?.key)}
             >
               <Plus className="h-3.5 w-3.5" aria-hidden />
             </button>

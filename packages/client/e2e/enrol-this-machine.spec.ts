@@ -65,7 +65,7 @@ test("an empty workspace offers enrollment outside the machine roster", async ({
 test("one click enrols and leaves a draft chat on the new machine, with no restart banner", async ({ page }) => {
   await gotoScenario(page, "sidebar-this-machine-added");
 
-  await expect(page.getByRole("button", { name: /open the new chat on this-machine/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /open the new chat on this-machine/ })).toHaveCount(0);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   // The absence is the assertion: anything here saying so would be the apparatus back.
   await expect(page.getByRole("status").filter({ hasText: "This machine was added" })).toHaveCount(0);
