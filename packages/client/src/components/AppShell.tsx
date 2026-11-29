@@ -552,7 +552,9 @@ export function AppShell() {
             return;
           }
           store.getState().setActiveDraft(undefined);
-          controller.openSession(sessionId);
+          const state = store.getState();
+          if (state.sessions.has(sessionId)) controller.openSession(sessionId);
+          else state.setActiveSession(sessionId); // Restored tab; the panel attaches once listed.
         });
         closed = api.onDidCloseSession((sessionId) => {
           // A closed session tab leaves the session alone by design - that is what makes a tab a

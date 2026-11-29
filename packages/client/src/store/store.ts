@@ -1417,7 +1417,8 @@ export interface SessionState {
   setFonts(fonts: FontSelection): void;
   setUserThemes(themes: Theme[]): void;
   setDockLayout(layout: unknown): void;
-  applyEvent(event: DaemonEventMsg, contextId?: ContextId): void;
+  /** A complete list may remove absent sessions; a partial relay list only upserts. */
+  applyEvent(event: DaemonEventMsg, contextId?: ContextId, completeSessionList?: boolean): void;
   /**
    * `applyEvent` for a run of `session.event` frames, folded into **one** publish.
    *
@@ -5069,10 +5070,7 @@ export function createSessionStore(options: {
 
         Safe because a page cannot legitimately arrive *before* its roster entry: `loadOlderHistory`
         rejects outright when `sessions.get(sessionId)` has no `machineId`, so the entry exists at
-        send time. Both paths that could remove it afterwards were checked -- `ctx.sessions.delete`
-        is reached from exactly one place in this file, `removeMachineSessions`, which is the case
-        this guard is for; `session.list.result` and `session.lifecycle` only ever `set`, and the
-        reconnect path re-seeds the roster from `session.list` before any command goes out.
+        send time. A machine leaving the pool or a complete session list can remove it afterwards.
 
         Read off the live context rather than inside the mutator so a dropped page costs nothing:
         `patchContext`'s proxy copies each Map it is asked for, and a page that publishes nothing
@@ -5164,7 +5162,7 @@ export function createSessionStore(options: {
       else next.delete(sessionId);
       set({ historyOpen: next });
     },
-    applyEvent: (event, contextId) => {
+    applyEvent: (event, contextId, completeSessionList) => {
       /**
        * An upgraded install keeps the folders of the conversations it already had (#944), as the
        * daemon reports them: the first list and the background hydration after it alike. See
@@ -5181,8 +5179,21 @@ export function createSessionStore(options: {
       switch (event.type) {
         case "session.list.result": {
           const target = contextId ?? get().active.contextId;
-          const retract = retractable(get().contexts.get(target), event.sessions);
+          const held = get().contexts.get(target);
+          const retract = retractable(held, event.sessions);
+          const reported = completeSessionList && new Set(event.sessions.map((session) => session.sessionId));
           get().patchContext(target, (ctx) => {
+            if (reported && held) {
+              for (const id of held.sessions.keys()) {
+                if (reported.has(id)) continue;
+                ctx.sessions.delete(id);
+                ctx.transcripts.delete(id);
+                ctx.history.delete(id);
+                ctx.liveEventAt.delete(id);
+                ctx.presence.delete(id);
+                ctx.turns.delete(id);
+              }
+            }
             for (const s of event.sessions) ctx.sessions.set(s.sessionId, s);
             for (const sessionId of retract) ctx.liveEventAt.delete(sessionId);
           });

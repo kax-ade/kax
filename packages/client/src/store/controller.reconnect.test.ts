@@ -222,9 +222,7 @@ describe("controller reconnect", () => {
     ]);
   });
 
-  it("re-attaches from the last seq held when the transport came back without ever disconnecting", async () => {
-    // The relay socket's own redial: the engine stays "connected", so the status handler never
-    // runs, and the events emitted during the gap are gone unless something asks for them again.
+  it("re-attaches from the last seq held after a local in-place reconnect and fresh roster", async () => {
     const { store, engine, controller } = setup();
     await controller.connect();
     controller.attach("s-1");
@@ -235,11 +233,13 @@ describe("controller reconnect", () => {
     engine.comeBack();
 
     expect(store.getState().connection).toBe("connected");
+    expect(engine.sent.filter((c) => c.type === "session.attach")).toHaveLength(0);
+    engine.fire(listResult("s-1", "s-2"));
     expect(engine.sent.filter((c) => c.type === "session.attach")).toEqual([
       { type: "session.attach", sessionId: "s-1", fromSeq: 7 },
       { type: "session.attach", sessionId: "s-2", fromSeq: 0 },
     ]);
-    // Resumed once, now: a later list result must not re-attach the same sessions again.
+    // A second list result must not re-attach the same sessions again.
     engine.fire(listResult("s-1", "s-2"));
     expect(engine.sent.filter((c) => c.type === "session.attach")).toHaveLength(2);
   });
@@ -257,6 +257,26 @@ describe("controller reconnect", () => {
     engine.fire(listResult("s-existing", "s-created-during-gap"));
 
     expect([...store.getState().sessions.keys()]).toEqual(["s-existing", "s-created-during-gap"]);
+  });
+
+  it("drops a local chat absent from the new roster without trying to reattach it", async () => {
+    const { store, engine, controller } = setup();
+    await controller.connect();
+    engine.fire(listResult("s-gone", "s-kept"));
+    controller.attach("s-gone");
+    controller.attach("s-kept");
+    seedTranscript(store, "s-gone", [0, 1]);
+    engine.sent.length = 0;
+
+    engine.comeBack();
+    expect(store.getState().sessions.has("s-gone")).toBe(true);
+    engine.fire(listResult("s-kept"));
+
+    expect([...store.getState().sessions.keys()]).toEqual(["s-kept"]);
+    expect(store.getState().transcripts.has("s-gone")).toBe(false);
+    expect(engine.sent.filter((c) => c.type === "session.attach")).toEqual([
+      { type: "session.attach", sessionId: "s-kept", fromSeq: 0 },
+    ]);
   });
 
   it("does not re-attach on a reconnect after the user disconnected, or after dispose", async () => {

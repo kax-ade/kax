@@ -245,6 +245,23 @@ describe("the PROJECTS header", () => {
     expect(screen.getByText(/No projects yet/)).toBeDefined();
   });
 
+  it("does not show a project-specific message when no group is visible on the selected machine", () => {
+    const store = createSessionStore();
+    store.getState().setConnection("connected");
+    store.getState().setMachines([
+      { machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" },
+      { machineId: "other", name: "Other machine", capabilities: [], online: true, lastSeenAt: "" },
+    ]);
+    store.getState().setActiveMachineId("local");
+    store.getState().applyEvent({
+      type: "project.list.result",
+      projects: [{ ...cadreProject, machineId: "other" }],
+    });
+    mount(store);
+
+    expect(screen.queryByText("No sessions in this project")).toBeNull();
+  });
+
   /*
     **The same control as a project heading's `+`**, which is the point of the change: the PROJECTS
     `+` was VS Code's codicon in the workbench, a different glyph, box and visibility. Revealed on
