@@ -18,7 +18,8 @@ import { FOCUS_RING } from "../ui/focus.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
 import { SECTION_LABEL } from "../ui/typography.js";
 import { useChatListModel } from "../use-chat-list.js";
-import { closeWorkspacePageIf, type NewProjectRoute } from "../workspacePages/route.js";
+import { closeWorkspacePageIf, getWorkspaceRoute, type NewProjectRoute } from "../workspacePages/route.js";
+import { ORG_PROJECT_PREFIX } from "../session-list.js";
 import { FolderAdder } from "./FolderAdder.js";
 import { canWrite } from "./addProjectTarget.js";
 import type { OrgProjectNode } from "@cadre/protocol";
@@ -94,8 +95,10 @@ export function NewProjectPage({ route }: { route: NewProjectRoute }) {
   */
   const [selected, setSelected] = useState(() => {
     // A local project's folders share one machine, so folders handed in with the route decide it.
-    const seeded = target.kind === "local" ? route.folders?.find((folder) => folder.machineId !== undefined)?.machineId : undefined;
-    const first = machines.find((machine) => machine.machineId === seeded) ?? machines[0];
+    const seeded = route.fromDraft?.machineId
+      ?? (target.kind === "local" ? route.folders?.find((folder) => folder.machineId !== undefined)?.machineId : undefined);
+    const first = machines.find((machine) => machine.machineId === seeded)
+      ?? (route.fromDraft === undefined ? machines[0] : undefined);
     return first ? { id: first.machineId, name: first.name } : undefined;
   });
   const [folders, setFolders] = useState<PlannedFolder[]>(() => (route.folders ?? []).flatMap((folder) => {
@@ -304,7 +307,11 @@ export function NewProjectPage({ route }: { route: NewProjectRoute }) {
       }
       // Stays open to say so; `finally` puts the sentences on screen.
       if (said.length > 0) return;
+      const projectKey = created.current.org === undefined
+        ? created.current.local?.projectId : ORG_PROJECT_PREFIX + created.current.org.projectId;
+      if (getWorkspaceRoute()?.nonce !== route.nonce) return;
       closeWorkspacePageIf(route.nonce);
+      if (projectKey !== undefined) route.fromDraft?.onCreated(projectKey);
     } catch (err) {
       // The org create itself was refused: nothing was added, and the form keeps what was typed.
       if (!alive.current) return;

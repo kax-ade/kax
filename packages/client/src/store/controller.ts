@@ -178,6 +178,7 @@ import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess, renameMachine as renameRelayMachine } from "../relay/permissions.js";
 import { machineRosterIsStale } from "../relay/registry.js";
 import { effortForMessage } from "../components/effort.js";
+import type { DraftLocationReceipt } from "./draftLocations.js";
 import { joinHistory } from "../components/transcript/joinHistory.js";
 import { hostLanguageTags } from "../i18n/locale.js";
 import { replyLanguageForMessage } from "./replyLanguage.js";
@@ -515,6 +516,7 @@ export interface Controller {
     machineId?: string,
     firstMessage?: FirstMessage,
     firstIntent?: FirstIntent,
+    draftLocation?: DraftLocationReceipt,
   ): void;
   openSession(sessionId: string): void;
   /**
@@ -1841,13 +1843,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * client ships against echoes the id (`session.lifecycle` carries `requestId`), so this is the
    * fail-safe direction rather than a missing feature.
    */
-  const pendingFirstMessages = new Map<string, FirstMessage & { machineId: string | undefined }>();
+  interface PendingDraft {
+    machineId: string | undefined;
+    draftLocation: DraftLocationReceipt | undefined;
+  }
+  const pendingFirstMessages = new Map<string, FirstMessage & PendingDraft>();
   /**
    * The command half of the same idea: a draft whose line was `/goal …` or `/loop …`. Same key, same
    * correlation rule, same lifetime — every path that forgets a first message forgets this too — and
    * on landing it runs a command rather than sending text. See {@link Controller.spawnTo}.
    */
-  const pendingFirstIntents = new Map<string, { intent: FirstIntent; machineId: string | undefined }>();
+  const pendingFirstIntents = new Map<string, { intent: FirstIntent } & PendingDraft>();
   const nextSpawnRequestId = (): string => {
     const entropy = `${Math.random().toString(36).slice(2, 8)}${Math.random().toString(36).slice(2, 8)}`;
     const requestId = `spawn-${entropy}-${++msgCounter}`;
@@ -6154,6 +6160,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // attributed exactly as a plugin's later one is — and a human draft, which is every caller
           // today, passes no origin and is unaffected. See `FirstMessage` (#1110).
           if (first.effort !== undefined) store.getState().setEffort(event.summary.vendor, event.sessionId, first.effort);
+          if (first.draftLocation !== undefined) store.getState().rememberChatLocation(first.draftLocation.key, first.draftLocation.location);
           sendInput(event.sessionId, first.text, [], first.pluginOrigin);
           if (first.machineId !== undefined) store.getState().discardDraft(first.machineId);
         }
@@ -6163,6 +6170,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (intent !== undefined && event.requestId !== undefined) {
         pendingFirstIntents.delete(event.requestId);
         if (!alreadyKnown) {
+          if (intent.draftLocation !== undefined) store.getState().rememberChatLocation(intent.draftLocation.key, intent.draftLocation.location);
           runFirstIntent(event.sessionId, intent.intent);
           if (intent.machineId !== undefined) store.getState().discardDraft(intent.machineId);
         }
@@ -7029,7 +7037,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         spawnUndelivered(machineId);
       }
     },
-    spawnTo(target, vendor, args, machineId, firstMessage, firstIntent) {
+    spawnTo(target, vendor, args, machineId, firstMessage, firstIntent, draftLocation) {
       selectOnNextCreate = true;
       spawnsAwaitingAnswer += 1;
       store.getState().setSpawnFailure(undefined);
@@ -7038,8 +7046,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // connection `engine.send` dispatches synchronously, so the `created` this text belongs to can
       // arrive inside the call below. The whole `FirstMessage` is stored, origin included — the
       // replay at the `created` handler passes it straight to `sendInput`.
-      if (firstMessage !== undefined) pendingFirstMessages.set(requestId, { ...firstMessage, machineId });
-      if (firstIntent !== undefined) pendingFirstIntents.set(requestId, { intent: firstIntent, machineId });
+      if (firstMessage !== undefined) pendingFirstMessages.set(requestId, { ...firstMessage, machineId, draftLocation });
+      if (firstIntent !== undefined) pendingFirstIntents.set(requestId, { intent: firstIntent, machineId, draftLocation });
       // "local" (not "gui"): the daemon echoes command.machineId into the session summary, and
       // only "local" matches the synthesized local machine, so the session groups correctly.
       if (!engine.send({

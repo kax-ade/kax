@@ -123,6 +123,7 @@ export interface NewProjectRoute extends RouteCommon {
    * which photograph the multi-folder state without typing it in.
    */
   readonly folders?: readonly { readonly machineId?: string; readonly path: string }[];
+  readonly fromDraft?: { machineId: string; onCreated: (projectKey: string) => void };
 }
 
 /** Which section of the edit-project panel is open. */
@@ -312,10 +313,15 @@ export function takeProjectPanelOpener(): { element?: HTMLElement; inPage?: { pa
 }
 
 /** Open the new-project panel for `target`, replacing whatever page was open. */
-export function openNewProject(target: NewProjectRoute["target"], folders?: NewProjectRoute["folders"]): void {
+export function openNewProject(
+  target: NewProjectRoute["target"], folders?: NewProjectRoute["folders"], fromDraft?: NewProjectRoute["fromDraft"],
+): void {
   rememberOpener();
   nonce += 1;
-  route = { page: "newProject", target, ...(folders === undefined ? {} : { folders }), nonce };
+  route = {
+    page: "newProject", target, ...(folders === undefined ? {} : { folders }),
+    ...(fromDraft === undefined ? {} : { fromDraft }), nonce,
+  };
   emit();
 }
 

@@ -12,8 +12,8 @@ import { closeWorkspacePage } from "./workspacePages/route.js";
  * caller that no longer exists (design 2026-08-28). This module stays a module because the machine
  * row's `+` is not the only caller: enrolment opens a draft the moment the relay mints an id.
  *
- * The folder is **optional** and stays that way. `DraftPanel` reopens on `lastFolders[machineId]`,
- * the last folder used on that machine, so a machine is all a caller has to supply -- which is what
+ * The folder is **optional** and stays that way. `DraftPanel` defaults to the last location
+ * successfully used in this workspace on that machine, so a machine is all a caller has to supply -- which is what
  * the `+` beside the machine switcher does. A caller that knows better may say so: the `+` on a
  * project heading means "a chat *here*", and passing the folder is what makes it mean that rather
  * than reopening wherever the reader happened to be last.

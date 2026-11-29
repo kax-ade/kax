@@ -3232,6 +3232,20 @@ describe("a draft chat's first message", () => {
     expect(store.getState().sessionEfforts["app-new"]).toBe("high");
   });
 
+  it("remembers the submitted project and folder only on the matching created reply", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    const key = "this-workspace/m-1";
+    const location = { projectKey: "p-root", path: "/work/subfolder" };
+    controller.spawnTo({ kind: "project", projectId: "p-folder" }, "claude", {}, "m-1", { text: "hello" },
+      undefined, { key, location });
+    engine.fire(createdFor("other-request", "other-chat"));
+    expect(store.getState().lastChatLocations).toEqual({});
+    engine.fire(createdFor(requestIdOf(engine), "app-new"));
+    expect(store.getState().lastChatLocations).toEqual({ [key]: location });
+  });
+
   /**
    * The order matters: the pane has to be open and attached before the input goes out, or the
    * optimistic echo and the daemon's own turn arrive the wrong way round.
