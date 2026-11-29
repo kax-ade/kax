@@ -75,11 +75,10 @@ export const spawn = {
      * already looking at -- and the disabled Send still names whichever one is missing (D7).
      */
     greeting: "What are we working on?",
-    folderAria: "folder",
-    locationAria: "Project and folder",
+    folderAria: "Folder",
+    projectLabel: "Project",
     chooseProject: "Choose project",
     chooseFolder: "Choose folder",
-    backToProjects: "Back to projects",
     folderPlaceholder: "Folder",
     /**
      * A machine heading in the folder menu, when that machine is not reachable. `{{machine}}` is its
@@ -160,6 +159,7 @@ export const spawn = {
      * Phrased as an instruction rather than a complaint: nothing has gone wrong, there is just a
      * control left to set.
      */
+    reasonProject: "Choose a project to work in.",
     reasonFolder: "Choose a folder to work in.",
     reasonProvider: "Choose a provider.",
     reasonModel: "Choose a model.",

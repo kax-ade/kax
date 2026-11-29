@@ -101,9 +101,10 @@ function setup(options: { projects?: ProjectInfo[]; controller?: Controller; mac
 
 async function choose(user: ReturnType<typeof userEvent.setup>, control: RegExp, option: string | RegExp) {
   if (control.test("folder")) {
-    await user.click(screen.getByRole("button", { name: "Project and folder" }));
+    await user.click(screen.getByRole("button", { name: "Project" }));
     const project = typeof option === "string" ? option.split("/").at(-1) : undefined;
     if (project !== undefined) await user.click(await screen.findByRole("button", { name: project }));
+    await user.click(screen.getByRole("button", { name: "Folder" }));
     await user.click(await screen.findByRole("button", { name: option }));
     return;
   }
@@ -182,7 +183,9 @@ describe("the strip gates Send", () => {
     const { store } = setup({ projects: [] });
 
     expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
-    expect(screen.getByText("Choose a folder to work in.")).toBeDefined();
+    expect(screen.getByText("Choose a project to work in.")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Project" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Folder" })).toBeNull();
   });
 
   /*
@@ -204,7 +207,7 @@ describe("the strip gates Send", () => {
     );
 
     expect(screen.getByLabelText(/folder/i).textContent).toContain(NOTES.path);
-    expect(screen.getByLabelText(/folder/i).textContent).toContain(NOTES.name);
+    expect(screen.getByRole("button", { name: "Project" }).textContent).toContain(NOTES.name);
   });
 
   it("does not use a legacy folder choice that may have come from an unsent draft", () => {
@@ -212,7 +215,7 @@ describe("the strip gates Send", () => {
     try {
       localStorage.setItem("cadre.settings", JSON.stringify({ lastFolders: { "m-1": NOTES.path } }));
       setup({ projects: [PROJECT, NOTES] });
-      expect(screen.getByRole("button", { name: "Project and folder" }).textContent).toContain(PROJECT.path);
+      expect(screen.getByRole("button", { name: "Folder" }).textContent).toContain(PROJECT.path);
     } finally {
       if (original === null) localStorage.removeItem("cadre.settings");
       else localStorage.setItem("cadre.settings", original);
@@ -657,9 +660,10 @@ describe("a folder on another machine", () => {
       </AppProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: "Project and folder" }));
+    await user.click(screen.getByRole("button", { name: "Project" }));
     expect(screen.queryByRole("button", { name: "C:/work/cadre" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "cadre" }));
+    await user.click(screen.getByRole("button", { name: "Folder" }));
 
     expect(await screen.findByRole("button", { name: "C:/work/cadre" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "D:/laptop/notes" })).toBeNull();
@@ -670,11 +674,11 @@ describe("a folder on another machine", () => {
   });
 });
 
-it("offers Add project at the first step, then opens the new project's folder step", async () => {
+it("offers Add project and opens the Folder menu for the new project", async () => {
   const user = userEvent.setup();
   const { store } = setup();
   await user.type(message(), "keep the draft");
-  await user.click(screen.getByRole("button", { name: "Project and folder" }));
+  await user.click(screen.getByRole("button", { name: "Project" }));
   await user.click(screen.getByRole("button", { name: "Add project" }));
   const route = getWorkspaceRoute();
   expect(route?.page).toBe("newProject");
@@ -686,7 +690,8 @@ it("offers Add project at the first step, then opens the new project's folder st
     route.fromDraft?.onCreated(NOTES.projectId);
   });
   expect(message().value).toBe("keep the draft");
-  expect(screen.getByRole("group", { name: "Choose folder" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Project" }).textContent).toBe(NOTES.name);
+  expect(screen.getByRole("dialog", { name: "Choose folder" })).toBeDefined();
   expect(screen.getByRole("button", { name: NOTES.path })).toBeDefined();
   expect(screen.queryByRole("button", { name: PROJECT.path })).toBeNull();
   expect(screen.getByRole("button", { name: "Add folder…" })).toBeDefined();
@@ -817,7 +822,7 @@ describe("attachments", () => {
     const writeFile = vi.fn(async () => {});
     const { store, controller } = withWorktrees(
       {
-        path: PROJECT.path, vendor: "claude", model: "default",
+        projectKey: PROJECT.projectId, path: PROJECT.path, vendor: "claude", model: "default",
         runIn: "worktree.existing:wt-side", text: "look at this",
       },
       stubController({ makeDir: vi.fn(async () => {}), writeFile } as unknown as Partial<Controller>),

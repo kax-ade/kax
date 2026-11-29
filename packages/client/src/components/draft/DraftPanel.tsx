@@ -20,7 +20,7 @@ import { modelOptionFor, useAvailableModels } from "../useAvailableModels.js";
 import { closeDraftPane } from "../../workbench/openDraft.js";
 import { MAX_DRAFT_TEXT, draftIsDurable, draftTextOverflows } from "../../store/drafts.js";
 import { ATTACH_REASONS, AttachButton, AttachmentChips } from "./DraftAttachments.js";
-import { DraftFolderPicker, type DraftFolderGroup, type DraftLocationStep } from "./DraftFolderPicker.js";
+import { DraftFolderPicker, type DraftFolderGroup, type DraftLocationMenu } from "./DraftFolderPicker.js";
 import { DraftAddFolderDialog } from "./DraftAddFolderDialog.js";
 import { useAddProjectTarget } from "../project/addProjectTarget.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
@@ -90,7 +90,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   const machineWritable = useMachineWritable(machineId);
   const addProject = useAddProjectTarget();
   const orgWorkspace = addProject.kind === "org" ? addProject.workspace.workspaceId : undefined;
-  const [locationStep, setLocationStep] = useState<DraftLocationStep>();
+  const [locationMenu, setLocationMenu] = useState<DraftLocationMenu>();
   const [folderTarget, setFolderTarget] = useState<{ projectKey: string; scope: string }>();
   const folderTargetEntry = folderTarget?.scope === locationKey ? entries.find((entry) => entry.key === folderTarget.projectKey) : undefined;
   const projectGroups = useMemo<DraftFolderGroup[]>(() => {
@@ -349,7 +349,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   const reason = blocker === "unavailable"
     ? undefined
     : blocker !== undefined
-      ? t(REASONS[blocker])
+      ? t(blocker === "folder" && selectedProject === undefined ? "spawn.draft.reasonProject" : REASONS[blocker])
       : stranded !== undefined
         ? t(ATTACH_REASONS[stranded])
         : undefined;
@@ -517,20 +517,24 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           <div className="px-2 pt-2">
             <DraftFolderPicker
               groups={projectGroups}
-              selectedProject={selectedProject?.key}
+              project={selectedProject}
               folder={folder}
               disabled={inFlight || planning.locked}
               online={online}
-              step={locationStep}
-              onStep={setLocationStep}
-              onPick={pickFolder}
+              menu={locationMenu}
+              onMenu={setLocationMenu}
+              onPickProject={(projectKey) => {
+                if (projectKey === selectedProject?.key) return;
+                setDraft(machineId, { projectKey, path: undefined, runIn: undefined });
+              }}
+              onPickFolder={pickFolder}
               onAddProject={addProject.kind === "org" || (addProject.kind === "local" && online && machineWritable)
                 ? () => openNewProject(addProject, undefined, {
                   machineId,
                   onCreated: (projectKey) => {
                     if (draftLocationKey(store.getState().active, machineId) !== locationKey) return;
-                    setDraft(machineId, { projectKey, path: undefined });
-                    setLocationStep({ level: "folders", projectKey });
+                    setDraft(machineId, { projectKey, path: undefined, runIn: undefined });
+                    setLocationMenu("folder");
                   },
                 }) : undefined}
               onAddFolder={(projectKey) => setFolderTarget({ projectKey, scope: locationKey })}
@@ -540,7 +544,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
                 machineName={machine?.name ?? host?.name ?? machineId} scopeKey={locationKey}
                 onClose={() => {
                   setFolderTarget(undefined);
-                  setLocationStep({ level: "folders", projectKey: folderTargetEntry.key });
+                  setLocationMenu("folder");
                 }}
                 onAdded={(path) => {
                   pickFolder(folderTargetEntry.key, path);
