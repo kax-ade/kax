@@ -7,7 +7,7 @@ import type { Locator, Page } from "@playwright/test";
  *
  * `WorkspaceNav.test.tsx` and `WorkspaceDialogHost.test.tsx` already pin the slot: which row opens
  * which dialog, `aria-current`, Escape. What they cannot see is the claim the dialogs were chosen
- * for (owner, 2026-10-28): **the Plugin Store, Archived and Search open over what is on screen, and
+ * for (owner, 2026-10-28): **the Plugin Store and Search open over what is on screen, and
  * leave it there** - the conversation under them stays mounted, and a page under them (workspace
  * settings) is still that page when they close.
  *
@@ -29,12 +29,11 @@ async function openDialog(page: Page, label: string, id: string): Promise<void> 
   await expect(anyDialog(page)).toHaveAttribute("data-cadre-workspace-dialog", id);
 }
 
-test("each opens as a dialog over the conversation, which stays mounted under it", async ({ page }) => {
+test("Search and the Plugin Store open as dialogs over the conversation", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
   for (const [label, id] of [
     ["Search", "search"],
     ["Plugin Store", "plugins"],
-    ["Archived", "archived"],
   ] as const) {
     await openDialog(page, label, id);
     await expect(page.getByRole("dialog")).toHaveCount(1);
@@ -44,6 +43,25 @@ test("each opens as a dialog over the conversation, which stays mounted under it
     await page.keyboard.press("Escape");
     await expect(anyDialog(page)).toHaveCount(0);
   }
+});
+
+test("Archived replaces the current main page and leaves the sidebar usable", async ({ page }) => {
+  await gotoScenario(page, "buddy-session-only");
+  await nav(page).getByRole("button", { name: "Projects", exact: true }).click();
+  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "projects");
+
+  const archived = nav(page).getByRole("button", { name: "Archived", exact: true });
+  await archived.click();
+  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "archived", { timeout: 3000 });
+  await expect(page.getByRole("heading", { name: "Archived", exact: true })).toHaveCount(1);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(archived).toHaveAttribute("aria-current", "page");
+  await expect(nav(page).getByRole("button", { name: "Projects", exact: true })).toBeVisible();
+  await page.mouse.move(850, 22);
+  await page.screenshot({ path: test.info().outputPath("archived-main-panel.png"), animations: "disabled" });
+  await archived.click();
+  await expect(anyPage(page)).toHaveCount(0);
+  await expect(page.locator("[data-cadre-session-pane]")).toBeVisible();
 });
 
 test("a dialog over a page closes back to that page", async ({ page }) => {
@@ -59,7 +77,7 @@ test("a dialog over a page closes back to that page", async ({ page }) => {
 
   // Escape too: one press closes the dialog, not the page under it as well (the page host listens
   // for Escape on the window).
-  await openDialog(page, "Archived", "archived");
+  await openDialog(page, "Search", "search");
   await page.keyboard.press("Escape");
   await expect(anyDialog(page)).toHaveCount(0);
   await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "settings");

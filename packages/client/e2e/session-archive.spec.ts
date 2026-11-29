@@ -23,15 +23,21 @@ test('an archived conversation leaves the list, and the foot says where it went'
   */
   await expect(chats.getByText('Why does the relay drop frames after a reconnect?')).toHaveCount(0);
   await expect(chats.getByText('Fix the transport race')).toBeVisible();
-  await expect(chats.getByRole('button', { name: '2 archived' })).toBeVisible();
-
+  const count = chats.getByRole('button', { name: '2 archived' });
+  await count.click();
+  const archive = page.locator('[data-cadre-workspace-page="archived"]');
+  await expect(archive.getByRole('list', { name: 'archived conversations' })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.getByTestId('workspace-page-close').click();
+  await expect(archive).toHaveCount(0);
+  await expect(count).toBeFocused();
 });
 
 /** Nothing filed, nothing said: the count is a destination, not a permanent row of chrome. */
 test('no archive count is drawn when nothing has been filed', async ({ page }) => {
   await gotoScenario(page, 'sidebar-default');
 
-  await expect(page.getByRole('button', { name: /archived$/ })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'chats' }).getByRole('button', { name: /archived$/ })).toHaveCount(0);
 });
 
 /**

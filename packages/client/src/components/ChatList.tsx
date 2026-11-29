@@ -24,7 +24,7 @@ import { SessionGroup } from "./SessionGroup.js";
 import { AddFolderHost } from "./project/AddFolderToProjectDialog.js";
 import { useAddProjectTarget } from "./project/addProjectTarget.js";
 import { PinnedPluginBand } from "./PinnedPluginBand.js";
-import { closeWorkspacePage, openNewProject, openWorkspacePage } from "./workspacePages/route.js";
+import { closeWorkspacePage, openArchived, openNewProject } from "./workspacePages/route.js";
 import { useClock } from "../hooks/useClock.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 import { EYEBROW } from "./ui/typography.js";
@@ -325,7 +325,10 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
               "mt-1 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
               FOCUS_RING,
             )}
-            onClick={() => openWorkspacePage("archived")}
+            onClick={(event) => {
+              event.currentTarget.focus();
+              openArchived();
+            }}
           >
             <Archive className="h-3 w-3 shrink-0" aria-hidden />
             <span className="min-w-0 truncate">

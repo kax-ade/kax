@@ -439,7 +439,6 @@ fn wrappers(
             Arc::new(crate::projects::RelayProjectHost::new(
                 Arc::clone(inner),
                 projects(),
-                crate::projects::machine_role_resolver(manager),
                 cadre_daemon_support::projects::iso_clock(),
             )),
         ),

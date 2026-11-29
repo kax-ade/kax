@@ -8,7 +8,9 @@ import type { Controller } from "../../store/controller.js";
 import { emptyContext } from "../../store/context.js";
 import { createSessionStore } from "../../store/store.js";
 import {
+  getWorkspaceDialog,
   getWorkspaceRoute,
+  openArchived,
   openMachineSettings,
   openNewProject,
   openWorkspacePage,
@@ -104,12 +106,22 @@ describe("WorkspacePageHost", () => {
     expect(screen.queryByRole("region")).toBeNull();
   });
 
-  // Search, the Plugin Store and Archived are dialogs (owner, 2026-10-28): `WorkspaceDialogHost`.
-  it.each(["search", "plugins", "archived", "settings"] as const)("frames nothing for %s, which is a dialog", (id) => {
+  it.each(["search", "plugins", "settings"] as const)("frames nothing for %s, which is a dialog", (id) => {
     mount();
     act(() => openWorkspacePage(id));
     expect(getWorkspaceRoute()).toBeUndefined();
     expect(screen.queryByRole("region")).toBeNull();
+  });
+
+  it("renders Archived as a single titled page", () => {
+    mount();
+    act(() => openWorkspacePage("search"));
+    act(openArchived);
+    expect(getWorkspaceDialog()).toBeUndefined();
+    expect(screen.getByRole("region", { name: "Archived" })).toBeDefined();
+    expect(screen.getAllByRole("heading", { name: "Archived" })).toHaveLength(1);
+    expect(screen.getByText(/Nothing archived yet/)).toBeDefined();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   /*

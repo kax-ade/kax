@@ -369,7 +369,8 @@ The list's first row holds the Gear Cadre logo and, on Windows and Linux, the bu
 sidebar. The machine selector is the second row, with a search button on its right that opens **Search all chats** (also
 **Cmd+Shift+F** on macOS / **Ctrl+Shift+F** elsewhere).
 
-Search, the **Plugin Store**, **Workspace settings** and **Archived** open as dialogs over whatever you were looking at.
+Search, the **Plugin Store** and **Workspace settings** open as dialogs over whatever you were
+looking at. **Archived** opens in the main panel, like **Projects**.
 Press **Esc** or the **×** to close one, and you are back where you were.
 
 You can move the window by dragging the empty part of the list's top row (the logo included) or
@@ -2062,7 +2063,7 @@ the sidebar without deleting anything. You can archive a chat only when nothing 
 only if you can write to it. Archiving is shared: everyone who can see the machine sees the chat
 leave the list.
 
-The sidebar then shows **N archived** under the list. Click it to open the **Archived** dialog for the
+The sidebar then shows **N archived** under the list. Click it to open the **Archived** page for the
 machine you have selected. It lists the archived chats as ordinary one-line rows, newest first:
 
 - **Click a row** to open the chat and read it. Opening it does not unarchive it.
@@ -2265,9 +2266,9 @@ a running chat since the list opened is skipped, and the reason is shown on its 
 submodules can be removed this way even though plain `git worktree remove` refuses one, because
 CADRE has just checked that nothing in the submodules would be lost.
 
-Changing worktrees needs the machine's owner or collaborator role; anyone who can read the project
-can see the list. On a shared machine, the actions are simply not shown to a reader who could not
-perform them.
+Changing worktrees needs the machine's owner or collaborator role on the active relay binding.
+Anyone who can read the project can see the list. On a shared machine, the actions are not shown
+to a reader who could not perform them.
 
 ### Game Preview
 

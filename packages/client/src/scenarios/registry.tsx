@@ -6336,7 +6336,7 @@ function sidebarFrame(): ReactNode {
       <div className="relative min-w-0 flex-1">
         <WorkspacePageHost />
       </div>
-      {/* Search, the Plugin Store and Archived open as dialogs over all of it, as in `AppShell`. */}
+      {/* Search and the Plugin Store open as dialogs over all of it, as in `AppShell`. */}
       <WorkspaceDialogHost />
     </div>
   );

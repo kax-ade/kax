@@ -5639,7 +5639,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * exactly: the error goes to the transcript and nowhere else.
      */
     if (event.type === "session.event" && event.event.kind === "error") {
-      const message = String((event.event.data as { message?: unknown }).message ?? "").trim();
+      const data = event.event.data as { message?: unknown; operation?: unknown } | null | undefined;
+      const message = String(data?.message ?? "").trim();
       /**
        * **A refused message, handed back.**
        *
@@ -5738,6 +5739,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           );
         }
       } else if (!modelsRefused && event.sessionId === VCS_SESSION_ID) {
+        const operation = data?.operation;
+        if (operation === "project.list" || operation === "worktree.list") {
+          reportProblem(
+            operation === "project.list" ? "Could not list projects" : "Could not list worktrees",
+            message === "" ? "the daemon gave no reason" : message,
+          );
+          // Background reads have no request id and cannot settle an unrelated write.
+          return;
+        }
         /**
          * The daemon's report of a **project or worktree** failure, which had nowhere to go.
          *
