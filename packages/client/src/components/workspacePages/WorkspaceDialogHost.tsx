@@ -1,5 +1,5 @@
 /**
- * Search, the Plugin Store and Archived, as dialogs over the editor area (owner, 2026-10-28).
+ * Search, the Plugin Store and Settings, as dialogs over the editor area.
  *
  * They were pages in the editor column (`WorkspacePageHost`) and are modals now, so the page or
  * conversation under them stays exactly where it was. The body is the same component each page
@@ -7,7 +7,7 @@
  *
  * Two ways out besides the `x` and Escape, and they are the page host's for the same reasons:
  *
- * - **the active session changing** - a search hit or an archived chat opened from inside - closes
+ * - **the active session changing** - for example, opening a search hit - closes
  *   it, since the reader asked to go to that conversation and a dialog left up would cover it;
  * - `closeWorkspacePage`, which every "go to this conversation" path already calls, closes it too.
  */
@@ -19,7 +19,6 @@ import { useSessionState } from "../../react/context.js";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog.js";
 import { Button } from "../ui/button.js";
 import { closeWorkspaceDialog, useWorkspaceDialog, type WorkspaceDialogId } from "./route.js";
-import { ArchivedPage } from "./ArchivedPage.js";
 import { PluginStorePage } from "./PluginStorePage.js";
 import { SearchPage } from "./SearchPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
@@ -28,7 +27,6 @@ const TITLES: Record<WorkspaceDialogId, MessageKey> = {
   settings: "workspace.page.settingsTitle",
   search: "workspace.page.searchTitle",
   plugins: "workspace.page.pluginsTitle",
-  archived: "workspace.page.archivedTitle",
 };
 
 export function WorkspaceDialogHost() {
@@ -54,8 +52,7 @@ export function WorkspaceDialogHost() {
   const title = dialog === undefined ? "" : t(TITLES[dialog.page]);
   /*
     The conversation in front of the reader when the dialog opened. Closing hands focus back to the
-    control that opened it - unless the reader went to another conversation from inside (a search hit,
-    an archived chat), when the keyboard belongs with that conversation, not back on the Search icon.
+    control that opened it, unless the reader opened a conversation from inside.
   */
   const sessionAtOpen = useRef(activeSessionId);
   useEffect(() => {
@@ -78,7 +75,7 @@ export function WorkspaceDialogHost() {
         {dialog !== undefined ? (
           <>
             {/*
-              The dialog's name, for the ear only: the Store and Archived draw their own page heading,
+              The Store draws its own page heading,
               and a visible second one would say the name twice.
             */}
             <DialogTitle className={dialog.page === "settings" ? "flex h-11 shrink-0 items-center border-b px-4 pr-12 text-sm font-semibold" : "sr-only"}>{title}</DialogTitle>
@@ -91,7 +88,6 @@ export function WorkspaceDialogHost() {
               {dialog.page === "search" ? <SearchPage /> : null}
               {dialog.page === "settings" ? <WorkspaceSettingsPage section={dialog.section} nonce={dialog.nonce} /> : null}
               {dialog.page === "plugins" ? <PluginStorePage preferredMachineId={dialog.machineId} /> : null}
-              {dialog.page === "archived" ? <ArchivedPage /> : null}
             </div>
             {/* Last, so it paints over the body's top-right corner; no tooltip, like every close
                 button (owner, 2026-10-28). */}

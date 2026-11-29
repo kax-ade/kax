@@ -13,16 +13,14 @@ import { describeCombo } from "./SessionHeader.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { Tooltip } from "./ui/tooltip.js";
 import { useMachineRoster } from "./use-sidebar-tree.js";
-import { closeMachineSettingsDialog, useMachineSettingsDialog, type MachineSettingsRequest } from "./machine/machineSettingsDialogStore.js";
+import { closeMachineSettingsDialog, useMachineSettingsDialog } from "./machine/machineSettingsDialogStore.js";
 import {
-  closeWorkspaceDialog,
   closeWorkspacePageIf,
+  openArchived,
   openMachineSettings,
   openProjects,
   openWorkspacePage,
-  useWorkspaceDialog,
   useWorkspaceRoute,
-  type WorkspaceDialog,
 } from "./workspacePages/route.js";
 
 /**
@@ -30,34 +28,10 @@ import {
  * switcher names** (owner, 2026-10-19). Workspace settings is not a row: the switcher's menu is its
  * one entrance, so the sidebar does not offer a second door to it.
  */
-type DialogTarget = "archived" | "machineSettings";
+type NavTarget = "archived" | "machineSettings" | "projects";
 
 /** The machine a row acts on: the switcher's, as `useMachineRoster` resolves it. */
 type RowMachine = { machineId: string; name: string; known: boolean } | undefined;
-
-/**
- * Is this row's destination the one on screen?
- *
- * Machine settings is a dialog (owner, 2026-10-20), marked only while **the switcher's machine's**
- * dialog is open. Another machine's settings, opened from workspace settings or a project, is not this
- * row's: marking it would make the next press close that dialog instead of opening the one the row is
- * named for.
- */
-function isOpen(open: WorkspaceDialog | undefined, dialog: MachineSettingsRequest | undefined, target: DialogTarget, machine: RowMachine): boolean {
-  if (target === "machineSettings") return dialog !== undefined && dialog.machineId === machine?.machineId;
-  return open?.page === target;
-}
-
-/** A second press closes, as before. */
-function toggle(open: WorkspaceDialog | undefined, dialog: MachineSettingsRequest | undefined, target: DialogTarget, machine: RowMachine): void {
-  if (isOpen(open, dialog, target, machine)) {
-    if (target === "machineSettings") closeMachineSettingsDialog();
-    else closeWorkspaceDialog();
-  } else if (target === "machineSettings") {
-    // Refused with a reason before it gets here when there is no machine (`machineSettingsReason`).
-    if (machine !== undefined) openMachineSettings({ machineId: machine.machineId, machineName: machine.name, section: "general" });
-  } else openWorkspacePage(target);
-}
 
 /**
  * Why Machine settings cannot open, or `undefined` when it can: no machine in the roster, or a
@@ -69,7 +43,7 @@ function machineSettingsReason(machine: RowMachine, t: ReturnType<typeof useT>):
   return undefined;
 }
 
-const ROWS: { id: DialogTarget | "projects"; icon: LucideIcon; label: MessageKey }[] = [
+const ROWS: { id: NavTarget; icon: LucideIcon; label: MessageKey }[] = [
   { id: "projects", icon: Folder, label: "workspace.page.projectsTitle" },
   { id: "machineSettings", icon: Settings, label: "workspace.nav.machineSettings" },
   { id: "archived", icon: Archive, label: "workspace.nav.archived" },
@@ -106,7 +80,6 @@ export function navBlocked(contextKind: string | undefined, connection: Connecti
 
 export function WorkspaceNav() {
   const t = useT();
-  const open = useWorkspaceDialog();
   const route = useWorkspaceRoute();
   const dialog = useMachineSettingsDialog();
   const contextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
@@ -119,7 +92,9 @@ export function WorkspaceNav() {
     <nav aria-label={t("workspace.nav.regionAria")} className="grid gap-0.5 px-2 pb-2">
       <NewChatRow />
       {ROWS.map(({ id, icon: Icon, label }) => {
-        const current = id === "projects" ? route?.page === "projects" : isOpen(open, dialog, id, machine);
+        const current = id === "machineSettings"
+          ? dialog !== undefined && dialog.machineId === machine?.machineId
+          : route?.page === id;
         // The engine gate first; Machine settings also needs a machine to open.
         const refusal = id === "projects" ? undefined
           : blocked ? t("workspace.nav.needsEngine") : id === "machineSettings" ? machineSettingsReason(machine, t) : undefined;
@@ -146,13 +121,16 @@ export function WorkspaceNav() {
             onClick={(event) => {
               // `aria-disabled` stops nothing on its own.
               if (inert) return;
-              if (id === "projects") {
-                if (route?.page === "projects") closeWorkspacePageIf(route.nonce);
-                else {
-                  event.currentTarget.focus();
-                  openProjects();
-                }
-              } else toggle(open, dialog, id, machine);
+              if (id === "machineSettings") {
+                if (current) closeMachineSettingsDialog();
+                else if (machine !== undefined) openMachineSettings({ machineId: machine.machineId, machineName: machine.name, section: "general" });
+              } else if (route?.page === id) {
+                closeWorkspacePageIf(route.nonce);
+              } else {
+                event.currentTarget.focus();
+                if (id === "projects") openProjects();
+                else openArchived();
+              }
             }}
           >
             <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />

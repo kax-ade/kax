@@ -2949,6 +2949,37 @@ describe("a VCS failure the daemon reports on no session at all", () => {
     }]);
   });
 
+  it("reports a list denial as a read failure and keeps a pending add intact", async () => {
+    const { engine, controller, problems } = harness();
+    const pending = controller.addDaemonProject("local", "/work");
+    const reason = "Your account does not have access to list projects on this machine.";
+
+    engine.fire({
+      type: "session.event",
+      sessionId: "vcs",
+      seq: -1,
+      ts: "2026-06-15T09:30:00.000Z",
+      event: { kind: "error", data: { message: reason, operation: "project.list" } },
+    });
+    expect(problems).toEqual([{ what: "Could not list projects", detail: reason }]);
+
+    const sent = engine.sent.find((command) => command.type === "project.add");
+    engine.fire({ ...vcsError("The folder was removed"), ...(sent && "requestId" in sent ? { requestId: sent.requestId } : {}) });
+    await expect(pending).rejects.toThrow("The folder was removed");
+  });
+
+  it("reports a VCS error with no details instead of throwing", () => {
+    const { engine, problems } = harness();
+    engine.fire({
+      type: "session.event",
+      sessionId: "vcs",
+      seq: -1,
+      ts: "2026-06-15T09:30:00.000Z",
+      event: { kind: "error" },
+    });
+    expect(problems).toEqual([{ what: "A version-control action failed", detail: "the daemon gave no reason" }]);
+  });
+
   /**
    * #1382: the home directory refused as a project read as "a version-control action failed" --
    * neither the action nor the reason. A refusal correlated to an add says what was refused.
