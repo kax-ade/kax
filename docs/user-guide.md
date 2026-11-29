@@ -2118,11 +2118,11 @@ Use **Projects** in the sidebar to view or edit workspace projects. **New chat**
 to the front, replacing the workspace page or another New chat tab. A draft started from the sidebar's
 **New chat** button is not listed as a conversation until it is sent.
 
-In the draft, open **Project and folder**. Choose or add a project first, then choose or add
-a folder in that project on the selected machine. Cadre defaults the next new chat to the last
-project and folder it successfully started in for that workspace and machine. Canceling a draft
-doesn't change that default. The model control
-uses the same provider, model and effort picker as a running chat. Sending starts in the selected
+In the draft, use **Project** to choose or add a project. The **Folder** button appears once
+a project is selected and lets you choose or add a folder on the selected machine. Cadre defaults
+the next new chat to the last project and folder it successfully started in for that workspace
+and machine. Canceling a draft doesn't change that default. The model control uses the same
+provider, model and effort picker as a running chat. Sending starts in the selected
 folder without creating a Git branch or worktree.
 
 When nothing is open, the editor area shows this machine's page, which offers **Create
