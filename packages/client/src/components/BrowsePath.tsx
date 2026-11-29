@@ -25,6 +25,7 @@ function localBrowseMachine(state: SessionState): string | undefined {
 
 /** Desktop-native for this machine; keep the daemon-backed picker for remote and browser use. */
 export function BrowsePath(props: BrowsePathProps) {
+  const { onCancel } = props;
   const platform = usePlatform();
   const store = useStoreApi();
   // Snapshot the target when Browse opens. A roster update must not swap pickers mid-selection.
@@ -44,15 +45,15 @@ export function BrowsePath(props: BrowsePathProps) {
     && (!origin.native || localBrowseMachine(state) === origin.machineId);
   const valid = useSessionState(current);
   useEffect(() => {
-    if (!valid) props.onCancel();
-  }, [valid, props.onCancel]);
+    if (!valid) onCancel();
+  }, [valid, onCancel]);
   if (!valid) return null;
   const accept = (path: string) => {
     if (current(store.getState())) props.onSelect(path);
-    else props.onCancel();
+    else onCancel();
   };
   return origin.native
-    ? <NativePathDialog select={origin.select} onSelect={accept} onCancel={props.onCancel} />
+    ? <NativePathDialog select={origin.select} onSelect={accept} onCancel={onCancel} />
     : <PathPicker {...props} onSelect={accept} />;
 }
 
