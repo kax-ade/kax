@@ -2079,6 +2079,8 @@ under a workspace project, its path on that machine is registered on the relay, 
 people in the project can see where it lives (see [§6](#6-what-the-relay-can-see)).
 
 The sidebar's **Projects** section lists your conversations under the project each one belongs to.
+Select **Projects** beside **New chat** and **Machine settings** to see and edit all projects in
+the active workspace, including projects with no folders on any machine.
 To add a project, press the **+** beside the **Projects** heading. It is the one place a project is
 added from in the sidebar (it used to be an item in the machine menu at the top). The **New project**
 panel opens in the editor area, where a new chat opens, rather than in a dialog. Press **Escape** or
@@ -2088,6 +2090,11 @@ A project can have **several folders**. Type a path and press **Enter** or **Add
 also use **Browse…**, or click a folder that sessions have run in. Each folder goes into a list, and
 **×** removes one from the list. Nothing is created until you press **Create**. If a path is still
 in the field when you press **Create**, it is added too.
+
+On desktop, browsing for a file or folder on this computer opens the system picker (File Explorer
+on Windows or Finder on macOS) at the system's default location. Browsing another machine, or
+using Cadre from a browser, still uses Cadre's in-app picker. Picking a path does not bypass the
+daemon's access checks.
 
 - In the **local workspace**, a project's folders are all on one machine. The first folder in the
   list names the project, and the others are filed under it.

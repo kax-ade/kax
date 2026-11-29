@@ -411,10 +411,10 @@ test("one org project spanning two machines is one heading, one machine at a tim
   await expect(chats.getByText("Side quest")).toHaveCount(0);
 });
 
-test("the Projects heading opens every workspace project and its editor", async ({ page }) => {
+test("the Projects navigation button opens every workspace project and its editor", async ({ page }) => {
   await gotoScenario(page, "org-sidebar");
 
-  await page.getByRole("button", { name: "show all projects" }).click();
+  await page.getByRole("navigation", { name: "workspace", exact: true }).getByRole("button", { name: "Projects", exact: true }).click();
   const projects = page.getByTestId("projects-page");
   await expect(projects).toBeVisible();
   await expect(projects.getByRole("button", { name: "edit cadre" })).toBeVisible();

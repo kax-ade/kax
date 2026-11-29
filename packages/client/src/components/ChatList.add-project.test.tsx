@@ -12,6 +12,7 @@ import { PlatformProvider } from "../platform/context.js";
 import type { Platform } from "../platform/types.js";
 import { ChatList } from "./ChatList.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
+import { WorkspaceNav } from "./WorkspaceNav.js";
 import { WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
 import { resetWorkspacePage } from "./workspacePages/route.js";
 
@@ -116,6 +117,7 @@ function mount(store = createSessionStore(), controller = stubController(), head
     <PlatformProvider value={webPlatform}>
       <AppProvider value={{ store, controller }}>
         <MachineSwitcher />
+        <WorkspaceNav />
         <ChatList onOpenSession={vi.fn()} headingHost={headingHost} />
         <WorkspacePageHost />
       </AppProvider>
@@ -191,7 +193,7 @@ describe("the PROJECTS header", () => {
     store.getState().setMachines([{ machineId: "m-1", name: "Studio", capabilities: [], online: true, lastSeenAt: "" }]);
     mount(store);
 
-    await user.click(screen.getByRole("button", { name: "show all projects" }));
+    await user.click(screen.getByRole("button", { name: "Projects" }));
     const page = await screen.findByTestId("projects-page");
     expect(within(page).getByRole("button", { name: /^Cadre$/ })).toBeDefined();
     expect(within(page).getByRole("button", { name: /^Empty$/ })).toBeDefined();
@@ -207,21 +209,40 @@ describe("the PROJECTS header", () => {
     store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
     mount(store);
 
-    await user.click(screen.getByRole("button", { name: "show all projects" }));
+    await user.click(screen.getByRole("button", { name: "Projects" }));
     const page = await screen.findByTestId("projects-page");
     expect(within(page).getByRole("button", { name: /^cadre$/i })).toBeDefined();
   });
 
-  it("returns focus to the Projects heading when the page closes", async () => {
+  it("returns focus to the Projects navigation button when the page closes", async () => {
     const user = userEvent.setup();
     mount();
-    const heading = screen.getByRole("button", { name: "show all projects" });
+    const heading = screen.getByRole("button", { name: "Projects" });
 
     await user.click(heading);
     await screen.findByTestId("projects-page");
     await user.click(screen.getByTestId("workspace-page-close"));
 
     await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
+  it("does not show a project-specific empty message when only another machine has an unassigned chat", () => {
+    const store = createSessionStore();
+    localMachine(store);
+    store.getState().setConnection("connected");
+    store.getState().setMachines([
+      { machineId: "local", name: "This machine", capabilities: [], online: true, lastSeenAt: "" },
+      { machineId: "other", name: "Other machine", capabilities: [], online: true, lastSeenAt: "" },
+    ]);
+    store.getState().setActiveMachineId("local");
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [session("pathless", { machineId: "other", cwd: "" })],
+    });
+    mount(store);
+
+    expect(screen.queryByText("No sessions in this project")).toBeNull();
+    expect(screen.getByText(/No projects yet/)).toBeDefined();
   });
 
   /*

@@ -21,7 +21,7 @@ import { FOCUS_RING } from "../ui/focus.js";
 import { versionFor, type MachineProvidersSnapshot } from "../../store/controller.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { MachineAccessNotice } from "./MachineAccessNotice.js";
-import { PathPicker } from "../PathPicker.js";
+import { BrowsePath } from "../BrowsePath.js";
 import { Trans } from "react-i18next";
 import { useLocalDaemonControls } from "../../daemon/context.js";
 import type { LocalDaemonControls } from "../../daemon/useLocalDaemon.js";
@@ -1227,12 +1227,11 @@ export function executableStillChecking(executable: ProviderExecutable | undefin
  * The same radio list the auth modes use, so the two choices on this page read as one kind of thing:
  *
  * - **Auto-detect** searches `PATH`, and ignores `CADRE_*_PATH` — choosing it means *search*;
- * - **Path** launches one file, typed or chosen with {@link PathPicker};
+ * - **Path** launches one file, typed or chosen with {@link BrowsePath};
  * - **Environment variable** launches what the daemon's `CADRE_*_PATH` names, and only that.
  *
- * `PathPicker` rather than a native dialog because it browses **the machine being configured**,
- * over the protocol. A native dialog would browse the computer this window runs on, which for a
- * machine reached over the relay is the wrong filesystem entirely.
+ * The picker browses **the machine being configured**, using the native dialog only for paths
+ * on the desktop's own machine.
  *
  * # What it says about what was found
  *
@@ -1407,7 +1406,7 @@ function ExecutableSection({
       {installError ? <p role="alert" className="text-xs text-destructive">{installError}</p> : null}
 
       {browsing ? (
-        <PathPicker
+        <BrowsePath
           machineId={machineId}
           machineName={machineName}
           select="file"

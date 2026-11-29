@@ -71,7 +71,7 @@ function mountWith(withMachine: boolean, connection: ConnectionState = "connecte
 const page = () => screen.getByTestId("page").textContent;
 
 describe("WorkspaceNav", () => {
-  it("offers New chat, then exactly the three places, in reading order", () => {
+  it("offers New chat, Projects, Machine settings and Archived in reading order", () => {
     mount();
     const nav = screen.getByLabelText("workspace");
     // New chat first: it is the one row that *starts* something rather than going somewhere, and it
@@ -83,6 +83,7 @@ describe("WorkspaceNav", () => {
     // machine switcher (owner, 2026-10-28).
     expect([...nav.querySelectorAll("button")].map((row) => row.getAttribute("aria-label") ?? row.textContent)).toEqual([
       "new chat on Studio",
+      "Projects",
       "Machine settings",
       "Archived",
     ]);

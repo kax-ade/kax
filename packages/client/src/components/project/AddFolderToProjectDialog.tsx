@@ -8,7 +8,7 @@ import { normalizePath } from "../machine-overview.js";
 import { useMachineWritable } from "../MachinePermissionIcon.js";
 import { DetectedFoldersDialog } from "../machine/DetectedFoldersDialog.js";
 import { MoveFolderConfirm } from "../MoveFolderConfirm.js";
-import { PathPicker } from "../PathPicker.js";
+import { BrowsePath } from "../BrowsePath.js";
 import { Button } from "../ui/button.js";
 import { useChatListModel } from "../use-chat-list.js";
 import type { ProjectEntry } from "../session-list.js";
@@ -50,7 +50,7 @@ export function useOpenAddFolder(): ((target: AddFolderTarget) => void) | undefi
  * workspace does by filing a checkout under an org project.
  *
  * Built from the pieces machine settings already uses for the same act, not beside them: the
- * detected-folders list with its filter, sort and grouping; the machine's own `PathPicker` for
+ * detected-folders list with its filter, sort and grouping; `BrowsePath` for
  * Browse; `MoveFolderConfirm` for taking a folder from a project that keeps others; and `addFolder`,
  * which is where the one-folder-one-project rule is applied for every surface that adds a folder.
  *
@@ -163,7 +163,7 @@ export function AddFolderToProjectDialog({
         onClose={onClose}
       />
       {browseOpen ? (
-        <PathPicker
+        <BrowsePath
           machineId={machineId}
           machineName={machineName}
           select="directory"
