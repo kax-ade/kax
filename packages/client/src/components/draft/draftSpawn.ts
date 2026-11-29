@@ -137,7 +137,7 @@ export function draftTarget(
   project: ProjectInfo | undefined,
   runIn: string | undefined,
 ): SpawnTargetMsg {
-  if (project === undefined || project.vcs.capabilities.isolation === "none") {
+  if (runIn === "project" || project === undefined || project.vcs.capabilities.isolation === "none") {
     return { kind: "project", projectId };
   }
   if (runIn === undefined || runIn === "worktree.new") {
@@ -278,13 +278,14 @@ export async function sendDraft(params: {
   model: string;
   runIn: string;
   orgProject: OrgProjectNode | undefined;
+  effort?: string | undefined;
   /** The first message, or nothing when the line was a CADRE command (`firstIntent` carries it). */
   text: string | undefined;
   /** A `/goal` or `/loop` typed in the draft, run once the session exists. See `controller.ts`. */
   firstIntent?: FirstIntent;
   controller: DraftSpawnController;
 }): Promise<void> {
-  const { machineId, draft, folder, model, runIn, orgProject, text, firstIntent, controller } = params;
+  const { machineId, draft, folder, model, runIn, orgProject, text, firstIntent, effort, controller } = params;
   if (draft.vendor === undefined) return;
   /**
    * **The folder's own checkout outranks the active project**, which is the reverse of the order
@@ -333,7 +334,7 @@ export async function sendDraft(params: {
   // convenient: this is the human draft composer, so there is no plugin to name. A plugin that ever
   // starts a chat supplies one through the same field — see `FirstMessage` in `store/controller.ts`
   // (#1110). `text` is `""` on the command arm, which is already excluded by the branch.
-  if (firstIntent === undefined) controller.spawnTo(target, draft.vendor, args, machineId, { text: text ?? "" });
+  if (firstIntent === undefined) controller.spawnTo(target, draft.vendor, args, machineId, { text: text ?? "", ...(effort === undefined ? {} : { effort }) });
   else controller.spawnTo(target, draft.vendor, args, machineId, undefined, firstIntent);
 }
 

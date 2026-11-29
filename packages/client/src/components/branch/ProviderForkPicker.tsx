@@ -17,7 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 
 export interface ProviderForkControls {
   available: boolean;
-  options: readonly { vendor: Vendor; disabled: boolean }[];
+  options: readonly { vendor: Vendor; disabled: boolean; description?: string }[];
   profiles?: readonly { id: string; name: string; baseUrl?: string; hasToken?: boolean }[];
   selectedProfileId?: string;
   select: (vendor: Vendor, model?: string) => void;

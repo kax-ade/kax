@@ -46,14 +46,14 @@ export function setDraftSurface(next: DraftSurface | undefined): () => void {
  * Rejections are reported rather than swallowed, for the reason `AppShell` reports the same class of
  * failure: the reader pressed `+`, no tab appeared, and nothing else on screen would say why.
  */
-export async function openDraftPane(machineId: string): Promise<void> {
+export async function openDraftPane(machineId: string, options: { replace?: boolean } = {}): Promise<void> {
   try {
     if (surface) {
       await surface.open(machineId);
       return;
     }
-    const { openSessionEditor } = await import("./panes.js");
-    await openSessionEditor(draftPaneId(machineId));
+    const { initSessionPanes } = await import("./panes.js");
+    await (await initSessionPanes()).openSession(draftPaneId(machineId), undefined, options.replace);
   } catch (error) {
     reportWorkbenchProblem("Could not open the new chat", error);
   }

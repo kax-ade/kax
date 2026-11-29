@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 import { test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
+import { openDraftModels } from "./_newChat.js";
 
 /**
  * **What `Default` means, in a real browser** — the half the component suite cannot answer.
@@ -16,7 +17,7 @@ import { gotoScenario } from "./_ready";
 
 /** Open the composer's model menu and return the `default` row. */
 async function openModelMenu(page: import("@playwright/test").Page) {
-  await page.getByRole("combobox", { name: "model" }).click();
+  await openDraftModels(page);
   const row = page.getByRole("option", { name: /^Default/ });
   await expect(row).toBeVisible();
   return row;
@@ -50,7 +51,7 @@ test("the model menu says what Default resolves to, in the vendor's own words", 
 
   // The reported defect: nobody has touched the model control, and it reads `Default` rather than a
   // placeholder — with Send live behind it rather than a "Choose a model." line.
-  await expect(page.getByRole("combobox", { name: "model" })).toContainText("Default");
+  await expect(page.getByTestId("composer-model")).toContainText("Default");
   await expect(page.getByText("Choose a model.")).toHaveCount(0);
 
   await openModelMenu(page);

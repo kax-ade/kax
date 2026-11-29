@@ -599,8 +599,8 @@ export function AppShell() {
             In `workbench` mode the tab is still open and this is a focus, which is what should
             happen there too.
           */
-          const active = store.getState().activeSessionId;
-          if (active !== undefined) {
+          const { activeSessionId: active, activeDraftMachineId: nextDraft } = store.getState();
+          if (active !== undefined && nextDraft === undefined) {
             void openSessionEditor(active).catch((error: unknown) => {
               reportWorkbenchProblem("Could not reopen the chat", error);
             });

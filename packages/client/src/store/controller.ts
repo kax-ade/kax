@@ -395,6 +395,8 @@ export type FirstIntent =
  */
 export interface FirstMessage {
   text: string;
+  /** Reasoning effort explicitly chosen in the draft composer. */
+  effort?: string;
   /**
    * The plugin that asked for this turn, when one did — see `SessionInput.pluginOrigin`.
    *
@@ -6141,6 +6143,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // The same funnel every other send goes through, so a plugin-started chat's first turn is
           // attributed exactly as a plugin's later one is — and a human draft, which is every caller
           // today, passes no origin and is unaffected. See `FirstMessage` (#1110).
+          if (first.effort !== undefined) store.getState().setEffort(event.summary.vendor, event.sessionId, first.effort);
           sendInput(event.sessionId, first.text, [], first.pluginOrigin);
           if (first.machineId !== undefined) store.getState().discardDraft(first.machineId);
         }

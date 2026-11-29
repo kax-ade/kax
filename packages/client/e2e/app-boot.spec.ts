@@ -334,7 +334,7 @@ test("the real entry shows the daemon's conversations, and opens one", async ({ 
  * The wash is asserted as a class because that is what the mirror produces; `styles.test.ts` is what
  * proves the class compiles to a real declaration.
  */
-test("a new chat highlights its own row, and closing it unfilled throws it away", async ({ page }) => {
+test("a generic new chat stays out of the sidebar, and closing it returns to the previous chat", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (err) => pageErrors.push(String(err)));
 
@@ -350,10 +350,8 @@ test("a new chat highlights its own row, and closing it unfilled throws it away"
 
   await newChatOnAnyMachine(page);
   const draftRow = chats.getByRole("button", { name: /^open the new chat on / });
-  await expect(draftRow).toBeVisible({ timeout: 15_000 });
-
-  // The editor area shows the draft, so the draft's row is the lit one and the session's is not.
-  await expect(draftRow.locator("xpath=ancestor::li[1]")).toHaveClass(/bg-row-selected/);
+  await expect(page.getByRole("textbox", { name: "message", exact: true })).toBeVisible();
+  await expect(draftRow).toHaveCount(0);
   await expect(session.locator("xpath=ancestor::li[1]")).not.toHaveClass(/bg-row-selected/);
 
   /*
@@ -415,7 +413,8 @@ test("clicking the chat you came from puts it back, and throws the unsent draft 
   // The draft replaces it, because buddy mode's left group holds exactly one session editor.
   await newChatOnAnyMachine(page);
   const draftRow = chats.getByRole("button", { name: /^open the new chat on / });
-  await expect(draftRow).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("textbox", { name: "message", exact: true })).toBeVisible();
+  await expect(draftRow).toHaveCount(0);
   await expect(pane).toHaveCount(0);
 
   /*

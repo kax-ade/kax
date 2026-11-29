@@ -839,7 +839,7 @@ function indexOrg(
  * knows and no vcs information at all. Deduped by normalized path, keeping whichever side resolved
  * the daemon project: that record is what the "Run in" control reads its capabilities from.
  */
-function candidatePaths(entry: ProjectEntry, daemonProjects: Map<string, ProjectInfo>): Map<string, SpawnPathOption[]> {
+export function candidatePaths(entry: ProjectEntry, daemonProjects: ReadonlyMap<string, ProjectInfo>): Map<string, SpawnPathOption[]> {
   const byMachine = new Map<string, Map<string, SpawnPathOption>>();
 
   function add(machineId: string, option: SpawnPathOption): void {

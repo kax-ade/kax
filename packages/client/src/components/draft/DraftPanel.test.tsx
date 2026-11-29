@@ -1,6 +1,6 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineInfo, ProjectInfo, SlashCommand } from "@cadre/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
@@ -96,15 +96,30 @@ function setup(options: { projects?: ProjectInfo[]; controller?: Controller; mac
   return { store, controller };
 }
 
-/**
- * Pick an option out of a Radix select.
- *
- * Scoped to `role="option"` rather than to any matching text, because the trigger displays the
- * current value: now that a draft opens *already in a folder*, `findByText` matched both the trigger
- * and the menu entry and every one of these calls became ambiguous. Asking for the option is also
- * what the reader does.
- */
 async function choose(user: ReturnType<typeof userEvent.setup>, control: RegExp, option: string | RegExp) {
+  if (control.test("folder")) {
+    await user.click(screen.getByRole("button", { name: "folder" }));
+    const project = typeof option === "string" ? option.split("/").at(-1) : undefined;
+    if (project !== undefined) await user.click(await screen.findByRole("button", { name: project }));
+    await user.click(await screen.findByRole("button", { name: option }));
+    return;
+  }
+  if (control.test("provider") || control.test("model")) {
+    await user.click(screen.getByTestId("composer-model"));
+    const picker = await screen.findByRole("dialog");
+    const models = picker.querySelector<HTMLButtonElement>(".effort-panel button[title]");
+    if (models !== null) await user.click(models);
+    if (control.test("provider")) {
+      await user.click(within(picker).getByRole("button", { name: new RegExp(`^${String(option)}$`, "i") }));
+      const choices = await within(picker).findAllByRole("option");
+      await user.click(choices.find((row) => row.getAttribute("data-value") === "default") ?? choices[0]!);
+      return;
+    }
+    const choices = await within(picker).findAllByRole("option");
+    const row = option === "Default" ? choices.find((row) => row.getAttribute("data-value") === "default") : undefined;
+    await user.click(row ?? await within(picker).findByRole("option", { name: option }));
+    return;
+  }
   await user.click(screen.getByRole("combobox", { name: control }));
   await user.click(await screen.findByRole("option", { name: option }));
 }
@@ -112,7 +127,11 @@ async function choose(user: ReturnType<typeof userEvent.setup>, control: RegExp,
 const send = () => screen.getByLabelText("start chat") as HTMLButtonElement;
 const message = () => screen.getByLabelText("message") as HTMLTextAreaElement;
 
-beforeEach(() => localStorage.clear());
+beforeEach(() => {
+  localStorage.clear();
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+});
+afterEach(() => { vi.unstubAllGlobals(); });
 
 it("does not add a context switch or suffix when starting a native-1M model", async () => {
   const user = userEvent.setup();
@@ -128,7 +147,7 @@ it("does not add a context switch or suffix when starting a native-1M model", as
   await user.type(message(), "continue");
   await user.click(send());
   expect(controller.spawnTo).toHaveBeenCalledWith(
-    { kind: "worktree.new", projectId: "p-1", base: "main" },
+    { kind: "project", projectId: "p-1" },
     "claude", { model: "claude-opus-5-5" }, "m-1", { text: "continue" },
   );
 });
@@ -230,8 +249,7 @@ describe("the strip gates Send", () => {
     expect(message().getAttribute("aria-describedby")).toBeNull();
   });
 
-  /** The fourth control exists only for a folder whose VCS can isolate (D9). */
-  it("offers the worktree control only for a folder that can hold one", async () => {
+  it("switches from project to folder without offering branch creation", async () => {
     const user = userEvent.setup();
     setup({ projects: [PROJECT, NOTES] });
 
@@ -239,7 +257,8 @@ describe("the strip gates Send", () => {
     expect(screen.queryByLabelText(/run in/i)).toBeNull();
 
     await choose(user, /folder/i, "C:/work/cadre");
-    expect(screen.getByLabelText(/run in/i)).toBeDefined();
+    expect(screen.queryByLabelText(/run in/i)).toBeNull();
+    expect(screen.queryByText(/new branch from/i)).toBeNull();
   });
 
   /**
@@ -279,7 +298,7 @@ describe("send", () => {
     await user.click(send());
 
     expect(controller.spawnTo).toHaveBeenCalledWith(
-      { kind: "worktree.new", projectId: "p-1", base: "main" },
+      { kind: "project", projectId: "p-1" },
       "claude",
       {},
       "m-1",
@@ -311,7 +330,7 @@ describe("send", () => {
     await user.click(send());
 
     expect(controller.spawnTo).toHaveBeenCalledWith(
-      { kind: "worktree.new", projectId: "p-1", base: "main" },
+      { kind: "project", projectId: "p-1" },
       "claude",
       { permissionMode: "bypass" },
       "m-1",
@@ -617,10 +636,10 @@ describe("a folder on another machine", () => {
       </AppProvider>,
     );
 
-    await user.click(screen.getByRole("combobox", { name: /folder/i }));
+    await user.click(screen.getByRole("button", { name: "folder" }));
 
-    expect(await screen.findByRole("option", { name: "C:/work/cadre" })).toBeDefined();
-    expect(screen.queryByRole("option", { name: "D:/laptop/notes" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "C:/work/cadre" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "D:/laptop/notes" })).toBeNull();
     // The heading too: a machine named in this menu is a machine the reader can send work to.
     expect(screen.queryByText("Laptop")).toBeNull();
     // And nothing was moved anywhere by the roster merely holding a second machine.
@@ -727,14 +746,11 @@ describe("attachments", () => {
    * `disabled` button leaves the tab order, taking the only explanation of why it is dead with it -
    * reachable by hovering a pointer and by nothing else.
    */
-  it("is dead for a worktree the spawn has not cut yet, and says which way out there is", () => {
+  it("can attach in a git project without waiting for a new worktree", () => {
     withWorktrees({ path: PROJECT.path, vendor: "claude", model: "default", runIn: "worktree.new" });
 
     expect(clip().disabled).toBe(false);
-    expect(clip().getAttribute("aria-disabled")).toBe("true");
-    expect(clip().title).toMatch(/Pick an existing one under .run in. to attach/);
-    const described = document.getElementById(clip().getAttribute("aria-describedby") ?? "");
-    expect(described?.textContent).toMatch(/Pick an existing one under .run in. to attach/);
+    expect(clip().getAttribute("aria-disabled")).toBeNull();
   });
 
   it("is live for one that exists, because that directory is on disk now", () => {
@@ -766,7 +782,7 @@ describe("attachments", () => {
       document.querySelector("input[type=file]") as HTMLInputElement,
       new File(["hello"], "notes.txt", { type: "text/plain" }),
     );
-    act(() => store.getState().setDraft("m-1", { runIn: "worktree.new" }));
+    act(() => store.getState().setDraft("m-1", { path: "C:/removed" }));
 
     expect(screen.getByLabelText("attachments").textContent).toContain("notes.txt");
     expect(send().disabled).toBe(true);
@@ -777,7 +793,7 @@ describe("attachments", () => {
       .split(" ")
       .map((id) => document.getElementById(id)?.textContent ?? "")
       .join(" ");
-    expect(line).toMatch(/A new worktree does not exist until the chat starts/);
+    expect(line).toMatch(/folder/i);
 
     await user.click(send());
     expect(controller.spawnTo).not.toHaveBeenCalled();
@@ -789,7 +805,7 @@ describe("attachments", () => {
    * carries - `session.input` is a bare string on the wire, so there is nowhere else to put it.
    * Written into the worktree the chat will actually run in, not into the project root.
    */
-  it("writes the file into the run-in worktree and names it in the first message", async () => {
+  it("writes the file into the selected folder and names it in the first message", async () => {
     const user = userEvent.setup();
     const writeFile = vi.fn(async () => {});
     const { controller } = withWorktrees(
@@ -811,7 +827,7 @@ describe("attachments", () => {
     const written = writeFile.mock.calls.map((call) => (call as unknown as string[])[1]);
     expect(written.some((path) => path.endsWith("/.gitignore"))).toBe(true);
     const staged = written.find((path) => path.includes("notes")) as string;
-    expect(staged.startsWith("C:/work/cadre-side/.cadre/attachments/")).toBe(true);
+    expect(staged.startsWith("C:/work/cadre/.cadre/attachments/")).toBe(true);
 
     const message = (controller.spawnTo as unknown as ReturnType<typeof vi.fn>).mock.calls[0]?.[4] as { text: string };
     expect(message.text.split("\n")[0]).toBe("look at this");

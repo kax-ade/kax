@@ -1,6 +1,7 @@
 import { expect } from "@playwright/test";
 import { test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
+import { openDraftModels } from "./_newChat.js";
 
 /**
  * **Claude unavailable is said, not hidden** (#1366).
@@ -17,20 +18,18 @@ const REASON = "the Claude host script was not found (claude-host/host.mjs)";
 
 test("the new-chat provider menu names Claude unavailable, with the daemon's reason and a way to fix it", async ({ page }) => {
   await gotoScenario(page, "spawn-draft-claude-host-missing");
-  await page.getByRole("combobox", { name: "provider" }).click();
+  await openDraftModels(page);
 
-  const claude = page.getByRole("option", { name: /claude/ });
+  const claude = page.getByRole("button", { name: "Claude", exact: true });
   await expect(claude).toBeVisible();
-  await expect(claude).toHaveAttribute("data-disabled", "");
-  await expect(claude).toContainText("Claude unavailable");
-  await expect(claude).toContainText(REASON);
-  await expect(claude).toContainText("Reinstall Gear Cadre");
+  await expect(claude).toBeDisabled();
+  await expect(page.getByText(REASON, { exact: false })).toBeVisible();
   // Announced, not only painted: a screen reader must hear why the disabled row is refused.
   await expect(claude).toHaveAccessibleDescription(/Claude unavailable.*Claude host script was not found/);
   // The way out: the page that can explain and fix it, from the menu that refused.
-  await expect(page.getByRole("option", { name: "Configure providers…" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Configure providers…" })).toBeVisible();
   // Codex is still offered: the refusal is about Claude alone.
-  await expect(page.getByRole("option", { name: /^codex/ })).not.toHaveAttribute("data-disabled", "");
+  await expect(page.getByRole("button", { name: "Codex", exact: true })).toBeEnabled();
 });
 
 test("the Claude providers page says Claude is unavailable at the top, in the daemon's words", async ({ page }) => {

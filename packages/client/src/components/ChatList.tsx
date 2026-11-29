@@ -24,7 +24,7 @@ import { SessionGroup } from "./SessionGroup.js";
 import { AddFolderHost } from "./project/AddFolderToProjectDialog.js";
 import { useAddProjectTarget } from "./project/addProjectTarget.js";
 import { PinnedPluginBand } from "./PinnedPluginBand.js";
-import { openNewProject, openWorkspacePage } from "./workspacePages/route.js";
+import { closeWorkspacePage, openNewProject, openWorkspacePage } from "./workspacePages/route.js";
 import { useClock } from "../hooks/useClock.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 import { EYEBROW } from "./ui/typography.js";
@@ -129,11 +129,12 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
     selection memory -- so the two are resolved here instead: a live draft marker wins, and the
     session rows go quiet behind it.
   */
+  const listedDraft = machine === undefined ? undefined : drafts[machine.machineId];
   const draftIsListed =
     machine !== undefined
     && activeDraftMachineId === machine.machineId
-    && drafts[machine.machineId] !== undefined;
-  const highlight = draftIsListed ? undefined : activeSessionId;
+    && listedDraft?.sourceProjectKey !== undefined;
+  const highlight = activeDraftMachineId === undefined ? activeSessionId : undefined;
 
   /**
    * One row, wherever it is drawn.
@@ -233,7 +234,8 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
             this machine by construction and it is not a conversation yet, so it does not compete for
             a position in an activity-ordered list. It belongs to the machine rather than to any one
             project, which is why it is not inside a group. */}
-        {machine !== undefined && drafts[machine.machineId] !== undefined ? (
+        {machine !== undefined && listedDraft?.sourceProjectKey !== undefined
+          && entries.some((entry) => entry.key === listedDraft.sourceProjectKey) ? (
           <ul>
             <DraftRow machineId={machine.machineId} machineName={machine.name} active={draftIsListed} />
           </ul>
@@ -253,7 +255,7 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
               ? t("session.chatList.connecting")
               : t("session.chatList.disconnected")}
           </p>
-        ) : entries.every((entry) => entry.kind === "none") ? (
+        ) : heading && noProjects ? (
           <p className="px-2 py-3 text-xs text-muted-foreground">
             {t("session.chatList.noProjects")}
           </p>
@@ -442,7 +444,10 @@ function DraftRow({
         aria-label={t("spawn.draft.rowAria", { machine: machineName, title })}
         aria-current={active ? "page" : undefined}
         className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2 text-left ${FOCUS_RING_ROW}`}
-        onClick={() => void openDraftPane(machineId)}
+        onClick={() => {
+          closeWorkspacePage();
+          void openDraftPane(machineId);
+        }}
       >
         {/* The one icon left in the list, and with the italics the only mark that says this row is
             not a conversation yet. Session rows carry no icon of their own any more - a vendor badge

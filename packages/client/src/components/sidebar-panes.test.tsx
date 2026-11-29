@@ -1322,7 +1322,7 @@ describe("chat list highlighting", () => {
   it("lights the draft whose pane is open", () => {
     const store = createSessionStore();
     seed(store);
-    store.getState().setDraft("m-1", { text: "unsent" });
+    store.getState().setDraft("m-1", { text: "unsent", sourceProjectKey: "p-1" });
     store.getState().setActiveDraft("m-1");
     renderSidebar(store);
 
@@ -1340,7 +1340,7 @@ describe("chat list highlighting", () => {
     const store = createSessionStore();
     seed(store);
     store.getState().setActiveSession("s-1");
-    store.getState().setDraft("m-1", { text: "unsent" });
+    store.getState().setDraft("m-1", { text: "unsent", sourceProjectKey: "p-1" });
     store.getState().setActiveDraft("m-1");
     renderSidebar(store);
 
@@ -1353,7 +1353,7 @@ describe("chat list highlighting", () => {
     const store = createSessionStore();
     seed(store);
     store.getState().setActiveSession("s-1");
-    store.getState().setDraft("m-1", { text: "unsent" });
+    store.getState().setDraft("m-1", { text: "unsent", sourceProjectKey: "p-1" });
     renderSidebar(store);
 
     expect(washOf(/unsent/)).not.toContain(ACTIVE);
@@ -1367,17 +1367,19 @@ describe("chat list highlighting", () => {
    * switcher is pointed at, since the list draws exactly one. Neither case may put every light out:
    * "nothing is selected" is a statement, and it would be a false one.
    */
-  it("keeps the session lit when the marker names a draft with no row", () => {
+  it("does not list a generic draft or highlight the old session", () => {
     const store = createSessionStore();
     seed(store);
     store.getState().setActiveSession("s-1");
+    store.getState().setDraft("m-1", { text: "generic unsent", path: cadreProject.path });
     store.getState().setActiveDraft("m-1");
     renderSidebar(store);
 
-    expect(washOf(/open session Fix the transport race/)).toContain(ACTIVE);
+    expect(screen.queryByLabelText(/generic unsent/)).toBeNull();
+    expect(washOf(/open session Fix the transport race/)).not.toContain(ACTIVE);
   });
 
-  it("keeps the session lit when the marker names a machine that is not listed", () => {
+  it("does not highlight the old session when the open draft is on another machine", () => {
     const store = createSessionStore();
     seed(store);
     store.getState().setActiveSession("s-1");
@@ -1386,7 +1388,7 @@ describe("chat list highlighting", () => {
     renderSidebar(store);
 
     expect(screen.queryByLabelText(/on a machine the sidebar is not pointed at/)).toBeNull();
-    expect(washOf(/open session Fix the transport race/)).toContain(ACTIVE);
+    expect(washOf(/open session Fix the transport race/)).not.toContain(ACTIVE);
   });
 });
 
