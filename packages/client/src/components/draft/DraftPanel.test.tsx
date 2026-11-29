@@ -5,7 +5,9 @@ import type { MachineInfo, ProjectInfo, SlashCommand } from "@cadre/protocol";
 import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { MAX_DRAFT_TEXT } from "../../store/drafts.js";
+import { draftLocationKey } from "../../store/draftLocations.js";
 import { createSessionStore } from "../../store/store.js";
+import { getWorkspaceRoute, resetWorkspacePage } from "../workspacePages/route.js";
 import { DraftPanel } from "./DraftPanel.js";
 
 /**
@@ -25,6 +27,7 @@ const STUDIO: MachineInfo = {
   machineId: "m-1", name: "Studio", online: true,
   capabilities: ["claude", "codex"], lastSeenAt: "2026-06-15T09:00:00.000Z",
 };
+const locationKey = draftLocationKey({ contextId: "local" }, "m-1");
 
 const PROJECT: ProjectInfo = {
   projectId: "p-1",
@@ -98,7 +101,7 @@ function setup(options: { projects?: ProjectInfo[]; controller?: Controller; mac
 
 async function choose(user: ReturnType<typeof userEvent.setup>, control: RegExp, option: string | RegExp) {
   if (control.test("folder")) {
-    await user.click(screen.getByRole("button", { name: "folder" }));
+    await user.click(screen.getByRole("button", { name: "Project and folder" }));
     const project = typeof option === "string" ? option.split("/").at(-1) : undefined;
     if (project !== undefined) await user.click(await screen.findByRole("button", { name: project }));
     await user.click(await screen.findByRole("button", { name: option }));
@@ -129,6 +132,7 @@ const message = () => screen.getByLabelText("message") as HTMLTextAreaElement;
 
 beforeEach(() => {
   localStorage.clear();
+  resetWorkspacePage();
   vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
 });
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -149,6 +153,7 @@ it("does not add a context switch or suffix when starting a native-1M model", as
   expect(controller.spawnTo).toHaveBeenCalledWith(
     { kind: "project", projectId: "p-1" },
     "claude", { model: "claude-opus-5-5" }, "m-1", { text: "continue" },
+    undefined, { key: locationKey, location: { projectKey: PROJECT.projectId, path: PROJECT.path } },
   );
 });
 
@@ -188,7 +193,8 @@ describe("the strip gates Send", () => {
     const store = createSessionStore();
     store.getState().setMachines([STUDIO]);
     store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT, NOTES] });
-    store.getState().setDraft("m-1", { path: NOTES.path });
+    store.getState().rememberChatLocation(locationKey, { projectKey: NOTES.projectId, path: NOTES.path });
+    store.getState().setDraft("m-1", { projectKey: PROJECT.projectId, path: PROJECT.path });
     store.getState().discardDraft("m-1");
 
     render(
@@ -198,6 +204,19 @@ describe("the strip gates Send", () => {
     );
 
     expect(screen.getByLabelText(/folder/i).textContent).toContain(NOTES.path);
+    expect(screen.getByLabelText(/folder/i).textContent).toContain(NOTES.name);
+  });
+
+  it("does not use a legacy folder choice that may have come from an unsent draft", () => {
+    const original = localStorage.getItem("cadre.settings");
+    try {
+      localStorage.setItem("cadre.settings", JSON.stringify({ lastFolders: { "m-1": NOTES.path } }));
+      setup({ projects: [PROJECT, NOTES] });
+      expect(screen.getByRole("button", { name: "Project and folder" }).textContent).toContain(PROJECT.path);
+    } finally {
+      if (original === null) localStorage.removeItem("cadre.settings");
+      else localStorage.setItem("cadre.settings", original);
+    }
   });
 
   /** A folder the machine no longer registers cannot be resolved, so it must not be applied. */
@@ -205,8 +224,7 @@ describe("the strip gates Send", () => {
     const store = createSessionStore();
     store.getState().setMachines([STUDIO]);
     store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT] });
-    store.getState().setDraft("m-1", { path: "C:/work/unregistered-since" });
-    store.getState().discardDraft("m-1");
+    store.getState().rememberChatLocation(locationKey, { projectKey: NOTES.projectId, path: "C:/work/unregistered-since" });
 
     render(
       <AppProvider value={{ store, controller: stubController() }}>
@@ -307,6 +325,7 @@ describe("send", () => {
       // somewhere to put its attribution, which is why the field is asserted rather than the
       // argument count (#1110).
       { text: "port the shell subsystem" },
+      undefined, { key: locationKey, location: { projectKey: PROJECT.projectId, path: PROJECT.path } },
     );
   });
 
@@ -335,6 +354,7 @@ describe("send", () => {
       { permissionMode: "bypass" },
       "m-1",
       { text: "just do it" },
+      undefined, { key: locationKey, location: { projectKey: PROJECT.projectId, path: PROJECT.path } },
     );
   });
 
@@ -395,6 +415,7 @@ describe("send", () => {
     await user.type(message(), "{Enter}");
     expect(controller.spawnTo).toHaveBeenCalledWith(
       expect.anything(), "claude", {}, "m-1", { text: "first\nsecond" },
+      undefined, { key: locationKey, location: { projectKey: PROJECT.projectId, path: PROJECT.path } },
     );
   });
 
@@ -636,7 +657,9 @@ describe("a folder on another machine", () => {
       </AppProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: "folder" }));
+    await user.click(screen.getByRole("button", { name: "Project and folder" }));
+    expect(screen.queryByRole("button", { name: "C:/work/cadre" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "cadre" }));
 
     expect(await screen.findByRole("button", { name: "C:/work/cadre" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "D:/laptop/notes" })).toBeNull();
@@ -645,6 +668,28 @@ describe("a folder on another machine", () => {
     // And nothing was moved anywhere by the roster merely holding a second machine.
     expect(store.getState().drafts["m-2"]).toBeUndefined();
   });
+});
+
+it("offers Add project at the first step, then opens the new project's folder step", async () => {
+  const user = userEvent.setup();
+  const { store } = setup();
+  await user.type(message(), "keep the draft");
+  await user.click(screen.getByRole("button", { name: "Project and folder" }));
+  await user.click(screen.getByRole("button", { name: "Add project" }));
+  const route = getWorkspaceRoute();
+  expect(route?.page).toBe("newProject");
+  if (route?.page !== "newProject") return;
+  expect(route.fromDraft?.machineId).toBe("m-1");
+  act(() => {
+    store.getState().applyEvent({ type: "project.lifecycle", change: "added", project: NOTES });
+    resetWorkspacePage();
+    route.fromDraft?.onCreated(NOTES.projectId);
+  });
+  expect(message().value).toBe("keep the draft");
+  expect(screen.getByRole("group", { name: "Choose folder" })).toBeDefined();
+  expect(screen.getByRole("button", { name: NOTES.path })).toBeDefined();
+  expect(screen.queryByRole("button", { name: PROJECT.path })).toBeNull();
+  expect(screen.getByRole("button", { name: "Add folder…" })).toBeDefined();
 });
 
 /**

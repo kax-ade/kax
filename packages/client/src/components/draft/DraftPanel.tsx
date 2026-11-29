@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { SendHorizontal } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { useController, useSessionState } from "../../react/context.js";
+import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import {
@@ -10,7 +10,7 @@ import {
   COMPOSER_SEND,
   COMPOSER_TOOLBAR,
 } from "../composer-chrome.js";
-import { openMachineSettings } from "../workspacePages/route.js";
+import { openMachineSettings, openNewProject } from "../workspacePages/route.js";
 import { vendorAvailability, VendorUnavailableNote } from "../SpawnModeChoice.js";
 import { COMPOSER_FOCUS_ATTR } from "../transcript/Transcript.js";
 import { SlashCommandMenu } from "../transcript/SlashCommandMenu.js";
@@ -20,7 +20,11 @@ import { modelOptionFor, useAvailableModels } from "../useAvailableModels.js";
 import { closeDraftPane } from "../../workbench/openDraft.js";
 import { MAX_DRAFT_TEXT, draftIsDurable, draftTextOverflows } from "../../store/drafts.js";
 import { ATTACH_REASONS, AttachButton, AttachmentChips } from "./DraftAttachments.js";
-import { DraftFolderPicker, type DraftFolderGroup } from "./DraftFolderPicker.js";
+import { DraftFolderPicker, type DraftFolderGroup, type DraftLocationStep } from "./DraftFolderPicker.js";
+import { DraftAddFolderDialog } from "./DraftAddFolderDialog.js";
+import { useAddProjectTarget } from "../project/addProjectTarget.js";
+import { useMachineWritable } from "../MachinePermissionIcon.js";
+import { draftLocationKey } from "../../store/draftLocations.js";
 import { DraftModelControl } from "./DraftModelControl.js";
 import { PermissionModePicker } from "../PermissionModePicker.js";
 import { candidatePaths } from "../session-list.js";
@@ -37,7 +41,6 @@ import {
   worktreeRunIn,
 } from "./draftSpawn.js";
 import type { MachineFolderGroup } from "./draftSpawn.js";
-import { normalizePath } from "../machine-overview.js";
 import { Tooltip } from "../ui/tooltip.js";
 import { usePlanReview } from "../PlanReview.js";
 
@@ -73,22 +76,37 @@ import { usePlanReview } from "../PlanReview.js";
 export function DraftPanel({ machineId }: { machineId: string }) {
   const t = useT();
   const controller = useController();
+  const store = useStoreApi();
   const draft = useSessionState((s) => s.drafts[machineId]);
-  const lastFolders = useSessionState((s) => s.lastFolders);
+  const locationKey = useSessionState((s) => draftLocationKey(s.active, machineId));
+  const remembered = useSessionState((s) => s.lastChatLocations[locationKey]);
   const setDraft = useSessionState((s) => s.setDraft);
   const machine = useSessionState(useShallow((s) => s.machines.get(machineId)));
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const { entries, hosts } = useChatListModel();
   const host = hosts.find((candidate) => candidate.machineId === machineId);
+  const online = machine?.online ?? host?.online ?? false;
+  const machineWritable = useMachineWritable(machineId);
+  const addProject = useAddProjectTarget();
+  const orgWorkspace = addProject.kind === "org" ? addProject.workspace.workspaceId : undefined;
+  const [locationStep, setLocationStep] = useState<DraftLocationStep>();
+  const [folderTarget, setFolderTarget] = useState<{ projectKey: string; scope: string }>();
+  const folderTargetEntry = folderTarget?.scope === locationKey ? entries.find((entry) => entry.key === folderTarget.projectKey) : undefined;
   const projectGroups = useMemo<DraftFolderGroup[]>(() => {
     const daemonProjects = new Map(projects.map((project) => [`${project.machineId}:${project.projectId}`, project]));
     return entries.flatMap((project) => {
       if (project.kind === "none") return [];
-      const folders = candidatePaths(project, daemonProjects).get(machineId);
-      return folders?.length ? [{ key: project.key, name: project.name, folders }] : [];
+      const folders = candidatePaths(project, daemonProjects).get(machineId) ?? [];
+      const orgProject = project.orgProject;
+      if (orgProject === undefined && folders.length === 0) return [];
+      return [{
+        key: project.key, name: project.name, folders,
+        canAddFolder: online && machineWritable && project.kind === "registered"
+          && (orgProject !== undefined ? orgProject.workspaceId === orgWorkspace : addProject.kind === "local"),
+      }];
     });
-  }, [entries, projects, machineId]);
+  }, [entries, projects, machineId, online, machineWritable, orgWorkspace, addProject.kind]);
   const folders = useMemo(() => projectGroups.flatMap((group) => group.folders), [projectGroups]);
   /**
    * The folder control's menu: **this machine's folders, and only this machine's.**
@@ -209,9 +227,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   /**
    * The folder a draft that has not chosen one **resolves to** anyway.
    *
-   * Preference order: the folder this machine's chats were last pointed at, then the first folder the
-   * machine offers. A new chat therefore opens ready to send rather than opening a menu -- including
-   * for the machine that has exactly one folder, where the question had one possible answer.
+   * Prefer the last successful chat's location, then an available folder on this machine.
    *
    * **Resolved, not written.** Setting `draft.path` here was the first attempt and it broke something
    * unrelated: `draftIsDurable` is "has a path", so every pane was born durable, closing an untouched
@@ -219,19 +235,19 @@ export function DraftPanel({ machineId }: { machineId: string }) {
    * draft. A default is a presentation of an unanswered question, not an answer -- so it lives here,
    * beside the other `resolve*` calls, and the draft stays empty until the reader does something.
    *
-   * Both candidates go through `selectedFolder` below, so a remembered path whose folder has since
+   * The remembered pair goes through `selectedFolder` below, so a path whose folder has since
    * been unregistered simply does not resolve -- the same protection the chips rely on.
    */
-  const fallbackPath = useMemo(() => {
-    const remembered = lastFolders[machineId];
-    const kept = folders.find((option) => normalizePath(option.path) === normalizePath(remembered ?? ""));
-    return kept?.path ?? folders[0]?.path;
-  }, [folders, lastFolders, machineId]);
-  const targetPath = draft?.path ?? fallbackPath;
-  const selectedProject = draft?.projectKey === undefined
-    ? projectGroups.find((group) => selectedFolder(group.folders, targetPath) !== undefined)
-    : projectGroups.find((group) => group.key === draft.projectKey);
-  const folder = selectedFolder(selectedProject?.folders ?? [], targetPath);
+  // Resolve a remembered pair only in the same project; the same path can belong to another project.
+  const rememberedGroup = projectGroups.find((group) => group.key === remembered?.projectKey);
+  const rememberedFolder = selectedFolder(rememberedGroup?.folders ?? [], remembered?.path);
+  const hasDraftLocation = draft?.projectKey !== undefined || draft?.path !== undefined;
+  const selectedProject = hasDraftLocation
+    ? projectGroups.find((group) => draft?.projectKey === undefined
+      ? selectedFolder(group.folders, draft?.path) !== undefined : group.key === draft.projectKey)
+    : (rememberedGroup?.folders.length ? rememberedGroup : projectGroups.find((group) => group.folders.length > 0));
+  const folder = hasDraftLocation ? selectedFolder(selectedProject?.folders ?? [], draft?.path)
+    : rememberedFolder ?? selectedProject?.folders[0];
   const models = useAvailableModels(machineId, draft?.vendor);
   const model = resolveModel(draft?.model, models);
   /*
@@ -377,9 +393,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
    * one per machine (D5), so a folder elsewhere was not something *this* draft could hold. That was
    * the machine control in disguise, and both it and the chips reached it in one click, which is why
    * a confirm dialog stood in front of it. All three are gone: to start a chat somewhere else, start
-   * it there. `groups` now holds this machine alone, so a foreign value cannot be minted -- and the
-   * guard stays anyway, because `decodeFolderValue` validates only the shape of what comes back
-   * through Radix, and quietly doing nothing beats writing a path this pane cannot resolve.
+   * it there. The picker only offers folders on the draft's machine.
    */
   function pickFolder(projectKey: string, path: string) {
     if (inFlight || planning.locked) return;
@@ -390,7 +404,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     // `modelToSend` rather than `model`: the two are defined together by construction (the option is
     // found by the resolved id), and naming the one that is actually sent is what keeps the guard and
     // the payload the same fact rather than two.
-    if (draft === undefined || folder === undefined || modelToSend === undefined || blocker !== undefined) return;
+    if (draft === undefined || selectedProject === undefined || folder === undefined || modelToSend === undefined || blocker !== undefined) return;
     /**
      * `finished` **before the await**, and that ordering is the whole fix.
      *
@@ -450,6 +464,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
         model: modelToSend,
         runIn: "project",
         orgProject: undefined,
+        draftLocation: { key: locationKey, location: { projectKey: selectedProject.key, path: folder.path } },
         effort: draft.effort,
         ...(outcome === undefined
           ? { text: withAttachmentPaths(message.trim(), staged) }
@@ -505,10 +520,34 @@ export function DraftPanel({ machineId }: { machineId: string }) {
               selectedProject={selectedProject?.key}
               folder={folder}
               disabled={inFlight || planning.locked}
-              online={machine?.online ?? host?.online ?? false}
+              online={online}
+              step={locationStep}
+              onStep={setLocationStep}
               onPick={pickFolder}
-              onAdd={() => openMachineSettings({ machineId, machineName: machine?.name ?? host?.name ?? machineId, section: "general" })}
+              onAddProject={addProject.kind === "org" || (addProject.kind === "local" && online && machineWritable)
+                ? () => openNewProject(addProject, undefined, {
+                  machineId,
+                  onCreated: (projectKey) => {
+                    if (draftLocationKey(store.getState().active, machineId) !== locationKey) return;
+                    setDraft(machineId, { projectKey, path: undefined });
+                    setLocationStep({ level: "folders", projectKey });
+                  },
+                }) : undefined}
+              onAddFolder={(projectKey) => setFolderTarget({ projectKey, scope: locationKey })}
             />
+            {folderTargetEntry === undefined ? null : (
+              <DraftAddFolderDialog entry={folderTargetEntry} machineId={machineId}
+                machineName={machine?.name ?? host?.name ?? machineId} scopeKey={locationKey}
+                onClose={() => {
+                  setFolderTarget(undefined);
+                  setLocationStep({ level: "folders", projectKey: folderTargetEntry.key });
+                }}
+                onAdded={(path) => {
+                  pickFolder(folderTargetEntry.key, path);
+                  setFolderTarget(undefined);
+                }}
+              />
+            )}
           </div>
           <SlashCommandMenu
             commands={slashCommands}

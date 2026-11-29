@@ -76,6 +76,10 @@ export const spawn = {
      */
     greeting: "What are we working on?",
     folderAria: "folder",
+    locationAria: "Project and folder",
+    chooseProject: "Choose project",
+    chooseFolder: "Choose folder",
+    backToProjects: "Back to projects",
     folderPlaceholder: "Folder",
     /**
      * A machine heading in the folder menu, when that machine is not reachable. `{{machine}}` is its

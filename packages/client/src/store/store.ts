@@ -91,6 +91,7 @@ import {
   type DraftChat,
   type DraftMap,
 } from "./drafts.js";
+import { loadDraftLocations, rememberDraftLocation, type DraftLocation, type DraftLocations } from "./draftLocations.js";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { DEFAULT_THEME } from "../theme/builtins/index.js";
@@ -529,20 +530,8 @@ export interface SessionState {
    * user has actually seen, unlike the `cwd:` keys that forced a cap on {@link selectionMemory}.
    */
   machineNames: Record<string, string>;
-  /**
-   * The folder each machine's chats were last pointed at, one per machine.
-   *
-   * Beside {@link drafts} rather than inside one, because it has to survive the event that deletes
-   * them: a spawn's `created` retires the draft that carried the path, and without this the next new
-   * chat on that machine starts with nothing chosen -- so the folder someone lives in has to be
-   * picked from a menu every single time.
-   *
-   * A path is *remembered*, not resolved. Whether it still names a folder that machine has is the
-   * reader's question, asked where the answer is known (`DraftPanel`), because a stale entry here is
-   * ordinary -- a folder is unregistered, a machine is rebuilt -- and pruning it would need this
-   * store to watch every project list for the purpose.
-   */
-  lastFolders: Record<string, string>;
+  /** Last successfully created chat's location, scoped to workspace and machine. */
+  lastChatLocations: DraftLocations;
   /**
    * The unclaimed folders the local workspace still lists as projects (#944), by chat-list entry
    * key (`cwd:<folder>`).
@@ -1553,6 +1542,7 @@ export interface SessionState {
   clearMachineSessionViews(): void;
   /** Merge a patch into one machine's draft, creating it if absent. */
   setDraft(machineId: string, patch: Partial<DraftChat>): void;
+  rememberChatLocation(key: string, location: DraftLocation): void;
   setForkDraft(id: string, draft: ForkDraft | undefined): void;
   discardDraft(machineId: string): void;
   /** The draft's tab was closed. Keeps it only if it is durable; see `draftIsDurable`. */
@@ -1670,7 +1660,7 @@ interface PersistedSettings {
   pinnedSessions: Record<string, true>;
   pinnedProjects: Record<string, true>;
   pinnedPlugins: Record<string, true>;
-  lastFolders: Record<string, string>;
+  lastChatLocations: DraftLocations;
   /** See {@link SessionState.localKeptFolders}. */
   localKeptFolders: string[];
   /**
@@ -1833,7 +1823,7 @@ function defaultSettings(): PersistedSettings {
     pinnedSessions: {},
     pinnedProjects: {},
     pinnedPlugins: {},
-    lastFolders: {},
+    lastChatLocations: {},
     // A launch with nothing stored is a fresh install: it infers no project (#944).
     localKeptFolders: [],
     localKeptBefore: undefined,
@@ -1989,17 +1979,9 @@ export const LOCAL_CONTEXT_ID = "local";
  * machine's next roster push, which is the correction this key can never get.
  */
 function loadMachineNames(value: unknown): Record<string, string> {
-  const { [LOCAL_CONTEXT_ID]: _placeholder, ...named } = loadLastFolders(value);
-  return named;
-}
-
-function loadLastFolders(value: unknown): Record<string, string> {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  const folders: Record<string, string> = {};
-  for (const [machineId, entry] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof entry === "string" && entry !== "") folders[machineId] = entry;
-  }
-  return folders;
+  return Object.fromEntries(Object.entries(value).filter(([machineId, name]) =>
+    machineId !== LOCAL_CONTEXT_ID && typeof name === "string" && name !== ""));
 }
 
 /**
@@ -2378,7 +2360,7 @@ function parseSettings(raw: string | null | undefined): {
       pinnedSessions: loadSessionPins(parsed.pinnedSessions),
       pinnedProjects: loadProjectPins(parsed.pinnedProjects),
       pinnedPlugins: loadPluginPins(parsed.pinnedPlugins),
-      lastFolders: loadLastFolders(parsed.lastFolders),
+      lastChatLocations: loadDraftLocations(parsed.lastChatLocations),
       // After the spread and never defaulted: the fallback is the *fresh-install* answer, and a
       // document that exists but lacks the keys is an upgrade, which must keep what it shows.
       localKeptFolders: loadKeptFolders(parsed.localKeptFolders),
@@ -2887,7 +2869,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     pinnedSessions: s.pinnedSessions,
     pinnedProjects: s.pinnedProjects,
     pinnedPlugins: s.pinnedPlugins,
-    lastFolders: s.lastFolders,
+    lastChatLocations: s.lastChatLocations,
     localKeptFolders: [...s.localKeptFolders],
     localKeptBefore: s.localKeptBefore,
     localProjectNames: s.localProjectNames,
@@ -3375,7 +3357,7 @@ export function createSessionStore(options: {
     pinnedSessions: initial.pinnedSessions,
     pinnedProjects: initial.pinnedProjects,
     pinnedPlugins: initial.pinnedPlugins,
-    lastFolders: initial.lastFolders,
+    lastChatLocations: initial.lastChatLocations,
     localKeptFolders: initial.localKeptFolders,
     localKeptBefore: initial.localKeptBefore,
     localProjectNames: initial.localProjectNames ?? {},
@@ -4834,16 +4816,11 @@ export function createSessionStore(options: {
       saveSettings(currentSettings(get));
     },
     setDraft: (machineId, patch) => {
-      /*
-        Recorded here rather than at the call sites that pick folders, and that is deliberate: every
-        route that points a draft somewhere -- the folder menu, a recent chip, a cross-machine move --
-        already comes through here, so a new one cannot forget to remember. A patch that says nothing
-        about `path` is not a folder choice and leaves the memory alone.
-      */
-      const remembered = patch.path !== undefined && get().lastFolders[machineId] !== patch.path
-        ? { lastFolders: { ...get().lastFolders, [machineId]: patch.path } }
-        : undefined;
-      set({ drafts: putDraft(get().drafts, machineId, patch), ...remembered });
+      set({ drafts: putDraft(get().drafts, machineId, patch) });
+      saveSettings(currentSettings(get));
+    },
+    rememberChatLocation: (key, location) => {
+      set({ lastChatLocations: rememberDraftLocation(get().lastChatLocations, key, location) });
       saveSettings(currentSettings(get));
     },
     discardDraft: (machineId) => {
