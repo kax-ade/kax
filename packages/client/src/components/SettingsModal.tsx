@@ -13,6 +13,7 @@ import { NAV_ROW, navRowState } from "./ui/nav.js";
 import { X } from "lucide-react";
 import { GearZeroAutomaticSettings } from "./settings/GearZeroAutomaticSettings.js";
 import { SettingsSectionPicker } from "./settings/SettingsSectionPicker.js";
+import { SETTINGS_DIALOG_SIZE } from "./settings/dialogSize.js";
 
 /**
  * Which page of app settings a caller asks for.
@@ -126,7 +127,7 @@ export function SettingsModal({
 
   return (
     <Modal open={open} title={t("settings.modal.title")} onClose={onClose}>
-      <div className="settings-frame flex h-[560px] max-h-[80vh] w-[820px] max-w-[90vw]">
+      <div className={cn("settings-frame flex", SETTINGS_DIALOG_SIZE)}>
         {/* `bg-accent`, not the `bg-background/40` this used to carry beside its rule: the dialog
             is `bg-background`, so a 40% wash of that token over itself is the same pixels, and with
             the rule gone the navigation had nothing left to separate it from the section it opens.

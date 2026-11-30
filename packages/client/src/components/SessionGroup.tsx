@@ -218,11 +218,8 @@ export function SessionGroup({
   /** Set by the menu's Edit project; the panel opens once the menu has closed. */
   const editFromMenu = useRef(false);
   /*
-    Edit project opens the **edit-project panel** in the editor area (`ProjectSettingsPage`), not a
-    dialog: the project's name, its folders on this machine and on every other, and its worktrees.
-    The machine in scope rides along, because "this machine" in the panel is the one this sidebar is
-    showing. The keyboard is parked on the heading first, so it is what closing the panel returns to
-    -- the card and the menu that offered the action are gone by then.
+    Park focus on the heading before opening the dialog: the menu or card that offered the
+    action is gone when focus needs to return.
   */
   const openEdit = () => {
     if (!group.entry) return;
@@ -230,7 +227,6 @@ export function SessionGroup({
     openProjectSettings({
       entryKey: group.entry.key,
       projectName: group.entry.name,
-      ...(machine === undefined ? {} : { machineId: machine.machineId, machineName: machine.name }),
     });
   };
   /** Set when Escape closes the card, cleared after the restoration completes, so the focus arriving
@@ -411,7 +407,7 @@ export function SessionGroup({
               {...CARD_EXEMPT}
               aria-label={t("session.chatList.newChatIn", { name: group.name })}
               className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL)}
-              onClick={() => openNewChat(machine.machineId, group.folders[0]?.path)}
+              onClick={() => openNewChat(machine.machineId, group.folders[0]?.path, group.entry?.key)}
             >
               <Plus className="h-3.5 w-3.5" aria-hidden />
             </button>

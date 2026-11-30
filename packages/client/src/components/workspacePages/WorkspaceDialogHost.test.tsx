@@ -19,7 +19,6 @@ vi.mock("./SearchPage.js", () => ({ SearchPage: () => <input aria-label="query" 
 vi.mock("./PluginStorePage.js", () => ({
   PluginStorePage: ({ preferredMachineId }: { preferredMachineId?: string }) => <div>plugin store for {preferredMachineId ?? "any"}</div>,
 }));
-vi.mock("./ArchivedPage.js", () => ({ ArchivedPage: () => <div>archived body</div> }));
 vi.mock("./WorkspaceSettingsPage.js", () => ({
   WorkspaceSettingsPage: ({ section }: { section?: string }) => <div data-section={section ?? "default"}>settings body</div>,
 }));
@@ -37,7 +36,7 @@ function mount() {
 }
 
 /**
- * Search, the Plugin Store and Archived as dialogs (owner, 2026-10-28): over the editor area rather
+ * Search, the Plugin Store and settings as dialogs: over the editor area rather
  * than in its one page slot, so the page under them survives.
  */
 describe("WorkspaceDialogHost", () => {
@@ -49,7 +48,6 @@ describe("WorkspaceDialogHost", () => {
   it.each([
     ["search", "Search all chats"],
     ["plugins", "Plugin Store"],
-    ["archived", "Archived"],
     ["settings", "Workspace settings"],
   ] as const)("opens %s as a dialog named for it", (id, title) => {
     mount();
@@ -78,7 +76,7 @@ describe("WorkspaceDialogHost", () => {
 
   it("closes on Escape", async () => {
     mount();
-    act(() => openWorkspacePage("archived"));
+    act(() => openWorkspacePage("plugins"));
     await userEvent.setup().keyboard("{Escape}");
     expect(getWorkspaceDialog()).toBeUndefined();
   });
@@ -95,7 +93,7 @@ describe("WorkspaceDialogHost", () => {
     expect(document.activeElement).toBe(screen.getByLabelText("query"));
   });
 
-  /** A search hit or an archived chat opened from inside is a request for that conversation. */
+  /** A search hit is a request for that conversation. */
   it("closes when the reader goes to a conversation", () => {
     const store = mount();
     act(() => openWorkspacePage("search"));
@@ -119,12 +117,12 @@ describe("WorkspaceDialogHost", () => {
     const user = userEvent.setup();
 
     act(() => opener.focus());
-    act(() => openWorkspacePage("archived"));
+    act(() => openWorkspacePage("plugins"));
     await user.click(screen.getByTestId("workspace-dialog-close"));
     await waitFor(() => expect(document.activeElement).toBe(opener));
 
     act(() => opener.focus());
-    act(() => openWorkspacePage("archived"));
+    act(() => openWorkspacePage("plugins"));
     await waitFor(() => expect(document.activeElement).not.toBe(opener));
     act(() => store.getState().setActiveSession("s-1"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

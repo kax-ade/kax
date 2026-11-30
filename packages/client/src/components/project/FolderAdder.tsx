@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useT } from "../../i18n/index.js";
-import { PathPicker } from "../PathPicker.js";
+import { BrowsePath } from "../BrowsePath.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 
@@ -15,7 +15,7 @@ import { Input } from "../ui/input.js";
  * chose, straight away: the picker's own `Select` is already the confirmation, and making somebody
  * press Add a second time for a folder they have just chosen is a step that says nothing new.
  *
- * The picker is `PathPicker` (D8: never a native dialog) and is unmounted the moment `machineId` is
+ * The picker is unmounted the moment `machineId` is
  * not one the caller can still reach -- `disabled` -- for the reason `NewLocalProjectDialog` gave: it
  * outlives the click that opened it, and what it returns leads to a write.
  */
@@ -78,7 +78,7 @@ export function FolderAdder({
         </Button>
       </div>
       {browseOpen && !blocked && machineId !== undefined ? (
-        <PathPicker
+        <BrowsePath
           machineId={machineId}
           {...(machineName === undefined ? {} : { machineName })}
           select="directory"

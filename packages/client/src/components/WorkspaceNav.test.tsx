@@ -28,7 +28,7 @@ beforeEach(() => {
  * Reads the route back the way the host does, so a passing case implies a page would render. The
  * settings page's section rides along after a `#`, because Members is one of them now. Machine
  * settings is a dialog over the page (owner, 2026-10-20), so while it is open the probe says
- * `machine`, whatever page sits underneath; Search, the Plugin Store and Archived are dialogs too
+ * `machine`, whatever page sits underneath; Search and the Plugin Store are dialogs too
  * (owner, 2026-10-28), and say their own names the same way.
  */
 function Probe() {
@@ -71,7 +71,7 @@ function mountWith(withMachine: boolean, connection: ConnectionState = "connecte
 const page = () => screen.getByTestId("page").textContent;
 
 describe("WorkspaceNav", () => {
-  it("offers New chat, then exactly the three places, in reading order", () => {
+  it("offers New chat, Projects, Machine settings and Archived in reading order", () => {
     mount();
     const nav = screen.getByLabelText("workspace");
     // New chat first: it is the one row that *starts* something rather than going somewhere, and it
@@ -83,6 +83,7 @@ describe("WorkspaceNav", () => {
     // machine switcher (owner, 2026-10-28).
     expect([...nav.querySelectorAll("button")].map((row) => row.getAttribute("aria-label") ?? row.textContent)).toEqual([
       "new chat on Studio",
+      "Projects",
       "Machine settings",
       "Archived",
     ]);
@@ -108,7 +109,7 @@ describe("WorkspaceNav", () => {
   it.each([
     ["Archived", "archived"],
     ["Machine settings", "machine"],
-  ])("opens the %s dialog and marks its row as current", async (label, id) => {
+  ])("opens %s and marks its row as current", async (label, id) => {
     mount();
     await userEvent.setup().click(screen.getByRole("button", { name: label }));
 
@@ -138,14 +139,15 @@ describe("WorkspaceNav", () => {
     expect(getWorkspaceRoute()).toBeUndefined();
   });
 
-  it("moves between dialogs rather than stacking them", async () => {
+  it("replaces Projects with the Archived page", async () => {
     mount();
     const user = userEvent.setup();
 
-    await user.click(screen.getByRole("button", { name: "Search" }));
+    await user.click(screen.getByRole("button", { name: "Projects" }));
     await user.click(screen.getByRole("button", { name: "Archived" }));
 
     expect(page()).toBe("archived");
+    expect(getWorkspaceRoute()?.page).toBe("archived");
     expect(screen.getAllByRole("button", { current: "page" })).toHaveLength(1);
   });
 
@@ -216,7 +218,7 @@ describe("WorkspaceNav", () => {
     const row = screen.getByRole("button", { name: "Machine settings" });
     expect(row.getAttribute("aria-disabled")).toBe("true");
     expect(document.getElementById(row.getAttribute("aria-describedby") ?? "")?.textContent)
-      .toBe("m-gone is not in this workspace's machine list");
+      .toBe("No machine to open settings for");
     await userEvent.setup().click(row);
     expect(page()).toBe("none");
   });

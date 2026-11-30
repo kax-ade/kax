@@ -363,7 +363,6 @@ export const session = {
      * are projects and the `+` beside it adds one.
      */
     heading: "Projects",
-    projectsHeadingAria: "show all projects",
     /** The `+` beside that title: its tooltip, and the toolbar action's title in the workbench. */
     addProject: "Add project",
     addProjectAria: "add project",

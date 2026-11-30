@@ -16,17 +16,15 @@ import { RelayOrgError } from "../../relay/org.js";
  * Drawn only for an entry that *is* a project: an inferred folder has no record to delete, and a
  * section that could only say so would be noise under a folder list that already explains it.
  *
- * Gated as the rename above it is, and for the same reasons: a workspace project's delete is the
- * relay's `canManageProject`, of which the org tree carries only the workspace-role half, so the
- * control is **disabled with that reason on it** for anyone else; a local project has no roles, and
- * what it needs is write access to the machine whose registry is being changed.
+ * Shared projects use the relay's project manager gate. Local projects require write access to
+ * the machine whose registry is being changed.
  *
  * Confirmed in a dialog rather than on the click, because it is the one control on the page that
  * cannot be undone from the page: a workspace project's members and folder list are gone for everyone,
  * and a local project's name is gone with it. Once it lands the panel says the project has gone --
  * `ProjectSettingsPage` resolves the route to nothing -- which is the confirmation.
  */
-export function DeleteProjectSection({ entry }: { entry: ProjectEntry }) {
+export function DeleteProjectSection({ entry, projectManager = false }: { entry: ProjectEntry; projectManager?: boolean }) {
   const t = useT();
   const controller = useController();
   const store = useStoreApi();
@@ -38,7 +36,7 @@ export function DeleteProjectSection({ entry }: { entry: ProjectEntry }) {
   const [error, setError] = useState<string>();
 
   if (request === undefined) return null;
-  const permitted = request.kind === "org" ? canManageWorkspace(workspace) : machineWritable;
+  const permitted = request.kind === "org" ? canManageWorkspace(workspace) || projectManager : machineWritable;
   const workspaceName = workspace.name ?? "";
 
   /*

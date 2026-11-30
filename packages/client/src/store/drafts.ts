@@ -16,6 +16,11 @@ export interface DraftChat {
   machineId: string;
   /** Absolute path on that machine. Unset until a folder is chosen. */
   path?: string;
+  /** The project owning the current folder choice, when selected explicitly. */
+  projectKey?: string;
+  /** The sidebar project action that started the draft. Generic drafts have no sidebar row. */
+  sourceProjectKey?: string;
+  effort?: string;
   vendor?: Vendor;
   /** A model id as the vendor names it; `"default"` is the vendor's own convention, not a null. */
   model?: string;
@@ -207,6 +212,9 @@ export function loadDrafts(value: unknown): DraftMap {
     if (typeof candidate.vendor === "string") draft.vendor = candidate.vendor as Vendor;
     if (typeof candidate.model === "string") draft.model = candidate.model;
     if (typeof candidate.runIn === "string") draft.runIn = candidate.runIn;
+    if (typeof candidate.projectKey === "string") draft.projectKey = candidate.projectKey;
+    if (typeof candidate.sourceProjectKey === "string") draft.sourceProjectKey = candidate.sourceProjectKey;
+    if (typeof candidate.effort === "string") draft.effort = candidate.effort;
     // Kept whole, however long (#438). A build whose cap was larger -- or smaller, and since grown --
     // wrote what it wrote, and slicing here would make *this* launch the one that lost the tail, one
     // launch after the launch that saved it kept it. `persistableDrafts` bounds the next write.

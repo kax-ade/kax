@@ -2,7 +2,7 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 
 /**
- * **Edit project** (the panel that replaced the project-settings dialog), driven in a real browser.
+ * Project settings, driven in a real browser.
  *
  * `ProjectSettingsPage.test.tsx` mounts the panel directly and asserts what it sends, what it
  * refuses to send and what it does with a refusal. What it cannot assert is the part that makes this
@@ -22,7 +22,7 @@ import { gotoScenario } from "./_ready";
  * Since the inversion the scope control names a machine and the project is a heading in the list,
  * so the actions moved onto the thing they act on -- which is also what lets a reader act on a
  * project other than the one the editor happens to be in. The item is `Edit project` now rather
- * than `Project settings…`, and it opens a panel in the editor area rather than a dialog.
+ * than `Project settings…`, and it opens a dialog.
  */
 async function openProjectMenu(page: import("@playwright/test").Page): Promise<void> {
   await page.getByRole("heading", { level: 3 }).filter({ hasText: "cadre" }).first()
@@ -38,21 +38,18 @@ async function openProjectMenu(page: import("@playwright/test").Page): Promise<v
  * off one heading among several, so "did I open the right project's settings" is a question the
  * reader can get wrong by one row. The panel's own title is the answer.
  */
-test("Edit project opens a panel on the project it was pressed on, and names it", async ({ page }) => {
+test("Edit project opens a dialog for the chosen project", async ({ page }) => {
   await gotoScenario(page, "sidebar-org-project");
   await openProjectMenu(page);
 
   await page.getByRole("menuitem", { name: "Edit project" }).click();
 
-  const dialog = page.getByRole("region", { name: "Edit cadre" });
+  const dialog = page.getByRole("dialog", { name: "Edit cadre" });
   await expect(dialog).toBeVisible();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(dialog.getByLabel("project path")).toHaveCount(0);
   const nav = dialog.getByRole("navigation", { name: "project settings sections" });
   await expect(nav.getByText("cadre")).toBeVisible();
-  // Named rather than counted, so a third section arriving is a deliberate edit to this line instead
-  // of a number nobody reads. `Worktrees` joined it in #1138; its own page has its own spec
-  // (`worktrees.spec.ts`).
-  await expect(nav.getByRole("button")).toHaveText(["General", "Worktrees"]);
+  await expect(nav.getByRole("button")).toHaveText(["General", "Folders", "Permissions"]);
   await expect(nav.getByRole("button", { name: "General" })).toHaveAttribute("aria-current", "page");
 });
 
@@ -69,7 +66,7 @@ test("an owner can edit the name, and Rename waits for a real change", async ({ 
   await openProjectMenu(page);
   await page.getByRole("menuitem", { name: "Edit project" }).click();
 
-  const dialog = page.getByRole("region", { name: "Edit cadre" });
+  const dialog = page.getByRole("dialog", { name: "Edit cadre" });
   const field = dialog.getByLabel("project name");
   const rename = dialog.getByRole("button", { name: "rename project" });
 
@@ -98,8 +95,9 @@ test("the panel lists this machine's folders, then the other machine's", async (
   await gotoScenario(page, "sidebar-org-project");
   await openProjectMenu(page);
   await page.getByRole("menuitem", { name: "Edit project" }).click();
-  const panel = page.getByRole("region", { name: "Edit cadre" });
+  const panel = page.getByRole("dialog", { name: "Edit cadre" });
 
+  await panel.getByRole("button", { name: "Folders", exact: true }).click();
   const here = panel.getByRole("list", { name: "folders on this machine" });
   await expect(here.getByText("C:/work/cadre")).toBeVisible();
   await expect(here.getByRole("button", { name: "remove C:/work/cadre" })).toBeVisible();
@@ -115,7 +113,7 @@ test("Escape closes the panel and puts the keyboard back on the project heading"
   await gotoScenario(page, "sidebar-org-project");
   await openProjectMenu(page);
   await page.getByRole("menuitem", { name: "Edit project" }).click();
-  const panel = page.getByRole("region", { name: "Edit cadre" });
+  const panel = page.getByRole("dialog", { name: "Edit cadre" });
   await expect(panel).toBeVisible();
   // The caret went into the panel with the eye.
   await expect.poll(() => panel.evaluate((node) => node.contains(document.activeElement))).toBe(true);
@@ -124,4 +122,51 @@ test("Escape closes the panel and puts the keyboard back on the project heading"
 
   await expect(panel).toHaveCount(0);
   await expect(page.getByRole("button", { name: "cadre", expanded: true })).toBeFocused();
+});
+
+test("project settings leaves Projects open and its rail spans the settings body", async ({ page }) => {
+  await gotoScenario(page, "sidebar-org-project");
+  await page.getByRole("navigation", { name: "workspace", exact: true }).getByRole("button", { name: "Projects", exact: true }).click();
+  const projects = page.getByTestId("projects-page");
+  await projects.getByRole("button", { name: "cadre", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit cadre" });
+  await expect(dialog).toBeVisible();
+  const box = (await dialog.boundingBox())!;
+  expect(Math.round(box.width)).toBe(820);
+  expect(Math.round(box.height)).toBe(560);
+  const rail = (await dialog.getByRole("navigation", { name: "project settings sections" }).boundingBox())!;
+  expect(Math.abs(rail.y + rail.height - box.y - box.height)).toBeLessThanOrEqual(1);
+  await page.screenshot({ path: test.info().outputPath("project-general.png"), animations: "disabled" });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(projects).toBeVisible();
+  await expect(projects.getByRole("button", { name: "cadre", exact: true })).toBeFocused();
+});
+
+test("the owner can transfer from General and set a user's project role from Permissions", async ({ page }) => {
+  await gotoScenario(page, "sidebar-org-project");
+  await openProjectMenu(page);
+  await page.getByRole("menuitem", { name: "Edit project" }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit cadre" });
+  await expect(dialog.getByText("Studio Owner")).toBeVisible();
+  await dialog.getByRole("button", { name: "Permissions", exact: true }).click();
+  const role = dialog.getByRole("combobox", { name: "role for Travel Teammate" });
+  await expect(role).toContainText("Workspace role (member)");
+  await role.click();
+  await page.getByRole("option", { name: "viewer", exact: true }).click();
+  await expect(role).toHaveText(/viewer/);
+  await expect(role).not.toContainText("Workspace role");
+  await page.screenshot({ path: test.info().outputPath("project-permissions.png"), animations: "disabled" });
+  await role.click();
+  await page.getByRole("option", { name: "Workspace role (member)" }).click();
+  await expect(role).toContainText("Workspace role (member)");
+  await dialog.getByRole("button", { name: "General", exact: true }).click();
+  await dialog.getByRole("button", { name: "Transfer ownership", exact: true }).click();
+  const confirm = page.getByRole("dialog", { name: "Transfer ownership" });
+  await confirm.getByRole("combobox", { name: "New owner" }).click();
+  await page.getByRole("option", { name: "Travel Teammate" }).click();
+  await confirm.getByRole("button", { name: "Transfer ownership" }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(dialog.getByText("Travel Teammate")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Transfer ownership", exact: true })).toHaveCount(0);
 });

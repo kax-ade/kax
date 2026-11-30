@@ -250,19 +250,18 @@ test("the rail carries no section toggles", async ({ page }) => {
 // leaves a first-run user with no way to guess where projects come from; a second button inside the
 // list would be a second home. The one home is the `+` in the PROJECTS title bar, after the Codex
 // app -- it was an item in the machine menu, where nobody found it -- and the sentence points there.
-test("an empty sidebar points at the + in the Projects header rather than offering a second control", async ({ page }) => {
+test("the Projects button is the only Projects control in an empty sidebar", async ({ page }) => {
   await gotoScenario(page, "connected-empty");
 
   const chats = page.getByRole("region", { name: "chats" });
-  await expect(chats).toContainText("No projects yet");
-  await expect(chats).toContainText("+ beside Projects");
+  await expect(chats).not.toContainText("No sessions in this project");
   await expect(chats.getByRole("button", { name: /add project/i })).toHaveCount(0);
 
   // The entry point it names is really there, in the section's own title bar -- drawn by `ChatList`
   // into VS Code's strip, and visible without a hover while nothing is listed...
   const title = page.locator(".part.sidebar .composite.title");
-  await expect(title.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
-  await expect(title.getByRole("button", { name: "add project", exact: true })).toBeVisible();
+  await expect(title).toBeHidden();
+  await expect(page.getByRole("button", { name: "Projects", exact: true })).toBeVisible();
   // ...in place of VS Code's own label and codicon, which would otherwise read as a second title.
   await expect(title.locator(".title-label")).toBeHidden();
   await expect(title.locator(".codicon-add")).toHaveCount(0);
@@ -288,12 +287,11 @@ test("an empty sidebar points at the + in the Projects header rather than offeri
  * and the **button** is the fix — which now lives in the heading's card, and was briefly reachable
  * from nowhere at all when `ProjectSwitcher`, its previous home, was retired.
  */
-test("the sidebar carries a new chat per machine, and marks a project whose VCS cannot be reached", async ({ page }) => {
+test("a machine-level new chat stays out of the sidebar, which still marks unreachable VCS", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 
-  // One click beside the switcher, and a placeholder row appears in that machine's list for the draft.
   await newChatOnMachine(page, "Studio Workstation");
-  await expect(page.getByRole("button", { name: /open the new chat on Studio Workstation/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /open the new chat on Studio Workstation/ })).toHaveCount(0);
 
   await gotoScenario(page, "sidebar-project-unhealthy");
   // Marked while the card is shut: "why is nothing working in this project" must be answerable
@@ -411,10 +409,10 @@ test("one org project spanning two machines is one heading, one machine at a tim
   await expect(chats.getByText("Side quest")).toHaveCount(0);
 });
 
-test("the Projects heading opens every workspace project and its editor", async ({ page }) => {
+test("the Projects navigation button opens every workspace project and its editor", async ({ page }) => {
   await gotoScenario(page, "org-sidebar");
 
-  await page.getByRole("button", { name: "show all projects" }).click();
+  await page.getByRole("navigation", { name: "workspace", exact: true }).getByRole("button", { name: "Projects", exact: true }).click();
   const projects = page.getByTestId("projects-page");
   await expect(projects).toBeVisible();
   await expect(projects.getByRole("button", { name: "edit cadre" })).toBeVisible();

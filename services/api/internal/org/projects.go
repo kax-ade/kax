@@ -314,8 +314,18 @@ func (s *Session) FindProjectMember(ctx context.Context, projectID, userID strin
 // if the row the guard read is the row the write will touch, which is what running the read here
 // buys.
 func (s *Session) FindWorkspaceProject(ctx context.Context, projectID string) (Project, error) {
+	return s.findWorkspaceProject(ctx, projectID, "")
+}
+
+// LockWorkspaceProject serializes changes to project roles, including inserts of previously
+// absent membership rows, with ownership transfers.
+func (s *Session) LockWorkspaceProject(ctx context.Context, projectID string) (Project, error) {
+	return s.findWorkspaceProject(ctx, projectID, " FOR UPDATE")
+}
+
+func (s *Session) findWorkspaceProject(ctx context.Context, projectID, lock string) (Project, error) {
 	project, err := scanProject(s.tx.QueryRowContext(ctx,
-		`SELECT `+projectColumns+` FROM public."WorkspaceProject" WHERE "id" = $1`, projectID))
+		`SELECT `+projectColumns+` FROM public."WorkspaceProject" WHERE "id" = $1`+lock, projectID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Project{}, fmt.Errorf("%w: no project %q", ErrNotFound, projectID)
 	}
@@ -323,4 +333,45 @@ func (s *Session) FindWorkspaceProject(ctx context.Context, projectID string) (P
 		return Project{}, fmt.Errorf("org: reading a project: %w", err)
 	}
 	return project, nil
+}
+
+// TransferProjectOwnership grants ownership to another workspace member in the same transaction
+// that clears the previous owner's project override. Without an explicit owner, a workspace
+// owner may establish one; workspace-level roles are never modified here.
+func (s *Session) TransferProjectOwnership(ctx context.Context, projectID, from, to string) (ProjectMember, error) {
+	project, err := s.LockWorkspaceProject(ctx, projectID)
+	if err != nil {
+		return ProjectMember{}, err
+	}
+	sourceRole, err := s.FindWorkspaceMember(ctx, project.WorkspaceID, from)
+	if err != nil {
+		return ProjectMember{}, err
+	}
+	explicit, err := s.FindProjectMember(ctx, projectID, from)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return ProjectMember{}, err
+	}
+	if explicit != RoleOwner {
+		if sourceRole != RoleOwner {
+			return ProjectMember{}, ErrNotFound
+		}
+		var hasOwner bool
+		if err := s.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM public."WorkspaceProjectMember"
+			WHERE "projectId" = $1 AND "role" = 'owner')`, projectID).Scan(&hasOwner); err != nil {
+			return ProjectMember{}, err
+		}
+		if hasOwner {
+			return ProjectMember{}, ErrNotFound
+		}
+	}
+	target, err := s.UpsertProjectMember(ctx, projectID, to, RoleOwner)
+	if err != nil {
+		return ProjectMember{}, err
+	}
+	if explicit == RoleOwner {
+		if err := s.RemoveProjectMember(ctx, projectID, from); err != nil {
+			return ProjectMember{}, err
+		}
+	}
+	return target, nil
 }

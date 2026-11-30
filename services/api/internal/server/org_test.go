@@ -692,3 +692,67 @@ func TestTheRefusalsAreByteIdentical(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectOwnershipTransfer(t *testing.T) {
+	h := newOrgHarness(t, "org_transfer_project", orgHarnessOptions{})
+	request := func(method, path, user string, body any, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		res := h.request(t, method, path, h.token(t, user), body)
+		if res.Code != want {
+			t.Fatalf("%s %s as %s = %d, want %d: %s", method, path, user, res.Code, want, res.Body.String())
+		}
+		return res
+	}
+	assertOwner := func(projectID, user string) {
+		t.Helper()
+		res := request("GET", "/projects/"+projectID+"/members", "u_owner", nil, http.StatusOK)
+		var members []memberInfoResponse
+		if err := json.Unmarshal(res.Body.Bytes(), &members); err != nil {
+			t.Fatal(err)
+		}
+		var owners []string
+		for _, member := range members {
+			if member.Role == "owner" {
+				owners = append(owners, member.UserID)
+			}
+		}
+		if len(owners) != 1 || owners[0] != user {
+			t.Fatalf("owners = %v, want only %s", owners, user)
+		}
+	}
+	create := request("POST", "/workspaces/w1/projects", "u_member", map[string]string{"name": "Owned"}, http.StatusOK)
+	var created projectInfoResponse
+	if err := json.Unmarshal(create.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	assertOwner(created.ProjectID, "u_member")
+	transfer := func(projectID, from, to string, want int) {
+		t.Helper()
+		request("POST", "/projects/"+projectID+"/transfer-ownership", from, map[string]string{"userId": to}, want)
+	}
+	transfer(created.ProjectID, "u_owner", "u_admin", http.StatusUnauthorized)
+	transfer(created.ProjectID, "u_member", "u_stranger", http.StatusBadRequest)
+	transfer(created.ProjectID, "u_member", "u_member", http.StatusBadRequest)
+	assertOwner(created.ProjectID, "u_member")
+	transfer(created.ProjectID, "u_member", "u_viewer", http.StatusOK)
+	assertOwner(created.ProjectID, "u_viewer")
+	transfer(created.ProjectID, "u_member", "u_admin", http.StatusUnauthorized)
+
+	// The pre-feature project has no explicit owner; only a workspace owner can assign the first.
+	transfer("p1", "u_project", "u_viewer", http.StatusUnauthorized)
+	transfer("p1", "u_owner", "u_viewer", http.StatusOK)
+	assertOwner("p1", "u_viewer")
+	transfer("p1", "u_owner", "u_admin", http.StatusUnauthorized)
+	transfer("p1", "u_viewer", "u_admin", http.StatusOK)
+	assertOwner("p1", "u_admin")
+	res := request("GET", "/workspaces/w1/members", "u_owner", nil, http.StatusOK)
+	var roster []memberInfoResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &roster); err != nil {
+		t.Fatal(err)
+	}
+	for _, member := range roster {
+		if member.UserID == "u_viewer" && member.Role != "viewer" {
+			t.Fatalf("the recipient's workspace role changed: %s", member.Role)
+		}
+	}
+}

@@ -258,6 +258,26 @@ export async function listWorkspaceMembers(
   );
 }
 
+export function listProjectMembers(server: RelayUser, projectId: string, fetchImpl: typeof fetch = fetch) {
+  return jsonRequest<WorkspaceMemberInfo[]>(server, `/projects/${encodeURIComponent(projectId)}/members`,
+    {}, "list project members", fetchImpl);
+}
+
+/** POST upserts an override; DELETE restores the user's inherited workspace role. */
+export async function setProjectMemberRole(
+  server: RelayUser, projectId: string, userId: string, role: RedeemableRole | undefined, fetchImpl: typeof fetch = fetch,
+) {
+  const path = `/projects/${encodeURIComponent(projectId)}/members`;
+  await jsonRequest<unknown>(server, role === undefined ? `${path}/${encodeURIComponent(userId)}` : path,
+    role === undefined ? { method: "DELETE" } : { method: "POST", body: JSON.stringify({ userId, role }) },
+    "set project member role", fetchImpl);
+}
+
+export function transferProjectOwnership(server: RelayUser, projectId: string, userId: string, fetchImpl: typeof fetch = fetch) {
+  return jsonRequest<WorkspaceMemberInfo>(server, `/projects/${encodeURIComponent(projectId)}/transfer-ownership`,
+    { method: "POST", body: JSON.stringify({ userId }) }, "transfer project ownership", fetchImpl);
+}
+
 /**
  * Add someone who already has an account on this relay: `POST /workspaces/{id}/members`.
  *

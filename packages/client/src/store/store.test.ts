@@ -2239,40 +2239,23 @@ describe("drafts: durability and the active marker", () => {
     expect(Object.keys(drafts)).toEqual(["m-1"]);
   });
 
-  /*
-    **The folder outlives the draft that chose it**, which is the whole point of remembering it.
-
-    A draft already persists its own `path`, so reopening an unsent chat finds its folder. But a
-    *sent* chat is retired by the controller the moment `created` arrives, and the next new chat on
-    that machine then started with nothing chosen -- so the folder someone works in every day had to
-    be picked from a menu every time. This is that memory, kept beside the drafts rather than inside
-    one, because it has to survive the one event that deletes them.
-  */
-  it("remembers the folder a draft was pointed at, and keeps it after the draft is gone", () => {
+  it("persists the last created chat's project and folder after its draft is gone", () => {
     const store = createSessionStore();
-    store.getState().setDraft("m-1", { path: "C:/work/cadre" });
-    expect(store.getState().lastFolders["m-1"]).toBe("C:/work/cadre");
-
+    const location = { projectKey: "p-1", path: "C:/work/cadre" };
+    store.getState().setDraft("m-1", location);
+    store.getState().rememberChatLocation("local-m-1", location);
     store.getState().discardDraft("m-1");
     expect(store.getState().drafts["m-1"]).toBeUndefined();
-    expect(store.getState().lastFolders["m-1"]).toBe("C:/work/cadre");
-    // And it is durable: the next launch starts in the same folder.
-    expect(createSessionStore().getState().lastFolders["m-1"]).toBe("C:/work/cadre");
+    expect(createSessionStore().getState().lastChatLocations["local-m-1"]).toEqual(location);
   });
 
-  it("keeps one folder per machine", () => {
+  it("does not replace the saved location when a different draft is canceled", () => {
     const store = createSessionStore();
-    store.getState().setDraft("m-1", { path: "C:/work/cadre" });
-    store.getState().setDraft("m-2", { path: "D:/laptop/notes" });
-    expect(store.getState().lastFolders).toEqual({ "m-1": "C:/work/cadre", "m-2": "D:/laptop/notes" });
-  });
-
-  /** A patch that says nothing about the folder is not a folder choice. */
-  it("does not forget the folder when a later patch carries none", () => {
-    const store = createSessionStore();
-    store.getState().setDraft("m-1", { path: "C:/work/cadre" });
-    store.getState().setDraft("m-1", { text: "typing" });
-    expect(store.getState().lastFolders["m-1"]).toBe("C:/work/cadre");
+    const location = { projectKey: "p-1", path: "C:/work/cadre" };
+    store.getState().rememberChatLocation("local-m-1", location);
+    store.getState().setDraft("m-1", { projectKey: "p-2", path: "C:/work/notes" });
+    store.getState().closeDraft("m-1");
+    expect(store.getState().lastChatLocations["local-m-1"]).toEqual(location);
   });
 
   /** The marker is window state: which pane is open says nothing worth carrying to the next launch. */

@@ -4,6 +4,8 @@ import { Modal } from "../Modal.js";
 import { Button } from "../ui/button.js";
 import { MachineSettingsPage } from "../workspacePages/MachineSettingsPage.js";
 import { closeMachineSettingsDialog, useMachineSettingsDialog } from "./machineSettingsDialogStore.js";
+import { SETTINGS_DIALOG_SIZE } from "../settings/dialogSize.js";
+import { cn } from "../../lib/utils.js";
 
 /**
  * Machine settings as a dialog of its own, beside App settings rather than inside it (owner,
@@ -22,7 +24,7 @@ export function MachineSettingsDialog({ fetchImpl }: { fetchImpl?: typeof fetch 
   return (
     <Modal open={request !== undefined} title={title} onClose={closeMachineSettingsDialog}>
       {request !== undefined ? (
-        <div className="flex h-[560px] max-h-[80vh] w-[820px] max-w-[90vw] flex-col" data-cadre-machine-settings={request.machineId}>
+        <div className={cn("flex flex-col", SETTINGS_DIALOG_SIZE)} data-cadre-machine-settings={request.machineId}>
           <div className="flex items-center justify-between border-b border-divider px-4 py-2">
             <span className="truncate text-sm font-semibold">{title}</span>
             <Button variant="ghost" size="icon" aria-label={t("settings.modal.closeAria")} onClick={closeMachineSettingsDialog}>

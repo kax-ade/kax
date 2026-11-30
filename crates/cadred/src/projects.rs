@@ -51,6 +51,7 @@
 //! where every caller meets them — the daemon refuses the main checkout, a checkout with a live
 //! session in it, and a dirty checkout unless `force` was sent.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use cadre_daemon::SessionManager;
@@ -63,7 +64,7 @@ use cadre_forwarder::Caller;
 use cadre_fs::is_relay_connection;
 use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, EventKind, ProjectListResult, Role, SessionEvent,
-    SessionEventEvent, SessionState, WorktreeListResult,
+    SessionEventEvent, SessionState, ShareRole, WorktreeListResult,
 };
 use cadre_transport::{EventHandler, Subscription};
 
@@ -152,11 +153,18 @@ fn role_allows(held: Role, required: Role) -> bool {
     rank(held) >= rank(required)
 }
 
+#[derive(Default)]
+struct BindingProjectRoles {
+    owner: Option<String>,
+    shares: HashMap<String, ShareRole>,
+}
+
 /// Answers the nine project/worktree commands for one relay binding, and passes the rest down.
 pub struct RelayProjectHost {
     inner: Arc<dyn ForwarderHost>,
     projects: Arc<ProjectManager>,
-    role_for: ProjectRoleResolver,
+    // Each uplink publishes its own owner and shares, even when several uplinks use one manager.
+    roles: Mutex<BindingProjectRoles>,
     now: Clock,
     /// The live subscriber and the generation that installed it, swapped by
     /// [`ForwarderHost::subscribe_events`] rather than added to.
@@ -218,12 +226,7 @@ impl RelayProjectHost {
     /// and this is not one. (Raised by an independent review as a disclosure; rejected on that
     /// evidence, and recorded here so it is not re-litigated.)
     #[must_use]
-    pub fn new(
-        inner: Arc<dyn ForwarderHost>,
-        projects: Arc<ProjectManager>,
-        role_for: ProjectRoleResolver,
-        now: Clock,
-    ) -> Self {
+    pub fn new(inner: Arc<dyn ForwarderHost>, projects: Arc<ProjectManager>, now: Clock) -> Self {
         let handler: Arc<Mutex<Option<(u64, EventHandler)>>> = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&handler);
         projects.on_event(Arc::new(move |event: &ProjectEvent| {
@@ -238,11 +241,26 @@ impl RelayProjectHost {
         Self {
             inner,
             projects,
-            role_for,
+            roles: Mutex::default(),
             now,
             handler,
             generation: std::sync::atomic::AtomicU64::new(0),
             owners: None,
+        }
+    }
+
+    fn role_for(&self, caller: &Caller) -> Option<Role> {
+        if !is_relay_connection(caller.connection_id()) {
+            return Some(Role::Owner);
+        }
+        let user_id = caller.identity()?.user_id.as_str();
+        let roles = self.roles.lock().expect("project roles poisoned");
+        if roles.owner.as_deref() == Some(user_id) {
+            return Some(Role::Owner);
+        }
+        match roles.shares.get(user_id)? {
+            ShareRole::Collaborator => Some(Role::Collaborator),
+            ShareRole::Observer => Some(Role::Observer),
         }
     }
 
@@ -293,6 +311,10 @@ impl RelayProjectHost {
 /// the refusal this module raises is correlated, so it rejects exactly the one add it refused.
 /// (Raised by an independent review.)
 fn vcs_error(message: &str, request_id: Option<String>, now: &Clock) -> DaemonEvent {
+    vcs_error_data(serde_json::json!({ "message": message }), request_id, now)
+}
+
+fn vcs_error_data(data: serde_json::Value, request_id: Option<String>, now: &Clock) -> DaemonEvent {
     DaemonEvent::SessionEvent(SessionEvent {
         r#type: SessionEvent::TYPE.to_string(),
         session_id: VCS_SESSION_ID.to_string(),
@@ -303,7 +325,7 @@ fn vcs_error(message: &str, request_id: Option<String>, now: &Clock) -> DaemonEv
         request_id,
         event: SessionEventEvent {
             kind: EventKind::Error,
-            data: Some(serde_json::json!({ "message": message })),
+            data: Some(data),
         },
     })
 }
@@ -433,7 +455,7 @@ impl ForwarderHost for RelayProjectHost {
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if let ClientCommand::ProjectInspectCmd(cmd) = &command {
-                if (self.role_for)(caller) != Some(Role::Owner) {
+                if self.role_for(caller) != Some(Role::Owner) {
                     caller.reply(vcs_error(
                         "Only the machine owner can inspect unregistered folders.",
                         Some(cmd.request_id.clone()),
@@ -451,11 +473,32 @@ impl ForwarderHost for RelayProjectHost {
                 return;
             };
             let required = required_role(&command);
-            let allowed = (self.role_for)(caller).is_some_and(|held| role_allows(held, required));
-            if !allowed {
+            let held = self.role_for(caller);
+            if !held.is_some_and(|held| role_allows(held, required)) {
                 // Answered rather than dropped. A refusal the caller cannot see is
                 // indistinguishable from the silence this module exists to remove.
-                let message = if required == Role::Owner {
+                let denied_read = match &command {
+                    ClientCommand::ProjectListCmd(_) => Some((
+                        "project.list",
+                        "Your account does not have access to list projects on this machine.",
+                    )),
+                    ClientCommand::WorktreeListCmd(_) => Some((
+                        "worktree.list",
+                        "Your account does not have access to list worktrees on this machine.",
+                    )),
+                    _ => None,
+                };
+                if let Some((operation, message)) = denied_read {
+                    caller.reply(vcs_error_data(
+                        serde_json::json!({ "message": message, "operation": operation }),
+                        None,
+                        &self.now,
+                    ));
+                    return;
+                }
+                let message = if held.is_none() && required == Role::Collaborator {
+                    "your account does not have access to change worktrees on this machine"
+                } else if required == Role::Owner {
                     "only the machine's owner can change its projects"
                 } else {
                     "observer role is read-only: changing worktrees on this machine needs the \
@@ -507,15 +550,26 @@ impl ForwarderHost for RelayProjectHost {
         self.inner.emit_external_presence(presence);
     }
 
-    fn set_default_role(&self, user_id: &str, role: cadre_protocol::generated::ShareRole) {
+    fn set_default_role(&self, user_id: &str, role: ShareRole) {
+        self.roles
+            .lock()
+            .expect("project roles poisoned")
+            .shares
+            .insert(user_id.to_owned(), role);
         self.inner.set_default_role(user_id, role);
     }
 
     fn set_machine_owner(&self, user_id: &str) {
+        self.roles.lock().expect("project roles poisoned").owner = Some(user_id.to_owned());
         self.inner.set_machine_owner(user_id);
     }
 
     fn revoke_default_role(&self, user_id: &str) {
+        self.roles
+            .lock()
+            .expect("project roles poisoned")
+            .shares
+            .remove(user_id);
         self.inner.revoke_default_role(user_id);
     }
 
@@ -698,7 +752,6 @@ mod tests {
         RelayProjectHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
             Arc::clone(projects),
-            machine_role_resolver(manager),
             cadre_daemon_support::projects::iso_clock(),
         )
     }
@@ -744,9 +797,9 @@ mod tests {
         let folder = tempdir("inspect-folder");
         std::fs::write(folder.join("project.godot"), "original").unwrap();
         let manager = manager();
-        manager.set_machine_owner("u-owner");
         let projects = project_manager(&state);
         let host = host(&manager, &projects);
+        host.set_machine_owner("u-owner");
         let command = || {
             ClientCommand::ProjectInspectCmd(cadre_protocol::generated::ProjectInspectCmd {
                 r#type: "project.inspect".to_string(),
@@ -791,7 +844,7 @@ mod tests {
         let manager = manager();
         let projects = project_manager(&state);
         let host = host(&manager, &projects);
-        manager.set_machine_owner("u-owner");
+        host.set_machine_owner("u-owner");
 
         let (handler, heard) = recorder();
         let _subscription = host.subscribe_events(handler);
@@ -835,7 +888,7 @@ mod tests {
         let projects = project_manager(&state);
         let owners = Arc::new(crate::attribution::ProjectOwners::load(&state));
         let host = host(&manager, &projects).with_owners(Arc::clone(&owners));
-        manager.set_machine_owner("u-owner");
+        host.set_machine_owner("u-owner");
         let wire = Arc::new(Wire::default());
 
         // A stranger is refused, and claims nothing.
@@ -909,20 +962,20 @@ mod tests {
         let manager = manager();
         let projects = project_manager(&state);
         let owners = Arc::new(crate::attribution::ProjectOwners::load(&state));
-        manager.set_machine_owner("u-owner");
         let wire = Arc::new(Wire::default());
 
-        host(&manager, &projects)
-            .with_owners(Arc::clone(&owners))
+        let first = host(&manager, &projects).with_owners(Arc::clone(&owners));
+        first.set_machine_owner("u-owner");
+        first
             .handle(add(&project_dir, "req-1"), &wire.caller("u-owner"))
             .await;
         let other = RelayProjectHost::new(
             Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b2")),
             Arc::clone(&projects),
-            machine_role_resolver(&manager),
             cadre_daemon_support::projects::iso_clock(),
         )
         .with_owners(Arc::clone(&owners));
+        other.set_machine_owner("u-owner");
         let mut over_b2 = (*wire.caller("u-owner").ctx()).clone();
         over_b2.binding_id = Some("b2".to_owned());
         let caller = Caller::new(over_b2, Arc::new(|_: &BinaryFrameHeader, _: &[u8]| {}));
@@ -971,7 +1024,7 @@ mod tests {
         let manager = manager();
         let projects = project_manager(&state);
         let host = host(&manager, &projects);
-        manager.set_default_role("u-collab", Role::Collaborator);
+        host.set_default_role("u-collab", ShareRole::Collaborator);
 
         let (handler, heard) = recorder();
         let _subscription = host.subscribe_events(handler);
@@ -1078,9 +1131,9 @@ mod tests {
     /// observer may not, and is told so with the same correlation.
     #[tokio::test]
     async fn a_collaborator_creates_a_worktree_and_an_observer_is_refused() {
-        let (_repo, manager, _projects, host, project_id) = repo_project("wt-collab").await;
-        manager.set_default_role("u-collab", Role::Collaborator);
-        manager.set_default_role("u-observer", Role::Observer);
+        let (_repo, _manager, _projects, host, project_id) = repo_project("wt-collab").await;
+        host.set_default_role("u-collab", ShareRole::Collaborator);
+        host.set_default_role("u-observer", ShareRole::Observer);
         let (handler, heard) = recorder();
         let _subscription = host.subscribe_events(handler);
 
@@ -1124,8 +1177,8 @@ mod tests {
     /// An observer cannot remove one either — the destructive half of the same gate.
     #[tokio::test]
     async fn an_observer_cannot_remove_a_worktree() {
-        let (_repo, manager, _projects, host, project_id) = repo_project("wt-observer-rm").await;
-        manager.set_default_role("u-observer", Role::Observer);
+        let (_repo, _manager, _projects, host, project_id) = repo_project("wt-observer-rm").await;
+        host.set_default_role("u-observer", ShareRole::Observer);
         let (handler, heard) = recorder();
         let _subscription = host.subscribe_events(handler);
         let owner = Arc::new(Wire::default());
@@ -1166,7 +1219,7 @@ mod tests {
         let manager = manager();
         let projects = project_manager(&state);
         let host = host(&manager, &projects);
-        manager.set_default_role("u-observer", Role::Observer);
+        host.set_default_role("u-observer", ShareRole::Observer);
 
         let list = || {
             ClientCommand::ProjectListCmd(ProjectListCmd {
@@ -1194,6 +1247,56 @@ mod tests {
             1,
             "an unshared principal was refused in silence"
         );
+        assert!(
+            matches!(&stranger.events.lock().unwrap()[0], DaemonEvent::SessionEvent(event)
+            if event.event.data.as_ref().and_then(|data| data["operation"].as_str()) == Some("project.list"))
+        );
+    }
+
+    #[tokio::test]
+    async fn project_roles_are_independent_across_bindings_of_one_daemon() {
+        let state = tempdir("binding-project-roles");
+        let manager = manager();
+        let projects = project_manager(&state);
+        let first = host(&manager, &projects);
+        let second = RelayProjectHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b2")),
+            Arc::clone(&projects),
+            cadre_daemon_support::projects::iso_clock(),
+        );
+        first.set_machine_owner("u-first");
+        second.set_machine_owner("u-second");
+
+        let list = || {
+            ClientCommand::ProjectListCmd(ProjectListCmd {
+                r#type: ProjectListCmd::TYPE.to_string(),
+            })
+        };
+        let owner = Arc::new(Wire::default());
+        first.handle(list(), &owner.caller("u-first")).await;
+        assert_eq!(
+            owner.project_lists().len(),
+            1,
+            "another binding replaced the owner"
+        );
+        assert!(owner.errors().is_empty());
+
+        let stranger = Arc::new(Wire::default());
+        first.handle(list(), &stranger.caller("u-second")).await;
+        assert!(stranger.project_lists().is_empty());
+        assert_eq!(stranger.errors().len(), 1);
+
+        first.set_default_role("u-shared", ShareRole::Observer);
+        second.set_default_role("u-shared", ShareRole::Collaborator);
+        second.revoke_default_role("u-shared");
+        let shared = Arc::new(Wire::default());
+        first.handle(list(), &shared.caller("u-shared")).await;
+        assert_eq!(
+            shared.project_lists().len(),
+            1,
+            "another binding revoked the share"
+        );
+        assert!(shared.errors().is_empty());
     }
 
     /// `RelayForwarder` re-subscribes on every `start`, and `ProjectManager::on_event` has no

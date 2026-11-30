@@ -144,7 +144,7 @@ import {
   clearMachinePlugins as clearMirroredMachinePlugins,
   setMachinePlugins as mirrorMachinePlugins,
 } from "../workbench/pluginRegistry.js";
-import type { RelayUser, SendFailure, SessionState, TakeoverStop } from "./store.js";
+import { LOCAL_CONTEXT_ID, type RelayUser, type SendFailure, type SessionState, type TakeoverStop } from "./store.js";
 import { HISTORY_TOTAL_MAX_BYTES, historySliceBytes } from "./historyBudget.js";
 import {
   selectActiveServer,
@@ -169,6 +169,9 @@ import {
   deleteOrgProject as deleteRelayOrgProject,
   fetchOrgTree,
   listWorkspaceMembers as listRelayWorkspaceMembers,
+  listProjectMembers as listRelayProjectMembers,
+  setProjectMemberRole as setRelayProjectMemberRole,
+  transferProjectOwnership as transferRelayProjectOwnership,
   removeWorkspaceMember as removeRelayWorkspaceMember,
   renameOrgProject as renameRelayOrgProject,
   renameWorkspace as renameRelayWorkspace,
@@ -178,6 +181,7 @@ import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess, renameMachine as renameRelayMachine } from "../relay/permissions.js";
 import { machineRosterIsStale } from "../relay/registry.js";
 import { effortForMessage } from "../components/effort.js";
+import type { DraftLocationReceipt } from "./draftLocations.js";
 import { joinHistory } from "../components/transcript/joinHistory.js";
 import { hostLanguageTags } from "../i18n/locale.js";
 import { replyLanguageForMessage } from "./replyLanguage.js";
@@ -395,6 +399,8 @@ export type FirstIntent =
  */
 export interface FirstMessage {
   text: string;
+  /** Reasoning effort explicitly chosen in the draft composer. */
+  effort?: string;
   /**
    * The plugin that asked for this turn, when one did — see `SessionInput.pluginOrigin`.
    *
@@ -513,6 +519,7 @@ export interface Controller {
     machineId?: string,
     firstMessage?: FirstMessage,
     firstIntent?: FirstIntent,
+    draftLocation?: DraftLocationReceipt,
   ): void;
   openSession(sessionId: string): void;
   /**
@@ -1365,6 +1372,9 @@ export interface Controller {
   createWorkspaceInvite(workspaceId: string, role: RedeemableRole): Promise<WorkspaceInviteResponse>;
   /** A read, so it refreshes nothing: a settings pane calling this on render must not loop. */
   listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberInfo[]>;
+  listProjectMembers(projectId: string): Promise<WorkspaceMemberInfo[]>;
+  setProjectMemberRole(projectId: string, userId: string, role: RedeemableRole | undefined): Promise<void>;
+  transferProjectOwnership(projectId: string, userId: string): Promise<void>;
   /**
    * Make sure this client can put a name to the people it may @-mention, without waiting for one of
    * them to show up in a presence roster.
@@ -1839,13 +1849,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * client ships against echoes the id (`session.lifecycle` carries `requestId`), so this is the
    * fail-safe direction rather than a missing feature.
    */
-  const pendingFirstMessages = new Map<string, FirstMessage & { machineId: string | undefined }>();
+  interface PendingDraft {
+    machineId: string | undefined;
+    draftLocation: DraftLocationReceipt | undefined;
+  }
+  const pendingFirstMessages = new Map<string, FirstMessage & PendingDraft>();
   /**
    * The command half of the same idea: a draft whose line was `/goal …` or `/loop …`. Same key, same
    * correlation rule, same lifetime — every path that forgets a first message forgets this too — and
    * on landing it runs a command rather than sending text. See {@link Controller.spawnTo}.
    */
-  const pendingFirstIntents = new Map<string, { intent: FirstIntent; machineId: string | undefined }>();
+  const pendingFirstIntents = new Map<string, { intent: FirstIntent } & PendingDraft>();
   const nextSpawnRequestId = (): string => {
     const entropy = `${Math.random().toString(36).slice(2, 8)}${Math.random().toString(36).slice(2, 8)}`;
     const requestId = `spawn-${entropy}-${++msgCounter}`;
@@ -2897,9 +2911,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * existed. Without this the viewer received what came after the gap and nothing from inside it,
    * permanently, with no sign anything was missing.
    *
-   * Resumed directly rather than on the next list result: the pool's routing survived (it is the
-   * same transport), so the re-attach can go now. One that cannot is left on {@link pendingResume},
-   * and the next list result retries it as it does after a redial.
+   * The relay pool's routing survived, so it can try immediately. On loopback a daemon restart
+   * can remove a session entirely; wait for the fresh roster before reattaching.
    */
   const unsubscribeReconnect = engine.onReconnect?.(() => {
     if (disposed || !connectionExpected) return;
@@ -2910,7 +2923,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     sessionsApi.resetAttachments();
     for (const sessionId of attachCounts.keys()) pendingResume.add(sessionId);
     for (const sessionId of ptyAttachCounts.keys()) pendingPtyResume.add(sessionId);
-    resumeAttachments(new Set([...attachCounts.keys(), ...ptyAttachCounts.keys()]));
+    const state = store.getState();
+    if (lastConnect === connectLocal && state.active.contextId === LOCAL_CONTEXT_ID) {
+      const machineId = selectLocalMachineId(state);
+      if (machineId !== undefined) state.awaitSessionList(machineId);
+    } else {
+      resumeAttachments(new Set([...attachCounts.keys(), ...ptyAttachCounts.keys()]));
+    }
     // Replaying open chats cannot recover lifecycle changes for chats that were never open.
     sessionsApi.list();
     suspectUnconfirmed();
@@ -5310,7 +5329,20 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // re-attaches a terminal and re-reads its size, an `error` may be a refusal to route to a
     // terminal or a banner, and a correlated one settles a pending spawn. Returning early here
     // skipped all of that - it cost four PTY rebind tests, which is what caught it.
-    if (!deferred && !(event.type === "session.event" && transcriptClosed(event.sessionId))) store.getState().applyEvent(event);
+    if (!deferred && !(event.type === "session.event" && transcriptClosed(event.sessionId))) {
+      const state = store.getState();
+      // The successful dial, not just the selected workspace, identifies a complete local roster.
+      if (event.type === "session.list.result" && connectionExpected && lastConnect === connectLocal
+        && state.active.contextId === LOCAL_CONTEXT_ID) {
+        const reported = new Set(event.sessions.map((session) => session.sessionId));
+        for (const sessionId of state.sessions.keys()) {
+          if (!reported.has(sessionId)) writeTranscript(sessionId, LOCAL_CONTEXT_ID);
+        }
+        state.applyEvent(event, LOCAL_CONTEXT_ID, true);
+      } else {
+        state.applyEvent(event);
+      }
+    }
     settleTakeoverStops(event);
     store.getState().setTransportMode(engine.transportInfo());
     // Keep late creation answers after the branch promise times out. A retry must never spawn
@@ -5619,7 +5651,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
      * exactly: the error goes to the transcript and nowhere else.
      */
     if (event.type === "session.event" && event.event.kind === "error") {
-      const message = String((event.event.data as { message?: unknown }).message ?? "").trim();
+      const data = event.event.data as { message?: unknown; operation?: unknown } | null | undefined;
+      const message = String(data?.message ?? "").trim();
       /**
        * **A refused message, handed back.**
        *
@@ -5718,6 +5751,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           );
         }
       } else if (!modelsRefused && event.sessionId === VCS_SESSION_ID) {
+        const operation = data?.operation;
+        if (operation === "project.list" || operation === "worktree.list") {
+          reportProblem(
+            operation === "project.list" ? "Could not list projects" : "Could not list worktrees",
+            message === "" ? "the daemon gave no reason" : message,
+          );
+          // Background reads have no request id and cannot settle an unrelated write.
+          return;
+        }
         /**
          * The daemon's report of a **project or worktree** failure, which had nowhere to go.
          *
@@ -6123,6 +6165,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           // The same funnel every other send goes through, so a plugin-started chat's first turn is
           // attributed exactly as a plugin's later one is — and a human draft, which is every caller
           // today, passes no origin and is unaffected. See `FirstMessage` (#1110).
+          if (first.effort !== undefined) store.getState().setEffort(event.summary.vendor, event.sessionId, first.effort);
+          if (first.draftLocation !== undefined) store.getState().rememberChatLocation(first.draftLocation.key, first.draftLocation.location);
           sendInput(event.sessionId, first.text, [], first.pluginOrigin);
           if (first.machineId !== undefined) store.getState().discardDraft(first.machineId);
         }
@@ -6132,6 +6176,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (intent !== undefined && event.requestId !== undefined) {
         pendingFirstIntents.delete(event.requestId);
         if (!alreadyKnown) {
+          if (intent.draftLocation !== undefined) store.getState().rememberChatLocation(intent.draftLocation.key, intent.draftLocation.location);
           runFirstIntent(event.sessionId, intent.intent);
           if (intent.machineId !== undefined) store.getState().discardDraft(intent.machineId);
         }
@@ -6998,7 +7043,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         spawnUndelivered(machineId);
       }
     },
-    spawnTo(target, vendor, args, machineId, firstMessage, firstIntent) {
+    spawnTo(target, vendor, args, machineId, firstMessage, firstIntent, draftLocation) {
       selectOnNextCreate = true;
       spawnsAwaitingAnswer += 1;
       store.getState().setSpawnFailure(undefined);
@@ -7007,8 +7052,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // connection `engine.send` dispatches synchronously, so the `created` this text belongs to can
       // arrive inside the call below. The whole `FirstMessage` is stored, origin included — the
       // replay at the `created` handler passes it straight to `sendInput`.
-      if (firstMessage !== undefined) pendingFirstMessages.set(requestId, { ...firstMessage, machineId });
-      if (firstIntent !== undefined) pendingFirstIntents.set(requestId, { intent: firstIntent, machineId });
+      if (firstMessage !== undefined) pendingFirstMessages.set(requestId, { ...firstMessage, machineId, draftLocation });
+      if (firstIntent !== undefined) pendingFirstIntents.set(requestId, { intent: firstIntent, machineId, draftLocation });
       // "local" (not "gui"): the daemon echoes command.machineId into the session summary, and
       // only "local" matches the synthesized local machine, so the session groups correctly.
       if (!engine.send({
@@ -8298,6 +8343,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         */
         directoryFetched.delete(workspaceId);
       }
+    },
+    listProjectMembers(projectId) {
+      return listRelayProjectMembers(requireActiveServer(), projectId, fetchImpl);
+    },
+    setProjectMemberRole(projectId, userId, role) {
+      return setRelayProjectMemberRole(requireActiveServer(), projectId, userId, role, fetchImpl);
+    },
+    async transferProjectOwnership(projectId, userId) {
+      await transferRelayProjectOwnership(requireActiveServer(), projectId, userId, fetchImpl);
     },
     async listWorkspaceMembers(workspaceId) {
       const server = requireActiveServer();

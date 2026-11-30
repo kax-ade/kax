@@ -167,6 +167,9 @@ function noop(): Controller {
     renameWorkspace: vi.fn(async () => {}),
     createWorkspaceInvite: vi.fn(async () => ({ code: "", workspaceId: "", role: "member" as const, expiresAt: "" })),
     listWorkspaceMembers: vi.fn(async () => []),
+    listProjectMembers: vi.fn(async () => []),
+    setProjectMemberRole: vi.fn(async () => {}),
+    transferProjectOwnership: vi.fn(async () => {}),
     ensureDirectory: vi.fn(async () => {}),
     addWorkspaceMember: vi.fn(async () => {}),
     setWorkspaceMemberRole: vi.fn(async () => {}),
@@ -2053,6 +2056,16 @@ describe("a session the daemon no longer lists", () => {
     expect(controller.attach).not.toHaveBeenCalled();
     expect(screen.getByLabelText("session unavailable")).toBeDefined();
     expect(screen.getByText(/no longer available/)).toBeDefined();
+  });
+
+  it("can close the unavailable chat when the workbench tab is hidden", () => {
+    const store = createSessionStore();
+    store.getState().setConnection("connected");
+    const onClose = vi.fn();
+    render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-missing" onClose={onClose} /></AppProvider>);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close chat" }));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   // Before the list arrives there is nothing to conclude, so it must not claim the session is gone.

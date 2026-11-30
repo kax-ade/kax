@@ -24,7 +24,7 @@ import { SessionGroup } from "./SessionGroup.js";
 import { AddFolderHost } from "./project/AddFolderToProjectDialog.js";
 import { useAddProjectTarget } from "./project/addProjectTarget.js";
 import { PinnedPluginBand } from "./PinnedPluginBand.js";
-import { openNewProject, openProjects, openWorkspacePage } from "./workspacePages/route.js";
+import { closeWorkspacePage, openArchived, openNewProject } from "./workspacePages/route.js";
 import { useClock } from "../hooks/useClock.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 import { EYEBROW } from "./ui/typography.js";
@@ -129,11 +129,12 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
     selection memory -- so the two are resolved here instead: a live draft marker wins, and the
     session rows go quiet behind it.
   */
+  const listedDraft = machine === undefined ? undefined : drafts[machine.machineId];
   const draftIsListed =
     machine !== undefined
     && activeDraftMachineId === machine.machineId
-    && drafts[machine.machineId] !== undefined;
-  const highlight = draftIsListed ? undefined : activeSessionId;
+    && listedDraft?.sourceProjectKey !== undefined;
+  const highlight = activeDraftMachineId === undefined ? activeSessionId : undefined;
 
   /**
    * One row, wherever it is drawn.
@@ -167,16 +168,7 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
   */
   const projectsHeading = (
     <div className={cn("group flex min-w-0 items-center gap-1 px-3", headingHost ? "h-full w-full" : "pb-1 pt-2")}>
-      <button
-        type="button"
-        aria-label={t("session.chatList.projectsHeadingAria")}
-        className={`min-w-0 flex-1 truncate text-left hover:text-foreground ${FOCUS_RING}`}
-        onClick={() => openProjects()}
-      >
-        <span role="heading" aria-level={2} className={`${EYEBROW} block truncate`}>
-          {t("session.chatList.heading")}
-        </span>
-      </button>
+      <h2 className={`${EYEBROW} min-w-0 flex-1 truncate`}>{t("session.chatList.heading")}</h2>
       {addProject.offered ? (
         <Tooltip label={addProject.enabled ? t("session.chatList.addProject") : t("session.chatList.addProjectPending")}>
           <button
@@ -242,7 +234,8 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
             this machine by construction and it is not a conversation yet, so it does not compete for
             a position in an activity-ordered list. It belongs to the machine rather than to any one
             project, which is why it is not inside a group. */}
-        {machine !== undefined && drafts[machine.machineId] !== undefined ? (
+        {machine !== undefined && listedDraft?.sourceProjectKey !== undefined
+          && entries.some((entry) => entry.key === listedDraft.sourceProjectKey) ? (
           <ul>
             <DraftRow machineId={machine.machineId} machineName={machine.name} active={draftIsListed} />
           </ul>
@@ -262,7 +255,7 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
               ? t("session.chatList.connecting")
               : t("session.chatList.disconnected")}
           </p>
-        ) : entries.every((entry) => entry.kind === "none") ? (
+        ) : heading && noProjects ? (
           <p className="px-2 py-3 text-xs text-muted-foreground">
             {t("session.chatList.noProjects")}
           </p>
@@ -314,16 +307,6 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
             </button>
           </p>
         ) : null}
-        {/* `archivedCount === 0` as well, or a machine whose only conversations are filed says "no
-            sessions" immediately above "1 archived" -- two sentences contradicting each other about
-            the same machine. The count below is the honest answer for that state and says where
-            they went. Raised by an independent review. */}
-        {/* And not with no entry at all, where the hint above has already said there is no project:
-            "no sessions in this project" under "no projects yet" names a project that is not there.
-            Since #944 that is how every fresh local workspace starts. */}
-        {groups.length === 0 && entries.length > 0 && heldCount === 0 && archivedCount === 0 && !naming && connection === "connected" && machine !== undefined ? (
-          <p className="px-2 py-2 text-xs text-muted-foreground">{t("session.chatList.noSessions")}</p>
-        ) : null}
         {/*
           Where the rows that left went.
 
@@ -342,7 +325,10 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
               "mt-1 flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground",
               FOCUS_RING,
             )}
-            onClick={() => openWorkspacePage("archived")}
+            onClick={(event) => {
+              event.currentTarget.focus();
+              openArchived();
+            }}
           >
             <Archive className="h-3 w-3 shrink-0" aria-hidden />
             <span className="min-w-0 truncate">
@@ -461,7 +447,10 @@ function DraftRow({
         aria-label={t("spawn.draft.rowAria", { machine: machineName, title })}
         aria-current={active ? "page" : undefined}
         className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2 text-left ${FOCUS_RING_ROW}`}
-        onClick={() => void openDraftPane(machineId)}
+        onClick={() => {
+          closeWorkspacePage();
+          void openDraftPane(machineId);
+        }}
       >
         {/* The one icon left in the list, and with the italics the only mark that says this row is
             not a conversation yet. Session rows carry no icon of their own any more - a vendor badge

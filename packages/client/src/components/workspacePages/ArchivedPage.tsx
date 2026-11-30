@@ -62,7 +62,10 @@ const workbenchOpener: ArchivedSessionOpener = {
  * conversation belonged to is the fact you are least likely to remember about it. The row's hover
  * card names the machine and the folder, as it does in the chat list.
  */
-export function ArchivedPage({ opener = workbenchOpener }: { opener?: ArchivedSessionOpener } = {}) {
+export function ArchivedPage({ opener = workbenchOpener, showTitle = true }: {
+  opener?: ArchivedSessionOpener;
+  showTitle?: boolean;
+} = {}) {
   const t = useT();
   const controller = useController();
   const model = useChatListModel();
@@ -113,7 +116,7 @@ export function ArchivedPage({ opener = workbenchOpener }: { opener?: ArchivedSe
     <div className="mx-auto flex h-full w-full max-w-3xl flex-col gap-3 overflow-y-auto p-6">
       <header className="flex min-w-0 flex-col gap-1">
         <div className="flex min-w-0 items-baseline gap-2">
-          <h1 className={PAGE_TITLE}>{t("workspace.nav.archived")}</h1>
+          {showTitle ? <h1 className={PAGE_TITLE}>{t("workspace.nav.archived")}</h1> : null}
           {machine ? (
             <span className="min-w-0 truncate text-sm text-muted-foreground">{machine.name}</span>
           ) : null}
