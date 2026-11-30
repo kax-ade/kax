@@ -32,6 +32,7 @@ impl SessionHost for EchoHost {
             return;
         };
         ctx.reply(&DaemonEvent::SessionEvent(SessionEvent {
+            vendor_timestamp: None,
             r#type: SessionEvent::TYPE.to_owned(),
             session_id: input.session_id,
             seq: 0,

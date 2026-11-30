@@ -1306,21 +1306,17 @@ describe("lastActivityAt", () => {
   });
 
   /**
-   * Attaching to a mirror must not re-date it.
+   * A session with no *witness* reads `modifiedAt`, whatever its state.
    *
-   * A mirror's events are stamped when the tailer *read* the line, not when the line was written
-   * (`session.ts` `emitEvent`), so the first attach replays a week-old transcript as events that
-   * all claim "now" — plus a synthetic `status/spawned`. Preferring those re-dates the row to
-   * "just now" the instant the user clicks it, and because the same function drives the sort, the
-   * row also jumps to the top of the list under the cursor.
-   *
-   * The daemon already refuses to advance `modifiedAt` from these events unless the state is
-   * `alive` (`manager.ts` `register`, and `manager.mirror.test.ts` pins it). This is the same rule,
-   * applied to the client's own local-event preference — for a dead or occupied session
-   * `modifiedAt` *is* the transcript's mtime, which is the honest witness.
+   * `liveEventAt` is the store's provenance watermark, and an event only lands in it when the roster
+   * had not accounted for it and the session is live (`alive` or `occupied`) — see `isWitness`. The
+   * transcripts held here are session history, not evidence: a first attach replays a whole
+   * conversation, the roster's `lastSeq` already covers it, and no stamp is recorded for it. So for a
+   * dead *or* occupied session, `modifiedAt` — the file's mtime — is the honest witness, and the
+   * transcript cannot re-date the row.
    */
   it.each(["dead", "occupied"] as const)(
-    "ignores reader-stamped replay events for a %s session",
+    "ignores held transcript events that were never witnessed for a %s session",
     (state) => {
       const transcripts = new Map<string, SessionEventMsg[]>([
         transcript("s-1", [

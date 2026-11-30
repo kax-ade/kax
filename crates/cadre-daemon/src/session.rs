@@ -856,11 +856,22 @@ impl Session {
 
     /// Stamp an event with the next seq, retain it for replay, and hand it back to be published.
     pub fn emit_event(&mut self, kind: EventKind, data: Value, now: &str) -> SessionEvent {
+        self.emit_dated_event(kind, data, now, None)
+    }
+
+    pub(crate) fn emit_dated_event(
+        &mut self,
+        kind: EventKind,
+        data: Value,
+        now: &str,
+        occurred_at: Option<&str>,
+    ) -> SessionEvent {
         let event = SessionEvent {
             r#type: SessionEvent::TYPE.to_string(),
             session_id: self.session_id.clone(),
             seq: self.seq,
-            ts: now.to_string(),
+            ts: occurred_at.unwrap_or(now).to_string(),
+            vendor_timestamp: occurred_at.map(|_| true),
             event: SessionEventEvent {
                 kind,
                 data: Some(data.clone()),

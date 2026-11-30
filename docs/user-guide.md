@@ -1788,8 +1788,9 @@ listed. Hiding automated sessions does not close their open tabs.
 
 Hovering a session in the list shows what started it (for example *Started from: Codex CLI (exec)*
 or *Started in CADRE by Ann*), when it began, and when it was last active. The last-active time
-updates as a mirrored conversation continues, even when its transcript is not open. Move into the panel to
-select and copy its title, folder path, or other details. With keyboard focus on the session row,
+updates as a mirrored conversation continues, even when its transcript is not open. Opening a
+mirror does not count reading old records as new activity. Move into the panel to select and copy
+its title, folder path, or other details. With keyboard focus on the session row,
 press Right Arrow to focus its open panel; Escape closes it and returns focus to the row. Hovering a project
 heading shows its card: the session count, the folder paths, and the buttons to pin the project and
 to edit it.

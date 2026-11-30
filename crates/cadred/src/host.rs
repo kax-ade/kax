@@ -825,6 +825,7 @@ fn project_reply(ctx: &Arc<ReplyContext>, now: &Arc<dyn Fn() -> String + Send + 
         }),
         error: Box::new(move |message, request_id| {
             for_error.reply(&DaemonEvent::SessionEvent(SessionEvent {
+                vendor_timestamp: None,
                 r#type: SessionEvent::TYPE.to_string(),
                 session_id: VCS_SESSION_ID.to_string(),
                 // Out of band: this event belongs to no session's numbered stream, so it must not

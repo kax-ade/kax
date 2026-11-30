@@ -1007,6 +1007,7 @@ mod tests {
 
     fn ev(seq: i64, kind: EventKind, data: Value) -> SessionEvent {
         SessionEvent {
+            vendor_timestamp: None,
             event: SessionEventEvent {
                 data: Some(data),
                 kind,
