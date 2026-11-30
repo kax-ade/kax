@@ -2620,8 +2620,23 @@ it("manages this box from a shared workspace even when the relay says it is down
  * whose active projects all live on one machine is about that machine -- not this box, which the
  * local roster would otherwise hand the page first.
  */
-it("defaults to the one machine the workspace's projects live on", async () => {
+it.each([
+  { attached: true, name: "Studio", machineId: "m-1", other: "box" },
+  { attached: false, name: "This machine", machineId: "box", other: "m-1" },
+])("uses $name as the default machine when the folder's workspace attachment is $attached", async ({ attached, name, machineId, other }) => {
   const store = seed({ plugins: [PLUGIN], remote: true });
+  store.getState().setOrgTree({
+    workspaces: [{
+      workspaceId: "workspace-1", name: "Team", role: "owner", createdAt: "2026-09-03T00:00:00.000Z",
+      projects: attached ? [{
+        projectId: "org-game", workspaceId: "workspace-1", name: "Game", createdAt: "2026-09-03T00:00:00.000Z",
+        checkouts: [{
+          checkoutId: "checkout-1", projectId: "org-game", machineId: "m-1", path: "/work/game",
+          daemonProjectId: "p-1", createdAt: "2026-09-03T00:00:00.000Z",
+        }],
+      }] : [],
+    }],
+  });
   store.getState().applyEvent({ type: "project.list.result", projects: [{
     projectId: "p-1", machineId: "m-1", name: "Game", path: "/work/game", health: "ok",
     vcs: { kind: "none", config: {}, capabilities: { isolation: "none", branches: false, aheadBehind: false,
@@ -2634,9 +2649,9 @@ it("defaults to the one machine the workspace's projects live on", async () => {
   mount(store, activeController);
 
   const picker = await screen.findByRole("combobox", { name: "machine whose plugins to show" });
-  expect(picker.textContent).toBe("Studio");
-  expect(activeController.readMachinePlugins).toHaveBeenCalledWith("m-1");
-  expect(activeController.readMachinePlugins).not.toHaveBeenCalledWith("box");
+  expect(picker.textContent).toBe(name);
+  expect(activeController.readMachinePlugins).toHaveBeenCalledWith(machineId);
+  expect(activeController.readMachinePlugins).not.toHaveBeenCalledWith(other);
 });
 
 /**

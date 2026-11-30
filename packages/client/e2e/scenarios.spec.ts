@@ -393,6 +393,8 @@ test("one org project spanning two machines is one heading, one machine at a tim
   const cadre = chats.getByRole("heading", { level: 3 }).filter({ hasText: /^cadre$/ });
   await expect(cadre).toHaveCount(1);
   await expect(chats.getByRole("button", { name: /^open session .*Fix the transport race/ })).toBeVisible();
+  await expect(chats.getByRole("heading", { name: "Local only", exact: true })).toHaveCount(0);
+  await expect(chats.getByRole("button", { name: /^open session .*Local scratch chat/ })).toHaveCount(0);
   // The laptop's checkout of the same project is not on screen: it is a machine away, not a heading away.
   await expect(chats.getByRole("button", { name: /^open session .*Port the CLI smoke test/ })).toHaveCount(0);
   // The other workspace's project is out of scope entirely - and that has nothing to do with the
@@ -407,6 +409,19 @@ test("one org project spanning two machines is one heading, one machine at a tim
   await expect(chats.getByRole("button", { name: /^open session .*Port the CLI smoke test/ })).toBeVisible();
   await expect(chats.getByRole("button", { name: /^open session .*Fix the transport race/ })).toHaveCount(0);
   await expect(chats.getByText("Side quest")).toHaveCount(0);
+});
+
+test("the Projects heading opens every workspace project and its editor", async ({ page }) => {
+  await gotoScenario(page, "org-sidebar");
+
+  await page.getByRole("button", { name: "show all projects" }).click();
+  const projects = page.getByTestId("projects-page");
+  await expect(projects).toBeVisible();
+  await expect(projects.getByRole("button", { name: "edit cadre" })).toBeVisible();
+  await expect(projects.getByRole("button", { name: /edit relay/i })).toBeVisible();
+
+  await projects.getByRole("button", { name: /edit relay/i }).click();
+  await expect(page.getByRole("region", { name: /Edit relay/i })).toBeVisible();
 });
 
 /*
