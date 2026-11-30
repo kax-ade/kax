@@ -2169,6 +2169,10 @@ owner use workspace ownership until the first transfer.
 **Permissions** assigns roles to individual workspace members. Choose **Workspace role** to remove
 a project-specific override. Project roles do not grant access to the machines where its folders live.
 
+The chat list shows relay-visible chats from this workspace's attached folders on each machine.
+A similarly named local folder, or the same path on a different machine, is not a checkout of the
+project and does not bring its history into the workspace.
+
 **Folders** shows:
 
 - **On this machine**: type a path or use **Browse…** to add a folder on this computer. In the
