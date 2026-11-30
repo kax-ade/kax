@@ -9,6 +9,7 @@ import type {
   SessionSummary,
 } from "@cadre/protocol";
 import {
+  NO_PROJECT_KEY,
   ORG_PROJECT_PREFIX,
   UNTITLED_SESSION,
   applyMachineSessionView,
@@ -942,6 +943,46 @@ describe("buildChatListModel workspace scoping", () => {
     expect(model.entries.map((entry) => entry.key)).toEqual([`${ORG_PROJECT_PREFIX}op-cadre`]);
   });
 
+  it("does not turn a daemon-only folder into a workspace project or list its chats there", () => {
+    const local = project("daemon-local", "Local only", "D:/local", "m-1");
+    const model = buildChatListModel({
+      ...input,
+      contextKind: "relay",
+      projects: [...input.projects, local, project("unused-local", "Unused local", "D:/unused", "m-2")],
+      sessions: [
+        ...sessions,
+        session("local-chat", { projectId: local.projectId, cwd: local.path }),
+        session("automated-local", { projectId: local.projectId, cwd: local.path, automated: true }),
+        session("unknown-project", { projectId: "gone", cwd: "D:/gone" }),
+      ],
+      activeKey: local.projectId,
+      automated: { show: false },
+    });
+
+    expect(model.entries.map((entry) => entry.key)).toEqual([`${ORG_PROJECT_PREFIX}op-cadre`]);
+    expect(model.active?.checkouts.map(({ project }) => project.projectId)).toEqual(["daemon-a"]);
+    expect(model.buckets.flatMap(({ sessions }) => sessions.map((s) => s.sessionId))).toEqual(["s-1"]);
+    for (const id of ["local-chat", "automated-local", "unknown-project"]) {
+      expect(model.unlistedSessions.has(id)).toBe(true);
+    }
+  });
+
+  it("keeps the pathless catch-all when a relay workspace hides automated chats", () => {
+    const model = buildChatListModel({
+      ...input,
+      contextKind: "relay",
+      sessions: [
+        session("manual-pathless", { cwd: "" }),
+        session("automated-pathless", { cwd: "", automated: true }),
+      ],
+      automated: { show: false },
+    });
+
+    expect(model.buckets.map(({ entryKey, sessions: rows }) =>
+      [entryKey, rows.map((row) => row.sessionId)])).toEqual([[NO_PROJECT_KEY, ["manual-pathless"]]]);
+    expect(model.unlistedSessions.has("automated-pathless")).toBe(false);
+  });
+
   it("reports the unclaimed folders per machine in both contexts, so they can still be offered", () => {
     const at = "2026-06-15T09:00:00.000Z";
     const expected = [
@@ -1766,7 +1807,7 @@ describe("local projects with several folders (#914)", () => {
     expect(model.entries.map((entry) => entry.key)).toEqual(["p-cadre", "p-docs"]);
   });
 
-  it("files nothing in a shared workspace, whose grouping is the org tree", () => {
+  it("does not fall back to daemon projects while the shared workspace tree is unavailable", () => {
     const model = buildChatListModel({
       machines,
       projects: [filed("p-cadre", "cadre", "C:/work/cadre"), filed("p-api", "api", "D:/scratch/api", "p-cadre")],
@@ -1774,7 +1815,7 @@ describe("local projects with several folders (#914)", () => {
       transcripts: new Map(),
       contextKind: "relay",
     });
-    expect(model.entries.map((entry) => entry.key)).toEqual(["p-cadre", "p-api"]);
+    expect(model.entries).toEqual([]);
   });
 
   it("lists a folder whose parent this client has not been told about as its own project", () => {
