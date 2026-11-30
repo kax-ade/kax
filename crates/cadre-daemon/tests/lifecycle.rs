@@ -2250,10 +2250,13 @@ async fn mark_status_flips_a_mirror_and_broadcasts_once() {
     );
 }
 
-/// `mark_modified` is deliberately silent: a broadcast per write would put the whole roster on the
-/// wire at the rate an agent appends to a file. It rides the messages the daemon already sends.
+/// `mark_modified` is throttled, not silent: a broadcast per write would put the roster on the wire
+/// at the rate an agent appends to a file, but saying nothing at all froze a live mirror's row at
+/// whatever the last *other* roster push carried - in practice Claude's `ai-title` rewrite after each
+/// human turn, so "2h ago" on a conversation that was answering right now. One refresh per
+/// [`MODIFIED_ANNOUNCE_MS`] window of the transcript's own clock is the compromise.
 #[tokio::test]
-async fn mark_modified_is_silent_and_monotonic() {
+async fn mark_modified_announces_once_per_window() {
     let h = Harness::build(HarnessOptions::default());
     h.manager.register_deferred_mirror(
         "mirror-1",
@@ -2268,10 +2271,71 @@ async fn mark_modified_is_silent_and_monotonic() {
         None,
         SessionStatus::Running,
     );
-    h.out.clear();
     h.manager
         .mark_modified("mirror-1", "2026-06-20T00:00:00.000Z");
-    assert!(h.out.events().is_empty());
+    h.out.clear();
+
+    h.manager
+        .mark_modified("mirror-1", "2026-06-20T00:00:20.000Z");
+    assert!(
+        h.out.events().is_empty(),
+        "a write inside the same window rides the next push"
+    );
+
+    h.manager
+        .mark_modified("mirror-1", "2026-06-20T00:00:31.000Z");
+    let pushed: Vec<_> = h
+        .out
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            DaemonEvent::SessionLifecycle(l) => Some(l),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pushed.len(), 1, "crossing a window is one roster refresh");
+    assert_eq!(
+        pushed[0].summary.modified_at.as_deref(),
+        Some("2026-06-20T00:00:31.000Z"),
+        "and it carries the new value"
+    );
+
+    h.out.clear();
+    h.manager
+        .mark_modified("mirror-1", "2026-06-20T00:00:31.000Z");
+    assert!(
+        h.out.events().is_empty(),
+        "a value that does not advance says nothing"
+    );
+
+    h.manager
+        .mark_modified("mirror-1", "2026-06-20T00:00:20.000Z");
+    assert!(h.out.events().is_empty(), "a stale write says nothing");
+    assert_eq!(
+        h.manager.list_session_summaries()[0].modified_at.as_deref(),
+        Some("2026-06-20T00:00:31.000Z"),
+        "a stale write does not walk the timestamp backwards"
+    );
+}
+
+#[tokio::test]
+async fn mark_modified_is_monotonic() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+        None,
+        None,
+        SessionStatus::Running,
+    );
+    h.manager
+        .mark_modified("mirror-1", "2026-06-20T00:00:00.000Z");
     assert_eq!(
         h.manager
             .list_session_summaries()
