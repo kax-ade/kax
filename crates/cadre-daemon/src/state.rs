@@ -1059,6 +1059,7 @@ impl State {
             .or_else(|| self.take_spawn_request(session_id));
         let ts = self.now();
         self.emit(DaemonEvent::SessionEvent(SessionEvent {
+            vendor_timestamp: None,
             r#type: SessionEvent::TYPE.to_string(),
             session_id: session_id.to_string(),
             seq: OUT_OF_BAND_SEQ,
@@ -1088,6 +1089,7 @@ impl State {
         self.reply(
             ctx,
             DaemonEvent::SessionEvent(SessionEvent {
+                vendor_timestamp: None,
                 r#type: SessionEvent::TYPE.to_string(),
                 session_id: session_id.to_string(),
                 seq: OUT_OF_BAND_SEQ,
@@ -1119,6 +1121,7 @@ impl State {
         self.reply(
             ctx,
             DaemonEvent::SessionEvent(SessionEvent {
+                vendor_timestamp: None,
                 r#type: SessionEvent::TYPE.to_string(),
                 session_id: session_id.to_string(),
                 seq: OUT_OF_BAND_SEQ,
@@ -1154,6 +1157,7 @@ impl State {
         self.reply(
             ctx,
             DaemonEvent::SessionEvent(SessionEvent {
+                vendor_timestamp: None,
                 r#type: SessionEvent::TYPE.to_string(),
                 session_id: session_id.to_string(),
                 seq: OUT_OF_BAND_SEQ,
@@ -2226,8 +2230,8 @@ impl State {
         // transcript the vendor's own line says so — see `NormalizedEvent::occurred_at`. `now` is
         // the fallback and not the rule, because it is right for a live adapter (arrival *is*
         // occurrence there) and false for every line of a conversation read off disk.
-        let ts = event.occurred_at.as_deref().unwrap_or(now.as_str());
-        let emitted = session.emit_event(event.kind, data, ts);
+        let emitted =
+            session.emit_dated_event(event.kind, data, &now, event.occurred_at.as_deref());
         /*
           **Has the agent learned its commands since we last said?**
 

@@ -1348,6 +1348,7 @@ mod tests {
 
     fn session_event(session_id: &str, kind: EventKind, data: Value) -> DaemonEvent {
         DaemonEvent::SessionEvent(SessionEvent {
+            vendor_timestamp: None,
             event: SessionEventEvent {
                 data: Some(data),
                 kind,
@@ -1364,6 +1365,7 @@ mod tests {
     /// naming a session id the caller has never heard of. `State::emit_error`'s shape.
     fn spawn_refusal(request_id: Option<&str>, message: &str) -> DaemonEvent {
         DaemonEvent::SessionEvent(SessionEvent {
+            vendor_timestamp: None,
             event: SessionEventEvent {
                 data: Some(json!({ "message": message })),
                 kind: EventKind::Error,

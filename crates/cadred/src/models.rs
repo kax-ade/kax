@@ -1012,6 +1012,7 @@ pub fn refusal(message: &str, request_id: Option<String>, now: &dyn Fn() -> Stri
 
 fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) -> DaemonEvent {
     DaemonEvent::SessionEvent(SessionEvent {
+        vendor_timestamp: None,
         r#type: SessionEvent::TYPE.to_string(),
         session_id: VCS_SESSION_ID.to_string(),
         // Out of band: this belongs to no session's numbered stream, so it must not consume a seq

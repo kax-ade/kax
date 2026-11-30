@@ -11999,6 +11999,8 @@ pub struct SessionEvent {
     pub session_id: SessionId,
     pub ts: Timestamp,
     pub r#type: String,
+    #[serde(rename = "vendorTimestamp", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub vendor_timestamp: Option<bool>,
 }
 
 impl SessionEvent {

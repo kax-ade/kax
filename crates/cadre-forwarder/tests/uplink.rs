@@ -1186,6 +1186,7 @@ async fn the_uplink_subscribes_itself_to_the_daemons_broadcast() {
 
     let heard = h.host.broadcast(&DaemonEvent::SessionEvent(
         cadre_protocol::generated::SessionEvent {
+            vendor_timestamp: None,
             event: cadre_protocol::generated::SessionEventEvent {
                 data: Some(serde_json::json!({ "phase": "spawned" })),
                 kind: cadre_protocol::generated::EventKind::Status,
@@ -1792,6 +1793,7 @@ fn created(session_id: &str, request_id: Option<&str>) -> DaemonEvent {
 /// the spawn's `requestId`.
 fn refusal(request_id: Option<&str>, message: &str) -> DaemonEvent {
     DaemonEvent::SessionEvent(cadre_protocol::generated::SessionEvent {
+        vendor_timestamp: None,
         event: cadre_protocol::generated::SessionEventEvent {
             data: Some(serde_json::json!({ "message": message })),
             kind: cadre_protocol::generated::EventKind::Error,

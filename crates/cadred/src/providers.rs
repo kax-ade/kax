@@ -1741,6 +1741,7 @@ pub(crate) fn result(
 /// A failure on the out-of-band sentinel stream, exactly as `crate::models::error` files one.
 fn error(message: &str, request_id: Option<String>, now: &dyn Fn() -> String) -> DaemonEvent {
     DaemonEvent::SessionEvent(SessionEvent {
+        vendor_timestamp: None,
         r#type: SessionEvent::TYPE.to_string(),
         session_id: VCS_SESSION_ID.to_string(),
         seq: cadre_daemon::manager::OUT_OF_BAND_SEQ,

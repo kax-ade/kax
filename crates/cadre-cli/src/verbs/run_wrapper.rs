@@ -1175,6 +1175,7 @@ mod tests {
 
     fn status(session_id: &str, data: Value, request_id: Option<&str>) -> DaemonEvent {
         DaemonEvent::SessionEvent(SessionEvent {
+            vendor_timestamp: None,
             event: SessionEventEvent {
                 data: Some(data),
                 kind: EventKind::Status,
@@ -1189,6 +1190,7 @@ mod tests {
 
     fn error_event(session_id: &str, message: &str, request_id: Option<&str>) -> DaemonEvent {
         DaemonEvent::SessionEvent(SessionEvent {
+            vendor_timestamp: None,
             event: SessionEventEvent {
                 data: Some(json!({ "message": message })),
                 kind: EventKind::Error,
