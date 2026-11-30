@@ -22,6 +22,9 @@ import { closeWorkspaceDialog, useWorkspaceDialog, type WorkspaceDialogId } from
 import { PluginStorePage } from "./PluginStorePage.js";
 import { SearchPage } from "./SearchPage.js";
 import { WorkspaceSettingsPage } from "./WorkspaceSettingsPage.js";
+import { ProjectSettingsPage } from "../project/ProjectSettingsPage.js";
+import { SETTINGS_DIALOG_SIZE } from "../settings/dialogSize.js";
+import { cn } from "../../lib/utils.js";
 
 const TITLES: Record<WorkspaceDialogId, MessageKey> = {
   settings: "workspace.page.settingsTitle",
@@ -34,6 +37,17 @@ export function WorkspaceDialogHost() {
   const dialog = useWorkspaceDialog();
   const setupActive = useSessionState((s) => s.quickSetupActive);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
+  const contextId = useSessionState((s) => s.active.contextId);
+  const workspaceId = useSessionState((s) => s.active.workspaceId);
+  const lastScope = useRef({ contextId, workspaceId });
+  const scopeChanged = lastScope.current.contextId !== contextId || lastScope.current.workspaceId !== workspaceId;
+  useEffect(() => {
+    const previous = lastScope.current;
+    lastScope.current = { contextId, workspaceId };
+    if ((previous.contextId !== contextId || previous.workspaceId !== workspaceId) && dialog?.page === "project") {
+      closeWorkspaceDialog();
+    }
+  }, [contextId, workspaceId, dialog]);
 
   /*
     Close when the reader goes to a conversation, compared against a remembered id rather than a
@@ -49,7 +63,7 @@ export function WorkspaceDialogHost() {
   }, [activeSessionId]);
 
   const open = dialog !== undefined && !setupActive;
-  const title = dialog === undefined ? "" : t(TITLES[dialog.page]);
+  const title = dialog === undefined || dialog.page === "project" ? "" : t(TITLES[dialog.page]);
   /*
     The conversation in front of the reader when the dialog opened. Closing hands focus back to the
     control that opened it, unless the reader opened a conversation from inside.
@@ -58,11 +72,15 @@ export function WorkspaceDialogHost() {
   useEffect(() => {
     if (open) sessionAtOpen.current = lastSession.current;
   }, [open]);
+  if (dialog?.page === "project") {
+    return setupActive || scopeChanged ? null : <ProjectSettingsPage key={dialog.nonce} route={dialog} />;
+  }
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) closeWorkspaceDialog(); }}>
       <DialogContent
         showCloseButton={false}
-        className="flex h-[680px] max-h-[85vh] w-[960px] max-w-[92vw] flex-col gap-0 overflow-hidden p-0"
+        className={cn("flex flex-col gap-0 overflow-hidden p-0", dialog?.page === "settings"
+          ? SETTINGS_DIALOG_SIZE : "h-[680px] max-h-[85vh] w-[960px] max-w-[92vw]")}
         data-cadre-workspace-dialog={dialog?.page}
         finalFocus={() => lastSession.current === sessionAtOpen.current}
         /*

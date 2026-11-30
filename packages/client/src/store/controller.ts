@@ -169,6 +169,9 @@ import {
   deleteOrgProject as deleteRelayOrgProject,
   fetchOrgTree,
   listWorkspaceMembers as listRelayWorkspaceMembers,
+  listProjectMembers as listRelayProjectMembers,
+  setProjectMemberRole as setRelayProjectMemberRole,
+  transferProjectOwnership as transferRelayProjectOwnership,
   removeWorkspaceMember as removeRelayWorkspaceMember,
   renameOrgProject as renameRelayOrgProject,
   renameWorkspace as renameRelayWorkspace,
@@ -1369,6 +1372,9 @@ export interface Controller {
   createWorkspaceInvite(workspaceId: string, role: RedeemableRole): Promise<WorkspaceInviteResponse>;
   /** A read, so it refreshes nothing: a settings pane calling this on render must not loop. */
   listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberInfo[]>;
+  listProjectMembers(projectId: string): Promise<WorkspaceMemberInfo[]>;
+  setProjectMemberRole(projectId: string, userId: string, role: RedeemableRole | undefined): Promise<void>;
+  transferProjectOwnership(projectId: string, userId: string): Promise<void>;
   /**
    * Make sure this client can put a name to the people it may @-mention, without waiting for one of
    * them to show up in a presence roster.
@@ -8337,6 +8343,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         */
         directoryFetched.delete(workspaceId);
       }
+    },
+    listProjectMembers(projectId) {
+      return listRelayProjectMembers(requireActiveServer(), projectId, fetchImpl);
+    },
+    setProjectMemberRole(projectId, userId, role) {
+      return setRelayProjectMemberRole(requireActiveServer(), projectId, userId, role, fetchImpl);
+    },
+    async transferProjectOwnership(projectId, userId) {
+      await transferRelayProjectOwnership(requireActiveServer(), projectId, userId, fetchImpl);
     },
     async listWorkspaceMembers(workspaceId) {
       const server = requireActiveServer();

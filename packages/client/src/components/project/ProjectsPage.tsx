@@ -1,18 +1,17 @@
 import { Pencil, Plus } from "lucide-react";
 import { useT } from "../../i18n/index.js";
-import { useSessionState } from "../../react/context.js";
 import { openNewProject, openProjectSettings } from "../workspacePages/route.js";
 import { useChatListModel } from "../use-chat-list.js";
 import { useAddProjectTarget } from "./addProjectTarget.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { HIT_TARGET_24 } from "../ui/hit-target.js";
+import { Tooltip } from "../ui/tooltip.js";
 
 /** All registered projects in the active context, independent of the selected machine. */
 export function ProjectsPage() {
   const t = useT();
   const model = useChatListModel();
   const target = useAddProjectTarget();
-  const activeMachineId = useSessionState((state) => state.activeMachineId);
   const projects = model.entries.filter((entry) => entry.kind === "registered");
 
   return (
@@ -42,11 +41,7 @@ export function ProjectsPage() {
             {projects.map((entry) => {
               const remoteCheckouts = entry.orgProject?.checkouts ?? [];
               const checkoutCount = remoteCheckouts.length > 0 ? remoteCheckouts.length : entry.checkouts.length;
-              const preferredLocal = entry.checkouts.find(({ project }) => project.machineId === activeMachineId)
-                ?? entry.checkouts[0];
-              const preferredRemote = remoteCheckouts.find(({ machineId }) => machineId === activeMachineId)
-                ?? remoteCheckouts[0];
-              const preferredMachineId = preferredLocal?.project.machineId ?? preferredRemote?.machineId;
+              const editLabel = t("workspace.page.editProjectAria", { name: entry.name });
               return (
                 <li key={entry.key} className="flex items-center gap-3 rounded-md border border-divider px-3 py-2">
                   <button
@@ -56,7 +51,6 @@ export function ProjectsPage() {
                     onClick={() => openProjectSettings({
                       entryKey: entry.key,
                       projectName: entry.name,
-                      ...(preferredMachineId === undefined ? {} : { machineId: preferredMachineId }),
                     })}
                   >
                     <span className="block truncate text-sm font-medium">{entry.name}</span>
@@ -64,18 +58,17 @@ export function ProjectsPage() {
                       {t("workspace.page.projectDetails", { checkouts: checkoutCount, sessions: entry.sessionCount })}
                     </span>
                   </button>
-                  <button
+                  <Tooltip label={editLabel}><button
                     type="button"
-                    aria-label={t("workspace.page.editProjectAria", { name: entry.name })}
+                    aria-label={editLabel}
                     className={`shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground ${HIT_TARGET_24} ${FOCUS_RING}`}
                     onClick={() => openProjectSettings({
                       entryKey: entry.key,
                       projectName: entry.name,
-                      ...(preferredMachineId === undefined ? {} : { machineId: preferredMachineId }),
                     })}
                   >
                     <Pencil className="h-4 w-4" aria-hidden />
-                  </button>
+                  </button></Tooltip>
                 </li>
               );
             })}

@@ -227,6 +227,7 @@ func registerOrgWrites(mux *http.ServeMux, routes *OrgRoutes) {
 	guarded("POST /projects/{id}/members", handlers.addProjectMember)
 	guarded("PATCH /projects/{id}/members/{userId}", handlers.setProjectMemberRole)
 	guarded("DELETE /projects/{id}/members/{userId}", handlers.removeProjectMember)
+	guarded("POST /projects/{id}/transfer-ownership", handlers.transferProjectOwnership)
 	guarded("POST /projects/{id}/checkouts", handlers.createCheckout)
 	guarded("DELETE /checkouts/{id}", handlers.deleteCheckout)
 	guarded("POST /workspaces/{id}/invites", handlers.createInvite)
@@ -252,6 +253,7 @@ var orgWritePatterns = []string{
 	"POST /projects/{id}/members",
 	"PATCH /projects/{id}/members/{userId}",
 	"DELETE /projects/{id}/members/{userId}",
+	"POST /projects/{id}/transfer-ownership",
 	"POST /projects/{id}/checkouts",
 	"DELETE /checkouts/{id}",
 	"POST /workspaces/{id}/invites",
@@ -1221,6 +1223,9 @@ func (h *orgWriteHandlers) createProject(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			return err
 		}
+		if _, err := session.UpsertProjectMember(ctx, project.ID, principal.ID, org.RoleOwner); err != nil {
+			return err
+		}
 		userIDs, err := session.ListWorkspaceMemberIDs(ctx, workspaceID)
 		if err != nil {
 			return err
@@ -2026,7 +2031,7 @@ func requireManage(ctx context.Context, reader org.RoleReader, userID string, sc
 // different one. A missing project and a caller who may not manage it are the same concealed 401.
 func (h *orgWriteHandlers) requireProjectManager(ctx context.Context, session *org.Session,
 	userID, projectID string) (org.Project, error) {
-	project, err := session.FindWorkspaceProject(ctx, projectID)
+	project, err := session.LockWorkspaceProject(ctx, projectID)
 	if errors.Is(err, org.ErrNotFound) {
 		return org.Project{}, errOrgConceal
 	}
@@ -2041,6 +2046,34 @@ func (h *orgWriteHandlers) requireProjectManager(ctx context.Context, session *o
 		return org.Project{}, errOrgConceal
 	}
 	return project, nil
+}
+
+func (h *orgWriteHandlers) transferProjectOwnership(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	body, parseErr := decodeBody(r, func(raw []byte) (string, error) {
+		return decodeObject(raw, func(r reader) string { return r.str("userId") })
+	})
+	var response memberInfoResponse
+	h.write(w, r, func(ctx context.Context, session *org.Session) error {
+		if parseErr != nil || body == "" || body == principal.ID {
+			return errOrgBadRequest
+		}
+		member, err := session.TransferProjectOwnership(ctx, r.PathValue("id"), principal.ID, body)
+		switch {
+		case errors.Is(err, org.ErrNotFound):
+			return errOrgConceal
+		case errors.Is(err, org.ErrScopeMismatch):
+			return errOrgUserNotInWorkspace
+		case err != nil:
+			return err
+		}
+		user, err := session.FindUserByID(ctx, member.UserID)
+		if err != nil {
+			return err
+		}
+		response = toProjectMemberInfo(member, user.DisplayName)
+		return nil
+	}, func() { writeJSON(w, http.StatusOK, response) })
 }
 
 // machineQuotaError refuses an enrolment that would take an account past its machine quota.
