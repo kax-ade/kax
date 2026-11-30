@@ -49,6 +49,7 @@ import { DragSpacer } from "../chrome/DragSpacer.js";
 import { TAB_HEIGHT } from "../../workbench/chrome.js";
 import {
   closeWorkspacePage,
+  getWorkspaceDialog,
   takeProjectPanelOpener,
   useWorkspaceRoute,
   type WorkspaceRoute,
@@ -57,7 +58,6 @@ import { LocalHomePage } from "./LocalHomePage.js";
 import { WorkspaceHomePage } from "./WorkspaceHomePage.js";
 import { ImportProjectsPage } from "./ImportProjectsPage.js";
 import { NewProjectPage } from "../project/NewProjectPage.js";
-import { ProjectSettingsPage } from "../project/ProjectSettingsPage.js";
 import { ProjectsPage } from "../project/ProjectsPage.js";
 import { FOCUS_RING } from "../ui/focus.js";
 import { ArchivedPage } from "./ArchivedPage.js";
@@ -183,7 +183,7 @@ export function WorkspacePageHost({
     const previous = lastPage.current;
     lastPage.current = page;
     // Import projects too: it is opened from home's own button, and closing it should land back there.
-    const panels: readonly (string | undefined)[] = ["projects", "archived", "newProject", "project", "importProjects"];
+    const panels: readonly (string | undefined)[] = ["projects", "archived", "newProject", "importProjects"];
     if (previous === page || !panels.includes(previous)) return;
     if (panels.includes(page)) return;
     const { element: held, inPage } = takeProjectPanelOpener();
@@ -213,7 +213,7 @@ export function WorkspacePageHost({
        * do two things - closing the page out from under someone who meant to close a dropdown.
        * `defaultPrevented` is the signal a nearer handler has already claimed it.
        */
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || getWorkspaceDialog() !== undefined) return;
       goBack(open);
     }
     window.addEventListener("keydown", onKeyDown);
@@ -298,9 +298,6 @@ export function WorkspacePageHost({
         {/* Keyed on the opening: a second press of `+` is a fresh form, and a create still in flight
             from an abandoned one has nothing left to close. */}
         {route.page === "newProject" ? <NewProjectPage key={route.nonce} route={route} /> : null}
-        {/* Keyed on the project, not the nonce: the rail re-opens the route to change section, and a
-            remount there would throw away a half-typed name. */}
-        {route.page === "project" ? <ProjectSettingsPage key={route.entryKey} route={route} /> : null}
       </div>
     </div>
   );
@@ -315,7 +312,6 @@ export function WorkspacePageHost({
 function titleOf(route: WorkspaceRoute, t: ReturnType<typeof useT>): string {
   if (route.page === "projects") return t("workspace.page.projectsTitle");
   if (route.page === "archived") return t("workspace.page.archivedTitle");
-  if (route.page === "project") return t("project.panel.editTitle", { name: route.projectName });
   if (route.page === "newProject") return t("project.panel.newTitle");
   if (route.page === "importProjects") return t("workspace.page.importProjectsTitle");
   return t("workspace.page.homeTitle");

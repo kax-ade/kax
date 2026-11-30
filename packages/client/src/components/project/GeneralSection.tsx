@@ -31,20 +31,13 @@ import { describeProjectWriteError } from "./errors.js";
  * it -- and there is nothing to write for one, so the section says so rather than offering a field
  * that could only fail.
  *
- * ## The gate is the workspace role, and it is deliberately narrower than the relay's
- *
- * The relay allows `canManageProject`: a workspace owner/admin **or** a managing row in
- * `WorkspaceProjectMember`. An `OrgTree` carries only the first of those, so this cannot offer the
- * control to a project-scoped manager who is not also a workspace manager -- they are told to ask,
- * and the sentence names both routes so the ask is addressed to the right person. Widening it would
- * need a `GET /projects/{id}/members` read this page does not do today. A local project has no
- * members and no roles (`LOCAL_SCOPE.shared`), so there is nobody to ask and the role gate does not
- * apply to it.
+ * Both workspace managers and explicit project managers can rename a shared project. Local
+ * projects don't have user roles.
  *
  * Following `workspace/GeneralSection`: the control is **disabled with the reason on it** rather than
  * hidden, because somebody who cannot see that renaming exists has no way to know what to ask for.
  */
-export function ProjectGeneralSection({ entry }: { entry: ProjectEntry }) {
+export function ProjectGeneralSection({ entry, projectManager = false }: { entry: ProjectEntry; projectManager?: boolean }) {
   const t = useT();
   const controller = useController();
   const store = useStoreApi();
@@ -65,7 +58,7 @@ export function ProjectGeneralSection({ entry }: { entry: ProjectEntry }) {
     its -- and, on a local context, about a workspace that may not exist at all.
   */
   const scope = record?.scope ?? (orgProject === undefined ? undefined : ORG_SCOPE);
-  const permitted = scope !== undefined && (scope.shared ? canManageWorkspace(workspace) : true);
+  const permitted = scope !== undefined && (!scope.shared || canManageWorkspace(workspace) || projectManager);
   /*
     The **root folder** of a local project, which is what its name is stored under. `recordFor` lists a
     project's root before the folders filed under it, so the first checkout is the root -- and it is

@@ -2160,16 +2160,22 @@ to expand a folder. Arrow keys move through the tree; Enter confirms the selecti
 You can also type a path in the bar and press Enter to reveal it, including a hidden folder.
 The picker browses the selected machine, so it works for remote machines too.
 
-To change a project, choose **Edit project** from its **⋯** menu or from the card that opens when
-you point at its heading. The **Edit project** panel opens in the editor area. Its **General** page
-has the project's name and its **Folders**:
+Open **Edit project** from **Projects**, the project's **⋯** menu, or its hover card. The settings
+dialog leaves your current page open. **General** holds the project's name and delete action. For
+shared projects it also shows the owner. The owner can transfer ownership to a workspace member;
+the former explicit owner goes back to their workspace role. Older projects without an explicit
+owner use workspace ownership until the first transfer.
 
-- **On** the machine selected in the sidebar: the project's folders there, or type or browse a path
-  and press **Add folder**. In the local workspace, **Choose from detected folders…** lists the
+**Permissions** assigns roles to individual workspace members. Choose **Workspace role** to remove
+a project-specific override. Project roles do not grant access to the machines where its folders live.
+
+**Folders** shows:
+
+- **On this machine**: type a path or use **Browse…** to add a folder on this computer. In the
+  local workspace, **Choose from detected folders…** lists the
   folders sessions have run in and the folders of other projects.
 - **On other machines**: the project's folders on every other machine, under each machine's name,
-  so you can see the whole project. A machine that is offline is marked. You cannot change these
-  folders here: select that machine in the sidebar and edit the project there.
+  so you can see the whole project. A machine that is offline is marked. These lists are read-only.
 
 Each folder on this machine has two ways to leave the project:
 
@@ -2183,10 +2189,10 @@ Neither one changes anything on disk. Taking out or removing the folder the proj
 does not delete the project if it has other folders: the next folder takes its place, and the
 project keeps its name.
 
-**Delete project**, below the folders, asks before it does anything. In a shared workspace it
+**Delete project**, in General, asks before it does anything. In a shared workspace it
 deletes the project for everyone in the workspace: its folder list and its members go, and its chats
-stay but are no longer in a project. No machine's folders are unregistered. Only the workspace's
-owners and admins can delete one. In the local workspace it removes all of the project's folders
+stay but are no longer in a project. No machine's folders are unregistered. Project owners and
+admins and workspace owners and admins can delete one. In the local workspace it removes all of the project's folders
 from this machine, along with the project's name. Either way, no file is touched.
 
 To group folders in the local workspace, you can also open a project's **⋯** menu and choose **Add
@@ -2205,34 +2211,9 @@ into the chat's **⋯** menu.
 
 ### Managing a repository's worktrees
 
-A worktree is a second checkout of one repository, on a branch of its own, so an agent can work in
-it without touching the folder you are sitting in. Open a project's **⋯** menu in the chat list and
-choose **Edit project**, then **Worktrees**, to see and manage every checkout the repository has.
-
-The page lists each one with its branch, its folder and whether it has uncommitted changes, and says
-whether a chat is running in it. The repository's **main checkout** is listed too — it is what the
-others are cut from — and it cannot be removed from here.
-
-- **New worktree…** asks for a branch name and, optionally, where to start it from. An empty
-  **Start from** means the repository's default branch (the one the daemon reports), or the current
-  commit if it reports none. An existing branch is checked out as it is; a new one is created. If
-  git refuses — the name is not a valid branch name, or a branch of that name is already checked out
-  somewhere else — the reason appears under the field.
-- **New chat here** opens a chat draft set to run in that checkout, so the agent works there rather
-  than in the folder you are browsing.
-- **Review changes** shows that checkout's uncommitted changes for the chat that is using it. A
-  worktree with no chat says so: the Changes tab belongs to a conversation.
-- **Remove…** deletes the checkout. The confirmation says what goes: **anything you have not
-  committed in that folder is lost, and there is no undo.** If there are uncommitted changes you are
-  asked a second time before they are deleted. You may also tick **Also delete the branch**, which is
-  off by default — a deleted branch is gone unless it had been merged or pushed. A worktree that a
-  chat is running in cannot be removed until you stop the chat.
-
-A checkout whose folder was deleted outside CADRE — including one that is **locked**, which git keeps
-so a temporarily-away checkout (a removable drive) can come back — is shown as **missing on disk**.
-Nothing can run in it, so it offers only its removal, which clears the record git still keeps. A
-missing checkout is not readable through CADRE's file browser either, so whatever is later put at that
-path is not exposed.
+A worktree is a second checkout of a repository on its own branch. CADRE surfaces merge, review, and
+discard actions in the chats that use worktrees. Project settings does not manage worktrees.
+You can review unused checkouts from the machine's home page.
 
 Removing a worktree is refused while a chat is running **in it or in any folder inside it**: a
 worktree can be cut inside another one, and deleting the outer one would take the running agent's
@@ -2256,8 +2237,8 @@ all of these are true:
 Files git ignores, such as build output, do not count as work. The main checkout and a checkout that
 is missing on disk are never marked idle.
 
-When any worktree is idle, the Worktrees page shows **Clean up idle (N)…**, and the home page's
-environment check says how many there are. The cleanup lists every idle worktree with its folder,
+When any worktree is idle, the home page's environment check offers **Review idle worktrees…**.
+The cleanup lists every idle worktree with its folder,
 when it was last worked in and its size on disk (measured when the list opens). Untick any you
 want to keep, choose whether to delete their branches as well (on by default, and safe here because
 every commit on them is kept elsewhere), then confirm. The confirmation removes exactly the

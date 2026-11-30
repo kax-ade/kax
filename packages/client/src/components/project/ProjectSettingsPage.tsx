@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { normalizePath } from "../machine-overview.js";
@@ -6,14 +6,22 @@ import { NAV_ROW, navRowState } from "../ui/nav.js";
 import { useChatListModel } from "../use-chat-list.js";
 import type { ProjectEntry } from "../session-list.js";
 import {
-  openProjectSettings,
+  closeWorkspaceDialog,
   type ProjectSettingsRoute,
   type ProjectSettingsSection,
 } from "../workspacePages/route.js";
 import { ProjectGeneralSection } from "./GeneralSection.js";
 import { ProjectFoldersSection } from "./ProjectFoldersSection.js";
 import { DeleteProjectSection } from "./DeleteProjectSection.js";
-import { WorktreesSection } from "./WorktreesSection.js";
+import { ProjectOwnerSection, ProjectPermissionsSection, useProjectPeople } from "./ProjectPermissionsSection.js";
+import { X } from "lucide-react";
+import { Modal } from "../Modal.js";
+import { Button } from "../ui/button.js";
+import { SETTINGS_DIALOG_SIZE } from "../settings/dialogSize.js";
+import { SettingsSectionPicker } from "../settings/SettingsSectionPicker.js";
+import { useSessionState } from "../../react/context.js";
+import { selectBoundLocalMachineId } from "../../store/context.js";
+import { useLocalMachineId } from "../../store/localMachine.js";
 
 /**
  * Keys, not labels, and for `SettingsModal`'s reason: the array is module scope, so resolving the text
@@ -21,7 +29,8 @@ import { WorktreesSection } from "./WorktreesSection.js";
  */
 const SECTIONS = [
   { id: "general", labelKey: "project.settings.general" },
-  { id: "worktrees", labelKey: "project.worktrees.section" },
+  { id: "folders", labelKey: "project.settings.folders" },
+  { id: "permissions", labelKey: "project.settings.permissions" },
 ] as const satisfies readonly { id: ProjectSettingsSection; labelKey: MessageKey }[];
 
 /**
@@ -66,40 +75,33 @@ function useFollowedEntry(entryKey: string): ProjectEntry | undefined {
 }
 
 /**
- * **Edit project, as a panel in the editor area** -- the surface a new chat gets, and the place the
- * project's name, folders and worktrees are changed.
- *
- * It replaces `ProjectSettingsModal`, and keeps its rail: General, now the name *and* the project's
- * folders -- this machine's, which can be added to and removed, above every other machine's, so the
- * whole footprint is on one screen -- and Worktrees.
+ * Edit project as a modal with focused settings pages.
  */
 export function ProjectSettingsPage({ route }: { route: ProjectSettingsRoute }) {
   const t = useT();
   const entry = useFollowedEntry(route.entryKey);
-  if (entry === undefined) {
-    return (
-      <div className="p-6">
-        <p role="status" className="text-sm text-muted-foreground">
-          {t("project.panel.gone", { name: route.projectName })}
-        </p>
-      </div>
-    );
-  }
-  const machineId = route.machineId ?? entry.checkouts[0]?.project.machineId;
+  const [section, setSection] = useState(route.section);
+  const localMachine = useLocalMachineId();
+  const boundMachine = useSessionState(selectBoundLocalMachineId);
+  const local = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind === "local");
+  const machineId = local ? localMachine : boundMachine;
+  const title = t("project.panel.editTitle", { name: entry?.name ?? route.projectName });
   return (
-    <ProjectEditPanel
-      entry={entry}
-      machineId={machineId}
-      machineName={route.machineId === undefined ? undefined : route.machineName}
-      section={route.section}
-      onSection={(section) => openProjectSettings({
-        entryKey: entry.key,
-        projectName: route.projectName,
-        ...(route.machineId === undefined ? {} : { machineId: route.machineId }),
-        ...(route.machineName === undefined ? {} : { machineName: route.machineName }),
-        section,
-      })}
-    />
+    <Modal open title={title} onClose={closeWorkspaceDialog} finalFocus={() => route.opener?.isConnected ? route.opener : true}>
+      <div className={cn("flex flex-col", SETTINGS_DIALOG_SIZE)} data-cadre-project-settings={route.entryKey}>
+        <div className="flex items-center justify-between border-b border-divider px-4 py-2">
+          <span className="truncate text-sm font-semibold">{title}</span>
+          <Button variant="ghost" size="icon" aria-label={t("settings.modal.closeAria")} onClick={closeWorkspaceDialog}>
+            <X aria-hidden />
+          </Button>
+        </div>
+        <div className="min-h-0 flex-1">
+          {entry === undefined
+            ? <p role="status" className="p-6 text-sm text-muted-foreground">{t("project.panel.gone", { name: route.projectName })}</p>
+            : <ProjectEditPanel entry={entry} machineId={machineId} machineName={undefined} section={section} onSection={setSection} />}
+        </div>
+      </div>
+    </Modal>
   );
 }
 
@@ -121,10 +123,11 @@ export function ProjectEditPanel({
   onSection: (section: ProjectSettingsSection) => void;
 }) {
   const t = useT();
+  const people = useProjectPeople(entry.orgProject);
   const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
   return (
-    <div className="flex h-full" data-cadre-project-panel="">
-      <nav aria-label={t("project.settings.navAria")} className="scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2">
+    <div className="settings-frame flex h-full min-h-0 w-full min-w-0" data-cadre-project-panel="">
+      <nav aria-label={t("project.settings.navAria")} className="settings-rail h-full min-h-0 scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2">
         {/* The project's name heads the rail: it is the one place that says *which* project, and it is
             what a reader watches change when a rename lands. */}
         <div className="truncate px-2 pb-2 text-sm font-semibold" title={entry.path ?? entry.key}>{entry.name}</div>
@@ -142,17 +145,21 @@ export function ProjectEditPanel({
       </nav>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex items-center gap-2 px-4 py-2">
-          <span className="min-w-0 truncate text-sm font-medium">{t(current.labelKey)}</span>
+          <span className="settings-breadcrumb min-w-0 truncate text-sm font-medium">{t(current.labelKey)}</span>
+          <SettingsSectionPicker value={current.id} label={t("project.settings.navAria")}
+            choices={SECTIONS.map((s) => ({ value: s.id, label: t(s.labelKey), onSelect: () => onSection(s.id) }))} />
         </div>
-        <div className="scrollbar-monaco flex-1 overflow-y-auto p-4">
+        <div className="settings-content scrollbar-monaco min-h-0 flex-1 overflow-y-auto p-4">
           {current.id === "general" ? (
             <div className="flex max-w-2xl flex-col gap-4">
-              <ProjectGeneralSection entry={entry} />
-              <ProjectFoldersSection entry={entry} machineId={machineId} machineName={machineName} />
-              <DeleteProjectSection entry={entry} />
+              <ProjectGeneralSection entry={entry} projectManager={people.canManage} />
+              {entry.orgProject === undefined ? null : <ProjectOwnerSection people={people} />}
+              <DeleteProjectSection entry={entry} projectManager={people.canManage} />
             </div>
           ) : null}
-          {current.id === "worktrees" ? <WorktreesSection entry={entry} /> : null}
+          {current.id === "folders" ? <ProjectFoldersSection entry={entry} machineId={machineId} machineName={machineName}
+            projectRole={people.effectiveRole} projectAccessKnown={people.ready} /> : null}
+          {current.id === "permissions" ? <ProjectPermissionsSection shared={entry.orgProject !== undefined} people={people} /> : null}
         </div>
       </div>
     </div>

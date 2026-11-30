@@ -37,7 +37,7 @@ import type { MachineSettingsSection } from "../machine/sections.js";
 import type { AddProjectTarget } from "../project/addProjectTarget.js";
 import { openMachineSettingsDialog, type MachineSettingsRequest } from "../machine/machineSettingsDialogStore.js";
 
-export type WorkspacePageId = "home" | "projects" | "archived" | "newProject" | "project" | "importProjects";
+export type WorkspacePageId = "home" | "projects" | "archived" | "newProject" | "importProjects";
 
 /**
  * Search, the Plugin Store and Settings are dialogs. They open over
@@ -127,10 +127,10 @@ export interface NewProjectRoute extends RouteCommon {
 }
 
 /** Which section of the edit-project panel is open. */
-export type ProjectSettingsSection = "general" | "worktrees";
+export type ProjectSettingsSection = "general" | "folders" | "permissions";
 
 /**
- * **Edit project**: one project's name, folders and worktrees, as a page in the editor area.
+ * **Edit project**: one project's general settings, folders and permissions, as a dialog.
  *
  * Addressed by the chat-list entry's key, never by a copy of the entry, so the panel draws the project
  * as it is now -- a rename, a folder added from another surface, a colleague's checkout landing in the
@@ -141,19 +141,12 @@ export interface ProjectSettingsRoute extends RouteCommon {
   readonly page: "project";
   readonly entryKey: string;
   readonly projectName: string;
-  /**
-   * The machine the panel calls "this machine": the sidebar's selected one when the panel was opened
-   * from a heading. The project's folders there are listed first and can be added to and removed;
-   * every other machine's are listed below them, so the whole footprint is on one screen.
-   */
-  readonly machineId?: string;
-  readonly machineName?: string;
   readonly section: ProjectSettingsSection;
+  readonly opener?: HTMLElement;
 }
 
 export type WorkspaceRoute =
   | NewProjectRoute
-  | ProjectSettingsRoute
   | (RouteCommon & { readonly page: "home" })
   | (RouteCommon & { readonly page: "projects" })
   // Archived follows the currently selected machine instead of capturing one in its route.
@@ -168,6 +161,7 @@ export type WorkspaceRoute =
 
 /** The dialog open over the editor area, if any. See {@link WorkspaceDialogId}. */
 export type WorkspaceDialog =
+  | ProjectSettingsRoute
   | (RouteCommon & { readonly page: "settings"; readonly section?: WorkspaceSettingsSection })
   | (RouteCommon & { readonly page: "search" })
   | (RouteCommon & { readonly page: "plugins"; readonly machineId?: string });
@@ -293,7 +287,7 @@ function rememberOpener(): void {
   const active = document.activeElement;
   if (active instanceof HTMLElement && active.closest("[data-cadre-workspace-page]") !== null) {
     // A press inside a project panel (its rail) keeps the opener the panel already had.
-    if (route?.page === "newProject" || route?.page === "project" || route?.page === "importProjects") return;
+    if (route?.page === "newProject" || route?.page === "importProjects") return;
     // Its accessible name: the label when it has one, else its text -- what a reader would call it.
     const label = active.getAttribute("aria-label") ?? (active.textContent?.trim() || null);
     opener = undefined;
@@ -326,25 +320,21 @@ export function openNewProject(
 }
 
 /**
- * Open the edit-project panel. `section` defaults to General; the rail passes it back through with a
- * new section, which -- as on the machine page -- makes the rail's position route state.
+ * Open project settings without replacing the page underneath it.
  */
 export function openProjectSettings(options: {
   entryKey: string;
   projectName: string;
-  machineId?: string;
-  machineName?: string;
   section?: ProjectSettingsSection;
 }): void {
-  rememberOpener();
   nonce += 1;
-  const { entryKey, projectName, machineId, machineName, section = "general" } = options;
-  route = {
+  const { entryKey, projectName, section = "general" } = options;
+  const focused = typeof document === "undefined" ? undefined : document.activeElement;
+  dialog = {
     page: "project",
     entryKey,
     projectName,
-    ...(machineId === undefined ? {} : { machineId }),
-    ...(machineName === undefined ? {} : { machineName }),
+    ...(focused instanceof HTMLElement && focused !== document.body ? { opener: focused } : {}),
     section,
     nonce,
   };
