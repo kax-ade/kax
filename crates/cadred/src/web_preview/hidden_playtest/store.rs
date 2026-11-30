@@ -514,6 +514,11 @@ impl Quota {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn quota_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| std::sync::Mutex::new(())).lock().unwrap()
+    }
     fn fixture(base: &Path) -> (Store, HiddenReceipt, Capture) {
         let project = base.join("project");
         fs::create_dir_all(project.join("dist")).unwrap();
@@ -715,6 +720,7 @@ mod tests {
     }
     #[tokio::test]
     async fn child_keeps_kernel_custody_after_native_admission_drops() {
+        let _lock = quota_test_lock();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_string_lossy().into_owned();
         let quota = Quota::acquire(&root).unwrap();
@@ -805,6 +811,7 @@ mod tests {
     }
     #[test]
     fn kernel_quota_is_shared_across_independent_instances_and_released_on_drop() {
+        let _lock = quota_test_lock();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_string_lossy().into_owned();
         let one = Quota::acquire(&root).unwrap();
