@@ -34,6 +34,11 @@ use crate::state::{
 
 pub use crate::state::OUT_OF_BAND_SEQ;
 
+/// How far a mirror's `modifiedAt` may run ahead of what clients were last told, in milliseconds.
+/// See [`SessionManager::mark_modified`]: thirty seconds keeps a sidebar's "just now" honest
+/// without putting a roster refresh on the wire for every line an agent appends.
+pub const MODIFIED_ANNOUNCE_MS: i64 = 30_000;
+
 /// One row of [`SessionManager::search_roster`].
 ///
 /// Not a [`SessionSummary`]: a summary is what a *client* renders and carries two dozen fields a
@@ -1877,8 +1882,8 @@ impl SessionManager {
 
     /// Record what a conversation is *about*, derived from its transcript. Issue #436.
     ///
-    /// **Not silent, unlike [`Self::mark_modified`]**, and the asymmetry is the point: a `modifiedAt`
-    /// is one field of a row a client is already being sent for other reasons, while a title is the
+    /// **Never throttled, unlike [`Self::mark_modified`]**, and the asymmetry is the point: a
+    /// `modifiedAt` may lag its transcript by one announce window, while a title is the
     /// only thing that tells one row of three hundred from the next. A title nobody is told about is
     /// a title nobody sees, so this broadcasts — once per conversation, when the title is first
     /// derived, and again only if it actually changes.
@@ -1928,14 +1933,44 @@ impl SessionManager {
 
     /// Record when a session's underlying transcript was last written.
     ///
-    /// Deliberately silent: no lifecycle event, no roster push. The value rides the messages the
-    /// daemon already sends, because a broadcast per write would put the whole roster on the wire at
-    /// the rate an agent appends to a file. Monotonic, so a stat racing a newer one cannot walk it
-    /// backwards.
+    /// **Throttled, not silent.** A broadcast per write would put the roster on the wire at the rate
+    /// an agent appends to a file, so most advances ride the messages the daemon already sends. But
+    /// silence alone froze a live mirror's row: the client cannot date a session it is not executing
+    /// from its own stream, and for most mirrors it is not attached at all, so the row showed whatever
+    /// the last *other* roster push carried - in practice Claude's `ai-title` rewrite after each human
+    /// turn, which read as "the time of the last user message". An advance that crosses into a new
+    /// [`MODIFIED_ANNOUNCE_MS`] window is pushed as a roster refresh, so a row is never more than one
+    /// window behind its transcript. Windows of the transcript's own clock rather than of wall time:
+    /// it needs no state, and an mtime cannot advance faster than the clock that writes it.
+    ///
+    /// Monotonic, so a stat racing a newer one cannot walk it backwards.
     pub fn mark_modified(&self, session_id: &str, modified_at: &str) {
         self.inner.with_state(|state| {
-            if let Some(summary) = state.summaries.get_mut(session_id) {
+            let announce = {
+                let Some(summary) = state.summaries.get_mut(session_id) else {
+                    return;
+                };
+                let before = summary
+                    .modified_at
+                    .as_deref()
+                    .and_then(crate::session::parse_ms);
                 crate::state::advance_modified(summary, modified_at);
+                let after = summary
+                    .modified_at
+                    .as_deref()
+                    .and_then(crate::session::parse_ms);
+                match (before, after) {
+                    (Some(before), Some(after)) => {
+                        after.div_euclid(MODIFIED_ANNOUNCE_MS)
+                            != before.div_euclid(MODIFIED_ANNOUNCE_MS)
+                    }
+                    (None, Some(_)) => true,
+                    _ => false,
+                }
+            };
+            if announce {
+                // `Created`, like every other roster refresh - see `mark_title`.
+                state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
             }
         });
     }
