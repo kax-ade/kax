@@ -363,7 +363,7 @@ jobs:
       # alone for the opposite reason: both restore *successfully* on this fleet, measured in
       # the same two jobs (`Cache restored successfully`, 328 MB and 507 MB), so there is
       # nothing there to fix and disabling them would trade a working cache for a slower job.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: services/api/go.mod
           cache: false
@@ -764,7 +764,7 @@ jobs:
       # No pnpm and no Node: `services/api` is a Go module that builds and tests on its own.
       # Same Go version as the `node` job, so the two cannot answer the same question on
       # different toolchains, and `cache: false` for the reason spelled out there (#341).
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: services/api/go.mod
           cache: false
@@ -983,7 +983,7 @@ jobs:
 
       # Same pin as every other Go step here, so two jobs cannot answer the same question on
       # different toolchains, and `cache: false` for the reason the `node` job spells out (#341).
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: services/api/go.mod
           cache: false
@@ -1119,7 +1119,7 @@ jobs:
 
       # `cache: false` for the reason the `node` job spells out (#341) - and note the contrast
       # with the step directly above, which keeps its cache because it restores successfully.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: services/api/go.mod
           cache: false
@@ -1319,7 +1319,7 @@ jobs:
       # `sh: 1: go: not found`. Pinned to match the other jobs that already set it up, and
       # `cache: false` for the reason the `node` job spells out (#341) - job `97688527256`,
       # the 507 MB restore that failed with 20,697 `Cannot open: File exists`, was this step.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: services/api/go.mod
           cache: false
