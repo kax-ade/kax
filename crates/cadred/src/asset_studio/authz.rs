@@ -211,6 +211,42 @@ impl StudioAuthorizer {
         Ok(workspace)
     }
 
+    /// Recheck each pinned entry before a preview reads it, under the original workspace.
+    #[cfg(target_os = "macos")]
+    pub(crate) async fn authorize_capture_entry(
+        &self,
+        requester: &FsRequester,
+        root: &std::fs::File,
+        entry: std::os::fd::BorrowedFd<'_>,
+    ) -> std::io::Result<()> {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+        let refused = || {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "preview entry is outside its current workspace grant",
+            )
+        };
+        let root_path = rustix::fs::getpath(root)?;
+        let path = rustix::fs::getpath(entry)?;
+        if !Path::new(OsStr::from_bytes(path.as_bytes()))
+            .starts_with(OsStr::from_bytes(root_path.as_bytes()))
+            || self.fs.role_of(requester) != Some(Role::Owner)
+        {
+            return Err(refused());
+        }
+        let text = path.to_str().map_err(|_| refused())?;
+        if !matches!(
+            self.fs.authorize(requester, text, FsAccess::Read).await,
+            FsDecision::Allowed { .. }
+        ) || self.fs.role_of(requester) != Some(Role::Owner)
+            || rustix::fs::getpath(entry)? != path
+            || rustix::fs::getpath(root)? != root_path
+        {
+            return Err(refused());
+        }
+        Ok(())
+    }
+
     /// Reauthorize an exact retained directory through a current grant's own spelling.
     /// This preserves lexical grant checks when a legitimate root was registered via an alias.
     pub async fn resolve_retained_root(

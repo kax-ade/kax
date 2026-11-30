@@ -215,6 +215,7 @@ mod tests {
             ".",
             "index.html",
             &cancel,
+            &|_| Ok(()),
         )
         .unwrap();
         let mut preview = crate::web_preview::StaticPreview::start(capture)
