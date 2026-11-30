@@ -32,6 +32,8 @@ plugins/*/dist/
 # Asset Studio's per-workspace project store, written when a CADRE session runs with this checkout
 # as its workspace (`plugins/asset-studio/storage.mjs`). User data, never source.
 .cadre/
+# Legacy Asset Studio data is migrated at runtime, not tracked in the checkout.
+/.dsh/asset-studio/
 
 # Logs
 *.log
