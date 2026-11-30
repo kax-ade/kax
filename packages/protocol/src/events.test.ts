@@ -20,6 +20,7 @@ describe("SessionEvent", () => {
       event: { kind: "assistant_text", data: { text: "hello" } },
     };
     expect(SessionEvent.parse(msg)).toEqual(msg);
+    expect(SessionEvent.parse({ ...msg, vendorTimestamp: true }).vendorTimestamp).toBe(true);
   });
 
   // -1 is OUT_OF_BAND_SEQ: a refusal that answers a command rather than taking a place in the

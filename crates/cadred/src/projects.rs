@@ -316,6 +316,7 @@ fn vcs_error(message: &str, request_id: Option<String>, now: &Clock) -> DaemonEv
 
 fn vcs_error_data(data: serde_json::Value, request_id: Option<String>, now: &Clock) -> DaemonEvent {
     DaemonEvent::SessionEvent(SessionEvent {
+        vendor_timestamp: None,
         r#type: SessionEvent::TYPE.to_string(),
         session_id: VCS_SESSION_ID.to_string(),
         // Out of band: this event belongs to no session's numbered stream, so it must not consume a

@@ -1254,6 +1254,7 @@ impl PtyBridge {
         // would then have to know that some of its session ids are not sessions.
         let event = match &self.target {
             PtyTarget::Agent { session_id } => DaemonEvent::SessionEvent(SessionEvent {
+                vendor_timestamp: None,
                 r#type: SessionEvent::TYPE.to_string(),
                 session_id: session_id.clone(),
                 // #149 bridge C8. `OUT_OF_BAND_SEQ`, not 0: this refusal never enters the replay

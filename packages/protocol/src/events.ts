@@ -69,6 +69,8 @@ export const SessionEvent = z.object({
    */
   seq: z.number().int().min(OUT_OF_BAND_SEQ),
   ts: Timestamp,
+  /** True when ts came from the vendor record, not from the daemon reading the record. */
+  vendorTimestamp: z.boolean().optional(),
   event: z.object({
     kind: EventKind,
     data: z.unknown().optional(),

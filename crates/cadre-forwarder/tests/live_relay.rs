@@ -3180,6 +3180,7 @@ async fn a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker() {
     // No sessions: the registry row for `s-1` is stale, which is the case under test.
     let host = TestHost::new(vec![]);
     *host.echo.lock().expect("echo") = Some(DaemonEvent::SessionEvent(SessionEvent {
+        vendor_timestamp: None,
         r#type: SessionEvent::TYPE.to_owned(),
         session_id: SESSION.to_owned(),
         seq: -1,

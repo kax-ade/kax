@@ -36,6 +36,7 @@ use serde_json::Value;
 
 fn event(kind: &str, data: Option<Value>) -> SessionEvent {
     SessionEvent {
+        vendor_timestamp: None,
         event: SessionEventEvent {
             data,
             kind: serde_json::from_value(Value::String(kind.to_string()))

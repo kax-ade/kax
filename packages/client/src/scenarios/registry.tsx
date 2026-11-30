@@ -19465,8 +19465,15 @@ export const SCENARIOS: Scenario[] = [
         machineId: "machine-studio", projectId: "former-project", name: "Unattached chat", startedAt: minutesAgo(3),
       }));
       seedSession(store, claudeSession("stale-inside", "C:/work/cadre/packages/client", {
-        machineId: "machine-studio", projectId: "former-project", name: "Recovered checkout chat", startedAt: minutesAgo(1),
+        machineId: "machine-studio", projectId: "former-project", name: "Recovered checkout chat",
+        state: "occupied", startedAt: minutesAgo(180), modifiedAt: minutesAgo(180), lastSeq: -1,
       }));
+      store.getState().applySessionEvents([
+        { type: "session.event", sessionId: "stale-inside", seq: 0, ts: minutesAgo(5.25),
+          vendorTimestamp: true, event: { kind: "assistant_text", data: { text: "Recorded activity" } } },
+        { type: "session.event", sessionId: "stale-inside", seq: 1, ts: minutesAgo(0),
+          event: { kind: "assistant_text", data: { text: "Unstamped backfill" } } },
+      ]);
       return renderComponent(store, controller, sidebarFrame());
     },
   },
