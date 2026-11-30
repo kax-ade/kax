@@ -196,7 +196,6 @@ export const session = {
   chatList: {
     sectionAria: "对话",
     heading: "项目",
-    projectsHeadingAria: "显示所有项目",
     addProject: "添加项目",
     addProjectAria: "添加项目",
     addProjectPending: "正在加载工作区…",

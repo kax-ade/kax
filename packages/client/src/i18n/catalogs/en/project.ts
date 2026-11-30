@@ -65,7 +65,6 @@ export const project = {
     noMachine: "No machine is connected, so there is nowhere to add a folder.",
     pathLabel: "Folder",
     pathAria: "project path",
-    // D8: the picker, never a native dialog - so this opens `PathPicker` on the selected machine.
     browseCta: "Browse…",
     stageCta: "Add to list",
     suggestionsLabel: "Folders sessions have run in",
@@ -188,6 +187,20 @@ export const project = {
   settings: {
     navAria: "project settings sections",
     general: "General",
+    folders: "Folders",
+    permissions: "Permissions",
+    ownerHeading: "Owner",
+    ownerUnknown: "Owner not available",
+    localPermissions: "No user permissions for local projects.",
+    permissionsLoading: "Loading project permissions…",
+    permissionUsersAria: "project users",
+    roleAria: "role for {{name}}",
+    inheritRole: "Workspace role ({{role}})",
+    removeOverride: "Remove project role",
+    transferLead: "Transfer ownership",
+    transferRecipient: "New owner",
+    transferConfirm: "The new owner takes over this project. Your access will revert to your workspace role.",
+    transferTo: "Transfer to {{name}}",
     nameLabel: "Name",
     nameAria: "project name",
     renameCta: "Rename",
@@ -442,6 +455,8 @@ export const project = {
   },
 
   pathPicker: {
+    nativeFailed: "Could not open the file picker",
+    nativeFailedDescription: "The system file picker is unavailable.",
     title: "Browse {{machine}}",
     entriesAria: "directory entries",
     // The field above the tree. "Go" rather than "Open": it moves the tree to a path, and the thing

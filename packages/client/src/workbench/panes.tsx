@@ -551,7 +551,7 @@ export function sessionEditorIsPersistable(sessionId: string): boolean {
 // ---------------------------------------------------------------------------
 
 interface SessionPaneApi {
-  openSession(sessionId: string, kind?: SessionViewKind): Promise<void>;
+  openSession(sessionId: string, kind?: SessionViewKind, replaceDraft?: boolean): Promise<void>;
   /** Closes this session's tab wherever it is open. Does not end the session. */
   closeSession(sessionId: string): Promise<void>;
   /** The session shown by the active editor, if the active editor is a session. */
@@ -1309,8 +1309,16 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
        *
        * `kind` still cannot open a second tab: it is not identity.
        */
-      async openSession(sessionId, kind) {
+      async openSession(sessionId, kind, replaceDraft) {
         await whenEditorPartVisible();
+        const previousDrafts = replaceDraft ? groupsService.groups.map((group) => ({
+          group,
+          editors: group.editors.filter((editor) => {
+            if (!(editor instanceof SessionEditorInput) || editor.sessionId === sessionId) return false;
+            const draft = draftPaneMachineId(editor.sessionId);
+            return draft !== undefined && !draft.startsWith(FORK_DRAFT_PREFIX);
+          }),
+        })) : [];
         const existing = findInput(sessionId);
         if (existing !== undefined && kind !== undefined) {
           existing.view = kind;
@@ -1320,6 +1328,9 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
           existing ?? track(new SessionEditorInput(sessionId, kind ?? DEFAULT_SESSION_VIEW_KIND)),
           { pinned: true },
         );
+        for (const { group, editors } of previousDrafts) {
+          if (editors.length > 0) await group.closeEditors(editors.filter((editor) => group.editors.includes(editor)));
+        }
       },
       async closeSession(sessionId) {
         for (const group of groupsService.groups) {

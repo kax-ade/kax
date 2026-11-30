@@ -18,7 +18,7 @@ import { useT, type MessageKey } from "../../i18n/index.js";
 import { useLocalMachineId } from "../../store/localMachine.js";
 import { useMachineManageable } from "../MachinePermissionIcon.js";
 import type { MachineNodeSnapshot } from "../../store/controller.js";
-import { PathPicker } from "../PathPicker.js";
+import { BrowsePath } from "../BrowsePath.js";
 import { Button } from "../ui/button.js";
 import { SECTION_LABEL } from "../ui/typography.js";
 import { ConfigurationChoice } from "./ConfigurationChoice.js";
@@ -397,7 +397,7 @@ export function NodeRuntimeSettings({
       </section>
 
       {browsing && machineId !== undefined ? (
-        <PathPicker
+        <BrowsePath
           machineId={machineId}
           select="file"
           {...(trimmed === "" ? {} : { initialPath: trimmed })}

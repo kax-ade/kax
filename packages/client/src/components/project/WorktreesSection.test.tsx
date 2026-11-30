@@ -6,7 +6,7 @@ import { AppProvider } from "../../react/context.js";
 import type { Controller } from "../../store/controller.js";
 import { createSessionStore } from "../../store/store.js";
 import { ORG_PROJECT_PREFIX, type ProjectEntry } from "../session-list.js";
-import { ProjectEditPanel } from "./ProjectSettingsPage.js";
+import { WorktreesSection } from "./WorktreesSection.js";
 import { EnvironmentCheckPanel } from "../home/EnvironmentCheckPanel.js";
 
 /**
@@ -112,7 +112,7 @@ function mount(
   const controller = options.controller ?? stubController();
   const view = render(
     <AppProvider value={{ store, controller }}>
-      <ProjectEditPanel entry={entry(options.isolation)} machineId="m-1" machineName={undefined} section="worktrees" onSection={() => {}} />
+      <WorktreesSection entry={entry(options.isolation)} />
     </AppProvider>,
   );
   return { store, controller, view };

@@ -61,7 +61,7 @@ import {
   type RunningDaemon,
 } from "../src/test-support/rust-daemon.js";
 import { startDistServer, type DistServer } from "./_dist-server.js";
-import { newChatOnAnyMachine } from "./_newChat.js";
+import { newChatOnAnyMachine, openDraftModels } from "./_newChat.js";
 
 let dist: DistServer;
 
@@ -238,13 +238,7 @@ test.afterEach(async () => {
  */
 async function openDraft(page: Page): Promise<void> {
   await newChatOnAnyMachine(page);
-  await expect(page.getByRole("group", { name: "new chat settings" })).toBeVisible({ timeout: 30_000 });
-}
-
-/** Pick one of the strip's four dropups by its accessible name. */
-async function pick(page: Page, control: string, option: string | RegExp): Promise<void> {
-  await page.getByRole("combobox", { name: control }).click();
-  await page.getByRole("option", { name: option }).click();
+  await expect(page.getByRole("textbox", { name: "message", exact: true })).toBeVisible({ timeout: 30_000 });
 }
 
 /**
@@ -254,10 +248,9 @@ async function pick(page: Page, control: string, option: string | RegExp): Promi
  * directory whose name this test does not know, and the only other entry is `Add folder…`.
  */
 async function fillStrip(page: Page, vendor: "claude" | "codex"): Promise<void> {
-  await page.getByRole("combobox", { name: "folder" }).click();
-  await page.getByRole("option").first().click();
-  await pick(page, "provider", vendor);
-  await pick(page, "model", "Default");
+  await openDraftModels(page);
+  await page.getByRole("button", { name: new RegExp(`^${vendor}$`, "i") }).click();
+  await page.getByRole("option", { name: "Default", exact: true }).click();
 }
 
 test("the default spawn is still a chat session, and the daemon says so", async ({ page }) => {
@@ -290,7 +283,8 @@ test("the default spawn is still a chat session, and the daemon says so", async 
    * one selectable value; the pair returns with the gate. The folder control is checked alongside so
    * this cannot pass by finding an empty pane.
    */
-  await expect(page.getByRole("combobox", { name: "folder" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Project", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Folder", exact: true })).toBeVisible();
   await expect(page.getByRole("radio", { name: "Terminal + chat" })).toHaveCount(0);
 
   await fillStrip(page, "claude");
@@ -405,13 +399,10 @@ test("the provider chosen in the strip is the vendor the daemon spawns", async (
     reason nobody states is indistinguishable from one that is broken, and `capabilities` is
     legitimately empty on a healthy machine until `daemon.info.result` lands.
   */
-  await page.getByRole("combobox", { name: "provider" }).click();
-  await expect(page.getByRole("option", { name: "claude" })).toHaveAttribute("data-disabled", "");
-  await page.getByRole("option", { name: "codex" }).click();
-
-  await page.getByRole("combobox", { name: "folder" }).click();
-  await page.getByRole("option").first().click();
-  await pick(page, "model", "Default");
+  await openDraftModels(page);
+  await expect(page.getByRole("button", { name: "Claude", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Codex", exact: true }).click();
+  await page.getByRole("option", { name: "Default", exact: true }).click();
   await page.getByRole("textbox", { name: "message" }).fill("start on the ingest rewrite");
   await page.getByRole("button", { name: "start chat" }).click();
 

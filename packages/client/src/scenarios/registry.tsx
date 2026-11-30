@@ -74,6 +74,7 @@ import { ProvidersSection } from "../components/machine/ProvidersSection.js";
 import { DetectedFoldersDialog } from "../components/machine/DetectedFoldersDialog.js";
 import { MoveFolderConfirm } from "../components/MoveFolderConfirm.js";
 import { ProjectEditPanel } from "../components/project/ProjectSettingsPage.js";
+import { WorktreesSection } from "../components/project/WorktreesSection.js";
 import { WorkspacePageHost } from "../components/workspacePages/WorkspacePageHost.js";
 import { WorkspaceDialogHost } from "../components/workspacePages/WorkspaceDialogHost.js";
 import { SidebarHead } from "../components/chrome/SidebarHead.js";
@@ -5399,8 +5400,7 @@ function settingsProjectEntry(name = "cadre"): ProjectEntry {
  * VCS isolates. A fixture that reused it would photograph the "not a repository" sentence in every
  * shot and look like the feature was broken.
  */
-function worktreeProjectEntry(): ProjectEntry {
-  const project = WORKTREE_PROJECT;
+function worktreeProjectEntry(project = WORKTREE_PROJECT): ProjectEntry {
   return {
     key: `${ORG_PROJECT_PREFIX}op-worktrees`,
     name: project.name,
@@ -6023,6 +6023,7 @@ function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
   }, RELAY_USER.serverId);
   store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
 
+  store.getState().setDaemonBindings([{ relayUrl: RELAY_USER.relayUrl, machineId: "machine-studio", workspaceId: "workspace-core" }]);
   const daemonProject = (projectId: string, machineId: string, path: string): ProjectInfo => ({
     ...SIDEBAR_PROJECT,
     projectId,
@@ -6336,7 +6337,7 @@ function sidebarFrame(): ReactNode {
       <div className="relative min-w-0 flex-1">
         <WorkspacePageHost />
       </div>
-      {/* Search, the Plugin Store and Archived open as dialogs over all of it, as in `AppShell`. */}
+      {/* Search and the Plugin Store open as dialogs over all of it, as in `AppShell`. */}
       <WorkspaceDialogHost />
     </div>
   );
@@ -13466,15 +13467,14 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "project-edit-other-machines",
     title: "Edit project — folders on other machines",
-    description: "Edit project as a panel: the name, this machine's folder with Add and Remove, and the other machine's folder listed below it.",
+    description: "Project settings: this computer's editable folder and a read-only folder on another machine.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgSpannedProject(store);
       openProjectSettings({
         entryKey: "org:org-project-cadre",
         projectName: "cadre",
-        machineId: "machine-studio",
-        machineName: "Studio Workstation",
+        section: "folders",
       });
       return renderComponent(store, controller, sidebarFrame());
     },
@@ -13496,8 +13496,7 @@ export const SCENARIOS: Scenario[] = [
       openProjectSettings({
         entryKey: "project-cadre",
         projectName: "cadre",
-        machineId: "machine-studio",
-        machineName: "Studio Workstation",
+        section: "folders",
       });
       return renderComponent(store, controller, sidebarFrame());
     },
@@ -13519,8 +13518,6 @@ export const SCENARIOS: Scenario[] = [
       openProjectSettings({
         entryKey: "project-cadre",
         projectName: "Cadre Platform",
-        machineId: "machine-studio",
-        machineName: "Studio Workstation",
       });
       return renderComponent(store, controller, sidebarFrame());
     },
@@ -13558,7 +13555,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
+        <div className="w-[820px] max-w-[90vw] p-4"><WorktreesSection entry={worktreeProjectEntry()} /></div>,
       );
     },
   },
@@ -13572,7 +13569,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
+        <div className="w-[820px] max-w-[90vw] p-4"><WorktreesSection entry={worktreeProjectEntry()} /></div>,
       );
     },
   },
@@ -13590,7 +13587,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
+        <div className="w-[820px] max-w-[90vw] p-4"><WorktreesSection entry={worktreeProjectEntry()} /></div>,
       );
     },
   },
@@ -13618,7 +13615,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
+        <div className="w-[820px] max-w-[90vw] p-4"><WorktreesSection entry={worktreeProjectEntry()} /></div>,
       );
     },
   },
@@ -13632,7 +13629,9 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
+        <div className="w-[820px] max-w-[90vw] p-4"><WorktreesSection entry={worktreeProjectEntry({
+          ...WORKTREE_PROJECT, vcs: { ...WORKTREE_PROJECT.vcs, capabilities: { ...WORKTREE_PROJECT.vcs.capabilities, isolation: "none" } },
+        })} /></div>,
       );
     },
   },
@@ -13646,7 +13645,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <ProjectPanelShot entry={worktreeProjectEntry()} section="worktrees" />,
+        <div className="w-[820px] max-w-[90vw] p-4"><WorktreesSection entry={worktreeProjectEntry()} /></div>,
       );
     },
   },
@@ -19428,7 +19427,19 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgSpannedProject(store);
-      return renderComponent(store, controller, sidebarFrame());
+      const owner = { userId: RELAY_USER.userId, displayName: "Studio Owner", role: "owner" as const, createdAt: "" };
+      const colleague = { userId: "user-colleague", displayName: "Travel Teammate", role: "member" as const, createdAt: "" };
+      let members: import("@cadre/protocol").WorkspaceMemberInfo[] = [owner];
+      return renderComponent(store, {
+        ...controller,
+        listWorkspaceMembers: async () => [owner, colleague],
+        listProjectMembers: async () => members,
+        setProjectMemberRole: async (_, userId, role) => {
+          members = members.filter((member) => member.userId !== userId);
+          if (role !== undefined) members.push({ ...colleague, userId, role });
+        },
+        transferProjectOwnership: async () => { members = [{ ...colleague, role: "owner" }]; },
+      }, sidebarFrame());
     },
   },
   {

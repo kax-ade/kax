@@ -369,7 +369,8 @@ The list's first row holds the Gear Cadre logo and, on Windows and Linux, the bu
 sidebar. The machine selector is the second row, with a search button on its right that opens **Search all chats** (also
 **Cmd+Shift+F** on macOS / **Ctrl+Shift+F** elsewhere).
 
-Search, the **Plugin Store**, **Workspace settings** and **Archived** open as dialogs over whatever you were looking at.
+Search, the **Plugin Store** and **Workspace settings** open as dialogs over whatever you were
+looking at. **Archived** opens in the main panel, like **Projects**.
 Press **Esc** or the **×** to close one, and you are back where you were.
 
 You can move the window by dragging the empty part of the list's top row (the logo included) or
@@ -2062,7 +2063,7 @@ the sidebar without deleting anything. You can archive a chat only when nothing 
 only if you can write to it. Archiving is shared: everyone who can see the machine sees the chat
 leave the list.
 
-The sidebar then shows **N archived** under the list. Click it to open the **Archived** dialog for the
+The sidebar then shows **N archived** under the list. Click it to open the **Archived** page for the
 machine you have selected. It lists the archived chats as ordinary one-line rows, newest first:
 
 - **Click a row** to open the chat and read it. Opening it does not unarchive it.
@@ -2078,9 +2079,10 @@ folders, and a workspace **project** can have a folder on several machines. When
 under a workspace project, its path on that machine is registered on the relay, so that other
 people in the project can see where it lives (see [§6](#6-what-the-relay-can-see)).
 
-The sidebar's **Projects** section lists your conversations under the project each one belongs to.
-To add a project, press the **+** beside the **Projects** heading. It is the one place a project is
-added from in the sidebar (it used to be an item in the machine menu at the top). The **New project**
+The sidebar groups conversations under the project each one belongs to.
+Select **Projects** beside **New chat** and **Machine settings** to see and edit all projects in
+the active workspace, including projects with no folders on any machine.
+To add a project, open **Projects** and press **Add project**. The **New project**
 panel opens in the editor area, where a new chat opens, rather than in a dialog. Press **Escape** or
 **<** to close it.
 
@@ -2088,6 +2090,11 @@ A project can have **several folders**. Type a path and press **Enter** or **Add
 also use **Browse…**, or click a folder that sessions have run in. Each folder goes into a list, and
 **×** removes one from the list. Nothing is created until you press **Create**. If a path is still
 in the field when you press **Create**, it is added too.
+
+On desktop, browsing for a file or folder on this computer opens the system picker (File Explorer
+on Windows or Finder on macOS) at the system's default location. Browsing another machine, or
+using Cadre from a browser, still uses Cadre's in-app picker. Picking a path does not bypass the
+daemon's access checks.
 
 - In the **local workspace**, a project's folders are all on one machine. The first folder in the
   list names the project, and the others are filed under it.
@@ -2102,9 +2109,23 @@ it stay added. Press **Create** again to add the rest to the same project.
 With **Auto register** on (the setup's Import sessions step, or the switch under Projects on this
 machine's page; on for a new install), every folder a local
 session ran in becomes a project by itself once setup has been offered. With it off, your **local
-workspace** starts with no projects, and the Projects section says so. A conversation
+workspace** starts with no projects, and the **Projects** page says so. A conversation
 CADRE finds on disk (a mirrored session) does not create one: it is listed once its folder is in a
-project. When nothing is open, the editor area shows this machine's page, which offers **Create
+project. The sidebar does not show a project-specific empty message when there is no project on
+the selected machine. If a local chat disappears from the engine's session list after reconnecting,
+its tab shows **Close chat** instead of keeping the old composer open.
+Use **Projects** in the sidebar to view or edit workspace projects. **New chat** brings the draft
+to the front, replacing the workspace page or another New chat tab. A draft started from the sidebar's
+**New chat** button is not listed as a conversation until it is sent.
+
+In the draft, use **Project** to choose or add a project. The **Folder** button appears once
+a project is selected and lets you choose or add a folder on the selected machine. Cadre defaults
+the next new chat to the last project and folder it successfully started in for that workspace
+and machine. Canceling a draft doesn't change that default. The model control uses the same
+provider, model and effort picker as a running chat. Sending starts in the selected
+folder without creating a Git branch or worktree.
+
+When nothing is open, the editor area shows this machine's page, which offers **Create
 project** and **Import projects**. Import projects opens a page of its own with the same choices as
 the setup's Import sessions step: the Auto register switch, then every folder your local sessions ran
 in that no project holds, labelled and filtered as in the setup. None is ticked to start with: tick
@@ -2120,7 +2141,7 @@ CADRE registers its folder as a project, so it is always listed.
 
 If you used CADRE before this change, your local workspace keeps listing every folder a conversation
 had run in before you updated, including older ones the engine finds after it starts. Each is listed
-as a project of its own, so the Projects section does not say there are none. A folder whose
+as a project of its own in the sidebar. A folder whose
 first conversation comes after the update is not added until you import it or add it.
 
 In a shared workspace, the editor area shows a **Start** page when nothing is open, with **Create
@@ -2139,16 +2160,22 @@ to expand a folder. Arrow keys move through the tree; Enter confirms the selecti
 You can also type a path in the bar and press Enter to reveal it, including a hidden folder.
 The picker browses the selected machine, so it works for remote machines too.
 
-To change a project, choose **Edit project** from its **⋯** menu or from the card that opens when
-you point at its heading. The **Edit project** panel opens in the editor area. Its **General** page
-has the project's name and its **Folders**:
+Open **Edit project** from **Projects**, the project's **⋯** menu, or its hover card. The settings
+dialog leaves your current page open. **General** holds the project's name and delete action. For
+shared projects it also shows the owner. The owner can transfer ownership to a workspace member;
+the former explicit owner goes back to their workspace role. Older projects without an explicit
+owner use workspace ownership until the first transfer.
 
-- **On** the machine selected in the sidebar: the project's folders there, or type or browse a path
-  and press **Add folder**. In the local workspace, **Choose from detected folders…** lists the
+**Permissions** assigns roles to individual workspace members. Choose **Workspace role** to remove
+a project-specific override. Project roles do not grant access to the machines where its folders live.
+
+**Folders** shows:
+
+- **On this machine**: type a path or use **Browse…** to add a folder on this computer. In the
+  local workspace, **Choose from detected folders…** lists the
   folders sessions have run in and the folders of other projects.
 - **On other machines**: the project's folders on every other machine, under each machine's name,
-  so you can see the whole project. A machine that is offline is marked. You cannot change these
-  folders here: select that machine in the sidebar and edit the project there.
+  so you can see the whole project. A machine that is offline is marked. These lists are read-only.
 
 Each folder on this machine has two ways to leave the project:
 
@@ -2162,10 +2189,10 @@ Neither one changes anything on disk. Taking out or removing the folder the proj
 does not delete the project if it has other folders: the next folder takes its place, and the
 project keeps its name.
 
-**Delete project**, below the folders, asks before it does anything. In a shared workspace it
+**Delete project**, in General, asks before it does anything. In a shared workspace it
 deletes the project for everyone in the workspace: its folder list and its members go, and its chats
-stay but are no longer in a project. No machine's folders are unregistered. Only the workspace's
-owners and admins can delete one. In the local workspace it removes all of the project's folders
+stay but are no longer in a project. No machine's folders are unregistered. Project owners and
+admins and workspace owners and admins can delete one. In the local workspace it removes all of the project's folders
 from this machine, along with the project's name. Either way, no file is touched.
 
 To group folders in the local workspace, you can also open a project's **⋯** menu and choose **Add
@@ -2184,34 +2211,9 @@ into the chat's **⋯** menu.
 
 ### Managing a repository's worktrees
 
-A worktree is a second checkout of one repository, on a branch of its own, so an agent can work in
-it without touching the folder you are sitting in. Open a project's **⋯** menu in the chat list and
-choose **Edit project**, then **Worktrees**, to see and manage every checkout the repository has.
-
-The page lists each one with its branch, its folder and whether it has uncommitted changes, and says
-whether a chat is running in it. The repository's **main checkout** is listed too — it is what the
-others are cut from — and it cannot be removed from here.
-
-- **New worktree…** asks for a branch name and, optionally, where to start it from. An empty
-  **Start from** means the repository's default branch (the one the daemon reports), or the current
-  commit if it reports none. An existing branch is checked out as it is; a new one is created. If
-  git refuses — the name is not a valid branch name, or a branch of that name is already checked out
-  somewhere else — the reason appears under the field.
-- **New chat here** opens a chat draft set to run in that checkout, so the agent works there rather
-  than in the folder you are browsing.
-- **Review changes** shows that checkout's uncommitted changes for the chat that is using it. A
-  worktree with no chat says so: the Changes tab belongs to a conversation.
-- **Remove…** deletes the checkout. The confirmation says what goes: **anything you have not
-  committed in that folder is lost, and there is no undo.** If there are uncommitted changes you are
-  asked a second time before they are deleted. You may also tick **Also delete the branch**, which is
-  off by default — a deleted branch is gone unless it had been merged or pushed. A worktree that a
-  chat is running in cannot be removed until you stop the chat.
-
-A checkout whose folder was deleted outside CADRE — including one that is **locked**, which git keeps
-so a temporarily-away checkout (a removable drive) can come back — is shown as **missing on disk**.
-Nothing can run in it, so it offers only its removal, which clears the record git still keeps. A
-missing checkout is not readable through CADRE's file browser either, so whatever is later put at that
-path is not exposed.
+A worktree is a second checkout of a repository on its own branch. CADRE surfaces merge, review, and
+discard actions in the chats that use worktrees. Project settings does not manage worktrees.
+You can review unused checkouts from the machine's home page.
 
 Removing a worktree is refused while a chat is running **in it or in any folder inside it**: a
 worktree can be cut inside another one, and deleting the outer one would take the running agent's
@@ -2235,8 +2237,8 @@ all of these are true:
 Files git ignores, such as build output, do not count as work. The main checkout and a checkout that
 is missing on disk are never marked idle.
 
-When any worktree is idle, the Worktrees page shows **Clean up idle (N)…**, and the home page's
-environment check says how many there are. The cleanup lists every idle worktree with its folder,
+When any worktree is idle, the home page's environment check offers **Review idle worktrees…**.
+The cleanup lists every idle worktree with its folder,
 when it was last worked in and its size on disk (measured when the list opens). Untick any you
 want to keep, choose whether to delete their branches as well (on by default, and safe here because
 every commit on them is kept elsewhere), then confirm. The confirmation removes exactly the
@@ -2248,9 +2250,9 @@ a running chat since the list opened is skipped, and the reason is shown on its 
 submodules can be removed this way even though plain `git worktree remove` refuses one, because
 CADRE has just checked that nothing in the submodules would be lost.
 
-Changing worktrees needs the machine's owner or collaborator role; anyone who can read the project
-can see the list. On a shared machine, the actions are simply not shown to a reader who could not
-perform them.
+Changing worktrees needs the machine's owner or collaborator role on the active relay binding.
+Anyone who can read the project can see the list. On a shared machine, the actions are not shown
+to a reader who could not perform them.
 
 ### Game Preview
 

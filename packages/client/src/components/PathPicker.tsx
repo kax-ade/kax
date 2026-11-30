@@ -17,7 +17,7 @@ export interface PathPickerProps {
   onCancel: () => void;
 }
 
-/** The shared REUI file picker browses the selected machine through the daemon, including over relay. */
+/** Preserved in-app picker for remote machines and clients without a native desktop dialog. */
 export function PathPicker({ machineId, machineName, select, initialPath, onSelect, onCancel }: PathPickerProps) {
   const t = useT();
   const controller = useController();

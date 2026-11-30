@@ -9,12 +9,13 @@ import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { PlatformProvider } from "../platform/context.js";
-import { getWorkspaceRoute, resetWorkspacePage } from "./workspacePages/route.js";
+import { getWorkspaceDialog, resetWorkspacePage } from "./workspacePages/route.js";
 import type { Platform } from "../platform/types.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 import { WorkspaceNav } from "./WorkspaceNav.js";
 import { ChatList } from "./ChatList.js";
 import { WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
+import { WorkspaceDialogHost } from "./workspacePages/WorkspaceDialogHost.js";
 import { ProjectHealthAction } from "./ProjectActions.js";
 import { useChatListModel } from "./use-chat-list.js";
 
@@ -638,6 +639,7 @@ describe("project settings", () => {
           <WorkspaceNav />
           <ChatList onOpenSession={vi.fn()} />
           <WorkspacePageHost />
+          <WorkspaceDialogHost />
         </AppProvider>
       </PlatformProvider>,
     );
@@ -652,10 +654,8 @@ describe("project settings", () => {
     await openProjectMenu(user, "cadre");
     await user.click(screen.getByRole("menuitem", { name: "Edit project" }));
 
-    // A panel in the editor area, not a dialog over the window.
-    expect(await screen.findByRole("region", { name: "Edit cadre" })).toBeDefined();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(getWorkspaceRoute()).toMatchObject({ page: "project", entryKey: "org:org-1", machineId: "m-1" });
+    expect(await screen.findByRole("dialog", { name: "Edit cadre" })).toBeDefined();
+    expect(getWorkspaceDialog()).toMatchObject({ page: "project", entryKey: "org:org-1" });
     const nav = await screen.findByLabelText("project settings sections");
     expect(nav.textContent).toContain("cadre");
     expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("cadre");
@@ -698,8 +698,9 @@ describe("project settings", () => {
     await user.click(screen.getByLabelText("rename project"));
 
     await waitFor(() => expect(renameOrgProject).toHaveBeenCalledWith("org-1", "Ledger"));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Ledger", expanded: true })).toBeDefined());
     // And the page that did it agrees, from the same entry rather than from what was typed.
-    expect(screen.getByLabelText("project settings sections").textContent).toContain("Ledger");
+    await waitFor(() => expect(screen.getByLabelText("project settings sections").textContent).toContain("Ledger"));
+    await user.click(screen.getByRole("button", { name: "close settings" }));
+    expect(await screen.findByRole("button", { name: "Ledger", expanded: true })).toBeDefined();
   });
 });

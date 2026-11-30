@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { WorkspaceRole } from "@cadre/protocol";
 import { FolderMinus, FolderPlus, Folder, X } from "lucide-react";
 import { useController, useSessionState, useStoreApi } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
@@ -46,11 +47,15 @@ export function ProjectFoldersSection({
   entry,
   machineId,
   machineName,
+  projectRole,
+  projectAccessKnown,
 }: {
   entry: ProjectEntry;
   /** The machine this panel calls "this machine". `undefined` when there is none to act on. */
   machineId: string | undefined;
   machineName: string | undefined;
+  projectRole?: WorkspaceRole | undefined;
+  projectAccessKnown: boolean;
 }) {
   const t = useT();
   const controller = useController();
@@ -67,7 +72,8 @@ export function ProjectFoldersSection({
     the relay refused to drop the checkout -- leaving the two records disagreeing. A local project
     has no relay record, so only the machine is asked.
   */
-  const writable = machineWritable && (entry.orgProject === undefined || canWrite(workspace.role));
+  const writable = machineId !== undefined && machineWritable
+    && (entry.orgProject === undefined || (projectAccessKnown && canWrite(projectRole ?? workspace.role)));
   const nameOf = (id: string) => machines.get(id)?.name ?? machineNames[id] ?? id;
   const online = (id: string) => machines.get(id)?.online !== false && machines.has(id);
 

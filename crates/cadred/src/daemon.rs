@@ -1877,7 +1877,6 @@ pub(crate) fn binding_host(
     let host = crate::projects::RelayProjectHost::new(
         Arc::new(host),
         projects,
-        crate::projects::machine_role_resolver(manager),
         cadre_daemon_support::projects::iso_clock(),
     );
     let host = match project_owners {

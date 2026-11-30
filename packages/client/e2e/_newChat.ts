@@ -68,3 +68,10 @@ export async function newChatOnMachine(page: Page, machine: string): Promise<voi
 export async function newChatOnAnyMachine(page: Page): Promise<void> {
   await page.getByLabel(/^new chat on /).first().click();
 }
+
+/** Open the shared draft composer picker and advance from effort to models when needed. */
+export async function openDraftModels(page: Page): Promise<void> {
+  await page.getByTestId("composer-model").click();
+  const models = page.locator(".effort-panel button[title]");
+  if (await models.isVisible()) await models.click();
+}

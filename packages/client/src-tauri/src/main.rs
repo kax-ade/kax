@@ -21,6 +21,7 @@ mod menu;
 #[cfg(target_os = "macos")]
 mod native_daemon;
 mod notify;
+mod path_picker;
 mod paths;
 mod plugin_archive;
 mod recovery;
@@ -391,6 +392,11 @@ fn pick_plugin_archive(app: tauri::AppHandle) -> Option<String> {
     plugin_archive::pick_plugin_archive(&app)
 }
 
+#[tauri::command(async)]
+fn pick_local_path(window: tauri::WebviewWindow, directory: bool) -> Result<Option<String>, String> {
+    path_picker::pick(&window, directory)
+}
+
 /// Export one account's recovery key to a file the user picks (#755, #649). `Ok(false)` is a
 /// dismissed dialog. This *export* never routes the key through the webview: this process asks
 /// where, and the `cadre` sidecar reads the key from `~/.cadre` and writes it there, owner-only. See
@@ -492,6 +498,7 @@ fn main() {
             open_external_url,
             save_recovery_kit,
             pick_plugin_archive,
+            pick_local_path,
             pick_blender_program,
             cadre_export_recovery_key,
             studio_export::studio_export_begin,

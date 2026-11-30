@@ -44,5 +44,6 @@ it("reviews one draft message without spawning or staging until approval, preser
   await user.click(screen.getByText("Approve and start"));
   await waitFor(() => expect(controller.spawnTo).toHaveBeenCalledTimes(1));
   expect(writeFile).toHaveBeenCalledTimes(2); // .gitignore plus the held file.
-  expect(controller.spawnTo).toHaveBeenCalledWith(expect.anything(), "claude", expect.objectContaining({ permissionMode: "plan" }), "m-1", expect.objectContaining({ text: expect.stringContaining("Approved plan (revision 1):") }));
+  expect(controller.spawnTo).toHaveBeenCalledWith(expect.anything(), "claude", expect.objectContaining({ permissionMode: "plan" }), "m-1",
+    expect.objectContaining({ text: expect.stringContaining("Approved plan (revision 1):") }), undefined, expect.anything());
 });

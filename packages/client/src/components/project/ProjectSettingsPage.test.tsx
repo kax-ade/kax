@@ -9,7 +9,7 @@ import { RelayOrgError } from "../../relay/org.js";
 import { createSessionStore } from "../../store/store.js";
 import { ORG_PROJECT_PREFIX, type ProjectEntry } from "../session-list.js";
 import { ProjectEditPanel, ProjectSettingsPage } from "./ProjectSettingsPage.js";
-import { getWorkspaceRoute, openProjectSettings, resetWorkspacePage, type ProjectSettingsRoute } from "../workspacePages/route.js";
+import { getWorkspaceDialog, openProjectSettings, resetWorkspacePage, type ProjectSettingsRoute } from "../workspacePages/route.js";
 
 /**
  * The edit-project panel's name field (it was the project-settings dialog's one page).
@@ -265,6 +265,8 @@ function spannedEntry(): ProjectEntry {
 
 function folderController() {
   const stub = {
+    listProjectMembers: vi.fn(async () => []),
+    listWorkspaceMembers: vi.fn(async () => []),
     renameOrgProject: vi.fn(async () => {}),
     removeProject: vi.fn(),
     removeDaemonProject: vi.fn(async (_projectId: string) => {}),
@@ -295,18 +297,18 @@ describe("the edit-project panel: folders", () => {
     ]);
     view.rerender(
       <AppProvider value={{ store, controller }}>
-        <ProjectEditPanel entry={entry} machineId="m-1" machineName="studio" section="general" onSection={() => {}} />
+        <ProjectEditPanel entry={entry} machineId="m-1" machineName="studio" section="folders" onSection={() => {}} />
       </AppProvider>,
     );
     return { store, controller };
   }
 
-  it("lists this machine's folders, then every other machine's under its name, read-only", () => {
+  it("lists this machine's folders, then every other machine's under its name, read-only", async () => {
     mountFolders(spannedEntry());
 
     const here = screen.getByRole("list", { name: "folders on this machine" });
     expect(within(here).getByText("C:/work/cadre")).toBeTruthy();
-    expect(within(here).getByRole("button", { name: "remove C:/work/cadre from this machine" })).toBeTruthy();
+    expect(await within(here).findByRole("button", { name: "remove C:/work/cadre from this machine" })).toBeTruthy();
 
     // The laptop's checkout is listed although the laptop never registered it: the relay's row is
     // enough to say the project is there.
@@ -323,7 +325,7 @@ describe("the edit-project panel: folders", () => {
     store.getState().setMachines([{ machineId: "m-1", name: "studio", capabilities: [], online: true, lastSeenAt: "" }]);
     view.rerender(
       <AppProvider value={{ store, controller }}>
-        <ProjectEditPanel entry={spannedEntry()} machineId="m-1" machineName="studio" section="general" onSection={() => {}} />
+        <ProjectEditPanel entry={spannedEntry()} machineId="m-1" machineName="studio" section="folders" onSection={() => {}} />
       </AppProvider>,
     );
 
@@ -334,7 +336,7 @@ describe("the edit-project panel: folders", () => {
   it("removes a folder on this machine from both records: the daemon's and the relay's", async () => {
     const { controller } = mountFolders(spannedEntry());
 
-    fireEvent.click(screen.getByRole("button", { name: "remove C:/work/cadre from this machine" }));
+    fireEvent.click(await screen.findByRole("button", { name: "remove C:/work/cadre from this machine" }));
 
     expect(controller.removeProject).toHaveBeenCalledWith("d-1");
     await waitFor(() => expect(controller.deleteCheckout).toHaveBeenCalledWith("co-1"));
@@ -343,7 +345,7 @@ describe("the edit-project panel: folders", () => {
   it("adds a typed folder on this machine as a checkout of the workspace project", async () => {
     const { controller } = mountFolders(spannedEntry());
 
-    fireEvent.change(screen.getByLabelText("project path"), { target: { value: "C:/work/cadre-docs" } });
+    fireEvent.change(await screen.findByLabelText("project path"), { target: { value: "C:/work/cadre-docs" } });
     fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
 
     await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "C:/work/cadre-docs"));
@@ -364,11 +366,11 @@ describe("the edit-project page", () => {
     const store = createSessionStore();
     store.getState().setMachines([{ machineId: "m-1", name: "studio", capabilities: [], online: true, lastSeenAt: "" }]);
     store.getState().applyEvent({ type: "project.list.result", projects });
-    openProjectSettings({ entryKey: "p-root", projectName: "root", machineId: "m-1", machineName: "studio" });
+    openProjectSettings({ entryKey: "p-root", projectName: "root", section: "folders" });
     const controller = folderController();
     const view = render(
       <AppProvider value={{ store, controller }}>
-        <ProjectSettingsPage route={getWorkspaceRoute() as ProjectSettingsRoute} />
+        <ProjectSettingsPage route={getWorkspaceDialog() as ProjectSettingsRoute} />
       </AppProvider>,
     );
     return { store, controller, view };
@@ -433,10 +435,10 @@ describe("the edit-project page", () => {
       }],
     });
     store.getState().setOrgTree(tree([{ id: "op-1", name: "cadre" }]), SERVER_ID);
-    openProjectSettings({ entryKey: `${ORG_PROJECT_PREFIX}op-1`, projectName: "cadre", machineId: "m-1", machineName: "studio" });
+    openProjectSettings({ entryKey: `${ORG_PROJECT_PREFIX}op-1`, projectName: "cadre" });
     render(
       <AppProvider value={{ store, controller: folderController() }}>
-        <ProjectSettingsPage route={getWorkspaceRoute() as ProjectSettingsRoute} />
+        <ProjectSettingsPage route={getWorkspaceDialog() as ProjectSettingsRoute} />
       </AppProvider>,
     );
     expect((screen.getByLabelText("project name") as HTMLInputElement).value).toBe("cadre");
@@ -488,11 +490,11 @@ describe("the edit-project panel: taking a folder out of its project", () => {
     const store = createSessionStore();
     store.getState().setMachines([{ machineId: "m-1", name: "studio", capabilities: [], online: true, lastSeenAt: "" }]);
     store.getState().applyEvent({ type: "project.list.result", projects });
-    openProjectSettings({ entryKey: "p-root", projectName: "root", machineId: "m-1", machineName: "studio" });
+    openProjectSettings({ entryKey: "p-root", projectName: "root", section: "folders" });
     const controller = folderController();
     render(
       <AppProvider value={{ store, controller }}>
-        <ProjectSettingsPage route={getWorkspaceRoute() as ProjectSettingsRoute} />
+        <ProjectSettingsPage route={getWorkspaceDialog() as ProjectSettingsRoute} />
       </AppProvider>,
     );
     return { store, controller };
@@ -504,11 +506,11 @@ describe("the edit-project panel: taking a folder out of its project", () => {
     store.getState().setMachines([{ machineId: "m-1", name: "studio", capabilities: [], online: true, lastSeenAt: "" }]);
     view.rerender(
       <AppProvider value={{ store, controller }}>
-        <ProjectEditPanel entry={spannedEntry()} machineId="m-1" machineName="studio" section="general" onSection={() => {}} />
+        <ProjectEditPanel entry={spannedEntry()} machineId="m-1" machineName="studio" section="folders" onSection={() => {}} />
       </AppProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "take C:/work/cadre out of the project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "take C:/work/cadre out of the project" }));
 
     await waitFor(() => expect(controller.deleteCheckout).toHaveBeenCalledWith("co-1"));
     expect(controller.removeProject).not.toHaveBeenCalled();
@@ -535,13 +537,13 @@ describe("the edit-project panel: taking a folder out of its project", () => {
     store.getState().setMachines([{ machineId: "m-1", name: "studio", capabilities: [], online: true, lastSeenAt: "" }]);
     view.rerender(
       <AppProvider value={{ store, controller }}>
-        <ProjectEditPanel entry={checkoutOnly} machineId="m-1" machineName="studio" section="general" onSection={() => {}} />
+        <ProjectEditPanel entry={checkoutOnly} machineId="m-1" machineName="studio" section="folders" onSection={() => {}} />
       </AppProvider>,
     );
     const here = screen.getByRole("list", { name: "folders on this machine" });
     expect(within(here).queryByRole("button", { name: /from this machine/ })).toBeNull();
 
-    fireEvent.click(within(here).getByRole("button", { name: "take C:/work/cadre out of the project" }));
+    fireEvent.click(await within(here).findByRole("button", { name: "take C:/work/cadre out of the project" }));
 
     await waitFor(() => expect(controller.deleteCheckout).toHaveBeenCalledWith("co-1"));
     expect(await screen.findByText("C:/work/cadre is no longer in cadre.")).toBeTruthy();
@@ -662,7 +664,7 @@ describe("the edit-project panel: deleting the project", () => {
     const docs = daemonProject("p-docs", "m-1", "/work/docs", "p-root");
     store.getState().applyEvent({ type: "project.list.result", projects: [root, docs] });
     store.getState().renameLocalProject("m-1:p-root", "Cadre Platform");
-    openProjectSettings({ entryKey: "p-root", projectName: "Cadre Platform", machineId: "m-1", machineName: "studio" });
+    openProjectSettings({ entryKey: "p-root", projectName: "Cadre Platform" });
     const controller = folderController();
     // The daemon's answer: the removal lands in the roster, as `project.lifecycle{removed}` does.
     controller.removeDaemonProject.mockImplementation(async (projectId: string) => {
@@ -671,12 +673,12 @@ describe("the edit-project panel: deleting the project", () => {
     });
     render(
       <AppProvider value={{ store, controller }}>
-        <ProjectSettingsPage route={getWorkspaceRoute() as ProjectSettingsRoute} />
+        <ProjectSettingsPage route={getWorkspaceDialog() as ProjectSettingsRoute} />
       </AppProvider>,
     );
 
     fireEvent.click(screen.getByRole("button", { name: "delete project" }));
-    const dialog = await screen.findByRole("dialog");
+    const dialog = await screen.findByRole("dialog", { name: "Delete Cadre Platform?" });
     expect(within(dialog).getByText(/Its 2 folders are removed from this machine's projects\./)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete project" }));
 
@@ -684,4 +686,33 @@ describe("the edit-project panel: deleting the project", () => {
     expect(controller.removeDaemonProject.mock.calls.map(([id]) => id)).toEqual(["p-docs", "p-root"]);
     expect(store.getState().localProjectNames).toEqual({});
   });
+});
+
+it("adds to this computer's binding, not to the machine selected in the sidebar", async () => {
+  const entry = spannedEntry();
+  const controller = folderController();
+  const { store, view } = mount(entry, controller);
+  store.getState().setOrgTree({
+    workspaces: orgTree("owner").workspaces.map((workspace) => ({ ...workspace, projects: [entry.orgProject!] })),
+  }, SERVER_ID);
+  store.getState().setMachines([
+    { machineId: "m-1", name: "this computer", capabilities: [], online: true, lastSeenAt: "" },
+    { machineId: "m-2", name: "remote", capabilities: [], online: true, lastSeenAt: "" },
+  ]);
+  store.getState().setActiveMachineId("m-2");
+  openProjectSettings({ entryKey: entry.key, projectName: entry.name, section: "folders" });
+  view.rerender(
+    <AppProvider value={{ store, controller }}>
+      <ProjectSettingsPage route={getWorkspaceDialog() as ProjectSettingsRoute} />
+    </AppProvider>,
+  );
+  expect(within(screen.getByRole("group", { name: "folders on remote" })).queryByRole("button")).toBeNull();
+  expect(screen.queryByLabelText("project path")).toBeNull();
+  act(() => {
+    store.getState().setDaemonBindings([{ relayUrl: RELAY_URL, workspaceId: "w-1", machineId: "m-1" }]);
+  });
+  fireEvent.change(await screen.findByLabelText("project path"), { target: { value: "C:/work/local-docs" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
+  await waitFor(() => expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "C:/work/local-docs"));
+  expect(controller.createCheckout).toHaveBeenCalledWith("op-1", expect.objectContaining({ machineId: "m-1" }));
 });

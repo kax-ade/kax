@@ -1478,6 +1478,11 @@ export function SessionPanel({
         <p className="max-w-md text-xs text-muted-foreground">
           {t("session.sessionPanel.unavailableBody")}
         </p>
+        {onClose !== undefined ? (
+          <button type="button" className={buttonVariants({ variant: "outline", size: "xs" })} onClick={onClose}>
+            {t("session.sessionHeader.closeInMenu")}
+          </button>
+        ) : null}
       </div>
     );
   }

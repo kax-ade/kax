@@ -552,7 +552,9 @@ export function AppShell() {
             return;
           }
           store.getState().setActiveDraft(undefined);
-          controller.openSession(sessionId);
+          const state = store.getState();
+          if (state.sessions.has(sessionId)) controller.openSession(sessionId);
+          else state.setActiveSession(sessionId); // Restored tab; the panel attaches once listed.
         });
         closed = api.onDidCloseSession((sessionId) => {
           // A closed session tab leaves the session alone by design - that is what makes a tab a
@@ -597,8 +599,8 @@ export function AppShell() {
             In `workbench` mode the tab is still open and this is a focus, which is what should
             happen there too.
           */
-          const active = store.getState().activeSessionId;
-          if (active !== undefined) {
+          const { activeSessionId: active, activeDraftMachineId: nextDraft } = store.getState();
+          if (active !== undefined && nextDraft === undefined) {
             void openSessionEditor(active).catch((error: unknown) => {
               reportWorkbenchProblem("Could not reopen the chat", error);
             });
