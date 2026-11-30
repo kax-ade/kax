@@ -19443,6 +19443,34 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "sidebar-relay-project-stale-id",
+    title: "Relay project with stale chat project IDs",
+    description: "Only chats whose working directories match a checkout on their machine are shown.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedOrgSpannedProject(store);
+      const org = store.getState().org!;
+      store.getState().setOrgTree({
+        ...org,
+        workspaces: org.workspaces.map((workspace) => ({
+          ...workspace,
+          projects: workspace.projects.map((project) => project.projectId !== "org-project-cadre" ? project : {
+            ...project,
+            checkouts: project.checkouts.map((checkout) => checkout.machineId === "machine-studio"
+              ? { ...checkout, daemonProjectId: null } : checkout),
+          }),
+        })),
+      }, RELAY_USER.serverId);
+      seedSession(store, claudeSession("stale-outside", "C:/work/private", {
+        machineId: "machine-studio", projectId: "former-project", name: "Unattached chat", startedAt: minutesAgo(3),
+      }));
+      seedSession(store, claudeSession("stale-inside", "C:/work/cadre/packages/client", {
+        machineId: "machine-studio", projectId: "former-project", name: "Recovered checkout chat", startedAt: minutesAgo(1),
+      }));
+      return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  {
     id: "sidebar-org-machine-menu",
     title: "Sidebar Org Machine Menu",
     description: "The machine switcher in a relay workspace: every machine of the workspace, one of them selected.",

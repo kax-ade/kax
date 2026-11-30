@@ -211,6 +211,25 @@ describe("buildChatListModel with an org tree", () => {
     expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-1"]);
   });
 
+  it("recovers each chat under an attached folder without importing other chats from its old daemon group", () => {
+    const org = spannedTree();
+    org.workspaces[0]!.projects[0]!.checkouts = [checkout("op-cadre", "m-1", "D:/cadre", null)];
+    const sessions = [
+      session("outside", { projectId: "old-id", cwd: "D:/private" }),
+      session("attached", { projectId: "old-id", cwd: "D:/cadre/packages/client" }),
+      session("automated-attached", { projectId: "old-id", cwd: "D:/cadre/test", automated: true }),
+      session("same-path-other-machine", { machineId: "m-2", projectId: "old-id", cwd: "D:/cadre/packages/client" }),
+    ];
+    const input = { machines: SPANNED_MACHINES, sessions, org, workspaceId: "ws-core", contextKind: "relay" as const,
+      transcripts: new Map(), automated: { show: false } };
+    for (const projects of [[], [project("old-id", "Old root", "D:/", "m-1")]]) {
+      const model = buildChatListModel({ ...input, projects });
+      expect(model.entries.map(({ key, sessionCount }) => [key, sessionCount])).toEqual([[`${ORG_PROJECT_PREFIX}op-cadre`, 1]]);
+      expect(model.buckets.flatMap(({ sessions: rows }) => rows.map((row) => row.sessionId))).toEqual(["attached"]);
+      expect(model.unlistedSessions).toEqual(new Set(["outside", "same-path-other-machine"]));
+    }
+  });
+
   it("excludes unresolved declared projects belonging to another workspace by path", () => {
     const org = spannedTree();
     org.workspaces[0]!.projects[0]!.checkouts[0]!.daemonProjectId = null;
@@ -235,6 +254,8 @@ describe("buildChatListModel with an org tree", () => {
   });
 
   it("marks a host the roster does not name, so nothing offers to spawn on it", () => {
+    const org = spannedTree();
+    org.workspaces[0]!.projects[0]!.checkouts.push(checkout("op-cadre", "m-gone", "C:/work/cadre", null));
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio")],
       sessions: [
@@ -243,12 +264,12 @@ describe("buildChatListModel with an org tree", () => {
       ],
       projects: SPANNED_PROJECTS,
       transcripts: new Map(),
-      org: spannedTree(),
+      org,
       workspaceId: "ws-core",
     });
 
     /*
-      Three rows: the roster's own, the ghost only a session names, and `m-2` -- the tree's second
+      Three rows: the roster's own, the off-roster machine with a session, and `m-2` -- another
       checkout, whose machine this fixture deliberately keeps off the roster. That last one is the
       "nothing already known is hidden" rule and is named by its id, which is what tells it apart
       from the ghost: a checkout is somewhere else knowing the machine exists.
@@ -1937,10 +1958,8 @@ describe("buildChatListModel automated sessions", () => {
 
 /**
  * `unlistedSessions` is about the list as revealing would draw it, so it must not depend on whether
- * the automated filter is on: filing the hidden sessions apart from the rest changed how their group
- * resolved. Here a project id the org tree does not know falls back to the group's first folder,
- * which the human session supplies; filed alone, the agent's worktree folder would resolve to another
- * workspace and be called unlisted, though showing it lists it.
+ * the automated filter is on. With a stale project id, each session's actual checkout determines
+ * whether it is listed, even when an automated and a human chat used the same daemon project id.
  */
 describe("buildChatListModel unlistedSessions", () => {
   const org = orgTree([
@@ -1957,7 +1976,7 @@ describe("buildChatListModel unlistedSessions", () => {
   });
 
   it("is the same whether automated sessions are hidden or shown", () => {
-    expect(model(true).unlistedSessions.has("s-agent")).toBe(false);
+    expect(model(true).unlistedSessions.has("s-agent")).toBe(true);
     expect([...model(false).unlistedSessions]).toEqual([...model(true).unlistedSessions]);
   });
 });
