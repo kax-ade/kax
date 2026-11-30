@@ -763,8 +763,8 @@ interface OrgIndex {
   activeWorkspaceId?: string;
   /** `machineId:daemonProjectId` of every checkout in the tree. */
   byDaemonProject: Map<string, OrgMatch>;
-  /** Normalized checkout path of every checkout in the tree. */
-  byPath: Map<string, OrgMatch>;
+  /** Normalized checkout paths by machine. Identical paths on different machines are unrelated. */
+  byMachinePath: Map<string, Map<string, OrgMatch>>;
 }
 
 /**
@@ -773,9 +773,7 @@ interface OrgIndex {
  *
  * A checkout carries `daemonProjectId` when the machine has registered it, and only a path when it
  * has not, so both are indexed: the id is exact, the path is what is left when the daemon knows
- * nothing about the checkout yet. Both are per-machine for the id (two machines can hand out the
- * same project id) and machine-agnostic for the path (matching the same checkout path on a second
- * machine is exactly the fold this wants).
+ * nothing about the checkout yet. Both are scoped to the machine that owns the checkout.
  */
 /**
  * Index one checkout, keeping the active workspace's entry when two workspaces claim the same one.
@@ -797,7 +795,7 @@ function indexOrg(
   const active = org.workspaces.find((workspace) => workspace.workspaceId === workspaceId) ?? org.workspaces[0];
   const entries: ProjectEntry[] = [];
   const byDaemonProject = new Map<string, OrgMatch>();
-  const byPath = new Map<string, OrgMatch>();
+  const byMachinePath = new Map<string, Map<string, OrgMatch>>();
 
   for (const workspace of org.workspaces) {
     const listed = workspace.workspaceId === active?.workspaceId;
@@ -821,12 +819,16 @@ function indexOrg(
           if (entry && daemon) attachCheckout(entry, { project: daemon, checkout });
         }
         const path = normalizePath(checkout.path);
-        if (path) claim(byPath, path, entry);
+        if (path) {
+          let paths = byMachinePath.get(checkout.machineId);
+          if (!paths) byMachinePath.set(checkout.machineId, (paths = new Map()));
+          claim(paths, path, entry);
+        }
       }
     }
   }
 
-  return { entries, activeWorkspaceId: active?.workspaceId, byDaemonProject, byPath };
+  return { entries, activeWorkspaceId: active?.workspaceId, byDaemonProject, byMachinePath };
 }
 
 /**
@@ -882,14 +884,16 @@ export function candidatePaths(entry: ProjectEntry, daemonProjects: ReadonlyMap<
  * deliberately off for a registered daemon project: that is a project someone set up, and swallowing
  * `…/packages/relay` into a checkout of the repo root would hide it behind its own parent.
  */
-function orgMatchForPath(index: OrgIndex, path: string, nested = false): OrgMatch | undefined {
+function orgMatchForPath(index: OrgIndex, machineId: string, path: string, nested = false): OrgMatch | undefined {
+  const paths = index.byMachinePath.get(machineId);
+  if (paths === undefined) return undefined;
   const normalized = normalizePath(path);
   if (!normalized) return undefined;
-  if (!nested) return index.byPath.get(normalized);
+  if (!nested) return paths.get(normalized);
 
   let best: { match: OrgMatch; length: number } | undefined;
-  for (const [root, match] of index.byPath) {
-    if (normalized !== root && !normalized.startsWith(`${root}/`)) continue;
+  for (const [root, match] of paths) {
+    if (normalized !== root && !normalized.startsWith(root.endsWith("/") ? root : `${root}/`)) continue;
     if (!best || root.length > best.length) best = { match, length: root.length };
   }
   return best?.match;
@@ -900,12 +904,34 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
   if (group.projectId !== null) {
     const byId = index.byDaemonProject.get(`${machineId}:${group.projectId}`);
     if (byId !== undefined) return byId;
-    if (path) return orgMatchForPath(index, path);
+    if (path) return orgMatchForPath(index, machineId, path);
     const cwd = group.sessions[0]?.cwd;
-    return cwd ? orgMatchForPath(index, cwd, true) : undefined;
+    return cwd ? orgMatchForPath(index, machineId, cwd, true) : undefined;
   }
   if (group.key === NO_DIRECTORY_KEY) return undefined;
-  return orgMatchForPath(index, group.key.slice(NO_DIRECTORY_KEY.length), true);
+  return orgMatchForPath(index, machineId, group.key.slice(NO_DIRECTORY_KEY.length), true);
+}
+
+/**
+ * A stale or enclosing daemon project can group sessions from different relay checkouts.
+ * Resolve each cwd separately when the relay does not recognize that daemon project's identity.
+ */
+function orgPartitions(
+  index: OrgIndex | undefined, project: ProjectGroup, machineId: string, path: string | undefined, relay: boolean,
+): { project: ProjectGroup; orgMatch: OrgMatch | undefined }[] {
+  if (!index) return [{ project, orgMatch: undefined }];
+  if (!relay || project.projectId === null) return [{ project, orgMatch: orgMatchForGroup(index, project, machineId, path) }];
+  // An explicit ID can cover worktrees outside the original checkout path.
+  const byId = index.byDaemonProject.get(`${machineId}:${project.projectId}`);
+  if (byId !== undefined) return [{ project, orgMatch: byId }];
+  const parts = new Map<OrgMatch | undefined, SessionSummary[]>();
+  for (const session of project.sessions) {
+    const match = orgMatchForPath(index, machineId, session.cwd, true);
+    const grouped = parts.get(match);
+    if (grouped) grouped.push(session);
+    else parts.set(match, [session]);
+  }
+  return [...parts].map(([orgMatch, sessions]) => ({ project: { ...project, sessions }, orgMatch }));
 }
 
 /**
@@ -930,7 +956,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
     contextKind = "local", seededMachines = new Set<string>(), worktrees = new Map<string, WorktreeInfo[]>(),
     inferredFolders = "all", automated, localProjectNames,
   } = input;
-  const listsDaemonProjects = contextKind !== "relay";
+  const relayWorkspace = contextKind === "relay";
+  const listsDaemonProjects = !relayWorkspace;
   /** Whether an inferred entry is one this context lists. See {@link ChatListInput.inferredFolders}. */
   const listsInferred = (entry: Pick<ProjectEntry, "key">): boolean =>
     contextKind !== "relay" && (inferredFolders === "all" || inferredFolders.has(entry.key));
@@ -1050,7 +1077,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   for (const project of listsDaemonProjects ? projects : []) {
     // The org tree already speaks for this checkout; adding the daemon's own copy is exactly the
     // one-entry-per-machine duplication the tree exists to collapse.
-    if (index && orgMatchForPath(index, project.path) !== undefined) continue;
+    if (index && orgMatchForPath(index, project.machineId, project.path) !== undefined) continue;
     if (index && index.byDaemonProject.has(`${project.machineId}:${project.projectId}`)) continue;
     if (parentOf(project) !== undefined) continue;
     const entry = entryFor(project.projectId, nameOf(project, project.name), project.path, "registered");
@@ -1150,11 +1177,10 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
 
   for (const group of groups) {
     const matched: SessionSummary[] = [];
-    for (const project of group.projects) {
+    for (const { project, orgMatch } of group.projects.flatMap((project) => orgPartitions(
+      index, project, group.machine.machineId, daemonPaths.get(`${group.machine.machineId}:${project.projectId}`), relayWorkspace,
+    ))) {
       let entry: ProjectEntry | undefined;
-      const orgMatch = index
-        ? orgMatchForGroup(index, project, group.machine.machineId, daemonPaths.get(`${group.machine.machineId}:${project.projectId}`))
-        : undefined;
 
       if (orgMatch !== undefined) {
         // Another workspace's project: not offered, and not re-offered as a directory either.
@@ -1428,20 +1454,17 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   /**
    * {@link ChatListModel.unlistedSessions}. With nothing hidden, the pass above saw every session and
    * its record is the answer. Otherwise the sessions are filed again **all together** -- as the pass
-   * files them once the filter shows everything, which is the list the count is about -- because a
-   * group's members decide how it resolves (a project id the org tree does not know falls back to the
-   * group's first folder), so filing the hidden ones apart could put a session somewhere revealing it
-   * would not. The resolution is the pass's own, in its order. Then every subagent follows its parent.
+   * files them once the filter shows everything, which is the list the count is about. The resolution
+   * is the pass's own, in its order. Then every subagent follows its parent.
    */
   const unlistedHidden = (fromPass: Set<string>): ReadonlySet<string> => {
     let found = fromPass;
     if (listed.length !== input.sessions.length) {
       found = new Set<string>();
       for (const group of groupSessionsByMachine(machines, topLevelSessions(input.sessions), projects, worktrees, localRules)) {
-        for (const project of group.projects) {
-          const orgMatch = index
-            ? orgMatchForGroup(index, project, group.machine.machineId, daemonPaths.get(`${group.machine.machineId}:${project.projectId}`))
-            : undefined;
+        for (const { project, orgMatch } of group.projects.flatMap((project) => orgPartitions(
+          index, project, group.machine.machineId, daemonPaths.get(`${group.machine.machineId}:${project.projectId}`), relayWorkspace,
+        ))) {
           const listedHere = orgMatch !== undefined
             ? orgMatch !== null
             : project.projectId !== null
