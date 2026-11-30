@@ -120,7 +120,7 @@ jobs:
 
       # The mini has no Go. `cache: false` for the reason `ci.yml`'s `node` job gives (#341): the
       # machine is not destroyed after the job, so a restore would unpack over a live module cache.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: services/api/go.mod
           cache: false
@@ -257,7 +257,7 @@ jobs:
       # The one Go step that keeps its cache: `windows-latest` is destroyed after the job, so
       # `GOMODCACHE` is empty when the restore runs (the reason the self-hosted steps set
       # `cache: false` does not apply here).
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # Off on a self-hosted runner: the cache is the machine's, shared with later jobs. See `check-workflow-machine-scope.mjs`.
           cache: false
