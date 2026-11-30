@@ -89,6 +89,72 @@ async fn a_tokio_child_keeps_the_hook() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "closed");
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_pinned_working_directory_survives_path_replacement() {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let fixture = std::env::temp_dir().join(format!(
+        "cadre-pinned-cwd-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let original = fixture.join("original");
+    let retained = fixture.join("retained");
+    fs::create_dir_all(&original).unwrap();
+    fs::write(original.join("marker"), b"pinned\n").unwrap();
+    let pinned = fs::File::open(&original).unwrap();
+    fs::rename(&original, &retained).unwrap();
+    fs::create_dir(&original).unwrap();
+    fs::write(original.join("marker"), b"replacement\n").unwrap();
+
+    let result = super::tokio_command_in_directory("/bin/cat", &pinned)
+        .unwrap()
+        .arg("marker")
+        .output()
+        .await;
+    fs::remove_dir_all(fixture).unwrap();
+    let result = result.unwrap();
+    assert!(result.status.success());
+    assert_eq!(result.stdout, b"pinned\n");
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_child_retains_only_explicit_custody_through_exec() {
+    use std::fs::{self, File, OpenOptions, TryLockError};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let path = std::env::temp_dir().join(format!(
+        "cadre-child-lock-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let file = File::create_new(&path).unwrap();
+    file.try_lock().unwrap();
+    let mut command = tokio_command("/bin/sleep");
+    command.arg("10").kill_on_drop(true);
+    super::inherit_custody_files(&mut command, &[&file]).unwrap();
+    let mut child = command.spawn().unwrap();
+    // The command itself owns the duplicate until it is dropped.
+    drop(command);
+    drop(file);
+    let probe = OpenOptions::new().write(true).open(&path).unwrap();
+    let settled_before_exit = probe.try_lock();
+    child.kill().await.unwrap();
+    let settled_after_exit = probe.try_lock();
+    fs::remove_file(path).unwrap();
+    assert!(matches!(settled_before_exit, Err(TryLockError::WouldBlock)));
+    assert!(settled_after_exit.is_ok());
+}
+
 /// How many descriptors this process may hold, after raising the soft `RLIMIT_NOFILE` as far as it
 /// will go. On macOS that is the **smaller** of the soft limit and `kern.maxfilesperproc`. The
 /// sysctl scales with the machine's memory (92,160 on the Mac this was written on, less on one with

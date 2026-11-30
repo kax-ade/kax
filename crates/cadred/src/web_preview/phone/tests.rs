@@ -10,6 +10,7 @@ fn capture() -> (tempfile::TempDir, Arc<Capture>) {
         ".",
         "index.html",
         &AtomicBool::new(false),
+        &|_| Ok(()),
     )
     .unwrap();
     (root, Arc::new(capture))
