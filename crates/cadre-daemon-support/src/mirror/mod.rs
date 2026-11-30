@@ -418,7 +418,8 @@ pub trait MirrorManager<Tail>: Send + Sync {
     /// one — a session CADRE spawned and which has since died still owns its transcript path.
     fn is_claimed(&self, id: &str) -> bool;
     /// Record when a session's underlying transcript was last written. Monotonic on the manager's
-    /// side, and deliberately silent: the value rides messages the daemon already sends.
+    /// side, and throttled rather than broadcast per write: most advances ride messages the daemon
+    /// already sends, and one that crosses into a new window is pushed so a live row keeps moving.
     fn mark_modified(&self, session_id: &str, modified_at: &str);
     fn mark_status(&self, session_id: &str, status: MirrorStatus);
     /// Whether a live process outside this daemon holds this conversation right now — the
@@ -435,7 +436,7 @@ pub trait MirrorManager<Tail>: Send + Sync {
     fn is_occupied(&self, _session_id: &str) -> bool {
         false
     }
-    /// Record what a conversation is about. **Not silent, unlike [`Self::mark_modified`]**: a title
+    /// Record what a conversation is about. **Never throttled, unlike [`Self::mark_modified`]**: a title
     /// arrives behind the roster, so a row that is not re-broadcast is a row that keeps its folder
     /// name on every screen until something else happens to it.
     ///
