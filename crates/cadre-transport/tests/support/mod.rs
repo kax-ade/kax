@@ -173,6 +173,7 @@ pub fn hello(name: &str, token: Option<&str>, version: Option<&str>) -> ClientCo
 #[must_use]
 pub fn event() -> DaemonEvent {
     DaemonEvent::SessionEvent(SessionEvent {
+        vendor_timestamp: None,
         r#type: SessionEvent::TYPE.to_owned(),
         session_id: "s-1".to_owned(),
         seq: 0,
@@ -189,6 +190,7 @@ pub fn event() -> DaemonEvent {
 #[must_use]
 pub fn big_event(bytes: usize) -> DaemonEvent {
     DaemonEvent::SessionEvent(SessionEvent {
+        vendor_timestamp: None,
         r#type: SessionEvent::TYPE.to_owned(),
         session_id: "s-1".to_owned(),
         seq: 0,

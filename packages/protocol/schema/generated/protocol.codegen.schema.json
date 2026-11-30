@@ -13163,6 +13163,9 @@
         "ts": {
           "$ref": "#/$defs/Timestamp"
         },
+        "vendorTimestamp": {
+          "type": "boolean"
+        },
         "event": {
           "type": "object",
           "properties": {

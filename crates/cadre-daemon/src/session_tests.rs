@@ -46,6 +46,20 @@ fn seq_is_monotonic_and_last_seq_starts_below_zero() {
 }
 
 #[test]
+fn vendor_timestamp_is_preserved_in_the_replay_ring() {
+    let mut s = session(SessionOptions::default());
+    let vendor_time = "2026-06-08T00:00:00.000Z";
+    let recorded = s.emit_dated_event(EventKind::AssistantText, json!({}), T, Some(vendor_time));
+    let observed = s.emit_dated_event(EventKind::AssistantText, json!({}), T, None);
+    assert_eq!(
+        (recorded.ts.as_str(), recorded.vendor_timestamp),
+        (vendor_time, Some(true))
+    );
+    assert_eq!((observed.ts.as_str(), observed.vendor_timestamp), (T, None));
+    assert_eq!(s.buffered(0), vec![recorded, observed]);
+}
+
+#[test]
 fn a_resumed_session_continues_the_seq_stream_and_is_not_fresh() {
     let mut s = session(SessionOptions {
         start_seq: 7,
@@ -303,6 +317,7 @@ fn approx_bytes_charges_the_cap_for_a_payload_past_its_walk_budget() {
 fn buffered_user_message(seq: i64, data: Value) -> Buffered {
     Buffered {
         event: SessionEvent {
+            vendor_timestamp: None,
             r#type: SessionEvent::TYPE.to_string(),
             session_id: "s-1".to_string(),
             seq,

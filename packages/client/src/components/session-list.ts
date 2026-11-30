@@ -463,22 +463,23 @@ export interface ChatListInput {
  * this client is streaming, its own transcript is the fresher of the two, and saying otherwise
  * would make an attached session look staler than an unattached one.
  *
- * **Only an event that arrived while a binding of ours was executing the conversation, though.** A
- * mirror's events are stamped when the tailer *read* the line, not when the line was written, so a
- * first attach replays a week-old transcript as events that all claim "now" - and preferring those
- * re-dated the row to "just now" the moment the user clicked it, and bounced it to the top of the
- * list, because this function also drives the sort. This is `cadred`'s own rule: `on_emitted`
- * (`crates/cadre-daemon/src/state.rs`) advances `modified_at` from an event's `ts` **only while the
- * session is alive**, and `buffered()` replays the stored stamps without re-emitting, so a replay
- * never advances it.
+ * **Only an event the roster had not already accounted for, though** - `seq > lastSeq`, settled in
+ * the store when the event arrived. A first attach replays a whole transcript as events this client
+ * has never held, and preferring those re-dated the row to "just now" the moment the user clicked it
+ * and bounced it to the top of the list, because this function also drives the sort. The seq rule is
+ * what excludes them: the daemon sets `last_seq` when it emits, and a replay emits nothing, so the
+ * roster's own count already covers every line of it. A re-delivery of an event the client already
+ * holds is dropped before it can be considered at all.
  *
- * Which is why the witness is `liveEventAt` - the store's watermark, written when an event
- * *arrives* - and not `session.state` read here. The two are not the same rule: the daemon asks the
- * state at the moment each event is emitted, and asking it at render time instead trusted every
- * event retroactively. A mirror's replay stays in `transcripts` after the attach that produced it,
- * so a later **take-over** flipped the session to `alive` and made all of it eligible again, dating
- * the row to the instant the user clicked rather than to when the conversation was last written
- * (#206). **Provenance belongs to the event, not to the session's current state.**
+ * A mirror can assign fresh sequence numbers while backfilling an old conversation. Only events
+ * explicitly carrying vendor time may date an occupied session. An unopened mirror still receives
+ * the throttled modification-time updates that the daemon sends with its roster.
+ *
+ * The witness is still `liveEventAt` - the store's watermark, written when an event *arrives* - and
+ * not `session.state` read here, for the reason #206 established: asking the state at render time
+ * trusted every event retroactively, so a later **take-over** made a mirror's whole replay eligible
+ * again and dated the row to the instant the user clicked. **Provenance belongs to the event, not to
+ * the session's current state.**
  *
  * `liveEventAt` is optional, and its absence means "no event of this session is known to be a
  * witness". That is the safe direction: a caller that has no provenance to offer falls back to the
@@ -495,16 +496,17 @@ export interface ChatListInput {
  * spawn instant, in `crates/cadre-daemon/src/state.rs`). A peer that omits it is one whose replay
  * discipline is unknown anyway, and freezing every live row is the worse of the two failures.
  *
- * **The one thing this cannot recover**, by construction rather than by omission: an event that was
- * genuinely emitted while alive but arrived *before* the roster said so - relay lag delivering the
- * event ahead of its lifecycle summary - is never made a witness, and nothing later promotes it. It
- * cannot be repaired from the data, and the invariant above says why. Once a summary's `lastSeq`
- * reaches that event, the same summary's `modifiedAt` already covers it if it was emitted while
- * alive; so an event that is still *newer* than the `modifiedAt` of a summary that knows about it is
- * provably one the daemon refused - a reader stamp. Promoting on "alive now, and the transcript
- * holds something newer" would therefore fire on exactly the contaminated events and nothing else,
- * which is #206 again. The cost of leaving it is bounded and self-correcting: the row shows the
- * daemon's `modifiedAt`, a real observation, until the next roster message carries the newer one.
+ * **The one thing this cannot recover**, by construction rather than by omission: an event that
+ * arrived *before* the roster said the session was live - relay lag delivering the event ahead of
+ * its lifecycle summary - is never made a witness, and nothing later promotes it. It cannot be
+ * repaired from the data, and the invariant above says why. Once a summary's `lastSeq` reaches that
+ * event, the same summary's `modifiedAt` already covers it if the daemon dated the conversation from
+ * it; so an event that is still *newer* than the `modifiedAt` of a summary that knows about it is
+ * provably one the daemon refused - a reader stamp. Promoting on "live now, and the transcript holds
+ * something newer" would therefore fire on exactly the contaminated events and nothing else, which is
+ * #206 again. The cost of leaving it is bounded and self-correcting: the row shows the daemon's
+ * `modifiedAt`, a real observation, until the next roster message carries the newer one - which for an
+ * occupied session is the `mark_modified` refresh, at most one announce window behind the file.
  */
 export function lastActivityAt(
   session: SessionSummary,

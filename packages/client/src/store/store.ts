@@ -2979,8 +2979,19 @@ function retractable(
 ): string[] {
   if (!context || context.liveEventAt.size === 0) return [];
   return incoming
-    .filter((summary) => summary.state !== "alive" && context.liveEventAt.has(summary.sessionId))
+    .filter(({ sessionId, state }) => context.liveEventAt.has(sessionId) &&
+      (state === "dead" || (state === "occupied" && context.sessions.get(sessionId)?.state === "alive")))
     .map((summary) => summary.sessionId);
+}
+
+/**
+ * Use only events the roster has not already accounted for. A mirror's first attach can assign
+ * fresh sequence numbers to old records, so also require explicit vendor time for an occupied
+ * session. Unmarked records (including from older daemons) may carry the reader's clock.
+ */
+function isWitness(summary: SessionSummary | undefined, event: SessionEventMsg): boolean {
+  return summary !== undefined && event.seq > summary.lastSeq &&
+    (summary.state === "alive" || (summary.state === "occupied" && event.vendorTimestamp === true));
 }
 
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
@@ -3028,7 +3039,9 @@ function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEv
  * (`ActivityLine`, `AgentBoard`, `permissionBarState`, the conversion memo) is memoized on the array
  * identity and treats a new one as "something changed".
  */
-function insertManyBySeq(list: SessionEventMsg[], events: readonly SessionEventMsg[]): SessionEventMsg[] {
+function insertManyBySeq(
+  list: SessionEventMsg[], events: readonly SessionEventMsg[], onInsert: (event: SessionEventMsg) => void,
+): SessionEventMsg[] {
   let next = list;
   let appended: SessionEventMsg[] | undefined;
   for (const event of events) {
@@ -3037,13 +3050,16 @@ function insertManyBySeq(list: SessionEventMsg[], events: readonly SessionEventM
       // Strictly newer than everything held, so it cannot duplicate and cannot land anywhere but
       // the end. Collect it and pay for one copy at the end of the run.
       (appended ??= []).push(event);
+      onInsert(event);
       continue;
     }
     if (appended !== undefined) {
       next = [...next, ...appended];
       appended = undefined;
     }
-    next = insertBySeq(next, event);
+    const inserted = insertBySeq(next, event);
+    if (inserted !== next) onInsert(event);
+    next = inserted;
   }
   return appended === undefined ? next : [...next, ...appended];
 }
@@ -4993,18 +5009,6 @@ export function createSessionStore(options: {
       // roster through the draft's proxy would copy `sessions` and publish a new identity for it.
       const held = get().contexts.get(target);
 
-      // Provenance, decided per event at arrival and never re-decided - the same two conditions as
-      // the single-event path. Reduced to one stamp per session because applying the events one at
-      // a time only ever advances the watermark, so the maximum is what the last of them would have
-      // left behind.
-      const witnessed = new Map<string, string>();
-      for (const event of events) {
-        const summary = held?.sessions.get(event.sessionId);
-        if (!(summary?.state === "alive" && event.seq > summary.lastSeq)) continue;
-        const best = witnessed.get(event.sessionId);
-        if (best === undefined || epoch(event.ts) > epoch(best)) witnessed.set(event.sessionId, event.ts);
-      }
-
       // A batch can span sessions: one relay connection carries every session on the machine, so a
       // busy tick interleaves them. Grouping keeps each transcript to a single array build.
       const runs = new Map<string, SessionEventMsg[]>();
@@ -5018,16 +5022,18 @@ export function createSessionStore(options: {
         let changed = false;
         for (const [sessionId, run] of runs) {
           const current = ctx.transcripts.get(sessionId) ?? [];
-          const next = insertManyBySeq(current, run);
+          const summary = held?.sessions.get(sessionId);
+          const watermark = held?.liveEventAt.get(sessionId);
+          let newest = watermark;
+          // Like the single-event path, only consider events that actually enter the transcript.
+          const next = insertManyBySeq(current, run, (event) => {
+            if (isWitness(summary, event) && epoch(event.ts) > epoch(newest)) newest = event.ts;
+          });
           // Every event in the run was already held - a reconnect re-attaches from the last seq
           // held, inclusive - so there is nothing to write for this session.
           if (next === current) continue;
           ctx.transcripts.set(sessionId, next);
-          changed = true;
-        }
-        for (const [sessionId, ts] of witnessed) {
-          if (epoch(ts) <= epoch(held?.liveEventAt.get(sessionId))) continue;
-          ctx.liveEventAt.set(sessionId, ts);
+          if (newest !== undefined && newest !== watermark) ctx.liveEventAt.set(sessionId, newest);
           changed = true;
         }
         return changed ? undefined : UNCHANGED;
@@ -5307,27 +5313,7 @@ export function createSessionStore(options: {
           const held = get().contexts.get(target);
           const summary = held?.sessions.get(event.sessionId);
           const watermark = held?.liveEventAt.get(event.sessionId);
-          /**
-           * Two conditions, and both are needed.
-           *
-           * `alive` excludes a mirror, whose `modifiedAt` is the file's mtime and whose events are
-           * not this client's business to date the row from. It used to be justified by a mirror's
-           * lines being stamped at *read* time — a tail running now claiming "now" for a
-           * conversation nobody had touched in a week — and #455 removed that: a replayed line now
-           * carries the vendor's own instant. The condition is unchanged and is now *safer*, because
-           * a backfill's stamps are genuinely old and this only ever takes the maximum.
-           *
-           * `seq > lastSeq` excludes what the roster has already accounted for, which is what makes
-           * a **first attach** safe. `cadred` sets `last_seq` and advances `modified_at` in the same
-           * step (`crates/cadre-daemon/src/state.rs`, `on_emitted`) and only advances it while the
-           * session is alive. So for any summary the client holds, an event at or below its
-           * `lastSeq` is either (a) one the daemon emitted while alive, and therefore already folded
-           * into that summary's `modifiedAt`, or (b) one it refused to fold in, i.e. a reader stamp.
-           * Ignoring the whole class is lossless in case (a) and required in case (b) - which is why
-           * a fresh client attaching from seq 0 to an *already taken-over* mirror cannot be talked
-           * into dating the row from the replay it receives.
-           */
-          const witness = summary?.state === "alive" && event.seq > summary.lastSeq;
+          const witness = isWitness(summary, event);
           get().patchContext(target, (ctx) => {
             const current = ctx.transcripts.get(event.sessionId) ?? [];
             const next = insertBySeq(current, event);

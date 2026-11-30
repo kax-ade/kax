@@ -265,6 +265,7 @@ mod tests {
 
     fn ev(kind: &str, data: Value) -> SessionEvent {
         SessionEvent {
+            vendor_timestamp: None,
             event: SessionEventEvent {
                 data: Some(data),
                 kind: serde_json::from_value(Value::String(kind.to_string()))
