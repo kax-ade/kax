@@ -1,56 +1,48 @@
 #!/usr/bin/env node
-/**
- * Regenerate the macOS app icon, `src-tauri/icons/icon.icns`, from `src-tauri/app-icon.svg`.
- *
- * macOS only: it needs `swift`, `sips` and `iconutil`, all of which ship with the Xcode command
- * line tools.
- *
- * `tauri icon` writes every platform's icon from one master, and for macOS that is wrong. The
- * master is full-bleed, which suits Windows and Linux, but a full-bleed `.icns` sits in the Dock
- * visibly larger and square-cornered beside every other app (#974). So this rasterises the master
- * to 1024 px, redraws it onto Apple's icon grid (see `scripts/macos-icon/render.swift`) and
- * overwrites only the `.icns`. Tauri reads the `.icns` on macOS alone, both for the bundle and for
- * the Dock in `tauri dev`, so the `.ico` and PNGs that Windows and Linux use are left as they are.
- * `make-icons.mjs` regenerates those and then runs this.
- *
- * `src/scripts/macos-icon.test.ts` fails if the committed `.icns` loses the grid's margin or
- * stops being the Gear art.
- *
- * Usage (from packages/client): node scripts/make-macos-icon.mjs
- */
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+/** Regenerate the macOS Dock icon on Apple's 824 px grid (#974). */
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { tauriIcon } from "./make-icons.mjs";
+import { MASTER, tauriIcon } from "./make-icons.mjs";
 
-if (process.platform !== "darwin") {
-  console.error("make-macos-icon: needs macOS (swift, sips, iconutil)");
-  process.exit(1);
+// Same continuous-corner curve and inset as the original macos-icon/render.swift.
+function continuousTile() {
+  const r = 181;
+  const corner = (x, y, sx, sy, horizontal) => {
+    const p = (a, b) => horizontal ? [x + sx * a * r, y + sy * b * r] : [x + sx * b * r, y + sy * a * r];
+    const point = (a, b) => p(a, b).map((v) => v.toFixed(3)).join(" ");
+    return `L${point(1.52866471, 0)}
+C${point(1.08849323, 0)} ${point(.86840689, .02136112)} ${point(.66993427, .065496)}
+C${point(.37343208, .18999955)} ${point(.18999955, .37343208)} ${point(.065496, .66993427)}
+C${point(.02136112, .86840689)} ${point(0, 1.08849323)} ${point(0, 1.52866471)}`;
+  };
+  return `M${(100 + 1.52866471 * r).toFixed(3)} 100
+${corner(924, 100, -1, 1, true)} ${corner(924, 924, -1, -1, false)}
+${corner(100, 924, 1, -1, true)} ${corner(100, 100, 1, 1, false)}Z`;
 }
 
-const here = dirname(fileURLToPath(import.meta.url));
-const tauri = join(here, "..", "src-tauri");
+const body = continuousTile();
+const master = readFileSync(MASTER, "utf8");
+// The nested SVG keeps the master's viewBox, defs and full-bleed white background intact.
+const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024">
+  <defs>
+    <clipPath id="dock-tile"><path d="${body}"/></clipPath>
+    <filter id="dock-shadow" filterUnits="userSpaceOnUse" x="54" y="54" width="916" height="916">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+  </defs>
+  <path d="${body}" transform="translate(0 8)" fill="#000" opacity=".22" filter="url(#dock-shadow)"/>
+  <path d="${body}" fill="#fff"/>
+  <g clip-path="url(#dock-tile)"><g transform="translate(174.16 174.16) scale(.65984375)">${master}</g></g>
+</svg>`;
+
 const work = mkdtempSync(join(tmpdir(), "cadre-macos-icon-"));
-const run = (cmd, args) => execFileSync(cmd, args, { stdio: ["ignore", "ignore", "inherit"] });
-
 try {
-  const raster = join(work, "raster");
-  tauriIcon(["--png", "1024", "-o", raster]);
-  const master = join(work, "icon-1024.png");
-  run("swift", [join(here, "macos-icon", "render.swift"), join(raster, "1024x1024.png"), master]);
-
-  const iconset = join(work, "icon.iconset");
-  run("mkdir", [iconset]);
-  for (const size of [16, 32, 128, 256, 512]) {
-    for (const scale of [1, 2]) {
-      const px = size * scale;
-      const name = `icon_${size}x${size}${scale === 2 ? "@2x" : ""}.png`;
-      run("sips", ["-z", String(px), String(px), master, "--out", join(iconset, name)]);
-    }
-  }
-  run("iconutil", ["-c", "icns", iconset, "-o", join(tauri, "icons", "icon.icns")]);
+  const input = join(work, "dock.svg");
+  const output = join(work, "icons");
+  writeFileSync(input, svg);
+  tauriIcon(["-o", output], input);
+  copyFileSync(join(output, "icon.icns"), join(dirname(MASTER), "icons", "icon.icns"));
   console.log("wrote src-tauri/icons/icon.icns");
 } finally {
   rmSync(work, { recursive: true, force: true });

@@ -26,6 +26,7 @@
     "scenarios": "vite --port 3100 --strictPort",
     "tauri": "node scripts/tauri.mjs",
     "icons": "node scripts/make-icons.mjs",
+    "cadre-mechanism": "node scripts/make-cadre-mechanism-svg.mjs",
     "bundle:size": "node scripts/installer-size.mjs"
   },
   "dependencies": {
