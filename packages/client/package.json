@@ -49,6 +49,7 @@
     "@cadre/phone-check-plugin": "workspace:*",
     "@cadre/plugin-frame-runtime": "workspace:*",
     "@cadre/protocol": "workspace:*",
+    "@cadre/remote-file-manager-plugin": "workspace:*",
     "@cadre/transport": "workspace:*",
     "@cadre/tripo-plugin": "workspace:*",
     "@cadre/ui-studio-plugin": "workspace:*",

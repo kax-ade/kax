@@ -802,6 +802,10 @@ export const session = {
     },
   },
   sessionHeader: {
+    files: "Files",
+    filesUnavailable: "File Manager is unavailable on this machine.",
+    filesRetry: "Retry",
+    filesOpenFailed: "Could not open this file.",
     nameAria: "session name",
     /**
      * Closes the view, never the conversation: the agent keeps running and the chat stays in the
