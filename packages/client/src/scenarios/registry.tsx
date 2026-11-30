@@ -98,6 +98,8 @@ import {
 } from "./signin-scenarios.js";
 import { installVirtualRelay, type VerifyRefusal } from "./virtual-relay.js";
 import { PathPicker } from "../components/PathPicker.js";
+import { BrowsePath } from "../components/BrowsePath.js";
+import { REMOTE_FILES_ID } from "../plugins/remoteFileManager.js";
 import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
 import { matchesPublicKey } from "../crypto/shamir.js";
 import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/RecoveryConfigPanel.js";
@@ -4094,6 +4096,7 @@ function workbenchScenario(
      * the seed is the read.
      */
     pluginEnabled?: boolean;
+    remoteFilesEnabled?: boolean;
     noSession?: boolean;
     extraPluginProject?: boolean;
     /** With `pluginEnabled`, open an editor plugin before marking the screenshot ready: `true` is Asset Studio. */
@@ -4197,7 +4200,7 @@ function workbenchScenario(
     if (options.orgTree !== undefined) store.getState().setOrgTree(options.orgTree);
   }
   if (options.providers !== undefined) answerProvidersRead(mock, options.providers);
-  if (options.chooseFile || options.godotPlayEnabled) answerBrowse(mock, options.godotPlayEnabled);
+  if (options.chooseFile || options.godotPlayEnabled || options.remoteFilesEnabled) answerBrowse(mock, options.godotPlayEnabled);
   if (options.openSearch) answerSessionSearch(mock, { partial: options.searchPartial === true });
   workspacePinned = false;
   // Search is the one workbench scenario that needs a roster: the fan-out targets every machine the
@@ -4222,6 +4225,7 @@ function workbenchScenario(
     const enabled = roster.map((plugin) => ({
       ...plugin,
       enabled: plugin.manifest.id === "cadre.asset-studio"
+        || (options.remoteFilesEnabled === true && plugin.manifest.id === REMOTE_FILES_ID)
         || (options.petEnabled === true && plugin.manifest.id === "cadre.desktop-pet")
         || (options.zeroThemeEnabled === true && plugin.manifest.id === "cadre.zero-theme")
         || (options.uiStudioEnabled === true && plugin.manifest.id === "cadre.ui-studio")
@@ -7743,8 +7747,14 @@ function answerBrowse(mock: MockSessionTransport, godot = false): void {
 }
 
 /** The daemon-backed picker over a fake FS, opened on `initialPath`. */
-function pathPickerScenario(initialPath: string, select: "directory" | "file" = "directory"): ReactElement {
+function pathPickerScenario(initialPath: string, select: "directory" | "file" = "directory", manager = false): ReactElement {
       const { store, controller, mock } = createScenarioContext();
+      if (manager) {
+        seedMachines(store, [{ ...MACHINES[0], machineId: "local", name: "Studio", online: true }]);
+        seedPluginRoster(store, "local", BUNDLED_PLUGIN_ROSTER.filter(plugin => plugin.manifest.id === REMOTE_FILES_ID)
+          .map(plugin => ({ ...plugin, enabled: true })));
+      }
+      const Picker = manager ? BrowsePath : PathPicker;
       const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
         "/home/u": {
           parent: "/", entries: [
@@ -7822,7 +7832,7 @@ function pathPickerScenario(initialPath: string, select: "directory" | "file" = 
       return renderComponent(
         store,
         controller,
-        <PathPicker
+        <Picker
           machineId="local"
           select={select}
           initialPath={initialPath}
@@ -18151,6 +18161,18 @@ export const SCENARIOS: Scenario[] = [
     render() {
       return markdownDocumentScenario("dark");
     },
+  },
+  {
+    id: "remote-file-picker",
+    title: "Remote file picker",
+    description: "List and grid selection through the file manager plugin.",
+    render() { return pathPickerScenario("/home/u", "file", true); },
+  },
+  {
+    id: "session-files",
+    title: "Session files",
+    description: "The Files plugin browses the session's working directory beside the conversation.",
+    render() { return workbenchScenario({ layoutMode: "buddy", pluginEnabled: true, remoteFilesEnabled: true }); },
   },
   {
     id: "path-picker",

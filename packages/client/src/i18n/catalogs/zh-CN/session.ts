@@ -380,6 +380,10 @@ export const session = {
     },
   },
   sessionHeader: {
+    files: "文件",
+    filesUnavailable: "此计算机上的文件管理器不可用。",
+    filesRetry: "重试",
+    filesOpenFailed: "无法打开此文件。",
     nameAria: "会话名称",
     close: "关闭",
     closeInMenu: "关闭会话",
