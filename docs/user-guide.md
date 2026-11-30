@@ -983,6 +983,12 @@ atomically on import. Deleting a snapshot deletes its report.
 
 ### Opening a plugin from the Plugin Store
 
+**Remote File Manager** adds list and grid browsing to file and folder pickers, and a **Files**
+button in the chat header opens a right-panel tab at that chat's working directory. Use the
+Plugin Store to install the plugin and enable it on the machine you want to browse. Without
+the plugin, desktop pickers for this machine use the operating system dialog; remote machines
+and browser clients keep CADRE's simpler directory tree.
+
 The Store shows local and registry plugins in one list, with each plugin appearing once.
 **Official** and **Installed** are tags and independent filters: combine either or both with one
 contribution-type filter, such as **Editor** or **Agent**. With those filters off and **All**

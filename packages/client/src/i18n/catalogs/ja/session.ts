@@ -795,6 +795,10 @@ export const session = {
     },
   },
   sessionHeader: {
+    files: "ファイル",
+    filesUnavailable: "このマシンではファイルマネージャーを利用できません。",
+    filesRetry: "再試行",
+    filesOpenFailed: "ファイルを開けませんでした。",
     nameAria: "セッション名",
     /**
      * Closes the view, never the conversation: the agent keeps running and the chat stays in the
