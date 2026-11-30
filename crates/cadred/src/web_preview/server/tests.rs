@@ -397,6 +397,9 @@ async fn stop_drop_and_lease_expiry_close_listener_and_pending_connections() {
             _ => {
                 *preview.touched.lock().unwrap() = Instant::now() - LEASE;
                 assert!(preview.finished());
+                // Wake the listener immediately after proving lease expiry; waiting for the
+                // periodic sweep here makes the shutdown assertion scheduler-dependent.
+                let _ = preview.cancelled.send(true);
                 preview.task.take()
             }
         };
