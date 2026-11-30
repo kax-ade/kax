@@ -70,6 +70,56 @@ pub fn tokio_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
     tokio::process::Command::from(command(program))
 }
 
+/// Start in a pinned directory without reopening its pathname after authorization.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // The child hook only calls fchdir on an owned descriptor.
+pub fn tokio_command_in_directory(
+    program: impl AsRef<OsStr>,
+    directory: &std::fs::File,
+) -> std::io::Result<tokio::process::Command> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let pinned = directory.try_clone()?;
+    let mut command = command(program);
+    // SAFETY: the hook owns a CLOEXEC descriptor and calls only fchdir after fork.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::fchdir(pinned.as_raw_fd()) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+    Ok(tokio::process::Command::from(command))
+}
+
+/// Retain only these cloned custody descriptors in the child for its lifetime.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)] // Only fcntl runs in the child.
+pub fn inherit_custody_files(
+    command: &mut tokio::process::Command,
+    files: &[&std::fs::File],
+) -> std::io::Result<()> {
+    use std::os::{fd::AsRawFd, unix::process::CommandExt};
+    let retained: Vec<_> = files
+        .iter()
+        .map(|file| file.try_clone())
+        .collect::<std::io::Result<_>>()?;
+    // SAFETY: ownership and allocation are complete before fork. The child
+    // marks just these owned descriptors inheritable after the descriptor scrub.
+    unsafe {
+        command.as_std_mut().pre_exec(move || {
+            for file in &retained {
+                if libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+    Ok(())
+}
+
 /// Resource caps applied only in the forked child on macOS, before execution.
 /// These are execution limits, not an operating-system sandbox.
 #[cfg(target_os = "macos")]

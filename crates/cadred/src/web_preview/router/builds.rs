@@ -291,7 +291,16 @@ impl Router {
                 job.progress.lock().unwrap().state = "capturing";
                 #[cfg(test)]
                 runtime.block_on(tests::pause(&router.0.before_build_capture));
-                let capture = Capture::create(build_root, &job.quote.plan.directory, &job.quote.plan.entry, &job.quote.cancelled).map_err(|_| StudioError::recoverable("BUILD_OUTPUT_REFUSED", "The build succeeded, but its selected output could not be captured. Choose a bounded public HTML export without links or special files. The current preview was kept."))?;
+                let confined = crate::web_preview::snapshot::confined_entry_check(build_root).map_err(|_| unavailable())?;
+                let check = |fd: std::os::fd::BorrowedFd<'_>| {
+                    if exact_checkout.is_some() {
+                        // This is the daemon-owned exact checkout, not a live workspace grant.
+                        confined(fd)
+                    } else {
+                        runtime.block_on(router.0.authorizer.authorize_capture_entry(&job.quote.requester, build_root, fd))
+                    }
+                };
+                let capture = Capture::create(build_root, &job.quote.plan.directory, &job.quote.plan.entry, &job.quote.cancelled, &check).map_err(|_| StudioError::recoverable("BUILD_OUTPUT_REFUSED", "The build succeeded, but its selected output could not be captured. Choose a bounded public HTML export without links or special files. The current preview was kept."))?;
                 runtime.block_on(router.build_lifecycle(&job))?;
                 if let (Some(checkout),Some(commit))=(&exact_checkout,&job.quote.exact_commit){runtime.block_on(checkout.verify(commit))?;}
                 let requested_root=rustix::fs::getpath(&job.quote.root).map_err(|_|unavailable())?.to_string_lossy().into_owned();
@@ -408,7 +417,6 @@ impl Router {
         }
         let run = Arc::new(Run {
             id: uuid::Uuid::new_v4().to_string(),
-            receipt_id: None,
             context: call.context.clone(),
             instance: job.quote.instance.clone(),
             owner: ctx.connection_id().into(),
@@ -421,6 +429,8 @@ impl Router {
             cancelled: Arc::new(AtomicBool::new(false)),
             stale: AtomicBool::new(false),
             last_check: Mutex::new(None),
+            phone: Mutex::new(None),
+            phone_starting: AtomicBool::new(false),
             value_operation: Arc::new(Semaphore::new(1)),
             prepared_values: Mutex::new(None),
         });

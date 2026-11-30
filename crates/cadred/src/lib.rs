@@ -406,6 +406,10 @@ mod build_stamp_tests {
 }
 
 mod blender_tools;
+#[cfg(target_os = "macos")]
+mod font_subset;
 pub mod scene_assets;
+#[cfg(target_os = "macos")]
+mod touch_controls;
 
 mod toolbox_custody;

@@ -371,6 +371,9 @@ impl Runner {
                 rows: None,
                 session_id: None,
                 owner_local: false,
+                provider_account_source: None,
+                native_account_authorized: false,
+                tool_free_planning: true,
             })
             .await;
         let dm::StartedAgent { session, events } = match started {

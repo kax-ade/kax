@@ -174,12 +174,47 @@ fn git(root: &std::path::Path, args: &[&str]) -> String {
     );
     String::from_utf8(result.stdout).unwrap().trim().into()
 }
-struct Harness {
+pub(crate) struct Harness {
     _dir: tempfile::TempDir,
-    root: PathBuf,
-    router: Router,
+    pub(crate) root: PathBuf,
+    pub(crate) router: Router,
     script: Arc<Scripted>,
     wire: Arc<Wire>,
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn funding_workers() -> (Harness, Uuid, Vec<(String, PathBuf)>) {
+    let h = Harness::new();
+    h.script.keep_workers.store(true, Ordering::SeqCst);
+    let started = h.start_with_landing(false).await;
+    h.approve(started.id).await;
+    let record = h
+        .wait(started.id, |record| record.active_workers() == 2)
+        .await;
+    let workers = record
+        .tasks
+        .iter()
+        .filter(|task| {
+            matches!(task.role, TaskRole::Worker | TaskRole::Repair)
+                && task.phase == TaskPhase::Running
+        })
+        .map(|task| {
+            (
+                task.session_id.clone().unwrap(),
+                task.thread.as_ref().unwrap().worktree.clone(),
+            )
+        })
+        .collect();
+    (h, record.id, workers)
+}
+
+#[cfg(target_os = "macos")]
+impl Harness {
+    pub(crate) async fn stop_funding(&self, id: Uuid) {
+        self.answer("run.stop", json!({"id":id,"revision":0}))
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

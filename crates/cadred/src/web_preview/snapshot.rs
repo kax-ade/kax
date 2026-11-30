@@ -66,7 +66,7 @@ impl Capture {
         cancelled: &AtomicBool,
         authorize: &dyn Fn(BorrowedFd<'_>) -> io::Result<()>,
     ) -> io::Result<Self> {
-        Self::capture_entries(workspace, directory, entry, cancelled, false)
+        Self::capture_entries(workspace, directory, entry, cancelled, false, authorize)
     }
 
     /// A Godot project uses the same confined, bounded source custody. It is
@@ -76,7 +76,15 @@ impl Capture {
         directory: &str,
         cancelled: &AtomicBool,
     ) -> io::Result<Self> {
-        Self::capture_entries(workspace, directory, "project.godot", cancelled, true)
+        let check = confined_entry_check(workspace)?;
+        Self::capture_entries(
+            workspace,
+            directory,
+            "project.godot",
+            cancelled,
+            true,
+            &check,
+        )
     }
 
     fn capture_entries(
@@ -85,6 +93,7 @@ impl Capture {
         entry: &str,
         cancelled: &AtomicBool,
         project: bool,
+        authorize: &dyn Fn(BorrowedFd<'_>) -> io::Result<()>,
     ) -> io::Result<Self> {
         check_cancelled(cancelled)?;
         let components = relative(directory, true)?;
@@ -117,7 +126,7 @@ impl Capture {
             authorize,
         };
         builder.visit(&source, "", 0)?;
-        if !builder.assets.contains_key(&entry) {
+        if !builder.assets.contains_key(entry) {
             return Err(invalid(
                 "The built directory does not contain that HTML entry",
             ));
@@ -141,7 +150,7 @@ impl Capture {
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
             directory: directory.into(),
-            entry,
+            entry: entry.to_owned(),
             files: builder.assets.len(),
             bytes: builder.bytes,
         };
@@ -240,6 +249,27 @@ impl Capture {
         )?
         .into())
     }
+}
+
+/// Retained daemon-owned sources have no live grant, but must stay within their pinned root.
+pub(super) fn confined_entry_check(
+    root: &File,
+) -> io::Result<impl for<'fd> Fn(BorrowedFd<'fd>) -> io::Result<()> + '_> {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+    let path = rustix::fs::getpath(root)?;
+    Ok(move |entry: BorrowedFd<'_>| {
+        let entry_path = rustix::fs::getpath(entry)?;
+        if rustix::fs::getpath(root)? != path
+            || !Path::new(OsStr::from_bytes(entry_path.as_bytes()))
+                .starts_with(OsStr::from_bytes(path.as_bytes()))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "preview entry left its pinned source",
+            ));
+        }
+        Ok(())
+    })
 }
 
 struct Builder<'a> {

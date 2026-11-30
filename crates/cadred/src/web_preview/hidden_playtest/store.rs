@@ -108,9 +108,15 @@ impl Store {
             .join("sources")
             .join(receipt.source.artifact_id.to_string());
         let file = private_open_directory(&path)?;
-        let mut capture =
-            Capture::create(&file, ".", &receipt.source.entry, &AtomicBool::new(false))
-                .map_err(err)?;
+        let check = crate::web_preview::snapshot::confined_entry_check(&file).map_err(err)?;
+        let mut capture = Capture::create(
+            &file,
+            ".",
+            &receipt.source.entry,
+            &AtomicBool::new(false),
+            &check,
+        )
+        .map_err(err)?;
         if capture.info().revision != receipt.source.revision
             || capture.info().bytes != receipt.source.bytes
         {
@@ -513,8 +519,14 @@ mod tests {
         fs::create_dir_all(project.join("dist")).unwrap();
         fs::write(project.join("dist/index.html"), "<canvas></canvas>").unwrap();
         let file = File::open(&project).unwrap();
-        let capture =
-            Capture::create(&file, "dist", "index.html", &AtomicBool::new(false)).unwrap();
+        let capture = Capture::create(
+            &file,
+            "dist",
+            "index.html",
+            &AtomicBool::new(false),
+            &|_| Ok(()),
+        )
+        .unwrap();
         let info = capture.info();
         let receipt = HiddenReceipt {
             id: Uuid::new_v4(),
