@@ -38,3 +38,14 @@ the canvas.
 ## Design Provenance
 
 The mechanism proposal was produced by the available `gpt-6.1-sol` Codex route. The requested Kimi and Gemini routes were attempted, but the current Codex account does not provide `kimi-k3.1-pro` or `gemini-4-argon`, so they did not produce proposals.
+
+An alternate arrangement preserves the right-hand companion gear and the 24-tooth ring from
+the design study. It is reference artwork and does not replace the packaging master. For example,
+from the repository root:
+
+```sh
+node packages/client/scripts/make-cadre-mechanism-study.mjs ./dist/icon-study
+```
+
+The command writes static and animated SVGs to the chosen directory, relative to the current
+directory if the path is not absolute. It refuses to overwrite existing preview files.
