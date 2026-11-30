@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { AlertTriangle, MoreHorizontal, Split, X } from "lucide-react";
+import { AlertTriangle, FolderOpen, MoreHorizontal, Split, X } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
-import { useController, useSessionState } from "../react/context.js";
+import { useController, useSessionState, useStoreApi } from "../react/context.js";
+import { REMOTE_FILES_EDITOR, REMOTE_FILES_ID, remoteFilesEnabled } from "../plugins/remoteFileManager.js";
 import { useT } from "../i18n/index.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { cn } from "../lib/utils.js";
@@ -173,6 +174,8 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
     controller.renameSession(session.sessionId, next);
   }
 
+  const store = useStoreApi();
+  const canBrowseFiles = useSessionState(state => remoteFilesEnabled(state, session.machineId));
   const isVcs = !!project && project.vcs.capabilities.isolation !== "none" && !!worktree;
   const branch = useBranchAction();
   const [row, setRow] = useState<HTMLDivElement | null>(null);
@@ -337,6 +340,20 @@ export function SessionHeader({ session, onClose, summaryToggle, hoisted = false
         Codex. Before the presence faces so those stay last, for the title-bar reason just given.
       */}
       {summaryToggle}
+      {canBrowseFiles && session.cwd.trim() && <Tooltip label={t("session.sessionHeader.files")}>
+        <button type="button" className={HEADER_ACTION} aria-label={t("session.sessionHeader.files")} onClick={() => {
+          const contextId = store.getState().active.contextId;
+          void import("./openPlugin.js").then(({ openPlugin }) => openPlugin({ store }, {
+            pluginId: REMOTE_FILES_ID, contributionId: REMOTE_FILES_EDITOR, title: t("session.sessionHeader.files"),
+          }, { machineId: session.machineId, sessionId: session.sessionId, workspacePath: session.cwd }, {
+            contextId,
+            stillWanted: state => remoteFilesEnabled(state, session.machineId)
+              && state.sessions.get(session.sessionId)?.cwd === session.cwd,
+          })).then(outcome => {
+            if (typeof outcome === "object") reportWorkbenchProblem(t("session.sessionHeader.filesUnavailable"), outcome.refused);
+          }).catch(error => reportWorkbenchProblem(t("session.sessionHeader.filesUnavailable"), error));
+        }}><FolderOpen aria-hidden className="size-4" /></button>
+      </Tooltip>}
       {/*
         More actions (#1027). One item today, "Branch from here" — the latest message, which is the
         header's own reading of "here" — and a menu rather than a button so the next verb that belongs

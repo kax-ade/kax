@@ -10,6 +10,16 @@ test.beforeAll(() => {
   mkdirSync("screenshots", { recursive: true });
 });
 
+test("captures remote file picker and session Files", async ({ page }) => {
+  await gotoScenario(page, "remote-file-picker");
+  await expect(page.getByRole("option", { name: /notes.txt/ })).toBeVisible();
+  await page.screenshot({ path: "screenshots/remote-file-picker.png", animations: "disabled" });
+  await gotoScenario(page, "session-files");
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  await expect(page.getByRole("option", { name: /README.md/ })).toBeVisible();
+  await page.screenshot({ path: "screenshots/session-files.png", animations: "disabled" });
+});
+
 for (const width of [390, 1280]) {
   for (const mode of ["light", "dark"]) {
     test(`captures godot-pacing-${mode}-${width}`, async ({ page }) => {

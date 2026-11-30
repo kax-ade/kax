@@ -1,4 +1,8 @@
 {
+  "cadre.remote-file-manager.editor": {
+    "plugin": "cadre.remote-file-manager",
+    "entry": "remote-file-manager.html"
+  },
   "cadre.game-build.editor": {
     "plugin": "cadre.game-build",
     "entry": "game-build.html",

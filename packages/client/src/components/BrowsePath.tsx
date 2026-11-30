@@ -6,9 +6,12 @@ import { selectBoundLocalMachineId, selectLocalMachineId } from "../store/contex
 import type { SessionState } from "../store/store.js";
 import { useT } from "../i18n/index.js";
 import { PathPicker, type PathPickerProps } from "./PathPicker.js";
+import { FileManager } from "#bundled-plugins/fileManager";
+import { RemotePathPicker } from "./RemotePathPicker.js";
+import { remoteFilesEnabled } from "../plugins/remoteFileManager.js";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog.js";
 
-type BrowsePathProps = Omit<PathPickerProps, "select"> & { select: "file" | "directory" };
+type BrowsePathProps = PathPickerProps;
 
 function localBrowseMachine(state: SessionState): string | undefined {
   // A local-mode connection can still be configured with a non-loopback daemon URL.
@@ -36,13 +39,16 @@ export function BrowsePath(props: BrowsePathProps) {
       daemonUrl: state.daemonUrl,
       machineId: props.machineId,
       select: props.select,
-      native: platform.kind === "tauri" && hasTauriBridge() && localBrowseMachine(state) === props.machineId,
+      plugin: FileManager !== undefined && remoteFilesEnabled(state, props.machineId),
+      native: props.select !== "both" && platform.kind === "tauri" && hasTauriBridge()
+        && localBrowseMachine(state) === props.machineId,
     };
   });
   const current = (state: SessionState) =>
     state.active.contextId === origin.scope.contextId && state.active.workspaceId === origin.scope.workspaceId
     && state.daemonUrl === origin.daemonUrl && props.machineId === origin.machineId && props.select === origin.select
-    && (!origin.native || localBrowseMachine(state) === origin.machineId);
+    && (origin.plugin ? remoteFilesEnabled(state, origin.machineId)
+      : !origin.native || localBrowseMachine(state) === origin.machineId);
   const valid = useSessionState(current);
   useEffect(() => {
     if (!valid) onCancel();
@@ -52,12 +58,13 @@ export function BrowsePath(props: BrowsePathProps) {
     if (current(store.getState())) props.onSelect(path);
     else onCancel();
   };
-  return origin.native
+  if (origin.plugin && FileManager) return <RemotePathPicker {...props} Manager={FileManager} onSelect={accept} />;
+  return origin.native && origin.select !== "both"
     ? <NativePathDialog select={origin.select} onSelect={accept} onCancel={onCancel} />
     : <PathPicker {...props} onSelect={accept} />;
 }
 
-function NativePathDialog({ select, onSelect, onCancel }: Pick<BrowsePathProps, "select" | "onSelect" | "onCancel">) {
+function NativePathDialog({ select, onSelect, onCancel }: Pick<BrowsePathProps, "onSelect" | "onCancel"> & { select: "file" | "directory" }) {
   const t = useT();
   const request = useRef<Promise<string | null> | undefined>(undefined);
   const callbacks = useRef({ onSelect, onCancel });

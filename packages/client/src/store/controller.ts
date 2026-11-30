@@ -10,6 +10,7 @@ import type {
   CheckoutCreateRequest,
   ClientCommandMsg,
   FolderVerdictMsg,
+  FsEntry,
   ProjectInspectResultMsg,
   ConfigEditRequestMsg,
   EnvironmentIssueMsg,
@@ -817,7 +818,7 @@ export interface Controller {
     path: string,
     opts: { action: "reveal" | "open"; sessionId?: string; allowExecutable?: boolean },
   ): Promise<void>;
-  browseDir(machineId: string, path: string, opts?: { signal?: AbortSignal }): Promise<{ machineId: string; path: string; parent: string | null; entries: { name: string; path: string; isDir: boolean }[]; truncated?: boolean }>;
+  browseDir(machineId: string, path: string, opts?: { signal?: AbortSignal; stat?: boolean }): Promise<{ machineId: string; path: string; parent: string | null; entries: FsEntry[]; truncated?: boolean }>;
   /**
    * Create a directory on a machine, parents included.
    *
@@ -7579,7 +7580,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     browseDir(machineId, path, opts = {}) {
       // `stat: false`: a directory picker shows names, and asking the daemon to stat every entry of
       // a directory nobody will read is the N+1 in reverse - paid for nothing.
-      return fsClient.listDir(machineId, path, { ...opts, stat: false });
+      return fsClient.listDir(machineId, path, { ...opts, stat: opts.stat ?? false });
     },
     makeDir(machineId, path, opts = {}) {
       return fsClient.mkdir(machineId, path, { ...opts, recursive: opts.recursive ?? true });

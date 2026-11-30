@@ -25,6 +25,7 @@ import { registerBundledNativeFrame } from "#bundled-plugins/nativeFrame";
 import type { BundledNativeFrame } from "../plugins/bundled/api.js";
 import { createPortalSlot } from "./portals.js";
 import { PluginTabPlaceholder } from "../components/PluginTabPlaceholder.js";
+import { SessionFiles, sessionFilesHosted } from "../components/SessionFiles.js";
 import type { PluginPanelDocumentMsg } from "@cadre/protocol/plugin-panel";
 
 export const PLUGIN_PANE_SCHEME = "cadre-plugin";
@@ -984,6 +985,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       private placeholder: (PluginPlaceholder & { dispose(): void }) | undefined;
       /** The showing tab's view-input subscription; see `setInput`. */
       private inputWatch: Disposable | undefined;
+      private filesSlot: ReturnType<typeof createPortalSlot> | undefined;
       /**
        * Owns the iframe, the bridge and this pane's roster subscription -- everything that decides
        * *whether* this tab may load, as opposed to where it sits. Constructed per pane widget and
@@ -1020,6 +1022,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         parent.appendChild(column);
         this.contextLabel = contextLabel;
         this.host = host;
+        this.filesSlot = createPortalSlot(host);
         this.placeholder = mountPlaceholder(column, () => this.input?.getName() ?? "");
         this.frames.attachTo(host);
         // EditorPanes removes its .editor-instance on a switch to a file editor. A native frame
@@ -1035,6 +1038,8 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         token: Parameters<InstanceType<typeof EditorPane>["setInput"]>[3],
       ): Promise<void> {
         await super.setInput(input, options, context, token);
+        if (token.isCancellationRequested || this.input !== input) return;
+        this.filesSlot?.hide();
         if (!(input instanceof PluginEditorInput)) return;
         for (const retained of this.nativeFrames.values()) {
           retained.frames.setVisible(false);
@@ -1058,6 +1063,13 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
           input when it next is.
         */
         this.inputWatch?.dispose();
+        this.inputWatch = undefined;
+        if (sessionFilesHosted(target)) {
+          this.frames.clear();
+          this.placeholder?.hide();
+          this.filesSlot?.show(<SessionFiles target={target} />);
+          return;
+        }
         this.inputWatch = input.onDidChangePluginInput(() => {
           if (this.input !== input) return;
           const next = { ...target, input: input.ref.input };
@@ -1127,6 +1139,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       }
 
       override clearInput(): void {
+        this.filesSlot?.hide();
         this.inputWatch?.dispose();
         this.inputWatch = undefined;
         this.frames.clear();
@@ -1167,6 +1180,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       }
 
       override dispose(): void {
+        this.filesSlot?.hide();
         for (const input of this.nativeFrames.keys()) this.disposeNative(input);
         this.inputWatch?.dispose();
         this.frames.dispose();

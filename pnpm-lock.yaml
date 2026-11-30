@@ -190,6 +190,9 @@ importers:
       '@cadre/protocol':
         specifier: workspace:*
         version: link:../protocol
+      '@cadre/remote-file-manager-plugin':
+        specifier: workspace:*
+        version: link:../../plugins/remote-file-manager
       '@cadre/transport':
         specifier: workspace:*
         version: link:../transport
@@ -877,6 +880,22 @@ importers:
       jsdom:
         specifier: ^24.0.0
         version: 24.1.3
+
+  plugins/remote-file-manager:
+    dependencies:
+      lucide-react:
+        specifier: ^1.66.0
+        version: 1.73.0(@types/react@19.3.0)(react@19.3.0)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.0
+    devDependencies:
+      '@types/react':
+        specifier: ^19.0.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: ^19.0.0
+        version: 19.3.0(@types/react@19.3.0)
 
   plugins/tripo:
     dependencies:
