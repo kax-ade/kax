@@ -1319,45 +1319,26 @@ describe("chat list highlighting", () => {
     expect(washOf(/open session Port the shell subsystem/)).toContain(HOVER);
   });
 
-  it("lights the draft whose pane is open", () => {
-    const store = createSessionStore();
-    seed(store);
-    store.getState().setDraft("m-1", { text: "unsent", sourceProjectKey: "p-1" });
-    store.getState().setActiveDraft("m-1");
-    renderSidebar(store);
-
-    expect(washOf(/unsent/)).toContain(ACTIVE);
-    // Said, not only painted, as a session row says it.
-    expect(screen.getByLabelText(/unsent/).getAttribute("aria-current")).toBe("page");
-  });
-
-  /**
-   * The case the marker exists for. Before it, opening a new chat moved nothing -- the previously
-   * open session stayed lit under a pane that had nothing to do with it, and the draft's own row lit
-   * up never.
-   */
-  it("puts the session's highlight out behind an open draft", () => {
+  it("does not list a project draft or highlight the old session", () => {
     const store = createSessionStore();
     seed(store);
     store.getState().setActiveSession("s-1");
-    store.getState().setDraft("m-1", { text: "unsent", sourceProjectKey: "p-1" });
+    store.getState().setDraft("m-1", { text: "unsent", projectKey: "p-1" });
     store.getState().setActiveDraft("m-1");
     renderSidebar(store);
 
-    expect(washOf(/unsent/)).toContain(ACTIVE);
+    expect(screen.queryByLabelText(/unsent/)).toBeNull();
     expect(washOf(/open session Fix the transport race/)).not.toContain(ACTIVE);
   });
 
-  /** A draft that exists but is not on screen is a row like any other. */
-  it("leaves a draft row unlit when its pane is not the one showing", () => {
+  it("keeps the open session highlighted while a project draft is stored", () => {
     const store = createSessionStore();
     seed(store);
     store.getState().setActiveSession("s-1");
-    store.getState().setDraft("m-1", { text: "unsent", sourceProjectKey: "p-1" });
+    store.getState().setDraft("m-1", { text: "unsent", projectKey: "p-1" });
     renderSidebar(store);
 
-    expect(washOf(/unsent/)).not.toContain(ACTIVE);
-    expect(screen.getByLabelText(/unsent/).hasAttribute("aria-current")).toBe(false);
+    expect(screen.queryByLabelText(/unsent/)).toBeNull();
     expect(washOf(/open session Fix the transport race/)).toContain(ACTIVE);
   });
 

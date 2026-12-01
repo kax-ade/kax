@@ -35,10 +35,15 @@ export const spawn = {
     discard: "关闭并丢弃这个新对话",
     controlsAria: "新对话设置",
     greeting: "我们来做点什么？",
-    folderAria: "文件夹",
-    projectLabel: "项目",
     chooseProject: "选择项目",
     chooseFolder: "选择文件夹",
+    chooseProjectTooltip: "为此对话选择项目",
+    changeProjectTooltip: "更改此对话的项目",
+    clearProject: "清除项目选择",
+    chooseFolderTooltip: "为此对话选择文件夹",
+    changeFolderTooltip: "更改此对话的文件夹",
+    clearFolder: "清除文件夹选择",
+    changePermissionsTooltip: "更改权限",
     folderPlaceholder: "文件夹",
     machineOffline: "{{machine}}（离线）",
     addFolder: "添加文件夹…",
@@ -74,8 +79,6 @@ export const spawn = {
     reasonText: "写一条消息来开始对话。",
     overflowNote:
       "已超过 {{limit}} 个字符。整条消息都会完整发出——但如果在发送前关闭 CADRE，只有前 {{limit}} 个字符会被保留。",
-    rowUntitled: "新对话",
-    rowAria: "打开 {{machine}} 上的新对话，{{title}}",
   },
 
   spawnModeChoice: {

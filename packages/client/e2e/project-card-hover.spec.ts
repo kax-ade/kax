@@ -55,6 +55,23 @@ test("moving off the heading to somewhere else closes the card", async ({ page }
   await expect(card).toHaveCount(0);
 });
 
+test("project actions and New chat show the project card without a tooltip", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+  const project = page.getByRole("group", { name: "cadre", exact: true });
+  const actions = project.getByRole("button", { name: "actions for cadre" });
+  const chat = project.getByRole("button", { name: "New chat in cadre" });
+  const card = page.getByRole("dialog", { name: "cadre project details" });
+  await actions.hover();
+  await expect(card).toBeVisible();
+  await chat.hover();
+  await expect(card).toBeVisible();
+  await expect(chat.locator("svg.lucide-square-pen")).toHaveCount(1);
+  await expect(project.locator('[data-tooltip-label="New chat in cadre"]')).toHaveCount(0);
+  await actions.click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expect(card).toHaveCount(0);
+});
+
 /*
   The heading's click folds the project rather than opening the card. In a real browser, because the
   keyboard half is the one jsdom cannot vouch for: Enter on a focused `<button>` is a click only

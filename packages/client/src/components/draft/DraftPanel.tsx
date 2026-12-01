@@ -241,7 +241,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   // Resolve a remembered pair only in the same project; the same path can belong to another project.
   const rememberedGroup = projectGroups.find((group) => group.key === remembered?.projectKey);
   const rememberedFolder = selectedFolder(rememberedGroup?.folders ?? [], remembered?.path);
-  const hasDraftLocation = draft?.projectKey !== undefined || draft?.path !== undefined;
+  const hasDraftLocation = draft?.projectKey !== undefined || draft?.path !== undefined || draft?.locationCleared === true;
   const selectedProject = hasDraftLocation
     ? projectGroups.find((group) => draft?.projectKey === undefined
       ? selectedFolder(group.folders, draft?.path) !== undefined : group.key === draft.projectKey)
@@ -397,7 +397,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
    */
   function pickFolder(projectKey: string, path: string) {
     if (inFlight || planning.locked) return;
-    setDraft(machineId, { path, projectKey, runIn: undefined });
+    setDraft(machineId, { path, projectKey, runIn: undefined, locationCleared: undefined });
   }
 
   async function send(approvedText?: string) {
@@ -528,6 +528,12 @@ export function DraftPanel({ machineId }: { machineId: string }) {
                 setDraft(machineId, { projectKey, path: undefined, runIn: undefined });
               }}
               onPickFolder={pickFolder}
+              onClearProject={() => setDraft(machineId, {
+                projectKey: undefined, path: undefined, runIn: undefined, locationCleared: true,
+              })}
+              onClearFolder={() => setDraft(machineId, {
+                projectKey: selectedProject?.key, path: undefined, runIn: undefined, locationCleared: true,
+              })}
               onAddProject={addProject.kind === "org" || (addProject.kind === "local" && online && machineWritable)
                 ? () => openNewProject(addProject, undefined, {
                   machineId,
@@ -628,6 +634,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
             />
             <div className="flex min-w-0 items-center">
               <PermissionModePicker
+                draft
                 vendor={draft?.vendor}
                 mode={draft?.permissionMode}
                 disabled={inFlight || planning.locked}

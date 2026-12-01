@@ -135,6 +135,17 @@ describe("grouping sessions by project", () => {
     expect(groups[0]!.projects[0]!.sessions).toHaveLength(2);
   });
 
+  it("uses the current local registration after a chat's original folder was removed", () => {
+    const sessions = [{ ...sessionIn("s-first", "studio", "p-retired"), cwd: "/work/api/src" }];
+    const groups = groupSessionsByMachine(
+      [machine("studio", true)], sessions,
+      [{ ...project("p-current", "studio", "api"), path: "/work/api" }], new Map(), true,
+    );
+    expect(groups[0]!.projects.map(({ projectId }) => projectId)).toEqual(["p-current"]);
+    const removed = groupSessionsByMachine([machine("studio", true)], sessions, [], new Map(), true);
+    expect(removed[0]!.projects.map(({ projectId }) => projectId)).toEqual([null]);
+  });
+
   it("splits a machine's sessions by project instead of one flat list", () => {
     const groups = groupSessionsByMachine(
       [machine("studio", true)],

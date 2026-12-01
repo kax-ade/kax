@@ -356,6 +356,9 @@ export const session = {
      * are projects and the `+` beside it adds one.
      */
     heading: "プロジェクト",
+    projectsMenu: "プロジェクトメニュー",
+    openProjects: "プロジェクト一覧を開く",
+    hideProjectsWithoutLocalFolder: "本機フォルダーなしを隠す",
     /** The `+` beside that title: its tooltip, and the toolbar action's title in the workbench. */
     addProject: "プロジェクトを追加",
     addProjectAria: "プロジェクトを追加",
@@ -383,7 +386,6 @@ export const session = {
     /** The project heading's own controls. */
     projectMenuAria: "{{name}} の操作",
     /** The tooltip on that `...`. Shorter than its accessible name, which names the project. */
-    projectMenuTitle: "プロジェクトの操作",
     /**
      * The card on a session row: what it is about, where it runs, and when it last moved.
      *
@@ -418,6 +420,8 @@ export const session = {
     healthOffline: "オフライン",
     healthSignIn: "サインイン",
     newChatIn: "{{name}} で新しいチャット",
+    noLocalFolder: "本機未設定",
+    openProjectFolders: "{{name}} のフォルダー設定",
     /**
      * Pluralised as a whole sentence, the convention this file's `queue` block explains: a bare
      * count plus a fragment cannot be translated into a language whose plural rules differ.

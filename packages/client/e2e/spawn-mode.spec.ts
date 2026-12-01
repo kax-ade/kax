@@ -283,8 +283,8 @@ test("the default spawn is still a chat session, and the daemon says so", async 
    * one selectable value; the pair returns with the gate. The folder control is checked alongside so
    * this cannot pass by finding an empty pane.
    */
-  await expect(page.getByRole("button", { name: "Project", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Folder", exact: true })).toBeVisible();
+  await expect(page.getByTestId("draft-project-picker")).toBeVisible();
+  await expect(page.getByTestId("draft-folder-picker")).toBeVisible();
   await expect(page.getByRole("radio", { name: "Terminal + chat" })).toHaveCount(0);
 
   await fillStrip(page, "claude");
