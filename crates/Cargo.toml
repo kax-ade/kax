@@ -58,7 +58,7 @@ clap = { version = "4", default-features = false, features = ["std", "derive", "
 # `notify-debouncer-*` is deliberately absent) and `cadred` (`bindings/`, so a machine enrolled under
 # a running daemon gets its uplink without a restart). Same version and same features as the pin
 # `cadre-daemon-support` carried alone, so this is a move rather than a new build-graph edge.
-notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 
 # Crypto — chosen to match what `@cadre/crypto` actually uses (tweetnacl + ed2curve +
 # hash-wasm + shamir-secret-sharing), not to a general-purpose wishlist.
