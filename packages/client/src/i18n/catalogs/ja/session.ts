@@ -358,7 +358,7 @@ export const session = {
     heading: "プロジェクト",
     projectsMenu: "プロジェクトメニュー",
     openProjects: "プロジェクト一覧を開く",
-    hideProjectsWithoutLocalFolder: "このマシンにフォルダーがないプロジェクトを非表示",
+    hideProjectsWithoutLocalFolder: "本機フォルダーなしを隠す",
     /** The `+` beside that title: its tooltip, and the toolbar action's title in the workbench. */
     addProject: "プロジェクトを追加",
     addProjectAria: "プロジェクトを追加",
@@ -386,7 +386,6 @@ export const session = {
     /** The project heading's own controls. */
     projectMenuAria: "{{name}} の操作",
     /** The tooltip on that `...`. Shorter than its accessible name, which names the project. */
-    projectMenuTitle: "プロジェクトの操作",
     /**
      * The card on a session row: what it is about, where it runs, and when it last moved.
      *

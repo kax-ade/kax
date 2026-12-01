@@ -289,6 +289,10 @@ export class MultiMachineTransport implements SessionTransport {
     return this.ready.has(machineId);
   }
 
+  listMachineSessions(machineId: string): boolean {
+    return route(this.clients.get(machineId), { type: "session.list" });
+  }
+
   transportInfo(): TransportInfo {
     const relayOnly = this.options.relayOnly ? true : undefined;
     const infos = [...this.clients.values()]

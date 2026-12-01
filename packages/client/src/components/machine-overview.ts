@@ -223,9 +223,9 @@ function byProject(
   const allRoots = projectRoots(projects, worktrees);
 
   for (const session of sessions) {
-    // Session snapshots can arrive before project.list. Keep their declared ownership so
-    // shared-workspace checkouts can still match them while the roster is loading.
-    if (session.projectId !== undefined && !named.has(session.projectId)) {
+    // Relay snapshots can arrive before project.list; the org checkout can still match that ID.
+    // Locally an absent ID is not a registered folder; fall back to the current path rules.
+    if (!byRepository && session.projectId !== undefined && !named.has(session.projectId)) {
       named.set(session.projectId, {
         key: session.projectId,
         projectId: session.projectId,

@@ -162,12 +162,10 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
     <div className={cn("group flex min-w-0 items-center gap-1 px-3", headingHost ? "h-full w-full" : "pb-1 pt-2")}>
       <h2 className={`${EYEBROW} min-w-0 flex-1 truncate`}>{t("session.chatList.heading")}</h2>
       <DropdownMenu>
-        <Tooltip label={t("session.chatList.projectsMenu")}>
-          <DropdownMenuTrigger ref={projectsMenu} aria-label={t("session.chatList.projectsMenu")}
-            className={cn(HEADING_ACTION, "data-[popup-open]:bg-accent data-[popup-open]:text-foreground")}>
-            <MoreHorizontal className="h-3.5 w-3.5" aria-hidden />
-          </DropdownMenuTrigger>
-        </Tooltip>
+        <DropdownMenuTrigger ref={projectsMenu} aria-label={t("session.chatList.projectsMenu")}
+          className={cn(HEADING_ACTION, "data-[popup-open]:bg-accent data-[popup-open]:text-foreground")}>
+          <MoreHorizontal className="h-3.5 w-3.5" aria-hidden />
+        </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-64 max-w-[calc(100vw-1rem)]">
           <DropdownMenuItem onSelect={() => {
             projectsMenu.current?.focus();
@@ -181,12 +179,12 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
             try { localStorage.setItem(HIDE_PROJECTS_WITHOUT_LOCAL_FOLDER, String(checked)); }
             catch { /* The filter still works for this window. */ }
           }}>
-            <span className="min-w-0 [overflow-wrap:anywhere]">{t("session.chatList.hideProjectsWithoutLocalFolder")}</span>
+            <span className="min-w-0 whitespace-nowrap">{t("session.chatList.hideProjectsWithoutLocalFolder")}</span>
           </DropdownMenuCheckboxItem>
         </DropdownMenuContent>
       </DropdownMenu>
       {addProject.offered ? (
-        <Tooltip label={addProject.enabled ? t("session.chatList.addProject") : t("session.chatList.addProjectPending")}>
+        <>
           <button
             type="button"
             aria-label={t("session.chatList.addProjectAria")}
@@ -200,10 +198,9 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
             }}
           >
             <Plus className="h-3.5 w-3.5" aria-hidden />
-            {/* Why it is inert, for the ear: the tooltip says it only to the eye, and only on hover. */}
-            {addProject.enabled ? null : <span id={addPendingId} className="sr-only">{t("session.chatList.addProjectPending")}</span>}
           </button>
-        </Tooltip>
+          {addProject.enabled ? null : <span id={addPendingId} className="sr-only">{t("session.chatList.addProjectPending")}</span>}
+        </>
       ) : null}
     </div>
   );

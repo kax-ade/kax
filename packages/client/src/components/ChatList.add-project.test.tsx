@@ -151,16 +151,15 @@ const panel = () => screen.findByRole("region", { name: "New project" });
 const noPanel = () => screen.queryByRole("region", { name: "New project" });
 
 describe("the PROJECTS header", () => {
-  it("is titled Projects and carries an Add project button with a tooltip", async () => {
-    const user = userEvent.setup();
+  it("is titled Projects and labels both actions without adding tooltips", () => {
     mount();
     expect(screen.getByRole("heading", { name: "Projects" })).toBeDefined();
     const button = addButton();
     expect(button.getAttribute("aria-disabled")).toBeNull();
-    // The app's own tooltip rather than a native `title`, as on every sidebar icon button.
-    expect(button.getAttribute("title")).toBeNull();
-    await user.hover(button);
-    expect((await screen.findByRole("tooltip")).textContent).toBe("Add project");
+    for (const action of [button, screen.getByRole("button", { name: "Projects menu" })]) {
+      expect(action.getAttribute("title")).toBeNull();
+      expect(action.closest("[data-tooltip-anchor]")).toBeNull();
+    }
   });
 
   it("opens an all-projects page and edits a project from it", async () => {
@@ -228,7 +227,7 @@ describe("the PROJECTS header", () => {
     expect(within(chats).getByRole("heading", { name: /remote project/i })).toBeDefined();
     expect(within(chats).queryByRole("button", { name: "New chat in Cadre" })).toBeNull();
     const menu = within(chats).getByRole("button", { name: "Projects menu" });
-    const filterName = "Hide projects without a folder on this machine";
+    const filterName = "Hide projects with no local folder";
     await user.click(menu);
     await user.click(await screen.findByRole("menuitemcheckbox", { name: filterName, checked: false }));
     expect(within(chats).queryByRole("heading", { name: /empty/i })).toBeNull();

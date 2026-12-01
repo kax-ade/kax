@@ -395,34 +395,15 @@ export function SessionGroup({
         </button>
 
         <span className="flex-1" />
-        {/* Both controls are revealed on hover and on focus, like the session row's own menu: a
-            heading that carries two permanent glyphs per group is a column of chrome down a sidebar
-            whose whole job is to be scanned. `focus:opacity-100` is what keeps them reachable by
-            keyboard, where there is no hover to trigger. Each has a tooltip, and the heading's card
-            does not open over either (`CARD_EXEMPT`). */}
-        {machine !== undefined && (!group.entry?.orgProject || group.folders.length > 0) ? (
-          <Tooltip label={t("session.chatList.newChatIn", { name: group.name })}>
-            <button
-              type="button"
-              {...CARD_EXEMPT}
-              aria-label={t("session.chatList.newChatIn", { name: group.name })}
-              className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL)}
-              onClick={() => openNewChat(machine.machineId, group.folders[0]?.path, group.entry?.key)}
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden />
-            </button>
-          </Tooltip>
-        ) : null}
+        {/* Keep both actions keyboard-reachable without opening the title's hover card. */}
         <DropdownMenu>
-          <Tooltip label={t("session.chatList.projectMenuTitle")}>
-            <DropdownMenuTrigger
-              {...CARD_EXEMPT}
-              aria-label={t("session.chatList.projectMenuAria", { name: group.name })}
-              className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL, "data-[popup-open]:bg-accent data-[popup-open]:opacity-100")}
-            >
-              <MoreHorizontal className="h-3 w-3" aria-hidden />
-            </DropdownMenuTrigger>
-          </Tooltip>
+          <DropdownMenuTrigger
+            {...CARD_EXEMPT}
+            aria-label={t("session.chatList.projectMenuAria", { name: group.name })}
+            className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL, "data-[popup-open]:bg-accent data-[popup-open]:opacity-100")}
+          >
+            <MoreHorizontal className="h-3 w-3" aria-hidden />
+          </DropdownMenuTrigger>
           <DropdownMenuContent
             align="end"
             className="w-56"
@@ -479,6 +460,19 @@ export function SessionGroup({
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
+        {machine !== undefined && (!group.entry?.orgProject || group.folders.length > 0) ? (
+          <Tooltip label={t("session.chatList.newChatIn", { name: group.name })}>
+            <button
+              type="button"
+              {...CARD_EXEMPT}
+              aria-label={t("session.chatList.newChatIn", { name: group.name })}
+              className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL)}
+              onClick={() => openNewChat(machine.machineId, group.folders[0]?.path, group.entry?.key)}
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden />
+            </button>
+          </Tooltip>
+        ) : null}
       </h3>
       </PopoverAnchor>
       {/*

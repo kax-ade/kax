@@ -254,6 +254,18 @@ describe("MultiMachineTransport", () => {
     expect(clients.get("b")!.sent).toEqual([command]);
   });
 
+  it("refreshes sessions on only the machine whose project folders changed", async () => {
+    const { transport, clients } = makeTransport();
+    await transport.addMachine("a");
+    await transport.addMachine("b");
+    clients.get("a")!.sent.length = 0;
+    clients.get("b")!.sent.length = 0;
+    expect(transport.listMachineSessions("b")).toBe(true);
+    expect(transport.listMachineSessions("missing")).toBe(false);
+    expect(clients.get("a")!.sent).toEqual([]);
+    expect(clients.get("b")!.sent).toEqual([{ type: "session.list" }]);
+  });
+
   /**
    * `session.search` is addressed by **machine**, not by session, and it is the one `session.*`
    * command that is.
