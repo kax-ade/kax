@@ -175,12 +175,6 @@ export const spawn = {
      */
     overflowNote:
       "Longer than {{limit}} characters. The whole message will be sent — but if you close CADRE before sending, only the first {{limit}} come back.",
-    /** The chat list row, when nothing has been typed into the draft yet. */
-    rowUntitled: "New chat",
-    /**
-     * `{{title}}` is the draft's first line, or {@link rowUntitled}. Both are placed, not translated.
-     */
-    rowAria: "open the new chat on {{machine}}, {{title}}",
   },
 
   spawnModeChoice: {

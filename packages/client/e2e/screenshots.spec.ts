@@ -109,6 +109,13 @@ for (const width of [390, 640]) {
   });
 }
 
+test("captures the Projects sidebar menu", async ({ page }) => {
+  await gotoScenario(page, "start-page-local-upgraded");
+  await page.getByRole("button", { name: "Projects menu" }).click();
+  await expect(page.getByRole("menuitemcheckbox", { name: "Hide projects without a folder on this machine" })).toBeVisible();
+  await page.screenshot({ path: "screenshots/sidebar-projects-menu.png" });
+});
+
 for (const width of [720, 1280]) {
   test(`captures session-card-selection-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });

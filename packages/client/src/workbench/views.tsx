@@ -203,13 +203,12 @@ function ChatsView({ body }: { body: HTMLElement }) {
   }, [controller]);
   return (
     <ChatList
-      heading={false}
       onOpenSession={openSession}
     />
   );
 }
 
-/** Projects already has a navigation button; suppress the duplicate workbench title. */
+/** ChatList renders the heading and actions in its body; hide the duplicate workbench title. */
 function useHideChatsTitle(body: HTMLElement): void {
   useEffect(() => {
     let frame = 0;

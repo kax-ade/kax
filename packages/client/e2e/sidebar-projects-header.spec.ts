@@ -83,20 +83,13 @@ test("an upgraded install's kept folders are listed as projects, with no claim t
   await expect(chats).not.toContainText("No projects yet");
 });
 
-/**
- * The workbench frame, where `ChatList` draws PROJECTS and its `+` into the VS Code pane's own title
- * strip (it was a VS Code view-title action, styled by VS Code, until it was made the same control
- * as a project heading's `+`). Pressed for real, because a button in the right place that opened
- * nothing would still be visible.
- */
-test("the workbench Projects button reaches the add-project flow", async ({ page }) => {
+test("the workbench Projects heading opens the add-project flow directly", async ({ page }) => {
   // A workbench frame with a machine to add the folder to.
   await gotoScenario(page, "start-page-local-fresh");
 
-  const projects = page.getByRole("button", { name: "Projects", exact: true });
+  const chats = page.getByRole("region", { name: "chats", exact: true });
   await expect(page.locator(".part.sidebar .composite.title")).toBeHidden();
-  await projects.click();
-  await page.getByTestId("projects-page").getByRole("button", { name: "add project", exact: true }).click();
+  await chats.getByRole("button", { name: "add project", exact: true }).click();
   const panel = page.getByRole("region", { name: "New project" });
   await expect(panel).toBeVisible();
   await panel.getByLabel("project path").fill("C:/work/new-thing");
@@ -113,21 +106,19 @@ test.describe("in Chinese", () => {
   // The heading in the title strip is ours and renders from the catalog, which for a non-English
   // locale can land after the workbench starts. The title and the `+` must follow it, or the
   // empty-state sentence -- which names the title -- would point at a word that is not on screen.
-  test("the Projects navigation button follows the locale", async ({ page }) => {
+  test("the Projects heading follows the locale", async ({ page }) => {
     await gotoScenario(page, "connected-empty");
 
     const title = page.locator(".part.sidebar .composite.title");
     await expect(title).toBeHidden();
-    await expect(page.getByRole("button", { name: "项目", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "项目", exact: true })).toBeVisible();
   });
 });
 
-// The same, switched mid-session: VS Code holds its own copies of the title and the action's label,
-// so without the `languageChanged` hooks they would stay English beside a translated sidebar.
-test("switching language retitles the Projects button", async ({ page }) => {
+test("switching language retitles the Projects heading", async ({ page }) => {
   await gotoScenario(page, "start-page-local-fresh");
-  const nav = page.locator("nav").filter({ has: page.getByRole("button", { name: "Projects", exact: true }) }).first();
-  await expect(nav.getByText("Projects", { exact: true })).toBeVisible();
+  const heading = page.locator(".part.sidebar section h2");
+  await expect(heading.filter({ hasText: /^Projects$/ })).toBeVisible();
 
   await page.getByRole("button", { name: "open settings" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Appearance", exact: true }).click();
@@ -135,5 +126,5 @@ test("switching language retitles the Projects button", async ({ page }) => {
   await page.getByRole("option", { name: /中文/ }).click();
 
   // Read by attribute: the Settings modal is still open, so the sidebar is `aria-hidden` behind it.
-  await expect(page.locator("nav button").filter({ hasText: /^项目$/ })).toHaveCount(1);
+  await expect(heading.filter({ hasText: /^项目$/ })).toHaveCount(1);
 });

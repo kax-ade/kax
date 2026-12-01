@@ -400,7 +400,7 @@ export function SessionGroup({
             whose whole job is to be scanned. `focus:opacity-100` is what keeps them reachable by
             keyboard, where there is no hover to trigger. Each has a tooltip, and the heading's card
             does not open over either (`CARD_EXEMPT`). */}
-        {machine !== undefined ? (
+        {machine !== undefined && (!group.entry?.orgProject || group.folders.length > 0) ? (
           <Tooltip label={t("session.chatList.newChatIn", { name: group.name })}>
             <button
               type="button"

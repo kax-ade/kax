@@ -196,6 +196,9 @@ export const session = {
   chatList: {
     sectionAria: "对话",
     heading: "项目",
+    projectsMenu: "项目菜单",
+    openProjects: "打开项目列表",
+    hideProjectsWithoutLocalFolder: "隐藏在本机没有文件夹的项目",
     addProject: "添加项目",
     addProjectAria: "添加项目",
     addProjectPending: "正在加载工作区…",
