@@ -72,8 +72,6 @@ export const spawn = {
     reasonModel: "モデルを選んでください。",
     reasonText: "メッセージを入力してチャットを始めてください。",
     overflowNote: "{{limit}}文字を超えています。送信時は全文を送りますが、送信前にCADREを閉じた場合は先頭{{limit}}文字のみ復元します。",
-    rowUntitled: "新しいチャット",
-    rowAria: "{{machine}}の新しいチャットを開く、{{title}}"
   },
   spawnModeChoice: {
     interfaceAria: "インターフェース",

@@ -123,6 +123,9 @@ export interface SidebarTreeInput {
   keepSessionId?: string;
   pinnedSessions?: Readonly<Record<string, true>>;
   pinnedProjects?: Readonly<Record<string, true>>;
+  /** Include idle workspace projects; "local" limits them to the local daemon's binding. */
+  workspaceProjects?: "all" | "local";
+  boundLocalMachineId?: string;
 }
 
 function time(iso: string): number {
@@ -176,7 +179,7 @@ export function foldersForEntry(entry: ProjectEntry, machineId: string): Sidebar
   }
   // An entry with no checkout on this machine at all still has the path the model gave it — an
   // inferred directory is exactly that case, and it is the only folder it will ever have.
-  if (folders.length === 0) add(entry.path);
+  if (folders.length === 0 && !entry.orgProject) add(entry.path);
   return folders;
 }
 
@@ -249,11 +252,16 @@ export function entryKeyForSession(
 
 export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
   const { model, machineId, view, worktrees, transcripts, liveEventAt, now, keepSessionId } = input;
-  if (machineId === undefined) {
+  if (machineId === undefined && input.workspaceProjects === undefined) {
     return { pinnedSessions: [], groups: [], naming: false, heldCount: 0, archivedCount: 0 };
   }
 
   const entries = new Map(model.entries.map((entry) => [entry.key, entry]));
+  const visible = (entry?: ProjectEntry) =>
+    input.workspaceProjects !== "local"
+    || !entry?.orgProject
+    || input.boundLocalMachineId === undefined
+    || foldersForEntry(entry, input.boundLocalMachineId).length > 0;
   const machineBuckets = model.buckets.filter((bucket) => bucket.machineId === machineId);
   /*
     **Archived conversations leave the list**, rather than sorting to the bottom of it.
@@ -266,7 +274,7 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
     Filtered here, ahead of every bucket, so nothing downstream has to remember: the groups, the
     counts, the pinned band and the horizon's own empty state all see a machine without them.
   */
-  const buckets = machineBuckets
+  const liveBuckets = machineBuckets
     .map((bucket) => ({ ...bucket, sessions: bucket.sessions.filter((session) => session.done !== true) }))
     /*
       **A bucket emptied by archiving is dropped, not kept as an empty heading.**
@@ -279,6 +287,7 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
       ever the sessions that were in it.
     */
     .filter((bucket) => bucket.sessions.length > 0);
+  const buckets = liveBuckets.filter((bucket) => visible(entries.get(bucket.entryKey)));
   const projectPins = input.pinnedProjects ?? {};
   const everySession = buckets.flatMap((bucket) => bucket.sessions);
   const archivedCount = machineBuckets.reduce(
@@ -308,7 +317,7 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
           key,
           kind: "project",
           name: entry?.name ?? (folderName(bucket.sessions[0]?.cwd ?? "") || bucket.entryKey),
-          folders: entry ? foldersForEntry(entry, machineId) : [],
+          folders: entry && machineId !== undefined ? foldersForEntry(entry, machineId) : [],
           entry,
           entryKey: bucket.entryKey,
           sessions: [],
@@ -334,13 +343,13 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
       have inferred it from, and listing one would be inventing a heading out of a stale entry.
     */
     for (const entry of model.entries) {
-      if (entry.kind !== "registered") continue;
+      if (entry.kind !== "registered" || !visible(entry)) continue;
       const key = `project:${entry.key}`;
       if (groups.has(key)) continue;
-      const folders = foldersForEntry(entry, machineId);
+      const folders = machineId === undefined ? [] : foldersForEntry(entry, machineId);
       const here = entry.checkouts.some((held) => held.project.machineId === machineId)
         || entry.orgProject?.checkouts.some((checkout) => checkout.machineId === machineId) === true;
-      if (!here) continue;
+      if (!here && !(input.workspaceProjects && entry.orgProject)) continue;
       groups.set(key, {
         key, kind: "project", name: entry.name, folders, entry, entryKey: entry.key,
         sessions: [], sessionCount: 0, pinned: projectPins[projectPinKey(entry.key)] === true,
@@ -361,7 +370,7 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
       const held = rootsByEntry.get(entryKey);
       if (held) return held;
       const entry = entries.get(entryKey);
-      const roots = entry ? foldersForEntry(entry, machineId) : [];
+      const roots = entry && machineId !== undefined ? foldersForEntry(entry, machineId) : [];
       rootsByEntry.set(entryKey, roots);
       return roots;
     };
@@ -456,11 +465,18 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
       `foldersForEntry`), so it gets no heading here either.
     */
     for (const entry of model.entries) {
-      if (entry.kind !== "registered") continue;
-      const here = entry.checkouts.some((held) => held.project.machineId === machineId)
-        || entry.orgProject?.checkouts.some((checkout) => checkout.machineId === machineId) === true;
-      if (!here) continue;
-      for (const folder of rootsFor(entry.key)) ensure(entry.key, folder);
+      if (entry.kind !== "registered" || !visible(entry)) continue;
+      const roots = rootsFor(entry.key);
+      if (roots.length > 0) {
+        for (const folder of roots) ensure(entry.key, folder);
+      } else if (input.workspaceProjects && entry.orgProject &&
+        !buckets.some((bucket) => bucket.entryKey === entry.key)) {
+        const key = `project:${entry.key}`;
+        groups.set(key, {
+          key, kind: "project", name: entry.name, folders: [], entry, entryKey: entry.key,
+          sessions: [], sessionCount: 0, pinned: projectPins[projectPinKey(entry.key)] === true,
+        });
+      }
     }
   }
 
@@ -471,7 +487,7 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
   }
 
   return {
-    pinnedSessions: pinnedFor(input, everySession),
+    pinnedSessions: pinnedFor(input, liveBuckets.flatMap((bucket) => bucket.sessions)),
     groups: orderGroups([...groups.values()], input, activityOf),
     naming: everySession.some((session) => session.titlePending === true),
     heldCount: everySession.length,

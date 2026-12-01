@@ -2,16 +2,16 @@ import { sessionPinKey } from "../store/sessionPins.js";
 import { memo, useCallback, useDeferredValue, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { ReactNode } from "react";
-import { Archive, ArchiveRestore, Folder, Globe, MessageSquarePlus, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Plus } from "lucide-react";
+import { Archive, ArchiveRestore, Folder, Globe, MonitorSmartphone, MoreHorizontal, Pencil, Pin, PinOff, Plus } from "lucide-react";
 import { redactEndpoint, type SessionSummary } from "@cadre/protocol";
 import { VENDOR_LABELS } from "./machine/sections.js";
 import { SessionProviderIcon } from "./ProviderIcon.js";
-import { useController, useSessionState } from "../react/context.js";
+import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING, FOCUS_RING_ROW } from "./ui/focus.js";
 import { HIT_TARGET_24 } from "./ui/hit-target.js";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import { Popover, PopoverAnchor, PopoverContent } from "./ui/popover.js";
 import { setDoneReason, useIsSessionObserver } from "./session-done.js";
 import { AddThisMachineCallout } from "./AddThisMachine.js";
@@ -24,11 +24,11 @@ import { SessionGroup } from "./SessionGroup.js";
 import { AddFolderHost } from "./project/AddFolderToProjectDialog.js";
 import { useAddProjectTarget } from "./project/addProjectTarget.js";
 import { PinnedPluginBand } from "./PinnedPluginBand.js";
-import { closeWorkspacePage, openArchived, openNewProject } from "./workspacePages/route.js";
+import { openArchived, openNewProject, openProjects } from "./workspacePages/route.js";
 import { useClock } from "../hooks/useClock.js";
 import { badgeLabel, pendingFor } from "./transcript/mentions.js";
 import { EYEBROW } from "./ui/typography.js";
-import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
+import { HEADING_ACTION } from "./ui/heading-action.js";
 import { Tooltip } from "./ui/tooltip.js";
 import { CARD_EXEMPT, onCardExemptControl, useCardClickPause, useSoleHoverCard } from "./hoverCard.js";
 import { truncateForTooltip } from "../lib/tooltip.js";
@@ -88,6 +88,8 @@ export function ChatList(props: ChatListProps) {
   return <ChatListContent {...props} />;
 }
 
+const HIDE_PROJECTS_WITHOUT_LOCAL_FOLDER = "cadre.sidebar.hideProjectsWithoutLocalFolder";
+
 function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatListProps) {
   const t = useT();
   /*
@@ -98,9 +100,15 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
   const enrolment = useEnrolThisMachine({ label: t("session.chatList.thisMachine") });
   const addProject = useAddProjectControl();
   const now = useClock();
-  const { machine, groups, entries, pinnedSessions: pinnedRows, naming, heldCount, archivedCount } = useSidebarTree(now);
+  const [hideWithoutFolder, setHideWithoutFolder] = useState(() => {
+    try { return localStorage.getItem(HIDE_PROJECTS_WITHOUT_LOCAL_FOLDER) === "true"; }
+    catch { return false; }
+  });
+  const projectsMenu = useRef<HTMLButtonElement>(null);
+  const { machine, groups, entries, pinnedSessions: pinnedRows, naming, heldCount, archivedCount } =
+    useSidebarTree(now, hideWithoutFolder ? "local" : "all");
   const view = useMachineSessionView(machine?.machineId ?? "");
-  const drafts = useSessionState((s) => s.drafts);
+  const store = useStoreApi();
   const setDraft = useSessionState((s) => s.setDraft);
   const transcripts = useSessionState((s) => s.transcripts);
   // Not derivable from `transcripts`: whether an event is a witness to activity depends on the state
@@ -123,17 +131,7 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
    * first-run user to add a project they may well already have.
    */
   const connection = useSessionState((s) => s.connection);
-  /*
-    The editor area shows one thing, so the sidebar highlights one row. When that thing is a draft
-    the session marker is deliberately left alone -- clearing it would delete this machine's
-    selection memory -- so the two are resolved here instead: a live draft marker wins, and the
-    session rows go quiet behind it.
-  */
-  const listedDraft = machine === undefined ? undefined : drafts[machine.machineId];
-  const draftIsListed =
-    machine !== undefined
-    && activeDraftMachineId === machine.machineId
-    && listedDraft?.sourceProjectKey !== undefined;
+  // Keep session selection memory, but don't highlight a chat while the draft editor is active.
   const highlight = activeDraftMachineId === undefined ? activeSessionId : undefined;
 
   /**
@@ -160,22 +158,40 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
   const noProjects = entries.every((entry) => entry.kind === "none");
   const addPendingId = useId();
 
-  /*
-    PROJECTS and its `+`, drawn by us in every frame -- in place, or into the workbench pane's title
-    strip (`headingHost`). The `+` is a project heading's `+` (`HEADING_ACTION`): the same glyph, box
-    and hover, and revealed the same way, except while there are no projects, when the sentence
-    under it names it and it has to be there to be found.
-  */
   const projectsHeading = (
     <div className={cn("group flex min-w-0 items-center gap-1 px-3", headingHost ? "h-full w-full" : "pb-1 pt-2")}>
       <h2 className={`${EYEBROW} min-w-0 flex-1 truncate`}>{t("session.chatList.heading")}</h2>
+      <DropdownMenu>
+        <Tooltip label={t("session.chatList.projectsMenu")}>
+          <DropdownMenuTrigger ref={projectsMenu} aria-label={t("session.chatList.projectsMenu")}
+            className={cn(HEADING_ACTION, "data-[popup-open]:bg-accent data-[popup-open]:text-foreground")}>
+            <MoreHorizontal className="h-3.5 w-3.5" aria-hidden />
+          </DropdownMenuTrigger>
+        </Tooltip>
+        <DropdownMenuContent align="end" className="w-64 max-w-[calc(100vw-1rem)]">
+          <DropdownMenuItem onSelect={() => {
+            projectsMenu.current?.focus();
+            openProjects();
+          }}>
+            <Folder aria-hidden />
+            {t("session.chatList.openProjects")}
+          </DropdownMenuItem>
+          <DropdownMenuCheckboxItem checked={hideWithoutFolder} onCheckedChange={(checked) => {
+            setHideWithoutFolder(checked);
+            try { localStorage.setItem(HIDE_PROJECTS_WITHOUT_LOCAL_FOLDER, String(checked)); }
+            catch { /* The filter still works for this window. */ }
+          }}>
+            <span className="min-w-0 [overflow-wrap:anywhere]">{t("session.chatList.hideProjectsWithoutLocalFolder")}</span>
+          </DropdownMenuCheckboxItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       {addProject.offered ? (
         <Tooltip label={addProject.enabled ? t("session.chatList.addProject") : t("session.chatList.addProjectPending")}>
           <button
             type="button"
             aria-label={t("session.chatList.addProjectAria")}
             {...(addProject.enabled ? {} : { "aria-disabled": true, "aria-describedby": addPendingId })}
-            className={cn(HEADING_ACTION, !noProjects && HEADING_ACTION_REVEAL, "aria-disabled:opacity-50")}
+            className={cn(HEADING_ACTION, "aria-disabled:opacity-50")}
             onClick={(event) => {
               // Focused by hand: WebKit -- the macOS app's webview -- does not focus a button it
               // clicks, and the panel returns focus to whatever had it when it opened.
@@ -216,7 +232,7 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
               const outcome = await enrolment.enrol();
               // The error is rendered below and `null` means no attempt was made.
               if (outcome === null || !("machineId" in outcome)) return;
-              if (drafts[outcome.machineId] === undefined) setDraft(outcome.machineId, {});
+              if (store.getState().drafts[outcome.machineId] === undefined) setDraft(outcome.machineId, {});
               void openDraftPane(outcome.machineId);
             }}
           />
@@ -229,16 +245,6 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
             <BandHeading label={t("session.chatList.pinnedSessionsHeading")} />
             <ul>{pinnedRows.map(row)}</ul>
           </section>
-        ) : null}
-        {/* The unsent chat, above the groups and never sorted among them: it is the newest thing on
-            this machine by construction and it is not a conversation yet, so it does not compete for
-            a position in an activity-ordered list. It belongs to the machine rather than to any one
-            project, which is why it is not inside a group. */}
-        {machine !== undefined && listedDraft?.sourceProjectKey !== undefined
-          && entries.some((entry) => entry.key === listedDraft.sourceProjectKey) ? (
-          <ul>
-            <DraftRow machineId={machine.machineId} machineName={machine.name} active={draftIsListed} />
-          </ul>
         ) : null}
         {/* Guidance, not a second control. "Add project" has exactly one home - the `+` in this
             section's own PROJECTS header - and a sidebar that says nothing at all leaves a first-run
@@ -402,66 +408,6 @@ function BandHeading({ label }: { label: string }) {
       <Pin className="h-2.5 w-2.5" />
       {label}
     </p>
-  );
-}
-
-/**
- * The row an unsent chat gets, under the machine it will run on.
- *
- * It exists so that a draft is not something you can only reach from the tab that opened it: close the
- * tab, come back tomorrow, and the machine still says there is a message waiting on it. Clicking it
- * focuses the pane -- the same "create or focus" the `+` performs, minus the create, because there is
- * demonstrably a draft here already.
- *
- * Labelled from the draft's own text when there is any, because that is what tells two visits apart;
- * from the machine otherwise. No timestamp and no status dot: neither is a fact about something that
- * has not happened yet, and inventing "just now" for a draft would put it in the same visual class as
- * a conversation that is actually moving.
- */
-function DraftRow({
-  machineId,
-  machineName,
-  active,
-}: {
-  machineId: string;
-  machineName: string;
-  /** Whether the editor area is showing this draft. Same wash, same numbers, as `SessionRow`. */
-  active: boolean;
-}) {
-  const t = useT();
-  const draft = useSessionState((s) => s.drafts[machineId]);
-  const summary = draft?.text?.trim().split(/\r?\n/, 1)[0] ?? "";
-  const title = summary === "" ? t("spawn.draft.rowUntitled") : summary;
-
-  return (
-    /* The active/hover pair `SessionRow` documents at length: hover only when not active, so the
-       row does not go *fainter* under the pointer than it is at rest. */
-    <li
-      className={cn(
-        "group relative rounded-md",
-        active ? "bg-row-selected" : "hover:bg-row-hover",
-      )}
-    >
-      <button
-        type="button"
-        aria-label={t("spawn.draft.rowAria", { machine: machineName, title })}
-        aria-current={active ? "page" : undefined}
-        className={`flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2 text-left ${FOCUS_RING_ROW}`}
-        onClick={() => {
-          closeWorkspacePage();
-          void openDraftPane(machineId);
-        }}
-      >
-        {/* The one icon left in the list, and with the italics the only mark that says this row is
-            not a conversation yet. Session rows carry no icon of their own any more - a vendor badge
-            repeated down every row of a single-vendor machine said the same thing on all of them -
-            so this glyph reads as *draft* rather than as *some other vendor*. It is not a vendor
-            mark in any case: a draft with no provider chosen has no vendor to draw, and one that has
-            would claim more certainty than a row for an unsent message should. */}
-        <MessageSquarePlus className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate text-xs italic text-muted-foreground">{title}</span>
-      </button>
-    </li>
   );
 }
 

@@ -90,8 +90,7 @@ function machines(store: ReturnType<typeof createSessionStore>, contextId?: stri
  *
  * They are separate components in separate parts of the window -- the switcher is in the sidebar
  * column, the list is portaled into the workbench's sidebar part -- but they read the same scope,
- * and a click on one is meant to show up in the other. Rendering only half of the pair would leave
- * the `+` with nothing to prove and the draft row with nothing to create it; it would also leave the
+ * and a click on one is meant to show up in the other. Rendering only half of the pair would leave the
  * project headings, which are where every project-scoped action lives since the 2026-09-12
  * inversion, off screen entirely.
  */
@@ -191,8 +190,8 @@ beforeEach(() => localStorage.clear());
  * These render the switcher, the nav *and* the list, which is what the question now spans: a project
  * is a name, something has to say where a session should run, and since the 2026-09-12 inversion the
  * thing that says it is the machine switcher at the top of the sidebar. The nav's **New chat** row
- * starts a chat on whatever box that names -- it replaced the `+` that sat beside the switcher --
- * while the draft row it creates is drawn down in the list. One control, still naming its machine
+ * starts a chat on whatever box that names -- it replaced the `+` that sat beside the switcher.
+ * One control, still naming its machine
  * out loud (its accessible name is "new chat on <machine>"); the machine is chosen once, above.
  *
  * A project heading carries a `+` of its own, which is a different button answering a different
@@ -210,7 +209,7 @@ describe("new chat", () => {
     await user.click(screen.getByLabelText(`new chat on ${machine}`));
   }
 
-  it("creates the machine's draft and a row for it", async () => {
+  it("creates the machine's draft without adding a session row", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     machines(store);
@@ -224,7 +223,7 @@ describe("new chat", () => {
     await newChatOn(user, "Studio");
 
     expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
-    expect(screen.getByLabelText("open the new chat on Studio, New chat")).toBeDefined();
+    expect(screen.queryByLabelText("open the new chat on Studio, New chat")).toBeNull();
   });
 
   /**
@@ -268,25 +267,15 @@ describe("new chat", () => {
     expect(Object.keys(store.getState().drafts).sort()).toEqual(["m-1", "m-2"]);
   });
 
-  /**
-   * A `machineId` only a session names is still offered as somewhere to look -- it is the only way
-   * its session is reachable at all -- and it has no capabilities to advertise and no owner to ask,
-   * so a draft aimed there could offer nothing in its strip and explain nothing. Refused rather than
-   * absent: a control that is simply dead is indistinguishable from a bug.
-   *
-   * It is a **switcher entry** now rather than a row in a roster, which is why the case has to put
-   * it in scope before there is a `+` to refuse. Nothing else about the refusal moved with it.
-   *
-   * The machine is named by its **id**, which is what the refusal has to say out loud: "m-gone is not
-   * in this workspace's machine list" tells you which box was meant, and the placeholder it replaced
-   * ("Unknown machine is not in…") was a sentence with a hole where its subject should be.
-   *
-   * `aria-disabled` rather than the native `disabled` this button once used: a disabled button leaves
-   * the focus order, which would make the sentence above the one thing on screen nobody could reach.
-   */
-  it("refuses a new chat on a machine only a session names", async () => {
+  it("does not offer a machine absent from the roster even if a folder and session name it", async () => {
     const user = userEvent.setup();
     const store = relayStore();
+    const org = orgTree();
+    org.workspaces[0]!.projects[0]!.checkouts.push({
+      checkoutId: "co-ghost", projectId: "org-1", machineId: "m-gone", path: "C:/work/cadre",
+      daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z",
+    });
+    store.getState().setOrgTree(org, SERVER_ID);
     store.getState().applyEvent({
       type: "session.list.result",
       sessions: [{
@@ -295,20 +284,9 @@ describe("new chat", () => {
       }],
     });
     renderSidebar(store);
-    await selectMachine(user, "m-gone");
-
-    const ghost = screen.getByLabelText("new chat on m-gone");
-    expect((ghost as HTMLButtonElement).disabled).toBe(false);
-    expect(ghost.getAttribute("aria-disabled")).toBe("true");
-    // The reason, reachable rather than hovered: it is what `aria-describedby` points at.
-    const describedBy = ghost.getAttribute("aria-describedby");
-    expect(document.getElementById(describedBy ?? "")?.textContent).toBe(
-      "m-gone is not in this workspace's machine list",
-    );
-
-    // `aria-disabled` stops nothing on its own, so the click has to be guarded too.
-    await user.click(ghost);
-    expect(store.getState().drafts["m-gone"]).toBeUndefined();
+    await user.click(screen.getByLabelText("Switch machine"));
+    expect(await screen.findByLabelText("show Studio")).toBeDefined();
+    expect(screen.queryByLabelText("show m-gone")).toBeNull();
   });
 
   /**

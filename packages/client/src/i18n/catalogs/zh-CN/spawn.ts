@@ -74,8 +74,6 @@ export const spawn = {
     reasonText: "写一条消息来开始对话。",
     overflowNote:
       "已超过 {{limit}} 个字符。整条消息都会完整发出——但如果在发送前关闭 CADRE，只有前 {{limit}} 个字符会被保留。",
-    rowUntitled: "新对话",
-    rowAria: "打开 {{machine}} 上的新对话，{{title}}",
   },
 
   spawnModeChoice: {

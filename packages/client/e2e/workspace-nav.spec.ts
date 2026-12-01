@@ -47,7 +47,8 @@ test("Search and the Plugin Store open as dialogs over the conversation", async 
 
 test("Archived replaces the current main page and leaves the sidebar usable", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
-  await nav(page).getByRole("button", { name: "Projects", exact: true }).click();
+  await page.getByRole("button", { name: "Projects menu", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Open projects list" }).click();
   await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "projects");
 
   const archived = nav(page).getByRole("button", { name: "Archived", exact: true });
@@ -56,7 +57,7 @@ test("Archived replaces the current main page and leaves the sidebar usable", as
   await expect(page.getByRole("heading", { name: "Archived", exact: true })).toHaveCount(1);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(archived).toHaveAttribute("aria-current", "page");
-  await expect(nav(page).getByRole("button", { name: "Projects", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
   await page.mouse.move(850, 22);
   await page.screenshot({ path: test.info().outputPath("archived-main-panel.png"), animations: "disabled" });
   await archived.click();
