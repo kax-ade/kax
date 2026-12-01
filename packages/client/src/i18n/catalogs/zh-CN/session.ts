@@ -224,6 +224,8 @@ export const session = {
     healthOffline: "离线",
     healthSignIn: "请登录",
     newChatIn: "在 {{name}} 中新建对话",
+    noLocalFolder: "无本机文件夹",
+    openProjectFolders: "{{name}} 的文件夹设置",
     sessionCount_one: "{{count}} 个会话",
     sessionCount_other: "{{count}} 个会话",
     inProject: "位于 {{name}}",

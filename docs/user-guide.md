@@ -2092,9 +2092,10 @@ Choose **Projects › ⋯ › Open projects list** in the session sidebar to see
 in the active workspace, including projects with no folders. Use **Hide projects with no local folder**
 to hide projects that have no folder on this machine. The filter applies when this machine is
 linked to the workspace. The full Projects page and pinned chats are unaffected.
-Each project heading has its own actions menu followed by **+**, which starts a chat in that
-project when it has a folder on the selected machine. Changing a project folder updates the
-session list automatically.
+Hover over a project heading or its actions to see its details. The **New chat** icon beside
+the actions menu starts a chat in that project. Projects without a folder on this machine show
+**No local folder** and a shortcut to **Folders** in project settings instead. Changing a project
+folder updates the session list automatically.
 To add a project, press **+** beside the **Projects** heading. The **New project**
 panel opens in the editor area, where a new chat opens, rather than in a dialog. Press **Escape** or
 **<** to close it.

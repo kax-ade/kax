@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
-import { Folder, FolderGit2, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Plus, Settings, X } from "lucide-react";
+import { Folder, FolderGit2, FolderMinus, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Settings, SquarePen, X } from "lucide-react";
 import { Tooltip } from "./ui/tooltip.js";
 import { HEADING_ACTION, HEADING_ACTION_REVEAL } from "./ui/heading-action.js";
-import { CARD_EXEMPT, onCardExemptControl, useCardClickPause, useSoleHoverCard } from "./hoverCard.js";
+import { useCardClickPause, useSoleHoverCard } from "./hoverCard.js";
 import { useSessionState, useStoreApi } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -18,12 +18,12 @@ import { ProjectActions, ProjectHealthAction } from "./ProjectActions.js";
 import { AddFolderToProjectDialog, useOpenAddFolder } from "./project/AddFolderToProjectDialog.js";
 import { useOpenNewChat } from "./newChat.js";
 import { projectPinKey } from "../store/pins.js";
-import type { SidebarGroup } from "./sidebar-tree.js";
+import { foldersForEntry, type SidebarGroup } from "./sidebar-tree.js";
 import type { HostGroup } from "./session-list.js";
 import { pluginHeaderActions } from "./pluginHeaderActions.js";
-import { selectLocalMachineId } from "../store/context.js";
+import { selectBoundLocalMachineId, selectLocalMachineId } from "../store/context.js";
 import { contributionAvailability, openPlugin } from "./openPlugin.js";
-import { closeWorkspacePage, openProjectSettings } from "./workspacePages/route.js";
+import { closeWorkspacePage, openProjectSettings, type ProjectSettingsSection } from "./workspacePages/route.js";
 import { SECTION_LABEL } from "./ui/typography.js";
 import { DisclosureBody } from "./ui/DisclosureBody.js";
 import { DisclosureChevron, RevealMoreButton } from "./ui/ListDisclosure.js";
@@ -186,7 +186,16 @@ export function SessionGroup({
   // Opened through the chat list's host when there is one (see `AddFolderHost`), else held here.
   const openAddFolder = useOpenAddFolder();
   const [addFolderOpen, setAddFolderOpen] = useState(false);
-  const Icon = group.kind === "folder" ? Folder : FolderGit2;
+  const boundLocalMachine = useSessionState(selectBoundLocalMachineId);
+  const workspaceEntry = group.entry?.orgProject === undefined ? undefined : group.entry;
+  // Session rows still follow the sidebar machine. The shortcut uses this machine's checkout
+  // when there is a local binding; in a browser, keep targeting the selected machine.
+  const chatMachineId = (workspaceEntry ? boundLocalMachine : undefined) ?? machine?.machineId;
+  const chatFolders = workspaceEntry && boundLocalMachine !== undefined && boundLocalMachine !== machine?.machineId
+    ? foldersForEntry(workspaceEntry, boundLocalMachine)
+    : group.folders;
+  const noLocalFolder = workspaceEntry !== undefined && chatFolders.length === 0;
+  const Icon = noLocalFolder ? FolderMinus : group.kind === "folder" ? Folder : FolderGit2;
 
   /*
     The project card: hover-triggered and interactive, like a session row's.
@@ -215,18 +224,20 @@ export function SessionGroup({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const cardTriggerRef = useRef<HTMLButtonElement>(null);
+  const actionsOpen = useRef(false);
   /** Set by the menu's Edit project; the panel opens once the menu has closed. */
   const editFromMenu = useRef(false);
   /*
     Park focus on the heading before opening the dialog: the menu or card that offered the
     action is gone when focus needs to return.
   */
-  const openEdit = () => {
+  const openEdit = (section: ProjectSettingsSection = "general", opener = cardTriggerRef.current) => {
     if (!group.entry) return;
-    cardTriggerRef.current?.focus();
+    opener?.focus();
     openProjectSettings({
       entryKey: group.entry.key,
       projectName: group.entry.name,
+      section,
     });
   };
   /** Set when Escape closes the card, cleared after the restoration completes, so the focus arriving
@@ -238,32 +249,17 @@ export function SessionGroup({
    * `<body>` either way, so the DOM cannot say whether focus was ever inside.
    */
   const cardHadFocus = useRef(false);
-  const cardPause = useCardClickPause(() => setCardOpen(true));
+  const cardPause = useCardClickPause(() => { if (!actionsOpen.current) setCardOpen(true); });
   const openCard = () => {
     // Back on a heading whose card is up: what is pending, if anything, is a close -- cancel it.
     clearTimeout(cardTimer.current);
-    if (cardOpen || restoringFocusAfterEscape.current || cardPause.paused()) return;
+    if (cardOpen || actionsOpen.current || restoringFocusAfterEscape.current || cardPause.paused()) return;
     setCardOpen(true);
   };
-  /*
-    The pointer on the heading: the card for the heading, **not** for its buttons.
-
-    `pointerover` rather than `pointerenter`, because it fires again as the pointer crosses from the
-    name onto the `+` or the `...` -- neither of which leaves the heading. On one of those the card is
-    closed, since the button's own tooltip is what belongs there; back on
-    the name, it opens as before. See `hoverCard.ts`. The keyboard is left alone: a card the reader
-    has tabbed into stays up.
-  */
   const onHeadingPointerOver = (event: React.PointerEvent) => {
-    if (!onCardExemptControl(event.target)) {
-      cardPause.pointer(true);
-      if (soleCard.mayOpen(event)) openCard();
-      return;
-    }
-    cardPause.pointer(false);
-    soleCard.offTitle();
-    clearTimeout(cardTimer.current);
-    if (!cardRef.current?.contains(document.activeElement)) setCardOpen(false);
+    if (!inHeading(event.target)) return; // React also bubbles from the portalled actions menu.
+    cardPause.pointer(true);
+    if (soleCard.mayOpen(event)) openCard();
   };
   const closeCardSoon = () => {
     clearTimeout(cardTimer.current);
@@ -369,6 +365,11 @@ export function SessionGroup({
         >
           <Icon className="h-3 w-3 shrink-0" aria-hidden />
           <span className="min-w-0 truncate">{group.name}</span>
+          {noLocalFolder ? (
+            <span className="shrink-0 rounded bg-muted px-1 text-2xs normal-case tracking-normal text-muted-foreground">
+              {t("session.chatList.noLocalFolder")}
+            </span>
+          ) : null}
           {/* The pin is on the heading as well as in the card, because a pinned group needs to
               say so while the card is closed — otherwise the order looks arbitrary. */}
           {pinned ? <Pin className="h-2.5 w-2.5 shrink-0" aria-hidden /> : null}
@@ -396,9 +397,11 @@ export function SessionGroup({
 
         <span className="flex-1" />
         {/* Keep both actions keyboard-reachable without opening the title's hover card. */}
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={(open) => {
+          actionsOpen.current = open;
+          if (open) closeCard();
+        }}>
           <DropdownMenuTrigger
-            {...CARD_EXEMPT}
             aria-label={t("session.chatList.projectMenuAria", { name: group.name })}
             className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL, "data-[popup-open]:bg-accent data-[popup-open]:opacity-100")}
           >
@@ -460,18 +463,24 @@ export function SessionGroup({
             ) : null}
           </DropdownMenuContent>
         </DropdownMenu>
-        {machine !== undefined && (!group.entry?.orgProject || group.folders.length > 0) ? (
-          <Tooltip label={t("session.chatList.newChatIn", { name: group.name })}>
-            <button
-              type="button"
-              {...CARD_EXEMPT}
-              aria-label={t("session.chatList.newChatIn", { name: group.name })}
-              className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL)}
-              onClick={() => openNewChat(machine.machineId, group.folders[0]?.path, group.entry?.key)}
-            >
-              <Plus className="h-3.5 w-3.5" aria-hidden />
-            </button>
-          </Tooltip>
+        {noLocalFolder ? (
+          <button type="button" aria-label={t("session.chatList.openProjectFolders", { name: group.name })}
+            className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL)}
+            onClick={(event) => {
+              closeCard();
+              openEdit("folders", event.currentTarget);
+            }}>
+            <Settings className="h-3.5 w-3.5" aria-hidden />
+          </button>
+        ) : chatMachineId !== undefined ? (
+          <button type="button" aria-label={t("session.chatList.newChatIn", { name: group.name })}
+            className={cn(HEADING_ACTION, HEADING_ACTION_REVEAL)}
+            onClick={() => {
+              closeCard();
+              openNewChat(chatMachineId, chatFolders[0]?.path, group.entry?.key);
+            }}>
+            <SquarePen className="h-3.5 w-3.5" aria-hidden />
+          </button>
         ) : null}
       </h3>
       </PopoverAnchor>
@@ -534,7 +543,7 @@ export function SessionGroup({
           if (focusLeftCardArea(event.relatedTarget)) closeCard();
         }}
       >
-        <ProjectCard group={group} pinned={pinned} onTogglePin={() => setProjectPinned(group.entryKey, !pinned)} onEdit={() => { closeCard(); openEdit(); }} />
+        <ProjectCard group={group} noLocalFolder={noLocalFolder} pinned={pinned} onTogglePin={() => setProjectPinned(group.entryKey, !pinned)} onEdit={() => { closeCard(); openEdit(); }} />
       </PopoverContent>
       </Popover>
       {pluginError ? (
@@ -582,17 +591,19 @@ export function SessionGroup({
  */
 function ProjectCard({
   group,
+  noLocalFolder,
   pinned,
   onTogglePin,
   onEdit,
 }: {
   group: SidebarGroup;
+  noLocalFolder: boolean;
   pinned: boolean;
   onTogglePin: () => void;
   onEdit: () => void;
 }) {
   const t = useT();
-  const Icon = group.kind === "folder" ? Folder : FolderGit2;
+  const Icon = noLocalFolder ? FolderMinus : group.kind === "folder" ? Folder : FolderGit2;
   const count = group.sessionCount === 1
     ? t("session.chatList.sessionCount_one", { count: 1 })
     : t("session.chatList.sessionCount_other", { count: group.sessionCount });
