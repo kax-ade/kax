@@ -1,4 +1,5 @@
 import { ShieldAlert, ShieldCheck, ShieldHalf, ShieldQuestion } from "lucide-react";
+import { useId } from "react";
 import {
   PERMISSION_MODES,
   permissionModeSupported,
@@ -10,6 +11,7 @@ import { useT } from "../i18n/index.js";
 import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "./composer-chrome.js";
 import { cn } from "../lib/utils.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
+import { Tooltip } from "./ui/tooltip.js";
 
 /**
  * **How much of CADRE's approval gate is switched off**, as a pill in the composer's toolbar.
@@ -53,6 +55,7 @@ export function PermissionModePicker({
   mode,
   disabled,
   disabledWhy,
+  draft = false,
   onChange,
 }: {
   /** The vendor whose modes are on offer. `undefined` on a draft with no provider chosen yet. */
@@ -62,9 +65,11 @@ export function PermissionModePicker({
   disabled?: boolean;
   /** Why the whole control is dead, as the trigger's title. */
   disabledWhy?: string;
+  draft?: boolean;
   onChange: (mode: PermissionMode) => void;
 }) {
   const t = useT();
+  const valueId = useId();
   const current: PermissionMode = mode ?? "ask";
   const known = (PERMISSION_MODES as readonly string[]).includes(current);
   const off = current === "bypass";
@@ -109,35 +114,33 @@ export function PermissionModePicker({
       ? t("session.permissions.autoUnsupported", { vendor: name })
       : t("session.permissions.planUnsupported", { vendor: name });
 
-  return (
-    <Select
-      // `dropUp` for the reason the four pills beside it carry it: this row is the bottom edge of
-      // the composer card, so the menu opens upwards and the chevron has to say so.
-      dropUp
-      value={current}
-      disabled={disabled}
-      onValueChange={(next) => onChange(next)}
-    >
-      <SelectTrigger
-        data-testid="composer-permission-mode"
-        aria-label={`${t("session.permissions.aria")}: ${label(current)}`}
-        title={
-          disabledWhy
-          ?? (off
-            ? t("session.permissions.bypassWhy")
-            : reviewed
-              ? t("session.permissions.autoWhy")
-              : known
+  const trigger = (
+    <SelectTrigger
+      data-testid="composer-permission-mode"
+      hideChevron={draft}
+      aria-label={draft ? undefined : `${t("session.permissions.aria")}: ${label(current)}`}
+      aria-labelledby={draft ? valueId : undefined}
+      title={draft ? undefined :
+        disabledWhy
+        ?? (off
+          ? t("session.permissions.bypassWhy")
+          : reviewed
+            ? t("session.permissions.autoWhy")
+            : known
               ? undefined
               : t("session.permissions.unknownDetail"))
-        }
-        className={cn(COMPOSER_PILL, off && "text-destructive", !known && "text-warn")}
-      >
-        <Icon className={COMPOSER_PILL_ICON} aria-hidden />
-        <span className="truncate">
-          <SelectValue />
-        </span>
-      </SelectTrigger>
+      }
+      className={cn(COMPOSER_PILL, off && "text-destructive", !known && "text-warn")}
+    >
+      <Icon className={COMPOSER_PILL_ICON} aria-hidden />
+      <span id={draft ? valueId : undefined} className="truncate">
+        <SelectValue />
+      </span>
+    </SelectTrigger>
+  );
+  return (
+    <Select dropUp value={current} disabled={disabled} onValueChange={onChange}>
+      {draft ? <Tooltip label={t("spawn.draft.changePermissionsTooltip")}>{trigger}</Tooltip> : trigger}
       <SelectContent>
         {PERMISSION_MODES.map((value) => {
           const unsupported = vendor !== undefined && !permissionModeSupported(vendor, value);

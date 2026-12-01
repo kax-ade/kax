@@ -42,10 +42,10 @@ const selectTriggerVariants = cva(
   `flex w-full items-center justify-between whitespace-nowrap rounded-sm border border-input bg-background data-[placeholder]:text-muted-foreground ${FOCUS_RING_FIELD_ALWAYS} disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1`,
   { variants: { size: { default: "h-8 px-2 py-1 text-sm", sm: "h-8 w-auto gap-1.5 px-2 text-xs", xs: "h-7 w-auto gap-1.5 px-2 text-xs" } }, defaultVariants: { size: "default" } },
 );
-const SelectTrigger = React.forwardRef<HTMLButtonElement, SelectPrimitive.Trigger.Props & VariantProps<typeof selectTriggerVariants>>(({ className, children, size, ...props }, ref) => {
+const SelectTrigger = React.forwardRef<HTMLButtonElement, SelectPrimitive.Trigger.Props & VariantProps<typeof selectTriggerVariants> & { hideChevron?: boolean }>(({ className, children, size, hideChevron, ...props }, ref) => {
   const { side } = React.useContext(SelectSideContext);
   const Chevron = side === "top" ? ChevronUp : ChevronDown;
-  return <SelectPrimitive.Trigger ref={ref} className={cn(selectTriggerVariants({ size }), className)} {...props}>{children}<SelectPrimitive.Icon><Chevron className={cn("shrink-0 opacity-50", size === "sm" || size === "xs" ? "h-3.5 w-3.5" : "h-4 w-4")} /></SelectPrimitive.Icon></SelectPrimitive.Trigger>;
+  return <SelectPrimitive.Trigger ref={ref} className={cn(selectTriggerVariants({ size }), className)} {...props}>{children}{hideChevron ? null : <SelectPrimitive.Icon><Chevron className={cn("shrink-0 opacity-50", size === "sm" || size === "xs" ? "h-3.5 w-3.5" : "h-4 w-4")} /></SelectPrimitive.Icon>}</SelectPrimitive.Trigger>;
 });
 SelectTrigger.displayName = "SelectTrigger";
 
