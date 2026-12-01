@@ -1,43 +1,33 @@
 # Cadre Logo
 
-Cadre uses a compact mechanical assembly derived from Gear Zero's icon language. The central gear keeps Gear Zero's original path and proportions. A smaller copy meshes externally at the left, while a toothed internal ring gear frames the lower-right of the assembly. The mechanism expresses Cadre's coordination of multiple agents and machines without orbit rings or ornamental marks.
+Cadre preserves Gear Zero's original nine-tooth gear as the entire icon silhouette. All orbit rings are removed. A three-node coordination hub is engraved into the solid upper face: one shared hub connects two endpoints, representing the control plane linking people, agents, and machines. The engraving is transparent negative space, not a third color.
 
 ## Source and Geometry
 
-The animated Gear Zero SVG remains the visual reference for the 1024 by 1024 canvas, slate mark, white tile, and 36 second gear cycle. The central and external gears reuse the original Gear Zero path. The internal ring has 28 inward-facing teeth and is positioned behind the main gear so the three components read as one mechanism at taskbar size.
+Reference: Gear Zero commit `7a2a225c`. The original gear contour comes from `src/renderer/index.html`, `clipPath#app-loader-gear-shape`. Its SHA-256 is `a03daabde5d7cd19566e2e51eeaa80c9b72d070a5506a18cf87724c68bb9cc1a`. The original 47-unit circular counter, solid upper portion, lower outer outline, and inner outline remain. The solid/outline boundary retains the original slope after removing the ring.
 
-`packages/client/src-tauri/app-icon.svg` is the static packaging master. `app-icon-animated.svg` is the separate SMIL preview asset. `packages/client/src/components/chrome/GearCadreLogo.tsx` draws the same mechanism inline with `currentColor` so it follows the light and dark application themes.
+The surface pattern connects nodes at (-41, -46), (0, -67), and (41, -46), with rounded 3.5-unit traces and 4-unit node radii. A mask subtracts the pattern from the gear. A 212-unit square lets the gear occupy roughly 94% of the icon instead of reserving space for exterior decoration.
 
-Generate or rebuild the two SVG masters with:
-
-```sh
-pnpm --filter @cadre/client cadre-mechanism
-```
-
-Then regenerate platform derivatives with:
-
-```sh
-pnpm --filter @cadre/client icons
-```
-
-The SVG remains the source of truth. PNG, ICO, and other platform files are generated derivatives; the animated SVG is never rasterised for packaging.
+`packages/client/src-tauri/app-icon.svg` is the platform master. `GearCadreLogo.tsx` uses matching paths and unique SVG IDs.
 
 ## Colors
 
-| Surface | Mark |
-| --- | --- |
-| Light | `#131d20` on `#ffffff` |
-| Dark UI | `#eef5f5` and `#80eaff` through the existing lockup theme |
+| Ground | Mark | GEAR | CADRE (same as ZERO) |
+| --- | --- | --- | --- |
+| Light | `#131d20` | `#131d20` | `#0a7390` |
+| Dark | `#ffffff` | `#eef5f5` | `#80eaff` |
 
-Windows taskbar icons use the light slate mechanism on a compact white tile with transparent outer margins, matching Gear Zero's taskbar treatment.
-
-The same command regenerates all platform derivatives, including the macOS `.icns`. The Dock
-icon keeps Apple's 824-pixel continuous-corner grid and transparent margin rather than filling
-the canvas.
+Windows taskbar icons use the light-theme slate mark on a white tile with transparent outer margins, matching Gear Zero's treatment. The rounded square occupies 944/1024 of the canvas with a 212-unit corner radius, enlarged for Windows taskbar sizing; the master artwork occupies 94% of that tile. The center and engraved pattern reveal white. Other platform icons use the light mark on white. The app lockup follows light/dark mode; the engraving reveals its background in either mode.
 
 ## Design Provenance
 
-The mechanism proposal was produced by the available `gpt-6.1-sol` Codex route. The requested Kimi and Gemini routes were attempted, but the current Codex account does not provide `kimi-k3.1-pro` or `gemini-4-argon`, so they did not produce proposals.
+The November 3, 2026 surface-pattern revision directly edits the existing gear vectors. No image model was used for the production artwork.
+
+## Regeneration
+
+Run `pnpm --filter @cadre/client icons` to update Windows, Linux, mobile, favicon, and browser install icons. The maskable PWA asset centers the master at 60% scale inside its safe circle. On macOS the command also runs the Swift Dock renderer, which draws the master at 82% of the 824/1024 Dock body. Windows-generated macOS frames preserve the approved alpha masks and use the same inset in every PNG and ARGB frame.
+
+## Reference Study
 
 An alternate arrangement preserves the right-hand companion gear and the 24-tooth ring from
 the design study. It is reference artwork and does not replace the packaging master. For example,
