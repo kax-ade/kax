@@ -1,12 +1,14 @@
 // @vitest-environment node
-/** The macOS app icon (`src-tauri/icons/icon.icns`) must follow Apple's icon grid (#974): an
+/**
+ * The macOS app icon (`src-tauri/icons/icon.icns`) must follow Apple's icon grid (#974): an
  * 824/1024 rounded body centred on a transparent margin, which is what every other app in the
  * Dock draws. A full-bleed icon, which is what `tauri icon` writes, sits visibly larger and
  * square-cornered beside them.
  *
- * And every platform's icon must be the Cadre gear mechanism, slate on white, drawn from
- * `src-tauri/app-icon.svg` (#1030). All platform derivatives are generated from that SVG; the
- * palette and silhouette checks below catch stale or differently coloured rasters.
+ * And every platform's icon must be the engraved Gear Zero gear, slate on white, drawn from
+ * `src-tauri/app-icon.svg` (#1030). A deprecated dark, AI-generated tile shipped on macOS because
+ * the old raster master was never replaced when the other platforms moved to the Gear mark; the
+ * palette and hash checks below fail on it.
  *
  * Regenerate everything with `pnpm icons` (from packages/client).
  *
@@ -132,7 +134,7 @@ describe("macOS app icon", () => {
   const pngs = icnsPngs(readFileSync(ICNS));
   // Every PNG entry, retina duplicates (ic11, ic13, ic14) included: iconutil stores those
   // separately, and any one of them left full-bleed is the bug again at that size. The 16/32 px
-  // non-retina entries use separate RGB and alpha entries and are checked below.
+  // non-retina entries (ic04, ic05) are ARGB rather than PNG and are not decoded here.
   const sized = [...pngs].map(([type, png]) => ({ type, image: pngRgba(png) }));
 
   it("carries the 1024 px artwork and the retina sizes", () => {
@@ -193,16 +195,15 @@ function icoPngs(file: Buffer): Buffer[] {
 }
 
 /**
- * Decode an ICNS legacy RGB entry (is32, 16 px; il32, 32 px) with its separate alpha mask.
- * The R, G and B planes are run-length packed. A control byte below 0x80 copies the
+ * Decode an `.icns` `ARGB` entry (ic04, 16 px; ic05, 32 px): the magic, then the A, R, G and B
+ * planes one after another, run-length packed as a whole. A control byte below 0x80 copies the
  * next `n + 1` bytes; any other repeats the next byte `n - 0x80 + 3` times.
  */
-function icnsRgb(data: Buffer, mask: Buffer, width: number): Rgba {
-  const n = width * width;
-  expect(mask.length, "alpha mask length").toBe(n);
-  const planes = new Uint8Array(n * 3);
+function icnsArgb(data: Buffer, width: number): Rgba {
+  expect(data.toString("latin1", 0, 4)).toBe("ARGB");
+  const planes = new Uint8Array(width * width * 4);
   let out = 0;
-  for (let at = 0; at < data.length && out < planes.length; ) {
+  for (let at = 4; at < data.length && out < planes.length; ) {
     const control = data[at++];
     if (control < 0x80) {
       planes.set(data.subarray(at, at + control + 1), out);
@@ -213,11 +214,12 @@ function icnsRgb(data: Buffer, mask: Buffer, width: number): Rgba {
       out += control - 0x80 + 3;
     }
   }
-  expect(out, "RGB entry is truncated").toBe(planes.length);
+  expect(out, "ARGB entry is truncated").toBe(planes.length);
+  const n = width * width;
   const rgba = new Uint8Array(n * 4);
-  const alpha = Uint8Array.from(mask);
+  const alpha = planes.slice(0, n);
   for (let i = 0; i < n; i++) {
-    rgba.set([planes[i], planes[n + i], planes[2 * n + i], alpha[i]], i * 4);
+    rgba.set([planes[n + i], planes[2 * n + i], planes[3 * n + i], planes[i]], i * 4);
   }
   return { width, height: width, rgba, alpha };
 }
@@ -289,7 +291,16 @@ function averageHash(image: Rgba, region: Region, cells = 8): boolean[] {
   return means.map((m) => m < mean);
 }
 
+const hashHex = (hash: boolean[]) =>
+  hash.map((bit) => (bit ? "1" : "0")).join("").replace(/.{4}/g, (nibble) => parseInt(nibble, 2).toString(16));
 const differing = (a: boolean[], b: boolean[]) => a.filter((bit, i) => bit !== b[i]).length;
+
+/**
+ * The average hash of the Cadre coordination gear master. A different master, however it got
+ * there, changes it; if the artwork is being changed on purpose, update this with the new value
+ * that the failing test prints.
+ */
+const APPROVED_MASTER_HASH = "018003c01ff83ffc1ff87c3e7812f813381428144c3277ee381c09900e700000";
 
 describe("native mobile app icons", () => {
   const client = join(TAURI, "..");
@@ -321,46 +332,39 @@ describe("app icon artwork (#1030)", () => {
   }
   const masterHash = averageHash(master, WHOLE);
 
-  it("uses the Gear Zero main gear in a three-gear mechanism", () => {
+  it("the master is the engraved Gear Zero gear in slate on white", () => {
+    // 16x16 here: the finer hash is what pins this one master, where 8x8 compares sizes.
     const svg = readFileSync(join(TAURI, "app-icon.svg"), "utf8");
-    const animated = readFileSync(join(TAURI, "app-icon-animated.svg"), "utf8");
-    expect(svg).toContain('<rect width="1024" height="1024" fill="#FFFFFF"/>');
-    expect(svg).toContain('id="cadre-main-gear"');
-    expect(svg).toContain('id="cadre-internal-ring"');
-    expect(svg).not.toContain("animateTransform");
-    expect(animated).toContain("animateTransform");
-    expect(animated).toContain('dur="20.727s"');
-    expect(animated).toContain('dur="52.893s"');
+    expect(svg).toMatch(/<rect width="1024" height="1024" fill="#FFFFFF"\/>/);
+    expect(svg).toContain('fill="#131d20" color="#131d20"');
     const shares = palette(master, WHOLE);
     expect(shares.white).toBeGreaterThan(0.2);
     expect(shares.ink).toBeGreaterThan(0.15);
     expect(shares.blend).toBeGreaterThan(0.98);
+    expect(hashHex(averageHash(master, WHOLE, 16)), "app-icon.svg differs from the Cadre coordination gear design").toBe(APPROVED_MASTER_HASH);
   });
 
   it("preserves Gear Zero's original gear outline", () => {
     const svg = readFileSync(join(TAURI, "app-icon.svg"), "utf8");
-    const animated = readFileSync(join(TAURI, "app-icon-animated.svg"), "utf8");
-    const gear = svg.match(/<path id="cadre-main-gear" d="([^"]+)"/);
-    const animatedGear = animated.match(/<path id="cadre-main-gear" d="([^"]+)"/);
+    const gear = svg.match(/<clipPath id="cadre-gear-boundary">\s*<path d="([^"]+)"/);
     expect(gear).not.toBeNull();
-    expect(animatedGear?.[1]).toBe(gear?.[1]);
     expect(createHash("sha256").update(gear![1]).digest("hex")).toBe("a03daabde5d7cd19566e2e51eeaa80c9b72d070a5506a18cf87724c68bb9cc1a");
   });
 
-  it("contains both external and internal gear geometry", () => {
+  it("engraves a coordination hub into the gear surface without any orbits", () => {
     const svg = readFileSync(join(TAURI, "app-icon.svg"), "utf8");
-    expect(svg).toContain('fill-rule="evenodd"');
-    expect(svg).toContain('translate(595 585) scale(1.5)');
-    expect(svg).toContain('translate(265 505) scale(.95)');
+    expect(svg).not.toMatch(/<ellipse|rotate\(/);
+    expect(svg).toContain('mask="url(#cadre-surface)"');
+    for (const [x, y] of [[-41, -46], [0, -67], [41, -46]]) {
+      const px = Math.floor((x + 106) / 212 * master.width);
+      const py = Math.floor((y + 106) / 212 * master.height);
+      expect(master.rgba[(py * master.width + px) * 4], "surface node is cut out of the ink").toBeGreaterThan(240);
+    }
+    const crown = (Math.floor(16 / 212 * master.height) * master.width + Math.floor(master.width / 2)) * 4;
+    expect(master.rgba[crown], "the gear tooth remains solid").toBeLessThan(128);
   });
 
-  it("renders the approved mechanism silhouette", () => {
-    const hash = averageHash(master, WHOLE, 16);
-    const hex = hash.map((_, i) => i % 4 === 0
-      ? parseInt(hash.slice(i, i + 4).map(Number).join(""), 2).toString(16) : "").join("");
-    expect(hex).toBe("0000000000000000000003f03bf83fec3fec17ec07cc060c03f800e000000000");
-  });
-  it("keeps the mechanism large enough for taskbar use", () => {
+  it("fills the icon canvas so the mark stays legible at taskbar size", () => {
     let left = master.width, top = master.height, right = 0, bottom = 0;
     for (let y = 0; y < master.height; y++) {
       for (let x = 0; x < master.width; x++) {
@@ -371,10 +375,13 @@ describe("app icon artwork (#1030)", () => {
         }
       }
     }
-    expect((right - left) / master.width).toBeGreaterThan(0.65);
-    expect((bottom - top) / master.height).toBeGreaterThan(0.45);
-    expect(Math.abs(left - (master.width - right))).toBeLessThanOrEqual(40);
+    expect((right - left) / master.width).toBeGreaterThan(0.88);
+    expect((bottom - top) / master.height).toBeGreaterThan(0.9);
+    // The original gear contour stays centered in its compact square.
+    expect(Math.abs(left - (master.width - right))).toBeLessThanOrEqual(8);
+    expect(Math.abs(top - (master.height - bottom))).toBeLessThanOrEqual(20);
   });
+
   it("keeps maskable icon artwork inside the circular safe zone", () => {
     const manifest = JSON.parse(readFileSync(join(TAURI, "..", "public", "manifest.webmanifest"), "utf8")) as {
       icons: { src: string; purpose: string }[];
@@ -402,7 +409,7 @@ describe("app icon artwork (#1030)", () => {
   const ico = readFileSync(join(TAURI, "icons", "icon.ico"));
   // Every frame of every icon that ships: the `.icns` PNG entries and its two packed-ARGB ones.
   const icns = readFileSync(ICNS);
-  const entries = icnsEntries(icns);
+  const argb = icnsEntries(icns);
   const assets: { name: string; image: Rgba; palette: Region; hash: Region }[] = [
     ...[...icnsPngs(icns)].map(([type, png]) => ({
       name: `icon.icns ${type}`,
@@ -410,11 +417,10 @@ describe("app icon artwork (#1030)", () => {
       palette: macInner,
       hash: macBody,
     })),
-    ...([["is32", "s8mk", 16], ["il32", "l8mk", 32]] as const).map(([type, alphaType, width]) => {
-      const data = entries.get(type);
-      const alpha = entries.get(alphaType);
-      if (data === undefined || alpha === undefined) throw new Error(`${type} or ${alphaType} missing from icon.icns`);
-      return { name: `icon.icns ${type}`, image: icnsRgb(data, alpha, width), palette: macInner, hash: macBody };
+    ...([["ic04", 16], ["ic05", 32]] as const).map(([type, width]) => {
+      const data = argb.get(type);
+      if (data === undefined) throw new Error(`${type} missing from icon.icns`);
+      return { name: `icon.icns ${type}`, image: icnsArgb(data, width), palette: macInner, hash: macBody };
     }),
     ...icoPngs(ico).map((png) => {
       const image = pngRgba(png);
@@ -431,19 +437,40 @@ describe("app icon artwork (#1030)", () => {
   // The palette needs enough pixels to be a palette; below 32 px the ink is all edge.
   const paletteSized = assets.filter((a) => a.image.width >= 32);
 
-  it("keeps a compact white Windows tile behind the light-theme mechanism with transparent margins", () => {
+  it("keeps a compact white Windows tile behind the light-theme logo with transparent margins", () => {
     for (const png of icoPngs(ico)) {
       const image = pngRgba(png);
       const at = (x: number, y: number) => (Math.floor(y * image.height) * image.width + Math.floor(x * image.width)) * 4;
       expect(image.rgba[at(0, 0) + 3], `corner at ${image.width}px`).toBe(0);
+      // At 16px the subpixel margin picks up a faint antialiased tile edge.
       expect(image.rgba[at(0.5, 0) + 3], `top margin at ${image.width}px`).toBeLessThanOrEqual(image.width === 16 ? 20 : 0);
-      const tile = at(0.5, 0.16);
-      expect([...image.rgba.slice(tile, tile + 4)], `white tile at ${image.width}px`).toEqual([255, 255, 255, 255]);
-      let ink = 0;
-      for (let i = 0; i < image.rgba.length; i += 4) if (image.rgba[i] < 64 && image.rgba[i + 3] > 250) ink++;
-      expect(ink, `mechanism ink at ${image.width}px`).toBeGreaterThan(0);
+      const center = at(0.5, 0.5);
+      expect([...image.rgba.slice(center, center + 4)], `white counter at ${image.width}px`).toEqual([255, 255, 255, 255]);
+      if (image.width >= 64) {
+        expect(image.rgba[at(0.5, 0.07) + 3], `tile fills the taskbar slot at ${image.width}px`).toBe(255);
+        const tooth = at(0.5, (68.32 + 887.36 * 16 / 212) / 1024);
+        expect(image.rgba[tooth], `slate gear at ${image.width}px`).toBeLessThan(40);
+        expect(image.rgba[tooth + 3]).toBe(255);
+        const engraving = at(0.5, (68.32 + 887.36 * 39 / 212) / 1024);
+        expect(image.rgba[engraving], `white engraving at ${image.width}px`).toBeGreaterThan(240);
+        expect(image.rgba[engraving + 3]).toBe(255);
+      }
     }
   });
+
+  it("keeps the macOS surface pattern visible inside the gear", () => {
+    for (const [, png] of icnsPngs(icns)) {
+      const image = pngRgba(png);
+      if (image.width < 128) continue;
+      for (const [x, y] of [[-41, -46], [0, -67], [41, -46]]) {
+        const pixel = (v: number) => Math.floor((100 + 824 * (0.09 + 0.82 * ((v + 106) / 212))) * image.width / 1024);
+        const at = (pixel(y) * image.width + pixel(x)) * 4;
+        expect(image.rgba[at + 3], `surface alpha at ${image.width}px`).toBeGreaterThan(250);
+        expect(image.rgba[at], `surface cutout at ${image.width}px`).toBeGreaterThan(200);
+      }
+    }
+  });
+
   it("covers every .icns PNG entry and every .ico frame", () => {
     expect(assets.filter((a) => a.name.startsWith("icon.icns")).length).toBe(10);
     expect(assets.filter((a) => a.name.startsWith("icon.ico")).length).toBeGreaterThanOrEqual(6);
@@ -451,16 +478,23 @@ describe("app icon artwork (#1030)", () => {
 
   it.each(paletteSized.map((a) => [a.name, a] as const))("%s is white and brand ink, nothing else", (_, asset) => {
     const shares = palette(asset.image, asset.palette);
-    // Mostly white background, a real amount of ink, and no third colour.
+    // Mostly white background, a real amount of ink, and no third colour: the deprecated tile
+    // was near-black with green and grey, which fails all three.
     expect(shares.white).toBeGreaterThan(0.2);
     expect(shares.ink).toBeGreaterThan(0.03);
     expect(shares.blend).toBeGreaterThan(0.98);
   });
 
   it.each(assets.map((a) => [a.name, a] as const))("%s shows the master's artwork", (_, asset) => {
-    // Small Windows frames are sensitive to subpixel placement; compare their broad silhouette.
+    // Small Dock frames have only 10-43 artwork pixels; pin their raster silhouettes directly.
+    if (asset.name.startsWith("icon.icns") && asset.image.width <= 64) {
+      expect(hashHex(averageHash(asset.image, asset.hash, 4))).toBe("6a80");
+      return;
+    }
+    // Small Windows frames are sensitive to subpixel placement; pin the inspected silhouettes.
     if (asset.name.startsWith("icon.ico") && asset.image.width <= 64) {
-      expect(differing(averageHash(asset.image, asset.hash, 4), averageHash(master, WHOLE, 4))).toBeLessThanOrEqual(3);
+      const approved: Record<number, string> = { 16: "e884", 24: "6e84", 32: "6880", 48: "6a80", 64: "6a80" };
+      expect(hashHex(averageHash(asset.image, asset.hash, 4))).toBe(approved[asset.image.width]);
       return;
     }
     // Small Dock bodies have too few pixels for an 8x8 comparison; compare their broad silhouette.

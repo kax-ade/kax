@@ -1,12 +1,14 @@
 /**
- * Regenerate every app icon from `src-tauri/app-icon.svg` (Cadre's slate mechanical gear assembly
+ * Regenerate every app icon from `src-tauri/app-icon.svg` (Cadre's engraved Gear Zero gear in slate
  * on white; see docs/branding/cadre-logo.md for the design provenance).
  *
  * - `src-tauri/icons/`: the Windows `.ico` and Store logos, the Linux PNGs, and the iOS and Android
  *   sets, all written by `tauri icon` from the SVG. The Windows ICO places the light-theme mark
  *   on a compact white tile with transparent margins, matching Gear Zero.
  * - `public/favicon.png`: the page icon for the webview and browser mode.
- * - `src-tauri/icons/icon.icns`: redrawn on Apple's icon grid by `make-macos-icon.mjs` (#974).
+ * - `src-tauri/icons/icon.icns`: on macOS only, redrawn on Apple's icon grid by
+ *   `make-macos-icon.mjs` (#974). Anywhere else the committed `.icns` is left untouched, because
+ *   `tauri icon`'s own full-bleed `.icns` is the #974 bug.
  *
  * `src/scripts/macos-icon.test.ts` fails if any of these stops being the white-and-slate Cadre art,
  * or if the `.icns` loses the grid.
@@ -98,7 +100,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     rmSync(work, { recursive: true, force: true });
   }
 
-  const result = spawnSync(process.execPath, [join(here, "make-macos-icon.mjs")], { stdio: "inherit" });
-  if (result.error !== undefined) throw result.error;
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  if (process.platform === "darwin") {
+    const result = spawnSync(process.execPath, [join(here, "make-macos-icon.mjs")], { stdio: "inherit" });
+    if (result.error !== undefined) throw result.error;
+    if (result.status !== 0) process.exit(result.status ?? 1);
+  } else {
+    console.log("left src-tauri/icons/icon.icns as committed: regenerate it on macOS");
+  }
 }
