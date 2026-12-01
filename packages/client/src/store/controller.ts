@@ -3296,6 +3296,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    */
   const orgTreeSeq = new Map<string, number>();
 
+  function refreshFolderSessions(machineId: string): void {
+    if (fanoutTransport) {
+      fanoutTransport.listMachineSessions(machineId);
+    } else if (machineId === (singleMachineDial ?? selectLocalMachineId(store.getState()))) {
+      sessionsApi.list();
+    }
+  }
+
+  function checkoutLocations(tree: OrgTree): Map<string, { machineId: string; location: string }> {
+    const locations = new Map<string, { machineId: string; location: string }>();
+    for (const workspace of tree.workspaces) {
+      for (const project of workspace.projects) {
+        for (const checkout of project.checkouts) {
+          locations.set(JSON.stringify([workspace.workspaceId, project.projectId, checkout.checkoutId]), {
+            machineId: checkout.machineId,
+            location: JSON.stringify([checkout.machineId, checkout.path, checkout.daemonProjectId]),
+          });
+        }
+      }
+    }
+    return locations;
+  }
+
   async function refreshOrgTree(serverOverride?: JoinedServer): Promise<void> {
     const server = serverOverride ?? selectActiveServer(store.getState());
     if (!server) {
@@ -3344,6 +3367,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (disposed || orgTreeSeq.get(server.serverId) !== seq) return;
       cancelOrgRetry(server.serverId);
       store.getState().setOrgTree(tree, server.serverId);
+      if (before && selectActiveServer(store.getState())?.serverId === server.serverId) {
+        const previous = checkoutLocations(before);
+        const current = checkoutLocations(tree);
+        const affected = new Set<string>();
+        for (const [id, checkout] of previous) {
+          if (current.get(id)?.location !== checkout.location) affected.add(checkout.machineId);
+        }
+        for (const [id, checkout] of current) {
+          if (previous.get(id)?.location !== checkout.location) affected.add(checkout.machineId);
+        }
+        for (const machineId of affected) refreshFolderSessions(machineId);
+      }
       /*
         A workspace arriving or leaving changes **which machines this user may see**, and nothing on
         the wire says so: `GET /machines` answers the machines of the workspaces you are a member of,
@@ -5625,6 +5660,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
     if (event.type === "project.lifecycle" && event.change === "added") {
       requestWorktrees(event.project);
+    }
+    // A relay workspace registers folders through the org tree; its checkout refresh above owns
+    // the session re-list, even when the same operation also registered the folder on the daemon.
+    if (event.type === "project.lifecycle" && store.getState().active.contextId === LOCAL_CONTEXT_ID
+        && (event.change === "added" || event.change === "removed")) {
+      refreshFolderSessions(event.project.machineId);
     }
     /**
      * A refusal, surfaced where a dismissable notice can render it - by two routes, in this order.

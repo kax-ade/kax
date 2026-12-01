@@ -435,6 +435,10 @@
 .monaco-workbench-part .cadre-composer-card button:focus:not(:focus-visible):not([data-state]) {
   outline: none;
 }
+
+.monaco-workbench-part button[data-project-fold]:focus:not(:focus-visible) {
+  outline: none;
+}
 .monaco-workbench-part .cadre-composer-card [data-state]:focus {
   outline: 2px var(--ring-style, solid) var(--ring, currentColor);
   outline-offset: 2px;

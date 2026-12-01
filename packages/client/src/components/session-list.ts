@@ -923,12 +923,14 @@ function orgPartitions(
 ): { project: ProjectGroup; orgMatch: OrgMatch | undefined }[] {
   if (!index) return [{ project, orgMatch: undefined }];
   if (!relay || project.projectId === null) return [{ project, orgMatch: orgMatchForGroup(index, project, machineId, path) }];
-  // An explicit ID can cover worktrees outside the original checkout path.
+  // Folder claims can change after a session starts. Keep the declared ID as a fallback for
+  // worktrees outside a checkout, but never use it to cross the workspace boundary.
   const byId = index.byDaemonProject.get(`${machineId}:${project.projectId}`);
-  if (byId !== undefined) return [{ project, orgMatch: byId }];
+  if (byId === null) return [{ project, orgMatch: null }];
   const parts = new Map<OrgMatch | undefined, SessionSummary[]>();
   for (const session of project.sessions) {
-    const match = orgMatchForPath(index, machineId, session.cwd, true);
+    const byPath = orgMatchForPath(index, machineId, session.cwd, true);
+    const match = byPath === undefined ? byId : byPath;
     const grouped = parts.get(match);
     if (grouped) grouped.push(session);
     else parts.set(match, [session]);
