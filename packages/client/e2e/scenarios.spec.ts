@@ -250,18 +250,18 @@ test("the rail carries no section toggles", async ({ page }) => {
 // leaves a first-run user with no way to guess where projects come from; a second button inside the
 // list would be a second home. The one home is the `+` in the PROJECTS title bar, after the Codex
 // app -- it was an item in the machine menu, where nobody found it -- and the sentence points there.
-test("the Projects button is the only Projects control in an empty sidebar", async ({ page }) => {
+test("an empty sidebar offers the Projects heading actions", async ({ page }) => {
   await gotoScenario(page, "connected-empty");
 
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats).not.toContainText("No sessions in this project");
-  await expect(chats.getByRole("button", { name: /add project/i })).toHaveCount(0);
+  await expect(chats.getByRole("button", { name: /add project/i })).toBeVisible();
 
-  // The entry point it names is really there, in the section's own title bar -- drawn by `ChatList`
-  // into VS Code's strip, and visible without a hover while nothing is listed...
+  // The header replaces VS Code's title strip without leaving a duplicate.
   const title = page.locator(".part.sidebar .composite.title");
   await expect(title).toBeHidden();
-  await expect(page.getByRole("button", { name: "Projects", exact: true })).toBeVisible();
+  await expect(chats.getByRole("heading", { name: "Projects", exact: true })).toBeVisible();
+  await expect(chats.getByRole("button", { name: "Projects menu", exact: true })).toBeVisible();
   // ...in place of VS Code's own label and codicon, which would otherwise read as a second title.
   await expect(title.locator(".title-label")).toBeHidden();
   await expect(title.locator(".codicon-add")).toHaveCount(0);
@@ -409,17 +409,18 @@ test("one org project spanning two machines is one heading, one machine at a tim
   await expect(chats.getByText("Side quest")).toHaveCount(0);
 });
 
-test("the Projects navigation button opens every workspace project and its editor", async ({ page }) => {
+test("the Projects menu opens every workspace project and its editor", async ({ page }) => {
   await gotoScenario(page, "org-sidebar");
 
-  await page.getByRole("navigation", { name: "workspace", exact: true }).getByRole("button", { name: "Projects", exact: true }).click();
+  await page.getByRole("button", { name: "Projects menu", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Open projects list" }).click();
   const projects = page.getByTestId("projects-page");
   await expect(projects).toBeVisible();
   await expect(projects.getByRole("button", { name: "edit cadre" })).toBeVisible();
   await expect(projects.getByRole("button", { name: /edit relay/i })).toBeVisible();
 
   await projects.getByRole("button", { name: /edit relay/i }).click();
-  await expect(page.getByRole("region", { name: /Edit relay/i })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: /Edit relay/i })).toBeVisible();
 });
 
 /*

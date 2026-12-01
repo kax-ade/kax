@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { b64, generateSigningKeyPair } from "@cadre/crypto";
-import type { ClientCommandMsg, DaemonEventMsg, DaemonInfoResultMsg, ProjectInfo } from "@cadre/protocol";
+import type { ClientCommandMsg, DaemonEventMsg, DaemonInfoResultMsg, OrgTree, ProjectInfo } from "@cadre/protocol";
 import type { SessionTransport } from "@cadre/transport/client";
 import { createSessionStore } from "./store.js";
 import {
@@ -77,6 +77,27 @@ function fakeRelayFetch(routes: Record<string, (init?: RequestInit) => { status?
 }
 
 describe("controller", () => {
+  it("re-lists local sessions when the daemon confirms a folder was added or removed", async () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    await controller.connect();
+    const machineId = selectLocalMachineId(store.getState())!;
+    const project: ProjectInfo = {
+      projectId: "p-folder", machineId, name: "cadre", path: "D:/work/cadre", health: "ok",
+      vcs: {
+        kind: "none", refKind: "none",
+        capabilities: { isolation: "none", branches: false, aheadBehind: false, merge: false, fileStatus: false, stage: false, needsConnection: false },
+      },
+    };
+    for (const change of ["added", "removed"] as const) {
+      engine.sent.length = 0;
+      engine.fire({ type: "project.lifecycle", change, project });
+      expect(engine.sent).toContainEqual({ type: "session.list" });
+    }
+    controller.dispose?.();
+  });
+
   it("preloads a saved relay workspace without changing the active local context", async () => {
     const store = createSessionStore();
     const server = relayUser();
@@ -913,42 +934,52 @@ describe("controller", () => {
     expect(engine.sent).toContainEqual({ type: "worktree.list", projectId: "p-1" });
   });
 
-  it("creates and deletes relay checkouts, then refetches the org tree", async () => {
+  it("refetches the org tree and sessions after creating or deleting a relay checkout", async () => {
     const store = createSessionStore();
-    activateRelayServer(store);
+    const server = activateRelayServer(store);
     const engine = fakeEngine();
+    const createdAt = "2026-06-25T00:00:00.000Z";
+    const checkout = { checkoutId: "co-1", projectId: "op-1", machineId: "m-1",
+      path: "/repo", daemonProjectId: "dp-1", createdAt };
+    let attached = false;
+    function tree(): OrgTree {
+      return { workspaces: [{ workspaceId: "w-1", name: "Team", role: "owner", createdAt, projects: [{
+        projectId: "op-1", workspaceId: "w-1", name: "Project", createdAt, checkouts: attached ? [checkout] : [],
+      }] }] };
+    }
+    store.getState().setOrgTree(tree(), server.serverId);
     let orgFetches = 0;
     const fetchImpl = fakeRelayFetch({
       "/projects/op-1/checkouts": (init) => {
         expect(init?.method).toBe("POST");
         expect(JSON.parse(init!.body as string)).toEqual({ machineId: "m-1", path: "/repo", daemonProjectId: "dp-1" });
-        return {
-          body: {
-            checkoutId: "co-1",
-            projectId: "op-1",
-            machineId: "m-1",
-            path: "/repo",
-            daemonProjectId: "dp-1",
-            createdAt: "2026-06-25T00:00:00.000Z",
-          },
-        };
+        attached = true;
+        return { body: checkout };
       },
       "/checkouts/co-1": (init) => {
         expect(init?.method).toBe("DELETE");
+        attached = false;
         return { body: { ok: true } };
       },
       "/org": () => {
         orgFetches += 1;
-        return { body: { workspaces: [] } };
+        return { body: tree() };
       },
     });
     const controller = createController(store, engine, { fetchImpl });
 
+    await controller.connectRelay("m-1");
+    await vi.waitFor(() => expect(orgFetches).toBe(1));
+    engine.sent.length = 0;
     await expect(controller.createCheckout("op-1", { machineId: "m-1", path: "/repo", daemonProjectId: "dp-1" }))
       .resolves.toMatchObject({ checkoutId: "co-1" });
+    expect(engine.sent.filter(({ type }) => type === "session.list")).toHaveLength(1);
+    engine.sent.length = 0;
     await expect(controller.deleteCheckout("co-1")).resolves.toBeUndefined();
-    expect(orgFetches).toBe(2);
-    expect(store.getState().org).toEqual({ workspaces: [] });
+    expect(engine.sent.filter(({ type }) => type === "session.list")).toHaveLength(1);
+    expect(orgFetches).toBe(3);
+    expect(store.getState().org).toEqual(tree());
+    controller.dispose?.();
   });
 
   it("uses the active relay server to create a workspace", async () => {

@@ -230,6 +230,27 @@ describe("buildChatListModel with an org tree", () => {
     }
   });
 
+  it("moves a chat into a newly claimed nested folder and back when the claim is removed", () => {
+    const org = spannedTree();
+    const workspace = org.workspaces[0]!;
+    workspace.projects.push({
+      projectId: "op-client", workspaceId: workspace.workspaceId, name: "Client",
+      createdAt: workspace.createdAt, checkouts: [],
+    });
+    const input = {
+      machines: SPANNED_MACHINES, projects: SPANNED_PROJECTS,
+      sessions: [session("client-chat", { projectId: "daemon-a", cwd: "C:/work/cadre/packages/client" })],
+      workspaceId: workspace.workspaceId, contextKind: "relay" as const, transcripts: new Map(),
+    };
+    const location = () => buildChatListModel({ ...input, org }).buckets.find(({ sessions }) =>
+      sessions.some(({ sessionId }) => sessionId === "client-chat"))?.entryKey;
+    expect(location()).toBe(`${ORG_PROJECT_PREFIX}op-cadre`);
+    workspace.projects[1]!.checkouts.push(checkout("op-client", "m-1", "C:/work/cadre/packages/client", null));
+    expect(location()).toBe(`${ORG_PROJECT_PREFIX}op-client`);
+    workspace.projects[1]!.checkouts = [];
+    expect(location()).toBe(`${ORG_PROJECT_PREFIX}op-cadre`);
+  });
+
   it("excludes unresolved declared projects belonging to another workspace by path", () => {
     const org = spannedTree();
     org.workspaces[0]!.projects[0]!.checkouts[0]!.daemonProjectId = null;

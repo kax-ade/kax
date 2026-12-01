@@ -14,6 +14,7 @@ import { ChatList } from "./ChatList.js";
 import { MachineSwitcher } from "./MachineSwitcher.js";
 import { WorkspaceNav } from "./WorkspaceNav.js";
 import { WorkspacePageHost } from "./workspacePages/WorkspacePageHost.js";
+import { WorkspaceDialogHost } from "./workspacePages/WorkspaceDialogHost.js";
 import { resetWorkspacePage } from "./workspacePages/route.js";
 
 /**
@@ -120,6 +121,7 @@ function mount(store = createSessionStore(), controller = stubController(), head
         <WorkspaceNav />
         <ChatList onOpenSession={vi.fn()} headingHost={headingHost} />
         <WorkspacePageHost />
+        <WorkspaceDialogHost />
       </AppProvider>
     </PlatformProvider>,
   );
@@ -134,6 +136,11 @@ async function openAddProject(user: ReturnType<typeof userEvent.setup>) {
   await user.click(addButton());
 }
 
+async function openProjectsList(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Projects menu" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Open projects list" }));
+}
+
 beforeEach(() => {
   localStorage.clear();
   resetWorkspacePage();
@@ -144,16 +151,15 @@ const panel = () => screen.findByRole("region", { name: "New project" });
 const noPanel = () => screen.queryByRole("region", { name: "New project" });
 
 describe("the PROJECTS header", () => {
-  it("is titled Projects and carries an Add project button with a tooltip", async () => {
-    const user = userEvent.setup();
+  it("is titled Projects and labels both actions without adding tooltips", () => {
     mount();
     expect(screen.getByRole("heading", { name: "Projects" })).toBeDefined();
     const button = addButton();
     expect(button.getAttribute("aria-disabled")).toBeNull();
-    // The app's own tooltip rather than a native `title`, as on every sidebar icon button.
-    expect(button.getAttribute("title")).toBeNull();
-    await user.hover(button);
-    expect((await screen.findByRole("tooltip")).textContent).toBe("Add project");
+    for (const action of [button, screen.getByRole("button", { name: "Projects menu" })]) {
+      expect(action.getAttribute("title")).toBeNull();
+      expect(action.closest("[data-tooltip-anchor]")).toBeNull();
+    }
   });
 
   it("opens an all-projects page and edits a project from it", async () => {
@@ -187,19 +193,76 @@ describe("the PROJECTS header", () => {
             createdAt: "2026-06-25T00:00:00.000Z",
             checkouts: [],
           },
+          {
+            projectId: "op-remote",
+            workspaceId: "w-1",
+            name: "Remote project",
+            createdAt: "2026-06-25T00:00:00.000Z",
+            checkouts: [{
+              checkoutId: "co-remote",
+              projectId: "op-remote",
+              machineId: "m-2",
+              path: "/work/remote-project",
+              daemonProjectId: null,
+              createdAt: "2026-06-25T00:00:00.000Z",
+            }],
+          },
         ],
       }],
     }, "w-1");
-    store.getState().setMachines([{ machineId: "m-1", name: "Studio", capabilities: [], online: true, lastSeenAt: "" }]);
+    store.getState().setMachines([
+      { machineId: "m-1", name: "Studio", capabilities: [], online: true, lastSeenAt: "" },
+      { machineId: "m-2", name: "Remote", capabilities: [], online: true, lastSeenAt: "" },
+    ]);
+    store.getState().setDaemonBindings([{ relayUrl: RELAY_URL, machineId: "m-1", workspaceId: "w-1" }]);
+    store.getState().setActiveMachineId("m-2");
+    store.getState().applyEvent({ type: "session.list.result", sessions: [
+      session("pinned-remote", { machineId: "m-2", cwd: "/work/remote-project", name: "Remote chat" }),
+    ] });
+    store.getState().setSessionPinned("m-2", "pinned-remote", true);
     mount(store);
 
-    await user.click(screen.getByRole("button", { name: "Projects" }));
+    const chats = screen.getByRole("region", { name: "chats" });
+    expect(within(chats).getByRole("heading", { name: /empty/i })).toBeDefined();
+    expect(within(chats).getByRole("heading", { name: /remote project/i })).toBeDefined();
+    const cadre = within(chats).getByRole("group", { name: "Cadre" });
+    expect(within(cadre).queryByText("No local folder")).toBeNull();
+    await user.click(within(cadre).getByRole("button", { name: "New chat in Cadre" }));
+    expect(store.getState().drafts["m-1"]).toMatchObject({ path: "C:/work/cadre" });
+    expect(store.getState().drafts["m-2"]).toBeUndefined();
+    const remote = within(chats).getByRole("group", { name: "Remote project" });
+    expect(within(remote).getByText("No local folder")).toBeDefined();
+    expect(within(remote).queryByRole("button", { name: "New chat in Remote project" })).toBeNull();
+    await user.click(within(remote).getByRole("button", { name: "Folder settings for Remote project" }));
+    const settings = await screen.findByRole("dialog", { name: "Edit Remote project" });
+    expect(within(settings).getByTestId("project-folders-here")).toBeDefined();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Edit Remote project" })).toBeNull());
+    const menu = within(chats).getByRole("button", { name: "Projects menu" });
+    const filterName = "Hide projects with no local folder";
+    await user.click(menu);
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: filterName, checked: false }));
+    expect(within(chats).queryByRole("heading", { name: /empty/i })).toBeNull();
+    expect(within(chats).queryByRole("heading", { name: /remote project/i })).toBeNull();
+    expect(within(chats).getByRole("heading", { name: /cadre/i })).toBeDefined();
+    expect(within(chats).getByRole("button", { name: /^open session Remote chat/ })).toBeDefined();
+
+    act(() => { store.getState().setDaemonBindings([]); });
+    expect(within(chats).getByRole("heading", { name: /remote project/i })).toBeDefined();
+    act(() => { store.getState().setDaemonBindings([{ relayUrl: RELAY_URL, machineId: "m-1", workspaceId: "w-1" }]); });
+
+    await openProjectsList(user);
     const page = await screen.findByTestId("projects-page");
     expect(within(page).getByRole("button", { name: /^Cadre$/ })).toBeDefined();
     expect(within(page).getByRole("button", { name: /^Empty$/ })).toBeDefined();
+    expect(within(page).getByRole("button", { name: /^Remote project$/ })).toBeDefined();
+
+    await user.click(menu);
+    await user.click(await screen.findByRole("menuitemcheckbox", { name: filterName, checked: true }));
+    expect(within(chats).getByRole("heading", { name: /remote project/i })).toBeDefined();
 
     await user.click(within(page).getByRole("button", { name: "edit Cadre" }));
-    expect(await screen.findByRole("region", { name: "Edit Cadre" })).toBeDefined();
+    expect(await screen.findByRole("dialog", { name: "Edit Cadre" })).toBeDefined();
   });
 
   it("lists an idle local project on the all-projects page", async () => {
@@ -209,21 +272,21 @@ describe("the PROJECTS header", () => {
     store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
     mount(store);
 
-    await user.click(screen.getByRole("button", { name: "Projects" }));
+    await openProjectsList(user);
     const page = await screen.findByTestId("projects-page");
     expect(within(page).getByRole("button", { name: /^cadre$/i })).toBeDefined();
   });
 
-  it("returns focus to the Projects navigation button when the page closes", async () => {
+  it("returns focus to the Projects menu when the page closes", async () => {
     const user = userEvent.setup();
     mount();
-    const heading = screen.getByRole("button", { name: "Projects" });
+    const trigger = screen.getByRole("button", { name: "Projects menu" });
 
-    await user.click(heading);
+    await openProjectsList(user);
     await screen.findByTestId("projects-page");
     await user.click(screen.getByTestId("workspace-page-close"));
 
-    await waitFor(() => expect(document.activeElement).toBe(heading));
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
   it("does not show a project-specific empty message when only another machine has an unassigned chat", () => {
@@ -262,13 +325,7 @@ describe("the PROJECTS header", () => {
     expect(screen.queryByText("No sessions in this project")).toBeNull();
   });
 
-  /*
-    **The same control as a project heading's `+`**, which is the point of the change: the PROJECTS
-    `+` was VS Code's codicon in the workbench, a different glyph, box and visibility. Revealed on
-    hover like the project headings' -- except while nothing is listed, when the empty-state sentence
-    tells the reader to press it and it has to be there to be pressed.
-  */
-  it("is revealed on hover like a project heading's +, and always shown while there are no projects", () => {
+  it("keeps the header + visible with or without projects", () => {
     const store = createSessionStore();
     localMachine(store);
     store.getState().setConnection("connected");
@@ -282,8 +339,7 @@ describe("the PROJECTS header", () => {
     listed.getState().setConnection("connected");
     listed.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
     mount(listed);
-    expect(addButton().className).toContain("opacity-0");
-    expect(addButton().className).toContain("group-hover:opacity-100");
+    expect(addButton().className).not.toContain("opacity-0");
   });
 
   it("is keyboard-reachable and opens the panel", async () => {

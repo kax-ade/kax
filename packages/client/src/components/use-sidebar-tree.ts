@@ -6,6 +6,7 @@ import { categorizeHosts, machineForWorkspace, type HostGroup } from "./session-
 import { DEFAULT_MACHINE_SESSION_VIEW } from "../store/machineSessionView.js";
 import { useMachineSessionView } from "./useMachineSessionView.js";
 import { useActiveWorkspace } from "./use-active-workspace.js";
+import { selectBoundLocalMachineId } from "../store/context.js";
 
 /**
  * The machine the sidebar is scoped to, resolved.
@@ -73,7 +74,7 @@ export interface SidebarTreeModel extends SidebarTree, MachineRoster {
  * focused tab is not a session at all. That sync is an effect here rather than in the store because
  * the derivation needs the chat-list model, and the store has no business building one.
  */
-export function useSidebarTree(now: number): SidebarTreeModel {
+export function useSidebarTree(now: number, workspaceProjects?: "all" | "local"): SidebarTreeModel {
   const store = useStoreApi();
   const model = useChatListModel();
   const roster = useMachineRoster();
@@ -99,6 +100,7 @@ export function useSidebarTree(now: number): SidebarTreeModel {
   const sessionEditorActive = useSessionState((s) => s.sessionEditorActive);
   const pinnedSessions = useSessionState((s) => s.pinnedSessions);
   const pinnedProjects = useSessionState((s) => s.pinnedProjects);
+  const boundLocalMachineId = useSessionState(selectBoundLocalMachineId);
 
   const tree = useMemo(
     () => buildSidebarTree({
@@ -114,9 +116,11 @@ export function useSidebarTree(now: number): SidebarTreeModel {
       keepSessionId: activeSessionId,
       pinnedSessions,
       pinnedProjects,
+      workspaceProjects,
+      boundLocalMachineId,
     }),
     [model, machineId, view.sort, view.window, view.groupBy, view.pageSize, worktrees, transcripts,
-      liveEventAt, now, activeSessionId, pinnedSessions, pinnedProjects],
+      liveEventAt, now, activeSessionId, pinnedSessions, pinnedProjects, workspaceProjects, boundLocalMachineId],
   );
 
   /*

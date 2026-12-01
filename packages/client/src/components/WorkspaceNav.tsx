@@ -1,7 +1,7 @@
 /** Sidebar shortcuts for the selected machine. */
 
 import { Fragment, useId } from "react";
-import { Archive, Folder, Search, Settings, SquarePen } from "lucide-react";
+import { Archive, Search, Settings, SquarePen } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useT, type MessageKey } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
@@ -18,7 +18,6 @@ import {
   closeWorkspacePageIf,
   openArchived,
   openMachineSettings,
-  openProjects,
   openWorkspacePage,
   useWorkspaceRoute,
 } from "./workspacePages/route.js";
@@ -28,7 +27,7 @@ import {
  * switcher names** (owner, 2026-10-19). Workspace settings is not a row: the switcher's menu is its
  * one entrance, so the sidebar does not offer a second door to it.
  */
-type NavTarget = "archived" | "machineSettings" | "projects";
+type NavTarget = "archived" | "machineSettings";
 
 /** The machine a row acts on: the switcher's, as `useMachineRoster` resolves it. */
 type RowMachine = { machineId: string; name: string; known: boolean } | undefined;
@@ -44,7 +43,6 @@ function machineSettingsReason(machine: RowMachine, t: ReturnType<typeof useT>):
 }
 
 const ROWS: { id: NavTarget; icon: LucideIcon; label: MessageKey }[] = [
-  { id: "projects", icon: Folder, label: "workspace.page.projectsTitle" },
   { id: "machineSettings", icon: Settings, label: "workspace.nav.machineSettings" },
   { id: "archived", icon: Archive, label: "workspace.nav.archived" },
 ];
@@ -96,8 +94,7 @@ export function WorkspaceNav() {
           ? dialog !== undefined && dialog.machineId === machine?.machineId
           : route?.page === id;
         // The engine gate first; Machine settings also needs a machine to open.
-        const refusal = id === "projects" ? undefined
-          : blocked ? t("workspace.nav.needsEngine") : id === "machineSettings" ? machineSettingsReason(machine, t) : undefined;
+        const refusal = blocked ? t("workspace.nav.needsEngine") : id === "machineSettings" ? machineSettingsReason(machine, t) : undefined;
         const inert = refusal !== undefined;
         const reasonId = `${blockedId}-${id}`;
         const row = (
@@ -128,8 +125,7 @@ export function WorkspaceNav() {
                 closeWorkspacePageIf(route.nonce);
               } else {
                 event.currentTarget.focus();
-                if (id === "projects") openProjects();
-                else openArchived();
+                openArchived();
               }
             }}
           >

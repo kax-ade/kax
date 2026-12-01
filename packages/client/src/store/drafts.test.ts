@@ -171,9 +171,15 @@ describe("draftTextOverflows", () => {
  * tab being closed.
  */
 describe("draftIsDurable", () => {
-  it("is the folder, and only the folder", () => {
+  it("keeps a draft once a folder is chosen", () => {
     expect(draftIsDurable({ machineId: "m-1", path: "C:/work/cadre" })).toBe(true);
     expect(draftIsDurable({ machineId: "m-1" })).toBe(false);
+  });
+
+  it("round-trips an explicitly cleared location and its draft text", () => {
+    const draft = { machineId: "m-1", locationCleared: true as const, text: "keep this" };
+    const persisted = JSON.parse(JSON.stringify(persistableDrafts({ "m-1": draft })));
+    expect(durableDrafts(loadDrafts(persisted))).toEqual({ "m-1": draft });
   });
 
   /**

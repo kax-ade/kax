@@ -109,6 +109,33 @@ for (const width of [390, 640]) {
   });
 }
 
+for (const [locale, menuName, filterName] of [
+  ["en", "Projects menu", "Hide projects with no local folder"],
+  ["ja", "プロジェクトメニュー", "本機フォルダーなしを隠す"],
+  ["zh-CN", "项目菜单", "隐藏本机无文件夹的项目"],
+] as const) {
+  test.describe(locale, () => {
+    test.use({ locale });
+    test("captures the Projects sidebar menu", async ({ page }) => {
+      await gotoScenario(page, "start-page-local-upgraded");
+      await page.getByRole("button", { name: menuName, exact: true }).click();
+      const label = page.getByRole("menuitemcheckbox", { name: filterName }).getByText(filterName, { exact: true });
+      await expect(label).toHaveCSS("white-space", "nowrap");
+      await expect.poll(() => label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      const suffix = locale === "en" ? "" : `-${locale}`;
+      await page.screenshot({ path: `screenshots/sidebar-projects-menu${suffix}.png` });
+    });
+  });
+}
+
+test("captures the project card on the New chat shortcut", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+  const group = page.getByRole("group", { name: "cadre", exact: true });
+  await group.getByRole("button", { name: "New chat in cadre" }).hover();
+  await expect(page.getByRole("dialog", { name: "cadre project details" })).toBeVisible();
+  await page.screenshot({ path: "screenshots/sidebar-project-card-shortcut.png" });
+});
+
 for (const width of [720, 1280]) {
   test(`captures session-card-selection-${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });

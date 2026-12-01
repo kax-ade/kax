@@ -26,7 +26,7 @@ import { gotoScenario } from "./_ready";
  * - the **permission glyph** leading the row. It went to the switcher's trigger with the machine it
  *   describes; `e2e/machine-access-icons.spec.ts` measures that it still leads the name there.
  *
- * So the row is `name  ...slack...  +  ⋯`, and this file is the only check that the *pixels* agree
+ * So the row is `name  ...slack...  ⋯  +`, and this file is the only check that the *pixels* agree
  * with that.
  *
  * The name being a control is itself worth pinning here, because it is a **layout** claim as much as
@@ -52,6 +52,7 @@ test("the project heading's blank falls between the name and the right-hand clus
   const name = header.locator("button[data-project-fold]");
   const plus = header.getByRole("button", { name: "New chat in cadre" });
   const menu = header.getByRole("button", { name: "actions for cadre" });
+  await expect(header.locator("[data-tooltip-label='Project actions']")).toHaveCount(0);
 
   const headerBox = await header.boundingBox();
   const nameBox = await name.boundingBox();
@@ -63,12 +64,10 @@ test("the project heading's blank falls between the name and the right-hand clus
   expect(menuBox).not.toBeNull();
   if (headerBox === null || nameBox === null || plusBox === null || menuBox === null) return;
 
-  // Left to right: name, `+`, `⋯`. Geometry rather than DOM order, because `order`/`ml-auto` can put
+  // Left to right: name, `⋯`, `+`. Geometry rather than DOM order, because `order`/`ml-auto` can put
   // those two into disagreement and it is the pixels a reader sees.
-  expect(nameBox.x).toBeLessThan(plusBox.x);
-  // The `⋯` stays outermost: the `+` is the common action and the edge is the furthest reach, so the
-  // rarer of the two takes the corner.
-  expect(plusBox.x).toBeLessThan(menuBox.x);
+  expect(nameBox.x).toBeLessThan(menuBox.x);
+  expect(menuBox.x).toBeLessThan(plusBox.x);
 
   /*
     The name is a button, and it did not grow into one. A rounded focus ring and a hover colour are
@@ -87,10 +86,10 @@ test("the project heading's blank falls between the name and the right-hand clus
     The absolute floor is kept beside it so that a row with no slack at all -- a name long enough to
     eat the width -- cannot satisfy the ratio by making both gaps tiny.
   */
-  const blank = plusBox.x - (nameBox.x + nameBox.width);
-  // Between *adjacent* members. The cluster is two wide (`+`, `⋯`), so measuring end to end would
+  const blank = menuBox.x - (nameBox.x + nameBox.width);
+  // Between *adjacent* members. The cluster is two wide (`⋯`, `+`), so measuring end to end would
   // fold a control's width into what is supposed to be a gap.
-  const clusterGap = menuBox.x - (plusBox.x + plusBox.width);
+  const clusterGap = plusBox.x - (menuBox.x + menuBox.width);
   expect(blank).toBeGreaterThan(24);
   expect(blank).toBeGreaterThan(clusterGap * 4);
   // ...and the right-hand cluster stays a cluster: its second member sits against the first, not
@@ -100,9 +99,22 @@ test("the project heading's blank falls between the name and the right-hand clus
   /*
     And the cluster is at the *edge*, which the ratio alone does not say: a spacer that collected its
     slack in the middle of the row would satisfy every comparison above while leaving a second blank
-    behind the `⋯`. The heading's `px-2` is the only thing that should be out there.
+    behind the `+`. The heading's `px-2` is the only thing that should be out there.
   */
-  const trailing = headerBox.x + headerBox.width - (menuBox.x + menuBox.width);
+  const trailing = headerBox.x + headerBox.width - (plusBox.x + plusBox.width);
   expect(trailing).toBeLessThan(16);
   expect(trailing).toBeLessThan(blank);
+});
+
+test("clicking a project title does not draw the keyboard focus outline", async ({ page }) => {
+  await gotoScenario(page, "start-page-local-upgraded");
+  const title = page.locator(".part.sidebar [data-project-fold]").first();
+  await title.click();
+  await expect(title).toBeFocused();
+  await expect(title).toHaveCSS("outline-style", "none");
+  await expect(title).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(title).toBeFocused();
+  await expect(title).not.toHaveCSS("outline-style", "none");
 });

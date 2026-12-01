@@ -126,7 +126,8 @@ test("Escape closes the panel and puts the keyboard back on the project heading"
 
 test("project settings leaves Projects open and its rail spans the settings body", async ({ page }) => {
   await gotoScenario(page, "sidebar-org-project");
-  await page.getByRole("navigation", { name: "workspace", exact: true }).getByRole("button", { name: "Projects", exact: true }).click();
+  await page.getByRole("button", { name: "Projects menu", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Open projects list" }).click();
   const projects = page.getByTestId("projects-page");
   await projects.getByRole("button", { name: "cadre", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Edit cadre" });

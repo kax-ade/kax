@@ -101,11 +101,13 @@ function setup(options: { projects?: ProjectInfo[]; controller?: Controller; mac
 
 async function choose(user: ReturnType<typeof userEvent.setup>, control: RegExp, option: string | RegExp) {
   if (control.test("folder")) {
-    await user.click(screen.getByRole("button", { name: "Project" }));
+    await user.click(projectPicker());
+    const projects = within(await screen.findByRole("dialog", { name: "Choose project" }));
     const project = typeof option === "string" ? option.split("/").at(-1) : undefined;
-    if (project !== undefined) await user.click(await screen.findByRole("button", { name: project }));
-    await user.click(screen.getByRole("button", { name: "Folder" }));
-    await user.click(await screen.findByRole("button", { name: option }));
+    if (project !== undefined) await user.click(await projects.findByRole("button", { name: project }));
+    await user.click(folderPicker());
+    const folders = within(await screen.findByRole("dialog", { name: "Choose folder" }));
+    await user.click(await folders.findByRole("button", { name: option }));
     return;
   }
   if (control.test("provider") || control.test("model")) {
@@ -130,6 +132,8 @@ async function choose(user: ReturnType<typeof userEvent.setup>, control: RegExp,
 
 const send = () => screen.getByLabelText("start chat") as HTMLButtonElement;
 const message = () => screen.getByLabelText("message") as HTMLTextAreaElement;
+const projectPicker = () => screen.getByTestId("draft-project-picker");
+const folderPicker = () => screen.getByTestId("draft-folder-picker");
 
 beforeEach(() => {
   localStorage.clear();
@@ -173,7 +177,7 @@ describe("the strip gates Send", () => {
     // The *draft* is still empty -- a default is not an answer, and writing one would make every
     // untouched pane durable (see `fallbackPath`). What changed is what it resolves to.
     expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
-    expect(screen.getByLabelText(/folder/i).textContent).toContain(PROJECT.path);
+    expect(folderPicker().textContent).toContain(PROJECT.path);
     expect(send().disabled).toBe(true);
     // The folder is no longer what is missing, so the reason names the next thing that is.
     expect(screen.queryByText("Choose a folder to work in.")).toBeNull();
@@ -184,8 +188,8 @@ describe("the strip gates Send", () => {
 
     expect(store.getState().drafts["m-1"]).toEqual({ machineId: "m-1" });
     expect(screen.getByText("Choose a project to work in.")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Project" })).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Folder" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Choose project" })).toBe(projectPicker());
+    expect(screen.queryByTestId("draft-folder-picker")).toBeNull();
   });
 
   /*
@@ -206,8 +210,27 @@ describe("the strip gates Send", () => {
       </AppProvider>,
     );
 
-    expect(screen.getByLabelText(/folder/i).textContent).toContain(NOTES.path);
-    expect(screen.getByRole("button", { name: "Project" }).textContent).toContain(NOTES.name);
+    expect(folderPicker().textContent).toContain(NOTES.path);
+    expect(projectPicker().textContent).toContain(NOTES.name);
+  });
+
+  it("clears the current location without forgetting the next draft's default", async () => {
+    const user = userEvent.setup();
+    const { store } = setup({ projects: [PROJECT, NOTES] });
+    act(() => store.getState().rememberChatLocation(locationKey, { projectKey: NOTES.projectId, path: NOTES.path }));
+    await user.type(message(), "keep me");
+
+    await user.click(screen.getByRole("button", { name: "Clear folder" }));
+    expect(folderPicker().textContent).toBe("Choose folder");
+    expect(projectPicker().textContent).toBe(NOTES.name);
+    await user.click(screen.getByRole("button", { name: "Clear project" }));
+    expect(projectPicker().textContent).toBe("Choose project");
+    expect(screen.queryByTestId("draft-folder-picker")).toBeNull();
+    expect(message().value).toBe("keep me");
+
+    act(() => store.getState().discardDraft("m-1"));
+    expect(projectPicker().textContent).toBe(NOTES.name);
+    expect(folderPicker().textContent).toBe(NOTES.path);
   });
 
   it("does not use a legacy folder choice that may have come from an unsent draft", () => {
@@ -215,7 +238,7 @@ describe("the strip gates Send", () => {
     try {
       localStorage.setItem("cadre.settings", JSON.stringify({ lastFolders: { "m-1": NOTES.path } }));
       setup({ projects: [PROJECT, NOTES] });
-      expect(screen.getByRole("button", { name: "Folder" }).textContent).toContain(PROJECT.path);
+      expect(folderPicker().textContent).toContain(PROJECT.path);
     } finally {
       if (original === null) localStorage.removeItem("cadre.settings");
       else localStorage.setItem("cadre.settings", original);
@@ -235,7 +258,7 @@ describe("the strip gates Send", () => {
       </AppProvider>,
     );
 
-    expect(screen.getByLabelText(/folder/i).textContent).toContain(PROJECT.path);
+    expect(folderPicker().textContent).toContain(PROJECT.path);
   });
 
   /**
@@ -347,7 +370,8 @@ describe("send", () => {
     await choose(user, /folder/i, "C:/work/cadre");
     await choose(user, /provider/i, "claude");
     await choose(user, /model/i, "Default");
-    await choose(user, /Approvals for this conversation/i, "Full access");
+    await user.click(screen.getByTestId("composer-permission-mode"));
+    await user.click(await screen.findByRole("option", { name: "Full access" }));
     await user.type(message(), "just do it");
     await user.click(send());
 
@@ -660,13 +684,15 @@ describe("a folder on another machine", () => {
       </AppProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: "Project" }));
-    expect(screen.queryByRole("button", { name: "C:/work/cadre" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "cadre" }));
-    await user.click(screen.getByRole("button", { name: "Folder" }));
+    await user.click(projectPicker());
+    const projects = within(await screen.findByRole("dialog", { name: "Choose project" }));
+    expect(projects.queryByRole("button", { name: "C:/work/cadre" })).toBeNull();
+    await user.click(projects.getByRole("button", { name: "cadre" }));
+    await user.click(folderPicker());
 
-    expect(await screen.findByRole("button", { name: "C:/work/cadre" })).toBeDefined();
-    expect(screen.queryByRole("button", { name: "D:/laptop/notes" })).toBeNull();
+    const folders = within(await screen.findByRole("dialog", { name: "Choose folder" }));
+    expect(await folders.findByRole("button", { name: "C:/work/cadre" })).toBeDefined();
+    expect(folders.queryByRole("button", { name: "D:/laptop/notes" })).toBeNull();
     // The heading too: a machine named in this menu is a machine the reader can send work to.
     expect(screen.queryByText("Laptop")).toBeNull();
     // And nothing was moved anywhere by the roster merely holding a second machine.
@@ -678,7 +704,7 @@ it("offers Add project and opens the Folder menu for the new project", async () 
   const user = userEvent.setup();
   const { store } = setup();
   await user.type(message(), "keep the draft");
-  await user.click(screen.getByRole("button", { name: "Project" }));
+  await user.click(projectPicker());
   await user.click(screen.getByRole("button", { name: "Add project" }));
   const route = getWorkspaceRoute();
   expect(route?.page).toBe("newProject");
@@ -690,7 +716,7 @@ it("offers Add project and opens the Folder menu for the new project", async () 
     route.fromDraft?.onCreated(NOTES.projectId);
   });
   expect(message().value).toBe("keep the draft");
-  expect(screen.getByRole("button", { name: "Project" }).textContent).toBe(NOTES.name);
+  expect(projectPicker().textContent).toBe(NOTES.name);
   expect(screen.getByRole("dialog", { name: "Choose folder" })).toBeDefined();
   expect(screen.getByRole("button", { name: NOTES.path })).toBeDefined();
   expect(screen.queryByRole("button", { name: PROJECT.path })).toBeNull();

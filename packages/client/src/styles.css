@@ -332,7 +332,7 @@
   overflow: visible;
 }
 
-/* The Projects nav button replaces this title and its actions. VS Code still owns layout. */
+/* ChatList renders the Projects title and actions in its body. VS Code still owns layout. */
 .monaco-workbench .part.sidebar > .composite.title.cadre-chat-list-title {
   display: none;
 }
@@ -433,6 +433,10 @@
   outline: none;
 }
 .monaco-workbench-part .cadre-composer-card button:focus:not(:focus-visible):not([data-state]) {
+  outline: none;
+}
+
+.monaco-workbench-part button[data-project-fold]:focus:not(:focus-visible) {
   outline: none;
 }
 .monaco-workbench-part .cadre-composer-card [data-state]:focus {

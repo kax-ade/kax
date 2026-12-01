@@ -2,10 +2,44 @@ import { expect, test } from "./_fixtures.js";
 import { gotoScenario } from "./_ready";
 import { newChatOnAnyMachine } from "./_newChat.js";
 
+test("location controls show action tooltips and clear only the chosen scope", async ({ page }) => {
+  await gotoScenario(page, "spawn-draft-recent-folders");
+  const project = page.getByTestId("draft-project-picker");
+  const folder = page.getByTestId("draft-folder-picker");
+  const access = page.getByTestId("composer-permission-mode");
+  const message = page.getByRole("textbox", { name: "message", exact: true });
+  await message.fill("keep this message");
+  await expect(access).toHaveAccessibleName("Ask for approval");
+
+  for (const [control, label] of [
+    [project, "Change the project for this chat"],
+    [folder, "Change the folder for this chat"],
+    [access, "Change permissions"],
+  ] as const) {
+    await control.hover();
+    await expect(page.getByRole("tooltip", { name: label, exact: true })).toBeVisible();
+    await expect(control.locator("svg")).toHaveCount(1);
+    await expect(control).not.toHaveAttribute("aria-label");
+  }
+
+  await page.getByRole("button", { name: "Clear folder", exact: true }).click();
+  await expect(folder).toHaveText("Choose folder");
+  await expect(folder).toBeFocused();
+  await expect(page.getByRole("tooltip", { name: "Choose a folder for this chat", exact: true })).toBeVisible();
+  await expect(project).toHaveText("cadre");
+
+  await page.getByRole("button", { name: "Clear project", exact: true }).click();
+  await expect(project).toHaveText("Choose project");
+  await expect(project).toBeFocused();
+  await expect(page.getByRole("tooltip", { name: "Choose a project for this chat", exact: true })).toBeVisible();
+  await expect(folder).toHaveCount(0);
+  await expect(message).toHaveValue("keep this message");
+});
+
 test("project and folder open separate menus and changing projects clears the folder", async ({ page }) => {
   await gotoScenario(page, "spawn-draft-recent-folders");
-  const project = page.getByRole("button", { name: "Project", exact: true });
-  const folder = page.getByRole("button", { name: "Folder", exact: true });
+  const project = page.getByTestId("draft-project-picker");
+  const folder = page.getByTestId("draft-folder-picker");
   const projects = page.getByRole("dialog", { name: "Choose project" });
   const folders = page.getByRole("dialog", { name: "Choose folder" });
   await expect(project).toHaveText("cadre");
@@ -17,7 +51,7 @@ test("project and folder open separate menus and changing projects clears the fo
 
   await projects.getByRole("button", { name: "api", exact: true }).click();
   await expect(project).toHaveText("api");
-  await expect(folder).toHaveText("Folder");
+  await expect(folder).toHaveText("Choose folder");
   await expect(folders).toHaveCount(0);
   await folder.click();
   await expect(projects).toHaveCount(0);
@@ -34,8 +68,8 @@ test("a draft can create a project and add a folder to that project", async ({ p
   await newChatOnAnyMachine(page);
   const message = page.getByRole("textbox", { name: "message", exact: true });
   await message.fill("keep this draft");
-  const projectTrigger = page.getByRole("button", { name: "Project", exact: true });
-  const folderTrigger = page.getByRole("button", { name: "Folder", exact: true });
+  const projectTrigger = page.getByTestId("draft-project-picker");
+  const folderTrigger = page.getByTestId("draft-folder-picker");
   await expect(projectTrigger).toBeVisible();
   await expect(folderTrigger).toHaveCount(0);
   await expect(page.getByText("Choose a project to work in.", { exact: true })).toBeVisible();

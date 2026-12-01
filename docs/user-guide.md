@@ -2088,9 +2088,15 @@ under a workspace project, its path on that machine is registered on the relay, 
 people in the project can see where it lives (see [§6](#6-what-the-relay-can-see)).
 
 The sidebar groups conversations under the project each one belongs to.
-Select **Projects** beside **New chat** and **Machine settings** to see and edit all projects in
-the active workspace, including projects with no folders on any machine.
-To add a project, open **Projects** and press **Add project**. The **New project**
+Choose **Projects › ⋯ › Open projects list** in the session sidebar to see and edit all projects
+in the active workspace, including projects with no folders. Use **Hide projects with no local folder**
+to hide projects that have no folder on this machine. The filter applies when this machine is
+linked to the workspace. The full Projects page and pinned chats are unaffected.
+Hover over a project heading or its actions to see its details. The **New chat** icon beside
+the actions menu starts a chat in that project. Projects without a folder on this machine show
+**No local folder** and a shortcut to **Folders** in project settings instead. Changing a project
+folder updates the session list automatically.
+To add a project, press **+** beside the **Projects** heading. The **New project**
 panel opens in the editor area, where a new chat opens, rather than in a dialog. Press **Escape** or
 **<** to close it.
 
@@ -2122,12 +2128,13 @@ CADRE finds on disk (a mirrored session) does not create one: it is listed once 
 project. The sidebar does not show a project-specific empty message when there is no project on
 the selected machine. If a local chat disappears from the engine's session list after reconnecting,
 its tab shows **Close chat** instead of keeping the old composer open.
-Use **Projects** in the sidebar to view or edit workspace projects. **New chat** brings the draft
-to the front, replacing the workspace page or another New chat tab. A draft started from the sidebar's
-**New chat** button is not listed as a conversation until it is sent.
+**New chat** brings the draft to the front, replacing the workspace page or another New chat tab.
+Unsent drafts do not appear in the session list, even when started from a project.
 
-In the draft, use **Project** to choose or add a project. The **Folder** button appears once
-a project is selected and lets you choose or add a folder on the selected machine. Cadre defaults
+In the draft, use **Choose project** to choose or add a project. **Choose folder** appears once
+a project is selected and lets you choose or add a folder on the selected machine. Use the **×**
+beside either selection to clear it for this draft. Clearing the project also clears the folder.
+Cadre defaults
 the next new chat to the last project and folder it successfully started in for that workspace
 and machine. Canceling a draft doesn't change that default. The model control uses the same
 provider, model and effort picker as a running chat. Sending starts in the selected

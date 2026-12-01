@@ -363,6 +363,9 @@ export const session = {
      * are projects and the `+` beside it adds one.
      */
     heading: "Projects",
+    projectsMenu: "Projects menu",
+    openProjects: "Open projects list",
+    hideProjectsWithoutLocalFolder: "Hide projects with no local folder",
     /** The `+` beside that title: its tooltip, and the toolbar action's title in the workbench. */
     addProject: "Add project",
     addProjectAria: "add project",
@@ -390,7 +393,6 @@ export const session = {
     /** The project heading's own controls. */
     projectMenuAria: "actions for {{name}}",
     /** The tooltip on that `...`. Shorter than its accessible name, which names the project. */
-    projectMenuTitle: "Project actions",
     /**
      * The card on a session row: what it is about, where it runs, and when it last moved.
      *
@@ -425,6 +427,8 @@ export const session = {
     healthOffline: "offline",
     healthSignIn: "sign in",
     newChatIn: "New chat in {{name}}",
+    noLocalFolder: "No local folder",
+    openProjectFolders: "Folder settings for {{name}}",
     /**
      * Pluralised as a whole sentence, the convention this file's `queue` block explains: a bare
      * count plus a fragment cannot be translated into a language whose plural rules differ.

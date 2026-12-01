@@ -45,7 +45,7 @@ export function useOpenNewChat(): (machineId: string, path?: string, projectKey?
       // press would move a half-written message into another folder behind their back -- the same
       // reason this never resets the text.
       if (state.drafts[machineId] === undefined) {
-        state.setDraft(machineId, { path, projectKey, sourceProjectKey: projectKey });
+        state.setDraft(machineId, { path, projectKey });
       }
       closeWorkspacePage();
       void openDraftPane(machineId, { replace: true });
