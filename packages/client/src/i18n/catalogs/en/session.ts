@@ -427,6 +427,8 @@ export const session = {
     healthOffline: "offline",
     healthSignIn: "sign in",
     newChatIn: "New chat in {{name}}",
+    noLocalFolder: "No local folder",
+    openProjectFolders: "Folder settings for {{name}}",
     /**
      * Pluralised as a whole sentence, the convention this file's `queue` block explains: a bare
      * count plus a fragment cannot be translated into a language whose plural rules differ.

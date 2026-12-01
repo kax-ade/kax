@@ -420,6 +420,8 @@ export const session = {
     healthOffline: "オフライン",
     healthSignIn: "サインイン",
     newChatIn: "{{name}} で新しいチャット",
+    noLocalFolder: "本機未設定",
+    openProjectFolders: "{{name}} のフォルダー設定",
     /**
      * Pluralised as a whole sentence, the convention this file's `queue` block explains: a bare
      * count plus a fragment cannot be translated into a language whose plural rules differ.
