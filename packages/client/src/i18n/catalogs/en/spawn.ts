@@ -75,10 +75,15 @@ export const spawn = {
      * already looking at -- and the disabled Send still names whichever one is missing (D7).
      */
     greeting: "What are we working on?",
-    folderAria: "Folder",
-    projectLabel: "Project",
     chooseProject: "Choose project",
     chooseFolder: "Choose folder",
+    chooseProjectTooltip: "Choose a project for this chat",
+    changeProjectTooltip: "Change the project for this chat",
+    clearProject: "Clear project",
+    chooseFolderTooltip: "Choose a folder for this chat",
+    changeFolderTooltip: "Change the folder for this chat",
+    clearFolder: "Clear folder",
+    changePermissionsTooltip: "Change permissions",
     folderPlaceholder: "Folder",
     /**
      * A machine heading in the folder menu, when that machine is not reachable. `{{machine}}` is its

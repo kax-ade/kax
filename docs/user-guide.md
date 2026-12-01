@@ -2127,8 +2127,10 @@ its tab shows **Close chat** instead of keeping the old composer open.
 **New chat** brings the draft to the front, replacing the workspace page or another New chat tab.
 Unsent drafts do not appear in the session list, even when started from a project.
 
-In the draft, use **Project** to choose or add a project. The **Folder** button appears once
-a project is selected and lets you choose or add a folder on the selected machine. Cadre defaults
+In the draft, use **Choose project** to choose or add a project. **Choose folder** appears once
+a project is selected and lets you choose or add a folder on the selected machine. Use the **×**
+beside either selection to clear it for this draft. Clearing the project also clears the folder.
+Cadre defaults
 the next new chat to the last project and folder it successfully started in for that workspace
 and machine. Canceling a draft doesn't change that default. The model control uses the same
 provider, model and effort picker as a running chat. Sending starts in the selected

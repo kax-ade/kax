@@ -18,6 +18,8 @@ export interface DraftChat {
   path?: string;
   /** The project owning the current folder choice, when selected explicitly. */
   projectKey?: string;
+  /** A clear keeps this draft durable and suppresses defaults until a folder is picked again. */
+  locationCleared?: true;
   effort?: string;
   vendor?: Vendor;
   /** A model id as the vendor names it; `"default"` is the vendor's own convention, not a null. */
@@ -104,25 +106,18 @@ export function putDraft(drafts: DraftMap, machineId: string, patch: Partial<Dra
 /**
  * Whether a draft is a thing that exists, or only a pane someone has open.
  *
- * **The folder is what makes a new chat real.** Until one is chosen the draft cannot be sent, cannot
- * be told apart from every other empty one, and names nothing a reader would come looking for -- so
- * it lives exactly as long as its tab, and closing that tab is the end of it. Choosing a folder is
- * what promotes it: from there it is persisted, it keeps its row under the machine, and it survives
- * being closed, because from there it holds a decision worth losing.
- *
- * Text is deliberately not enough on its own. It would make a stray keystroke durable and leave a
- * row that cannot say where it would run, and the folder is the field the person has to fill in
- * anyway before anything can happen.
+ * An untouched default does not make a draft durable. Choosing a folder does; explicitly clearing
+ * the location also survives closing so it cannot restore the default or discard existing text.
  */
 export function draftIsDurable(draft: DraftChat | undefined): boolean {
-  return draft !== undefined && draft.path !== undefined;
+  return draft !== undefined && (draft.path !== undefined || draft.locationCleared === true);
 }
 
 /**
  * The drafts worth writing to the settings document. See {@link draftIsDurable}.
  *
  * Filtered at the persistence boundary rather than at the write, so an in-flight draft is a normal
- * store entry for as long as its pane is open -- the pane, its row and the mint effect all read
+ * store entry for as long as its pane is open -- the composer and its mint effect read
  * `drafts[machineId]` and none of them should have to know about this.
  */
 export function durableDrafts(drafts: DraftMap): DraftMap {
@@ -211,6 +206,7 @@ export function loadDrafts(value: unknown): DraftMap {
     if (typeof candidate.model === "string") draft.model = candidate.model;
     if (typeof candidate.runIn === "string") draft.runIn = candidate.runIn;
     if (typeof candidate.projectKey === "string") draft.projectKey = candidate.projectKey;
+    if (candidate.locationCleared === true) draft.locationCleared = true;
     if (typeof candidate.effort === "string") draft.effort = candidate.effort;
     // Kept whole, however long (#438). A build whose cap was larger -- or smaller, and since grown --
     // wrote what it wrote, and slicing here would make *this* launch the one that lost the tail, one

@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { Check, ChevronUp, Folder, FolderKanban, FolderOpen, Plus } from "lucide-react";
+import { useRef, type ReactNode } from "react";
+import { Check, Folder, FolderKanban, FolderOpen, Plus, X } from "lucide-react";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { COMPOSER_PILL, COMPOSER_PILL_ICON } from "../composer-chrome.js";
@@ -7,6 +7,8 @@ import { normalizePath } from "../machine-overview.js";
 import type { SpawnPathOption } from "../session-list.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover.js";
 import { selectTriggerVariants } from "../ui/select.js";
+import { Tooltip } from "../ui/tooltip.js";
+import { FOCUS_RING } from "../ui/focus.js";
 
 export interface DraftFolderGroup {
   key: string;
@@ -19,8 +21,11 @@ export type DraftLocationMenu = "project" | "folder";
 
 const ROW = "flex w-full min-w-0 items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs hover:bg-accent focus-visible:bg-accent disabled:opacity-50";
 
-function LocationMenu({ label, heading, value, icon, open, onOpenChange, disabled, className, children }: {
-  label: string;
+function LocationMenu({ kind, tooltip, clearLabel, onClear, heading, value, icon, open, onOpenChange, disabled, className, children }: {
+  kind: DraftLocationMenu;
+  tooltip: string;
+  clearLabel: string;
+  onClear: () => void;
   heading: string;
   value: string | undefined;
   icon: typeof Folder;
@@ -31,14 +36,32 @@ function LocationMenu({ label, heading, value, icon, open, onOpenChange, disable
   children: ReactNode;
 }) {
   const Icon = icon;
+  const trigger = useRef<HTMLButtonElement>(null);
   return (
     <Popover open={open && !disabled} onOpenChange={onOpenChange}>
-      <PopoverTrigger aria-label={label} disabled={disabled}
-        className={cn(selectTriggerVariants(), COMPOSER_PILL, "min-w-0 max-w-full", className)} title={value}>
-        <Icon className={COMPOSER_PILL_ICON} aria-hidden />
-        <span className="truncate">{value ?? label}</span>
-        <ChevronUp className="size-4 shrink-0 opacity-50" aria-hidden />
-      </PopoverTrigger>
+      <div className={cn("flex min-w-0 max-w-full items-center", className)}>
+        <Tooltip label={tooltip} anchorClassName="min-w-0">
+          <PopoverTrigger ref={trigger} data-testid={`draft-${kind}-picker`} disabled={disabled}
+            className={cn(selectTriggerVariants(), COMPOSER_PILL, "min-w-0 max-w-full", value === undefined && "text-muted-foreground")}>
+            <Icon className={COMPOSER_PILL_ICON} aria-hidden />
+            <span className="min-w-0 truncate">{value ?? heading}</span>
+          </PopoverTrigger>
+        </Tooltip>
+        {value === undefined ? null : (
+          <Tooltip label={clearLabel}>
+            <button type="button" disabled={disabled}
+              className={cn("flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50", FOCUS_RING)}
+              onClick={() => {
+                onOpenChange(false);
+                onClear();
+                trigger.current?.focus();
+              }}>
+              <X className="size-3.5" aria-hidden />
+              <span className="sr-only">{clearLabel}</span>
+            </button>
+          </Tooltip>
+        )}
+      </div>
       <PopoverContent side="top" align="start" sideOffset={8} aria-label={heading}
         onOpenAutoFocus={(event) => {
           const current = event.currentTarget instanceof HTMLElement
@@ -56,7 +79,7 @@ function LocationMenu({ label, heading, value, icon, open, onOpenChange, disable
   );
 }
 
-export function DraftFolderPicker({ groups, project, folder, disabled, online, menu, onMenu, onPickProject, onPickFolder, onAddProject, onAddFolder }: {
+export function DraftFolderPicker({ groups, project, folder, disabled, online, menu, onMenu, onPickProject, onPickFolder, onClearProject, onClearFolder, onAddProject, onAddFolder }: {
   groups: readonly DraftFolderGroup[];
   project: DraftFolderGroup | undefined;
   folder: SpawnPathOption | undefined;
@@ -66,6 +89,8 @@ export function DraftFolderPicker({ groups, project, folder, disabled, online, m
   onMenu: (menu: DraftLocationMenu | undefined) => void;
   onPickProject: (projectKey: string) => void;
   onPickFolder: (projectKey: string, path: string) => void;
+  onClearProject: () => void;
+  onClearFolder: () => void;
   onAddProject: (() => void) | undefined;
   onAddFolder: (projectKey: string) => void;
 }) {
@@ -79,7 +104,9 @@ export function DraftFolderPicker({ groups, project, folder, disabled, online, m
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      <LocationMenu label={t("spawn.draft.projectLabel")} heading={chooseProject} value={project?.name} icon={FolderKanban}
+      <LocationMenu kind="project" heading={chooseProject} value={project?.name} icon={FolderKanban}
+        tooltip={t(project ? "spawn.draft.changeProjectTooltip" : "spawn.draft.chooseProjectTooltip")}
+        clearLabel={t("spawn.draft.clearProject")} onClear={onClearProject}
         open={menu === "project"} onOpenChange={(open) => toggle("project", open)} disabled={disabled} className="sm:max-w-48">
         <div className="scrollbar-monaco max-h-64 overflow-y-auto">
           {groups.map((group) => {
@@ -102,7 +129,9 @@ export function DraftFolderPicker({ groups, project, folder, disabled, online, m
         )}
       </LocationMenu>
       {project === undefined ? null : (
-        <LocationMenu label={t("spawn.draft.folderAria")} heading={chooseFolder} value={folder?.path} icon={FolderOpen}
+        <LocationMenu kind="folder" heading={chooseFolder} value={folder?.path} icon={FolderOpen}
+          tooltip={t(folder ? "spawn.draft.changeFolderTooltip" : "spawn.draft.chooseFolderTooltip")}
+          clearLabel={t("spawn.draft.clearFolder")} onClear={onClearFolder}
           open={menu === "folder"} onOpenChange={(open) => toggle("folder", open)} disabled={disabled} className="sm:max-w-96">
           <div className="scrollbar-monaco max-h-64 overflow-y-auto">
             {project.folders.map((option) => {
