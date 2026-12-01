@@ -8,7 +8,7 @@ if (!output || process.argv.length !== 3) {
 }
 
 const master = readFileSync(new URL("../src-tauri/app-icon.svg", import.meta.url), "utf8");
-const gear = master.match(/<path id="cadre-main-gear" d="([^"]+)"/)?.[1];
+const gear = master.match(/<clipPath id="cadre-gear-boundary">\s*<path d="([^"]+)"/)?.[1];
 if (!gear) throw new Error("The packaging master is missing the Gear Zero path");
 
 const teeth = 24;
