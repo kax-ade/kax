@@ -249,7 +249,7 @@ impl RelayProjectHost {
         }
     }
 
-    fn role_for(&self, caller: &Caller) -> Option<Role> {
+    pub(crate) fn role_for(&self, caller: &Caller) -> Option<Role> {
         if !is_relay_connection(caller.connection_id()) {
             return Some(Role::Owner);
         }

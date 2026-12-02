@@ -86,6 +86,15 @@ describe("createRelayWsSocket", () => {
     expect(relay.connections.at(-1)!.token).toBe("tok-1");
   });
 
+  it("reports the exact rejected token before trying another connection", async () => {
+    const rejected = vi.fn();
+    await connected({ onUnauthorized: rejected });
+    relay.connections.at(-1)!.close(4401, "unauthorized");
+    await vi.waitFor(() => expect(relay.connections.at(-1)!.token).toBe("tok-2"));
+    expect(rejected).toHaveBeenCalledTimes(1);
+    expect(rejected).toHaveBeenCalledWith("tok-1");
+  });
+
   it("delivers a relay event under its envelope type", async () => {
     const socket = await connected();
     const seen: unknown[] = [];

@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { SessionEventMsg, SessionRoundSummaryMsg, SessionRoundsResultMsg } from "@cadre/protocol";
 import type { Controller } from "../../store/controller.js";
 import type { CachedTranscript } from "../../store/relaySnapshot.js";
+import { AppProvider } from "../../react/context.js";
+import { createSessionStore } from "../../store/store.js";
+import { createElement, type ReactNode } from "react";
 import { ROUND_PREVIEW_WINDOW, roundPreviewEvents, useRoundHistory } from "./roundHistory.js";
 
 const ts = "2026-10-01T10:00:00.000Z";
@@ -27,6 +30,72 @@ function harness(count = 40) {
 }
 
 describe("round history loading", () => {
+  it("renders a bounded Codex preview before the canonical index and disables detail in that preview", async () => {
+    const { controller, rounds, read } = harness(4);
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s", change: "created",
+      summary: { sessionId: "s", machineId: "local", vendor: "codex", cwd: "/repo",
+        name: "conversation", status: "running", startedAt: ts, lastSeq: 0, state: "alive" } });
+    controller.readOpeningRounds = vi.fn(async () => result(rounds.slice(-1)));
+    let finish!: (page: SessionRoundsResultMsg) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []), {
+      wrapper: ({ children }: { children: ReactNode }) => createElement(AppProvider, { value: { controller, store }, children }),
+    });
+    await waitFor(() => expect(hook.current?.cached).toBe(true));
+    expect(hook.current?.rounds.map(({ key }) => key)).toEqual(["round-3"]);
+    act(() => hook.current!.expand("round-3"));
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => finish(result(rounds)));
+    expect(hook.current?.cached).toBe(false);
+    expect(hook.current?.rounds).toHaveLength(4);
+  });
+
+  it("draws the latest rounds before older pages arrive and keeps the viewport stable", async () => {
+    const { controller, rounds, read } = harness(24);
+    const recent = rounds.slice(-ROUND_PREVIEW_WINDOW);
+    let resolveOlder!: (page: SessionRoundsResultMsg) => void;
+    read.mockResolvedValueOnce({ ...result(recent), hasMore: true, cursor: "recent:12:s" });
+    read.mockImplementationOnce(() => new Promise((resolve) => { resolveOlder = resolve; }));
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []));
+    await waitFor(() => expect(hook.current?.initialLoading).toBe(false));
+    expect(read.mock.calls.map((call) => call[2])).toEqual(["recent:", "recent:12:s"]);
+    expect(hook.current?.rounds.map(({ key }) => key)).toEqual(recent.map(({ id }) => id));
+    const firstEvents = hook.current?.events;
+    act(() => hook.current?.reveal(0));
+    await act(async () => resolveOlder(result(rounds.slice(0, -ROUND_PREVIEW_WINDOW))));
+    expect(hook.current?.rounds.map(({ key }) => key)).toEqual(rounds.map(({ id }) => id));
+    expect(hook.current?.events).toEqual(firstEvents);
+  });
+
+  it("falls back to the chronological request on an older daemon", async () => {
+    const { controller, read } = harness(3);
+    read.mockRejectedValueOnce(new Error("session.rounds failed: invalid round index cursor"));
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []));
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(3));
+    expect(read.mock.calls.map((call) => call[2])).toEqual(["recent:", undefined]);
+  });
+
+  it("keeps the newest rounds visible when an older page times out", async () => {
+    const { controller, rounds, read } = harness(24);
+    const recent = rounds.slice(-ROUND_PREVIEW_WINDOW);
+    const first = { ...result(recent), hasMore: true, cursor: "recent:12:s" };
+    read.mockResolvedValueOnce(first);
+    read.mockRejectedValueOnce(new Error("session.rounds s timeout"));
+    const newer = [...rounds.slice(-(ROUND_PREVIEW_WINDOW - 1)), summary(24)];
+    let resolveOlder!: (page: SessionRoundsResultMsg) => void;
+    read.mockResolvedValueOnce({ ...first, rounds: newer, cursor: "recent:13:s" });
+    read.mockImplementationOnce(() => new Promise((resolve) => { resolveOlder = resolve; }));
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    expect(hook.current?.initialLoading).toBe(false);
+    expect(hook.current?.rounds).toHaveLength(ROUND_PREVIEW_WINDOW);
+    await waitFor(() => expect(hook.current?.rounds.at(-1)?.key).toBe("round-24"), { timeout: 2_500 });
+    expect(hook.current?.rounds).toHaveLength(ROUND_PREVIEW_WINDOW);
+    await act(async () => resolveOlder(result(rounds.slice(0, 13))));
+    expect(hook.current?.rounds).toHaveLength(25);
+  });
+
   it("preserves messages received before a delayed cache read completes", () => {
     const { controller, rounds, read } = harness(1);
     read.mockImplementation(() => new Promise(() => {}));

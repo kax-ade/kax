@@ -186,8 +186,10 @@ export type RelaySocketFactory = (url: string, getToken: () => Promise<string>) 
 export interface RelayWsSocketOptions {
   /** The relay's HTTP origin, e.g. `https://relay.example`. The scheme and path are derived. */
   relayUrl: string;
-  /** Runs once per connection attempt, so a reconnect never re-presents an expired token. */
+  /** Supplies a valid token for this attempt; can reuse one until near expiry. */
   getToken: () => Promise<string>;
+  /** Invalidate only the credential presented on a socket that the relay refused with 4401. */
+  onUnauthorized?: (token: string) => void;
   /**
    * Answers §3.1's proof-of-possession challenge, for a **machine** principal only.
    *
@@ -581,7 +583,7 @@ class RelayWsSocket implements RelaySocket {
       // Deliberately empty. Every WebSocket error is followed by a close, and `onclose` is where
       // one reason is produced — reacting here as well would double every retry.
     };
-    socket.onclose = (event) => this.onSocketClosed(generation, event.code, event.reason);
+    socket.onclose = (event) => this.onSocketClosed(generation, event.code, event.reason, token);
   }
 
   private onMessage(generation: number, raw: string): void {
@@ -714,7 +716,7 @@ class RelayWsSocket implements RelaySocket {
     this.scheduleRetry();
   }
 
-  private onSocketClosed(generation: number, code: number, reason: string): void {
+  private onSocketClosed(generation: number, code: number, reason: string, token?: string): void {
     if (generation !== this.generation) return;
     const wasReady = this.ready;
     this.ready = false;
@@ -737,6 +739,7 @@ class RelayWsSocket implements RelaySocket {
     } else if (code === RELAY_WS_CLOSE.PROTOCOL) {
       this.log(`[cadre:relay-ws] the relay refused this connection as a protocol violation (4400${reason ? `: ${reason}` : ""}).`);
     } else if (code === RELAY_WS_CLOSE.UNAUTHORIZED) {
+      if (token !== undefined) this.options.onUnauthorized?.(token);
       this.log(`[cadre:relay-ws] the relay refused this connection's token (4401). Retrying with a freshly minted one.`);
     } else if (code === RELAY_WS_CLOSE.PROOF_FAILED) {
       // Terminal by the *code*, which is the one place this client classifies a close that way.

@@ -9,6 +9,7 @@ import { mergeRoundReviewEvents } from "./roundReview.js";
 export const ROUND_PREVIEW_WINDOW = 12;
 const EMPTY_EVENTS: readonly SessionEventMsg[] = [];
 const FORWARD_DETAIL_CURSOR = "forward:";
+const RECENT_INDEX_CURSOR = "recent:";
 type Detail = { events: readonly SessionEventMsg[] };
 
 export interface RoundHistoryState {
@@ -139,14 +140,25 @@ function replaySeam(round: SessionRoundSummaryMsg, sessionId: string, live: read
 }
 
 /** The rail uses the whole index; the renderer receives only a bounded group of round previews. */
-export function useRoundHistory(sessionId: string, controller: Controller, live: readonly SessionEventMsg[], cached?: CachedTranscript): RoundHistoryState | undefined {
+export function useRoundHistory(
+  sessionId: string,
+  controller: Controller,
+  live: readonly SessionEventMsg[],
+  cached?: CachedTranscript,
+  openAttempt = 0,
+  onEmptyIndex?: () => void,
+): RoundHistoryState | undefined {
   const store = useOptionalStoreApi();
   const contextId = useOptionalSessionState((state) => state.active.contextId, undefined);
   const scope = roundHistoryViewKey(contextId ?? "", sessionId);
   const readRounds = controller.readSessionRounds;
+  const readOpening = controller.readOpeningRounds;
+  const vendor = useOptionalSessionState((state) => state.sessions.get(sessionId)?.vendor, undefined);
+  const cachedIndex = cached?.rounds !== undefined;
   const [index, setIndex] = useState<{ scope: string; rounds: readonly SessionRoundSummaryMsg[]; watermark: number }>();
+  const [openingIndex, setOpeningIndex] = useState<typeof index>();
   const [fallback, setFallback] = useState<string>();
-  const [start, setStart] = useState<number>();
+  const [start, setStart] = useState<string>();
   const [details, setDetails] = useState<ReadonlyMap<string, Detail>>(new Map());
   const [loading, setLoading] = useState<ReadonlySet<string>>(new Set());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(new Map());
@@ -166,6 +178,7 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
   useEffect(() => {
     generation.current += 1;
     setIndex(undefined);
+    setOpeningIndex(undefined);
     setFallback(undefined);
     setStart(undefined);
     setDetails(new Map());
@@ -174,7 +187,7 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     pending.current.clear();
     versions.current.clear();
     return () => { generation.current += 1; };
-  }, [scope, controller]);
+  }, [scope, controller, openAttempt]);
 
   useEffect(() => {
     if (readRounds === undefined) return;
@@ -184,6 +197,9 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     let disabled = false;
     let needsRefresh = false;
     let loadedRevision = revisionRef.current;
+    let displayed = false;
+    let backfilling = false;
+    let openingProbeSent = false;
     /**
      * When a failed index read may be tried again, and the interval between tries after each
      * failure in a row.
@@ -204,39 +220,86 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
       loadedRevision = revisionRef.current;
       const watermark = liveRef.current.at(-1)?.seq ?? -1;
       try {
-        const rounds: SessionRoundSummaryMsg[] = [];
-        let cursor: string | undefined;
-        do {
-          const page = await read(sessionId, undefined, cursor);
-          if (cancelled) return;
-          if (page.error !== undefined) throw new Error(page.error);
-          rounds.push(...page.rounds);
-          if (rounds.length > 100_000) throw new Error("round index exceeds the client limit");
-          if (page.hasMore && (page.cursor === undefined || page.cursor === cursor)) throw new Error("round index did not advance");
-          cursor = page.hasMore ? page.cursor : undefined;
-        } while (cursor !== undefined);
-        if (pending.current.size > 0) { needsRefresh = true; return; }
-        retryAt = 0;
-        retryDelay = 1_000;
-        if (rounds.length > 0) {
+        let cursor: string | undefined = RECENT_INDEX_CURSOR;
+        let count = 0;
+        let shownThisRead = false;
+        const pages: SessionRoundSummaryMsg[][] = [];
+        const visited = new Set<string>();
+        const publish = (rounds: SessionRoundSummaryMsg[]) => {
           const previous = versions.current;
-          versions.current = new Map(rounds.map((round) => [round.id, JSON.stringify(round)]));
+          const nextVersions = new Map(rounds.map((round) => [round.id, JSON.stringify(round)]));
+          versions.current = nextVersions;
           setIndex({ scope, rounds, watermark });
           setDetails((cache) => {
             const next = new Map(cache);
-            for (const id of next.keys()) if (previous.get(id) !== versions.current.get(id)) next.delete(id);
-            return next;
+            for (const id of next.keys()) if (previous.get(id) !== nextVersions.get(id)) next.delete(id);
+            return next.size === cache.size ? cache : next;
           });
+          displayed = true;
+        };
+        // The real controller rejects error replies; older adapters can return them directly.
+        async function readPage(cursor: string | undefined, fastOpen = false) {
+          const page = await (fastOpen ? read(sessionId, undefined, cursor, true) : read(sessionId, undefined, cursor));
+          if (page.error !== undefined) throw new Error(page.error);
+          return page;
+        }
+        let first: SessionRoundsResultMsg;
+        try {
+          // Retry a lost first page quickly once; a genuinely slow daemon still gets the regular deadline.
+          const probe = !openingProbeSent;
+          openingProbeSent = true;
+          first = await readPage(cursor, probe);
+        } catch (error) {
+          if (cancelled || !/\binvalid round index cursor\b/i.test(String(error))) throw error;
+          cursor = undefined;
+          first = await readPage(cursor);
+        }
+        const backwards = first.cursor?.startsWith(RECENT_INDEX_CURSOR) === true;
+        let page = first;
+        for (;;) {
+          if (cancelled) return;
+          pages.push(page.rounds);
+          count += page.rounds.length;
+          if (count > 100_000) throw new Error("round index exceeds the client limit");
+          if (page.hasMore && (page.cursor === undefined || page.cursor === cursor || visited.has(page.cursor))) {
+            throw new Error("round index did not advance");
+          }
+          if (backwards && pages.length === 1 && (!displayed || backfilling) && page.hasMore && page.rounds.length > 0) {
+            publish(page.rounds);
+            shownThisRead = true;
+            backfilling = true;
+          }
+          if (!page.hasMore || page.cursor === undefined) break;
+          cursor = page.cursor;
+          visited.add(cursor);
+          page = await readPage(cursor);
+        }
+        // An older page only adds rounds before the opening page; its details can keep loading.
+        if (pending.current.size > 0 && !shownThisRead) { needsRefresh = true; return; }
+        retryAt = 0;
+        retryDelay = 1_000;
+        backfilling = false;
+        if (count > 0) {
+          publish((backwards ? pages.reverse() : pages).flat());
         } else {
+          displayed = false;
           versions.current.clear();
           setIndex(undefined);
+          setOpeningIndex(undefined);
           setFallback(scope);
+          onEmptyIndex?.();
         }
       } catch (error) {
         if (!cancelled) {
-          versions.current.clear();
-          setIndex(undefined);
-          setFallback(scope);
+          // Backfill failure does not turn a successfully opened conversation into a spinner.
+          // A refresh refusal still retires the old index, as before.
+          if (!(backfilling && /timeout|timed out|connection|disconnect/i.test(String(error)))) {
+            displayed = false;
+            backfilling = false;
+            versions.current.clear();
+            setIndex(undefined);
+            setFallback(scope);
+          }
           // A failure the connection caused is retried, not remembered. The pane was open when the
           // socket went - a daemon restart is the ordinary case - and latching `disabled` here left
           // the round index off for the life of the pane, so the reader kept the plain window and a
@@ -252,10 +315,34 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
         busy = false;
       }
     }
-    void load();
+    // Give the bounded reply a head start without making compatibility or a lost packet
+    // block the canonical read. The provisional view never supplies detail or branch IDs.
+    let previewHeadStart: ReturnType<typeof setTimeout> | undefined;
+    if (vendor === "codex" && readOpening !== undefined && !cachedIndex) {
+      previewHeadStart = setTimeout(() => {
+        previewHeadStart = undefined;
+        void load();
+      }, 100);
+      const watermark = liveRef.current.at(-1)?.seq ?? -1;
+      void readOpening.call(controller, sessionId).then((page) => {
+        if (!cancelled && !displayed && page.error === undefined && page.rounds.length > 0) {
+          setOpeningIndex({ scope, rounds: page.rounds, watermark });
+        }
+      }).catch(() => {
+        // Older engines do not implement the preview cursor. The full index still opens.
+      }).finally(() => {
+        if (!cancelled && previewHeadStart !== undefined) {
+          clearTimeout(previewHeadStart);
+          previewHeadStart = undefined;
+          void load();
+        }
+      });
+    } else {
+      void load();
+    }
     const timer = setInterval(() => { if (needsRefresh || loadedRevision !== revisionRef.current) void load(); }, 500);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [sessionId, scope, controller, readRounds]);
+    return () => { cancelled = true; clearInterval(timer); clearTimeout(previewHeadStart); };
+  }, [sessionId, scope, controller, readRounds, readOpening, vendor, cachedIndex, openAttempt, onEmptyIndex]);
 
   /** Fetch every page before replacing the preview, so the reader never sees an incomplete round. */
   const readDetails = useCallback((id: string) => {
@@ -317,11 +404,13 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     initialReplay.current = { scope, controller, watermark: live.at(-1)?.seq ?? -1 };
   }
   const initialWatermark = initialReplay.current.watermark;
-  const current = useMemo(() => fresh ?? (cached?.rounds === undefined ? undefined : {
+  const current = useMemo(() => fresh ?? (cached?.rounds === undefined ? (openingIndex?.scope === scope ? openingIndex : undefined) : {
     scope, rounds: cached.rounds, watermark: initialWatermark,
-  }), [fresh, cached, scope, initialWatermark]);
+  }), [fresh, cached, openingIndex, scope, initialWatermark]);
   const showingCache = fresh === undefined && current !== undefined;
-  const begin = Math.min(start ?? Math.max(0, (current?.rounds.length ?? 0) - ROUND_PREVIEW_WINDOW), Math.max(0, (current?.rounds.length ?? 0) - 1));
+  const showingOpening = showingCache && current === openingIndex;
+  const pinned = start === undefined ? -1 : current?.rounds.findIndex(({ id }) => id === start) ?? -1;
+  const begin = pinned < 0 ? Math.max(0, (current?.rounds.length ?? 0) - ROUND_PREVIEW_WINDOW) : pinned;
   const visibleIds = current?.rounds.slice(begin, begin + ROUND_PREVIEW_WINDOW).map((round) => round.id).join("\n");
   visible.current = new Set(visibleIds?.split("\n") ?? []);
   useEffect(() => {
@@ -347,7 +436,8 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     const replayPreviews = [...historyEvents, ...visible.flatMap((round) => roundPreviewEvents(round, sessionId))];
     const events = [...historyEvents];
     let liveEvents: readonly SessionEventMsg[] = EMPTY_EVENTS;
-    if (showingCache && current !== undefined) {
+    // Reconcile the attach ring against the canonical index, not the presentation-only suffix.
+    if (!showingOpening && showingCache && current !== undefined) {
       // The initial replay belongs to the old run. Keep genuine updates received after this copy.
       const boundary = current.rounds.at(-1)?.endedAt;
       liveEvents = live.filter((event) => event.seq > current.watermark &&
@@ -355,7 +445,7 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
         !(event.event.kind === "status" && (event.event.data as { phase?: string } | undefined)?.phase === "informational") &&
         !replayPreviews.some((preview) => duplicatesPreview(event, preview)));
       events.push(...liveEvents);
-    } else if (current !== undefined && visible.at(-1)?.id === current.rounds.at(-1)?.id) {
+    } else if (!showingOpening && current !== undefined && visible.at(-1)?.id === current.rounds.at(-1)?.id) {
       const boundary = current.rounds.at(-1)!.endedAt;
       const latest = current.rounds.at(-1)!;
       const seam = replaySeam(latest, sessionId, live, current.watermark);
@@ -375,12 +465,12 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
       loaded: new Set(details.keys()),
       expand: showingCache ? () => {} : expand, retry: showingCache ? () => {} : retry,
       hasLater: begin + ROUND_PREVIEW_WINDOW < rounds.length,
-      advance: () => { if (!showingCache) setStart(Math.min(Math.max(0, rounds.length - ROUND_PREVIEW_WINDOW), begin + ROUND_PREVIEW_WINDOW / 2)); },
-      reveal: (position: number) => { if (!showingCache) setStart(Math.max(0, Math.min(position, rounds.length - ROUND_PREVIEW_WINDOW))); },
+      advance: () => { if (!showingCache) setStart(rounds[Math.min(Math.max(0, rounds.length - ROUND_PREVIEW_WINDOW), begin + ROUND_PREVIEW_WINDOW / 2)]?.key); },
+      reveal: (position: number) => { if (!showingCache) setStart(rounds[Math.max(0, Math.min(position, rounds.length - ROUND_PREVIEW_WINDOW))]?.key); },
       followLatest: () => setStart(undefined),
-      extend: () => { if (!showingCache) setStart(Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)); },
+      extend: () => { if (!showingCache) setStart(rounds[Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)]?.key); },
     };
-  }, [current, showingCache, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry]);
+  }, [current, showingCache, showingOpening, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry]);
   useEffect(() => {
     if (fresh === undefined || contextId === undefined) return;
     // A reply received during the request is not represented by this index yet.

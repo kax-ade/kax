@@ -183,6 +183,7 @@ pub mod device_cert;
 pub mod forwarder;
 pub mod grants;
 pub mod host;
+mod loopback_peer;
 pub mod multi_machine;
 pub mod peer;
 pub mod relay_transport;

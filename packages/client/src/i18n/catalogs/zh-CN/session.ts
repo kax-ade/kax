@@ -711,6 +711,8 @@ export const session = {
     composedAutomatically: "自动生成",
     thinking: "思考过程",
     loading: "正在加载该会话……",
+    openDelayed: "会话历史加载时间超出预期。",
+    retryOpen: "重试",
     toolOk: "已完成",
     toolFailed: "已失败",
     toolRunning: "执行中",

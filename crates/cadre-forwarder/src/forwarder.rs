@@ -58,9 +58,9 @@ use cadre_transport::{
     PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION,
 };
 use cadre_webrtc::chunking::{
-    chunk_binary_frame, exceeds_message_limit, frame_may_exceed, is_transport_chunk,
-    BinaryChunkReassembler, ChunkOptions, ChunkReassemblerLimits, SealedFrameShape,
-    MAX_DATACHANNEL_MESSAGE_BYTES,
+    chunk_binary_frame, chunk_text_frame, exceeds_message_limit, frame_may_exceed,
+    is_transport_chunk, BinaryChunkReassembler, ChunkOptions, ChunkReassemblerLimits,
+    SealedFrameShape, MAX_DATACHANNEL_MESSAGE_BYTES,
 };
 use cadre_webrtc::data_path::{WebRtcDataPath, WebRtcDataPathOptions};
 use cadre_webrtc::types::{PeerFactory, PeerRole, SignalingChannel};
@@ -582,6 +582,11 @@ struct Inner {
     /// one, because [`RelayForwarder::send_event`] reads this map from inside the daemon's own
     /// broadcast where nothing may await — the same reason every other lock here is a `std` one.
     channels: Mutex<HashMap<String, OutboundChannel>>,
+    loopback_offers: Arc<tokio::sync::Semaphore>,
+    relay_up: AtomicBool,
+    loopback_epoch: tokio::sync::watch::Sender<u64>,
+    peer_sessions: Mutex<HashMap<String, HashMap<String, bool>>>,
+    relay_audiences: Mutex<HashMap<String, RelayAudience>>,
     /// 4b: the signal bus per user, so an `ice`/`answer` arriving after the offer reaches the path
     /// that is answering it. `forwarder.ts`'s `signalBuses`.
     signal_buses: Mutex<HashMap<String, Arc<RelaySignaling>>>,
@@ -687,6 +692,11 @@ impl RelayForwarder {
                 client: Mutex::new(None),
                 events: Mutex::new(None),
                 channels: Mutex::new(HashMap::new()),
+                loopback_offers: Arc::new(tokio::sync::Semaphore::new(8)),
+                relay_up: AtomicBool::new(false),
+                loopback_epoch: tokio::sync::watch::channel(0).0,
+                peer_sessions: Mutex::new(HashMap::new()),
+                relay_audiences: Mutex::new(HashMap::new()),
                 signal_buses: Mutex::new(HashMap::new()),
                 peer_factory: options.peer_factory,
                 relay_only: options.relay_only,
@@ -768,6 +778,9 @@ impl RelayForwarder {
                 .await
                 .map_err(|err| ForwarderError::Connect(format!("{err:?}")))?;
         *self.inner.client.lock().expect("client mutex poisoned") = Some(client);
+        self.inner
+            .relay_up
+            .store(self.relay_refresh_error().is_none(), Ordering::Release);
 
         // **Before the announcement, and this is the line issue #177 was the absence of.** From here
         // every broadcast the daemon makes — the `status: spawned` a cross-machine `cadre spawn` is
@@ -826,6 +839,8 @@ impl RelayForwarder {
     /// left to deliver them on. `forwarder.ts` does exactly this (`for (const path of
     /// this.dataPaths.values()) path.close()`, then `socket.disconnect()`).
     pub async fn stop(&self) {
+        self.inner.relay_up.store(false, Ordering::Release);
+        self.inner.loopback_epoch.send_modify(|epoch| *epoch += 1);
         // Before anything is torn down, so a grantee poll in flight sees it on its next tick.
         self.inner.uplink_finished.store(true, Ordering::SeqCst);
         // First, so the daemon stops broadcasting into a forwarder whose client is about to be
@@ -967,7 +982,97 @@ impl RelayForwarder {
         let Ok(frame) = serde_json::from_str::<RelayFrame>(wire) else {
             return;
         };
-        self.dispatch_frame(&frame, Some(user_id)).await;
+        self.dispatch_frame(&frame, Some(user_id), false, false)
+            .await;
+    }
+
+    pub(crate) async fn dispatch_loopback_frame(&self, user: &str, wire: &str) {
+        if let Ok(frame) = serde_json::from_str::<RelayFrame>(wire) {
+            self.dispatch_frame(&frame, Some(user), false, true).await;
+        }
+    }
+
+    pub(crate) fn loopback_admitted(&self, user: &str) -> bool {
+        self.inner.relay_up.load(Ordering::Acquire)
+            && self.client().is_some()
+            && self
+                .inner
+                .grantees
+                .lock()
+                .expect("grantees mutex poisoned")
+                .holds(user)
+            && !self.is_revoked(user)
+    }
+
+    pub(crate) fn attach_loopback_channel(
+        &self,
+        user: &str,
+        channel: Arc<dyn PeerChannel>,
+    ) -> bool {
+        if !self.loopback_admitted(user) {
+            return false;
+        }
+        self.attach_channel(user, channel);
+        true
+    }
+
+    fn offer_loopback<'a>(
+        &'a self,
+        user: &'a str,
+        header: &'a BinaryFrameHeader,
+    ) -> crate::host::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if !self.loopback_admitted(user) || header.request_id.len() != 36 {
+                return;
+            }
+            let Ok(permit) = Arc::clone(&self.inner.loopback_offers).try_acquire_owned() else {
+                return;
+            };
+            let Ok(listener) = crate::loopback_peer::listen().await else {
+                return;
+            };
+            let Ok(address) = listener.local_addr() else {
+                return;
+            };
+            let secret = cadre_crypto::generate_symmetric_key();
+            let Ok(payload) = serde_json::to_vec(&serde_json::json!({
+                "port": address.port(), "secret": secret,
+            })) else {
+                return;
+            };
+            let reply = to_binary_envelope(
+                BinaryFrameHeader {
+                    r#type: crate::loopback_peer::RESULT.into(),
+                    machine_id: Some(self.inner.machine_id.clone()),
+                    ..header.clone()
+                },
+                &payload,
+            );
+            let Ok(body) = serde_json::to_string(&reply) else {
+                return;
+            };
+            let Ok(sealed) = secretbox_seal(&body, &self.machine_key()) else {
+                return;
+            };
+            // Admission stays on the relay socket that proved the identity. It must not race onto
+            // another device's existing data channel for this same account.
+            self.send_on_floor(&RelayFrame {
+                r#type: RelayFrame::TYPE.into(),
+                ciphertext: sealed.ciphertext,
+                nonce: sealed.nonce,
+                scope: FrameScope::Machine,
+                machine_id: self.inner.machine_id.clone(),
+                session_id: None,
+                sender_user_id: None,
+                target_user_id: Some(user.to_owned()),
+            });
+            let forwarder = self.clone();
+            let user = user.to_owned();
+            let epoch = self.inner.loopback_epoch.subscribe();
+            tokio::spawn(async move {
+                crate::loopback_peer::serve(listener, forwarder, user, secret, permit, epoch).await;
+            });
+        })
     }
 
     /// Republish a session's key to the machine's *current* grantees.
@@ -1094,7 +1199,50 @@ impl RelayForwarder {
             // Falls through deliberately, unlike presence: the relay does not merge these, so the
             // sealed frame below is still what carries the count to a client already in the session.
         }
-        self.send_event(&value, None);
+        let mut needs_room = true;
+        if let DaemonEvent::SessionEvent(event) = event {
+            let mut users = self
+                .inner
+                .peer_sessions
+                .lock()
+                .expect("peer sessions mutex poisoned")
+                .get(&event.session_id)
+                .map(|watchers| {
+                    watchers
+                        .iter()
+                        .filter(|(_, direct)| **direct)
+                        .map(|(user, _)| user.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            users.retain(|user| {
+                !self.is_revoked(user) && self.channel_for(user).is_some_and(|ch| ch.is_open())
+            });
+            // A per-user channel can replace another device's peer. Never suppress the room
+            // unless the relay confirms exactly one connection per opted-in account. A newer
+            // viewer's attach carries a replay, including events sent while its join was in flight.
+            needs_room = !self
+                .inner
+                .relay_audiences
+                .lock()
+                .expect("relay audience mutex poisoned")
+                .get(&event.session_id)
+                .is_some_and(|audience| {
+                    !users.is_empty()
+                        && audience.viewers.len() == users.len()
+                        && users
+                            .iter()
+                            .all(|user| audience.viewers.get(user) == Some(&1))
+                });
+            for user in users {
+                self.send_event(&value, Some(&user));
+            }
+        }
+        // Legacy and disconnected peers still use the room. Session events carry a sequence
+        // number, so the same event arriving on both paths is safe to deduplicate at the client.
+        if needs_room {
+            self.send_event(&value, None);
+        }
         // **Last, and the order is load-bearing.** Everything above it is what the client that
         // adopts this session needs to have *already* received, and the uplink socket is a queue
         // the relay drains in order:
@@ -1146,6 +1294,9 @@ impl RelayForwarder {
                     // down never arrives, and a share *revoked* while it was up is never announced
                     // at all — the relay has no `unshare` event.
                     self.refresh_grantees().await;
+                    self.inner
+                        .relay_up
+                        .store(self.relay_refresh_error().is_none(), Ordering::Release);
                     self.announce();
                 }
                 RelayEvent::Frame(frame) => {
@@ -1194,7 +1345,8 @@ impl RelayForwarder {
                     // Neither is forbidden; both are a bigger change than they look, so they get a
                     // note rather than an assertion — there is nothing here to assert, which is
                     // exactly the problem this comment exists to fix.
-                    self.dispatch_frame(&frame, sender.as_deref()).await;
+                    self.dispatch_frame(&frame, sender.as_deref(), true, false)
+                        .await;
                 }
                 RelayEvent::Signal(signal) => {
                     if signal.machine_id != self.inner.machine_id {
@@ -1225,7 +1377,11 @@ impl RelayForwarder {
                         self.on_fenced(data).await;
                     }
                 }
-                RelayEvent::Closed(_) => return,
+                RelayEvent::Closed(_) => {
+                    self.inner.relay_up.store(false, Ordering::Release);
+                    self.inner.loopback_epoch.send_modify(|epoch| *epoch += 1);
+                    return;
+                }
                 // `Reconnected` says the (empty) room replay finished; `Disconnected` is reported
                 // by the client and retried by it; `Malformed` is a payload the relay sent that did
                 // not decode, which is the relay's bug and is logged rather than acted on.
@@ -1234,7 +1390,21 @@ impl RelayForwarder {
                         "[cadred:relay] dropped a malformed `{name}` from the relay"
                     ));
                 }
-                RelayEvent::Reconnected { .. } | RelayEvent::Disconnected { .. } => {}
+                RelayEvent::Reconnected { .. } => {}
+                RelayEvent::Disconnected { .. } => {
+                    self.inner.relay_up.store(false, Ordering::Release);
+                    self.inner.loopback_epoch.send_modify(|epoch| *epoch += 1);
+                    self.inner
+                        .peer_sessions
+                        .lock()
+                        .expect("peer sessions mutex poisoned")
+                        .clear();
+                    self.inner
+                        .relay_audiences
+                        .lock()
+                        .expect("relay audience mutex poisoned")
+                        .clear();
+                }
             }
         }
     }
@@ -1243,7 +1413,34 @@ impl RelayForwarder {
         let Some(data) = data else { return };
         match name {
             "presence" => {
+                let audience = data
+                    .get("relayAudience")
+                    .cloned()
+                    .and_then(|raw| serde_json::from_value::<RelayAudience>(raw).ok());
                 if let Ok(presence) = serde_json::from_value::<Presence>(data) {
+                    let mut audiences = self
+                        .inner
+                        .relay_audiences
+                        .lock()
+                        .expect("relay audience mutex poisoned");
+                    if let Some(audience) = audience {
+                        // Out-of-order presence emitted by concurrent sockets must not replace a
+                        // newer snapshot. Control disconnect drops all snapshots and admissions.
+                        if audiences
+                            .get(&presence.session_id)
+                            .is_none_or(|held| held.revision < audience.revision)
+                        {
+                            if audiences.len() >= 1024
+                                && !audiences.contains_key(&presence.session_id)
+                            {
+                                audiences.clear();
+                            }
+                            audiences.insert(presence.session_id.clone(), audience);
+                        }
+                    } else {
+                        audiences.remove(&presence.session_id);
+                    }
+                    drop(audiences);
                     self.inner.host.emit_external_presence(presence);
                 }
             }
@@ -1327,6 +1524,7 @@ impl RelayForwarder {
                 {
                     return;
                 }
+                self.retire_peer_session(&left.session_id, &left.user_id);
                 // Only the session attachment goes. The cached identity deliberately stays: it is
                 // per-user, not per-session, so dropping it here would strip the display name from
                 // this user's *other* attached sessions — and a departure that raced a reconnect
@@ -1336,6 +1534,20 @@ impl RelayForwarder {
                     .release_relay_viewer(&self.connection_id_for(&left.user_id), &left.session_id);
             }
             _ => {}
+        }
+    }
+
+    fn retire_peer_session(&self, session: &str, user: &str) {
+        let mut sessions = self
+            .inner
+            .peer_sessions
+            .lock()
+            .expect("peer sessions mutex poisoned");
+        if let Some(watchers) = sessions.get_mut(session) {
+            watchers.remove(user);
+            if watchers.is_empty() {
+                sessions.remove(session);
+            }
         }
     }
 
@@ -2208,7 +2420,7 @@ impl RelayForwarder {
     #[doc(hidden)]
     #[must_use]
     pub fn caller_for_relay_sender(&self, sender: Option<&str>) -> Caller {
-        self.caller_for(sender)
+        self.caller_for(sender, false)
     }
 
     /// **Test seam, not an API.** Apply a `client.hello` as if it had arrived from `sender` over
@@ -2891,7 +3103,7 @@ impl RelayForwarder {
     /// test that drives it on a thread with no tokio runtime at all, where an `.await` or a
     /// `tokio::spawn` would panic rather than merely be slow.
     fn send_event(&self, value: &serde_json::Value, target_user_id: Option<&str>) {
-        self.send_event_scoped(value, target_user_id, false);
+        self.send_event_scoped(value, target_user_id, false, false);
     }
 
     /// [`Self::send_event`], with the option of forcing **machine** scope on an event that names a
@@ -2904,6 +3116,7 @@ impl RelayForwarder {
         value: &serde_json::Value,
         target_user_id: Option<&str>,
         machine_scope: bool,
+        allow_text_chunks: bool,
     ) {
         // Not "is the connection up" — the client owns its own reconnect and its send is a queue
         // push that survives an outage. This is "has this uplink been started, and not stopped":
@@ -2926,7 +3139,8 @@ impl RelayForwarder {
             None => self.machine_key(),
             Some(id) => self.ensure_session_key(id),
         };
-        let Ok(sealed) = secretbox_seal(&value.to_string(), &key) else {
+        let body = value.to_string();
+        let Ok(sealed) = secretbox_seal(&body, &key) else {
             return;
         };
         let frame = RelayFrame {
@@ -2987,6 +3201,24 @@ impl RelayForwarder {
             if exceeds_message_limit(&wire, limit) {
                 if self.send_chunked(value, target_user_id, limit) {
                     return;
+                }
+                if allow_text_chunks
+                    && (channel_open || exceeds_message_limit(&wire, MAX_FRAME_BYTES))
+                {
+                    // The requester opted in. Keep its JSON response on the data channel where
+                    // possible; each carrier can still fall back to the relay if the peer closes.
+                    if let Some(chunks) = chunk_text_frame(
+                        &body,
+                        Some(&self.inner.machine_id),
+                        session_id.as_deref(),
+                        &ChunkOptions {
+                            message_limit: Some(limit),
+                            ..ChunkOptions::default()
+                        },
+                    ) {
+                        self.send_chunks(chunks, target_user_id);
+                        return;
+                    }
                 }
                 // Against the *frame* budget, not the socket ceiling: the envelope around a frame
                 // costs bytes too, so a frame measured against the ceiling itself would still be
@@ -3098,13 +3330,17 @@ impl RelayForwarder {
         ) else {
             return false;
         };
+        self.send_chunks(chunks, target_user_id);
+        true
+    }
+
+    fn send_chunks(&self, chunks: Vec<BinaryEnvelope>, target_user_id: Option<&str>) {
         for chunk in chunks {
             let Ok(chunk_value) = serde_json::to_value(&chunk) else {
                 continue;
             };
             self.send_event(&chunk_value, target_user_id);
         }
-        true
     }
 
     fn uplink(&self, payload: &serde_json::Value) {
@@ -3243,7 +3479,13 @@ impl RelayForwarder {
             .retain(|key| !key.starts_with(&prefix));
     }
 
-    async fn dispatch_frame(&self, frame: &RelayFrame, sender: Option<&str>) {
+    async fn dispatch_frame(
+        &self,
+        frame: &RelayFrame,
+        sender: Option<&str>,
+        via_relay: bool,
+        loopback: bool,
+    ) {
         // Issue #870: nothing from a user this uplink has revoked is dispatched, whichever path it
         // came by -- a frame the relay routed before its room re-check, one still buffered on a
         // data channel being torn down, or one sealed under a key in its retirement grace.
@@ -3355,6 +3597,31 @@ impl RelayForwarder {
             }
         };
         // Zero-trust boundary: a payload that is not a command is dropped, never raised.
+        let peer_live = json.get("peerLive").and_then(serde_json::Value::as_bool) == Some(true);
+        if loopback {
+            let Some(user) = sender.filter(|user| self.loopback_admitted(user)) else {
+                return;
+            };
+            let session = event_session_id(&json);
+            if session.as_ref() != frame.session_id.as_ref()
+                || (session.is_some() != (frame.scope == FrameScope::Session))
+            {
+                return;
+            }
+            if let Some(session) = session {
+                if !self.inner.host.owns_session(&session)
+                    || !self
+                        .inner
+                        .peer_sessions
+                        .lock()
+                        .expect("peer sessions mutex poisoned")
+                        .get(&session)
+                        .is_some_and(|watchers| watchers.contains_key(user))
+                {
+                    return;
+                }
+            }
+        }
         let payload_type = describe_payload_type(&json);
         let Ok(command) = serde_json::from_value::<ClientCommand>(json) else {
             self.report_inbound_drop(
@@ -3421,8 +3688,60 @@ impl RelayForwarder {
         // a refusal is emitted before it returns — so a correlation recorded afterwards would be
         // recorded after the answer it is for had already gone past. (Issue #181.)
         self.remember_spawn(&command, sender);
-        let caller = self.caller_for(sender);
+        let allow_round_text_chunks = matches!(&command, ClientCommand::SessionRoundsCmd(cmd)
+        if cmd.cursor.as_deref().is_some_and(|cursor|
+            if cmd.round_id.is_none() {
+                cursor.starts_with(cadre_protocol::RECENT_ROUND_INDEX_CURSOR)
+            } else {
+                cursor.starts_with("forward:")
+            }));
+        let caller = self.caller_for(sender, allow_round_text_chunks);
+        if let (ClientCommand::SessionAttach(cmd), Some(user)) = (&command, sender) {
+            // Only the relay can establish an admission: it just checked this user's room.
+            if via_relay
+                && frame.scope == FrameScope::Session
+                && frame.session_id.as_deref() == Some(cmd.session_id.as_str())
+                && self.inner.host.owns_session(&cmd.session_id)
+            {
+                self.inner
+                    .peer_sessions
+                    .lock()
+                    .expect("peer sessions mutex poisoned")
+                    .entry(cmd.session_id.clone())
+                    .or_default()
+                    .insert(user.to_owned(), peer_live);
+                if peer_live {
+                    caller.reply_binary(
+                        &BinaryFrameHeader {
+                            r#type: "transport.peer.admitted".into(),
+                            request_id: uuid::Uuid::new_v4().to_string(),
+                            machine_id: Some(self.inner.machine_id.clone()),
+                            session_id: Some(cmd.session_id.clone()),
+                            seq: None,
+                            r#final: None,
+                            cols: None,
+                            rows: None,
+                            content_type: None,
+                            error: None,
+                            truncated: None,
+                        },
+                        &[],
+                    );
+                }
+            }
+        }
         if let ClientCommand::BinaryEnvelope(envelope) = command {
+            if envelope.header.r#type == crate::loopback_peer::OFFER {
+                if let Some(sender) = sender.filter(|_| {
+                    via_relay
+                        && frame.scope == FrameScope::Machine
+                        && envelope.header.session_id.is_none()
+                        && envelope.payload_b64.is_empty()
+                }) {
+                    self.offer_loopback(sender, &envelope.header).await;
+                }
+                return;
+            }
             self.dispatch_binary(envelope, sender, &caller).await;
             return;
         }
@@ -3564,7 +3883,7 @@ impl RelayForwarder {
     ///
     /// This is Phase 3R in one function: the connection id, the identity a role check reads, and
     /// the `targetUserId` a reply is addressed with all come from the id the **relay** stamped.
-    fn caller_for(&self, sender: Option<&str>) -> Caller {
+    fn caller_for(&self, sender: Option<&str>, allow_round_text_chunks: bool) -> Caller {
         let forwarder = Arc::downgrade(&self.inner);
         let target = sender.map(str::to_owned);
         let (connection_id, identity) = match sender {
@@ -3615,7 +3934,14 @@ impl RelayForwarder {
             let Ok(value) = serde_json::to_value(&event) else {
                 return;
             };
-            RelayForwarder { inner }.send_event(&value, event_target.as_deref());
+            let allow_text_chunks =
+                allow_round_text_chunks && matches!(event, DaemonEvent::SessionRoundsResult(_));
+            RelayForwarder { inner }.send_event_scoped(
+                &value,
+                event_target.as_deref(),
+                false,
+                allow_text_chunks,
+            );
         });
         let binary = Arc::new(move |header: &BinaryFrameHeader, payload: &[u8]| {
             let Some(inner) = forwarder.upgrade() else {
@@ -3915,7 +4241,7 @@ impl RelayForwarder {
             }
         };
         let Some(target) = target else { return };
-        self.send_event_scoped(value, Some(&target), true);
+        self.send_event_scoped(value, Some(&target), true, false);
     }
 
     fn owns_session(&self, session_id: &str) -> bool {
@@ -3964,6 +4290,12 @@ impl RelayForwarder {
     fn log(&self, line: &str) {
         (self.inner.log)(line);
     }
+}
+
+#[derive(serde::Deserialize)]
+struct RelayAudience {
+    revision: u64,
+    viewers: HashMap<String, usize>,
 }
 
 /// Why an inbound frame was discarded, and the mark its report is rate-limited under.
