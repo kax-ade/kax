@@ -33,7 +33,8 @@ $
 ## Review
 
 - [ ] Self-reviewed the diff
-- [ ] Independent review pass done, findings triaged (confirmed / rejected with reason)
+- [ ] Independent review completed and findings triaged
+- [ ] For agent review, the PR description records the provider, model, route, and any fallback
 
 ## Notes for the reviewer
 

@@ -10,8 +10,9 @@ Three things are always true of a change that lands on `main`, whatever its size
    leave the primary checkout alone — other sessions share it, and a commit made there lands on
    whatever branch they happen to have checked out.
 2. **It was reviewed before the PR was opened**, using the loop above: your own pass, then one
-   independent pass from the other harness (or a fresh session of your own when the other is
-   unavailable), then triage of every finding. The PR description says which route was used.
+   independent pass from another provider (or a fresh session of your own when every different
+   provider is unavailable), then triage of every finding. The PR description says which route was
+   used.
    A PR opened before that review is a draft, not a PR.
 3. **It reached `main` through a pull request, merged by `gh pr merge`.** No direct pushes to
    `main`, no local fast-forwards, no `git push origin HEAD:main`.
