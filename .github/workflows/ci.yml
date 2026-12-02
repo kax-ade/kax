@@ -138,7 +138,8 @@ jobs:
           retention-days: 1
 
   # `CLAUDE.md` and `AGENTS.md` are compiled from `.apm/instructions/`, and both are committed —
-  # they have to be, because the tools that read them read the repository, not a build step. So the
+  # they have to be, because the tools that read them read the repository, not a build step. The
+  # targets in apm.yml cover Claude, Codex, and Antigravity. The
   # failure this guards against is the ordinary one: someone edits a source file, forgets to
   # recompile, and the instructions every agent actually loads quietly disagree with the instructions
   # in review. Recompiling and diffing is the whole check.
@@ -203,12 +204,12 @@ jobs:
           echo "$RUNNER_TEMP/apm-venv/bin" >> "$GITHUB_PATH"
 
       - name: Recompile the agent context
-        run: apm compile -t claude,codex --force-instructions
+        run: apm compile --force-instructions
 
       - name: Fail if the committed output is stale
         run: |
-          if ! git diff --exit-code -- CLAUDE.md AGENTS.md; then
-            echo "::error::CLAUDE.md / AGENTS.md are stale. Run 'apm compile -t claude,codex --force-instructions' and commit the result."
+          if [ -n "$(git status --porcelain --untracked-files=all -- CLAUDE.md AGENTS.md)" ]; then
+            echo "::error::Agent context is stale. Run 'apm compile --force-instructions' and commit the result."
             exit 1
           fi
 

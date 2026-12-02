@@ -433,12 +433,13 @@ will actually hold you to:
 - **Pasted command output**, not a claim. "Tests pass" without the output is not
   verification.
 
-Reviewing your own diff is expected but is not a substitute for a second
-opinion from someone (or a fresh AI session) that did not watch the change being built. When
-review raises a finding, triage it explicitly — confirmed, rejected with a reason, or needs a
-decision — and verify it against the source before acting on it: reviewers state wrong things
-with total confidence. Silently dropping a finding is indistinguishable from missing a bug. Say
-in the PR description how the change was reviewed.
+Self-review comes first, followed by an independent pass. For agent review, try Gemini through
+Antigravity CLI with `gemini-4-neon-high`, then Claude, then Codex. Skip the provider that
+implemented the change. If both alternatives are unavailable, use a fresh session of the
+implementing provider and record the fallback. When review raises a finding, triage it
+explicitly — confirmed, rejected with a reason, or needs a decision — and verify it against the
+source before acting on it. Silently dropping a finding is indistinguishable from missing a bug.
+Describe the review in the PR. For agent review, include the provider, model, and invocation.
 
 A PR description that changes user-visible behaviour should say whether README,
 [docs/install.md](./docs/install.md), [docs/user-guide.md](./docs/user-guide.md) or
@@ -670,13 +671,15 @@ pins (`apm-cli==0.28.0`, in `.github/workflows/ci.yml`):
 
 ```sh
 python3 -m venv /tmp/apm && /tmp/apm/bin/pip install apm-cli==0.28.0   # Python 3.10 or newer
-/tmp/apm/bin/apm compile -t claude,codex --force-instructions
+/tmp/apm/bin/apm compile --force-instructions
 ```
 
-`--force-instructions` is not optional. Without it the compiler drops content from `CLAUDE.md` as
-soon as anything creates `.claude/rules/`, and says so only in one `[i]` line. For the same reason,
-do not run `apm install --target claude` in this repo. CI recompiles and runs `git diff
---exit-code`, so committed output that disagrees with its source fails the build.
+The targets in `apm.yml` produce `CLAUDE.md` for Claude Code and `AGENTS.md` for Codex
+and Antigravity. Use `--force-instructions` to keep the root files complete when installed
+rules already exist. CI recompiles and checks the committed root files for drift.
+
+Place shared skills under `.apm/skills/<name>/SKILL.md`. Run `/tmp/apm/bin/apm install --only apm`
+to deploy skills to `.claude/skills/` for Claude Code and `.agents/skills/` for Codex and Antigravity.
 
 When guidance applies to people as well as agents, put it on this page too. These files are for
 the agents; this page is for everyone.
