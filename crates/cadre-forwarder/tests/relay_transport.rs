@@ -2677,8 +2677,11 @@ async fn a_relay_sealed_grant_is_accepted_beside_the_pin() {
     let pins = Arc::new(MemoryPins::default());
     let store = Arc::clone(&pins);
     let relay = generate_signing_key_pair();
+    let relay_public_key = relay.public_key.clone();
     let harness = built(move |options| {
         options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+        options.trusted_relay_workspace_id = Some("w-1".to_owned());
+        options.trusted_relay_public_key = Some(relay_public_key);
     })
     .await;
     *harness.rest.relay_key.lock().expect("relay key") = Some(relay.public_key.clone());
@@ -2787,8 +2790,11 @@ async fn a_relay_sealed_grant_is_never_pinned_on_first_use() {
     let pins = Arc::new(MemoryPins::default());
     let store = Arc::clone(&pins);
     let relay = generate_signing_key_pair();
+    let relay_public_key = relay.public_key.clone();
     let harness = built(move |options| {
         options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+        options.trusted_relay_workspace_id = Some("w-1".to_owned());
+        options.trusted_relay_public_key = Some(relay_public_key);
     })
     .await;
     *harness.rest.relay_key.lock().expect("relay key") = Some(relay.public_key.clone());

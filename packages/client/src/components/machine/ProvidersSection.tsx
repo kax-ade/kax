@@ -1084,6 +1084,7 @@ function EnabledProvidersSection({
           <>
           {(vendor === "claude" || vendor === "codex") && <ProviderAccounts machineId={machineId} machineName={machineName} vendor={vendor} />}
           <AuthGroup
+            key={`auth-${vendor}`}
             vendor={vendor}
             machineId={machineId}
             machineName={machineName}
@@ -1100,6 +1101,7 @@ function EnabledProvidersSection({
             onWrite={writeProviders}
           />
           <ModelsGroup
+            key={`models-${vendor}`}
             vendor={vendor}
             machineId={machineId}
             machineName={machineName}

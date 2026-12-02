@@ -483,6 +483,19 @@ func (a *ArchiveRoutes) createAdmits(w http.ResponseWriter, ctx context.Context,
 		}
 		input.MachineID = pointer(session.MachineID)
 	}
+	if input.MachineID != nil {
+		machine, err := a.deps.Store.FindMachine(ctx, *input.MachineID)
+		if errors.Is(err, ErrNotFound) || (err == nil && machine.WorkspaceID != input.WorkspaceID) {
+			// The archive workspace is part of the authorization boundary. Never let a caller
+			// authorize in workspace B and attach a producing machine from workspace A.
+			writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+			return false
+		}
+		if err != nil {
+			a.storeFailure(w, err, "read the archive's producing machine")
+			return false
+		}
+	}
 	admitted, ok := a.machineAdmits(w, ctx, userID, input.WorkspaceID, input.MachineID, input.SessionID)
 	if !ok {
 		return false

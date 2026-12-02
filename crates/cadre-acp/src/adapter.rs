@@ -34,7 +34,8 @@ use agent_client_protocol::schema::v1::{
     AuthMethod, CancelNotification, ContentBlock, EnvVariable, HttpHeader, InitializeRequest,
     McpCapabilities, McpServer, McpServerHttp, McpServerSse, McpServerStdio, NewSessionRequest,
     PermissionOption, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, TextContent,
+    RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, StopReason,
+    TextContent,
 };
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::{AcpAgentConfig, Agent, ConnectionTo, Responder};
@@ -413,11 +414,27 @@ impl AgentAdapter for GeminiAcpAdapter {
                                     // turn that failed; the person must be able to fix the cause
                                     // and send another.
                                     match prompt.block_task().await {
-                                        Ok(_) => {}
+                                        Ok(response) => {
+                                            let interrupted =
+                                                matches!(response.stop_reason, StopReason::Cancelled);
+                                            sink.emit(
+                                                EventKind::Status,
+                                                json!({
+                                                    "phase": "result",
+                                                    "interrupted": interrupted,
+                                                    "stopReason": serde_json::to_value(response.stop_reason).unwrap_or(json!(null)),
+                                                }),
+                                            );
+                                        }
                                         // A turn that ended because somebody cancelled it is not
                                         // a fault, and `Command::Interrupt` below is usually the
                                         // one who did. See `failure::is_cancellation`.
-                                        Err(error) if crate::failure::is_cancellation(&error) => {}
+                                        Err(error) if crate::failure::is_cancellation(&error) => {
+                                            sink.emit(
+                                                EventKind::Status,
+                                                json!({ "phase": "result", "interrupted": true, "stopReason": "cancelled" }),
+                                            );
+                                        }
                                         Err(error) => sink.emit(
                                             EventKind::Error,
                                             json!({
@@ -504,10 +521,11 @@ impl AgentAdapter for GeminiAcpAdapter {
 /// pending map on it, which is also what makes the id safe to broadcast: it names an entry in a
 /// map this process owns rather than a transport-level id a client could use to forge a reply.
 fn request_id_of(request: &RequestPermissionRequest) -> String {
-    format!(
-        "acp:{}:{}",
-        request.session_id.0, request.tool_call.tool_call_id.0
-    )
+    request_id_for(&request.session_id.0, &request.tool_call.tool_call_id.0)
+}
+
+fn request_id_for(session_id: &str, tool_call_id: &str) -> String {
+    format!("acp:{}:{}:{}", session_id.len(), session_id, tool_call_id)
 }
 
 /// What the approval is *for*, as a client renders it. v1's tool-call update carries a `title`
@@ -861,6 +879,11 @@ mod tests {
     fn an_unknown_request_id_cannot_claim_a_session_scope() {
         let session = empty_session();
         assert!(!session.supports(SessionCapability::SessionScopedApprovals { request_id: "no" }));
+    }
+
+    #[test]
+    fn permission_request_ids_keep_session_and_tool_boundaries() {
+        assert_ne!(request_id_for("a:b", "c"), request_id_for("a", "b:c"));
     }
 
     /// A model change is refused **because ACP has no such request**, not because this session is

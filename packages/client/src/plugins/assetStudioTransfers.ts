@@ -384,6 +384,7 @@ export class AssetStudioTransfers {
     if (header.error !== undefined) return corrupt();
     // `final` was already seen: whatever this is, the stream it claims to extend is closed.
     if (state.complete) return corrupt();
+    if (payload.byteLength === 0 && header.final !== true) return corrupt();
     // Contiguous from zero, no gaps, no repeats - the same rule the upload side is held to. An
     // absent `seq` fails it: the daemon sets one on every frame, including a lone one.
     if (header.seq !== state.nextSeq) return corrupt();

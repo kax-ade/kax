@@ -375,6 +375,7 @@ export class RelayTransportClient implements SessionTransport {
   private readonly reconnectHandlers = new Set<() => void>();
   private closeAnnounced = false;
   private readonly joinedSessions = new Set<string>();
+  private readonly joiningSessions = new Map<string, { queued: ClientCommandMsg[]; leaving: boolean }>();
   private refetching?: Promise<boolean>;
   /**
    * Session-scoped commands sent while this client held no key for their session, waiting on the
@@ -602,15 +603,25 @@ export class RelayTransportClient implements SessionTransport {
     if (!socket) return false;
     if (command.type === "session.attach") {
       this.joinedSessions.add(command.sessionId);
+      if (this.joiningSessions.has(command.sessionId)) return !this.keyAccessDenied;
+      const joining = { queued: [], leaving: false };
+      this.joiningSessions.set(command.sessionId, joining);
       // Join the room first: replayed events broadcast to the room, so membership must precede the frame.
       socket.emit("room", { type: "session.join", sessionId: command.sessionId }, (ack: { ok: boolean }) => {
-        if (!ack.ok || !this.joinedSessions.has(command.sessionId) || socket !== this.socket) return;
+        if (this.joiningSessions.get(command.sessionId) !== joining) return;
+        this.joiningSessions.delete(command.sessionId);
+        if (!ack.ok || !this.joinedSessions.has(command.sessionId) || socket !== this.socket) {
+          this.joinedSessions.delete(command.sessionId);
+          return;
+        }
         // A relay-stamped attach proves session admission to the daemon. Older daemons ignore
         // the additive hint and continue using the room.
         if (this.options.peerFactory || this.options.scopedLoopback) {
           const opted = { ...command, peerLive: true };
           this.emitFrame(opted, true);
         } else this.emitFrame(command);
+        for (const queued of joining.queued) this.emitFrame(queued);
+        if (joining.leaving) socket.emit("room", { type: "session.leave", sessionId: command.sessionId });
       });
       // Answered from what is already known rather than from the ack, which lands after this
       // returns: an attach seals under the machine key (see {@link keyFor}), so a stated refusal
@@ -624,6 +635,19 @@ export class RelayTransportClient implements SessionTransport {
       // answer `false`. Neither tells a person anything untrue; a synchronous answer that holds in
       // every interleaving is not available to a deferred emit.
       return !this.keyAccessDenied;
+    }
+    if ("sessionId" in command && typeof command.sessionId === "string") {
+      const joining = this.joiningSessions.get(command.sessionId);
+      if (joining !== undefined) {
+        if (command.type === "session.detach") {
+          joining.leaving = true;
+          this.joinedSessions.delete(command.sessionId);
+          return true;
+        }
+        if (joining.queued.length >= 256) return false;
+        joining.queued.push(command);
+        return !this.keyAccessDenied;
+      }
     }
     const sent = this.emitFrame(command);
     if (command.type === "session.detach") {
@@ -689,6 +713,7 @@ export class RelayTransportClient implements SessionTransport {
     if (!socket) return;
     socket.resume?.();
     if (this.dataPath?.isOpen && !this.dataPathClosed) {
+      this.dataPathGeneration += 1;
       this.dataPath.close();
       this.dataPath = undefined;
       this.dataPathAttempts = 0;
@@ -741,6 +766,8 @@ export class RelayTransportClient implements SessionTransport {
     }
     this.socket?.disconnect();
     this.socket = undefined;
+    this.joiningSessions.clear();
+    this.joinedSessions.clear();
   }
 
   /**
@@ -1119,15 +1146,20 @@ export class RelayTransportClient implements SessionTransport {
         this.dataPathAttempts = 0;
         const pair = path.selectedCandidatePair();
         log(`[cadre:webrtc] data path open path=${path.activePath()}${pair ? ` pairLocal=${pair.local} pairRemote=${pair.remote}` : ""}`);
-      } else if (state === "closed") {
+      } else if ((state === "closed" || state === "failed") && generation === this.dataPathGeneration) {
+        if (this.dataPath === path) this.dataPath = undefined;
         const delay = this.nextRetryDelay();
-        log(`[cadre:webrtc] data path closed, on relay-socket floor (retry in ${delay}ms)`);
+        log(`[cadre:webrtc] data path ${state}, on relay-socket floor (retry in ${delay}ms)`);
         this.restartDataPath(socket, delay);
       }
     });
     this.dataPath = path;
     try {
       await path.start();
+      if (!isCurrent()) {
+        path.close();
+        return;
+      }
     } catch {
       path.close(); // peer backend unavailable: stay on the floor
       if (!isCurrent()) return;
@@ -1321,7 +1353,7 @@ export class RelayTransportClient implements SessionTransport {
   private async fetchRelayKey(): Promise<RelayKeyAnswer> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     try {
-      const res = await fetchImpl(`${this.options.relayUrl}/machines/${this.options.machineId}/relay-key`, {
+      const res = await fetchImpl(`${this.options.relayUrl}/machines/${encodeURIComponent(this.options.machineId)}/relay-key`, {
         headers: { authorization: `Bearer ${await this.tokenForRest()}` },
       });
       if (res.status === 404) return { state: "absent" };
@@ -1429,7 +1461,7 @@ export class RelayTransportClient implements SessionTransport {
      */
     let res: Awaited<ReturnType<typeof fetchImpl>>;
     try {
-      res = await fetchImpl(`${this.options.relayUrl}/machines/${machineId}/keys`, {
+      res = await fetchImpl(`${this.options.relayUrl}/machines/${encodeURIComponent(machineId)}/keys`, {
         headers: { authorization: `Bearer ${await this.tokenForRest()}` },
       });
     } catch (error) {

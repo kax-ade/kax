@@ -235,6 +235,15 @@ func (s *Session) SetUserRecoveryKey(ctx context.Context, userID, recoveryPublic
 		userID, recoveryPublicKey, recoveryCodeWrap); err != nil {
 		return fmt.Errorf("recovery: writing a user recovery key: %w", err)
 	}
+	if recoveryCodeWrap != "" {
+		if _, err := s.tx.ExecContext(ctx,
+			`INSERT INTO public."UserRootWrap" ("userId", kind, wrap)
+			 VALUES ($1, 'code', $2)
+			 ON CONFLICT ("userId", kind) DO UPDATE SET wrap = EXCLUDED.wrap`,
+			userID, recoveryCodeWrap); err != nil {
+			return fmt.Errorf("recovery: writing the code root wrap: %w", err)
+		}
+	}
 	return nil
 }
 

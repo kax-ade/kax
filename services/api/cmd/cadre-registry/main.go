@@ -163,6 +163,9 @@ func run(logger *log.Logger) error {
 		// had before it.
 		Handler:           limiter.Wrap(mux),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Minute,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	// Everything on this line is public: ServiceConfig.String() renders the DSN through redactDSN

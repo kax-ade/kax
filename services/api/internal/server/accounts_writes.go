@@ -269,6 +269,7 @@ var (
 		"PUT /auth/devices/{id}/cert",
 		// User-only: the approver's own id is what the device receives a token for.
 		"POST /auth/device/approve",
+		"POST /auth/device/deny",
 	}
 )
 

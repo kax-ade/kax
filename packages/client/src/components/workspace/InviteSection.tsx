@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RedeemableRole, WorkspaceInviteResponse } from "@cadre/protocol";
 import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveRelayUrl } from "../../store/context.js";
@@ -51,17 +51,27 @@ export function InviteSection({
   // Minting an invite is a relay call (`relay/invite.ts`), so an outage refuses it.
   const relayOffline = useRelayOffline();
   const [error, setError] = useState<string>();
+  const generation = useRef(0);
+
+  useEffect(() => {
+    generation.current += 1;
+    setInvite(undefined);
+    setError(undefined);
+    setBusy(false);
+  }, [workspace.workspaceId]);
 
   async function create(): Promise<void> {
     if (!workspace.workspaceId) return;
+    const mine = ++generation.current;
     setBusy(true);
     setError(undefined);
     try {
-      setInvite(await controller.createWorkspaceInvite(workspace.workspaceId, role));
+      const next = await controller.createWorkspaceInvite(workspace.workspaceId, role);
+      if (generation.current === mine) setInvite(next);
     } catch (err) {
-      setError(describeWorkspaceWriteError(err));
+      if (generation.current === mine) setError(describeWorkspaceWriteError(err));
     } finally {
-      setBusy(false);
+      if (generation.current === mine) setBusy(false);
     }
   }
 

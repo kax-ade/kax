@@ -116,10 +116,14 @@ pub fn unpack_archive_with(
 ) -> Result<u64, String> {
     std::fs::create_dir_all(into)
         .map_err(|err| format!("could not create the directory to unpack into: {err}"))?;
-    match kind {
+    let written = match kind {
         ArchiveKind::TarGz => unpack_tar_gz(bytes, into, cap, links),
         ArchiveKind::Zip => unpack_zip(bytes, into, cap, links),
+    }?;
+    if links == LinkPolicy::Create {
+        verify_links_inside(into)?;
     }
+    Ok(written)
 }
 
 fn unpack_tar_gz(bytes: &[u8], into: &Path, cap: u64, links: LinkPolicy) -> Result<u64, String> {
@@ -375,6 +379,43 @@ fn target_walks_through_no_link(
                 walked.pop();
             }
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Verify the final on-disk link graph after extraction.
+///
+/// The per-entry virtual walk cannot account for a later symlink changing the meaning of an
+/// earlier link. Canonicalizing each created link after the archive is complete catches that
+/// reverse-order chain while preserving the existing support for links whose targets are extracted
+/// later in the stream.
+fn verify_links_inside(into: &Path) -> Result<(), String> {
+    let root = into
+        .canonicalize()
+        .map_err(|err| format!("could not verify unpacked links: {err}"))?;
+    let mut pending = vec![into.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory)
+            .map_err(|err| format!("could not verify unpacked links: {err}"))?
+        {
+            let entry = entry.map_err(|err| format!("could not verify unpacked links: {err}"))?;
+            let path = entry.path();
+            let metadata = std::fs::symlink_metadata(&path)
+                .map_err(|err| format!("could not verify unpacked links: {err}"))?;
+            if metadata.file_type().is_symlink() {
+                let resolved = path.canonicalize().map_err(|err| {
+                    format!("refusing an unpacked link that cannot be resolved: {err}")
+                })?;
+                if !resolved.starts_with(&root) {
+                    return Err(
+                        "refusing an unpacked link whose resolved target leaves the unpack root"
+                            .into(),
+                    );
+                }
+            } else if metadata.is_dir() {
+                pending.push(path);
+            }
         }
     }
     Ok(())
@@ -1102,6 +1143,33 @@ mod tests {
                 "{through}: nothing written through the link"
             );
         }
+    }
+
+    /// A later link can change the meaning of an earlier link, so validation must inspect the
+    /// completed graph rather than only links that already existed at each entry.
+    #[cfg(unix)]
+    #[test]
+    fn reverse_order_link_chain_cannot_resolve_outside_the_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let into = temp.path().join("into");
+        let bytes = tar_gz(&[
+            ("d1/d2", Directory, b""),
+            ("d1/d2/escape", Symlink, b"../../d1/pivot/.."),
+            ("d1/pivot", Symlink, b".."),
+        ]);
+
+        let result = unpack_archive_with(
+            &bytes,
+            ArchiveKind::TarGz,
+            &into,
+            MAX_UNPACKED_BYTES,
+            LinkPolicy::Create,
+        );
+
+        assert!(
+            result.is_err(),
+            "the reverse chain must be refused: {result:?}"
+        );
     }
 
     #[test]

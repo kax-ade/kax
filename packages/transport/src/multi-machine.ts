@@ -806,11 +806,27 @@ export class MultiMachineTransport implements SessionTransport {
     return machineId === undefined ? undefined : this.clients.get(machineId);
   }
 
+  /** Keep the first live owner for an id. A later machine must not retarget it. */
+  private claimSession(sessionId: string, machineId: string): void {
+    const owner = this.sessionMachine.get(sessionId);
+    if (owner === undefined || owner === machineId) this.sessionMachine.set(sessionId, machineId);
+  }
+
+  private claimProject(projectId: string, machineId: string): void {
+    const owner = this.projectMachine.get(projectId);
+    if (owner === undefined || owner === machineId) this.projectMachine.set(projectId, machineId);
+  }
+
+  private claimWorktree(worktreeId: string, owner: { machineId: string; projectId: string }): void {
+    const held = this.worktreeOwner.get(worktreeId);
+    if (held === undefined || held.machineId === owner.machineId) this.worktreeOwner.set(worktreeId, owner);
+  }
+
   private forward(machineId: string, event: DaemonEventMsg): void {
     if (event.type === "session.list.result") {
-      for (const session of event.sessions) this.sessionMachine.set(session.sessionId, machineId);
+      for (const session of event.sessions) this.claimSession(session.sessionId, machineId);
     } else if ("sessionId" in event && typeof event.sessionId === "string") {
-      this.sessionMachine.set(event.sessionId, machineId);
+      this.claimSession(event.sessionId, machineId);
     }
     // Learn ownership before subscribers can synchronously request the new project's worktrees.
     // The source connection is authoritative, not the machine id in the event payload.
@@ -819,19 +835,19 @@ export class MultiMachineTransport implements SessionTransport {
       for (const [id, owner] of this.projectMachine) {
         if (owner === machineId && !present.has(id)) this.forgetProject(id, machineId);
       }
-      for (const project of event.projects) this.projectMachine.set(project.projectId, machineId);
+      for (const project of event.projects) this.claimProject(project.projectId, machineId);
     } else if (event.type === "project.lifecycle") {
       if (event.change === "removed") this.forgetProject(event.project.projectId, machineId);
-      else this.projectMachine.set(event.project.projectId, machineId);
+      else this.claimProject(event.project.projectId, machineId);
     } else if (event.type === "worktree.list.result") {
       for (const [id, owner] of this.worktreeOwner) {
         if (owner.machineId === machineId && owner.projectId === event.projectId) this.worktreeOwner.delete(id);
       }
-      for (const worktree of event.worktrees) this.worktreeOwner.set(worktree.worktreeId, { machineId, projectId: event.projectId });
+      for (const worktree of event.worktrees) this.claimWorktree(worktree.worktreeId, { machineId, projectId: event.projectId });
     } else if (event.type === "worktree.lifecycle") {
       if (event.change === "removed") {
         if (this.worktreeOwner.get(event.worktree.worktreeId)?.machineId === machineId) this.worktreeOwner.delete(event.worktree.worktreeId);
-      } else this.worktreeOwner.set(event.worktree.worktreeId, { machineId, projectId: event.worktree.projectId });
+      } else this.claimWorktree(event.worktree.worktreeId, { machineId, projectId: event.worktree.projectId });
     }
     const attributed = attributeMachineRecords(machineId, event);
     for (const handler of this.handlers) handler(attributed);

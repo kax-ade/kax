@@ -31,7 +31,7 @@
 //! Dropping those two rules would change which servers a peer gathers against, which is a
 //! connectivity difference, not a cosmetic one. See [`usable_ice_servers`].
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use cadre_protocol::generated::IceServer;
 use tokio::sync::{mpsc, Mutex};
@@ -172,7 +172,7 @@ pub struct WebRtcRsPeer {
     /// The same guard the TypeScript's `opened` flag is: a received channel (answerer) may already
     /// be open when `on_data_channel` fires, so the code both registers `on_open` *and* checks the
     /// current state, and exactly one of those two must be allowed to fire the event.
-    opened: std::sync::atomic::AtomicBool,
+    opened: Arc<std::sync::atomic::AtomicBool>,
     /// The negotiated ceiling, learned from the remote SDP. 0 until then.
     negotiated_max: std::sync::atomic::AtomicUsize,
 }
@@ -249,7 +249,7 @@ impl WebRtcRsPeer {
             channel: Mutex::new(None),
             role: options.role,
             events: tx.clone(),
-            opened: std::sync::atomic::AtomicBool::new(false),
+            opened: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             negotiated_max: std::sync::atomic::AtomicUsize::new(0),
         });
 
@@ -277,11 +277,13 @@ impl WebRtcRsPeer {
             Box::pin(async {})
         }));
 
-        let incoming = Arc::clone(&peer);
+        let incoming = Arc::downgrade(&peer);
         pc.on_data_channel(Box::new(move |dc| {
-            let incoming = Arc::clone(&incoming);
+            let incoming = Weak::clone(&incoming);
             Box::pin(async move {
-                incoming.wire_channel(dc).await;
+                if let Some(incoming) = incoming.upgrade() {
+                    incoming.wire_channel(dc).await;
+                }
             })
         }));
 
@@ -293,8 +295,14 @@ impl WebRtcRsPeer {
         *self.channel.lock().await = Some(Arc::clone(&dc));
 
         let opened = self.events.clone();
+        let opened_latch = Arc::clone(&self.opened);
         dc.on_open(Box::new(move || {
-            let _ = opened.send(PeerEvent::ChannelOpen);
+            // The channel may report open both through this callback and the immediate state check
+            // below. Route both through the same latch.
+            use std::sync::atomic::Ordering;
+            if !opened_latch.swap(true, Ordering::SeqCst) {
+                let _ = opened.send(PeerEvent::ChannelOpen);
+            }
             Box::pin(async {})
         }));
         let closed = self.events.clone();
@@ -578,9 +586,18 @@ impl DeferredPeer {
         let (peer, mut rx) = WebRtcRsPeer::create(&self.options).await?;
         let out = self.events.clone();
         tokio::spawn(async move {
-            while let Some(event) = rx.recv().await {
-                if out.send(event).is_err() {
-                    return;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = out.closed() => return,
+                    event = rx.recv() => match event {
+                        Some(event) => {
+                            if out.send(event).is_err() {
+                                return;
+                            }
+                        }
+                        None => return,
+                    },
                 }
             }
         });

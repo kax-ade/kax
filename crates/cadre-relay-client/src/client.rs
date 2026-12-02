@@ -155,8 +155,14 @@ pub trait TokenSource: Send + Sync + 'static {
 }
 
 /// A token that never changes. For tests, and for a caller holding a long-lived credential.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct StaticToken(pub String);
+
+impl std::fmt::Debug for StaticToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("StaticToken").field(&"<redacted>").finish()
+    }
+}
 
 #[async_trait::async_trait]
 impl TokenSource for StaticToken {
@@ -799,6 +805,10 @@ impl<T: TokenSource> Driver<T> {
                         self.emit(RelayEvent::Closed(cause));
                         return;
                     }
+                    // This connection completed its handshake and served normally. A later
+                    // outage is a fresh incident, so do not carry the previous outage's attempt
+                    // count into its backoff schedule.
+                    attempt = 0;
                     match self.redial(&mut attempt).await {
                         Some(next) => connection = next,
                         None => return,

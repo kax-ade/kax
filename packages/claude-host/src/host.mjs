@@ -57,6 +57,7 @@ async function main() {
     come from. They are requests, so they carry an id the daemon answers.
   */
   const emit = (frame) => writeFrame(process.stdout, frame);
+  let queue = Promise.resolve();
 
   const handle = async (head) => {
     const { id, method, params = {} } = head ?? {};
@@ -67,7 +68,7 @@ async function main() {
           return;
         }
         try {
-          session = new Session(emit);
+          const next = new Session(emit);
           /*
             The handshake's own result goes back with the reply, because the model list lives in it.
             The Rust side files that list against the executable it resolved, and it has to be the
@@ -75,7 +76,8 @@ async function main() {
             two calls would have the old build's list filed under the new build's identity, where it
             reads as current for ever.
           */
-          const init = await session.start(startArgs(params));
+          const init = await next.start(startArgs(params));
+          session = next;
           /*
             `permissionMode` is the mode the session was **launched** in, which is not always the
             one asked for: a bypass the CLI would refuse as root starts as `default`. The Rust side
@@ -179,7 +181,7 @@ async function main() {
         continue;
       }
       // Sequential by construction: `handle` is async, so a second frame cannot overtake the first.
-      void handle(head).catch((err) => {
+      queue = queue.then(() => handle(head)).catch((err) => {
         log({ op: "handler", error: String(err?.message ?? err) });
       });
     }

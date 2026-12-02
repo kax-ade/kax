@@ -303,6 +303,7 @@ export class TransportClient {
   }
 
   private dispatchBytes(bytes: Uint8Array): void {
+    if (this.verifying) return;
     const frame = decodeBinaryFrame(bytes);
     if (frame) {
       for (const handler of this.binaryHandlers) handler(frame);
@@ -319,6 +320,7 @@ export class TransportClient {
     // The identity check's own answers are consumed, never shown to subscribers: the pre-auth
     // `daemon.info.result` is the redacted one, and nobody else asked for it.
     if (this.identityWait?.(event)) return;
+    if (this.verifying) return;
     if (event.type === "daemon.protocol.mismatch") this.refusal = event;
     for (const handler of this.handlers) handler(event);
   }

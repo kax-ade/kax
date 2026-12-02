@@ -301,7 +301,6 @@ impl Client {
                     method: "PUT",
                     url: url.clone(),
                     headers: vec![
-                        ("host".into(), upload_hostname),
                         ("x-amz-content-sha256".into(), digest.clone()),
                         ("x-amz-date".into(), amz),
                         ("x-amz-security-token".into(), session.into()),
@@ -523,14 +522,7 @@ mod tests {
         let requests = cloud.0.lock().unwrap();
         assert_eq!(requests.len(), 3);
         assert_eq!(requests[1].method, "PUT");
-        assert_eq!(
-            requests[1]
-                .headers
-                .iter()
-                .find(|(name, _)| name == "host")
-                .map(|(_, value)| value.as_str()),
-            Some("bucket-name.s3.us-east-1.amazonaws.com")
-        );
+        assert!(!requests[1].headers.iter().any(|(name, _)| name == "host"));
         assert!(requests[1].headers.iter().any(
             |(name, value)| name == "authorization" && value.contains("Credential=AKIA_TEST/")
         ));

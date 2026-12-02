@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -190,24 +189,20 @@ func (c *verdictCache) store(key string, state uint8, positive bool, epoch uint6
 
 func (c *verdictCache) forget(key string) { delete(c.entries, key) }
 
-// userEpochs counts, per user, the narrowings this node has heard of. A recipient verdict records
-// the count it was formed at and is void once the count moves. Per user rather than one global
-// counter, so one tenant's churn -- somebody toggling their machine's sharing in a loop -- cannot
-// invalidate every other machine's cache on the node.
+// userEpochs is a monotonic generation for entitlement narrowings on this node. A single generation
+// avoids an unbounded user-id map while preserving the invalidation guarantee. A narrowing anywhere
+// invalidates cached recipient verdicts everywhere, which is cheaper and safer than evicting a user
+// counter and accidentally reusing its old value while a verdict is still live.
 type userEpochs struct {
-	counters sync.Map // userID -> *atomic.Uint64
+	generation atomic.Uint64
 }
 
-func (e *userEpochs) load(userID string) uint64 {
-	if counter, ok := e.counters.Load(userID); ok {
-		return counter.(*atomic.Uint64).Load()
-	}
-	return 0
+func (e *userEpochs) load(_ string) uint64 {
+	return e.generation.Load()
 }
 
-func (e *userEpochs) bump(userID string) {
-	counter, _ := e.counters.LoadOrStore(userID, new(atomic.Uint64))
-	counter.(*atomic.Uint64).Add(1)
+func (e *userEpochs) bump(_ string) {
+	e.generation.Add(1)
 }
 
 // entitlementsMayHaveNarrowed voids every cached recipient verdict about these users on this node.

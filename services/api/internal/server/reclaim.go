@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/accounts"
@@ -88,6 +89,7 @@ const reclaimWorkTimeout = time.Minute
 const reclaimWorkers = 16
 
 var reclaimSlots = make(chan struct{}, reclaimWorkers)
+var reclaimWG sync.WaitGroup
 
 func (h *accountWriteHandlers) requestReclaim(w http.ResponseWriter, r *http.Request) {
 	body, parseErr := decodeBody(r, decodeReclaimRequest)
@@ -109,7 +111,9 @@ func (h *accountWriteHandlers) requestReclaim(w http.ResponseWriter, r *http.Req
 		}
 		select {
 		case reclaimSlots <- struct{}{}:
+			reclaimWG.Add(1)
 			go func() {
+				defer reclaimWG.Done()
 				defer func() { <-reclaimSlots }()
 				h.processReclaim(accounts.NormalizeEmail(body.Email))
 			}()
@@ -117,6 +121,21 @@ func (h *accountWriteHandlers) requestReclaim(w http.ResponseWriter, r *http.Req
 			h.log.Warn("cadre-api: too many reclaim requests at once; one was dropped")
 		}
 	})
+}
+
+// WaitForReclaims waits for post-response reclaim work during graceful shutdown.
+func WaitForReclaims(ctx context.Context) bool {
+	done := make(chan struct{})
+	go func() {
+		reclaimWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // processReclaim is the request's work, after its answer: mint and mail a link if the address is

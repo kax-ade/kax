@@ -1245,7 +1245,7 @@ export interface SessionState {
   setPluginUpdateCount(count: number): void;
   setUserId(userId: string): void;
   /** Add or refresh names in {@link SessionState.knownUsers}. Later names win. */
-  rememberUsers(users: readonly { userId: string; name: string }[]): void;
+  rememberUsers(users: readonly { userId: string; name: string }[], contextId?: string): void;
   /**
    * Forget every @-mention count in the active context.
    *
@@ -3899,9 +3899,9 @@ export function createSessionStore(options: {
         ctx.mentions.clear();
       });
     },
-    rememberUsers: (users) => {
+    rememberUsers: (users, contextId) => {
       if (users.length === 0) return;
-      get().patchContext(get().active.contextId, (ctx) => {
+      get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         for (const user of users) ctx.knownUsers.set(user.userId, user);
       });
     },
@@ -4004,7 +4004,24 @@ export function createSessionStore(options: {
       const stored = get().servers.find((existing) => (
         existing.relayUrl === server.relayUrl && existing.userId === server.userId
       )) ?? get().servers.find((existing) => sameAccount(existing, server));
-      if (stored) writeThrough("an account", stored, () => credentials!.upsert(stored));
+      if (stored) {
+        get().patchContext(stored.serverId, (ctx) => {
+          ctx.relayUrl = stored.relayUrl;
+          ctx.identity = {
+            userId: stored.userId,
+            publicKey: stored.publicKey,
+            secretKey: stored.secretKey,
+            displayName: stored.displayName,
+            deviceId: stored.deviceId,
+            usk: stored.usk,
+            recoverySecretKey: stored.recoverySecretKey,
+            recoveryPublicKey: stored.recoveryPublicKey,
+            refreshToken: stored.refreshToken,
+            relayOnly: stored.relayOnly,
+          };
+        });
+        writeThrough("an account", stored, () => credentials!.upsert(stored));
+      }
     },
     setRelayOnly: (serverId, relayOnly) => {
       const current = get();

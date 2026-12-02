@@ -7120,6 +7120,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         { sessionId, failure: () => ({ sessionId, what: translate("session.providerFork.resume") }) });
     },
     async branchSession(request) {
+      const contextAtEntry = store.getState().active.contextId;
       const source = store.getState().sessions.get(request.sourceSessionId);
       if (source === undefined && request.seed === undefined && request.rewindRequestId === undefined) throw new Error(translate("session.branch.errorUnknownSource"));
       const sourceMachine = source?.machineId ?? request.machineId;
@@ -7127,13 +7128,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // Another machine cannot read the source, so it is handed the conversation, rendered on the
       // machine that holds it for the target it is going to.
       let seed = request.seed;
-      if (crossMachine && seed === undefined) seed = await exportBranch(request);
+      if (crossMachine && seed === undefined) {
+        seed = await exportBranch(request);
+        if (disposed || store.getState().active.contextId !== contextAtEntry) {
+          throw new Error(translate("session.providerFork.contextChanged"));
+        }
+      }
       // The daemon defaults a same-machine branch to the source's folder, so only a choice travels.
       const cwd = request.cwd;
       if (request.providerSwitch) {
-        const contextId = store.getState().active.contextId;
         await exportBranch({ ...request, deferInput: true });
-        if (store.getState().active.contextId !== contextId) throw new Error(translate("session.providerFork.contextChanged"));
+        if (disposed || store.getState().active.contextId !== contextAtEntry) throw new Error(translate("session.providerFork.contextChanged"));
       }
       if (crossMachine && cwd === undefined) throw new Error(translate("session.branch.errorNeedsFolder"));
       return new Promise<string>((resolve, reject) => {
@@ -8376,14 +8381,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // no workspace chosen has no list to ask for. Presence still fills the directory in both.
       const server = selectActiveServer(store.getState());
       if (workspaceId === undefined || server === undefined) return;
-      if (directoryFetched.has(workspaceId)) return;
-      directoryFetched.add(workspaceId);
+      const directoryKey = `${server.serverId}:${workspaceId}`;
+      if (directoryFetched.has(directoryKey)) return;
+      directoryFetched.add(directoryKey);
       try {
         // Folded into `knownUsers` here rather than by the reader, so every caller of the roster
         // enriches the directory whether or not it remembers to.
         const members = await listRelayWorkspaceMembers(server, workspaceId, fetchImpl);
         store.getState().rememberUsers(
           members.map((member) => ({ userId: member.userId, name: member.displayName })),
+          server.serverId,
         );
       } catch {
         /*
@@ -8392,7 +8399,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
           existed — and a banner saying a background name lookup failed would be noise on a path
           nobody initiated. Retried on the next workspace switch, since the guard is per workspace.
         */
-        directoryFetched.delete(workspaceId);
+        directoryFetched.delete(directoryKey);
       }
     },
     listProjectMembers(projectId) {
@@ -8418,6 +8425,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       */
       store.getState().rememberUsers(
         members.map((member) => ({ userId: member.userId, name: member.displayName })),
+        server.serverId,
       );
       return members;
     },

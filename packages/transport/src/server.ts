@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
 import {
   PROTOCOL_MISMATCH_CLOSE_CODE, PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION,
@@ -41,6 +41,10 @@ export interface TransportServerOptions {
    * breaking change and gets a minor bump under §8.
    */
   requireProtocolVersion?: boolean;
+  /** Extra browser origins allowed to open this loopback socket. */
+  allowedOrigins?: readonly string[];
+  /** Whether debug loopback HTTP origins (for Vite/Playwright) are accepted. */
+  allowLoopbackHttpOrigin?: boolean;
 }
 
 /** How long a connection may stay unauthenticated before the server drops it. */
@@ -79,9 +83,18 @@ export class TransportServer {
   }
 
   private onConnection(socket: WebSocket, request?: { socket?: { remoteAddress?: string } }): void {
+    const origin = (request as { headers?: { origin?: string } } | undefined)?.headers?.origin;
+    if (!originAllowed(origin, this.options)) {
+      socket.close();
+      return;
+    }
     const connectionId = randomUUID();
     const daemonVersion = this.options.protocolVersion ?? PROTOCOL_VERSION;
+    const required = this.options.requireToken;
+    let authenticated = required === undefined && this.options.requireProtocolVersion !== true;
+    let refused = false;
     const sendToSocket = (event: DaemonEventMsg) => {
+      if ((!authenticated && event.type !== "daemon.protocol.mismatch") || refused) return;
       try {
         socket.send(encodeFrame(event));
       } catch (err) {
@@ -89,6 +102,7 @@ export class TransportServer {
       }
     };
     const sendBinaryToSocket = (header: BinaryFrameHeaderMsg, payload: Uint8Array) => {
+      if (!authenticated || refused) return;
       try {
         socket.send(encodeBinaryFrame(header, payload), { binary: true });
       } catch (err) {
@@ -113,17 +127,14 @@ export class TransportServer {
       // subscriber falling behind on a stream it cannot ask to be re-sent.
       bufferedBytes: () => socket.bufferedAmount ?? 0,
     };
-    const required = this.options.requireToken;
     // `requireProtocolVersion` also makes the hello mandatory. Without this, turning the flag on
     // would refuse a client that declares the wrong version while letting through one that declares
     // none by never saying hello at all — a gate you can walk around is not a gate. It has no
     // effect while the flag is off, which is the default and the compatibility promise.
-    let authenticated = required === undefined && this.options.requireProtocolVersion !== true;
     const authTimer = authenticated
       ? undefined
       : setTimeout(() => { if (!authenticated) socket.close(); }, AUTH_DEADLINE_MS);
     // Set once the version gate has refused: everything after is ignored while the close lands.
-    let refused = false;
     // Distinct from `authenticated`, which starts true when nothing is required — this one answers
     // "has this connection introduced itself yet", which is what tells a handshake from a rename.
     let helloSeen = false;
@@ -136,12 +147,12 @@ export class TransportServer {
 
     /** Say both versions and the remedy, then close with a code no network failure produces. */
     const refuse = (clientVersion: string): void => {
-      refused = true;
       const reason = describeProtocolMismatch(daemonVersion, clientVersion);
       sendToSocket({
         type: "daemon.protocol.mismatch",
         daemonVersion, clientVersion, reason, hint: PROTOCOL_MISMATCH_HINT,
       });
+      refused = true;
       // RFC 6455 caps the close reason at 123 *bytes*, and `clientVersion` is peer-supplied — a
       // multibyte version string would sail past the limit under a `.slice()` on characters and
       // make `ws.close()` throw out of this message handler. The event above carries the full text
@@ -166,7 +177,7 @@ export class TransportServer {
       const command = decodeClientFrame(String(data));
       if (!command) return;
       if (command.type === "client.hello") {
-        if (required !== undefined && command.token !== required) {
+        if (required !== undefined && !constantTimeEquals(command.token, required)) {
           // Say nothing about why: a caller guessing tokens learns only that it was dropped.
           socket.close();
           return;
@@ -228,6 +239,27 @@ export class TransportServer {
       wss.close(() => resolve());
     });
   }
+}
+
+function constantTimeEquals(left: string | undefined, right: string): boolean {
+  const a = Buffer.from(left ?? "", "utf8");
+  const b = Buffer.from(right, "utf8");
+  const length = Math.max(a.length, b.length);
+  const paddedA = Buffer.alloc(length);
+  const paddedB = Buffer.alloc(length);
+  a.copy(paddedA);
+  b.copy(paddedB);
+  return timingSafeEqual(paddedA, paddedB) && a.length === b.length;
+}
+
+function originAllowed(origin: string | undefined, options: TransportServerOptions): boolean {
+  if (origin === undefined) return true;
+  const normalized = origin.trim().toLowerCase().replace(/\/$/, "");
+  const allowed = new Set((options.allowedOrigins ?? ["tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"])
+    .map((value) => value.trim().toLowerCase().replace(/\/$/, "")));
+  if (allowed.has(normalized)) return true;
+  if (options.allowLoopbackHttpOrigin !== false && /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(normalized)) return true;
+  return false;
 }
 
 /**

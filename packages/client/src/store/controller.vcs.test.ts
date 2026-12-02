@@ -90,7 +90,7 @@ describe("controller vcs reads", () => {
       await vi.advanceTimersByTimeAsync(6_000);
       await Promise.all([retry, detail]);
     } finally {
-      controller.dispose();
+      controller.dispose?.();
       vi.useRealTimers();
     }
   });

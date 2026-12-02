@@ -169,7 +169,7 @@ async function readError(response: Response, fallback: string): Promise<string> 
 
 export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
   return {
-    registerDevice: async (relayUrl, token, keys, _fetch, kind = "desktop") => {
+    registerDevice: async (relayUrl, token, keys, fetchImpl, kind = "desktop") => {
       // #995 §2: the proof is over the `device-register` transcript, with one bare-nonce retry for
       // a relay that predates it.
       const res = await withKeyBindingProof(relayUrl, keys, "device-register", fetchImpl, (proof) => fetchImpl(`${relayUrl}/auth/devices`, {
@@ -770,11 +770,19 @@ export async function recoverWithCode(
   const usk = await recoverUskFromCode({ recoveryCodeWrap: wrap.recoveryCodeWrap }, code);
   if (usk === null) return null;
 
+  const expected = status !== undefined ? status.recoveryPublicKey : (server.recoveryPublicKey ?? null);
+  if (expected === null) {
+    throw new Error("the server did not report this account's recovery key, so the code cannot be checked");
+  }
+  if (!signingKeyMatchesPublicKey(usk, wrap.recoveryPublicKey) || !signingKeyMatchesPublicKey(usk, expected)) {
+    return null;
+  }
+
   const unlocked: JoinedServer = {
     ...server,
     usk,
     recoverySecretKey: usk,
-    recoveryPublicKey: wrap.recoveryPublicKey,
+    recoveryPublicKey: expected,
   };
   // The fourth exit that ends up holding the root, and the one most likely to be a *new* machine --
   // so leaving it uncertified would be the odd omission.
