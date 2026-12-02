@@ -509,6 +509,19 @@ func (c *Cluster) lockSubject(key string) func() {
 	return stripe.Unlock
 }
 
+// tryLockSubject is for the heartbeat, which must not wait behind a transition longer than its
+// pass budget. A skipped key is retried on the next heartbeat.
+func (c *Cluster) tryLockSubject(key string) func() {
+	if !c.hasShared() {
+		return func() {}
+	}
+	stripe := &c.subjectStripes[stripeOf(key)%subjectStripeCount]
+	if !stripe.TryLock() {
+		return nil
+	}
+	return stripe.Unlock
+}
+
 // apply is the nil-safe, deadline-bounded wrapper around SharedHash.Apply.
 //
 // Returns ok=false when there is no shared state or the call failed, and every caller reads that as
@@ -560,9 +573,14 @@ func (c *Cluster) assert(ctx context.Context, state map[string]map[string]string
 				"node", c.nodeID, "asserted", asserted, "held", len(state), "budget", assertPassBudget)
 			return
 		}
+		unlock := c.tryLockSubject(key)
+		if unlock == nil {
+			continue
+		}
 		callCtx, cancel := context.WithTimeout(ctx, sharedTimeout)
 		_, err := c.shared.Apply(callCtx, key, fields, nil)
 		cancel()
+		unlock()
 		if err != nil && ctx.Err() == nil {
 			c.log.Warn("relay: could not re-assert a shared presence key; if this keeps failing for "+
 				"longer than the TTL, other nodes will treat what this node holds as gone",
