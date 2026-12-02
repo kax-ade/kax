@@ -149,6 +149,7 @@ import { LOCAL_CONTEXT_ID, type RelayUser, type SendFailure, type SessionState, 
 import { HISTORY_TOTAL_MAX_BYTES, historySliceBytes } from "./historyBudget.js";
 import {
   selectActiveServer,
+  selectBoundLocalMachineId,
   selectLocalMachineId,
   selectLoopbackMachineId,
   selectRelayOffline,
@@ -6594,6 +6595,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,
+        scopedLoopback: (machineId) => loopbackToken !== undefined
+          && selectBoundLocalMachineId(store.getState()) === machineId,
         /*
           **The one machine reachable without the relay, while the relay cannot be reached.**
 

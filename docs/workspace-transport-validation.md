@@ -59,7 +59,39 @@ inference and tool execution.
    credentials across machine dials. Neither change grants machine or project access.
 2. Make the first daemon reply cheap on a cold transcript index as well as on the wire. Keep
    canonical Claude branch selection and stable Codex round IDs.
-3. Add authenticated scoped loopback and route live subscriptions over machine peers. Until those
-   land, online mode still uses relay-backed transport even on the same PC, and live session
-   broadcasts still use relay rooms. The proposed `session.open` stream is not the existing
-   `session.rounds` pagination protocol.
+3. Same-PC desktop connections can upgrade to scoped loopback after the relay admits the machine.
+   The desktop only attempts the upgrade for a locally reported binding. The socket uses a
+   one-use proof and dispatches under the relay identity, never the local-owner identity.
+4. A session attach still joins the relay room once to establish session admission. Afterward,
+   opted-in session events can use WebRTC or scoped loopback. A standalone upgraded relay reports
+   its exact audience, so the daemon can omit the room copy if every recipient has an open direct
+   channel. Older and clustered relays, mixed audiences, and multiple sockets for one account
+   retain the room copy. Failed direct writes can fall back to relay.
+5. The proposed single-request `session.open` stream remains a target. The current client
+   still reads `session.rounds` pages.
+
+## Measured checkpoint
+
+Windows debug build, December 2, 2026. These are transport tests, not UI first-paint timings.
+The fixture used real TCP/WebSocket connections and an in-process relay stub on the same PC.
+Run from `crates/` with
+`cargo test --locked -p cadre-forwarder --test channel -- --nocapture`.
+
+| Measurement | Relay stub | Scoped loopback |
+| --- | ---: | ---: |
+| 30 small request/reply cycles, median | 0.520 ms | 0.310 ms |
+| 30 small request/reply cycles, p95 | 0.654 ms | 0.533 ms |
+| Relay payload replies in those cycles | 30 | 0 |
+| Scoped upgrade after relay admission (one sample, includes rejected proof) | Not applicable | 2.573 ms |
+
+Three synthetic history replies totaling 6 MiB of event payload reassembled through the relay
+fallback in 2,995 ms in the debug test harness (51 encrypted frames). The direct delivery test
+observed zero room frames for an exclusively direct audience and a room frame after a second
+socket joined. This is a routing assertion, not a remote WebRTC latency sample.
+
+The real-session check on the same PC measured a warm 51-turn, 568 kB Codex index over the
+local workspace: first page 3.5 ms median (3.9 ms p95) and full index 15.3 ms median
+(16.3 ms p95), 23 samples. One full-detail read took 2.35 s for 32.8 MB. The production-relay
+comparison did not complete: session reads returned inconsistent admission results even
+though the session appeared in the bound roster. Do not use these measurements as a
+production online/loopback comparison or a cold-index benchmark.

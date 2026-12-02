@@ -1415,6 +1415,9 @@ Online machine connections can reuse an unexpired account credential. The relay 
 sessions while WebRTC connects in the background. See the
 [workspace transport validation guide](workspace-transport-validation.md) for the target paths
 and how to measure cold and warm loads.
+An online workspace can use scoped loopback for a daemon on the same desktop after relay
+admission. It keeps the workspace identity and permissions. Live session events prefer an
+available direct channel; relay fallback stays available for older, mixed, or disconnected clients.
 Expanding a round automatically fetches all of its original messages and tool output from earliest
 to latest. A spinner stays visible while a long round is loading; no manual paging link is needed.
 Long prompts and replies may initially show a preview; expansion loads the original text. Navigation
