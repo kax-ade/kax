@@ -10287,15 +10287,28 @@ export const SCENARIOS: Scenario[] = [
       const indexReady = new Promise<void>((resolve) => { window.__cadreLoadRoundIndex = resolve; });
       const historyDelay = new URLSearchParams(window.location.search).get("historyDelay");
       const coldOpen = new URLSearchParams(window.location.search).get("coldOpen") === "true";
+      const recentFirst = new URLSearchParams(window.location.search).get("recentFirst") === "true";
       if (coldOpen) for (const event of cached.filter((entry) => entry.event.kind !== "status")) store.getState().applyEvent(event);
       if (historyDelay !== null) setTimeout(() => window.__cadreLoadRoundIndex?.(), Number(historyDelay));
       const indexedController: Controller = { ...controller,
         async readCachedTranscript() { return cached; },
         async readCachedTranscriptView() { return coldOpen ? undefined : { takenAt: Date.now(), events: cached, rounds }; },
-        async readSessionRounds() {
+        async readSessionRounds(_sessionId, _roundId, cursor) {
+          if (recentFirst && cursor === "recent:") {
+            return { type: "session.rounds.result", machineId: "machine-local", requestId: "recent-index", sessionId,
+              count: 2, rounds: [{ ...rounds[0]!, id: "indexed-round" }], events: [], hasMore: true, cursor: "recent:1:fixture" };
+          }
           await indexReady;
           return { type: "session.rounds.result", machineId: "machine-local", requestId: "index", sessionId,
-            count: 1, rounds: rounds.map((round) => ({ ...round, id: "indexed-round" })),
+            count: recentFirst ? 2 : 1,
+            rounds: recentFirst
+              ? [{
+                ...rounds[0]!, id: "older-round", response: undefined,
+                head: { ...prompt, seq: 100, event: { kind: "user_message", data: { text: "Older prompt" } } },
+                prompt: { ...prompt, seq: 100, event: { kind: "user_message", data: { text: "Older prompt" } } },
+                tail: { ...end, seq: 200 },
+              }]
+              : rounds.map((round) => ({ ...round, id: "indexed-round" })),
             events: [], hasMore: false };
         },
       };
@@ -10334,6 +10347,8 @@ export const SCENARIOS: Scenario[] = [
           reads.push({ roundId, cursor });
           if (roundId === undefined) {
             await indexReady;
+            // This fixture models a daemon serving the original chronological index.
+            if (cursor === "recent:") throw new Error("invalid round index cursor");
             const start = cursor === undefined ? 0 : Number(cursor);
             return { type: "session.rounds.result", machineId: "machine-local", requestId: "index", sessionId,
               count: 40, rounds: rounds.slice(start, start + 32), events: [], hasMore: start + 32 < 40,

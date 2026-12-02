@@ -62,16 +62,297 @@ use std::sync::{Arc, Mutex};
 use cadre_forwarder::channel::{ChannelError, PeerChannel, CHANNEL_QUEUE_DEPTH};
 use cadre_protocol::generated::{
     BinaryFrameHeader, DaemonEvent, RelayFrame, SessionLifecycle, SessionLifecycleChange,
-    SessionListResult, SignalBody, SignalIce, SignalMessage, SignalOffer,
+    SessionListResult, SessionRoundsResult, SignalBody, SignalIce, SignalMessage, SignalOffer,
 };
 use cadre_webrtc::chunking::{
-    exceeds_message_limit, BinaryChunkReassembler, ChunkReassemblerLimits, TRANSPORT_CHUNK,
+    exceeds_message_limit, text_from_frame, BinaryChunkReassembler, ChunkReassemblerLimits,
+    TRANSPORT_CHUNK,
 };
 use cadre_webrtc::types::{
     CandidatePair, DescriptionKind, PeerError, PeerEvent, PeerFactory, PeerOptions, RtcDataPeer,
 };
 
-use common::{deliver, harness, machine_key, open_frame, summary, Harness};
+use common::{deliver, deliver_sealed, harness, machine_key, open_frame, summary, Harness};
+
+#[tokio::test]
+async fn direct_live_events_keep_the_room_only_when_its_audience_is_not_covered() {
+    use serde_json::json;
+    let machine = "m-live-peer";
+    let session = "s-live-peer";
+    let user = "u-owner";
+    let h = harness(machine, vec![summary(session)], |_| {}).await;
+    h.relay.wait_for("hello", |r| r.hello().is_some()).await;
+    let key = h.keys.ensure(session);
+    let channel = StubChannel::new(true, 65_535);
+    h.forwarder.attach_channel(user, channel.clone());
+    deliver_sealed(
+        &h,
+        machine,
+        "session",
+        Some(session),
+        &key,
+        &json!({"type":"session.attach","sessionId":session,"fromSeq":0,"peerLive":true})
+            .to_string(),
+        Some(user),
+    );
+    wait_until("admission on the data channel", || {
+        !channel.sent().is_empty()
+    })
+    .await;
+    let publish_audience = |revision: u64, count: usize| {
+        h.relay.push(
+            "presence",
+            json!({
+                "type":"presence","sessionId":session,"viewers":[],
+                "relayAudience":{"revision":revision,"viewers":{user: count}}
+            }),
+        );
+    };
+    // Fenced by a relay command reply submitted after the presence event.
+    let snapshot_barrier = || {
+        deliver_sealed(
+            &h,
+            machine,
+            "session",
+            Some(session),
+            &key,
+            &json!({"type":"session.attach","sessionId":session,"fromSeq":0,"peerLive":true})
+                .to_string(),
+            Some(user),
+        );
+    };
+    let event = |seq| {
+        serde_json::from_value::<DaemonEvent>(json!({
+            "type":"session.event","sessionId":session,"seq":seq,"ts":"2026-12-02T00:00:00Z",
+            "event":{"kind":"assistant_text","data":{"text":"live"}}
+        }))
+        .unwrap()
+    };
+    publish_audience(1, 1);
+    snapshot_barrier();
+    wait_until("first snapshot processed", || channel.sent().len() >= 2).await;
+    h.host.broadcast(&event(1));
+    wait_until("first live event on the data channel", || {
+        channel.sent().len() >= 3
+    })
+    .await;
+    assert!(h.relay.recorded().frames().is_empty());
+
+    publish_audience(2, 2); // another tab for this same account has no individual channel
+    snapshot_barrier();
+    wait_until("second snapshot processed", || channel.sent().len() >= 4).await;
+    h.host.broadcast(&event(2));
+    let relayed = h
+        .relay
+        .wait_for("the duplicate-account room fallback", |r| {
+            !r.frames().is_empty()
+        })
+        .await;
+    assert_eq!(open_frame(&relayed.frames()[0], &key)["seq"], 2);
+    wait_until("second live event on the data channel", || {
+        channel.sent().len() >= 5
+    })
+    .await;
+}
+
+/// The far end is a real TCP/WebSocket peer. Only bootstrap and session admission go via the
+/// relay stub; after those steps neither a machine request nor its reply should appear there.
+#[tokio::test]
+async fn scoped_loopback_reuses_relay_identity_and_refuses_unadmitted_sessions() {
+    use cadre_crypto::{secretbox_open, secretbox_seal, Sealed};
+    use futures::{SinkExt, StreamExt};
+    use serde_json::{json, Value};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let machine = "m-loopback";
+    let user = "u-owner";
+    let session = "s-loopback";
+    let h = harness(machine, vec![summary(session)], |_| {}).await;
+    let recorded = h.relay.wait_for("hello", |r| r.hello().is_some()).await;
+    let machine_key = machine_key(&recorded, &h.rest.owner.secret_key);
+    let session_key = h.keys.ensure(session);
+    *h.host.echo.lock().unwrap() = Some(marked_result("s-reply"));
+    let mut relay_samples = Vec::new();
+    for index in 0..30 {
+        let start = std::time::Instant::now();
+        deliver(&h, machine, &machine_key, session_list(), Some(user));
+        let seen = h
+            .relay
+            .wait_for("relay-path reply", |r| r.frames().len() > index)
+            .await;
+        assert_eq!(
+            marker_of(&open_frame(&seen.frames()[index], &machine_key)),
+            "s-reply"
+        );
+        relay_samples.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    relay_samples.sort_by(f64::total_cmp);
+    let start = std::time::Instant::now();
+    deliver(
+        &h,
+        machine,
+        &machine_key,
+        json!({
+            "type": "binary.frame", "payloadB64": "",
+            "header": { "type": "transport.loopback.offer", "requestId": uuid::Uuid::new_v4().to_string() }
+        }),
+        Some(user),
+    );
+    let offer = h
+        .relay
+        .wait_for("loopback offer", |r| r.frames().len() > 30)
+        .await;
+    let reply = open_frame(&offer.frames()[30], &machine_key);
+    let envelope = serde_json::from_value(reply).unwrap();
+    let binary = cadre_transport::from_binary_envelope(envelope).unwrap();
+    assert_eq!(binary.header.r#type, "transport.loopback.result");
+    let info: Value = serde_json::from_slice(&binary.payload).unwrap();
+    let secret = info["secret"].as_str().unwrap();
+    let url = format!("ws://127.0.0.1:{}", info["port"]);
+    let (mut invalid, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    invalid.next().await.unwrap().unwrap();
+    invalid
+        .send(Message::Text("invalid proof".into()))
+        .await
+        .unwrap();
+    drop(invalid);
+    let (mut socket, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+    let challenge: Value =
+        serde_json::from_str(socket.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+    let challenge = Sealed {
+        nonce: challenge["nonce"].as_str().unwrap().into(),
+        ciphertext: challenge["ciphertext"].as_str().unwrap().into(),
+    };
+    assert_eq!(
+        secretbox_open(&challenge, secret).as_deref(),
+        Some("cadre-loopback:hello:v1")
+    );
+    let proof = secretbox_seal("cadre-loopback:accept:v1", secret).unwrap();
+    socket
+        .send(Message::Text(
+            json!({ "nonce": proof.nonce, "ciphertext": proof.ciphertext })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap().to_text().unwrap(),
+        "ready"
+    );
+    let setup = start.elapsed();
+
+    let wire = |session_id: Option<&str>, key: &str, body: Value| -> Message {
+        let sealed = secretbox_seal(&body.to_string(), key).unwrap();
+        let mut frame = json!({
+            "type": "relay.frame", "machineId": machine,
+            "scope": if session_id.is_some() { "session" } else { "machine" },
+            "senderUserId": "not-the-bound-user",
+            "nonce": sealed.nonce, "ciphertext": sealed.ciphertext,
+        });
+        if let Some(id) = session_id {
+            frame["sessionId"] = json!(id);
+        }
+        Message::Text(frame.to_string().into())
+    };
+    *h.host.echo.lock().unwrap() = Some(marked_result("s-reply"));
+    // Both forged scope and a valid session key without a relay-admitted room must fail.
+    let rounds = || json!({"type":"session.rounds","machineId":machine,"sessionId":session,"requestId":"rounds"});
+    socket
+        .send(wire(Some(session), &session_key, rounds()))
+        .await
+        .unwrap();
+    socket
+        .send(wire(None, &machine_key, rounds()))
+        .await
+        .unwrap();
+    let mut samples = Vec::new();
+    for _ in 0..30 {
+        let started = std::time::Instant::now();
+        socket
+            .send(wire(None, &machine_key, session_list()))
+            .await
+            .unwrap();
+        let reply = socket.next().await.unwrap().unwrap();
+        let frame: RelayFrame = serde_json::from_str(reply.to_text().unwrap()).unwrap();
+        assert_eq!(marker_of(&open_frame(&frame, &machine_key)), "s-reply");
+        assert_eq!(frame.target_user_id.as_deref(), Some(user));
+        samples.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    let state = h.host.log.lock().unwrap();
+    assert_eq!(state.commands.len(), 60);
+    assert!(state.commands.iter().all(|(_, connection, identity)| {
+        connection == "relay:m-loopback:u-owner"
+            && identity
+                .as_ref()
+                .is_some_and(|identity| identity.user_id == user)
+    }));
+    drop(state);
+    assert_eq!(h.relay.recorded().frames().len(), 31);
+    samples.sort_by(f64::total_cmp);
+    println!(
+        "relay stub: n=30 request/reply p50 {:.3} ms p95 {:.3} ms",
+        relay_samples[14], relay_samples[28]
+    );
+    println!("scoped loopback: bootstrap {:.3} ms; n=30 request/reply p50 {:.3} ms p95 {:.3} ms; 0 payload frames over relay",
+        setup.as_secs_f64() * 1000.0, samples[14], samples[28]);
+}
+
+#[tokio::test]
+async fn oversized_history_is_reassembled_over_the_relay_without_a_peer() {
+    use serde_json::{json, Value};
+    let machine = "m-history-floor";
+    let session = "s-history-floor";
+    let h = harness(machine, vec![summary(session)], |_| {}).await;
+    h.relay.wait_for("hello", |r| r.hello().is_some()).await;
+    let key = h.keys.ensure(session);
+    let response: SessionRoundsResult = serde_json::from_value(json!({
+        "type":"session.rounds.result","machineId":machine,"sessionId":session,
+        "requestId":"r","roundId":"round","count":1,"rounds":[],"hasMore":false,
+        "events":[{"seq":1,"ts":"2026-12-02T00:00:00Z",
+        "event":{"kind":"tool_result","data":{"output":"x".repeat(2 * 1024 * 1024)}}}]
+    }))
+    .unwrap();
+    let expected = serde_json::to_value(&response).unwrap();
+    *h.host.echo.lock().unwrap() = Some(DaemonEvent::SessionRoundsResult(response));
+    let mut reassembler = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default());
+    let mut received = 0;
+    let start = std::time::Instant::now();
+    for _ in 0..3 {
+        deliver_sealed(
+            &h,
+            machine,
+            "session",
+            Some(session),
+            &key,
+            &json!({"type":"session.rounds","machineId":machine,"sessionId":session,
+            "requestId":"r","roundId":"round","cursor":"forward:"})
+            .to_string(),
+            Some("u-owner"),
+        );
+        loop {
+            let seen = h
+                .relay
+                .wait_for("history chunk", |r| r.frames().len() > received)
+                .await;
+            let frame = &seen.frames()[received];
+            assert_eq!(frame.session_id.as_deref(), Some(session));
+            let envelope = serde_json::from_value(open_frame(frame, &key)).unwrap();
+            let chunk = cadre_transport::from_binary_envelope(envelope).unwrap();
+            received += 1;
+            if let Some(whole) = reassembler.accept(chunk) {
+                let rebuilt: Value =
+                    serde_json::from_str(&text_from_frame(&whole).unwrap()).unwrap();
+                assert_eq!(rebuilt, expected);
+                break;
+            }
+        }
+    }
+    println!(
+        "6 MiB synthetic relay history: {:.1} ms, {received} frames",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+}
 
 // ---------------------------------------------------------------------------------------------
 // Doubles
@@ -616,6 +897,93 @@ async fn a_reply_too_large_for_the_channel_is_split_against_the_channels_ceiling
         h.relay.recorded().frames().is_empty(),
         "no chunk needed the floor"
     );
+}
+
+#[tokio::test]
+async fn oversized_round_index_stays_on_p2p_for_an_opted_in_reader() {
+    let machine = "m-rounds";
+    let session = "s-rounds";
+    let h = harness(machine, vec![summary(session)], |_| {}).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let key = h.keys.ensure(session);
+    let limit = 65_535;
+    let channel = StubChannel::new(true, limit);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
+
+    let reply = SessionRoundsResult {
+        r#type: SessionRoundsResult::TYPE.to_owned(),
+        request_id: "r-rounds".into(),
+        machine_id: machine.into(),
+        session_id: session.into(),
+        round_id: None,
+        cursor: None,
+        has_more: false,
+        count: 0,
+        rounds: Vec::new(),
+        events: Vec::new(),
+        // The transport treats the JSON as opaque, so use a large string to exercise the ceiling.
+        error: Some("x".repeat(120 * 1024)),
+    };
+    *h.host.echo.lock().expect("echo") = Some(DaemonEvent::SessionRoundsResult(reply.clone()));
+    let request = |cursor: Option<&str>| {
+        let mut command = serde_json::json!({
+            "type": "session.rounds", "machineId": machine, "sessionId": session,
+            "requestId": reply.request_id,
+        });
+        if let Some(cursor) = cursor {
+            command["cursor"] = serde_json::json!(cursor);
+        }
+        deliver_sealed(
+            &h,
+            machine,
+            "session",
+            Some(session),
+            &key,
+            &command.to_string(),
+            Some("u-a"),
+        );
+    };
+
+    request(None);
+    let relay = h
+        .relay
+        .wait_for("the legacy reply", |r| !r.frames().is_empty())
+        .await;
+    let expected = serde_json::to_value(&reply).unwrap();
+    assert_eq!(open_frame(&relay.frames()[0], &key), expected);
+    assert!(channel.sent().is_empty());
+
+    request(Some("recent:"));
+    wait_until("the final round index chunk", || {
+        channel.sent().last().is_some_and(|wire| {
+            let frame = serde_json::from_str(wire).unwrap();
+            open_frame(&frame, &key)["header"]["final"] == true
+        })
+    })
+    .await;
+    let mut reassembler = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default());
+    let wires = channel.sent();
+    assert!(wires.len() > 1);
+    let mut restored = Vec::new();
+    for wire in wires {
+        assert!(!exceeds_message_limit(&wire, limit));
+        let frame: RelayFrame = serde_json::from_str(&wire).unwrap();
+        assert_eq!(frame.target_user_id.as_deref(), Some("u-a"));
+        assert_eq!(frame.session_id.as_deref(), Some(session));
+        let envelope = serde_json::from_value(open_frame(&frame, &key)).unwrap();
+        let chunk = cadre_transport::from_binary_envelope(envelope).unwrap();
+        if let Some(whole) = reassembler.accept(chunk) {
+            restored.push(
+                serde_json::from_str::<serde_json::Value>(&text_from_frame(&whole).unwrap())
+                    .unwrap(),
+            );
+        }
+    }
+    assert_eq!(restored, vec![expected]);
+    assert_eq!(h.relay.recorded().frames().len(), 1);
 }
 
 /// A reply to a user whose channel is **closed** is not split against that channel's ceiling.

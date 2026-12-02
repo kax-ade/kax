@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { SessionRoundsResultMsg } from "@cadre/protocol";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
@@ -11,11 +11,11 @@ import { SessionPanel } from "./SessionPanel.js";
  */
 
 /** A controller whose round index never answers, and whose every other method is a quiet spy. */
-function controllerWithPendingIndex(): Controller {
+function controllerWithPendingIndex(readRounds = vi.fn(() => new Promise<SessionRoundsResultMsg>(() => {}))): Controller {
   const spies = new Map<string, (...args: unknown[]) => Promise<undefined>>();
   return new Proxy({}, {
     get(_target, key: string) {
-      if (key === "readSessionRounds") return () => new Promise(() => {});
+      if (key === "readSessionRounds") return readRounds;
       const held = spies.get(key);
       if (held !== undefined) return held;
       const spy = vi.fn(async () => undefined);
@@ -25,7 +25,7 @@ function controllerWithPendingIndex(): Controller {
   }) as unknown as Controller;
 }
 
-function mount(withEvents: boolean) {
+function mount(withEvents: boolean, controller = controllerWithPendingIndex()) {
   const store = createSessionStore();
   store.getState().applyEvent({
     type: "session.lifecycle", sessionId: "s-1", change: "created",
@@ -41,7 +41,7 @@ function mount(withEvents: boolean) {
       event: { kind: "assistant_text", data: { text: "what the agent last said" } },
     });
   }
-  render(<AppProvider value={{ store, controller: controllerWithPendingIndex() }}><SessionPanel sessionId="s-1" /></AppProvider>);
+  render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
 }
 
 describe("SessionPanel's first paint", () => {
@@ -50,6 +50,36 @@ describe("SessionPanel's first paint", () => {
     expect(screen.queryByText(/what the agent last said/)).toBeNull();
     await waitFor(() => expect(document.querySelector('[data-transcript-first-paint="loading"]')).not.toBeNull());
     expect(screen.queryByText(/what the agent last said/)).toBeNull();
+  });
+
+  it("shows replay within a short opening budget even when the index never settles", async () => {
+    mount(true);
+    expect(screen.queryByText(/what the agent last said/)).toBeNull();
+    await waitFor(() => expect(screen.getByText(/what the agent last said/)
+      .closest('[data-transcript-first-paint="visible"]')).not.toBeNull(), { timeout: 3_000 });
+  });
+
+  it("replaces an unanswered opening with an actionable retry", async () => {
+    const read = vi.fn(() => new Promise<SessionRoundsResultMsg>(() => {}));
+    mount(false, controllerWithPendingIndex(read));
+    const retry = await screen.findByRole("button", { name: "Retry" }, { timeout: 3_000 });
+    expect(screen.queryByText("Loading this conversation...")?.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+    fireEvent.click(retry);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("retains retry when a stalled index finally answers with no rounds", async () => {
+    let answer!: (page: SessionRoundsResultMsg) => void;
+    const read = vi.fn(() => new Promise<SessionRoundsResultMsg>((resolve) => { answer = resolve; }));
+    mount(false, controllerWithPendingIndex(read));
+    await screen.findByRole("button", { name: "Retry" }, { timeout: 3_000 });
+    await act(async () => {
+      answer({ type: "session.rounds.result", requestId: "r", sessionId: "s-1",
+        machineId: "local", count: 0, rounds: [], events: [], hasMore: false });
+    });
+    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
   });
 
   /**

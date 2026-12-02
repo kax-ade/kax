@@ -61,13 +61,15 @@ export interface RelayTransportClientOptions {
    * Injectable for tests. Default: {@link createRelayWsSocket}, the relay's raw-WebSocket protocol
    * (`docs/relay-ws-protocol.md`).
    *
-   * `getToken` runs a fresh challenge/verify per connection attempt, so a reconnect after the
-   * previous token expired presents a new one rather than re-presenting the dead credential —
-   * which is what the socket.io path did, having been handed one `auth.token` at construction.
+   * `getToken` reuses a live credential and refreshes it near expiry.
    */
   socketFactory?: RelaySocketFactory;
+  /** Shared by the machine clients of one pool, never across relay accounts. */
+  credentials?: RelayCredentials;
   /** 4b: WebRTC data-path peer backend. Omitted -> relay-socket floor only (today's behavior). */
   peerFactory?: PeerFactory;
+  /** True only for a machine binding independently identified by the native desktop. */
+  scopedLoopback?: boolean;
   /** 4c: privacy mode - only TURN candidates (no IP disclosure to the remote peer). */
   relayOnly?: boolean;
   /** 4c: data-path re-establish backoff (test hook). Defaults: base 1000ms, max 30000ms. */
@@ -285,9 +287,48 @@ export async function relayAuthenticate(
   return ((await verifyRes.json()) as { token: string }).token;
 }
 
+const TOKEN_REFRESH_MARGIN_MS = 30_000;
+
+function tokenExpiry(token: string): number | undefined {
+  // Unverified JWT claims are a cache hint only; the relay still validates every credential.
+  const payload = token.split(".")[1];
+  if (!payload) return undefined;
+  try {
+    const claims: unknown = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
+    const exp = (claims as { exp?: unknown } | null)?.exp;
+    if (typeof exp === "number" && Number.isSafeInteger(exp)) return exp * 1_000;
+  } catch { /* Opaque or malformed token: do not cache it across dials. */ }
+  return undefined;
+}
+
+/** In-memory credential and single in-flight mint for one relay account. */
+export class RelayCredentials {
+  private held?: { token: string; expiresAt: number };
+  private pending?: Promise<string>;
+
+  constructor(private readonly mint: () => Promise<string>) {}
+
+  async get(): Promise<string> {
+    if (this.held && this.held.expiresAt > Date.now() + TOKEN_REFRESH_MARGIN_MS) return this.held.token;
+    if (!this.pending) {
+      this.pending = this.mint().then((token) => {
+        const expiresAt = tokenExpiry(token);
+        this.held = expiresAt === undefined ? undefined : { token, expiresAt };
+        return token;
+      }).finally(() => { this.pending = undefined; });
+    }
+    return this.pending;
+  }
+
+  invalidate(token: string): void {
+    if (this.held?.token === token) this.held = undefined;
+  }
+}
+
 export class RelayTransportClient implements SessionTransport {
   private socket?: RelaySocket;
   private token = "";
+  private readonly credentials: RelayCredentials;
   /**
    * What `GET /machines/{id}/relay-key` last said (issue #980), from the **newest** grant fetch only:
    * an older fetch finishing late must not restore a key a newer one replaced. A grant sealed by a
@@ -389,9 +430,14 @@ export class RelayTransportClient implements SessionTransport {
    */
   private keyFetchGeneration = 0;
   private dataPath?: WebRTCDataPath;
+  private loopback?: WebSocket;
+  private loopbackReady = false;
+  private loopbackOffer?: { id: string; accept: (port: number, secret: string) => void };
+  private readonly peerAdmittedSessions = new Set<string>();
   private dataPathAttempts = 0;
   private dataPathTimer?: ReturnType<typeof setTimeout>;
   private dataPathClosed = false; // set by close(): no further attempts
+  private dataPathGeneration = 0;
   /**
    * One reassembler for *both* inbound paths, not one per path (§7.11).
    *
@@ -404,31 +450,29 @@ export class RelayTransportClient implements SessionTransport {
     onDrop: (reason) => (this.options.log ?? ((line: string) => console.error(line)))(`[cadre:relay] chunk dropped: ${reason}`),
   });
 
-  constructor(private readonly options: RelayTransportClientOptions) {}
+  constructor(private readonly options: RelayTransportClientOptions) {
+    const { relayUrl, identity, fetchImpl } = options;
+    this.credentials = options.credentials ?? new RelayCredentials(
+      () => relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl),
+    );
+  }
 
   /** 4b: true while frames ride the WebRTC data channel (4c surfaces this as telemetry). */
   get dataPathOpen(): boolean {
-    return this.dataPath?.isOpen ?? false;
+    return this.loopbackReady || (this.dataPath?.isOpen ?? false);
   }
 
   transportInfo(): TransportInfo {
     return {
-      mode: this.dataPathOpen ? "p2p" : "relay",
+      mode: this.loopbackReady ? "direct" : this.dataPathOpen ? "p2p" : "relay",
       relayOnly: this.options.relayOnly ? true : undefined,
     };
   }
 
   async connect(): Promise<void> {
-    const { relayUrl, machineId, identity } = this.options;
-    const fetchImpl = this.options.fetchImpl ?? fetch;
-    /**
-     * One authentication per connection attempt.
-     *
-     * `this.token` is kept because the REST calls beside this socket (`/machines/:id/keys`,
-     * `/ice-servers`) carry it as a bearer, and it is refreshed here so a reconnect after a long
-     * outage does not leave those calls presenting an expired credential either.
-     */
-    this.token = await relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl);
+    const { relayUrl, machineId } = this.options;
+    this.token = await this.credentials.get();
+    if (this.dataPathClosed) throw new Error("connection closed during relay authentication");
     // The token just minted is spent on the first attempt rather than thrown away: authenticating
     // twice in a row to open one connection is two extra round trips on every client start.
     let minted: string | undefined = this.token;
@@ -438,12 +482,16 @@ export class RelayTransportClient implements SessionTransport {
         minted = undefined;
         return token;
       }
-      this.token = await relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl);
+      this.token = await this.credentials.get();
       return this.token;
     };
 
     const factory = this.options.socketFactory
-      ?? ((url, token) => createRelayWsSocket({ relayUrl: url, getToken: token, ...(this.options.log ? { log: this.options.log } : {}) }));
+      ?? ((url, token) => createRelayWsSocket({
+        relayUrl: url, getToken: token,
+        onUnauthorized: (rejected) => this.rejectCredential(rejected),
+        ...(this.options.log ? { log: this.options.log } : {}),
+      }));
     const socket = factory(relayUrl, getToken);
     this.socket = socket;
     this.closeAnnounced = false;
@@ -513,11 +561,16 @@ export class RelayTransportClient implements SessionTransport {
       }
     });
 
+    // ICE is optional. Start it beside the grants so a slow ICE server does not keep the
+    // encrypted socket from serving the roster or first history request.
+    if (this.options.peerFactory && !this.options.scopedLoopback) void this.startDataPath(socket);
     await this.fetchGrants();
+    if (this.options.scopedLoopback) void this.startPreferredPath(socket);
 
     // Relay restart resilience (spec §9): the socket auto-reconnects, but room membership
     // is per-connection - re-join everything and re-fetch grants on every later connect.
     socket.on("connect", () => {
+      this.peerAdmittedSessions.clear();
       socket.emit("room", { type: "machine.join", machineId }, () => undefined);
       for (const sessionId of this.joinedSessions) {
         socket.emit("room", { type: "session.join", sessionId }, () => undefined);
@@ -530,14 +583,17 @@ export class RelayTransportClient implements SessionTransport {
     });
 
     if (this.options.peerFactory) {
-      await this.startDataPath(socket);
       // A relay reconnect lands on a fresh connection: retry immediately if the path is
       // down. An OPEN channel is left alone — once established it does not depend on the
       // relay socket, so a relay blip must not kill a healthy P2P session.
       socket.on("connect", () => {
-        if (!this.dataPath?.isOpen) this.restartDataPath(socket, 0);
+        if (!this.dataPathOpen && !this.options.scopedLoopback) this.restartDataPath(socket, 0);
       });
     }
+    socket.on("disconnect", () => {
+      this.peerAdmittedSessions.clear();
+      this.loopback?.close();
+    });
   }
 
   /** False means nothing went out. See {@link SessionTransport.send} for what that is worth. */
@@ -547,7 +603,15 @@ export class RelayTransportClient implements SessionTransport {
     if (command.type === "session.attach") {
       this.joinedSessions.add(command.sessionId);
       // Join the room first: replayed events broadcast to the room, so membership must precede the frame.
-      socket.emit("room", { type: "session.join", sessionId: command.sessionId }, () => this.emitFrame(command));
+      socket.emit("room", { type: "session.join", sessionId: command.sessionId }, (ack: { ok: boolean }) => {
+        if (!ack.ok || !this.joinedSessions.has(command.sessionId) || socket !== this.socket) return;
+        // A relay-stamped attach proves session admission to the daemon. Older daemons ignore
+        // the additive hint and continue using the room.
+        if (this.options.peerFactory || this.options.scopedLoopback) {
+          const opted = { ...command, peerLive: true };
+          this.emitFrame(opted, true);
+        } else this.emitFrame(command);
+      });
       // Answered from what is already known rather than from the ack, which lands after this
       // returns: an attach seals under the machine key (see {@link keyFor}), so a stated refusal
       // is exactly the case where the frame inside that callback will be dropped.
@@ -564,6 +628,7 @@ export class RelayTransportClient implements SessionTransport {
     const sent = this.emitFrame(command);
     if (command.type === "session.detach") {
       this.joinedSessions.delete(command.sessionId);
+      this.peerAdmittedSessions.delete(command.sessionId);
       socket.emit("room", { type: "session.leave", sessionId: command.sessionId });
     }
     return sent;
@@ -656,6 +721,11 @@ export class RelayTransportClient implements SessionTransport {
   async close(): Promise<void> {
     this.closeAnnounced = true; // from here on a disconnect is the answer to this call, not news
     this.dataPathClosed = true;
+    this.dataPathGeneration += 1;
+    this.loopbackReady = false;
+    this.loopback?.close();
+    this.loopback = undefined;
+    this.loopbackOffer = undefined;
     if (this.dataPathTimer) clearTimeout(this.dataPathTimer);
     this.dataPathTimer = undefined;
     this.dataPath?.close();
@@ -798,7 +868,7 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   /** False means nothing went out — see {@link sendBinary}, whose result this is. */
-  private emitFrame(command: ClientCommandMsg): boolean {
+  private emitFrame(command: ClientCommandMsg, forceRelay = false): boolean {
     const socket = this.socket;
     if (!socket) return false;
     const { scope: frameScope, sessionId: waitingOn } = this.scopeOf(command);
@@ -834,7 +904,9 @@ export class RelayTransportClient implements SessionTransport {
       nonce: sealed.nonce, ciphertext: sealed.ciphertext,
     };
     const dataPath = this.dataPath;
-    const pathOpen = dataPath?.isOpen === true;
+    const loopback = !forceRelay && this.loopbackReady
+      && (sessionId === undefined || this.peerAdmittedSessions.has(sessionId)) ? this.loopback : undefined;
+    const pathOpen = loopback !== undefined || (!forceRelay && dataPath?.isOpen === true);
     // §7.13: measured *before* a path is chosen. The floor has a ceiling too, and an unsplit frame
     // over it does not get dropped — the relay answers close 1009, taking every other session on
     // it with it. `frameMayExceed` keeps the ordinary frame off the `JSON.stringify` that only an
@@ -856,13 +928,76 @@ export class RelayTransportClient implements SessionTransport {
         }
       } else if (pathOpen) {
         try {
-          dataPath.send(wire);
+          if (loopback) {
+            if (loopback.readyState !== WebSocket.OPEN || loopback.bufferedAmount > 2 * 1024 * 1024) {
+              socket.emit("frame", frame);
+              return true;
+            }
+            loopback.send(wire);
+          } else dataPath?.send(wire);
           return true;
         } catch { /* raced send: fall through to the floor */ }
       }
     }
     socket.emit("frame", frame);
     return true;
+  }
+
+  private async startPreferredPath(socket: RelaySocket): Promise<void> {
+    const attached = await this.tryScopedLoopback(socket);
+    if (!attached && this.socket === socket && !this.dataPathClosed) await this.startDataPath(socket);
+  }
+
+  private tryScopedLoopback(relay: RelaySocket): Promise<boolean> {
+    if (!this.machineKey || this.dataPathClosed || typeof WebSocket === "undefined") return Promise.resolve(false);
+    const id = globalThis.crypto.randomUUID();
+    return new Promise((resolve) => {
+      let ws: WebSocket | undefined;
+      let phase: "waiting" | "proof" | "ready" = "waiting";
+      const timeout = setTimeout(() => finish(false), 1_000);
+      const finish = (ok: boolean) => {
+        clearTimeout(timeout);
+        if (this.loopbackOffer?.id === id) this.loopbackOffer = undefined;
+        if (!ok) ws?.close();
+        resolve(ok);
+      };
+      this.loopbackOffer = { id, accept: (port, secret) => {
+        if (relay !== this.socket || this.dataPathClosed) { finish(false); return; }
+        try { ws = new WebSocket(`ws://127.0.0.1:${port}`); } catch { finish(false); return; }
+        this.loopback = ws;
+        ws.onclose = () => {
+          if (ws === this.loopback) {
+            this.loopback = undefined;
+            this.loopbackReady = false;
+            if (phase === "ready" && !this.dataPathClosed) {
+              this.restartDataPath(relay, 0);
+              this.notifyReconnect();
+            }
+          }
+          finish(false);
+        };
+        ws.onerror = () => { finish(false); };
+        ws.onmessage = ({ data }) => {
+          if (typeof data !== "string" || !ws || ws !== this.loopback) return;
+          try {
+            if (phase === "waiting") {
+              if (secretboxOpen(JSON.parse(data), secret) !== "cadre-loopback:hello:v1") { finish(false); return; }
+              phase = "proof";
+              ws.send(JSON.stringify(secretboxSeal("cadre-loopback:accept:v1", secret)));
+            } else if (phase === "proof") {
+              if (data !== "ready") { finish(false); return; }
+              phase = "ready";
+              this.loopbackReady = true;
+              (this.options.log ?? (() => {}))("[cadre:loopback] scoped workspace path open");
+              finish(true);
+            } else this.onFrame(JSON.parse(data));
+          } catch { if (phase !== "ready") finish(false); }
+        };
+      } };
+      if (!this.emitFrame(toBinaryEnvelope({ type: "transport.loopback.offer", requestId: id }, new Uint8Array()), true)) {
+        finish(false);
+      }
+    });
   }
 
   /**
@@ -931,15 +1066,30 @@ export class RelayTransportClient implements SessionTransport {
   /** 4b: best-effort - any failure (no /ice-servers, peer ctor throws) leaves the socket floor. */
   private async startDataPath(socket: RelaySocket): Promise<void> {
     const peerFactory = this.options.peerFactory;
-    if (!peerFactory) return;
+    if (!peerFactory || this.dataPathClosed) return;
+    const generation = ++this.dataPathGeneration;
+    const isCurrent = () => !this.dataPathClosed && socket === this.socket && generation === this.dataPathGeneration;
     let iceServers: IceServer[] = [];
     try {
       const fetchImpl = this.options.fetchImpl ?? fetch;
-      const res = await fetchImpl(`${this.options.relayUrl}/ice-servers`, {
-        headers: { authorization: `Bearer ${this.token}` },
+      const readIce = (token: string) => fetchImpl(`${this.options.relayUrl}/ice-servers`, {
+        headers: { authorization: `Bearer ${token}` },
       });
+      const token = await this.tokenForRest();
+      if (!isCurrent()) return;
+      let res = await readIce(token);
+      // This route admits any verified principal. Unlike /keys, a 401 here cannot be a machine
+      // permission denial, so re-authenticating once is meaningful.
+      if (res.status === 401 && isCurrent()) {
+        this.rejectCredential(token);
+        const replacement = await this.tokenForRest();
+        if (!isCurrent()) return;
+        res = await readIce(replacement);
+        if (res.status === 401 && isCurrent()) this.rejectCredential(replacement);
+      }
       if (res.ok) iceServers = ((await res.json()) as IceServersResponse).iceServers;
     } catch { /* no ICE servers: host candidates only (LAN/loopback still works) */ }
+    if (!isCurrent()) return;
     const path = new WebRTCDataPath({
       role: "offerer",
       machineId: this.options.machineId,
@@ -964,6 +1114,7 @@ export class RelayTransportClient implements SessionTransport {
     });
     const log = this.options.log ?? ((line: string) => console.error(line));
     path.onStateChange((state) => {
+      if (!isCurrent()) return;
       if (state === "open") {
         this.dataPathAttempts = 0;
         const pair = path.selectedCandidatePair();
@@ -974,11 +1125,13 @@ export class RelayTransportClient implements SessionTransport {
         this.restartDataPath(socket, delay);
       }
     });
+    this.dataPath = path;
     try {
       await path.start();
-      this.dataPath = path;
     } catch {
       path.close(); // peer backend unavailable: stay on the floor
+      if (!isCurrent()) return;
+      this.dataPath = undefined;
       this.restartDataPath(socket, this.nextRetryDelay());
     }
   }
@@ -994,6 +1147,7 @@ export class RelayTransportClient implements SessionTransport {
   /** Schedule a single fresh establish attempt (new peerId - paths are single-use). */
   private restartDataPath(socket: RelaySocket, delayMs: number): void {
     if (this.dataPathClosed) return;
+    this.dataPathGeneration += 1;
     if (this.dataPathTimer) clearTimeout(this.dataPathTimer);
     this.dataPathTimer = setTimeout(() => {
       this.dataPathTimer = undefined;
@@ -1040,6 +1194,23 @@ export class RelayTransportClient implements SessionTransport {
       // whole, then dispatched as the frame it was before the transport divided it (§7.11).
       const complete = this.reassembler.accept(binary);
       if (!complete) return;
+      if (complete.header.type === "transport.loopback.result") {
+        const offer = this.loopbackOffer;
+        if (!offer || offer.id !== complete.header.requestId) return;
+        try {
+          const { port, secret } = JSON.parse(new TextDecoder().decode(complete.payload));
+          if (Number.isInteger(port) && port > 0 && port <= 65535 && typeof secret === "string") {
+            this.loopbackOffer = undefined;
+            offer.accept(port, secret);
+          }
+        } catch { /* Malformed offer: time out onto the existing relay path. */ }
+        return;
+      }
+      if (complete.header.type === "transport.peer.admitted") {
+        const sessionId = complete.header.sessionId;
+        if (sessionId !== undefined && this.joinedSessions.has(sessionId)) this.peerAdmittedSessions.add(sessionId);
+        return;
+      }
       // §7.14: a group that rebuilds into a text wrapper is a message, not a payload. It is
       // re-validated here exactly as an ordinary frame is — the bytes came from the same untrusted
       // place — and a `binary.frame` inside one is refused rather than unwrapped, so a text carrier
@@ -1151,7 +1322,7 @@ export class RelayTransportClient implements SessionTransport {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     try {
       const res = await fetchImpl(`${this.options.relayUrl}/machines/${this.options.machineId}/relay-key`, {
-        headers: { authorization: `Bearer ${this.token}` },
+        headers: { authorization: `Bearer ${await this.tokenForRest()}` },
       });
       if (res.status === 404) return { state: "absent" };
       if (!res.ok) return { state: "unknown" };
@@ -1164,6 +1335,19 @@ export class RelayTransportClient implements SessionTransport {
     } catch {
       return { state: "unknown" };
     }
+  }
+
+  private async tokenForRest(): Promise<string> {
+    const expiresAt = tokenExpiry(this.token);
+    if (!this.token || (expiresAt !== undefined && expiresAt <= Date.now() + TOKEN_REFRESH_MARGIN_MS)) {
+      this.token = await this.credentials.get();
+    }
+    return this.token;
+  }
+
+  private rejectCredential(token: string): void {
+    this.credentials.invalidate(token);
+    if (this.token === token) this.token = "";
   }
 
   /** A grant from a key other than the pinned one: logged every time, announced once per key. */
@@ -1246,7 +1430,7 @@ export class RelayTransportClient implements SessionTransport {
     let res: Awaited<ReturnType<typeof fetchImpl>>;
     try {
       res = await fetchImpl(`${this.options.relayUrl}/machines/${machineId}/keys`, {
-        headers: { authorization: `Bearer ${this.token}` },
+        headers: { authorization: `Bearer ${await this.tokenForRest()}` },
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);

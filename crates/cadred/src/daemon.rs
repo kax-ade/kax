@@ -1883,11 +1883,13 @@ pub(crate) fn binding_host(
         Some(owners) => host.with_owners(owners),
         None => host,
     };
+    let project_host = Arc::new(host);
+    let roles = Arc::clone(&project_host);
     // `RelayFsHost` the same, one subsystem over: it answers the eight `fs.*` commands,
     // `request.cancel` and `fs.writeFile.chunk` frames, and passes everything else through.
     // Without it a relay collaborator's `fs.readFile` reaches a host that cannot answer it,
     // which is what `cadre-forwarder`'s live relay test was written against.
-    let host = crate::fs::RelayFsHost::new(Arc::new(host), fs);
+    let host = crate::fs::RelayFsHost::new(project_host, fs);
     // `RelaySearchHost` for `session.search`, which the same catch-all would otherwise swallow —
     // and a swallowed search is worse than a refused one, because the client cannot tell "this
     // machine has no history" from "this machine never answered". See [`crate::search`].
@@ -1895,7 +1897,11 @@ pub(crate) fn binding_host(
         crate::search::RelaySearchHost::new(Arc::new(host), search, manager, machine_id.to_owned());
     // And `RelayHistoryHost` beside it, for `session.history`. Same catch-all, same symptom: a
     // reader scrolling up on a shared machine would sit on a spinner that never resolves.
-    let host = crate::history::RelayHistoryHost::new(Arc::new(host), history, manager);
+    let host = crate::history::RelayHistoryHost::with_role_resolver(
+        Arc::new(host),
+        history,
+        Arc::new(move |caller| roles.role_for(caller)),
+    );
     // And `RelayPluginsHost` for the plugin system: the roster and its settings, the Node runtime,
     // and a service plugin's `plugin.call` -- every one answered under the caller's share role from
     // the same shared state the local socket answers from. It replaced `RelayAssetStudioHost`, which
@@ -2194,11 +2200,25 @@ mod tests {
             },
         ));
 
-        manager.emit_external_presence(cadre_protocol::generated::Presence {
+        let presence = cadre_protocol::generated::Presence {
             session_id: "s-1".to_owned(),
             r#type: cadre_protocol::generated::Presence::TYPE.to_owned(),
             viewers: Vec::new(),
+        };
+        let local = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&local);
+        let _unlisten = manager.on_event(move |event| {
+            if matches!(event, cadre_protocol::generated::DaemonEvent::Presence(_)) {
+                seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         });
+        manager.emit_external_presence(presence.clone());
+        assert!(
+            heard.lock().unwrap().is_empty(),
+            "relay presence must not echo upstream"
+        );
+        assert_eq!(local.load(std::sync::atomic::Ordering::Relaxed), 1);
+        manager.broadcast(cadre_protocol::generated::DaemonEvent::Presence(presence));
         assert_eq!(
             heard.lock().expect("heard").clone(),
             vec!["s-1".to_owned()],
@@ -2208,11 +2228,13 @@ mod tests {
 
         // And it really unsubscribes, so `RelayForwarder::stop` releases the manager.
         drop(subscription);
-        manager.emit_external_presence(cadre_protocol::generated::Presence {
-            session_id: "s-2".to_owned(),
-            r#type: cadre_protocol::generated::Presence::TYPE.to_owned(),
-            viewers: Vec::new(),
-        });
+        manager.broadcast(cadre_protocol::generated::DaemonEvent::Presence(
+            cadre_protocol::generated::Presence {
+                session_id: "s-2".to_owned(),
+                r#type: cadre_protocol::generated::Presence::TYPE.to_owned(),
+                viewers: Vec::new(),
+            },
+        ));
         assert_eq!(
             heard.lock().expect("heard").len(),
             1,

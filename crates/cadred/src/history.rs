@@ -28,10 +28,10 @@
 //! (`cadre_adapter::search`'s header states the reasoning). So it goes through `spawn_blocking`
 //! rather than interleaving with the daemon's own event pumps.
 //!
-//! # Authorization is machine-level, reused rather than re-derived
+//! # Authorization is machine-level and scoped to the receiving binding
 //!
-//! [`crate::projects::machine_role_resolver`], the same gate `session.search` passes through. The
-//! argument is in that module's header and holds unchanged here: `effective_role` cannot deny a
+//! Use the receiving binding's owner and shares, as project reads do.
+//! The machine-role gate still holds: `effective_role` cannot deny a
 //! read, and `admit_sharee` publishes a key for every session the machine owns, so there is no
 //! principal that holds one session's key and not the rest. Deriving a second, subtly different
 //! answer for a second read command is how the two surfaces come to disagree about who may read.
@@ -62,7 +62,7 @@ use cadre_protocol::generated::{
 use cadre_transport::{EventHandler, Subscription};
 
 use crate::git_view::GitView;
-use crate::projects::{machine_role_resolver, ProjectRoleResolver};
+use crate::projects::ProjectRoleResolver;
 use crate::search::MirrorIndex;
 use crate::task_output;
 
@@ -450,6 +450,16 @@ impl HistoryService {
         let request = cmd.clone();
         let attributions = self.manager.turn_attributions_for(&cmd.session_id, vendor);
         let outcome = tokio::task::spawn_blocking(move || {
+            if request.round_id.is_none()
+                && request.cursor.as_deref() == Some(crate::round_history::OPENING_PREVIEW_CURSOR)
+            {
+                return crate::round_history::opening_preview(
+                    &request,
+                    &path,
+                    vendor,
+                    &attributions,
+                );
+            }
             let metadata = match std::fs::metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) => return crate::round_history::failure(&request, &error.to_string()),
@@ -990,16 +1000,29 @@ impl std::fmt::Debug for RelayHistoryHost {
 
 impl RelayHistoryHost {
     /// Wrap a host so its binding also answers `session.history`.
+    #[cfg(test)]
     #[must_use]
     pub fn new(
         inner: Arc<dyn ForwarderHost>,
         history: Arc<HistoryService>,
         manager: &SessionManager,
     ) -> Self {
-        Self {
-            history,
+        Self::with_role_resolver(
             inner,
-            role_for: machine_role_resolver(manager),
+            history,
+            crate::projects::machine_role_resolver(manager),
+        )
+    }
+
+    pub(crate) fn with_role_resolver(
+        inner: Arc<dyn ForwarderHost>,
+        history: Arc<HistoryService>,
+        role_for: ProjectRoleResolver,
+    ) -> Self {
+        Self {
+            inner,
+            history,
+            role_for,
         }
     }
 }

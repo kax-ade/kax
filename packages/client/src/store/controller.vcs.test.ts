@@ -74,6 +74,27 @@ const REPO = {
 };
 
 describe("controller vcs reads", () => {
+  it("gives the opening probe less time than normal index and detail reads", async () => {
+    vi.useFakeTimers();
+    const { controller, store } = harness();
+    try {
+      seedSession(store, "s-1");
+      const page = expect(controller.readSessionRounds!("s-1", undefined, "recent:", true)).rejects.toThrow("timeout");
+      const retry = expect(controller.readSessionRounds!("s-1", undefined, "recent:")).rejects.toThrow("timeout");
+      const detail = expect(controller.readSessionRounds!("s-1", "round-1")).rejects.toThrow("timeout");
+      let detailTimedOut = false;
+      void detail.then(() => { detailTimedOut = true; });
+      await vi.advanceTimersByTimeAsync(4_000);
+      await page;
+      expect(detailTimedOut).toBe(false);
+      await vi.advanceTimersByTimeAsync(6_000);
+      await Promise.all([retry, detail]);
+    } finally {
+      controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("asks the session's own machine for the summary, and resolves on the reply", async () => {
     const { controller, engine, sent, store } = harness();
     seedSession(store, "s-1");

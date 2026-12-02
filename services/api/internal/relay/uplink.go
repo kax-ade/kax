@@ -935,9 +935,10 @@ type registryUserPresence struct {
 
 // presenceEvent is the `presence` event: a session's merged viewer list.
 type presenceEvent struct {
-	Type      string           `json:"type"`
-	SessionID string           `json:"sessionId"`
-	Viewers   []PresenceViewer `json:"viewers"`
+	Type          string           `json:"type"`
+	SessionID     string           `json:"sessionId"`
+	Viewers       []PresenceViewer `json:"viewers"`
+	RelayAudience *relayAudience   `json:"relayAudience,omitempty"`
 }
 
 // mentionStateEvent is the badge push: `mention.state`, addressed to the people it names.

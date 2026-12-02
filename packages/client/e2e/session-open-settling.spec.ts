@@ -85,3 +85,15 @@ test("a cold open never flashes replay contents while indexed history is pending
   await expect(composer).toBeFocused();
   await expect(composer).toHaveValue("a draft while history settles");
 });
+
+test("a cold open paints the newest answer while older index pages are still pending", async ({ page }) => {
+  await gotoScenario(page, "session-cache-handoff", { query: { coldOpen: "true", recentFirst: "true" } });
+  const answer = page.getByText("Paragraph 14: the cached answer and the indexed answer have the same content.", { exact: true });
+  await expect(answer).toBeVisible();
+  await expect(page.locator('[data-transcript-first-paint="visible"]')).toBeVisible();
+  await expect(page.getByText("Loading this conversation...", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Older prompt", { exact: true })).toHaveCount(0);
+  await page.evaluate(() => window.__cadreLoadRoundIndex!());
+  await expect(page.getByText("Older prompt", { exact: true })).toBeVisible();
+  await expect(answer).toHaveCount(1);
+});

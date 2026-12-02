@@ -149,6 +149,7 @@ import { LOCAL_CONTEXT_ID, type RelayUser, type SendFailure, type SessionState, 
 import { HISTORY_TOTAL_MAX_BYTES, historySliceBytes } from "./historyBudget.js";
 import {
   selectActiveServer,
+  selectBoundLocalMachineId,
   selectLocalMachineId,
   selectLoopbackMachineId,
   selectRelayOffline,
@@ -1300,7 +1301,8 @@ export interface Controller {
   readCachedTranscriptView?(sessionId: string, contextId?: ContextId): Promise<CachedTranscript | undefined>;
   cacheTranscriptView?(sessionId: string, contextId: ContextId, view: CachedTranscript): void;
   /** Embedded replay-only controllers can omit indexed history. */
-  readSessionRounds?(sessionId: string, roundId?: string, cursor?: string): Promise<SessionRoundsResultMsg>;
+  readSessionRounds?(sessionId: string, roundId?: string, cursor?: string, fastOpen?: boolean): Promise<SessionRoundsResultMsg>;
+  readOpeningRounds?(sessionId: string): Promise<SessionRoundsResultMsg>;
   /**
    * Read one window of a background shell's output — the file Claude appends to while a `Bash`
    * call runs in the background (`docs/superpowers/specs/2026-09-07-claude-shells-design.md`).
@@ -3962,6 +3964,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     what: string,
     command: (requestId: string, machineId: string) => ClientCommandMsg,
     map: Map<string, Pending<T>>,
+    timeoutMs = fsTimeoutMs,
   ): Promise<T> {
     const machineId = store.getState().sessions.get(sessionId)?.machineId;
     // An archived session read in the page has no machine behind it and no checkout to read.
@@ -3971,7 +3974,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const timer = setTimeout(() => {
         map.delete(requestId);
         reject(new Error(`${what} timeout`));
-      }, fsTimeoutMs);
+      }, timeoutMs);
       map.set(requestId, { timer, reject, machineId, resolve });
       const sent = engine.send(command(requestId, machineId));
       if (!sent) {
@@ -6594,6 +6597,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
         relayOnly: server.relayOnly,
+        scopedLoopback: (machineId) => loopbackToken !== undefined
+          && selectBoundLocalMachineId(store.getState()) === machineId,
         /*
           **The one machine reachable without the relay, while the relay cannot be reached.**
 
@@ -8311,10 +8316,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (transcriptViews.size > SNAPSHOT_MAX_SESSIONS) transcriptViews.delete(transcriptViews.keys().next().value!);
       scheduleTranscriptWrite(sessionId, contextId);
     },
-    readSessionRounds(sessionId, roundId, cursor) {
+    readOpeningRounds(sessionId) {
+      return controller.readSessionRounds!(sessionId, undefined, "recent:opening", true);
+    },
+    readSessionRounds(sessionId, roundId, cursor, fastOpen) {
       return askVcs<SessionRoundsResultMsg>(sessionId, `session.rounds ${sessionId}`,
         (requestId, machineId) => ({ type: "session.rounds", requestId, machineId, sessionId,
-          ...(roundId === undefined ? {} : { roundId }), ...(cursor === undefined ? {} : { cursor }) }), pendingRounds).then((result) => {
+          ...(roundId === undefined ? {} : { roundId }), ...(cursor === undefined ? {} : { cursor }) }), pendingRounds,
+        fastOpen && roundId === undefined ? Math.min(4_000, fsTimeoutMs) : fsTimeoutMs).then((result) => {
             if (result.sessionId !== sessionId || result.roundId !== roundId) throw new Error("round history reply names a different session or round");
             return result;
           });

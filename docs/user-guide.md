@@ -5,8 +5,12 @@ Opening a conversation shows available history as soon as its fonts, layout and 
 settle across two animation frames. There is no fixed minimum delay, including for saved previews.
 For a visible pane, settling is capped at the next animation frame after 250 ms once history is
 available so ongoing updates cannot keep it hidden. Background panes settle when shown.
-If history takes longer and no indexed preview is saved, a loading state stays in place until
-the conversation is ready.
+If the round index takes longer than about 1.5 seconds, CADRE shows any messages already received
+while it keeps loading the index. If there is still nothing to show, the conversation offers
+**Retry** without waiting for the background request to time out.
+On first opening a Codex conversation, the desktop can show the latest available text from a
+bounded preview while the full history index loads. Round details become available when the
+index arrives.
 The previews keep the same layout when current history arrives. After an upgrade, an older
 transcript cache is refreshed on its next open.
 The history-dot rail and scrollbar space stay reserved across sessions, keeping transcript and
@@ -1406,8 +1410,18 @@ progress**. It works for Claude and Codex alike, and is per device.
 The history rail shows one dot per prompt, including a session with only one round, with a minimum
 gap between the dots and the chat. A transcript loaded mid-reply also has a dot for its opening work.
 Space for the rail stays reserved while history loads, keeping the chat and composer width stable.
-Opening a session loads an index of its rounds and their final replies. The rail includes rounds
-outside the initial replay window, even when a single round contains thousands of tool calls.
+Opening a session shows its newest rounds and their final replies first, then fills in the
+older history dots. The rail includes rounds outside the initial replay window, even when a single
+round contains thousands of tool calls.
+When an online machine has a WebRTC connection, round index replies can use it even if they
+need to be split into smaller messages. The encrypted relay remains the fallback.
+Online machine connections can reuse an unexpired account credential. The relay path can load
+sessions while WebRTC connects in the background. See the
+[workspace transport validation guide](workspace-transport-validation.md) for the target paths
+and how to measure cold and warm loads.
+An online workspace can use scoped loopback for a daemon on the same desktop after relay
+admission. It keeps the workspace identity and permissions. Live session events prefer an
+available direct channel; relay fallback stays available for older, mixed, or disconnected clients.
 Expanding a round automatically fetches all of its original messages and tool output from earliest
 to latest. A spinner stays visible while a long round is loading; no manual paging link is needed.
 Long prompts and replies may initially show a preview; expansion loads the original text. Navigation

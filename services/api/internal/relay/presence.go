@@ -68,7 +68,8 @@ type presenceViewerCount struct {
 // PresenceTracker is the merge authority: in-process on its own, cluster-wide when a Cluster with
 // shared state is attached. Safe for concurrent use.
 type PresenceTracker struct {
-	mu sync.Mutex
+	mu               sync.Mutex
+	audienceRevision uint64
 	// relayViewers is sessionId -> userId -> counted viewer, **on this node**.
 	relayViewers map[string]map[string]*presenceViewerCount
 	// localViewers is sessionId -> the daemon's own last snapshot, as received by this node.
@@ -78,6 +79,25 @@ type PresenceTracker struct {
 	// cluster is nil for a single-node relay, and every use of it below is nil-safe. Set once by
 	// NewServer before anything is served, so it needs no lock of its own.
 	cluster *Cluster
+}
+
+// relayAudience is emitted to the uplink only on a standalone relay. A clustered presence
+// snapshot intentionally collapses connections for the same account, which cannot prove that
+// a per-user peer channel serves every device in a room.
+type relayAudience struct {
+	Revision uint64         `json:"revision"`
+	Viewers  map[string]int `json:"viewers"`
+}
+
+func (p *PresenceTracker) localAudience(sessionID string) *relayAudience {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.audienceRevision++
+	counts := make(map[string]int, len(p.relayViewers[sessionID]))
+	for userID, entry := range p.relayViewers[sessionID] {
+		counts[userID] = entry.count
+	}
+	return &relayAudience{Revision: p.audienceRevision, Viewers: counts}
 }
 
 func NewPresenceTracker() *PresenceTracker {
