@@ -629,7 +629,7 @@ export const machine = {
       testUnsupported: "This machine's daemon is too old to test a provider.",
       /** The command itself did not get through — a different failure from the turn failing. */
       testFailed: "{{vendor}} could not be tested: {{detail}}",
-      referenceNone: "CADRE reads none of Gemini's own configuration, so there is nothing to show here.",
+      referenceNone: "CADRE reads none of Antigravity's own configuration, so there is nothing to show here.",
       /** The field is absent: an older daemon, which is a different silence again. */
       referenceUnknown: "This machine's daemon does not report what {{vendor}} is set up with.",
 
@@ -674,7 +674,7 @@ export const machine = {
       modeSettingsFileHintAt_one: "Credentials CADRE reads out of {{vendor}}'s own settings file, {{paths}}. Only the endpoint and the key cross over; nothing else in that file reaches the session, and CADRE never writes it.",
       modeSettingsFileHintAt_other: "Credentials CADRE reads out of {{vendor}}'s own settings files, {{paths}}. Only the endpoint and the key cross over; nothing else in those files reaches the session, and CADRE never writes them.",
       /** Gemini: there is no file to read, so the choice is offered and refused rather than hidden. */
-      modeSettingsFileNone: "CADRE reads none of Gemini's own configuration, so there is no file to take credentials from.",
+      modeSettingsFileNone: "CADRE reads none of Antigravity's own configuration, so there is no file to take credentials from.",
       modeCli: "OAuth / setup token login",
       modeCliHint: "Use the OAuth or setup-token login already held by {{vendor}}'s own command line.",
       modeProfile: "Base URL + API key",
@@ -883,7 +883,7 @@ export const machine = {
       harvestVendorError: "{{vendor}} answered with an error, so what is below is a fallback rather than its own list.",
       harvestOther: "The last attempt to read {{vendor}}'s model list failed ({{outcome}}), so what is below is a fallback rather than its own list.",
       /** Gemini, and permanent: a property of this build rather than of the machine. */
-      harvestUnsupported: "CADRE cannot read Gemini's model list: the agent sends one, and the protocol library drops it before CADRE sees it. Add the ids you use below.",
+      harvestUnsupported: "CADRE cannot read Antigravity's model list: the agent sends one, and the protocol library drops it before CADRE sees it. Add the ids you use below.",
       /** The daemon does not report harvest state at all, which is a third thing again. */
       harvestUnknown: "This machine's daemon does not say whether it has read {{vendor}}'s list.",
       /** The daemon's own explanation, where it sent one. Decoration on top of an outcome. */

@@ -182,10 +182,10 @@ describe("updating a provider's CLI", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("keeps the install page for a vendor with no update command", async () => {
+  it("plans an in-place update for Antigravity via agy update", async () => {
     const user = userEvent.setup();
     const controller = mount("gemini");
-    await user.click(await screen.findByRole("button", { name: "Update Gemini" }));
-    expect(controller.planProviderCliUpdate).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "Update Antigravity" }));
+    expect(controller.planProviderCliUpdate).toHaveBeenCalledWith("m-1", "gemini");
   });
 });

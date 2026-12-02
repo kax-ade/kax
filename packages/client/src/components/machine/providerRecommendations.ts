@@ -3,11 +3,11 @@ import { compareVersions } from "../../plugins/pluginUpdates.js";
 
 // Claude: claudeCodeVersion in the pinned SDK 0.3.310's package.json.
 // Codex: cadre-adapter/src/codex_app_server/contract.rs RECORDED_AGAINST.
-// Gemini: cadre-acp/src/interop.rs's live ACP v1 reference.
+// Antigravity (gemini): cadre-acp live ACP v1 reference.
 export const RECOMMENDED_CLI_VERSIONS: Record<Vendor, string> = {
   claude: "2.1.310",
   codex: "0.164.0",
-  gemini: "0.55.1",
+  gemini: "1.5.22",
 };
 
 /** Where each vendor says to install it: the provider descriptor's `installUrl`. */

@@ -29,7 +29,7 @@ export const isBuiltinProviderPlugin = (pluginId: string): boolean =>
 const DESCRIPTIONS: Record<Vendor, string> = {
   claude: "Run Claude Code chats on this machine, and read the sessions it starts in a terminal.",
   codex: "Run Codex chats on this machine, and read the sessions it starts in a terminal.",
-  gemini: "Run Gemini CLI chats on this machine. Experimental.",
+  gemini: "Run Antigravity CLI chats on this machine. Experimental.",
 };
 
 /** The manifest of `vendor`'s built-in provider plugin. */
