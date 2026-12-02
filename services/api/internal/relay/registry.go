@@ -248,9 +248,12 @@ func (s *Server) machineAudience(ctx context.Context, machine Machine) []string 
 
 // emitPresence sends a session's merged viewer list to the session's room and to its machine.
 func (s *Server) emitPresence(sessionID, machineID string) {
-	payload := event("presence", presenceEvent{Type: "presence", SessionID: sessionID, Viewers: s.presence.ListViewers(sessionID)})
-	s.fanoutToSession(payload, sessionID, machineID)
-	s.fanout(payload, "uplink:"+machineID)
+	presence := presenceEvent{Type: "presence", SessionID: sessionID, Viewers: s.presence.ListViewers(sessionID)}
+	s.fanoutToSession(event("presence", presence), sessionID, machineID)
+	if s.cluster == nil {
+		presence.RelayAudience = s.presence.localAudience(sessionID)
+	}
+	s.fanout(event("presence", presence), "uplink:"+machineID)
 }
 
 // notifyViewerLeft tells the owning machine that a relay viewer is gone. See relayViewerLeft for

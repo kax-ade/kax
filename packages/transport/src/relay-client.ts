@@ -68,6 +68,8 @@ export interface RelayTransportClientOptions {
   credentials?: RelayCredentials;
   /** 4b: WebRTC data-path peer backend. Omitted -> relay-socket floor only (today's behavior). */
   peerFactory?: PeerFactory;
+  /** True only for a machine binding independently identified by the native desktop. */
+  scopedLoopback?: boolean;
   /** 4c: privacy mode - only TURN candidates (no IP disclosure to the remote peer). */
   relayOnly?: boolean;
   /** 4c: data-path re-establish backoff (test hook). Defaults: base 1000ms, max 30000ms. */
@@ -428,6 +430,10 @@ export class RelayTransportClient implements SessionTransport {
    */
   private keyFetchGeneration = 0;
   private dataPath?: WebRTCDataPath;
+  private loopback?: WebSocket;
+  private loopbackReady = false;
+  private loopbackOffer?: { id: string; accept: (port: number, secret: string) => void };
+  private readonly peerAdmittedSessions = new Set<string>();
   private dataPathAttempts = 0;
   private dataPathTimer?: ReturnType<typeof setTimeout>;
   private dataPathClosed = false; // set by close(): no further attempts
@@ -453,12 +459,12 @@ export class RelayTransportClient implements SessionTransport {
 
   /** 4b: true while frames ride the WebRTC data channel (4c surfaces this as telemetry). */
   get dataPathOpen(): boolean {
-    return this.dataPath?.isOpen ?? false;
+    return this.loopbackReady || (this.dataPath?.isOpen ?? false);
   }
 
   transportInfo(): TransportInfo {
     return {
-      mode: this.dataPathOpen ? "p2p" : "relay",
+      mode: this.loopbackReady ? "direct" : this.dataPathOpen ? "p2p" : "relay",
       relayOnly: this.options.relayOnly ? true : undefined,
     };
   }
@@ -557,12 +563,14 @@ export class RelayTransportClient implements SessionTransport {
 
     // ICE is optional. Start it beside the grants so a slow ICE server does not keep the
     // encrypted socket from serving the roster or first history request.
-    if (this.options.peerFactory) void this.startDataPath(socket);
+    if (this.options.peerFactory && !this.options.scopedLoopback) void this.startDataPath(socket);
     await this.fetchGrants();
+    if (this.options.scopedLoopback) void this.startPreferredPath(socket);
 
     // Relay restart resilience (spec §9): the socket auto-reconnects, but room membership
     // is per-connection - re-join everything and re-fetch grants on every later connect.
     socket.on("connect", () => {
+      this.peerAdmittedSessions.clear();
       socket.emit("room", { type: "machine.join", machineId }, () => undefined);
       for (const sessionId of this.joinedSessions) {
         socket.emit("room", { type: "session.join", sessionId }, () => undefined);
@@ -579,9 +587,13 @@ export class RelayTransportClient implements SessionTransport {
       // down. An OPEN channel is left alone — once established it does not depend on the
       // relay socket, so a relay blip must not kill a healthy P2P session.
       socket.on("connect", () => {
-        if (!this.dataPath?.isOpen) this.restartDataPath(socket, 0);
+        if (!this.dataPathOpen && !this.options.scopedLoopback) this.restartDataPath(socket, 0);
       });
     }
+    socket.on("disconnect", () => {
+      this.peerAdmittedSessions.clear();
+      this.loopback?.close();
+    });
   }
 
   /** False means nothing went out. See {@link SessionTransport.send} for what that is worth. */
@@ -591,7 +603,15 @@ export class RelayTransportClient implements SessionTransport {
     if (command.type === "session.attach") {
       this.joinedSessions.add(command.sessionId);
       // Join the room first: replayed events broadcast to the room, so membership must precede the frame.
-      socket.emit("room", { type: "session.join", sessionId: command.sessionId }, () => this.emitFrame(command));
+      socket.emit("room", { type: "session.join", sessionId: command.sessionId }, (ack: { ok: boolean }) => {
+        if (!ack.ok || !this.joinedSessions.has(command.sessionId) || socket !== this.socket) return;
+        // A relay-stamped attach proves session admission to the daemon. Older daemons ignore
+        // the additive hint and continue using the room.
+        if (this.options.peerFactory || this.options.scopedLoopback) {
+          const opted = { ...command, peerLive: true };
+          this.emitFrame(opted, true);
+        } else this.emitFrame(command);
+      });
       // Answered from what is already known rather than from the ack, which lands after this
       // returns: an attach seals under the machine key (see {@link keyFor}), so a stated refusal
       // is exactly the case where the frame inside that callback will be dropped.
@@ -608,6 +628,7 @@ export class RelayTransportClient implements SessionTransport {
     const sent = this.emitFrame(command);
     if (command.type === "session.detach") {
       this.joinedSessions.delete(command.sessionId);
+      this.peerAdmittedSessions.delete(command.sessionId);
       socket.emit("room", { type: "session.leave", sessionId: command.sessionId });
     }
     return sent;
@@ -701,6 +722,10 @@ export class RelayTransportClient implements SessionTransport {
     this.closeAnnounced = true; // from here on a disconnect is the answer to this call, not news
     this.dataPathClosed = true;
     this.dataPathGeneration += 1;
+    this.loopbackReady = false;
+    this.loopback?.close();
+    this.loopback = undefined;
+    this.loopbackOffer = undefined;
     if (this.dataPathTimer) clearTimeout(this.dataPathTimer);
     this.dataPathTimer = undefined;
     this.dataPath?.close();
@@ -843,7 +868,7 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   /** False means nothing went out — see {@link sendBinary}, whose result this is. */
-  private emitFrame(command: ClientCommandMsg): boolean {
+  private emitFrame(command: ClientCommandMsg, forceRelay = false): boolean {
     const socket = this.socket;
     if (!socket) return false;
     const { scope: frameScope, sessionId: waitingOn } = this.scopeOf(command);
@@ -879,7 +904,9 @@ export class RelayTransportClient implements SessionTransport {
       nonce: sealed.nonce, ciphertext: sealed.ciphertext,
     };
     const dataPath = this.dataPath;
-    const pathOpen = dataPath?.isOpen === true;
+    const loopback = !forceRelay && this.loopbackReady
+      && (sessionId === undefined || this.peerAdmittedSessions.has(sessionId)) ? this.loopback : undefined;
+    const pathOpen = loopback !== undefined || (!forceRelay && dataPath?.isOpen === true);
     // §7.13: measured *before* a path is chosen. The floor has a ceiling too, and an unsplit frame
     // over it does not get dropped — the relay answers close 1009, taking every other session on
     // it with it. `frameMayExceed` keeps the ordinary frame off the `JSON.stringify` that only an
@@ -901,13 +928,76 @@ export class RelayTransportClient implements SessionTransport {
         }
       } else if (pathOpen) {
         try {
-          dataPath.send(wire);
+          if (loopback) {
+            if (loopback.readyState !== WebSocket.OPEN || loopback.bufferedAmount > 2 * 1024 * 1024) {
+              socket.emit("frame", frame);
+              return true;
+            }
+            loopback.send(wire);
+          } else dataPath?.send(wire);
           return true;
         } catch { /* raced send: fall through to the floor */ }
       }
     }
     socket.emit("frame", frame);
     return true;
+  }
+
+  private async startPreferredPath(socket: RelaySocket): Promise<void> {
+    const attached = await this.tryScopedLoopback(socket);
+    if (!attached && this.socket === socket && !this.dataPathClosed) await this.startDataPath(socket);
+  }
+
+  private tryScopedLoopback(relay: RelaySocket): Promise<boolean> {
+    if (!this.machineKey || this.dataPathClosed || typeof WebSocket === "undefined") return Promise.resolve(false);
+    const id = globalThis.crypto.randomUUID();
+    return new Promise((resolve) => {
+      let ws: WebSocket | undefined;
+      let phase: "waiting" | "proof" | "ready" = "waiting";
+      const timeout = setTimeout(() => finish(false), 1_000);
+      const finish = (ok: boolean) => {
+        clearTimeout(timeout);
+        if (this.loopbackOffer?.id === id) this.loopbackOffer = undefined;
+        if (!ok) ws?.close();
+        resolve(ok);
+      };
+      this.loopbackOffer = { id, accept: (port, secret) => {
+        if (relay !== this.socket || this.dataPathClosed) { finish(false); return; }
+        try { ws = new WebSocket(`ws://127.0.0.1:${port}`); } catch { finish(false); return; }
+        this.loopback = ws;
+        ws.onclose = () => {
+          if (ws === this.loopback) {
+            this.loopback = undefined;
+            this.loopbackReady = false;
+            if (phase === "ready" && !this.dataPathClosed) {
+              this.restartDataPath(relay, 0);
+              this.notifyReconnect();
+            }
+          }
+          finish(false);
+        };
+        ws.onerror = () => { finish(false); };
+        ws.onmessage = ({ data }) => {
+          if (typeof data !== "string" || !ws || ws !== this.loopback) return;
+          try {
+            if (phase === "waiting") {
+              if (secretboxOpen(JSON.parse(data), secret) !== "cadre-loopback:hello:v1") { finish(false); return; }
+              phase = "proof";
+              ws.send(JSON.stringify(secretboxSeal("cadre-loopback:accept:v1", secret)));
+            } else if (phase === "proof") {
+              if (data !== "ready") { finish(false); return; }
+              phase = "ready";
+              this.loopbackReady = true;
+              (this.options.log ?? (() => {}))("[cadre:loopback] scoped workspace path open");
+              finish(true);
+            } else this.onFrame(JSON.parse(data));
+          } catch { if (phase !== "ready") finish(false); }
+        };
+      } };
+      if (!this.emitFrame(toBinaryEnvelope({ type: "transport.loopback.offer", requestId: id }, new Uint8Array()), true)) {
+        finish(false);
+      }
+    });
   }
 
   /**
@@ -1104,6 +1194,23 @@ export class RelayTransportClient implements SessionTransport {
       // whole, then dispatched as the frame it was before the transport divided it (§7.11).
       const complete = this.reassembler.accept(binary);
       if (!complete) return;
+      if (complete.header.type === "transport.loopback.result") {
+        const offer = this.loopbackOffer;
+        if (!offer || offer.id !== complete.header.requestId) return;
+        try {
+          const { port, secret } = JSON.parse(new TextDecoder().decode(complete.payload));
+          if (Number.isInteger(port) && port > 0 && port <= 65535 && typeof secret === "string") {
+            this.loopbackOffer = undefined;
+            offer.accept(port, secret);
+          }
+        } catch { /* Malformed offer: time out onto the existing relay path. */ }
+        return;
+      }
+      if (complete.header.type === "transport.peer.admitted") {
+        const sessionId = complete.header.sessionId;
+        if (sessionId !== undefined && this.joinedSessions.has(sessionId)) this.peerAdmittedSessions.add(sessionId);
+        return;
+      }
       // §7.14: a group that rebuilds into a text wrapper is a message, not a payload. It is
       // re-validated here exactly as an ordinary frame is — the bytes came from the same untrusted
       // place — and a `binary.frame` inside one is refused rather than unwrapped, so a text carrier

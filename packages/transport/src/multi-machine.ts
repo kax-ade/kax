@@ -36,6 +36,7 @@ export interface MultiMachineTransportOptions {
    * has no such outcome, and a caller that does not want a machine dialled must not ask.
    */
   clientFactory?: (machineId: string) => SessionTransport | undefined;
+  scopedLoopback?: (machineId: string) => boolean;
   /** Redial policy for a machine whose dial failed. Test hook; see {@link DIAL_BASE_MS}. */
   dialBackoff?: { baseMs?: number; maxMs?: number };
   /** The clock the backoff window is measured against. Test hook. */
@@ -307,7 +308,8 @@ export class MultiMachineTransport implements SessionTransport {
       .filter((info): info is TransportInfo => info !== undefined);
 
     return {
-      mode: infos.length > 0 && infos.every((info) => info.mode === "p2p") ? "p2p" : "relay",
+      mode: infos.length > 0 && infos.every((info) => info.mode === "direct") ? "direct"
+        : infos.length > 0 && infos.every((info) => info.mode !== "relay") ? "p2p" : "relay",
       relayOnly,
     };
   }
@@ -662,6 +664,7 @@ export class MultiMachineTransport implements SessionTransport {
       identity: this.options.identity,
       peerFactory: this.options.peerFactory,
       relayOnly: this.options.relayOnly,
+      scopedLoopback: this.options.scopedLoopback?.(machineId),
       fetchImpl: this.options.fetchImpl,
       credentials: this.credentials,
       socketFactory: this.options.socketFactory,
