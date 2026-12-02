@@ -1,6 +1,6 @@
 import type { BinaryFrameHeaderMsg, ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
 import type { BinaryFrameMessage } from "./host.js";
-import { RelayTransportClient, type RelayIdentity, type RelayTransportClientOptions } from "./relay-client.js";
+import { RelayCredentials, RelayTransportClient, relayAuthenticate, type RelayIdentity, type RelayTransportClientOptions } from "./relay-client.js";
 import { canReceiveBinaryFrames } from "./session-transport.js";
 import type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 
@@ -155,7 +155,14 @@ export class MultiMachineTransport implements SessionTransport {
   private readonly failures = new Map<string, MachineDialFailure>();
   private readonly dialHandlers = new Set<(change: MachineDialChange) => void>();
 
-  constructor(private readonly options: MultiMachineTransportOptions) {}
+  private readonly credentials: RelayCredentials;
+
+  constructor(private readonly options: MultiMachineTransportOptions) {
+    const { relayUrl, identity, fetchImpl } = options;
+    this.credentials = new RelayCredentials(
+      () => relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl),
+    );
+  }
 
   async connect(): Promise<void> {
     // Machines are connected dynamically by addMachine().
@@ -656,6 +663,7 @@ export class MultiMachineTransport implements SessionTransport {
       peerFactory: this.options.peerFactory,
       relayOnly: this.options.relayOnly,
       fetchImpl: this.options.fetchImpl,
+      credentials: this.credentials,
       socketFactory: this.options.socketFactory,
       dataPathRetry: this.options.dataPathRetry,
       log: this.options.log,

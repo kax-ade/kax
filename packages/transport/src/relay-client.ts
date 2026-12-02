@@ -61,11 +61,11 @@ export interface RelayTransportClientOptions {
    * Injectable for tests. Default: {@link createRelayWsSocket}, the relay's raw-WebSocket protocol
    * (`docs/relay-ws-protocol.md`).
    *
-   * `getToken` runs a fresh challenge/verify per connection attempt, so a reconnect after the
-   * previous token expired presents a new one rather than re-presenting the dead credential —
-   * which is what the socket.io path did, having been handed one `auth.token` at construction.
+   * `getToken` reuses a live credential and refreshes it near expiry.
    */
   socketFactory?: RelaySocketFactory;
+  /** Shared by the machine clients of one pool, never across relay accounts. */
+  credentials?: RelayCredentials;
   /** 4b: WebRTC data-path peer backend. Omitted -> relay-socket floor only (today's behavior). */
   peerFactory?: PeerFactory;
   /** 4c: privacy mode - only TURN candidates (no IP disclosure to the remote peer). */
@@ -285,9 +285,48 @@ export async function relayAuthenticate(
   return ((await verifyRes.json()) as { token: string }).token;
 }
 
+const TOKEN_REFRESH_MARGIN_MS = 30_000;
+
+function tokenExpiry(token: string): number | undefined {
+  // Unverified JWT claims are a cache hint only; the relay still validates every credential.
+  const payload = token.split(".")[1];
+  if (!payload) return undefined;
+  try {
+    const claims: unknown = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
+    const exp = (claims as { exp?: unknown } | null)?.exp;
+    if (typeof exp === "number" && Number.isSafeInteger(exp)) return exp * 1_000;
+  } catch { /* Opaque or malformed token: do not cache it across dials. */ }
+  return undefined;
+}
+
+/** In-memory credential and single in-flight mint for one relay account. */
+export class RelayCredentials {
+  private held?: { token: string; expiresAt: number };
+  private pending?: Promise<string>;
+
+  constructor(private readonly mint: () => Promise<string>) {}
+
+  async get(): Promise<string> {
+    if (this.held && this.held.expiresAt > Date.now() + TOKEN_REFRESH_MARGIN_MS) return this.held.token;
+    if (!this.pending) {
+      this.pending = this.mint().then((token) => {
+        const expiresAt = tokenExpiry(token);
+        this.held = expiresAt === undefined ? undefined : { token, expiresAt };
+        return token;
+      }).finally(() => { this.pending = undefined; });
+    }
+    return this.pending;
+  }
+
+  invalidate(token: string): void {
+    if (this.held?.token === token) this.held = undefined;
+  }
+}
+
 export class RelayTransportClient implements SessionTransport {
   private socket?: RelaySocket;
   private token = "";
+  private readonly credentials: RelayCredentials;
   /**
    * What `GET /machines/{id}/relay-key` last said (issue #980), from the **newest** grant fetch only:
    * an older fetch finishing late must not restore a key a newer one replaced. A grant sealed by a
@@ -392,6 +431,7 @@ export class RelayTransportClient implements SessionTransport {
   private dataPathAttempts = 0;
   private dataPathTimer?: ReturnType<typeof setTimeout>;
   private dataPathClosed = false; // set by close(): no further attempts
+  private dataPathGeneration = 0;
   /**
    * One reassembler for *both* inbound paths, not one per path (§7.11).
    *
@@ -404,7 +444,12 @@ export class RelayTransportClient implements SessionTransport {
     onDrop: (reason) => (this.options.log ?? ((line: string) => console.error(line)))(`[cadre:relay] chunk dropped: ${reason}`),
   });
 
-  constructor(private readonly options: RelayTransportClientOptions) {}
+  constructor(private readonly options: RelayTransportClientOptions) {
+    const { relayUrl, identity, fetchImpl } = options;
+    this.credentials = options.credentials ?? new RelayCredentials(
+      () => relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl),
+    );
+  }
 
   /** 4b: true while frames ride the WebRTC data channel (4c surfaces this as telemetry). */
   get dataPathOpen(): boolean {
@@ -419,16 +464,9 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   async connect(): Promise<void> {
-    const { relayUrl, machineId, identity } = this.options;
-    const fetchImpl = this.options.fetchImpl ?? fetch;
-    /**
-     * One authentication per connection attempt.
-     *
-     * `this.token` is kept because the REST calls beside this socket (`/machines/:id/keys`,
-     * `/ice-servers`) carry it as a bearer, and it is refreshed here so a reconnect after a long
-     * outage does not leave those calls presenting an expired credential either.
-     */
-    this.token = await relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl);
+    const { relayUrl, machineId } = this.options;
+    this.token = await this.credentials.get();
+    if (this.dataPathClosed) throw new Error("connection closed during relay authentication");
     // The token just minted is spent on the first attempt rather than thrown away: authenticating
     // twice in a row to open one connection is two extra round trips on every client start.
     let minted: string | undefined = this.token;
@@ -438,12 +476,16 @@ export class RelayTransportClient implements SessionTransport {
         minted = undefined;
         return token;
       }
-      this.token = await relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl);
+      this.token = await this.credentials.get();
       return this.token;
     };
 
     const factory = this.options.socketFactory
-      ?? ((url, token) => createRelayWsSocket({ relayUrl: url, getToken: token, ...(this.options.log ? { log: this.options.log } : {}) }));
+      ?? ((url, token) => createRelayWsSocket({
+        relayUrl: url, getToken: token,
+        onUnauthorized: (rejected) => this.rejectCredential(rejected),
+        ...(this.options.log ? { log: this.options.log } : {}),
+      }));
     const socket = factory(relayUrl, getToken);
     this.socket = socket;
     this.closeAnnounced = false;
@@ -513,6 +555,9 @@ export class RelayTransportClient implements SessionTransport {
       }
     });
 
+    // ICE is optional. Start it beside the grants so a slow ICE server does not keep the
+    // encrypted socket from serving the roster or first history request.
+    if (this.options.peerFactory) void this.startDataPath(socket);
     await this.fetchGrants();
 
     // Relay restart resilience (spec §9): the socket auto-reconnects, but room membership
@@ -530,7 +575,6 @@ export class RelayTransportClient implements SessionTransport {
     });
 
     if (this.options.peerFactory) {
-      await this.startDataPath(socket);
       // A relay reconnect lands on a fresh connection: retry immediately if the path is
       // down. An OPEN channel is left alone — once established it does not depend on the
       // relay socket, so a relay blip must not kill a healthy P2P session.
@@ -656,6 +700,7 @@ export class RelayTransportClient implements SessionTransport {
   async close(): Promise<void> {
     this.closeAnnounced = true; // from here on a disconnect is the answer to this call, not news
     this.dataPathClosed = true;
+    this.dataPathGeneration += 1;
     if (this.dataPathTimer) clearTimeout(this.dataPathTimer);
     this.dataPathTimer = undefined;
     this.dataPath?.close();
@@ -931,15 +976,30 @@ export class RelayTransportClient implements SessionTransport {
   /** 4b: best-effort - any failure (no /ice-servers, peer ctor throws) leaves the socket floor. */
   private async startDataPath(socket: RelaySocket): Promise<void> {
     const peerFactory = this.options.peerFactory;
-    if (!peerFactory) return;
+    if (!peerFactory || this.dataPathClosed) return;
+    const generation = ++this.dataPathGeneration;
+    const isCurrent = () => !this.dataPathClosed && socket === this.socket && generation === this.dataPathGeneration;
     let iceServers: IceServer[] = [];
     try {
       const fetchImpl = this.options.fetchImpl ?? fetch;
-      const res = await fetchImpl(`${this.options.relayUrl}/ice-servers`, {
-        headers: { authorization: `Bearer ${this.token}` },
+      const readIce = (token: string) => fetchImpl(`${this.options.relayUrl}/ice-servers`, {
+        headers: { authorization: `Bearer ${token}` },
       });
+      const token = await this.tokenForRest();
+      if (!isCurrent()) return;
+      let res = await readIce(token);
+      // This route admits any verified principal. Unlike /keys, a 401 here cannot be a machine
+      // permission denial, so re-authenticating once is meaningful.
+      if (res.status === 401 && isCurrent()) {
+        this.rejectCredential(token);
+        const replacement = await this.tokenForRest();
+        if (!isCurrent()) return;
+        res = await readIce(replacement);
+        if (res.status === 401 && isCurrent()) this.rejectCredential(replacement);
+      }
       if (res.ok) iceServers = ((await res.json()) as IceServersResponse).iceServers;
     } catch { /* no ICE servers: host candidates only (LAN/loopback still works) */ }
+    if (!isCurrent()) return;
     const path = new WebRTCDataPath({
       role: "offerer",
       machineId: this.options.machineId,
@@ -964,6 +1024,7 @@ export class RelayTransportClient implements SessionTransport {
     });
     const log = this.options.log ?? ((line: string) => console.error(line));
     path.onStateChange((state) => {
+      if (!isCurrent()) return;
       if (state === "open") {
         this.dataPathAttempts = 0;
         const pair = path.selectedCandidatePair();
@@ -974,11 +1035,13 @@ export class RelayTransportClient implements SessionTransport {
         this.restartDataPath(socket, delay);
       }
     });
+    this.dataPath = path;
     try {
       await path.start();
-      this.dataPath = path;
     } catch {
       path.close(); // peer backend unavailable: stay on the floor
+      if (!isCurrent()) return;
+      this.dataPath = undefined;
       this.restartDataPath(socket, this.nextRetryDelay());
     }
   }
@@ -994,6 +1057,7 @@ export class RelayTransportClient implements SessionTransport {
   /** Schedule a single fresh establish attempt (new peerId - paths are single-use). */
   private restartDataPath(socket: RelaySocket, delayMs: number): void {
     if (this.dataPathClosed) return;
+    this.dataPathGeneration += 1;
     if (this.dataPathTimer) clearTimeout(this.dataPathTimer);
     this.dataPathTimer = setTimeout(() => {
       this.dataPathTimer = undefined;
@@ -1151,7 +1215,7 @@ export class RelayTransportClient implements SessionTransport {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     try {
       const res = await fetchImpl(`${this.options.relayUrl}/machines/${this.options.machineId}/relay-key`, {
-        headers: { authorization: `Bearer ${this.token}` },
+        headers: { authorization: `Bearer ${await this.tokenForRest()}` },
       });
       if (res.status === 404) return { state: "absent" };
       if (!res.ok) return { state: "unknown" };
@@ -1164,6 +1228,19 @@ export class RelayTransportClient implements SessionTransport {
     } catch {
       return { state: "unknown" };
     }
+  }
+
+  private async tokenForRest(): Promise<string> {
+    const expiresAt = tokenExpiry(this.token);
+    if (!this.token || (expiresAt !== undefined && expiresAt <= Date.now() + TOKEN_REFRESH_MARGIN_MS)) {
+      this.token = await this.credentials.get();
+    }
+    return this.token;
+  }
+
+  private rejectCredential(token: string): void {
+    this.credentials.invalidate(token);
+    if (this.token === token) this.token = "";
   }
 
   /** A grant from a key other than the pinned one: logged every time, announced once per key. */
@@ -1246,7 +1323,7 @@ export class RelayTransportClient implements SessionTransport {
     let res: Awaited<ReturnType<typeof fetchImpl>>;
     try {
       res = await fetchImpl(`${this.options.relayUrl}/machines/${machineId}/keys`, {
-        headers: { authorization: `Bearer ${this.token}` },
+        headers: { authorization: `Bearer ${await this.tokenForRest()}` },
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
