@@ -3,7 +3,7 @@ description: What CADRE is, and which phases of the build are done
 ---
 # CADRE
 
-A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex. See [DESIGN.md](./DESIGN.md) for the full architecture. Phase 1a (the engine: `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI), Phase 1b (the `@cadre/client` Tauri 2 + React desktop GUI), Phase 2 (read-only mirror of human-started Claude + Codex sessions, plus take-over into a writable session), Phase 0a (relay core), Phase 0b (E2E relay forwarding + relay-mode clients), Phase 0c (relay-wide presence — relay-authenticated `verified` viewers, user online/offline, Redis-backed multi-node), Phase 3R (machine sharing — multi-human over relay: relay-stamped sender identity, multi-grantee key grants, targeted replies, enforceable share roles), Phase 4 (P2P transport — WebRTC data channels established via relay signaling with ephemeral TURN credentials, channel-bound identity, automatic re-establish, relay-only IP-privacy mode, socket.io frame forwarding retained as the reliability floor), and Phase 5 (multi-machine fan-out — machine capability advertisement, a `MultiMachineTransport` pooling one relay client per machine so one client drives sessions across many machines, capability-filtered spawn targeting, and `cadre ps`/`cadre attach`; daemon↔daemon links deferred) are built and tested end-to-end; Phase 6 (hardening / SaaS prep) onward remains at the design stage.
+A multi-agent, multi-machine, multi-human control plane for Claude Code, Codex, and Antigravity. See [DESIGN.md](./DESIGN.md) for the full architecture. Phase 1a (the engine: `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI), Phase 1b (the `@cadre/client` Tauri 2 + React desktop GUI), Phase 2 (read-only mirror of human-started Claude + Codex sessions, plus take-over into a writable session), Phase 0a (relay core), Phase 0b (E2E relay forwarding + relay-mode clients), Phase 0c (relay-wide presence — relay-authenticated `verified` viewers, user online/offline, Redis-backed multi-node), Phase 3R (machine sharing — multi-human over relay: relay-stamped sender identity, multi-grantee key grants, targeted replies, enforceable share roles), Phase 4 (P2P transport — WebRTC data channels established via relay signaling with ephemeral TURN credentials, channel-bound identity, automatic re-establish, relay-only IP-privacy mode, socket.io frame forwarding retained as the reliability floor), and Phase 5 (multi-machine fan-out — machine capability advertisement, a `MultiMachineTransport` pooling one relay client per machine so one client drives sessions across many machines, capability-filtered spawn targeting, and `cadre ps`/`cadre attach`; daemon↔daemon links deferred) are built and tested end-to-end; Phase 6 (hardening / SaaS prep) onward remains at the design stage.
 
 **Where the human-facing docs live.** [CONTRIBUTING.md](./CONTRIBUTING.md) carries the
 contributor-facing parts of this file (repository layout, test suites, `CADRE_TEST_BINARY`,
@@ -22,21 +22,23 @@ resolve.
 
 ## Editing these instructions
 
-`CLAUDE.md` and `AGENTS.md` are **generated**. Do not edit either one — your change will be
-overwritten by the next compile, silently and without a backup.
+`CLAUDE.md` for Claude Code and `AGENTS.md` for Codex and Antigravity are generated from the
+APM sources.
 
 The source is `.apm/instructions/*.instructions.md`, compiled by
 [microsoft/apm](https://github.com/microsoft/apm). Edit a source file, then:
 
 ```sh
-apm compile -t claude,codex --force-instructions
+apm compile --force-instructions
 ```
 
-`--force-instructions` is not optional. Without it, the compiler will happily leave `CLAUDE.md`
-stale the moment anything creates `.claude/rules/` — it treats those as having already delivered
-the content, drops them from `CLAUDE.md`, and does not say so beyond one `[i]` line. For the same
-reason, do not run `apm install --target claude` in this repo.
+Use `--force-instructions` to keep the root instructions complete when APM has deployed
+rules into `.claude/rules/` or `.agents/rules/`.
 
 Install the compiler with `pip install apm-cli==0.28.0` (Python ≥ 3.10) — the version CI pins in
-`.github/workflows/ci.yml`. CI re-compiles and runs
-`git diff --exit-code`, so committed output that disagrees with its source fails the build.
+`.github/workflows/ci.yml`. CI recompiles using the targets in `apm.yml` and checks the
+committed root files for drift.
+
+Author shared skills under `.apm/skills/<name>/SKILL.md`. Run `apm install --only apm`
+to deploy them to `.claude/skills/` for Claude Code and `.agents/skills/` for Codex and
+Antigravity. This also deploys rules for Claude Code and Antigravity.

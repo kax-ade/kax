@@ -1,10 +1,12 @@
 name: cadre-agent-context
 version: 1.0.0
-description: Single source of truth for CADRE's agent instructions, compiled to CLAUDE.md and AGENTS.md
+description: Single source of truth for CADRE's agent instructions, compiled for Claude, Codex, and Antigravity
 
-# `claude` emits CLAUDE.md; `codex` emits AGENTS.md. Pinned rather than left to `--all` so the
-# committed output does not change shape depending on who last ran the compiler.
+# Compilation writes CLAUDE.md for Claude and AGENTS.md for Codex and Antigravity.
+# Installation deploys skills to .claude/skills/ and .agents/skills/.
+# Explicit targets keep both commands independent of harness auto-detection.
 targets:
+  - antigravity
   - claude
   - codex
 
