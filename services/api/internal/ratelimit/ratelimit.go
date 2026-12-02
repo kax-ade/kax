@@ -342,10 +342,9 @@ func (l *Limiter) Take(key string) Decision {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	// Amortised, not per-call: at most one pass per window, plus one when the map is full. The
-	// second condition is what keeps the cap from purging a map that is merely full of expired
-	// entries.
-	if now.Sub(l.lastSweptAt) >= l.policy.Window || len(l.keys) >= l.maxKeys {
+	// Amortised, not per-call: a hot key must not make every request scan the whole map merely
+	// because the capacity is full. A fresh key performs the bounded purge below when it needs room.
+	if now.Sub(l.lastSweptAt) >= l.policy.Window {
 		l.sweepLocked(now)
 	}
 

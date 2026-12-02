@@ -446,8 +446,8 @@ func (s *PostgresStore) ListMachinesForUser(ctx context.Context, userID string) 
 		     ON s."machineId" = m."id" AND s."userId" = $1
 		   LEFT JOIN public."WorkspaceMember" w
 		     ON w."workspaceId" = m."workspaceId" AND w."userId" = $1
-		  WHERE m."ownerUserId" = $1
-		     OR (m."shared" AND (s."userId" IS NOT NULL OR w."userId" IS NOT NULL))
+		 WHERE m."ownerUserId" = $1
+		     OR (m."shared" AND (s."userId" IS NOT NULL AND s."role" <> 'denied' OR w."userId" IS NOT NULL))
 		  ORDER BY m."createdAt" ASC`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("relay: listing the machines of user %q: %w", userID, err)

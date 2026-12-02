@@ -15,7 +15,11 @@ function signalingPair(): [SignalingChannel, SignalingChannel] {
   const handlersB = new Set<(msg: SignalMessage) => void>();
   return [
     {
-      sendSignal: (msg) => queueMicrotask(() => { for (const cb of handlersB) cb(msg); }),
+      sendSignal: (msg) => queueMicrotask(() => {
+        // The relay stamps client-to-machine signals with the authenticated offerer.
+        const stamped = { ...msg, senderUserId: "u-1" };
+        for (const cb of handlersB) cb(stamped);
+      }),
       onSignal: (cb) => { handlersA.add(cb); return () => handlersA.delete(cb); },
     },
     {

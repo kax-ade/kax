@@ -512,7 +512,7 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		// otherwise hold a goroutine indefinitely; net/http has no default.
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
+		WriteTimeout:      40 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
@@ -571,7 +571,9 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 	// The publisher's own goroutine: a bounded FIFO drained by one writer, which is what keeps
 	// the api's org decisions in the order the handlers made them and keeps a slow Redis off the
 	// request path. A no-op when no carrier is configured.
-	go orgCarrier.Run(ctx)
+	workerCtx, stopWorkers := context.WithCancel(context.Background())
+	defer stopWorkers()
+	go orgCarrier.Run(workerCtx)
 
 	// #880: expire sign-ups whose confirmation lapsed unused, so an address nobody confirmed is
 	// free again. Only where verification is required -- elsewhere an unverified row can sign in.
@@ -611,6 +613,14 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		// clean exit while Serve was actually failing for another reason.
 		if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
 			return err
+		}
+		stopWorkers()
+		if !orgCarrier.Wait(shutdownCtx) {
+			logger.Printf("shutdown grace expired while stopping the org publisher")
+		}
+		orgCarrier.Drain(shutdownCtx)
+		if !server.WaitForReclaims(shutdownCtx) {
+			logger.Printf("shutdown grace expired while waiting for reclaim work")
 		}
 		return nil
 	}

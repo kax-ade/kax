@@ -304,7 +304,7 @@ fn lock_busy(directory: &Path) -> StudioResult<bool> {
         Ok(_) => {}
     }
     let mut options = std::fs::OpenOptions::new();
-    options.read(true);
+    options.read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

@@ -38,7 +38,7 @@
 http://:8799 {
 	# Copied from caddy/Caddyfile. Bare and starred forms both listed where both exist,
 	# because Caddy's `path` matcher is exact unless a wildcard says otherwise.
-	@api path /version /auth/* /users /org /workspaces /workspaces/* /projects/* /checkouts/* /invites /invites/* /enroll/* /.well-known/*
+	@api path /version /auth/* /users /users/* /org /workspaces /workspaces/* /projects/* /checkouts/* /invites /invites/* /enroll/* /.well-known/*
 	@relay path /machines /machines/* /ice-servers /relay/v1 /archives /archives/*
 	@registry path /registry/v1 /registry/v1/*
 

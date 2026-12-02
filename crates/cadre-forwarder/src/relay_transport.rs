@@ -223,6 +223,13 @@ pub struct RelayTransportClientOptions {
     /// no out-of-band copy of the key has nothing to check against and refusing to work at all
     /// would be worse than the boundary it documents.
     pub pinned_machine_public_key: Option<String>,
+    /// The workspace in which the relay grant key was provisioned out of band.
+    ///
+    /// A `relay-key` response is relay-controlled metadata. It may only relax the machine
+    /// pin when the caller has explicitly trusted both the workspace and the relay key.
+    pub trusted_relay_workspace_id: Option<String>,
+    /// The relay grant key provisioned out of band for `trusted_relay_workspace_id`.
+    pub trusted_relay_public_key: Option<String>,
     /// Trust-on-first-use pins for a machine with no out-of-band key (issue #876): the first grant
     /// that opens pins its sender, and every later grant must come from that key. A machine's key
     /// never changes under the same id -- enrolment refuses a key that is already enrolled, and a
@@ -256,6 +263,11 @@ impl std::fmt::Debug for RelayTransportClientOptions {
             .field("machine_id", &self.machine_id)
             .field("identity", &self.identity)
             .field("pinned_machine_public_key", &self.pinned_machine_public_key)
+            .field(
+                "trusted_relay_workspace_id",
+                &self.trusted_relay_workspace_id,
+            )
+            .field("trusted_relay_public_key", &self.trusted_relay_public_key)
             .field("relay_only", &self.relay_only)
             .finish_non_exhaustive()
     }
@@ -287,6 +299,8 @@ impl RelayTransportClientOptions {
             identity,
             http,
             pinned_machine_public_key: None,
+            trusted_relay_workspace_id: None,
+            trusted_relay_public_key: None,
             machine_key_pins: None,
             relay_only: false,
             log: None,
@@ -501,6 +515,8 @@ struct Inner {
     machine_id: String,
     identity: RelayIdentity,
     pinned: Option<String>,
+    trusted_relay_workspace_id: Option<String>,
+    trusted_relay_public_key: Option<String>,
     /// See [`RelayTransportClientOptions::machine_key_pins`].
     pins: Option<Arc<dyn MachineKeyPinStore>>,
     /// The key relay-held grants are re-sealed with (issue #980), learned beside every grant fetch.
@@ -639,6 +655,8 @@ impl RelayTransportClient {
                 machine_id: options.machine_id,
                 identity: options.identity,
                 pinned: options.pinned_machine_public_key,
+                trusted_relay_workspace_id: options.trusted_relay_workspace_id,
+                trusted_relay_public_key: options.trusted_relay_public_key,
                 pins: options.machine_key_pins,
                 relay_key: Mutex::new((0, crate::rest::RelayKeyAnswer::Unknown)),
                 relay_key_generation: std::sync::atomic::AtomicU64::new(0),
@@ -1596,12 +1614,18 @@ impl RelayTransportClient {
             ciphertext: grant.boxed_key.clone(),
         };
         let opened = box_open(&sealed, &sender_curve, &recipient_curve);
-        // A key the relay re-sealed (issue #980): accepted when it opens, never pinned as the
-        // machine key, never reported as a change. `relay-client.ts`'s `relaySealed`.
+        // A relay-sealed key is accepted only after an explicit out-of-band trust decision. The
+        // `/relay-key` response itself is relay-controlled metadata and cannot override a machine
+        // pin or TOFU state.
         let relay_sealed = matches!(
             relay_key,
-            crate::rest::RelayKeyAnswer::Held { public_key, .. }
-                if *public_key == grant.sender_public_key
+            crate::rest::RelayKeyAnswer::Held {
+                public_key,
+                workspace_id,
+                ..
+            } if *public_key == grant.sender_public_key
+                && self.inner.trusted_relay_workspace_id.as_deref() == Some(workspace_id)
+                && self.inner.trusted_relay_public_key.as_deref() == Some(public_key)
         );
         if let Some(pinned) = pinned.as_ref().filter(|_| !relay_sealed) {
             if grant.sender_public_key != *pinned {

@@ -364,10 +364,12 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
 /// reader reports.
 pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Option<Frame>> {
     let mut header = [0u8; 8];
-    match reader.read_exact(&mut header).await {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(err) => return Err(err),
+    let first = match reader.read(&mut header[..1]).await? {
+        0 => return Ok(None),
+        _ => 1,
+    };
+    if first != header.len() {
+        reader.read_exact(&mut header[first..]).await?;
     }
     let json_len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
     let blob_len = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);

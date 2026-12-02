@@ -601,7 +601,7 @@ Sprite Actions uses the browser's local image/video decoder; no FFmpeg install o
 For Asset Studio's native subscription image option on macOS/Linux, install a current Codex CLI
 and sign in to it with ChatGPT. **Check native Codex** verifies sign-in and image capability;
 an API-key Codex account is refused by this route. Gear Zero sign-in is separate. See the
-[image workflow](./user-guide.md#draw-with-the-native-codex-chatgpt-sign-in) for usage and limits.
+[image workflow](./user-guide.md#native-codex-image-workflow) for usage and limits.
 ### Optional Game Preview
 
 Game Preview is disabled initially. Enable it in the Plugin Store on the local

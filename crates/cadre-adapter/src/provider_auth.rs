@@ -26,7 +26,12 @@ pub fn is_auth_variable(vendor: Vendor, key: &str) -> bool {
                 || key.starts_with("CODEX_AUTH_")
                 || matches!(key.as_str(), "CODEX_HOME" | "CODEX_API_KEY")
         }
-        _ => false,
+        Vendor::Gemini => {
+            key.starts_with("GEMINI_")
+                || key.starts_with("GOOGLE_")
+                || key.starts_with("ANTIGRAVITY_")
+                || key.starts_with("CLOUDCODE_")
+        }
     }
 }
 
@@ -65,6 +70,15 @@ mod tests {
             "Claude_Config_Dir",
         ] {
             assert!(is_auth_variable(Vendor::Claude, key), "{key}");
+        }
+        for key in [
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GOOGLE_GEMINI_BASE_URL",
+            "ANTIGRAVITY_ACCOUNT",
+            "CLOUDCODE_ENDPOINT",
+        ] {
+            assert!(is_auth_variable(Vendor::Gemini, key), "{key}");
         }
         assert!(!is_auth_variable(Vendor::Claude, "CLAUDE_CODE_BUBBLEWRAP"));
     }

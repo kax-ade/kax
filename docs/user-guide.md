@@ -2879,6 +2879,12 @@ execution limits, not containment against malicious project code. The initial
 capture permits up to 4,096 files and 256 MiB, rejects links, special files and dependency trees, and
 excludes hidden entries.
 
+### Native Codex image workflow
+
+In **2D Asset Studio → AI & History → Run with**, choose **Native Codex · ChatGPT limits**.
+Use **Check native Codex** to verify the local CLI's ChatGPT sign-in and advertised image
+capability.
+
 ## Phone Check (desktop simulation)
 
 In **2D Asset Studio → AI & History → Run with**, choose **Native Codex · ChatGPT limits**.

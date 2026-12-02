@@ -121,6 +121,18 @@ const REGISTRY = {
     kind: "input",
     why: "Where `packaged.spec.ts` looks for the installed application, overriding the default path.",
   },
+  CADRE_AUTHORED_SAVES_ARTIFACT: {
+    kind: "input",
+    why: "The private artifact directory emitted by the authored-saves native producer.",
+  },
+  CADRE_PHONE_RUNTIME_ARTIFACT: {
+    kind: "input",
+    why: "The private artifact directory emitted by the phone-runtime native producer.",
+  },
+  CADRE_REPLY_OWNER_FIXTURE: {
+    kind: "input",
+    why: "The private Windows reply-owner fixture directory used by the ignored integration test.",
+  },
   LOCALAPPDATA: {
     kind: "input",
     why: "Windows' per-user install root, the default `packaged.spec.ts` resolves the app under.",

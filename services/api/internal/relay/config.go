@@ -620,6 +620,8 @@ func readMillis(read func(string) string, fail func(string, ...any), name string
 	switch {
 	case err != nil:
 		fail("%s=%q is not a whole number of milliseconds", name, raw)
+	case millis < 0 || int64(millis) > int64(^uint64(0)>>1)/int64(time.Millisecond):
+		fail("%s=%q is outside the supported duration range", name, raw)
 	case time.Duration(millis)*time.Millisecond < floor:
 		fail("%s=%s is below the floor of %s; a value that small is a typo whose effect is a "+
 			"sweep that never stops running", name, raw, floor)
@@ -684,7 +686,7 @@ func loadArchiveConfig(read func(string) string, fail func(string, ...any)) *Arc
 		return nil
 	}
 	if endpoint != "" && !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
-		fail("%s=%q must be an http:// or https:// URL", EnvS3Endpoint, endpoint)
+		fail("%s must be an http:// or https:// URL (value omitted)", EnvS3Endpoint)
 		return nil
 	}
 

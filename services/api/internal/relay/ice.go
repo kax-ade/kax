@@ -167,7 +167,7 @@ func loadIceConfig(read func(string) string, fail func(string, ...any)) IceConfi
 	}
 	if raw := read(EnvTurnTTL); raw != "" {
 		seconds, err := strconv.Atoi(raw)
-		if err != nil || seconds <= 0 {
+		if err != nil || seconds <= 0 || int64(seconds) > int64(^uint64(0)>>1)/int64(time.Second) {
 			fail("%s=%q is not a positive number of seconds", EnvTurnTTL, raw)
 		} else {
 			config.TurnTTL = time.Duration(seconds) * time.Second

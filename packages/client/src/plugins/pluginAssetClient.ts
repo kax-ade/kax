@@ -98,6 +98,7 @@ export function createEnginePluginAssetSource(
           // Failed, not skipped: see PLUGIN_ASSET_FOREIGN_MACHINE_MESSAGE.
           if (header.machineId !== machineId) return fail(`${PLUGIN_ASSET_FOREIGN_MACHINE_MESSAGE}: "${header.machineId}"`);
           const seq = header.seq ?? 0;
+          if (payload.byteLength === 0 && header.final !== true) return fail(incomplete);
           // A repeat, a second `final`, or an index past the one `final` named: whatever this is,
           // it is not a frame of the stream the daemon described, and the bytes cannot be trusted.
           if (chunks.has(seq) || (last !== undefined && (seq > last || header.final === true))) return fail(incomplete);

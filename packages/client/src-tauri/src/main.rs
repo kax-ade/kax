@@ -393,7 +393,10 @@ fn pick_plugin_archive(app: tauri::AppHandle) -> Option<String> {
 }
 
 #[tauri::command(async)]
-fn pick_local_path(window: tauri::WebviewWindow, directory: bool) -> Result<Option<String>, String> {
+fn pick_local_path(
+    window: tauri::WebviewWindow,
+    directory: bool,
+) -> Result<Option<String>, String> {
     path_picker::pick(&window, directory)
 }
 

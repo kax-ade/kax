@@ -57,6 +57,27 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
 
+fn machine_url(relay_url: &str, machine_id: &str, suffix: &str) -> String {
+    format!(
+        "{relay_url}/machines/{}/{}",
+        encode_path_segment(machine_id),
+        suffix
+    )
+}
+
+fn encode_path_segment(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push('%');
+            encoded.push_str(&format!("{byte:02X}"));
+        }
+    }
+    encoded
+}
+
 /// The share of a token's lifetime after which it is replaced rather than presented again, as a
 /// fraction `NUM / DEN`. A five-minute token is re-minted after four minutes: early enough that a
 /// request in flight at the boundary does not carry a credential that expires under it, late enough
@@ -162,8 +183,12 @@ impl TokenCache {
         *self.current.lock().expect("token cache mutex poisoned") = Some(CachedToken {
             token: token.to_owned(),
             generation,
-            refresh_at: token_lifetime(token)
-                .map(|lifetime| minted + lifetime * REFRESH_AFTER_NUM / REFRESH_AFTER_DEN),
+            refresh_at: token_lifetime(token).and_then(|lifetime| {
+                lifetime
+                    .checked_mul(REFRESH_AFTER_NUM)
+                    .and_then(|scaled| scaled.checked_div(REFRESH_AFTER_DEN))
+                    .and_then(|delay| minted.checked_add(delay))
+            }),
         });
         generation
     }
@@ -417,7 +442,7 @@ impl RelayRest {
     /// indistinguishable on every client from a machine that is offline.
     pub async fn owner(&self) -> Result<MachineOwnerResponse, RelayRestError> {
         const ROUTE: &str = "GET /machines/:id/owner";
-        let url = format!("{}/machines/{}/owner", self.relay_url, self.machine_id);
+        let url = machine_url(&self.relay_url, &self.machine_id, "owner");
         let response = self.authorized_get(ROUTE, &url).await?;
         if !response.ok() {
             return Err(RelayRestError::Status {
@@ -441,7 +466,7 @@ impl RelayRest {
     /// reporting them as `Ok(None)` would let a stale grantee set pass for a refreshed one.
     pub async fn shares(&self) -> Result<Option<Vec<MachineShareInfo>>, RelayRestError> {
         const ROUTE: &str = "GET /machines/:id/shares";
-        let url = format!("{}/machines/{}/shares", self.relay_url, self.machine_id);
+        let url = machine_url(&self.relay_url, &self.machine_id, "shares");
         let response = self.authorized_get(ROUTE, &url).await?;
         if matches!(response.status, 404 | 405 | 501) {
             return Ok(None);
@@ -490,7 +515,7 @@ impl RelayRest {
     /// worth a line, where any other refusal is a race the next fetch fixes.
     pub async fn key_grants(&self) -> Result<Vec<KeyGrant>, RelayRestError> {
         const ROUTE: &str = "GET /machines/:id/keys";
-        let url = format!("{}/machines/{}/keys", self.relay_url, self.machine_id);
+        let url = machine_url(&self.relay_url, &self.machine_id, "keys");
         let response = self.authorized_get(ROUTE, &url).await?;
         if response.status == 401 {
             return Err(RelayRestError::Status {
@@ -518,7 +543,7 @@ impl RelayRest {
     /// answers may be acted on.
     pub async fn relay_key_answer(&self) -> RelayKeyAnswer {
         const ROUTE: &str = "GET /machines/:id/relay-key";
-        let url = format!("{}/machines/{}/relay-key", self.relay_url, self.machine_id);
+        let url = machine_url(&self.relay_url, &self.machine_id, "relay-key");
         let Ok(response) = self.authorized_get(ROUTE, &url).await else {
             return RelayKeyAnswer::Unknown;
         };

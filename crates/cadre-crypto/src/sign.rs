@@ -30,13 +30,22 @@ use crate::codec::{b64_decode, b64_decode_exact, b64_encode};
 use crate::{CryptoError, Result};
 
 /// A signing key pair in the exact base64 shapes the TypeScript persists.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "vectors", derive(serde::Serialize, serde::Deserialize))]
 pub struct SigningKeyPairB64 {
     /// 32 bytes, base64.
     pub public_key: String,
     /// **64 bytes**, base64: `seed ‖ publicKey`. Not a 32-byte dalek seed.
     pub secret_key: String,
+}
+
+impl std::fmt::Debug for SigningKeyPairB64 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SigningKeyPairB64")
+            .field("public_key", &self.public_key)
+            .field("secret_key", &"<redacted>")
+            .finish()
+    }
 }
 
 /// Derive a key pair from a fixed 32-byte seed.
