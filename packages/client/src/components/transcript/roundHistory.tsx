@@ -140,7 +140,14 @@ function replaySeam(round: SessionRoundSummaryMsg, sessionId: string, live: read
 }
 
 /** The rail uses the whole index; the renderer receives only a bounded group of round previews. */
-export function useRoundHistory(sessionId: string, controller: Controller, live: readonly SessionEventMsg[], cached?: CachedTranscript): RoundHistoryState | undefined {
+export function useRoundHistory(
+  sessionId: string,
+  controller: Controller,
+  live: readonly SessionEventMsg[],
+  cached?: CachedTranscript,
+  openAttempt = 0,
+  onEmptyIndex?: () => void,
+): RoundHistoryState | undefined {
   const store = useOptionalStoreApi();
   const contextId = useOptionalSessionState((state) => state.active.contextId, undefined);
   const scope = roundHistoryViewKey(contextId ?? "", sessionId);
@@ -175,7 +182,7 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     pending.current.clear();
     versions.current.clear();
     return () => { generation.current += 1; };
-  }, [scope, controller]);
+  }, [scope, controller, openAttempt]);
 
   useEffect(() => {
     if (readRounds === undefined) return;
@@ -270,6 +277,7 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
           versions.current.clear();
           setIndex(undefined);
           setFallback(scope);
+          onEmptyIndex?.();
         }
       } catch (error) {
         if (!cancelled) {
@@ -300,7 +308,7 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     void load();
     const timer = setInterval(() => { if (needsRefresh || loadedRevision !== revisionRef.current) void load(); }, 500);
     return () => { cancelled = true; clearInterval(timer); };
-  }, [sessionId, scope, controller, readRounds]);
+  }, [sessionId, scope, controller, readRounds, openAttempt, onEmptyIndex]);
 
   /** Fetch every page before replacing the preview, so the reader never sees an incomplete round. */
   const readDetails = useCallback((id: string) => {
