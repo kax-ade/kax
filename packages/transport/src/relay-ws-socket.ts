@@ -758,6 +758,7 @@ class RelayWsSocket implements RelaySocket {
       // reason a caller must not redial through, and the call sites tear down on exactly it.
       this.settlePendingAcks();
       this.emitLocal("disconnect", "io server disconnect");
+      if (!wasReady) this.emitLocal("connect_error", new Error(`relay connect refused: ${reason || `close ${code}`}`));
       return;
     }
 

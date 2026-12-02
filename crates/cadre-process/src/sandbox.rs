@@ -91,7 +91,11 @@ impl Policy {
             forward_env: Vec::new(),
             scratch_dir: Some(scratch_dir.clone()),
         };
-        if !policy.allow_write.iter().any(|path| path == &scratch_dir) {
+        if !policy
+            .allow_write
+            .iter()
+            .any(|path| path_equal(path, &scratch_dir))
+        {
             policy.allow_write.push(scratch_dir);
         }
         policy
@@ -371,7 +375,10 @@ pub fn command_parts(program: impl AsRef<OsStr>, policy: Policy) -> Result<Comma
         && !credential_paths()
             .iter()
             .any(|root| policy_program.starts_with(root))
-        && !policy.allow_read.iter().any(|path| path == &policy_program)
+        && !policy
+            .allow_read
+            .iter()
+            .any(|path| path_equal(path, &policy_program))
     {
         // The wrapped command must be readable even when the selected Node or provider binary is
         // managed under CADRE's state directory. Credential roots remain denied explicitly.
@@ -423,7 +430,9 @@ fn write_settings(policy: &Policy) -> Result<PathBuf, io::Error> {
     ensure_private_dir(&dir)?;
     cleanup_settings(&dir);
     let mut policy = policy.clone();
-    policy.allow_read.retain(|path| !path.starts_with(&dir));
+    policy
+        .allow_read
+        .retain(|path| !path_starts_with(path, &dir));
     policy.deny_read.push(dir.clone());
     policy.deny_write.push(dir.clone());
     let bytes = serde_json::to_vec(&policy.settings()).map_err(io::Error::other)?;
@@ -636,6 +645,11 @@ fn configured_domains() -> Vec<String> {
         "api.anthropic.com",
         "api.openai.com",
         "generativelanguage.googleapis.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "oauth2.googleapis.com",
+        "accounts.google.com",
+        "www.googleapis.com",
         "github.com",
         "*.github.com",
         "registry.npmjs.org",
@@ -688,14 +702,13 @@ fn writable_root(path: &Path) -> bool {
     if path.parent().is_none() {
         return false;
     }
-    let Some(home) =
+    if let Some(home) =
         std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
-    else {
-        return true;
-    };
-    let home = security_path(&home);
-    if path == home || home.starts_with(&path) {
-        return false;
+    {
+        let home = security_path(&home);
+        if path_equal(&path, &home) || path_starts_with(&home, &path) {
+            return false;
+        }
     }
     false_if_system_root(&path)
 }
@@ -731,7 +744,7 @@ fn false_if_system_root(path: &Path) -> bool {
         .into_iter()
         .flatten()
         .map(|root| lexical_path(&root))
-        .any(|root| root == path)
+        .any(|root| path_equal(&root, path))
 }
 
 fn lexical_path(path: &Path) -> PathBuf {
@@ -907,6 +920,16 @@ fn path_starts_with(path: &Path, root: &Path) -> bool {
 #[cfg(not(windows))]
 fn path_starts_with(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
+}
+
+#[cfg(windows)]
+fn path_equal(path: &Path, root: &Path) -> bool {
+    path_starts_with(path, root) && path_starts_with(root, path)
+}
+
+#[cfg(not(windows))]
+fn path_equal(path: &Path, root: &Path) -> bool {
+    path == root
 }
 
 fn validate_package_links(package: &Path, policy: &Policy) -> Result<(), String> {

@@ -171,6 +171,14 @@ type HealthReport struct {
 	Checks HealthChecks `json:"checks"`
 }
 
+// unmeasured is returned when a caller abandons the first in-flight probe before any cached
+// result exists. Postgres is required for readiness, while Redis may be disabled in single-node
+// deployments.
+var unmeasured = HealthReport{
+	Status: "degraded",
+	Checks: HealthChecks{Postgres: DependencyDown, Redis: DependencyDisabled},
+}
+
 type HealthChecks struct {
 	Postgres DependencyStatus `json:"postgres"`
 	Redis    DependencyStatus `json:"redis"`
@@ -316,6 +324,9 @@ func (h *HealthReporter) Report(ctx context.Context) HealthReport {
 				// The caller gave up. Do not start a second probe on the way out.
 				h.mu.Lock()
 				report := h.cached
+				if h.cachedAt.IsZero() {
+					report = unmeasured
+				}
 				h.mu.Unlock()
 				return report
 			}
@@ -580,7 +591,8 @@ const ReadyPath = "/ready"
 
 // Ready is the readiness verdict over a report.
 func Ready(report HealthReport) bool {
-	return report.Checks.Postgres != DependencyDown && report.Checks.Redis != DependencyDown
+	return (report.Checks.Postgres == DependencyUp || report.Checks.Postgres == DependencyDisabled) &&
+		(report.Checks.Redis == DependencyUp || report.Checks.Redis == DependencyDisabled)
 }
 
 // Readiness serves ReadyPath from this reporter's cache.

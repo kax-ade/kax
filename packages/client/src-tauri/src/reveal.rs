@@ -4,7 +4,7 @@
 //! The check exists because the command is reachable from a webview whose CSP is `null` (§12.4).
 //! Without it, "Open log folder" would be a general-purpose *open anything on this machine* verb.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Command;
 
 /// Resolve `candidate` and prove it lies inside `state_dir`.
@@ -21,9 +21,10 @@ use std::process::Command;
 /// of leniency that grows holes.
 pub fn contained_path(state_dir: &Path, candidate: &Path) -> Result<PathBuf, String> {
     // Rejected before touching the filesystem, so a UNC or device path cannot even be probed.
-    if candidate.components().any(
-        |part| matches!(part, Component::Prefix(prefix) if is_unc_or_device(prefix.as_os_str())),
-    ) {
+    if candidate
+        .components()
+        .any(|part| matches!(part, Component::Prefix(prefix) if is_unc_or_device(prefix.kind())))
+    {
         return Err("path is not inside the CADRE state directory".into());
     }
     let root = state_dir
@@ -38,12 +39,11 @@ pub fn contained_path(state_dir: &Path, candidate: &Path) -> Result<PathBuf, Str
     Ok(target)
 }
 
-fn is_unc_or_device(prefix: &std::ffi::OsStr) -> bool {
-    let prefix = prefix.to_string_lossy();
-    // `\\server\share`, `\\?\…` and `\\.\…`. A plain `\\?\C:\…` drive prefix is *not* rejected here:
-    // canonicalize emits exactly that shape for every Windows path, so refusing it outright would
-    // refuse the state directory itself. It is normalised away by the canonical comparison instead.
-    prefix.starts_with("\\\\") && !prefix.starts_with("\\\\?\\")
+fn is_unc_or_device(prefix: Prefix<'_>) -> bool {
+    // Canonical Windows paths use `\\?\C:\...`, represented as VerbatimDisk. Verbatim UNC,
+    // device namespaces and ordinary UNC prefixes must never reach canonicalize, which can probe
+    // a remote SMB host or a device path.
+    !matches!(prefix, Prefix::Disk(_) | Prefix::VerbatimDisk(_))
 }
 
 /// Reveal `path` in the OS file manager. Argv is passed as a vector; no shell string is built.

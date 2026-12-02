@@ -89,6 +89,11 @@ const (
 	// that for a disk the container does not have and a cleanup path that must survive a crash.
 	MaxUnpackedBytes int64 = 512 << 20
 
+	// MaxIconBytes keeps an icon from becoming an unbounded object-store payload. SVG is refused
+	// below because the registry's public object redirect cannot guarantee a restrictive CSP for
+	// every configured S3_PUBLIC_ENDPOINT.
+	MaxIconBytes int = 256 << 10
+
 	// MaxArchiveEntries bounds how many members an archive may declare, which neither byte cap
 	// reaches. A zip's central directory is read whole by `zip.NewReader` before any entry is
 	// decompressed, and it allocates a `zip.File` -- header, name, comment -- per record; a record
@@ -394,6 +399,12 @@ func (p *Publications) Publish(ctx context.Context, in PublishRequest) (PublishR
 	}
 
 	icon := discoverIcon(files)
+	if len(icon.body) > MaxIconBytes {
+		return PublishResult{}, refuse("%s exceeds the %d-byte icon limit", icon.name, MaxIconBytes)
+	}
+	if icon.mediaType == "image/svg+xml" {
+		return PublishResult{}, refuse("SVG icons are not accepted; publish a PNG icon instead")
+	}
 
 	// Immutability and the cross-platform manifest check, both *before* anything is stored -- which
 	// is what makes a refused re-publish leave the first publish's objects and rows untouched.
@@ -1045,8 +1056,9 @@ func unpackTarGz(raw []byte, cap int64) (map[string][]byte, error) {
 
 	reader := tar.NewReader(&cappedReader{from: decompressed, remaining: cap + 1})
 	files := map[string][]byte{}
+	seenNames := map[string]string{}
 	var written int64
-	var seen int
+	var entryCount int
 	for {
 		header, err := reader.Next()
 		if errors.Is(err, io.EOF) {
@@ -1060,8 +1072,8 @@ func unpackTarGz(raw []byte, cap int64) (map[string][]byte, error) {
 		}
 		// Counted per header rather than per stored file, so a tar of a million directories is
 		// bounded too. See MaxArchiveEntries.
-		seen++
-		if seen > MaxArchiveEntries {
+		entryCount++
+		if entryCount > MaxArchiveEntries {
 			return nil, refuse("the archive declares more than %d entries", MaxArchiveEntries)
 		}
 		name := header.Name
@@ -1077,6 +1089,10 @@ func unpackTarGz(raw []byte, cap int64) (map[string][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if previous, exists := seenNames[strings.ToLower(relative)]; exists {
+			return nil, refuse(`archive entries %q and %q collide`, safeName(previous), safeName(name))
+		}
+		seenNames[strings.ToLower(relative)] = name
 		if header.Typeflag == tar.TypeDir {
 			continue
 		}
@@ -1112,6 +1128,7 @@ func unpackZip(raw []byte, cap int64) (map[string][]byte, error) {
 	}
 
 	files := map[string][]byte{}
+	seen := map[string]string{}
 	var written int64
 	for _, entry := range archive.File {
 		name := entry.Name
@@ -1127,6 +1144,10 @@ func unpackZip(raw []byte, cap int64) (map[string][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if previous, exists := seen[strings.ToLower(relative)]; exists {
+			return nil, refuse(`archive entries %q and %q collide`, safeName(previous), safeName(name))
+		}
+		seen[strings.ToLower(relative)] = name
 		if entry.FileInfo().IsDir() {
 			continue
 		}

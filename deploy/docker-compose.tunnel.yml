@@ -76,3 +76,7 @@ services:
   cadre-relay:
     environment:
       TRUST_PROXY: "2"
+
+  cadre-registry:
+    environment:
+      TRUST_PROXY: "2"

@@ -69,6 +69,10 @@ function boundedBytes(value: number | undefined, fallback: number): number {
   return value;
 }
 
+function base64Bytes(bytes: number): number {
+  return Math.ceil(bytes / 3) * 4;
+}
+
 export interface DecryptInputs {
   /** Caller's USK (b64 ed25519 secret key), required if unwrap.kind === "owner". */
   uskB64?: string;
@@ -309,6 +313,8 @@ async function readProjection(
 ): Promise<{ events: NormalizedEvent[]; info: PortableTranscriptInfo; document?: string } | undefined> {
   const sessionKey = keys.get(entry.keyId);
   if (sessionKey === undefined || !(entry.size <= ceiling)) return undefined;
+  const encodedCeiling = base64Bytes(ceiling);
+  const cipherCeiling = encodedCeiling + 16;
   let res: Response;
   try {
     res = await fetchImpl(entry.getUrl);
@@ -318,14 +324,14 @@ async function readProjection(
   if (!res.ok) return undefined;
   try {
     const declared = res.headers.get("content-length");
-    if (declared !== null && !(Number(declared) <= ceiling)) return undefined;
+    if (declared !== null && !(Number(declared) <= cipherCeiling)) return undefined;
     const cipherBytes = new Uint8Array(await res.arrayBuffer());
     // Sealed as `secretbox(b64(plaintext))`, so the box is the base64 text of the document: three
     // bytes of ciphertext per four of plaintext plus the tag, and never less than the plaintext.
-    if (!(cipherBytes.byteLength <= ceiling)) return undefined;
+    if (!(cipherBytes.byteLength <= cipherCeiling)) return undefined;
     const plaintextB64 = secretboxOpen({ nonce: entry.nonce, ciphertext: b64(cipherBytes) }, sessionKey);
     if (plaintextB64 === null) return undefined;
-    if (!(plaintextB64.length <= ceiling)) return undefined;
+    if (!(plaintextB64.length <= encodedCeiling)) return undefined;
     const plaintext = b64decode(plaintextB64);
     if (!(plaintext.byteLength <= ceiling)) return undefined;
     return readPortableTranscript(bytesToUtf8(plaintext));

@@ -861,13 +861,31 @@ impl SessionTransport for MultiMachineTransport {
             // do.
             ClientCommand::DaemonInfoCmd(_) | ClientCommand::DaemonShutdownCmd(_) => {}
             other => {
-                // Everything left is session-scoped, and its machine is whichever one told us about
-                // that session. No owner means no route, and it is dropped rather than broadcast:
-                // `session.input` fanned out to every machine would be typed into every session
-                // that happened to share the id.
+                // The protocol has a large and growing set of machine-addressed commands. Keep the
+                // routing rule data-driven so adding one does not silently fall into the
+                // session-only arm below. Session commands do not carry machineId, while every
+                // machine command does, except plugin.call whose address lives in context.
                 let Ok(value) = serde_json::to_value(other) else {
                     return;
                 };
+                if let Some(machine_id) = value.get("machineId").and_then(|v| v.as_str()) {
+                    self.send_to(machine_id, command);
+                    return;
+                }
+                if value.get("type").and_then(|v| v.as_str()) == Some("plugin.call") {
+                    if let Some(machine_id) = value
+                        .get("context")
+                        .and_then(|context| context.get("machineId"))
+                        .and_then(|v| v.as_str())
+                    {
+                        self.send_to(machine_id, command);
+                    }
+                    return;
+                }
+                // Everything left is session-scoped, and its machine is whichever one told us
+                // about that session. No owner means no route, and it is dropped rather than
+                // broadcast: `session.input` fanned out to every machine would be typed into every
+                // session that happened to share the id.
                 let Some(session_id) = value.get("sessionId").and_then(|v| v.as_str()) else {
                     return;
                 };

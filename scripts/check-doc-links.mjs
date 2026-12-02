@@ -241,13 +241,13 @@ export function checkFiles(root, files, exceptions = EXCEPTIONS, tracked = null)
   }
   const cache = new Map();
   const readAnchors = (rel) => {
-    if (!cache.has(rel)) cache.set(rel, anchorsOf(readFileSync(path.join(root, rel), "utf8")));
+    if (!cache.has(rel)) cache.set(rel, anchorsOf(readFileSync(path.join(root, rel), "utf8").replace(/\r\n?/g, "\n")));
     return cache.get(rel);
   };
   const findings = [];
   for (const file of files) {
     if (HISTORY.some((dir) => file.startsWith(dir))) continue;
-    const source = readFileSync(path.join(root, file), "utf8");
+    const source = readFileSync(path.join(root, file), "utf8").replace(/\r\n?/g, "\n");
     for (const { line, target } of linksOf(source)) {
       const reason = checkLink(root, file, target, readAnchors, exists);
       if (!reason) continue;

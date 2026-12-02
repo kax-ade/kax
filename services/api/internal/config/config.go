@@ -491,13 +491,13 @@ func Load(env Env) (*Config, error) {
 		case err != nil || seconds <= 0:
 			fail("%s=%q is not a positive integer number of seconds (the relay's own default is %d)",
 				EnvRefreshTokenTTL, raw, int64(DefaultRefreshTokenTTL/time.Second))
-		case time.Duration(seconds)*time.Second < MinRefreshTokenTTL:
-			fail("%s=%q is shorter than %s; a refresh token that expires that fast logs clients "+
-				"out rather than keeping them signed in", EnvRefreshTokenTTL, raw, MinRefreshTokenTTL)
-		case time.Duration(seconds)*time.Second > MaxRefreshTokenTTL:
+		case seconds > int64(MaxRefreshTokenTTL/time.Second):
 			fail("%s=%q is longer than %s. A refresh token is a bearer credential; bounding how "+
 				"long a stolen one is useful is the whole point of rotating it",
 				EnvRefreshTokenTTL, raw, MaxRefreshTokenTTL)
+		case time.Duration(seconds)*time.Second < MinRefreshTokenTTL:
+			fail("%s=%q is shorter than %s; a refresh token that expires that fast logs clients "+
+				"out rather than keeping them signed in", EnvRefreshTokenTTL, raw, MinRefreshTokenTTL)
 		default:
 			refreshTokenTTL = time.Duration(seconds) * time.Second
 		}

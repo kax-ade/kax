@@ -344,9 +344,16 @@ impl Checkpoints {
             file.write_all(&bytes).map_err(io)?;
             file.sync_all().map_err(io)?;
             std::fs::rename(&temp, path).map_err(io)?;
-            std::fs::File::open(&self.store)
-                .and_then(|dir| dir.sync_all())
-                .map_err(io)
+            #[cfg(unix)]
+            {
+                std::fs::File::open(&self.store)
+                    .and_then(|dir| dir.sync_all())
+                    .map_err(io)
+            }
+            #[cfg(not(unix))]
+            {
+                Ok(())
+            }
         })();
         let _ = std::fs::remove_file(temp);
         result

@@ -187,6 +187,11 @@ function KnownIssuesLink({ url }: { url: string | null }) {
             setFailed(false);
             void Promise.resolve(platform.openExternal(url)).catch(() => setFailed(true));
           }}
+          onAuxClick={(event) => {
+            event.preventDefault();
+            setFailed(false);
+            void Promise.resolve(platform.openExternal(url)).catch(() => setFailed(true));
+          }}
         >
           {t("settings.about.knownIssues")}
         </a>

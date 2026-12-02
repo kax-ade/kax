@@ -36,6 +36,9 @@ import unrealFarmManifest from "../../../../../plugins/unreal-farm/manifest.json
 import type { BundledManifests } from "./api.js";
 
 export const BUNDLED_MANIFESTS: BundledManifests = [
+  gameDesignManifest,
+  gameLibraryManifest,
+  coordinatorManifest,
   remoteFileManagerManifest,
   gameBuildManifest,
   gameIdeasManifest,

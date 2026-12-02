@@ -139,7 +139,7 @@ jobs:
       # Git for Windows is installed, but its Bash directory need not be on a service's PATH.
       - name: Add Git for Windows Bash to PATH
         working-directory: ${{ github.workspace }}
-        shell: pwsh
+        shell: powershell
         run: |
           $gitRoot = Split-Path (Split-Path (Get-Command git.exe -ErrorAction Stop).Source -Parent) -Parent
           $candidates = @((Join-Path $gitRoot 'bin/bash.exe'), (Join-Path $gitRoot '../bin/bash.exe'))

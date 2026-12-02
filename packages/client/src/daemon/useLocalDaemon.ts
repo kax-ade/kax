@@ -189,6 +189,7 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   const alive = useRef(true);
   const busyRef = useRef<DaemonBusy>(null);
   const probing = useRef(false);
+  const actionGeneration = useRef(0);
   const statusRef = useRef<DaemonStatus | null>(null);
   const pathsRef = useRef<DaemonPaths | null>(null);
   const mirrorRef = useRef<MirrorSetting | null>(null);
@@ -260,12 +261,13 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
 
   const probe = useCallback(async (daemonRef: LocalDaemon): Promise<void> => {
     if (probing.current || busyRef.current !== null) return;
+    const generation = actionGeneration.current;
     probing.current = true;
     try {
       const next = await daemonRef.status(port);
-      if (alive.current) applyStatus(next);
+      if (alive.current && actionGeneration.current === generation) applyStatus(next);
     } catch (err) {
-      if (alive.current) applyStatus(daemonStatusFromError(err, url));
+      if (alive.current && actionGeneration.current === generation) applyStatus(daemonStatusFromError(err, url));
     } finally {
       probing.current = false;
     }
@@ -334,6 +336,7 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
     action: (daemonRef: LocalDaemon) => Promise<DaemonStatus>,
   ): Promise<void> => {
     if (!daemon || busyRef.current !== null) return;
+    actionGeneration.current += 1;
     busyRef.current = kind;
     setBusy(kind);
     setActionError(null);

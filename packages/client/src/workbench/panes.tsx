@@ -314,13 +314,14 @@ function body(
         headerSlot={headerSlot}
         onClose={() => closeFromHeader(sessionId)}
         panel={draftMachineId.startsWith(FORK_DRAFT_PREFIX)
-          ? <ForkDraftPanel id={draftMachineId} />
-          : <DraftPanel machineId={draftMachineId} />}
+          ? <ForkDraftPanel key={draftMachineId} id={draftMachineId} />
+          : <DraftPanel key={draftMachineId} machineId={draftMachineId} />}
       />
     );
   }
   return (
     <SessionPanel
+      key={sessionId}
       sessionId={sessionId}
       kind={kind}
       onOpenView={onOpenView}
