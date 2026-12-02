@@ -18,8 +18,10 @@ Skip the implementing provider and start a fresh session with the first eligible
 its CLI is unavailable or the session cannot complete the review, try the next provider.
 A Codex implementer tries Gemini then Claude, a Claude implementer tries Gemini then Codex,
 and a Gemini implementer tries Claude then Codex. If neither alternative can complete the
-review, use a fresh session of the implementing provider. Record every skipped reviewer
-and the reason in the PR description, excluding the implementing provider from that list.
+review, use a fresh session of the implementing provider. If that final session is also
+unavailable, record the skipped review and the reason in the PR description, then proceed with
+self-review only. Record every skipped reviewer and the reason in the PR description, excluding
+the implementing provider from that list.
 
 ### Gemini review through Antigravity
 
