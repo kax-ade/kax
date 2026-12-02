@@ -392,10 +392,22 @@ export function SessionPanel({
     () => (historyAnswered || cached === undefined ? events : joinHistory(cached.events, live)),
     [historyAnswered, cached, events, live],
   );
-  const indexedRounds = useRoundHistory(sessionId, controller, live, cached);
-  // A replay is not laid out like indexed history. Keep it out of the first visible frame while
-  // the index is pending; cached indexed previews already use the final presentation.
-  const roundHistory = indexedRounds;
+  const [openAttempt, retryOpening] = useState(0);
+  const opening = useMemo(() => ({ contextId, sessionId, openAttempt }), [contextId, sessionId, openAttempt]);
+  const [overdue, setOverdue] = useState<typeof opening>();
+  const [emptyIndex, setEmptyIndex] = useState<typeof opening>();
+  const onEmptyIndex = useCallback(() => setEmptyIndex(opening), [opening]);
+  const indexedRounds = useRoundHistory(sessionId, controller, live, cached, openAttempt, onEmptyIndex);
+  const openingCanWait = controller.readSessionRounds !== undefined && session !== undefined && emptyIndex !== opening;
+  useEffect(() => {
+    if (!openingCanWait) return;
+    // Give the indexed layout a head start, not the entire background request deadline.
+    const timer = setTimeout(() => setOverdue(opening), 1_500);
+    return () => clearTimeout(timer);
+  }, [opening, openingCanWait]);
+  const hasOpeningMessage = overdue === opening && drawn.some(({ event }) =>
+    event.kind === "user_message" || event.kind === "assistant_text");
+  const roundHistory = indexedRounds?.initialLoading && hasOpeningMessage ? undefined : indexedRounds;
   /*
     The branch point is resolved **when the button is pressed** and kept, never re-derived while the
     dialog is open: a history page landing in between could otherwise move a `seq` from one space to
@@ -437,7 +449,11 @@ export function SessionPanel({
    * daemon has not materialised, which is precisely the set that takes longest to open and the set
    * this whole line exists for.
    */
-  const transcriptPending = roundHistory === undefined ? transcriptIsPending(session, drawn.length) : roundHistory.initialLoading;
+  const transcriptPending = roundHistory === undefined
+    ? emptyIndex !== opening && transcriptIsPending(session, drawn.length)
+    : roundHistory.initialLoading;
+  const openingDelayed = overdue === opening && !hasOpeningMessage &&
+    (transcriptPending || indexedRounds === undefined);
   const firstPaint = useTranscriptFirstPaint(`${contextId}\u0000${sessionId}`, !transcriptPending);
   /**
    * Whether what is held opens mid-conversation, and the vendor that decides how to caveat it.
@@ -2041,7 +2057,18 @@ export function SessionPanel({
           onLoopStatus={(status) => controller.setLoopStatus(sessionId, status)}
         />
         </div>
-        {firstPaint.loading ? (
+        {openingDelayed ? (
+          <div className="absolute inset-0 flex flex-wrap content-center items-center justify-center gap-3 bg-background px-4 text-center text-sm text-muted-foreground">
+            <span role="status">{t("session.transcript.openDelayed")}</span>
+            <button
+              type="button"
+              className="shrink-0 rounded border px-2 py-1 text-foreground hover:bg-accent"
+              onClick={() => retryOpening((attempt) => attempt + 1)}
+            >
+              {t("session.transcript.retryOpen")}
+            </button>
+          </div>
+        ) : firstPaint.loading ? (
           <div role="status" className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-muted-foreground">
             {t("session.transcript.loading")}
           </div>

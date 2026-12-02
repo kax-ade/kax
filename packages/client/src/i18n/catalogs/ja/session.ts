@@ -1322,6 +1322,8 @@ export const session = {
      * care which of them is late.
      */
     loading: "この会話を読み込み中…",
+    openDelayed: "会話履歴の読み込みに時間がかかっています。",
+    retryOpen: "再試行",
     toolOk: "成功",
     toolFailed: "失敗",
     toolRunning: "実行中",

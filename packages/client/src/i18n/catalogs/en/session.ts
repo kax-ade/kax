@@ -1336,6 +1336,8 @@ export const session = {
      * care which of them is late.
      */
     loading: "Loading this conversation...",
+    openDelayed: "Conversation history is taking longer than expected.",
+    retryOpen: "Retry",
     toolOk: "succeeded",
     toolFailed: "failed",
     toolRunning: "running",

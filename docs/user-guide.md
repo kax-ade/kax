@@ -5,8 +5,9 @@ Opening a conversation shows available history as soon as its fonts, layout and 
 settle across two animation frames. There is no fixed minimum delay, including for saved previews.
 For a visible pane, settling is capped at the next animation frame after 250 ms once history is
 available so ongoing updates cannot keep it hidden. Background panes settle when shown.
-If history takes longer and no indexed preview is saved, a loading state stays in place until
-the conversation is ready.
+If the round index takes longer than about 1.5 seconds, CADRE shows any messages already received
+while it keeps loading the index. If there is still nothing to show, the conversation offers
+**Retry** without waiting for the background request to time out.
 The previews keep the same layout when current history arrives. After an upgrade, an older
 transcript cache is refreshed on its next open.
 The history-dot rail and scrollbar space stay reserved across sessions, keeping transcript and

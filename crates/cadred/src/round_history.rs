@@ -38,6 +38,9 @@ use std::path::Path;
 pub const ROUND_INDEX_PAGE: usize = 256;
 const FORWARD_DETAIL_CURSOR: &str = "forward:";
 const RECENT_INDEX_ROUNDS: usize = 12;
+// Leave space for the result envelope and encryption. The newest round always fits logically;
+// an exceptional individual summary can still use the transport's chunked reply.
+const RECENT_INDEX_PREVIEW_BYTES: usize = 128 * 1024;
 // Full small patches support the folded file card without loading the round's tool output.
 const ROUND_EDIT_PREVIEW_BYTES: usize = 64 * 1024;
 
@@ -608,7 +611,18 @@ pub fn reply(
         if end > index.len() {
             return failure(cmd, "round index changed; reload the index");
         }
-        let start = end.saturating_sub(page_size);
+        let mut start = end;
+        let mut bytes = 0usize;
+        while start > end.saturating_sub(page_size) {
+            let size = serde_json::to_vec(&index[start - 1].summary)
+                .map_or(usize::MAX, |summary| summary.len().saturating_add(1));
+            let total = bytes.saturating_add(size);
+            if start < end && total > RECENT_INDEX_PREVIEW_BYTES {
+                break;
+            }
+            start -= 1;
+            bytes = total;
+        }
         result.rounds = index[start..end]
             .iter()
             .map(|round| round.summary.clone())
@@ -1132,6 +1146,44 @@ mod tests {
                 .error
                 .is_some());
         }
+    }
+
+    #[test]
+    fn recent_index_pages_bound_preview_bytes_and_keep_every_round() {
+        let mut records = vec![codex("session_meta", json!({"id":"s"}))];
+        for turn in 0..14 {
+            records.push(codex(
+                "event_msg",
+                json!({"type":"user_message","message":format!("prompt {turn}")}),
+            ));
+            records.push(codex(
+                "event_msg",
+                json!({"type":"agent_message","message":"x".repeat(32_000)}),
+            ));
+        }
+        let (_dir, path) = fixture(records);
+        let index = build_index(&path, Vendor::Codex, "s").unwrap();
+        assert_eq!(index.len(), 14);
+        let mut cursor = Some(RECENT_INDEX_CURSOR.to_owned());
+        let mut end = index.len();
+        while let Some(next) = cursor {
+            let page = reply(&cmd(None, Some(next)), &path, Vendor::Codex, &index);
+            assert!(page.error.is_none());
+            assert!(!page.rounds.is_empty());
+            assert!(page.rounds.len() < RECENT_INDEX_ROUNDS);
+            assert!(
+                serde_json::to_vec(&page.rounds).unwrap().len() <= RECENT_INDEX_PREVIEW_BYTES + 1
+            );
+            let start = end - page.rounds.len();
+            assert!(page
+                .rounds
+                .iter()
+                .map(|round| &round.id)
+                .eq(index[start..end].iter().map(|round| &round.summary.id)));
+            end = start;
+            cursor = page.cursor;
+        }
+        assert_eq!(end, 0);
     }
 
     #[test]
