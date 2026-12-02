@@ -350,7 +350,11 @@ const WORKER_ENV_NAMES: &[&str] = &[
 
 /// Whether a worker inherits the daemon's variable `name`.
 fn worker_inherits(name: &str) -> bool {
-    name.len() > 3 && name[..3].eq_ignore_ascii_case("LC_")
+    name.len() > 3
+        && name
+            .as_bytes()
+            .get(..3)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"LC_"))
         || WORKER_ENV_NAMES
             .iter()
             .any(|allowed| allowed.eq_ignore_ascii_case(name))
@@ -453,6 +457,7 @@ impl WorkerProcess {
             }
         }
         command
+            .args(&spec.args)
             .envs(env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

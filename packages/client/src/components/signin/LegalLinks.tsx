@@ -39,6 +39,11 @@ export function LegalLinks({
         setFailed(null);
         void Promise.resolve(platform.openExternal(url)).catch(() => setFailed(url));
       }}
+      onAuxClick={(event) => {
+        event.preventDefault();
+        setFailed(null);
+        void Promise.resolve(platform.openExternal(url)).catch(() => setFailed(url));
+      }}
     />
   );
   const components = { terms: link(urls.terms), privacy: link(urls.privacy) };

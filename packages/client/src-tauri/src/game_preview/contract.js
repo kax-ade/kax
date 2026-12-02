@@ -27,17 +27,25 @@
     };
     let hasCanvas = false, hasText = false, canvases = 0, textBudget = 4096;
     if (document.body) {
-      const walker = document.createTreeWalker(document.body, 5);
-      for (let count = 0; count < 1024; count++) {
-        const node = walker.nextNode();
-        if (!node) break;
-        if (node.nodeType === 1 && node.nodeName === 'CANVAS' && canvases++ < 32)
-          hasCanvas ||= node.width > 0 && node.height > 0;
-        if (node.nodeType === 3 && textBudget > 0) {
-          const text = (node.nodeValue ?? '').slice(0, textBudget);
-          textBudget -= text.length;
-          hasText ||= !!text.trim();
+      if (typeof document.createTreeWalker === 'function') {
+        const walker = document.createTreeWalker(document.body, 5);
+        for (let count = 0; count < 1024; count++) {
+          const node = walker.nextNode();
+          if (!node) break;
+          if (node.nodeType === 1 && node.nodeName === 'CANVAS' && canvases++ < 32)
+            hasCanvas ||= node.width > 0 && node.height > 0;
+          if (node.nodeType === 3 && textBudget > 0) {
+            const text = (node.nodeValue ?? '').slice(0, textBudget);
+            textBudget -= text.length;
+            hasText ||= !!text.trim();
+          }
         }
+      } else {
+        for (const canvas of document.querySelectorAll?.('canvas') ?? []) {
+          if (canvases++ >= 32) break;
+          hasCanvas ||= canvas.width > 0 && canvas.height > 0;
+        }
+        hasText = !!String(document.body.textContent ?? '').trim();
       }
     }
     const bounds = hasText ? document.body.getBoundingClientRect() : undefined;

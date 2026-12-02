@@ -184,10 +184,13 @@ fi
 # (which cannot be told apart from the other two, and is not a configuration this deployment
 # has, so it is refused with them). `deploy/restore.test.sh` reads the real compose file and
 # goes red if these two names ever leave it.
-postgres_writers="cadre-relay cadre-api"
-
 services="$(compose config --services)" \
   || die "could not read the service list with 'docker compose config --services'; refusing to restore blind"
+
+postgres_writers="cadre-relay cadre-api"
+if printf '%s\n' "$services" | grep -qx cadre-registry; then
+  postgres_writers="$postgres_writers cadre-registry"
+fi
 
 for writer in $postgres_writers; do
   printf '%s\n' "$services" | grep -qx "$writer" \

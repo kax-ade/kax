@@ -126,7 +126,7 @@ export function WorkspaceSettingsPage({
             {current === "general" ? (
               <GeneralSection workspace={workspace} canManage={canManage} />
             ) : null}
-            {current === "invite" ? <InviteSection workspace={workspace} canManage={canManage} /> : null}
+            {current === "invite" ? <InviteSection key={workspace.workspaceId ?? "no-workspace"} workspace={workspace} canManage={canManage} /> : null}
             {current === "connection" ? <ConnectionSection /> : null}
             {current === "machines" ? <MachinesSection /> : null}
             {current === "members" ? <MembersPage fetchImpl={fetchImpl} /> : null}

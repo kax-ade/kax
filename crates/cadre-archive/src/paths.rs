@@ -67,6 +67,7 @@ pub async fn reconstruct_claude_path(
     cwd: &str,
     options: &ClaudePathOptions,
 ) -> Result<PathBuf> {
+    validate_session_id(new_session_id)?;
     let root = options
         .projects_root
         .clone()
@@ -90,6 +91,7 @@ pub async fn reconstruct_codex_path(
     now: DateTime<Utc>,
     options: &CodexPathOptions,
 ) -> Result<PathBuf> {
+    validate_session_id(new_session_id)?;
     let root = options
         .sessions_root
         .clone()
@@ -110,6 +112,24 @@ pub async fn reconstruct_codex_path(
         .collect::<String>();
     tokio::fs::create_dir_all(&dir).await?;
     Ok(dir.join(format!("rollout-{stamp}-{new_session_id}.jsonl")))
+}
+
+fn validate_session_id(session_id: &str) -> Result<()> {
+    let valid = !session_id.is_empty()
+        && session_id != "."
+        && session_id != ".."
+        && !session_id.contains(['/', '\\', ':'])
+        && !session_id.chars().any(char::is_control)
+        && Path::new(session_id)
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)));
+    if valid {
+        Ok(())
+    } else {
+        Err(crate::error::ArchiveError::message(
+            "archive session id is not a safe file name",
+        ))
+    }
 }
 
 /// `os.homedir()`, via the platform's environment variables.

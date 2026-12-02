@@ -746,6 +746,12 @@ the same way.
 - **The relay still says who a machine is shared with.** These checks protect the keys of the
   people it is shared with. They do not confirm that a share the relay reports is one you made.
 
+## Commands run from replies
+
+Reply commands are subject to the daemon's command timeout, output-size, ownership, and
+reconnection rules. A completed result is delivered once, while an interrupted or uncertain
+command stays visible for status recovery.
+
 ## Approvals depend on the agent asking
 
 CADRE routes a tool-call approval only when the agent CLI asks for one:

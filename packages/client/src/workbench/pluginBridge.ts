@@ -1215,7 +1215,7 @@ export class PluginBridgeSession {
       let result: unknown;
       try {
         result = await registration.handler(params, this.identity, {
-          canWrite,
+          canWrite: !this.reloading && this.canWrite(),
           bytes: request.bytes === undefined ? undefined : new Uint8Array(request.bytes),
           takeBlob: (blobId) => this.takeBlob(blobId),
           registerCleanup: (cleanup) => this.registerCleanup(cleanup),

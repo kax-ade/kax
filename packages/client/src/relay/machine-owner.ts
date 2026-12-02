@@ -24,7 +24,7 @@ export async function readMachineOwner(
   fetchImpl: typeof fetch = fetch,
 ): Promise<MachineOwnerResponse | undefined> {
   const token = await relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl);
-  const res = await fetchImpl(`${relayUrl}/machines/${machineId}/owner`, {
+  const res = await fetchImpl(`${relayUrl}/machines/${encodeURIComponent(machineId)}/owner`, {
     headers: { authorization: `Bearer ${token}` },
   });
   if (res.status === 401) return undefined;

@@ -26,6 +26,7 @@ export class WebRTCDataPath {
   private open = false;
   private closed = false;
   private remoteDescribed = false;
+  private remoteDescriptionPending = false;
   private readonly pendingCandidates: { candidate: string; sdpMid?: string }[] = [];
   private readonly queue: string[] = [];
   private readonly frameHandlers = new Set<(data: string) => void>();
@@ -39,7 +40,11 @@ export class WebRTCDataPath {
   get isOpen(): boolean { return this.open; }
 
   async start(): Promise<void> {
-    this.unsubscribeSignals = this.options.signaling.onSignal((msg) => void this.handleSignal(msg));
+    this.unsubscribeSignals = this.options.signaling.onSignal((msg) => {
+      void this.handleSignal(msg).catch(() => {
+        if (!this.closed) this.emitState("failed");
+      });
+    });
     if (this.options.role === "offerer") {
       await this.createPeer().start();
     }
@@ -127,26 +132,37 @@ export class WebRTCDataPath {
   private async handleSignal(msg: SignalMessage): Promise<void> {
     if (this.closed) return;
     if (msg.machineId !== this.options.machineId || msg.peerId !== this.options.peerId) return;
+    if (this.options.role === "answerer" && msg.senderUserId !== this.options.userId) return;
     const body = msg.body;
     if (body.kind === "offer") {
       if (this.options.role !== "answerer" || this.peer) return; // single-use: a re-offer means a new path
       const peer = this.createPeer();
       await peer.start();
+      if (this.closed) return;
       await peer.acceptRemoteDescription(body.sdp, "offer");
+      if (this.closed) return;
       this.remoteDescribed = true;
       this.flushCandidates();
       return;
     }
     if (body.kind === "answer") {
-      if (this.options.role !== "offerer" || !this.peer || this.remoteDescribed) return;
-      await this.peer.acceptRemoteDescription(body.sdp, "answer");
-      this.remoteDescribed = true;
-      this.flushCandidates();
+      if (this.options.role !== "offerer" || !this.peer || this.remoteDescribed || this.remoteDescriptionPending) return;
+      this.remoteDescriptionPending = true;
+      try {
+        await this.peer.acceptRemoteDescription(body.sdp, "answer");
+        if (this.closed) return;
+        this.remoteDescribed = true;
+        this.flushCandidates();
+      } finally {
+        this.remoteDescriptionPending = false;
+      }
       return;
     }
     if (body.candidate === "") return; // end-of-candidates: nothing to apply
-    if (!this.peer || !this.remoteDescribed) {
-      this.pendingCandidates.push({ candidate: body.candidate, sdpMid: body.sdpMid });
+    if (!this.peer || !this.remoteDescribed || this.remoteDescriptionPending) {
+      if (this.pendingCandidates.length < MAX_QUEUE) {
+        this.pendingCandidates.push({ candidate: body.candidate, sdpMid: body.sdpMid });
+      }
       return;
     }
     this.peer.addRemoteCandidate(body.candidate, body.sdpMid);

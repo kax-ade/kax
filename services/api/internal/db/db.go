@@ -201,6 +201,9 @@ func open(cfg Config, readOnly bool) (*sql.DB, error) {
 	// enumerates every relation in `public` after migrating -- and that test is the fence,
 	// with this setting merely making the default safe.
 	connConfig.RuntimeParams["search_path"] = cfg.Schema
+	// Keep Postgres now() aligned with UTC instants bound by Go for timestamp-without-time-zone
+	// columns such as archive upload slots and expiry fields.
+	connConfig.RuntimeParams["TimeZone"] = "UTC"
 
 	if readOnly {
 		// `default_transaction_read_only=on` applies to every transaction on the session,

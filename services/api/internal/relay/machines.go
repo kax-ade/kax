@@ -375,6 +375,14 @@ func (m *MachineRoutes) listMachines(w http.ResponseWriter, r *http.Request, pri
 	owners := newOwnerNames(m.deps.Store)
 	infos := make([]MachineInfo, 0, len(machines))
 	for _, machine := range machines {
+		role, err := EffectiveRole(ctx, m.deps.Store, principal.ID, RoleScope{MachineID: machine.ID})
+		if err != nil {
+			m.storeFailure(w, err, "the role behind a machine's visibility")
+			return
+		}
+		if !CanRead(role) {
+			continue
+		}
 		infos = append(infos, m.toInfo(ctx, owners, machine))
 	}
 	writeJSON(w, http.StatusOK, infos)
@@ -524,6 +532,9 @@ func (m *MachineRoutes) listAccess(w http.ResponseWriter, r *http.Request, princ
 		if err != nil {
 			m.storeFailure(w, err, "the role behind a machine's access")
 			return
+		}
+		if !CanRead(role) {
+			continue
 		}
 		row := MachineAccess{
 			MachineID: machine.ID, Permission: permissionOfRole(role),

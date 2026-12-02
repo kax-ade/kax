@@ -442,7 +442,7 @@ func (r *responseRecorder) finish(requestID string) {
 	r.held = nil
 	body := held.Bytes()
 	var decoded map[string]json.RawMessage
-	if err := json.Unmarshal(body, &decoded); err == nil {
+	if err := json.Unmarshal(body, &decoded); err == nil && decoded != nil {
 		if _, present := decoded["requestId"]; !present {
 			decoded["requestId"], _ = json.Marshal(requestID)
 			if encoded, err := json.Marshal(decoded); err == nil {

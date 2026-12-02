@@ -124,6 +124,10 @@ export interface RelaySnapshot {
   org?: OrgTree;
 }
 
+interface StoredSnapshot extends RelaySnapshot {
+  serverId: string;
+}
+
 export interface CachedTranscript {
   takenAt: number;
   events: SessionEventMsg[];
@@ -186,17 +190,6 @@ function digest(value: string): string {
  */
 function transcriptKey(serverId: string, machineId: string, sessionId: string): string {
   return `${TRANSCRIPT_PREFIX}/${digest(serverId)}-${digest(`${machineId}|${sessionId}`)}`;
-}
-
-/**
- * A document name is not a path (`configStore.ts`): the shell refuses anything that is not one or two
- * `[A-Za-z0-9._-]` segments, neither starting with `.` or `-`. Ids are relay-minted cuids, but this
- * module does not get to *assume* that about a value it names a file after, so anything else is
- * folded to `_` and the result is bounded.
- */
-function segment(value: string): string {
-  const folded = value.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[.-]+/, "_").slice(0, 48);
-  return folded === "" ? "_" : folded;
 }
 
 /**
@@ -265,7 +258,7 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
     return job.done;
   }
 
-  const snapshotDoc = (serverId: string) => `${SNAPSHOT_PREFIX}/${segment(serverId)}`;
+  const snapshotDoc = (serverId: string) => `${SNAPSHOT_PREFIX}/${digest(serverId)}`;
 
   async function readJson<T>(name: string): Promise<T | undefined> {
     try {
@@ -300,8 +293,8 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
 
   return {
     async load(serverId) {
-      const held = await readJson<RelaySnapshot>(snapshotDoc(serverId));
-      if (held === undefined || held.version !== SNAPSHOT_VERSION) return undefined;
+      const held = await readJson<StoredSnapshot>(snapshotDoc(serverId));
+      if (held === undefined || held.version !== SNAPSHOT_VERSION || held.serverId !== serverId) return undefined;
       /*
         Checked no further than the version and the shape of the three collections.
 
@@ -322,7 +315,7 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
     },
 
     async save(serverId, snapshot) {
-      await writeJson(snapshotDoc(serverId), trimSnapshot(snapshot));
+      await writeJson(snapshotDoc(serverId), { ...trimSnapshot(snapshot), serverId });
     },
 
     async loadTranscript(serverId, machineId, sessionId) {

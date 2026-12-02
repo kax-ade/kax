@@ -21,11 +21,19 @@ use serde::{Deserialize, Serialize};
 /// architecture spec rather than an omission — see the crate docs' "What §8.3 says and what the
 /// relay does". The relay's `DecodeHello` reads `token` by exact name and ignores everything
 /// else, so sending one would be inert decoration that a reader would mistake for negotiation.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Hello<'a> {
     /// The bearer credential. The same one socket.io takes in `handshake.auth.token`, verified by
     /// the same code path.
     pub token: &'a str,
+}
+
+impl std::fmt::Debug for Hello<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hello")
+            .field("token", &"<redacted>")
+            .finish()
+    }
 }
 
 /// The `data` of the relay's `challenge` (§3, issue #153). **Verified against the running Go

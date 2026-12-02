@@ -134,9 +134,9 @@ func (s *Session) DeleteAccount(ctx context.Context, store *lifecycle.Store, use
 
 	// The user row first, then its machines, then its workspaces, each in id order: one lock
 	// order for every deletion, so two of them cannot deadlock on each other's rows.
-	var found string
+	var found, email string
 	err := s.tx.QueryRowContext(ctx,
-		`SELECT "id" FROM public."User" WHERE "id" = $1 FOR UPDATE`, userID).Scan(&found)
+		`SELECT "id", "email" FROM public."User" WHERE "id" = $1 FOR UPDATE`, userID).Scan(&found, &email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return report, fmt.Errorf("%w: %q", ErrAccountNotFound, userID)
 	}
@@ -186,6 +186,7 @@ func (s *Session) DeleteAccount(ctx context.Context, store *lifecycle.Store, use
 	// What the account holds or is named in, across everybody's resources.
 	u, d, m := userID, devices, machines
 	if err := s.steps(ctx, []step{
+		{"reclaim links for its email address", `DELETE FROM public."EmailReclaim" WHERE "email" = $1`, []any{email}},
 		{"its session archives", `DELETE FROM public."SessionArchive" WHERE "ownerUserId" = $1`, []any{u}},
 		{"key grants to it, its devices and its machines",
 			`DELETE FROM public."KeyGrant"

@@ -71,7 +71,10 @@ export function ExportRecoveryKey({
   // The guard the sibling controls hold, for the same reason: this is a round trip to a host
   // process, and one that lands after the row has gone must not set state on an unmounted tree.
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
 
   async function run(): Promise<void> {
     setBusy(true);

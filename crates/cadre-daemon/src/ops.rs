@@ -1819,6 +1819,22 @@ impl SessionManager {
     // ---------------------------------------------------------------- attach
 
     pub(crate) async fn attach(&self, session_id: &str, from_seq: i64, ctx: &ReplyContext) {
+        // Relay bindings are isolated session namespaces. The forwarder must allow the machine-key
+        // fallback for `session.attach`, but that command still cannot attach to a session owned by
+        // another binding. Local callers intentionally retain the machine-wide view.
+        if let Some(binding_id) = ctx.binding_id.as_deref().filter(|_| !ctx.local) {
+            if !self.session_is_listed_for(binding_id, session_id) {
+                self.inner.with_state(|state| {
+                    state.reply_error(
+                        ctx,
+                        session_id,
+                        &format!("unknown session {session_id}"),
+                        None,
+                    );
+                });
+                return;
+            }
+        }
         let needs_materialise = self.inner.with_state(|state| {
             !state.sessions.contains_key(session_id)
                 && state.deferred_mirrors.contains_key(session_id)

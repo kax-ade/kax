@@ -3636,6 +3636,33 @@ impl RelayForwarder {
             return;
         };
 
+        // The relay frame scope is authenticated by the key that opened it. Re-check the command
+        // identity at this boundary because both values are supplied by the sender before sealing.
+        // A session command must use its matching session key, while machine-scoped commands must
+        // not smuggle a session id into the machine key namespace.
+        let command_session_id = command_session_id(&command);
+        match frame.scope {
+            FrameScope::Machine if command_session_id.is_some() => {
+                self.report_inbound_drop(
+                    frame,
+                    sender,
+                    InboundDrop::ScopeMismatch,
+                    "a machine-scoped frame carries a session command",
+                );
+                return;
+            }
+            FrameScope::Session if frame.session_id.as_deref() != command_session_id.as_deref() => {
+                self.report_inbound_drop(
+                    frame,
+                    sender,
+                    InboundDrop::ScopeMismatch,
+                    "the frame sessionId does not match the command sessionId",
+                );
+                return;
+            }
+            _ => {}
+        }
+
         // **The fallback is confined here, and this is the check that keeps it narrow.**
         //
         // A session-scoped frame opened under the *machine* key may only be the one command that
@@ -3654,6 +3681,17 @@ impl RelayForwarder {
                 ),
             );
             return;
+        }
+        if let Some(session_id) = command_session_id.as_deref() {
+            if !self.owns_session(session_id) {
+                self.report_inbound_drop(
+                    frame,
+                    sender,
+                    InboundDrop::ForeignSession,
+                    "the command names a session owned by another binding or no session at all",
+                );
+                return;
+            }
         }
 
         if let ClientCommand::ClientHello(hello) = &command {
@@ -4319,6 +4357,10 @@ enum InboundDrop {
     RefusedSender,
     /// It opened under the **machine** key but is not the one command that fallback may carry.
     MachineKeyNotAttach,
+    /// The authenticated frame scope and the command's session identity disagree.
+    ScopeMismatch,
+    /// The command names a session this binding does not own.
+    ForeignSession,
 }
 
 impl InboundDrop {
@@ -4331,6 +4373,8 @@ impl InboundDrop {
             Self::NotCommand => "not-a-command",
             Self::RefusedSender => "refused-sender",
             Self::MachineKeyNotAttach => "machine-key-not-attach",
+            Self::ScopeMismatch => "scope-mismatch",
+            Self::ForeignSession => "foreign-session",
         }
     }
 }
@@ -4352,6 +4396,23 @@ fn describe_scope(scope: FrameScope) -> &'static str {
         FrameScope::Machine => "machine",
         FrameScope::Session => "session",
     }
+}
+
+/// Read the session identity from the generated command wire shape. Every session command uses the
+/// protocol's `sessionId` field, while machine-scoped commands omit it. Keeping this check against
+/// the serialized schema avoids a second exhaustive command match that would drift whenever the
+/// protocol adds a session operation.
+fn command_session_id(command: &ClientCommand) -> Option<String> {
+    let value = serde_json::to_value(command).ok()?;
+    let session =
+        if value.get("type").and_then(serde_json::Value::as_str) == Some(BinaryEnvelope::TYPE) {
+            value.get("header")?.get("sessionId")
+        } else {
+            value.get("sessionId")
+        };
+    session
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
 }
 
 /// How a log line names a payload that is not a command.

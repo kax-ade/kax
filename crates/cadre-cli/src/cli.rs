@@ -886,8 +886,13 @@ pub async fn run(command: Command) -> u8 {
             DaemonVerb::Disable(args) => crate::autostart::run_disable(&args).await,
         },
         Command::Ps(args) => {
-            crate::verbs::ps_verb::run_ps(args.url.as_deref(), args.account.as_deref(), args.json, args.timeout_ms)
-                .await
+            crate::verbs::ps_verb::run_ps(
+                args.url.as_deref(),
+                args.account.as_deref(),
+                args.json,
+                args.timeout_ms,
+            )
+            .await
         }
         Command::Spawn(args) => crate::verbs::spawn_verb::run_spawn(&args).await,
         Command::Attach(args) => crate::verbs::attach_verb::run_attach(&args).await,

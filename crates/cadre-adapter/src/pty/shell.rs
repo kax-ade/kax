@@ -202,15 +202,7 @@ pub fn is_elevated(
     if platform != Platform::Windows {
         #[cfg(unix)]
         {
-            use std::os::unix::fs::MetadataExt as _;
-            // The owner of a file this process just created is this process's effective uid.
-            let probe = std::env::temp_dir().join(format!("cadre-euid-{}", std::process::id()));
-            let uid = std::fs::write(&probe, b"")
-                .and_then(|()| std::fs::metadata(&probe))
-                .map(|m| m.uid())
-                .unwrap_or(u32::MAX);
-            let _ = std::fs::remove_file(&probe);
-            return uid == 0;
+            return rustix::process::geteuid().is_root();
         }
         #[cfg(not(unix))]
         {

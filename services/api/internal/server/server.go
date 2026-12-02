@@ -130,6 +130,7 @@ var CredentialPaths = []string{
 	"/auth/login",
 	"/auth/register",
 	"/auth/device/approve",
+	"/auth/device/deny",
 	"/enroll/machine",
 	// The proof-of-work challenge. Not a credential path in the sense the four above are --
 	// nothing here is guessable and nothing expensive runs -- but it is the *doorway* to

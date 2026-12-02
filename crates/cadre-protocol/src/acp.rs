@@ -699,7 +699,7 @@ fn token_count(value: Option<&serde_json::Value>) -> Option<u64> {
     let float = number.as_f64()?;
     // `fract() == 0` is the integrality test; the range check is what stops a value beyond
     // `u64::MAX` (or a negative one) becoming a saturating cast.
-    if float.is_finite() && float.fract() == 0.0 && (0.0..=(u64::MAX as f64)).contains(&float) {
+    if float.is_finite() && float.fract() == 0.0 && (0.0..2_f64.powi(64)).contains(&float) {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         return Some(float as u64);
     }

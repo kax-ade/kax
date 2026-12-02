@@ -281,6 +281,7 @@ type OrgPublisher struct {
 	log    *slog.Logger
 
 	outbound chan OrgMessage
+	done     chan struct{}
 
 	published atomic.Uint64
 	dropped   atomic.Uint64
@@ -301,7 +302,7 @@ func NewOrgPublisher(config OrgPublisherConfig) *OrgPublisher {
 	}
 	return &OrgPublisher{
 		bus: config.Bus, nodeID: sanitiseNodeID(config.NodeID), log: logger,
-		outbound: make(chan OrgMessage, depth),
+		outbound: make(chan OrgMessage, depth), done: make(chan struct{}),
 	}
 }
 
@@ -329,6 +330,10 @@ func (p *OrgPublisher) Publish(message OrgMessage) {
 // Run drains the queue until ctx is done. Blocks; start it in a goroutine. A publisher with no bus
 // returns immediately.
 func (p *OrgPublisher) Run(ctx context.Context) {
+	if p == nil {
+		return
+	}
+	defer close(p.done)
 	if p == nil || p.bus == nil {
 		return
 	}
@@ -337,25 +342,60 @@ func (p *OrgPublisher) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case message := <-p.outbound:
-			// WithoutCancel so a shutdown that is already in progress still gets the decision out;
-			// the timeout is what bounds it.
-			publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orgPublishTimeout)
-			err := p.bus.PublishOrg(publishCtx, message)
-			cancel()
-			if err != nil {
-				p.failing.Store(true)
-				if p.failed.Add(1)%64 == 1 {
-					p.log.Error("cadre-api: could not publish an org decision to the relay; a daemon "+
-						"will keep the role it was last told until the relay's visibility sweep or its "+
-						"own reconnect corrects it",
-						"node", p.nodeID, "kind", message.Kind, "error", err)
-				}
-				continue
-			}
-			p.failing.Store(false)
-			p.published.Add(1)
+			p.publish(message, ctx)
 		}
 	}
+}
+
+// Wait waits for the live queue consumer to stop before a shutdown drain takes ownership of the
+// remaining FIFO.
+func (p *OrgPublisher) Wait(ctx context.Context) bool {
+	if p == nil || p.bus == nil {
+		return true
+	}
+	select {
+	case <-p.done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// Drain publishes queued decisions until the queue is empty or ctx expires.
+func (p *OrgPublisher) Drain(ctx context.Context) {
+	if p == nil || p.bus == nil {
+		return
+	}
+	for {
+		select {
+		case message := <-p.outbound:
+			p.publish(message, ctx)
+		case <-ctx.Done():
+			return
+		default:
+			return
+		}
+	}
+}
+
+func (p *OrgPublisher) publish(message OrgMessage, ctx context.Context) {
+	// Keep a shutdown drain independent of the signal context. The per-message timeout bounds the
+	// carrier call.
+	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orgPublishTimeout)
+	err := p.bus.PublishOrg(publishCtx, message)
+	cancel()
+	if err != nil {
+		p.failing.Store(true)
+		if p.failed.Add(1)%64 == 1 {
+			p.log.Error("cadre-api: could not publish an org decision to the relay; a daemon "+
+				"will keep the role it was last told until the relay's visibility sweep or its "+
+				"own reconnect corrects it",
+				"node", p.nodeID, "kind", message.Kind, "error", err)
+		}
+		return
+	}
+	p.failing.Store(false)
+	p.published.Add(1)
 }
 
 // OrgPublisherStatus is what `/health` can learn without a round trip.

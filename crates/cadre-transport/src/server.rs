@@ -817,6 +817,8 @@ async fn serve_upgraded_holding<S>(
                                 None if options.require_protocol_version => {
                                     refuse(&channel, &daemon_version, "(none declared)");
                                     refused = true;
+                                    authenticated = false;
+                                    subscription = None;
                                     continue;
                                 }
                                 None => {}
@@ -825,6 +827,8 @@ async fn serve_upgraded_holding<S>(
                                 {
                                     refuse(&channel, &daemon_version, client_version);
                                     refused = true;
+                                    authenticated = false;
+                                    subscription = None;
                                     continue;
                                 }
                                 Some(_) => {}

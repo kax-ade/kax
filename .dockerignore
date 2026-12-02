@@ -4,6 +4,15 @@
 node_modules
 **/node_modules
 
+# Local credentials, backups and generated toolchains must never enter image contexts.
+.env
+.env.*
+deploy/backups
+crates/target
+**/target
+**/.cache
+**/.playwright
+
 # Build artifacts are regenerated inside the image.
 dist
 **/dist

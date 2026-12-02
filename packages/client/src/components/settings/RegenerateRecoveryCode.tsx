@@ -66,7 +66,10 @@ export function RegenerateRecoveryCode({
   // into something nobody is looking at, which is a code the user never saved for a wrap that is now
   // live. React 18 no longer warns about the former, which makes the latter easier to miss.
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
 
   async function regenerate(): Promise<void> {
     setBusy(true);

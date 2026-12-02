@@ -303,6 +303,7 @@ run_restore happy "caddy cadre-api cadre-relay postgres redis garage garage-init
 check "happy path exits 0" test "$(cat "$work/status")" -eq 0
 check "stops cadre-relay, the name the compose file actually has" grep_log "stop cadre-relay"
 check "stops cadre-api too, which the old script never stopped" grep_log "stop cadre-api"
+check "stops cadre-registry when its profile is present" grep_log "stop cadre-registry"
 check "still stops caddy" grep_log "stop caddy"
 check "does not stop a service called 'relay'" bash -c "! grep -Eq 'stop relay(\$| )' '$work/log'"
 check "asks docker for the compose service list rather than assuming names" grep_log "config --services"
@@ -311,12 +312,12 @@ check "reaches the drop" out_has "recreating the database"
 stops_before_drop() {
   local drop last_stop guard
   drop="$(grep -n 'DROP DATABASE' "$work/log" | head -1 | cut -d: -f1)"
-  last_stop="$(grep -nE ' stop cadre-(relay|api)$' "$work/log" | tail -1 | cut -d: -f1)"
-  guard="$(grep -n ' ps --status running --status restarting -q cadre-relay cadre-api$' "$work/log" | head -1 | cut -d: -f1)"
+  last_stop="$(grep -nE ' stop cadre-(relay|api|registry)$' "$work/log" | tail -1 | cut -d: -f1)"
+  guard="$(grep -n ' ps --status running --status restarting -q cadre-relay cadre-api cadre-registry$' "$work/log" | head -1 | cut -d: -f1)"
   [ -n "$drop" ] && [ -n "$last_stop" ] && [ -n "$guard" ] && [ "$last_stop" -lt "$guard" ] && [ "$guard" -lt "$drop" ]
 }
 check "stops both writers, then checks them, then drops - in that order" stops_before_drop
-check "logs that it stopped the writers by the derived names" out_has "stopping cadre-relay cadre-api and caddy"
+check "logs that it stopped the writers by the derived names" out_has "stopping cadre-relay cadre-api cadre-registry and caddy"
 
 # --- 2. The guard is an assertion ------------------------------------------
 # cadre-api answers `stop` successfully and stays up: the exact shape of the original
@@ -324,7 +325,7 @@ check "logs that it stopped the writers by the derived names" out_has "stopping 
 STUB_UNSTOPPABLE="cadre-api"
 run_restore unstoppable "caddy cadre-api cadre-relay postgres redis garage garage-init"
 check "refuses when a writer survives 'compose stop' (non-zero exit)" test "$(cat "$work/status")" -ne 0
-check "says which writers are still up, by service name" out_has "postgres writers are still up after 'compose stop cadre-relay cadre-api': cadre-api"
+check "says which writers are still up, by service name" out_has "postgres writers are still up after 'compose stop cadre-relay cadre-api cadre-registry': cadre-api"
 check "never reaches the database drop" bash -c "! grep -q 'recreating the database' '$work/out'"
 
 # Same, but the survivor is crash-looping: `restarting`, not `running`, between attempts.

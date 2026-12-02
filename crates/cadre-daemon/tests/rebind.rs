@@ -2354,6 +2354,65 @@ async fn lists_a_managed_session_only_for_its_owning_binding() {
 }
 
 #[tokio::test]
+async fn a_binding_cannot_attach_to_another_bindings_session() {
+    let adapter = FakeAdapter::new(adapter_options());
+    let mut registry = AdapterRegistry::new();
+    registry.register(adapter);
+    let mut deps = Deps::new(Arc::new(registry));
+    deps.new_id = seq_ids(&["s-1"]);
+    deps.now = Arc::new(|| T.to_string());
+    let manager = SessionManager::new(deps);
+    let owner = ReplyContext {
+        connection_id: "relay-b1".to_string(),
+        identity: None,
+        binding_id: Some("b1".to_string()),
+        local: false,
+        reply: Arc::new(|_| {}),
+    };
+    manager
+        .handle(
+            ClientCommand::SessionSpawn(SessionSpawn {
+                r#type: SessionSpawn::TYPE.to_string(),
+                machine_id: "m".to_string(),
+                vendor: Vendor::Claude,
+                cwd: Some("/x".to_string()),
+                args: args_with(|_| {}),
+                conversation_id: None,
+                request_id: None,
+                target: None,
+            }),
+            &owner,
+        )
+        .await;
+
+    let replies = Sink::new();
+    let attacker = ReplyContext {
+        connection_id: "relay-b2".to_string(),
+        identity: None,
+        binding_id: Some("b2".to_string()),
+        local: false,
+        reply: Arc::new({
+            let replies = replies.clone();
+            move |event| replies.push(event)
+        }),
+    };
+    manager
+        .handle(
+            ClientCommand::SessionAttach(SessionAttach {
+                r#type: SessionAttach::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                from_seq: 0,
+            }),
+            &attacker,
+        )
+        .await;
+
+    assert!(replies.error_text().contains("unknown session s-1"));
+    assert!(!manager.session_is_listed_for("b2", "s-1"));
+    manager.stop("s-1").await;
+}
+
+#[tokio::test]
 async fn lists_an_adopted_mirror_only_for_its_owning_binding() {
     let manager = SessionManager::new(Deps::new(Arc::new(AdapterRegistry::new())));
     let queue = cadre_daemon::testing::EventQueue::new();
