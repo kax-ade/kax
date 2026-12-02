@@ -1406,8 +1406,11 @@ progress**. It works for Claude and Codex alike, and is per device.
 The history rail shows one dot per prompt, including a session with only one round, with a minimum
 gap between the dots and the chat. A transcript loaded mid-reply also has a dot for its opening work.
 Space for the rail stays reserved while history loads, keeping the chat and composer width stable.
-Opening a session loads an index of its rounds and their final replies. The rail includes rounds
-outside the initial replay window, even when a single round contains thousands of tool calls.
+Opening a session shows its newest rounds and their final replies first, then fills in the
+older history dots. The rail includes rounds outside the initial replay window, even when a single
+round contains thousands of tool calls.
+When an online machine has a WebRTC connection, round index replies can use it even if they
+need to be split into smaller messages. The encrypted relay remains the fallback.
 Expanding a round automatically fetches all of its original messages and tool output from earliest
 to latest. A spinner stays visible while a long round is loading; no manual paging link is needed.
 Long prompts and replies may initially show a preview; expansion loads the original text. Navigation

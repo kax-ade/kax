@@ -510,10 +510,9 @@ fn next_text_id() -> String {
 /// its session on every chunk or the pieces would be sealed with the wrong key and routed to the
 /// wrong room.
 ///
-/// **Callers use it only where the frame would otherwise be dropped** — over the relay's own frame
-/// budget, never merely over the data channel's 256 KiB. A text frame between those two numbers
-/// crosses the socket floor whole today, and chunking it would stop it reaching a peer that
-/// predates this.
+/// Callers only use this where the frame would otherwise be dropped or where the peer explicitly
+/// opted in. Otherwise a text frame that does not fit the channel crosses the relay socket whole
+/// for compatibility with peers that predate text reassembly.
 ///
 /// # Returns `None`
 ///

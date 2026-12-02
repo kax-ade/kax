@@ -58,9 +58,9 @@ use cadre_transport::{
     PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION,
 };
 use cadre_webrtc::chunking::{
-    chunk_binary_frame, exceeds_message_limit, frame_may_exceed, is_transport_chunk,
-    BinaryChunkReassembler, ChunkOptions, ChunkReassemblerLimits, SealedFrameShape,
-    MAX_DATACHANNEL_MESSAGE_BYTES,
+    chunk_binary_frame, chunk_text_frame, exceeds_message_limit, frame_may_exceed,
+    is_transport_chunk, BinaryChunkReassembler, ChunkOptions, ChunkReassemblerLimits,
+    SealedFrameShape, MAX_DATACHANNEL_MESSAGE_BYTES,
 };
 use cadre_webrtc::data_path::{WebRtcDataPath, WebRtcDataPathOptions};
 use cadre_webrtc::types::{PeerFactory, PeerRole, SignalingChannel};
@@ -2208,7 +2208,7 @@ impl RelayForwarder {
     #[doc(hidden)]
     #[must_use]
     pub fn caller_for_relay_sender(&self, sender: Option<&str>) -> Caller {
-        self.caller_for(sender)
+        self.caller_for(sender, false)
     }
 
     /// **Test seam, not an API.** Apply a `client.hello` as if it had arrived from `sender` over
@@ -2891,7 +2891,7 @@ impl RelayForwarder {
     /// test that drives it on a thread with no tokio runtime at all, where an `.await` or a
     /// `tokio::spawn` would panic rather than merely be slow.
     fn send_event(&self, value: &serde_json::Value, target_user_id: Option<&str>) {
-        self.send_event_scoped(value, target_user_id, false);
+        self.send_event_scoped(value, target_user_id, false, false);
     }
 
     /// [`Self::send_event`], with the option of forcing **machine** scope on an event that names a
@@ -2904,6 +2904,7 @@ impl RelayForwarder {
         value: &serde_json::Value,
         target_user_id: Option<&str>,
         machine_scope: bool,
+        allow_text_chunks: bool,
     ) {
         // Not "is the connection up" — the client owns its own reconnect and its send is a queue
         // push that survives an outage. This is "has this uplink been started, and not stopped":
@@ -2926,7 +2927,8 @@ impl RelayForwarder {
             None => self.machine_key(),
             Some(id) => self.ensure_session_key(id),
         };
-        let Ok(sealed) = secretbox_seal(&value.to_string(), &key) else {
+        let body = value.to_string();
+        let Ok(sealed) = secretbox_seal(&body, &key) else {
             return;
         };
         let frame = RelayFrame {
@@ -2987,6 +2989,22 @@ impl RelayForwarder {
             if exceeds_message_limit(&wire, limit) {
                 if self.send_chunked(value, target_user_id, limit) {
                     return;
+                }
+                if channel_open && allow_text_chunks {
+                    // The requester opted in. Keep its JSON response on the data channel where
+                    // possible; each carrier can still fall back to the relay if the peer closes.
+                    if let Some(chunks) = chunk_text_frame(
+                        &body,
+                        Some(&self.inner.machine_id),
+                        session_id.as_deref(),
+                        &ChunkOptions {
+                            message_limit: Some(limit),
+                            ..ChunkOptions::default()
+                        },
+                    ) {
+                        self.send_chunks(chunks, target_user_id);
+                        return;
+                    }
                 }
                 // Against the *frame* budget, not the socket ceiling: the envelope around a frame
                 // costs bytes too, so a frame measured against the ceiling itself would still be
@@ -3098,13 +3116,17 @@ impl RelayForwarder {
         ) else {
             return false;
         };
+        self.send_chunks(chunks, target_user_id);
+        true
+    }
+
+    fn send_chunks(&self, chunks: Vec<BinaryEnvelope>, target_user_id: Option<&str>) {
         for chunk in chunks {
             let Ok(chunk_value) = serde_json::to_value(&chunk) else {
                 continue;
             };
             self.send_event(&chunk_value, target_user_id);
         }
-        true
     }
 
     fn uplink(&self, payload: &serde_json::Value) {
@@ -3421,7 +3443,10 @@ impl RelayForwarder {
         // a refusal is emitted before it returns — so a correlation recorded afterwards would be
         // recorded after the answer it is for had already gone past. (Issue #181.)
         self.remember_spawn(&command, sender);
-        let caller = self.caller_for(sender);
+        let allow_round_text_chunks = matches!(&command, ClientCommand::SessionRoundsCmd(cmd)
+            if cmd.round_id.is_none() && cmd.cursor.as_deref().is_some_and(|cursor|
+                cursor.starts_with(cadre_protocol::RECENT_ROUND_INDEX_CURSOR)));
+        let caller = self.caller_for(sender, allow_round_text_chunks);
         if let ClientCommand::BinaryEnvelope(envelope) = command {
             self.dispatch_binary(envelope, sender, &caller).await;
             return;
@@ -3564,7 +3589,7 @@ impl RelayForwarder {
     ///
     /// This is Phase 3R in one function: the connection id, the identity a role check reads, and
     /// the `targetUserId` a reply is addressed with all come from the id the **relay** stamped.
-    fn caller_for(&self, sender: Option<&str>) -> Caller {
+    fn caller_for(&self, sender: Option<&str>, allow_round_text_chunks: bool) -> Caller {
         let forwarder = Arc::downgrade(&self.inner);
         let target = sender.map(str::to_owned);
         let (connection_id, identity) = match sender {
@@ -3615,7 +3640,14 @@ impl RelayForwarder {
             let Ok(value) = serde_json::to_value(&event) else {
                 return;
             };
-            RelayForwarder { inner }.send_event(&value, event_target.as_deref());
+            let allow_text_chunks =
+                allow_round_text_chunks && matches!(event, DaemonEvent::SessionRoundsResult(_));
+            RelayForwarder { inner }.send_event_scoped(
+                &value,
+                event_target.as_deref(),
+                false,
+                allow_text_chunks,
+            );
         });
         let binary = Arc::new(move |header: &BinaryFrameHeader, payload: &[u8]| {
             let Some(inner) = forwarder.upgrade() else {
@@ -3915,7 +3947,7 @@ impl RelayForwarder {
             }
         };
         let Some(target) = target else { return };
-        self.send_event_scoped(value, Some(&target), true);
+        self.send_event_scoped(value, Some(&target), true, false);
     }
 
     fn owns_session(&self, session_id: &str) -> bool {
