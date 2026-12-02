@@ -32,9 +32,9 @@ describe("the built-in provider table", () => {
   });
 
   it("keeps the labels every surface showed before the table existed", () => {
-    expect(PROVIDER_IDS.map((id) => PROVIDERS[id].label)).toEqual(["Claude", "Codex", "Gemini"]);
-    // A refusal names the program to install, which for Gemini is the CLI.
-    expect(PROVIDER_IDS.map((id) => PROVIDERS[id].productName)).toEqual(["Claude", "Codex", "Gemini CLI"]);
+    expect(PROVIDER_IDS.map((id) => PROVIDERS[id].label)).toEqual(["Claude", "Codex", "Antigravity"]);
+    // A refusal names the program to install, which for Antigravity is the CLI.
+    expect(PROVIDER_IDS.map((id) => PROVIDERS[id].productName)).toEqual(["Claude", "Codex", "Antigravity CLI"]);
   });
 
   it("puts Claude's sdk, pty and mirror drivers under one provider", () => {
@@ -71,7 +71,7 @@ describe("binding.ts reads the descriptors", () => {
     expect(endpointEnv("claude", "u")).toEqual({ ANTHROPIC_BASE_URL: "u" });
     expect(endpointEnv("codex", "u")).toEqual({ OPENAI_BASE_URL: "u" });
     expect(endpointEnv("gemini", "u")).toEqual({ GOOGLE_GEMINI_BASE_URL: "u" });
-    expect(modeRefusal("gemini", "sdk", ["acp"]).message).toContain("Gemini CLI");
+    expect(modeRefusal("gemini", "sdk", ["acp"]).message).toContain("Antigravity CLI");
   });
 });
 

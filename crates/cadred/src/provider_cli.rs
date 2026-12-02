@@ -368,7 +368,7 @@ fn cli_command(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "claude",
         Vendor::Codex => "codex",
-        Vendor::Gemini => "gemini",
+        Vendor::Gemini => "agy",
     }
 }
 
@@ -1189,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vendor_with_no_update_command_is_refused() {
+    fn antigravity_plans_its_update_command_when_executable_is_known() {
         let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
             crate::adapters::create_adapter_registry(),
         )));
@@ -1202,7 +1202,7 @@ mod tests {
             request_id: "r".into(),
             vendor: Vendor::Gemini,
         };
-        assert!(refusal_text(&updater.plan(&cmd, true)).contains("no update command"));
+        assert!(refusal_text(&updater.plan(&cmd, true)).contains("could not find Antigravity"));
     }
 
     #[test]

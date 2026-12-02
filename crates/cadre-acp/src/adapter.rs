@@ -188,7 +188,7 @@ impl AgentAdapter for GeminiAcpAdapter {
             vendor: cadre_protocol::generated::Vendor::Gemini,
             outcome: cadre_protocol::generated::ModelHarvestOutcome::Unsupported,
             detail: Some(
-                "CADRE cannot read Gemini's model list: agent-client-protocol 2.0.0 has no field \
+                "CADRE cannot read Antigravity's model list: agent-client-protocol 2.0.0 has no field \
                  for the availableModels the agent sends, so they are discarded before CADRE sees \
                  them. Add the id you want under models.custom in ~/.cadre/config.json."
                     .to_string(),
@@ -231,6 +231,9 @@ impl AgentAdapter for GeminiAcpAdapter {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
 
         let mut config = AcpAgentConfig::new(&resolved.command).arg(ACP_FLAG);
+        if opts.bypass_approvals {
+            config = config.arg("--dangerously-skip-permissions");
+        }
         for (key, value) in &opts.env {
             config = config.env(key, value);
         }

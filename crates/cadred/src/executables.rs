@@ -71,7 +71,7 @@ fn product(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "Claude Code",
         Vendor::Codex => "Codex",
-        Vendor::Gemini => "Gemini CLI",
+        Vendor::Gemini => "Antigravity CLI",
     }
 }
 
@@ -80,7 +80,7 @@ fn marker(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "claude",
         Vendor::Codex => "codex",
-        Vendor::Gemini => "gemini",
+        Vendor::Gemini => "agy",
     }
 }
 
@@ -429,11 +429,11 @@ mod tests {
         );
         assert_eq!(state, ProviderExecutableState::Ok);
         assert_eq!(warning, None);
-        // Gemini prints a bare version, so the file name is what vouches for it.
+        // Antigravity prints a bare version, so the file name is what vouches for it.
         let (state, warning) = assess(
             Vendor::Gemini,
-            &Ok("/usr/bin/gemini".into()),
-            Some(&known("0.55.1")),
+            &Ok("/usr/bin/agy".into()),
+            Some(&known("1.5.22")),
         );
         assert_eq!(state, ProviderExecutableState::Ok);
         assert_eq!(warning, None);

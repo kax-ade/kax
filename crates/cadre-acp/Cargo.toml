@@ -11,7 +11,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "CADRE's Agent Client Protocol client adapter: drives an ACP agent (Gemini CLI) over JSON-RPC on stdio."
+description = "CADRE's Agent Client Protocol client adapter: drives an ACP agent (Antigravity CLI) over JSON-RPC on stdio."
 
 [dependencies]
 # The **official** SDK, Apache-2.0. Reimplementing the wire from `schema/v1/schema.json` was the

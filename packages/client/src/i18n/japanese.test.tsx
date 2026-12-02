@@ -39,7 +39,7 @@ describe("Japanese catalog", () => {
     // Identities, units and syntax remain recognizable; prose must be translated. Placeholder-only
     // rows also remain identical because their content belongs to the caller, not the interface.
     const technical = new Set([
-      "PID", "v", "1M", "Git", "Perforce", "CLI", "Claude", "OpenAI", "Gemini", "P2P",
+      "PID", "v", "1M", "Git", "Perforce", "CLI", "Claude", "OpenAI", "Gemini", "Antigravity", "P2P",
       "URL", "sha256", "Node.js", "KB", "MB", "Claude Code CLI", "Codex CLI",
       "https://…/v1", "https://example.com/plugin-1.0.0.tgz", "feat/my-change", "claude-fable-5, claude-sonnet-5",
       "<condition> | clear | pause | resume", "<interval> <prompt> | clear | pause | resume",

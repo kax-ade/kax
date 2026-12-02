@@ -57,7 +57,7 @@ describe("the session row's card", () => {
     expect(provider.textContent).not.toContain("2m ago");
     expect(row().querySelector("[data-session-time]")?.textContent).toBe("2m ago");
   });
-  it.each([ ["claude", "Claude"], ["codex", "Codex"], ["gemini", "Gemini"] ] as const)("names the %s provider and recorded model", (vendor, label) => {
+  it.each([ ["claude", "Claude"], ["codex", "Codex"], ["gemini", "Antigravity"] ] as const)("names the %s provider and recorded model", (vendor, label) => {
     mount({ ...session, vendor, model: "custom-model" });
     fireEvent.pointerOver(row());
     advance(750);
