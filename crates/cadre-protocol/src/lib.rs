@@ -80,6 +80,9 @@ pub mod spawn_source;
 
 use std::path::{Path, PathBuf};
 
+/// Opt-in to newest-first round index pages and chunked text replies over WebRTC.
+pub const RECENT_ROUND_INDEX_CURSOR: &str = "recent:";
+
 /// The permissive artifact — `additionalProperties: true` everywhere but the two
 /// `z.strictObject`s. **This is the one to validate traffic against.** Rejecting an unknown key
 /// would break forward compatibility with a newer TypeScript peer, which strips rather than

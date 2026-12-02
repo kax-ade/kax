@@ -7,6 +7,7 @@ use cadre_protocol::generated::{
     EventKind, SessionHistoryEvent, SessionRoundSummary, SessionRoundSummaryOutcome,
     SessionRoundsCmd, SessionRoundsResult, Vendor,
 };
+use cadre_protocol::RECENT_ROUND_INDEX_CURSOR as RECENT_INDEX_CURSOR;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
@@ -36,6 +37,7 @@ use std::path::Path;
 /// ceiling, and typical pages are far smaller, but it is a spike rather than a non-event.
 pub const ROUND_INDEX_PAGE: usize = 256;
 const FORWARD_DETAIL_CURSOR: &str = "forward:";
+const RECENT_INDEX_ROUNDS: usize = 12;
 // Full small patches support the folded file card without loading the round's tool output.
 const ROUND_EDIT_PREVIEW_BYTES: usize = 64 * 1024;
 
@@ -585,6 +587,40 @@ pub fn reply(
             }
             Err(error) => return failure(cmd, &error.to_string()),
         }
+    } else if let Some(raw) = cmd
+        .cursor
+        .as_deref()
+        .and_then(|cursor| cursor.strip_prefix(RECENT_INDEX_CURSOR))
+    {
+        // The first reply is just the opening viewport. Subsequent cursors walk backwards
+        // from a fixed boundary; appending to the transcript does not shift that boundary.
+        let (end, page_size) = if raw.is_empty() {
+            (index.len(), RECENT_INDEX_ROUNDS)
+        } else {
+            match HistoryCursor::parse(raw) {
+                Some(cursor) if cursor.session == cmd.session_id => (
+                    usize::try_from(cursor.offset).unwrap_or(usize::MAX),
+                    ROUND_INDEX_PAGE,
+                ),
+                _ => return failure(cmd, "invalid round index cursor"),
+            }
+        };
+        if end > index.len() {
+            return failure(cmd, "round index changed; reload the index");
+        }
+        let start = end.saturating_sub(page_size);
+        result.rounds = index[start..end]
+            .iter()
+            .map(|round| round.summary.clone())
+            .collect();
+        result.has_more = start > 0;
+        result.cursor = result.has_more.then(|| {
+            let cursor = HistoryCursor {
+                offset: start as u64,
+                session: cmd.session_id.clone(),
+            };
+            format!("{RECENT_INDEX_CURSOR}{}", cursor.encode())
+        });
     } else {
         let start = match &cmd.cursor {
             None => 0,
@@ -1066,8 +1102,29 @@ mod tests {
             format!("prompt {ROUND_INDEX_PAGE}")
         );
         assert!(!second.has_more, "the remainder fits in one page");
+        let recent = reply(
+            &cmd(None, Some(RECENT_INDEX_CURSOR.into())),
+            &path,
+            Vendor::Codex,
+            &index,
+        );
+        assert_eq!(recent.count, ROUNDS as i64);
+        assert_eq!(recent.rounds.len(), RECENT_INDEX_ROUNDS);
+        assert_eq!(
+            text(recent.rounds.last().unwrap().prompt.as_ref().unwrap()),
+            format!("prompt {}", ROUNDS - 1)
+        );
+        assert!(recent.has_more);
+        let older = reply(&cmd(None, recent.cursor), &path, Vendor::Codex, &index);
+        assert!(!older.has_more);
+        assert_eq!(older.rounds.len(), ROUNDS - RECENT_INDEX_ROUNDS);
+        assert_eq!(
+            text(older.rounds.last().unwrap().prompt.as_ref().unwrap()),
+            format!("prompt {}", ROUNDS - RECENT_INDEX_ROUNDS - 1)
+        );
         for command in [
             cmd(None, Some("32:other".into())),
+            cmd(None, Some("recent:32:other".into())),
             cmd(Some(index[0].summary.id.clone()), Some("1:other".into())),
             cmd(Some("0:other".into()), None),
         ] {

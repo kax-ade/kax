@@ -62,16 +62,17 @@ use std::sync::{Arc, Mutex};
 use cadre_forwarder::channel::{ChannelError, PeerChannel, CHANNEL_QUEUE_DEPTH};
 use cadre_protocol::generated::{
     BinaryFrameHeader, DaemonEvent, RelayFrame, SessionLifecycle, SessionLifecycleChange,
-    SessionListResult, SignalBody, SignalIce, SignalMessage, SignalOffer,
+    SessionListResult, SessionRoundsResult, SignalBody, SignalIce, SignalMessage, SignalOffer,
 };
 use cadre_webrtc::chunking::{
-    exceeds_message_limit, BinaryChunkReassembler, ChunkReassemblerLimits, TRANSPORT_CHUNK,
+    exceeds_message_limit, text_from_frame, BinaryChunkReassembler, ChunkReassemblerLimits,
+    TRANSPORT_CHUNK,
 };
 use cadre_webrtc::types::{
     CandidatePair, DescriptionKind, PeerError, PeerEvent, PeerFactory, PeerOptions, RtcDataPeer,
 };
 
-use common::{deliver, harness, machine_key, open_frame, summary, Harness};
+use common::{deliver, deliver_sealed, harness, machine_key, open_frame, summary, Harness};
 
 // ---------------------------------------------------------------------------------------------
 // Doubles
@@ -616,6 +617,93 @@ async fn a_reply_too_large_for_the_channel_is_split_against_the_channels_ceiling
         h.relay.recorded().frames().is_empty(),
         "no chunk needed the floor"
     );
+}
+
+#[tokio::test]
+async fn oversized_round_index_stays_on_p2p_for_an_opted_in_reader() {
+    let machine = "m-rounds";
+    let session = "s-rounds";
+    let h = harness(machine, vec![summary(session)], |_| {}).await;
+    h.relay
+        .wait_for("the hello snapshot", |r| r.hello().is_some())
+        .await;
+    let key = h.keys.ensure(session);
+    let limit = 65_535;
+    let channel = StubChannel::new(true, limit);
+    h.forwarder
+        .attach_channel("u-a", Arc::clone(&channel) as Arc<dyn PeerChannel>);
+
+    let reply = SessionRoundsResult {
+        r#type: SessionRoundsResult::TYPE.to_owned(),
+        request_id: "r-rounds".into(),
+        machine_id: machine.into(),
+        session_id: session.into(),
+        round_id: None,
+        cursor: None,
+        has_more: false,
+        count: 0,
+        rounds: Vec::new(),
+        events: Vec::new(),
+        // The transport treats the JSON as opaque, so use a large string to exercise the ceiling.
+        error: Some("x".repeat(120 * 1024)),
+    };
+    *h.host.echo.lock().expect("echo") = Some(DaemonEvent::SessionRoundsResult(reply.clone()));
+    let request = |cursor: Option<&str>| {
+        let mut command = serde_json::json!({
+            "type": "session.rounds", "machineId": machine, "sessionId": session,
+            "requestId": reply.request_id,
+        });
+        if let Some(cursor) = cursor {
+            command["cursor"] = serde_json::json!(cursor);
+        }
+        deliver_sealed(
+            &h,
+            machine,
+            "session",
+            Some(session),
+            &key,
+            &command.to_string(),
+            Some("u-a"),
+        );
+    };
+
+    request(None);
+    let relay = h
+        .relay
+        .wait_for("the legacy reply", |r| !r.frames().is_empty())
+        .await;
+    let expected = serde_json::to_value(&reply).unwrap();
+    assert_eq!(open_frame(&relay.frames()[0], &key), expected);
+    assert!(channel.sent().is_empty());
+
+    request(Some("recent:"));
+    wait_until("the final round index chunk", || {
+        channel.sent().last().is_some_and(|wire| {
+            let frame = serde_json::from_str(wire).unwrap();
+            open_frame(&frame, &key)["header"]["final"] == true
+        })
+    })
+    .await;
+    let mut reassembler = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default());
+    let wires = channel.sent();
+    assert!(wires.len() > 1);
+    let mut restored = Vec::new();
+    for wire in wires {
+        assert!(!exceeds_message_limit(&wire, limit));
+        let frame: RelayFrame = serde_json::from_str(&wire).unwrap();
+        assert_eq!(frame.target_user_id.as_deref(), Some("u-a"));
+        assert_eq!(frame.session_id.as_deref(), Some(session));
+        let envelope = serde_json::from_value(open_frame(&frame, &key)).unwrap();
+        let chunk = cadre_transport::from_binary_envelope(envelope).unwrap();
+        if let Some(whole) = reassembler.accept(chunk) {
+            restored.push(
+                serde_json::from_str::<serde_json::Value>(&text_from_frame(&whole).unwrap())
+                    .unwrap(),
+            );
+        }
+    }
+    assert_eq!(restored, vec![expected]);
+    assert_eq!(h.relay.recorded().frames().len(), 1);
 }
 
 /// A reply to a user whose channel is **closed** is not split against that channel's ceiling.

@@ -9,6 +9,7 @@ import { mergeRoundReviewEvents } from "./roundReview.js";
 export const ROUND_PREVIEW_WINDOW = 12;
 const EMPTY_EVENTS: readonly SessionEventMsg[] = [];
 const FORWARD_DETAIL_CURSOR = "forward:";
+const RECENT_INDEX_CURSOR = "recent:";
 type Detail = { events: readonly SessionEventMsg[] };
 
 export interface RoundHistoryState {
@@ -146,7 +147,7 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
   const readRounds = controller.readSessionRounds;
   const [index, setIndex] = useState<{ scope: string; rounds: readonly SessionRoundSummaryMsg[]; watermark: number }>();
   const [fallback, setFallback] = useState<string>();
-  const [start, setStart] = useState<number>();
+  const [start, setStart] = useState<string>();
   const [details, setDetails] = useState<ReadonlyMap<string, Detail>>(new Map());
   const [loading, setLoading] = useState<ReadonlySet<string>>(new Set());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(new Map());
@@ -184,6 +185,8 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     let disabled = false;
     let needsRefresh = false;
     let loadedRevision = revisionRef.current;
+    let displayed = false;
+    let backfilling = false;
     /**
      * When a failed index read may be tried again, and the interval between tries after each
      * failure in a row.
@@ -204,39 +207,81 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
       loadedRevision = revisionRef.current;
       const watermark = liveRef.current.at(-1)?.seq ?? -1;
       try {
-        const rounds: SessionRoundSummaryMsg[] = [];
-        let cursor: string | undefined;
-        do {
-          const page = await read(sessionId, undefined, cursor);
-          if (cancelled) return;
-          if (page.error !== undefined) throw new Error(page.error);
-          rounds.push(...page.rounds);
-          if (rounds.length > 100_000) throw new Error("round index exceeds the client limit");
-          if (page.hasMore && (page.cursor === undefined || page.cursor === cursor)) throw new Error("round index did not advance");
-          cursor = page.hasMore ? page.cursor : undefined;
-        } while (cursor !== undefined);
-        if (pending.current.size > 0) { needsRefresh = true; return; }
-        retryAt = 0;
-        retryDelay = 1_000;
-        if (rounds.length > 0) {
+        let cursor: string | undefined = RECENT_INDEX_CURSOR;
+        let count = 0;
+        let shownThisRead = false;
+        const pages: SessionRoundSummaryMsg[][] = [];
+        const visited = new Set<string>();
+        const publish = (rounds: SessionRoundSummaryMsg[]) => {
           const previous = versions.current;
-          versions.current = new Map(rounds.map((round) => [round.id, JSON.stringify(round)]));
+          const nextVersions = new Map(rounds.map((round) => [round.id, JSON.stringify(round)]));
+          versions.current = nextVersions;
           setIndex({ scope, rounds, watermark });
           setDetails((cache) => {
             const next = new Map(cache);
-            for (const id of next.keys()) if (previous.get(id) !== versions.current.get(id)) next.delete(id);
-            return next;
+            for (const id of next.keys()) if (previous.get(id) !== nextVersions.get(id)) next.delete(id);
+            return next.size === cache.size ? cache : next;
           });
+          displayed = true;
+        };
+        // The real controller rejects error replies; older adapters can return them directly.
+        async function readPage(cursor: string | undefined) {
+          const page = await read(sessionId, undefined, cursor);
+          if (page.error !== undefined) throw new Error(page.error);
+          return page;
+        }
+        let first: SessionRoundsResultMsg;
+        try {
+          first = await readPage(cursor);
+        } catch (error) {
+          if (cancelled || !/\binvalid round index cursor\b/i.test(String(error))) throw error;
+          cursor = undefined;
+          first = await readPage(cursor);
+        }
+        const backwards = first.cursor?.startsWith(RECENT_INDEX_CURSOR) === true;
+        let page = first;
+        for (;;) {
+          if (cancelled) return;
+          pages.push(page.rounds);
+          count += page.rounds.length;
+          if (count > 100_000) throw new Error("round index exceeds the client limit");
+          if (page.hasMore && (page.cursor === undefined || page.cursor === cursor || visited.has(page.cursor))) {
+            throw new Error("round index did not advance");
+          }
+          if (backwards && pages.length === 1 && (!displayed || backfilling) && page.hasMore && page.rounds.length > 0) {
+            publish(page.rounds);
+            shownThisRead = true;
+            backfilling = true;
+          }
+          if (!page.hasMore || page.cursor === undefined) break;
+          cursor = page.cursor;
+          visited.add(cursor);
+          page = await readPage(cursor);
+        }
+        // An older page only adds rounds before the opening page; its details can keep loading.
+        if (pending.current.size > 0 && !shownThisRead) { needsRefresh = true; return; }
+        retryAt = 0;
+        retryDelay = 1_000;
+        backfilling = false;
+        if (count > 0) {
+          publish((backwards ? pages.reverse() : pages).flat());
         } else {
+          displayed = false;
           versions.current.clear();
           setIndex(undefined);
           setFallback(scope);
         }
       } catch (error) {
         if (!cancelled) {
-          versions.current.clear();
-          setIndex(undefined);
-          setFallback(scope);
+          // Backfill failure does not turn a successfully opened conversation into a spinner.
+          // A refresh refusal still retires the old index, as before.
+          if (!(backfilling && /timeout|timed out|connection|disconnect/i.test(String(error)))) {
+            displayed = false;
+            backfilling = false;
+            versions.current.clear();
+            setIndex(undefined);
+            setFallback(scope);
+          }
           // A failure the connection caused is retried, not remembered. The pane was open when the
           // socket went - a daemon restart is the ordinary case - and latching `disabled` here left
           // the round index off for the life of the pane, so the reader kept the plain window and a
@@ -321,7 +366,8 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
     scope, rounds: cached.rounds, watermark: initialWatermark,
   }), [fresh, cached, scope, initialWatermark]);
   const showingCache = fresh === undefined && current !== undefined;
-  const begin = Math.min(start ?? Math.max(0, (current?.rounds.length ?? 0) - ROUND_PREVIEW_WINDOW), Math.max(0, (current?.rounds.length ?? 0) - 1));
+  const pinned = start === undefined ? -1 : current?.rounds.findIndex(({ id }) => id === start) ?? -1;
+  const begin = pinned < 0 ? Math.max(0, (current?.rounds.length ?? 0) - ROUND_PREVIEW_WINDOW) : pinned;
   const visibleIds = current?.rounds.slice(begin, begin + ROUND_PREVIEW_WINDOW).map((round) => round.id).join("\n");
   visible.current = new Set(visibleIds?.split("\n") ?? []);
   useEffect(() => {
@@ -375,10 +421,10 @@ export function useRoundHistory(sessionId: string, controller: Controller, live:
       loaded: new Set(details.keys()),
       expand: showingCache ? () => {} : expand, retry: showingCache ? () => {} : retry,
       hasLater: begin + ROUND_PREVIEW_WINDOW < rounds.length,
-      advance: () => { if (!showingCache) setStart(Math.min(Math.max(0, rounds.length - ROUND_PREVIEW_WINDOW), begin + ROUND_PREVIEW_WINDOW / 2)); },
-      reveal: (position: number) => { if (!showingCache) setStart(Math.max(0, Math.min(position, rounds.length - ROUND_PREVIEW_WINDOW))); },
+      advance: () => { if (!showingCache) setStart(rounds[Math.min(Math.max(0, rounds.length - ROUND_PREVIEW_WINDOW), begin + ROUND_PREVIEW_WINDOW / 2)]?.key); },
+      reveal: (position: number) => { if (!showingCache) setStart(rounds[Math.max(0, Math.min(position, rounds.length - ROUND_PREVIEW_WINDOW))]?.key); },
       followLatest: () => setStart(undefined),
-      extend: () => { if (!showingCache) setStart(Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)); },
+      extend: () => { if (!showingCache) setStart(rounds[Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)]?.key); },
     };
   }, [current, showingCache, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry]);
   useEffect(() => {
