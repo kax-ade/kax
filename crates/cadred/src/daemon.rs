@@ -1883,11 +1883,13 @@ pub(crate) fn binding_host(
         Some(owners) => host.with_owners(owners),
         None => host,
     };
+    let project_host = Arc::new(host);
+    let roles = Arc::clone(&project_host);
     // `RelayFsHost` the same, one subsystem over: it answers the eight `fs.*` commands,
     // `request.cancel` and `fs.writeFile.chunk` frames, and passes everything else through.
     // Without it a relay collaborator's `fs.readFile` reaches a host that cannot answer it,
     // which is what `cadre-forwarder`'s live relay test was written against.
-    let host = crate::fs::RelayFsHost::new(Arc::new(host), fs);
+    let host = crate::fs::RelayFsHost::new(project_host, fs);
     // `RelaySearchHost` for `session.search`, which the same catch-all would otherwise swallow —
     // and a swallowed search is worse than a refused one, because the client cannot tell "this
     // machine has no history" from "this machine never answered". See [`crate::search`].
@@ -1895,7 +1897,11 @@ pub(crate) fn binding_host(
         crate::search::RelaySearchHost::new(Arc::new(host), search, manager, machine_id.to_owned());
     // And `RelayHistoryHost` beside it, for `session.history`. Same catch-all, same symptom: a
     // reader scrolling up on a shared machine would sit on a spinner that never resolves.
-    let host = crate::history::RelayHistoryHost::new(Arc::new(host), history, manager);
+    let host = crate::history::RelayHistoryHost::with_role_resolver(
+        Arc::new(host),
+        history,
+        Arc::new(move |caller| roles.role_for(caller)),
+    );
     // And `RelayPluginsHost` for the plugin system: the roster and its settings, the Node runtime,
     // and a service plugin's `plugin.call` -- every one answered under the caller's share role from
     // the same shared state the local socket answers from. It replaced `RelayAssetStudioHost`, which

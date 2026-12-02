@@ -194,6 +194,7 @@ export function useRoundHistory(
     let loadedRevision = revisionRef.current;
     let displayed = false;
     let backfilling = false;
+    let openingProbeSent = false;
     /**
      * When a failed index read may be tried again, and the interval between tries after each
      * failure in a row.
@@ -232,14 +233,17 @@ export function useRoundHistory(
           displayed = true;
         };
         // The real controller rejects error replies; older adapters can return them directly.
-        async function readPage(cursor: string | undefined) {
-          const page = await read(sessionId, undefined, cursor);
+        async function readPage(cursor: string | undefined, fastOpen = false) {
+          const page = await (fastOpen ? read(sessionId, undefined, cursor, true) : read(sessionId, undefined, cursor));
           if (page.error !== undefined) throw new Error(page.error);
           return page;
         }
         let first: SessionRoundsResultMsg;
         try {
-          first = await readPage(cursor);
+          // Retry a lost first page quickly once; a genuinely slow daemon still gets the regular deadline.
+          const probe = !openingProbeSent;
+          openingProbeSent = true;
+          first = await readPage(cursor, probe);
         } catch (error) {
           if (cancelled || !/\binvalid round index cursor\b/i.test(String(error))) throw error;
           cursor = undefined;

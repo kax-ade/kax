@@ -636,12 +636,118 @@ fn chain(binding_id: &str, manager: &SessionManager) -> Arc<dyn ForwarderHost> {
     chain_as(binding_id, "m1", "machine-secret", manager)
 }
 
+#[tokio::test]
+async fn round_history_uses_the_owner_and_shares_of_the_receiving_binding() {
+    let b = archiving();
+    let index = crate::search::MirrorIndex::new();
+    let path = b._dir.write(
+        "round-history.jsonl",
+        b"{\"type\":\"user\",\"uuid\":\"prompt\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"test prompt\"}}\n",
+    );
+    index.set(Arc::new(move || {
+        vec![cadre_daemon_support::mirror::TrackedTranscript {
+            listed: true,
+            modified_ms: 1_755_000_000_000,
+            path: path.clone(),
+            session_id: "s-1".into(),
+            vendor: Vendor::Claude,
+        }]
+    }));
+    let service = crate::history::HistoryService::new(
+        b.manager.clone(),
+        Arc::new(crate::transcripts::VendorTranscripts::default()),
+        index,
+    );
+    let first = chain_with_history(
+        "b1",
+        "m1",
+        "machine-secret",
+        &b.manager,
+        Arc::clone(&service),
+    );
+    let second = chain_with_history("b2", "m1", "machine-secret", &b.manager, service);
+    first.set_machine_owner("u-owner");
+    spawn_archived(&b.manager, "b1").await;
+    second.set_machine_owner("u-other");
+    second.set_default_role("guest", ShareRole::Observer);
+    first.set_default_role("reader", ShareRole::Observer);
+
+    for (host, binding, user, admitted) in [
+        (&first, "b1", "u-owner", true),
+        (&first, "b1", "reader", true),
+        (&first, "b1", "guest", false),
+        (&first, "b1", "u-other", false),
+        (&second, "b2", "u-other", false),
+    ] {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let caller = Caller::new(
+            ReplyContext {
+                connection_id: format!("relay:m1:{user}"),
+                identity: Some(cadre_protocol::generated::Viewer {
+                    user_id: user.into(),
+                    name: user.into(),
+                    avatar: None,
+                }),
+                binding_id: Some(binding.into()),
+                local: false,
+                reply: Arc::new(move |event| {
+                    let _ = tx.send(event);
+                }),
+            },
+            Arc::new(|_, _| {}),
+        );
+        host.handle(
+            ClientCommand::SessionRoundsCmd(cadre_protocol::generated::SessionRoundsCmd {
+                r#type: "session.rounds".into(),
+                request_id: "rounds".into(),
+                machine_id: "m1".into(),
+                session_id: "s-1".into(),
+                cursor: Some("recent:".into()),
+                round_id: None,
+            }),
+            &caller,
+        )
+        .await;
+        let Ok(cadre_protocol::generated::DaemonEvent::SessionRoundsResult(reply)) = rx.try_recv()
+        else {
+            panic!("expected a targeted round reply for {user} on {binding}");
+        };
+        if admitted {
+            assert!(reply.error.is_none(), "{user} on {binding}: {reply:?}");
+            assert_eq!(reply.rounds.len(), 1);
+        } else {
+            assert_eq!(
+                reply.error.as_deref(),
+                Some("this machine is not shared with you")
+            );
+            assert!(reply.rounds.is_empty() && reply.events.is_empty());
+        }
+    }
+    b.manager.stop_all().await;
+}
+
 /// [`chain`] for a binding that authenticates as `machine_id` with `secret_key`.
 fn chain_as(
     binding_id: &str,
     machine_id: &str,
     secret_key: &str,
     manager: &SessionManager,
+) -> Arc<dyn ForwarderHost> {
+    chain_with_history(
+        binding_id,
+        machine_id,
+        secret_key,
+        manager,
+        history(manager),
+    )
+}
+
+fn chain_with_history(
+    binding_id: &str,
+    machine_id: &str,
+    secret_key: &str,
+    manager: &SessionManager,
+    history: Arc<crate::history::HistoryService>,
 ) -> Arc<dyn ForwarderHost> {
     crate::daemon::binding_host(
         binding_id,
@@ -658,7 +764,7 @@ fn chain_as(
             Arc::new(|_| {}),
         )),
         search(manager),
-        history(manager),
+        history,
         Arc::new(crate::plugins::PluginsShared::new(
             temp_dir("chain-plugins"),
             manager.clone(),
