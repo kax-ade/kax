@@ -15,6 +15,9 @@ const NO_EVENTS: SessionEventMsg[] = [];
  * identity, which the store changes exactly when an event arrives.
  */
 const sessionCache = new WeakMap<readonly SessionEventMsg[], { older: readonly SessionEventMsg[]; edits: SessionEdits }>();
+// Indexed turn cards share both immutable arrays but mount separate hooks. Cache the
+// expensive replay join and diff once without keeping old transcript snapshots alive.
+const roundCache = new WeakMap<readonly SessionEventMsg[], WeakMap<readonly SessionEventMsg[], SessionEdits>>();
 
 export function editsOfEvents(older: readonly SessionEventMsg[], live: readonly SessionEventMsg[]): SessionEdits {
   const hit = sessionCache.get(live);
@@ -25,6 +28,13 @@ export function editsOfEvents(older: readonly SessionEventMsg[], live: readonly 
 }
 
 export function editsOfRoundEvents(events: readonly SessionEventMsg[], live: readonly SessionEventMsg[]): SessionEdits {
+  let byLive = roundCache.get(events);
+  const hit = byLive?.get(live);
+  if (hit !== undefined) return hit;
+  if (byLive === undefined) {
+    byLive = new WeakMap();
+    roundCache.set(events, byLive);
+  }
   const visible = events.filter((event) => !isSubagentEvent(event));
   const joined = joinRoundReviewEvents(visible, live.filter((event) => !isSubagentEvent(event)));
   const edits = sessionEdits(joined);
@@ -35,7 +45,9 @@ export function editsOfRoundEvents(events: readonly SessionEventMsg[], live: rea
     const index = prompt === undefined ? undefined : positions.get(prompt);
     if (index !== undefined) turnByPromptIndex.set(index, { ...turn, promptIndex: index });
   }
-  return { ...edits, turnByPromptIndex };
+  const result = { ...edits, turnByPromptIndex };
+  byLive.set(live, result);
+  return result;
 }
 
 /**

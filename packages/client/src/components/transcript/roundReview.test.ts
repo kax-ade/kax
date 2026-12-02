@@ -13,6 +13,17 @@ function edit(seq: number, id: string) {
     event(seq + 1, "tool_result", { toolCallId: id, output: "done", isError: false })];
 }
 describe("indexed Review history", () => {
+  it("shares the turn-card diff for one snapshot but invalidates either changed input", () => {
+    const history = [event(0, "user_message", { text: "first" }), ...edit(1, "a")];
+    const live: SessionEventMsg[] = [];
+    const first = editsOfRoundEvents(history, live);
+    expect(editsOfRoundEvents(history, live)).toBe(first);
+    const appended = [event(100, "user_message", { text: "second" }), ...edit(101, "b")];
+    expect(editsOfRoundEvents(history, appended).turns.map((turn) => turn.files[0]?.path)).toEqual(["/a/a", "/a/b"]);
+    expect(editsOfRoundEvents(history.slice(0, 1), live).turns).toEqual([]);
+    expect(editsOfRoundEvents(history, live)).toBe(first);
+  });
+
   it("uses one complete Codex edit when live start and persisted completion differ", () => {
     const id = "exec-52b8dced-20f5-46ab-b3ce-959531ff4a56";
     const changes = [{ path: "/repo/a.ts", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-before\n+after\n" }];
