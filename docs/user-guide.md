@@ -1411,6 +1411,10 @@ older history dots. The rail includes rounds outside the initial replay window, 
 round contains thousands of tool calls.
 When an online machine has a WebRTC connection, round index replies can use it even if they
 need to be split into smaller messages. The encrypted relay remains the fallback.
+Online machine connections can reuse an unexpired account credential. The relay path can load
+sessions while WebRTC connects in the background. See the
+[workspace transport validation guide](workspace-transport-validation.md) for the target paths
+and how to measure cold and warm loads.
 Expanding a round automatically fetches all of its original messages and tool output from earliest
 to latest. A spinner stays visible while a long round is loading; no manual paging link is needed.
 Long prompts and replies may initially show a preview; expansion loads the original text. Navigation

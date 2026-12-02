@@ -28,7 +28,7 @@ use serde_json::Value;
 use crate::claude_tail::{
     normalize_claude_transcript_line, normalize_claude_transcript_record, ClaudeThread, ThreadItem,
 };
-use crate::codex_tail::normalize_codex_rollout;
+use crate::codex_tail::{normalize_codex_rollout, normalize_codex_rollout_record};
 use crate::mirror::transcript::TranscriptNormalizeOptions;
 use crate::types::NormalizedEvent;
 
@@ -632,6 +632,9 @@ pub fn read_round_index_events(
     let mut reader = std::io::BufReader::new(file.take(metadata.len()));
     let mut lines = Vec::new();
     let mut records = Vec::new();
+    let mut codex_events = Vec::new();
+    let mut codex_seq = SeqCursor::default();
+    let opts = TranscriptNormalizeOptions::raw(false).with_reporter(|_| {});
     let mut offset = 0u64;
     let mut buffer = String::new();
     loop {
@@ -660,13 +663,28 @@ pub fn read_round_index_events(
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             let timestamp_fallback = crate::mirror::transcript::vendor_timestamp(&record).is_none();
+            compact_index_record(&mut record);
+            if vendor == Vendor::Codex {
+                // Rollout records are independent. Use the already-parsed record instead of
+                // retaining a second copy of the rollout and parsing it again after the scan.
+                for event in normalize_codex_rollout_record(&record, &buffer, &opts) {
+                    codex_events.push(RoundIndexEvent {
+                        event: wire_event(codex_seq.at(offset), &event, modified_ms),
+                        record_start: offset,
+                        record_end: offset + bytes as u64,
+                        stop_reason: stop_reason.clone(),
+                        timestamp_fallback,
+                    });
+                }
+                offset += bytes as u64;
+                continue;
+            }
             records.push((
                 offset,
                 offset + bytes as u64,
                 stop_reason,
                 timestamp_fallback,
             ));
-            compact_index_record(&mut record);
             lines.push(WindowLine {
                 offset,
                 text: record.to_string(),
@@ -676,7 +694,7 @@ pub fn read_round_index_events(
     }
     let events = match vendor {
         Vendor::Claude => resolve_claude(&lines, modified_ms),
-        Vendor::Codex => resolve_codex(&lines, modified_ms),
+        Vendor::Codex => return Ok(codex_events),
         Vendor::Gemini => return Err(HistoryError::UnsupportedVendor(vendor)),
     };
     Ok(events
@@ -1404,6 +1422,29 @@ mod tests {
             "payload": { "type": "user_message", "message": text },
         })
         .to_string()
+    }
+
+    #[test]
+    fn codex_round_index_keeps_original_byte_positions_after_skipped_records() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = codex_user(0, "first");
+        let second = codex_user(1, "second");
+        let path = rollout(
+            dir.path(),
+            &[first.clone(), "broken json".into(), second.clone()],
+        );
+        let records = read_round_index_events(&path, Vendor::Codex).expect("index");
+        let file = std::fs::read_to_string(path).expect("rollout");
+        assert_eq!(records.len(), 2);
+        for (record, source) in records.iter().zip([first, second]) {
+            assert_eq!(record.event.event.kind, EventKind::UserMessage);
+            assert_eq!(record.event.seq as u64, record.record_start);
+            assert_eq!(
+                &file[record.record_start as usize..record.record_end as usize],
+                format!("{source}\n")
+            );
+            assert!(!record.timestamp_fallback);
+        }
     }
 
     /// **A Codex window is bounded below by line 0, not by byte 0.**

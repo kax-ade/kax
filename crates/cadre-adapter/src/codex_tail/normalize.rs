@@ -38,16 +38,21 @@ pub fn normalize_codex_rollout(
     let Ok(parsed) = serde_json::from_str::<Value>(line) else {
         return unclassified_record(SCOPE, line, "<unparseable>", opts, None);
     };
+    normalize_codex_rollout_record(&parsed, line, opts)
+}
+
+pub(crate) fn normalize_codex_rollout_record(
+    parsed: &Value,
+    line: &str,
+    opts: &TranscriptNormalizeOptions,
+) -> Vec<NormalizedEvent> {
     if !parsed.is_object() {
-        return unclassified_record(SCOPE, line, "<non-object>", opts, Some(&parsed));
+        return unclassified_record(SCOPE, line, "<non-object>", opts, Some(parsed));
     }
     // **Issue #455.** `timestamp` is the first field of every rollout line — named in this module's
     // header since the mirror shipped, and until now read by nobody — and it is when the event
     // happened. Read once for the whole line, so no arm can be forgotten.
-    stamped(
-        classify_line(&parsed, line, opts),
-        vendor_timestamp(&parsed),
-    )
+    stamped(classify_line(parsed, line, opts), vendor_timestamp(parsed))
 }
 
 fn classify_line(

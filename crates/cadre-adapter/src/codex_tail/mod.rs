@@ -4,6 +4,7 @@ mod items;
 pub mod normalize;
 
 pub use normalize::normalize_codex_rollout;
+pub(crate) use normalize::normalize_codex_rollout_record;
 
 use std::sync::Arc;
 

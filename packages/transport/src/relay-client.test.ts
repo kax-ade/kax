@@ -9,7 +9,8 @@ import {
   type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type KeyGrant,
 } from "@cadre/protocol";
 import { fromBinaryEnvelope } from "./binary-frame.js";
-import { RelayCredentialRefusedError, RelayTransportClient, relayAuthenticate } from "./relay-client.js";
+import { RelayCredentialRefusedError, RelayCredentials, RelayTransportClient, relayAuthenticate } from "./relay-client.js";
+import { MultiMachineTransport } from "./multi-machine.js";
 import type { RelaySocket } from "./relay-ws-socket.js";
 import { attachFakeRelay, type FakeRelay, type FakeRelayConnection } from "./testing/fake-relay-ws.js";
 import {
@@ -180,6 +181,111 @@ describe("RelayTransportClient", () => {
     expect(frame.scope).toBe("machine");
     expect(JSON.stringify(frame)).not.toContain("session.list");
     expect(JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!)).toEqual({ type: "session.list" });
+  });
+
+  it("reuses one account authentication across concurrent and later machine dials", async () => {
+    const relayUrl = `http://127.0.0.1:${port}`;
+    const token = `header.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 300 }))}.signature`;
+    const verify = vi.fn(async () => Response.json({ token }));
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.endsWith("/auth/verify")) return verify();
+      if (url.endsWith("/keys")) return Response.json([]);
+      return (await fetchImpl(url)) as Response;
+    });
+    const transport = new MultiMachineTransport({
+      relayUrl,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetcher as typeof fetch,
+      log: () => undefined,
+    });
+    try {
+      await Promise.all([transport.addMachine("m-a"), transport.addMachine("m-b")]);
+      await transport.addMachine("m-c");
+      expect(["m-a", "m-b", "m-c"].every((id) => transport.machineReady(id))).toBe(true);
+      expect(verify).toHaveBeenCalledTimes(1);
+      expect(serverSockets.map((socket) => socket.token)).toEqual([token, token, token]);
+    } finally {
+      await transport.close();
+    }
+  });
+
+  it("re-mints a refused or expiring credential without evicting its replacement", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const jwt = (exp: number, id: string) => `header.${btoa(JSON.stringify({ exp, id }))}.signature`;
+    const first = jwt(now + 300, "first");
+    const expiring = jwt(now + 2, "expiring");
+    const replacement = jwt(now + 300, "replacement");
+    const mint = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(expiring).mockResolvedValueOnce(replacement);
+    const credentials = new RelayCredentials(mint);
+    expect(await credentials.get()).toBe(first);
+    credentials.invalidate(first);
+    expect(await credentials.get()).toBe(expiring);
+    expect(await credentials.get()).toBe(replacement);
+    credentials.invalidate(first);
+    expect(await credentials.get()).toBe(replacement);
+    expect(mint).toHaveBeenCalledTimes(3);
+  });
+
+  it("serves the first command over the relay while ICE is stalled, and ignores ICE after close", async () => {
+    let releaseIce!: (response: Response) => void;
+    const stalled = new Promise<Response>((resolve) => { releaseIce = resolve; });
+    const peerFactory = vi.fn(makeControllablePeer);
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: (async (url: string) => url.endsWith("/ice-servers") ? stalled : fetchImpl(url)) as typeof fetch,
+      peerFactory,
+    });
+    const connected = client.connect();
+    try {
+      // Times out on the old serial ICE path. Leave time to release the request on failure.
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([connected, new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => reject(new Error("connect waited for ICE")), 1_000);
+        })]);
+      } finally {
+        clearTimeout(deadline);
+      }
+      expect(client.transportInfo().mode).toBe("relay");
+      client.send({ type: "session.list" });
+      await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+      expect(peerFactory).not.toHaveBeenCalled();
+      await client.close();
+    } finally {
+      releaseIce(Response.json({ iceServers: [] }));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(peerFactory).not.toHaveBeenCalled();
+  });
+
+  it("tries ICE again with a new credential after an actual bearer refusal", async () => {
+    const expires = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 300 }));
+    const first = `header.${expires}.first`;
+    const second = `header.${expires}.second`;
+    const mint = vi.fn().mockResolvedValueOnce(Response.json({ token: first }))
+      .mockResolvedValueOnce(Response.json({ token: second }));
+    const iceTokens: string[] = [];
+    const fetcher = async (url: string, init?: RequestInit) => {
+      if (url.endsWith("/auth/verify")) return mint();
+      if (!url.endsWith("/ice-servers")) return fetchImpl(url);
+      const token = new Headers(init?.headers).get("authorization") ?? "";
+      iceTokens.push(token);
+      return token === `Bearer ${second}`
+        ? Response.json({ iceServers: [], ttlSeconds: 3600 })
+        : new Response(null, { status: 401 });
+    };
+    const peerFactory = vi.fn(makeControllablePeer);
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetcher as typeof fetch,
+      peerFactory,
+    });
+    await client.connect();
+    await vi.waitFor(() => expect(peerFactory).toHaveBeenCalledTimes(1));
+    expect(iceTokens).toEqual([`Bearer ${first}`, `Bearer ${second}`]);
+    expect(mint).toHaveBeenCalledTimes(2);
   });
 
   /*
