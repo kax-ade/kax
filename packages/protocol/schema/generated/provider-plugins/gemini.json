@@ -1,11 +1,11 @@
 {
   "id": "cadre.gemini",
-  "name": "Gemini",
+  "name": "Antigravity",
   "version": "1.0.0",
   "engines": {
     "cadre": ">=0.2.0"
   },
-  "description": "Run Gemini CLI chats on this machine. Experimental.",
+  "description": "Run Antigravity CLI chats on this machine. Experimental.",
   "permissions": [],
   "contributions": [
     {
@@ -14,10 +14,10 @@
       "version": "^1.0.0",
       "provider": {
         "providerId": "gemini",
-        "label": "Gemini",
-        "productName": "Gemini CLI",
+        "label": "Antigravity",
+        "productName": "Antigravity CLI",
         "experimental": true,
-        "newChat": false,
+        "newChat": true,
         "drivers": [
           {
             "id": "gemini-acp",
@@ -27,11 +27,11 @@
           }
         ],
         "executable": {
-          "command": "gemini",
+          "command": "agy",
           "envVar": "CADRE_GEMINI_PATH"
         },
-        "installUrl": "https://github.com/google-gemini/gemini-cli",
-        "loginCommand": "gemini",
+        "installUrl": "https://antigravity.google/docs/getting-started",
+        "loginCommand": "agy",
         "endpointEnv": "GOOGLE_GEMINI_BASE_URL",
         "capabilities": {
           "setsModel": false,
@@ -48,7 +48,10 @@
         "models": {
           "aliases": {},
           "longContext": []
-        }
+        },
+        "cliUpdate": [
+          "update"
+        ]
       }
     }
   ]

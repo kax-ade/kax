@@ -106,10 +106,10 @@
     },
     {
       "providerId": "gemini",
-      "label": "Gemini",
-      "productName": "Gemini CLI",
+      "label": "Antigravity",
+      "productName": "Antigravity CLI",
       "experimental": true,
-      "newChat": false,
+      "newChat": true,
       "drivers": [
         {
           "id": "gemini-acp",
@@ -119,11 +119,11 @@
         }
       ],
       "executable": {
-        "command": "gemini",
+        "command": "agy",
         "envVar": "CADRE_GEMINI_PATH"
       },
-      "installUrl": "https://github.com/google-gemini/gemini-cli",
-      "loginCommand": "gemini",
+      "installUrl": "https://antigravity.google/docs/getting-started",
+      "loginCommand": "agy",
       "endpointEnv": "GOOGLE_GEMINI_BASE_URL",
       "capabilities": {
         "setsModel": false,
@@ -140,7 +140,10 @@
       "models": {
         "aliases": {},
         "longContext": []
-      }
+      },
+      "cliUpdate": [
+        "update"
+      ]
     }
   ]
 }

@@ -199,20 +199,20 @@ const CODEX: BuiltinProvider = BuiltinProvider {
 
 const GEMINI: BuiltinProvider = BuiltinProvider {
     vendor: Vendor::Gemini,
-    label: "Gemini",
-    product_name: "Gemini CLI",
+    label: "Antigravity",
+    product_name: "Antigravity CLI",
     experimental: true,
-    new_chat: false,
+    new_chat: true,
     drivers: &[BuiltinDriver {
         id: "gemini-acp",
         kind: DriverKind::Session,
         mode: Some(SessionMode::Acp),
         enabled: true,
     }],
-    command: "gemini",
+    command: "agy",
     env_var: "CADRE_GEMINI_PATH",
-    install_url: "https://github.com/google-gemini/gemini-cli",
-    login_command: "gemini",
+    install_url: "https://antigravity.google/docs/getting-started",
+    login_command: "agy",
     endpoint_env: "GOOGLE_GEMINI_BASE_URL",
     capabilities: BuiltinCapabilities {
         sets_model: false,
@@ -229,7 +229,7 @@ const GEMINI: BuiltinProvider = BuiltinProvider {
     model_aliases: &[],
     long_context: &[],
     cli_minimum: None,
-    cli_update: &[],
+    cli_update: &["update"],
 };
 
 /// The built-in descriptor for `vendor`. Exhaustive, so a new `Vendor` variant does not compile

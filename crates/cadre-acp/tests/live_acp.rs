@@ -73,14 +73,14 @@ macro_rules! require_gemini {
         match executable() {
             Some(path) => path,
             None if std::env::var("CADRE_ACP_LIVE").as_deref() == Ok("require") => panic!(
-                "CADRE_ACP_LIVE=require, but no spawnable `gemini` was found. Install it \
-                 (`npm i -g @google/gemini-cli`) or set CADRE_GEMINI_PATH to the executable."
+                "CADRE_ACP_LIVE=require, but no spawnable `agy` was found. Install Antigravity CLI \
+                 (https://antigravity.google/docs/getting-started) or set CADRE_GEMINI_PATH to the executable."
             ),
             None => {
                 eprintln!(
-                    "SKIPPED: no spawnable `gemini` on this machine, so the ACP wire is \
+                    "SKIPPED: no spawnable `agy` on this machine, so the ACP wire is \
                      unverified — every assertion in this file went unrun. Install \
-                     @google/gemini-cli or set CADRE_GEMINI_PATH, and set CADRE_ACP_LIVE=require \
+                     Antigravity CLI or set CADRE_GEMINI_PATH, and set CADRE_ACP_LIVE=require \
                      to make this a failure instead."
                 );
                 return;

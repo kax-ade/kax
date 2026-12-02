@@ -49,26 +49,17 @@ use cadre_adapter::AdapterAvailability;
 pub const GEMINI_PATH_ENV: &str = "CADRE_GEMINI_PATH";
 
 /// The command, as the user installed it.
-pub const GEMINI_COMMAND: &str = "gemini";
+pub const GEMINI_COMMAND: &str = "agy";
 
-/// The flag that puts Gemini CLI into ACP mode.
-///
-/// **`--acp` is the current spelling; `--experimental-acp` was the old one**, and CADRE sends only
-/// the current one. Trying both would mean spawning the process twice to find out, and the failure
-/// is loud either way — an older build rejects the unknown `--acp` at launch, which surfaces as a
-/// spawn failure naming the flag rather than as a session that starts and does nothing.
-///
-/// **Measured** on `@google/gemini-cli` 0.55.1: `--acp` is accepted and speaks JSON-RPC on stdio;
-/// `--experimental-acp` still exists and is marked deprecated. So sending only the current one is
-/// right, and `crates/cadre-acp/tests/live_acp.rs` is what keeps that true.
-pub const ACP_FLAG: &str = "--acp";
+/// The subcommand that puts Antigravity CLI into ACP mode (`agy acp`).
+pub const ACP_FLAG: &str = "acp";
 
 /// The three vendor-specific facts the shared chain needs.
 pub const GEMINI: VendorCommand = VendorCommand {
     command: GEMINI_COMMAND,
     override_env: GEMINI_PATH_ENV,
-    label: "Gemini CLI",
-    install_url: "https://github.com/google-gemini/gemini-cli",
+    label: "Antigravity CLI",
+    install_url: "https://antigravity.google/docs/getting-started",
 };
 
 /// Resolve the `gemini` executable.
@@ -149,44 +140,38 @@ mod tests {
 
     #[test]
     fn an_installed_gemini_resolves_to_its_absolute_path() {
-        let deps = fake(
-            Platform::Posix,
-            "/usr/local/bin",
-            &["/usr/local/bin/gemini"],
-        );
+        let deps = fake(Platform::Posix, "/usr/local/bin", &["/usr/local/bin/agy"]);
         let resolved = resolve_gemini_command(&deps).unwrap();
-        assert_eq!(resolved.command, "/usr/local/bin/gemini");
+        assert_eq!(resolved.command, "/usr/local/bin/agy");
         assert_eq!(resolved.lookup_failure, None);
     }
 
-    /// **The npm case, and the reason this crate writes no resolver of its own.** Gemini CLI is
-    /// installed by npm, which on Windows leaves `gemini`, `gemini.cmd` and `gemini.ps1` and no
-    /// executable image. ACP is stdio, the SDK spawns through `std::process::Command`, and that
-    /// runs a `.cmd` with the escaping the CVE-2024-24576 fix added — so the shim is the answer
-    /// rather than a diagnosis. Refusing it is what made Gemini CLI unlaunchable on Windows.
+    /// **The shim case, and the reason this crate writes no resolver of its own.** ACP is stdio,
+    /// the SDK spawns through `std::process::Command`, and that runs a `.cmd` with the escaping the
+    /// CVE-2024-24576 fix added — so a `.cmd` shim is launchable rather than a diagnosis.
     #[test]
     fn an_npm_shim_is_what_an_acp_spawn_launches() {
-        let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
+        let deps = fake(Platform::Windows, r"C:\bin", &[r"C:\bin\agy.cmd"]);
         let resolved = resolve_gemini_command(&deps).unwrap();
-        assert_eq!(resolved.command, r"C:\npm\gemini.cmd");
+        assert_eq!(resolved.command, r"C:\bin\agy.cmd");
         assert_eq!(
             resolved.lookup_failure, None,
             "a launchable shim is not a failure"
         );
     }
 
-    /// A real `gemini.exe` beside the shim still wins, so nothing above changes what a native
+    /// A real `agy.exe` beside the shim still wins, so nothing above changes what a native
     /// install resolves to.
     #[test]
     fn an_executable_image_still_beats_the_shim_beside_it() {
         let deps = fake(
             Platform::Windows,
-            r"C:\npm",
-            &[r"C:\npm\gemini.cmd", r"C:\npm\gemini.exe"],
+            r"C:\bin",
+            &[r"C:\bin\agy.cmd", r"C:\bin\agy.exe"],
         );
         assert_eq!(
             resolve_gemini_command(&deps).unwrap().command,
-            r"C:\npm\gemini.exe"
+            r"C:\bin\agy.exe"
         );
     }
 
@@ -194,36 +179,34 @@ mod tests {
     fn a_missing_gemini_prepares_a_not_found_diagnosis_naming_both_fixes() {
         let deps = fake(Platform::Posix, "/usr/bin", &[]);
         let resolved = resolve_gemini_command(&deps).unwrap();
-        assert_eq!(resolved.command, "gemini");
+        assert_eq!(resolved.command, "agy");
         let reason = resolved.lookup_failure.unwrap();
         assert!(reason.contains("was not found on PATH"), "{reason}");
-        assert!(reason.contains("gemini-cli"), "{reason}");
+        assert!(reason.contains("antigravity.google"), "{reason}");
         assert!(reason.contains(GEMINI_PATH_ENV), "{reason}");
     }
 
     /// The override is checked by the same rules the search enforces, so a bad value is fatal
-    /// rather than quietly falling through to a `gemini` that happens to be on `PATH`.
+    /// rather than quietly falling through to an `agy` that happens to be on `PATH`.
     #[test]
     fn a_bad_override_is_fatal_rather_than_falling_through() {
-        let mut deps = fake(Platform::Posix, "/usr/bin", &["/usr/bin/gemini"]);
+        let mut deps = fake(Platform::Posix, "/usr/bin", &["/usr/bin/agy"]);
         deps.env
-            .insert(GEMINI_PATH_ENV.to_string(), "/nope/gemini".to_string());
+            .insert(GEMINI_PATH_ENV.to_string(), "/nope/agy".to_string());
         let error = resolve_gemini_command(&deps).unwrap_err();
         assert!(error.contains("is not an executable file"), "{error}");
     }
 
-    /// Pointing the override at the shim npm installed is a reasonable thing for a user to do —
+    /// Pointing the override at a `.cmd` shim is a reasonable thing for a user to do —
     /// and for a stdio agent it works, so it is honoured rather than refused.
     #[test]
     fn an_override_pointing_at_the_npm_shim_is_honoured() {
-        let mut deps = fake(Platform::Windows, r"C:\bin", &[r"C:\npm\gemini.cmd"]);
-        deps.env.insert(
-            GEMINI_PATH_ENV.to_string(),
-            r"C:\npm\gemini.cmd".to_string(),
-        );
+        let mut deps = fake(Platform::Windows, r"C:\bin", &[r"C:\alt\agy.cmd"]);
+        deps.env
+            .insert(GEMINI_PATH_ENV.to_string(), r"C:\alt\agy.cmd".to_string());
         assert_eq!(
             resolve_gemini_command(&deps).unwrap().command,
-            r"C:\npm\gemini.cmd"
+            r"C:\alt\agy.cmd"
         );
     }
 
@@ -232,15 +215,13 @@ mod tests {
         let mut deps = fake(
             Platform::Posix,
             "/usr/bin",
-            &["/usr/bin/gemini", "/opt/gemini/bin/gemini"],
+            &["/usr/bin/agy", "/opt/agy/bin/agy"],
         );
-        deps.env.insert(
-            GEMINI_PATH_ENV.to_string(),
-            "/opt/gemini/bin/gemini".to_string(),
-        );
+        deps.env
+            .insert(GEMINI_PATH_ENV.to_string(), "/opt/agy/bin/agy".to_string());
         assert_eq!(
             resolve_gemini_command(&deps).unwrap().command,
-            "/opt/gemini/bin/gemini"
+            "/opt/agy/bin/agy"
         );
     }
 }

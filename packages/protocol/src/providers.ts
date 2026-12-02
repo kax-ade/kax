@@ -288,15 +288,15 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
   },
   gemini: {
     providerId: "gemini",
-    label: "Gemini",
-    productName: "Gemini CLI",
+    label: "Antigravity",
+    productName: "Antigravity CLI",
     experimental: true,
-    newChat: false,
+    newChat: true,
     drivers: [{ id: "gemini-acp", kind: "session", mode: "acp", enabled: true }],
-    executable: { command: "gemini", envVar: "CADRE_GEMINI_PATH" },
-    installUrl: "https://github.com/google-gemini/gemini-cli",
-    // Gemini has no login subcommand; it prompts on first run, so the command is the binary.
-    loginCommand: "gemini",
+    executable: { command: "agy", envVar: "CADRE_GEMINI_PATH" },
+    installUrl: "https://antigravity.google/docs/getting-started",
+    // Antigravity prompts for login on first run, so the command is the binary.
+    loginCommand: "agy",
     endpointEnv: "GOOGLE_GEMINI_BASE_URL",
     capabilities: {
       setsModel: false,
@@ -311,6 +311,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
       promptEnhancement: false,
     },
     models: { aliases: {}, longContext: [] },
+    cliUpdate: ["update"],
   },
 };
 

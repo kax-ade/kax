@@ -310,7 +310,7 @@ export const machine: Catalog["machine"] = {
       testFail: "通过 {{route}} 的测试消息失败 — {{reason}}",
       testUnsupported: "这台机器的 daemon 版本过旧，无法测试供应商。",
       testFailed: "无法测试 {{vendor}}：{{detail}}",
-      referenceNone: "CADRE 不读取 Gemini 自己的任何配置，所以这里没有可显示的内容。",
+      referenceNone: "CADRE 不读取 Antigravity 自己的任何配置，所以这里没有可显示的内容。",
       referenceUnknown: "这台机器的 daemon 不会报告 {{vendor}} 的现有配置。",
 
       keyAccountEmail: "登录账号",
@@ -330,7 +330,7 @@ export const machine: Catalog["machine"] = {
       // 显示的 ~/.claude.json，而是 ~/.claude/settings.json；Codex 的凭据则分散在两个文件里。
       modeSettingsFileHintAt_one: "CADRE 从 {{vendor}} 自己的设置文件 {{paths}} 里读出的凭据。只有接入地址和密钥会被传给会话，文件里的其余内容一律不生效；CADRE 也从不写入它。",
       modeSettingsFileHintAt_other: "CADRE 从 {{vendor}} 自己的设置文件 {{paths}} 里读出的凭据。只有接入地址和密钥会被传给会话，这些文件里的其余内容一律不生效；CADRE 也从不写入它们。",
-      modeSettingsFileNone: "CADRE 不读取 Gemini 的任何自有配置，所以没有可供取凭据的文件。",
+      modeSettingsFileNone: "CADRE 不读取 Antigravity 的任何自有配置，所以没有可供取凭据的文件。",
       modeCli: "OAuth / setup token 登录",
       modeCliHint: "使用 {{vendor}} 自己的命令行已有的 OAuth 或 setup token 登录。",
       modeProfile: "Base URL + API key",
@@ -433,7 +433,7 @@ export const machine: Catalog["machine"] = {
       harvestEmpty: "{{vendor}} 的回应里没有列出任何模型，所以下面是回退列表，而不是它自己的列表。",
       harvestVendorError: "{{vendor}} 返回了错误，所以下面是回退列表，而不是它自己的列表。",
       harvestOther: "上一次读取 {{vendor}} 模型列表失败（{{outcome}}），所以下面是回退列表，而不是它自己的列表。",
-      harvestUnsupported: "CADRE 读不到 Gemini 的模型列表：agent 确实发了，但协议库在 CADRE 看到之前就把它丢掉了。请在下面自行添加要用的 id。",
+      harvestUnsupported: "CADRE 读不到 Antigravity 的模型列表：agent 确实发了，但协议库在 CADRE 看到之前就把它丢掉了。请在下面自行添加要用的 id。",
       harvestUnknown: "这台机器的 daemon 不会说明它是否读取过 {{vendor}} 的列表。",
       harvestDetail: "它给出的说明：{{detail}}",
 

@@ -172,7 +172,7 @@ function renderProviderList(store: ReturnType<typeof createSessionStore>, contro
 }
 
 /** Compatibility helper for the legacy provider cases kept below for reference. */
-async function selectProvider(vendor: "Claude" | "Codex" | "Gemini") {
+async function selectProvider(vendor: "Claude" | "Codex" | "Antigravity") {
   const item = await screen.findByRole("button", { name: vendor });
   await userEvent.click(item);
   return item;
@@ -439,7 +439,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
       within(group)
         .getAllByRole("button")
         .map((b) => b.textContent),
-    ).toEqual(["Claude", "Codex", "Gemini Experimental"]);
+    ).toEqual(["Claude", "Codex", "Antigravity Experimental"]);
 
     const codex = await selectProvider("Codex");
     expect(codex.getAttribute("aria-current")).toBe("page");
@@ -456,7 +456,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
     await selectProvider("Claude");
     await screen.findByLabelText("how Claude sessions authenticate");
     await selectProvider("Codex");
-    await selectProvider("Gemini");
+    await selectProvider("Antigravity");
     // One command per machine, not one per page. The tab strip this replaced got that for free;
     // three separately-mounted pages would not, and three daemon round trips to read one file is
     // the regression a nested rail invites.
@@ -516,7 +516,7 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
       </AppProvider>,
     );
     expect(await screen.findByLabelText("how Claude sessions authenticate")).toBeTruthy();
-    expect(screen.queryByLabelText("how Gemini sessions authenticate")).toBeNull();
+    expect(screen.queryByLabelText("how Antigravity sessions authenticate")).toBeNull();
   });
 
   it("offers every agent the same three ways to authenticate, in the order file / OAuth / CADRE", async () => {
@@ -540,13 +540,13 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
 
   it("refuses the settings-file choice for Gemini, with the reason on the row", async () => {
     renderProviders(seed(), withProviders());
-    await selectProvider("Gemini");
-    const modes = await screen.findByLabelText("how Gemini sessions authenticate");
+    await selectProvider("Antigravity");
+    const modes = await screen.findByLabelText("how Antigravity sessions authenticate");
     const file = modes.querySelector("input[value='settings-file']") as HTMLInputElement;
     // Offered and refused, never hidden: a mode absent from one agent's list and present on the
     // others reads as a bug, and a mode that is present and does nothing is worse than both.
     expect(file.disabled).toBe(true);
-    expect(modes.textContent).toContain("CADRE reads none of Gemini's own configuration");
+    expect(modes.textContent).toContain("CADRE reads none of Antigravity's own configuration");
   });
 
   it("writes the settings-file mode the moment it is chosen", async () => {
@@ -648,24 +648,24 @@ describe.skip("MachineSettingsPage - providers (legacy pre-list UI)", () => {
 
   it("says Gemini's list can never be read, and that CADRE reads none of its configuration", async () => {
     renderProviders(seed(), withProviders());
-    await selectProvider("Gemini");
+    await selectProvider("Antigravity");
     // From the wire's `unsupported` outcome rather than from a hardcoded client-side set.
-    expect(screen.getByText(/CADRE cannot read Gemini's model list/)).toBeTruthy();
-    expect(screen.queryByText(/Nothing harvested yet\. Gemini/)).toBeNull();
+    expect(screen.getByText(/CADRE cannot read Antigravity's model list/)).toBeTruthy();
+    expect(screen.queryByText(/Nothing harvested yet\. Antigravity/)).toBeNull();
     // And the auth card says CADRE looked at nothing, not that it looked and found nothing. The
     // same fact is said twice on this page and the two sentences must not be interchangeable: this
     // one is about the display, the one on the disabled `settings-file` row is about the injection.
     expect(screen.getByText(/own configuration, so there is nothing to show here/)).toBeTruthy();
     expect(screen.getByText(/own configuration, so there is no file to take credentials from/)).toBeTruthy();
     // The custom id it does have is listed, because that is the only route to a gemini model.
-    expect(screen.getByLabelText("remove gemini-3-pro from Gemini")).toBeTruthy();
+    expect(screen.getByLabelText("remove gemini-3-pro from Antigravity")).toBeTruthy();
   });
 
   /** #752: Claude and Codex are the alpha's agents, and Gemini's own page says so beside a chip. */
   it("labels Gemini experimental on its own page, and on neither of the others", async () => {
     renderProviders(seed(), withProviders());
-    await selectProvider("Gemini");
-    expect(await screen.findByText(/Gemini support is experimental in this alpha/)).toBeTruthy();
+    await selectProvider("Antigravity");
+    expect(await screen.findByText(/Antigravity support is experimental in this alpha/)).toBeTruthy();
     await selectProvider("Claude");
     await waitFor(() => expect(screen.queryByText(/support is experimental in this alpha/)).toBeNull());
   });
@@ -1469,7 +1469,7 @@ describe("MachineSettingsPage - provider profiles", () => {
   it("shows a permanent provider picker with only provider names and logos", async () => {
     renderProviderList(seed(), withProviders());
     const picker = screen.getByTestId("provider-list");
-    expect(within(picker).getAllByRole("button").map(button => button.textContent)).toEqual(["Claude", "Codex", "Gemini"]);
+    expect(within(picker).getAllByRole("button").map(button => button.textContent)).toEqual(["Claude", "Codex", "Antigravity"]);
     expect(picker.querySelectorAll("[data-provider-icon]")).toHaveLength(3);
     expect(await screen.findByLabelText("how Claude sessions authenticate")).toBeTruthy();
     expect(screen.queryByRole("button", {name:"Back to providers"})).toBeNull();
@@ -1493,7 +1493,7 @@ describe("MachineSettingsPage - provider profiles", () => {
     await userEvent.click(within(screen.getByTestId("provider-list")).getByRole("button", {name:"Codex"}));
     await screen.findByLabelText("how Codex sessions authenticate");
     view.rerender(<AppProvider value={{store,controller}}><MachineSettingsPage route={{page:"machine",machineId:"m-1",machineName:"Studio",section:"providers",vendor:"gemini",nonce:2}} /></AppProvider>);
-    expect(await screen.findByLabelText("how Gemini sessions authenticate")).toBeTruthy();
+    expect(await screen.findByLabelText("how Antigravity sessions authenticate")).toBeTruthy();
   });
 
   it("shows one owner with full access in local workspace permissions without calling the relay", async () => {
