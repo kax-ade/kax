@@ -106,7 +106,7 @@ pub(crate) type Replier = Arc<dyn Fn(DaemonEvent) + Send + Sync>;
 
 /// Something to send once the state lock is gone.
 pub(crate) enum Outgoing {
-    Broadcast(DaemonEvent),
+    Broadcast(DaemonEvent, bool),
     Reply(Replier, DaemonEvent),
     /// Install or retire a terminal channel.
     ///
@@ -975,7 +975,12 @@ impl State {
     }
 
     pub fn emit(&mut self, event: DaemonEvent) {
-        self.out.push(Outgoing::Broadcast(event));
+        self.out.push(Outgoing::Broadcast(event, false));
+    }
+
+    pub fn emit_relay_presence(&mut self, presence: Presence) {
+        self.out
+            .push(Outgoing::Broadcast(DaemonEvent::Presence(presence), true));
     }
 
     pub fn reply(&mut self, ctx: &ReplyContext, event: DaemonEvent) {

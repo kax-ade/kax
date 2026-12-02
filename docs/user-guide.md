@@ -8,6 +8,9 @@ available so ongoing updates cannot keep it hidden. Background panes settle when
 If the round index takes longer than about 1.5 seconds, CADRE shows any messages already received
 while it keeps loading the index. If there is still nothing to show, the conversation offers
 **Retry** without waiting for the background request to time out.
+On first opening a Codex conversation, the desktop can show the latest available text from a
+bounded preview while the full history index loads. Round details become available when the
+index arrives.
 The previews keep the same layout when current history arrives. After an upgrade, an older
 transcript cache is refreshed on its next open.
 The history-dot rail and scrollbar space stay reserved across sessions, keeping transcript and

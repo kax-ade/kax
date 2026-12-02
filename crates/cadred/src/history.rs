@@ -450,6 +450,16 @@ impl HistoryService {
         let request = cmd.clone();
         let attributions = self.manager.turn_attributions_for(&cmd.session_id, vendor);
         let outcome = tokio::task::spawn_blocking(move || {
+            if request.round_id.is_none()
+                && request.cursor.as_deref() == Some(crate::round_history::OPENING_PREVIEW_CURSOR)
+            {
+                return crate::round_history::opening_preview(
+                    &request,
+                    &path,
+                    vendor,
+                    &attributions,
+                );
+            }
             let metadata = match std::fs::metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) => return crate::round_history::failure(&request, &error.to_string()),

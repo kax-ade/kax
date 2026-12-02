@@ -350,7 +350,7 @@ impl ForwarderHost for ManagerHost {
     /// handlers outlive the call), while [`EventHandler`] borrows. Bridging by reference is what
     /// keeps the uplink's own path allocation-free.
     fn subscribe_events(&self, handler: EventHandler) -> Subscription {
-        let unsubscribe = self.manager.on_event(move |event| handler(&event));
+        let unsubscribe = self.manager.on_uplink_event(move |event| handler(&event));
         Subscription::new(unsubscribe)
     }
 

@@ -1,6 +1,6 @@
 use cadre_adapter::history::{
     read_round_index_events, read_round_page_forward, read_window, HistoryCursor, HistoryRequest,
-    HISTORY_MAX_BYTES_MAX, HISTORY_MAX_LINES_MAX,
+    RoundIndexEvent, HISTORY_MAX_BYTES_MAX, HISTORY_MAX_LINES_MAX,
 };
 use cadre_daemon_support::turn_attribution::SessionAttributions;
 use cadre_protocol::generated::{
@@ -41,6 +41,7 @@ const RECENT_INDEX_ROUNDS: usize = 12;
 // Leave space for the result envelope and encryption. The newest round always fits logically;
 // an exceptional individual summary can still use the transport's chunked reply.
 const RECENT_INDEX_PREVIEW_BYTES: usize = 128 * 1024;
+pub(crate) const OPENING_PREVIEW_CURSOR: &str = "recent:opening";
 // Full small patches support the folded file card without loading the round's tool output.
 const ROUND_EDIT_PREVIEW_BYTES: usize = 64 * 1024;
 
@@ -72,6 +73,15 @@ pub fn build_index_attributed(
     attributions: &SessionAttributions,
 ) -> Result<Vec<IndexedRound>, String> {
     let events = read_round_index_events(path, vendor).map_err(|error| error.to_string())?;
+    Ok(build_index_from_events(events, vendor, session, attributions))
+}
+
+fn build_index_from_events(
+    events: Vec<RoundIndexEvent>,
+    vendor: Vendor,
+    session: &str,
+    attributions: &SessionAttributions,
+) -> Vec<IndexedRound> {
     let mut consumed = cadre_daemon_support::turn_attribution::Consumed::default();
     let mut rounds: Vec<IndexedRound> = Vec::new();
     for indexed in events {
@@ -379,7 +389,78 @@ pub fn build_index_attributed(
         seqs.hash(&mut hash);
         round.summary.revision = Some(format!("{:x}", hash.finish()));
     }
-    Ok(rounds)
+    rounds
+}
+
+/// Display only. Do not use this suffix as a canonical index or issue detail cursors from it.
+pub(crate) fn opening_preview(
+    cmd: &SessionRoundsCmd,
+    path: &Path,
+    vendor: Vendor,
+    attributions: &SessionAttributions,
+) -> SessionRoundsResult {
+    let mut result = failure(cmd, "");
+    result.error = None;
+    if vendor != Vendor::Codex {
+        return result;
+    }
+    let mut rounds = Vec::new();
+    for max_bytes in [1024 * 1024, 4 * 1024 * 1024] {
+        let request = HistoryRequest {
+            max_bytes,
+            ..HistoryRequest::default()
+        };
+        let Ok(window) = read_window(path, vendor, &request) else {
+            break;
+        };
+        let more = window.has_more;
+        let events = window
+            .events
+            .into_iter()
+            .map(|event| RoundIndexEvent {
+                record_start: event.seq.max(0) as u64,
+                record_end: (event.seq.max(0) as u64).saturating_add(1),
+                stop_reason: None,
+                timestamp_fallback: false,
+                event,
+            })
+            .collect();
+        rounds = build_index_from_events(events, vendor, &cmd.session_id, attributions);
+        let has_answer = rounds
+            .last()
+            .is_some_and(|round| round.summary.response.is_some());
+        if has_answer || !more {
+            break;
+        }
+    }
+    // Only the last substantive round, without detail notices or embedded attachments.
+    if let Some(round) = rounds
+        .into_iter()
+        .rev()
+        .find(|round| round.summary.prompt.is_some() || round.summary.response.is_some())
+    {
+        let mut summary = round.summary;
+        // Suffix records don't have canonical boundaries. Never let a preview ID match a
+        // detail lookup, even if a client sends one despite the presentation-only contract.
+        summary.id = format!("opening:{}", summary.id);
+        summary.notices = None;
+        let text_only = |event: &mut SessionHistoryEvent| {
+            if let Some(data) = event.event.data.as_mut().and_then(Value::as_object_mut) {
+                data.retain(|key, _| matches!(key.as_str(), "text" | "_historyUndated"));
+            }
+        };
+        for event in [&mut summary.head, &mut summary.tail]
+            .into_iter()
+            .chain(summary.prompt.iter_mut())
+            .chain(summary.response.iter_mut())
+            .chain(summary.responses.iter_mut().flatten())
+        {
+            text_only(event);
+        }
+        result.rounds.push(summary);
+        result.count = 1;
+    }
+    result
 }
 
 pub fn carry_forward_revisions(previous: &[IndexedRound], current: &mut [IndexedRound]) {
@@ -851,6 +932,20 @@ mod tests {
             "answer 1"
         );
         assert!(index.iter().all(|round| round.summary.complete));
+        let opening = opening_preview(
+            &cmd(None, Some(OPENING_PREVIEW_CURSOR.into())),
+            &path,
+            Vendor::Codex,
+            &SessionAttributions::default(),
+        );
+        assert_eq!(opening.rounds.len(), 1);
+        assert!(opening.rounds[0].id.starts_with("opening:"));
+        assert!(opening.cursor.is_none() && opening.events.is_empty());
+        assert_eq!(
+            text(opening.rounds[0].response.as_ref().unwrap()),
+            "answer 2"
+        );
+        assert!(opening.rounds[0].notices.is_none());
 
         let full = cadre_adapter::history::read_full(&path, Vendor::Codex).unwrap();
         let expected: Vec<_> = full

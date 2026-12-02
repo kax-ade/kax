@@ -2200,11 +2200,25 @@ mod tests {
             },
         ));
 
-        manager.emit_external_presence(cadre_protocol::generated::Presence {
+        let presence = cadre_protocol::generated::Presence {
             session_id: "s-1".to_owned(),
             r#type: cadre_protocol::generated::Presence::TYPE.to_owned(),
             viewers: Vec::new(),
+        };
+        let local = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&local);
+        let _unlisten = manager.on_event(move |event| {
+            if matches!(event, cadre_protocol::generated::DaemonEvent::Presence(_)) {
+                seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         });
+        manager.emit_external_presence(presence.clone());
+        assert!(
+            heard.lock().unwrap().is_empty(),
+            "relay presence must not echo upstream"
+        );
+        assert_eq!(local.load(std::sync::atomic::Ordering::Relaxed), 1);
+        manager.broadcast(cadre_protocol::generated::DaemonEvent::Presence(presence));
         assert_eq!(
             heard.lock().expect("heard").clone(),
             vec!["s-1".to_owned()],
@@ -2214,11 +2228,13 @@ mod tests {
 
         // And it really unsubscribes, so `RelayForwarder::stop` releases the manager.
         drop(subscription);
-        manager.emit_external_presence(cadre_protocol::generated::Presence {
-            session_id: "s-2".to_owned(),
-            r#type: cadre_protocol::generated::Presence::TYPE.to_owned(),
-            viewers: Vec::new(),
-        });
+        manager.broadcast(cadre_protocol::generated::DaemonEvent::Presence(
+            cadre_protocol::generated::Presence {
+                session_id: "s-2".to_owned(),
+                r#type: cadre_protocol::generated::Presence::TYPE.to_owned(),
+                viewers: Vec::new(),
+            },
+        ));
         assert_eq!(
             heard.lock().expect("heard").len(),
             1,
