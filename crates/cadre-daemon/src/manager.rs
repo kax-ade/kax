@@ -529,7 +529,7 @@ pub(crate) struct Inner {
     /// The turn to deliver. Held by at most one thread, and taken with `try_lock` only — a thread
     /// that cannot have it has already queued its work for whoever does.
     delivery: Mutex<()>,
-    handlers: RwLock<Vec<(u64, Handler)>>,
+    handlers: RwLock<Vec<(u64, bool, Handler)>>,
     next_handler_id: Mutex<u64>,
     /// One entry per *running* pump task, so a caller can wait for the teardown it triggered without
     /// holding a `JoinHandle` across the state lock.
@@ -677,13 +677,14 @@ impl Inner {
 
     fn deliver_one(&self, item: Outgoing) {
         match item {
-            Outgoing::Broadcast(event) => {
+            Outgoing::Broadcast(event, relay_origin) => {
                 let handlers: Vec<Handler> = self
                     .handlers
                     .read()
                     .unwrap()
                     .iter()
-                    .map(|(_, h)| Arc::clone(h))
+                    .filter(|(_, include_relay, _)| !relay_origin || *include_relay)
+                    .map(|(_, _, h)| Arc::clone(h))
                     .collect();
                 for handler in &handlers {
                     handler(event.clone());
@@ -976,6 +977,22 @@ impl SessionManager {
 
     /// Subscribe to everything this daemon broadcasts. The returned value unsubscribes when called.
     pub fn on_event(&self, handler: impl Fn(DaemonEvent) + Send + Sync + 'static) -> impl Fn() {
+        self.subscribe_events(true, handler)
+    }
+
+    /// Relay uplinks do not get re-broadcasts of relay presence, including empty viewer lists.
+    pub fn on_uplink_event(
+        &self,
+        handler: impl Fn(DaemonEvent) + Send + Sync + 'static,
+    ) -> impl Fn() {
+        self.subscribe_events(false, handler)
+    }
+
+    fn subscribe_events(
+        &self,
+        include_relay: bool,
+        handler: impl Fn(DaemonEvent) + Send + Sync + 'static,
+    ) -> impl Fn() {
         let id = {
             let mut next = self.inner.next_handler_id.lock().unwrap();
             *next += 1;
@@ -985,14 +1002,14 @@ impl SessionManager {
             .handlers
             .write()
             .unwrap()
-            .push((id, Arc::new(handler)));
+            .push((id, include_relay, Arc::new(handler)));
         let inner = Arc::clone(&self.inner);
         move || {
             inner
                 .handlers
                 .write()
                 .unwrap()
-                .retain(|(existing, _)| *existing != id);
+                .retain(|(existing, _, _)| *existing != id);
         }
     }
 
@@ -1768,7 +1785,7 @@ impl SessionManager {
     /// 0c: relay-merged presence injected by the forwarder; rebroadcast to local clients.
     pub fn emit_external_presence(&self, presence: Presence) {
         self.inner
-            .with_state(|state| state.emit(DaemonEvent::Presence(presence)));
+            .with_state(|state| state.emit_relay_presence(presence));
     }
 
     /// 0c: current local viewer lists (the same data the presence events carry).

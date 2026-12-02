@@ -152,7 +152,11 @@ export function useRoundHistory(
   const contextId = useOptionalSessionState((state) => state.active.contextId, undefined);
   const scope = roundHistoryViewKey(contextId ?? "", sessionId);
   const readRounds = controller.readSessionRounds;
+  const readOpening = controller.readOpeningRounds;
+  const vendor = useOptionalSessionState((state) => state.sessions.get(sessionId)?.vendor, undefined);
+  const cachedIndex = cached?.rounds !== undefined;
   const [index, setIndex] = useState<{ scope: string; rounds: readonly SessionRoundSummaryMsg[]; watermark: number }>();
+  const [openingIndex, setOpeningIndex] = useState<typeof index>();
   const [fallback, setFallback] = useState<string>();
   const [start, setStart] = useState<string>();
   const [details, setDetails] = useState<ReadonlyMap<string, Detail>>(new Map());
@@ -174,6 +178,7 @@ export function useRoundHistory(
   useEffect(() => {
     generation.current += 1;
     setIndex(undefined);
+    setOpeningIndex(undefined);
     setFallback(undefined);
     setStart(undefined);
     setDetails(new Map());
@@ -280,6 +285,7 @@ export function useRoundHistory(
           displayed = false;
           versions.current.clear();
           setIndex(undefined);
+          setOpeningIndex(undefined);
           setFallback(scope);
           onEmptyIndex?.();
         }
@@ -309,10 +315,34 @@ export function useRoundHistory(
         busy = false;
       }
     }
-    void load();
+    // Give the bounded reply a head start without making compatibility or a lost packet
+    // block the canonical read. The provisional view never supplies detail or branch IDs.
+    let previewHeadStart: ReturnType<typeof setTimeout> | undefined;
+    if (vendor === "codex" && readOpening !== undefined && !cachedIndex) {
+      previewHeadStart = setTimeout(() => {
+        previewHeadStart = undefined;
+        void load();
+      }, 100);
+      const watermark = liveRef.current.at(-1)?.seq ?? -1;
+      void readOpening.call(controller, sessionId).then((page) => {
+        if (!cancelled && !displayed && page.error === undefined && page.rounds.length > 0) {
+          setOpeningIndex({ scope, rounds: page.rounds, watermark });
+        }
+      }).catch(() => {
+        // Older engines do not implement the preview cursor. The full index still opens.
+      }).finally(() => {
+        if (!cancelled && previewHeadStart !== undefined) {
+          clearTimeout(previewHeadStart);
+          previewHeadStart = undefined;
+          void load();
+        }
+      });
+    } else {
+      void load();
+    }
     const timer = setInterval(() => { if (needsRefresh || loadedRevision !== revisionRef.current) void load(); }, 500);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [sessionId, scope, controller, readRounds, openAttempt, onEmptyIndex]);
+    return () => { cancelled = true; clearInterval(timer); clearTimeout(previewHeadStart); };
+  }, [sessionId, scope, controller, readRounds, readOpening, vendor, cachedIndex, openAttempt, onEmptyIndex]);
 
   /** Fetch every page before replacing the preview, so the reader never sees an incomplete round. */
   const readDetails = useCallback((id: string) => {
@@ -374,10 +404,11 @@ export function useRoundHistory(
     initialReplay.current = { scope, controller, watermark: live.at(-1)?.seq ?? -1 };
   }
   const initialWatermark = initialReplay.current.watermark;
-  const current = useMemo(() => fresh ?? (cached?.rounds === undefined ? undefined : {
+  const current = useMemo(() => fresh ?? (cached?.rounds === undefined ? (openingIndex?.scope === scope ? openingIndex : undefined) : {
     scope, rounds: cached.rounds, watermark: initialWatermark,
-  }), [fresh, cached, scope, initialWatermark]);
+  }), [fresh, cached, openingIndex, scope, initialWatermark]);
   const showingCache = fresh === undefined && current !== undefined;
+  const showingOpening = showingCache && current === openingIndex;
   const pinned = start === undefined ? -1 : current?.rounds.findIndex(({ id }) => id === start) ?? -1;
   const begin = pinned < 0 ? Math.max(0, (current?.rounds.length ?? 0) - ROUND_PREVIEW_WINDOW) : pinned;
   const visibleIds = current?.rounds.slice(begin, begin + ROUND_PREVIEW_WINDOW).map((round) => round.id).join("\n");
@@ -405,7 +436,8 @@ export function useRoundHistory(
     const replayPreviews = [...historyEvents, ...visible.flatMap((round) => roundPreviewEvents(round, sessionId))];
     const events = [...historyEvents];
     let liveEvents: readonly SessionEventMsg[] = EMPTY_EVENTS;
-    if (showingCache && current !== undefined) {
+    // Reconcile the attach ring against the canonical index, not the presentation-only suffix.
+    if (!showingOpening && showingCache && current !== undefined) {
       // The initial replay belongs to the old run. Keep genuine updates received after this copy.
       const boundary = current.rounds.at(-1)?.endedAt;
       liveEvents = live.filter((event) => event.seq > current.watermark &&
@@ -413,7 +445,7 @@ export function useRoundHistory(
         !(event.event.kind === "status" && (event.event.data as { phase?: string } | undefined)?.phase === "informational") &&
         !replayPreviews.some((preview) => duplicatesPreview(event, preview)));
       events.push(...liveEvents);
-    } else if (current !== undefined && visible.at(-1)?.id === current.rounds.at(-1)?.id) {
+    } else if (!showingOpening && current !== undefined && visible.at(-1)?.id === current.rounds.at(-1)?.id) {
       const boundary = current.rounds.at(-1)!.endedAt;
       const latest = current.rounds.at(-1)!;
       const seam = replaySeam(latest, sessionId, live, current.watermark);
@@ -438,7 +470,7 @@ export function useRoundHistory(
       followLatest: () => setStart(undefined),
       extend: () => { if (!showingCache) setStart(rounds[Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)]?.key); },
     };
-  }, [current, showingCache, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry]);
+  }, [current, showingCache, showingOpening, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry]);
   useEffect(() => {
     if (fresh === undefined || contextId === undefined) return;
     // A reply received during the request is not represented by this index yet.

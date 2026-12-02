@@ -95,3 +95,37 @@ local workspace: first page 3.5 ms median (3.9 ms p95) and full index 15.3 ms me
 comparison did not complete: session reads returned inconsistent admission results even
 though the session appeared in the bound roster. Do not use these measurements as a
 production online/loopback comparison or a cold-index benchmark.
+
+## Windows conversation-open profile
+
+December 3, 2026. Windows dev desktop and debug engine, v0.2.25. The measured code adds a
+bounded, display-only Codex opening preview and prevents relay-originated presence messages
+from being echoed back upstream. The preview reads at most the last 4 MiB and does not stand
+in for the canonical round index. The CLI still reads its ordinary history page.
+
+| Source transcript | CLI local | CLI relay only | Desktop local | Desktop online, scoped loopback | Desktop online, relay only |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Short, one round | 34 ms | 1,615 ms | 859 ms | 483 ms | 366 ms |
+| Long, about 74 MiB | 88 ms | 1,937 ms | 1,629 ms | 2,458 ms | 8,708 ms |
+| Long, about 124 MiB | 76 ms | 1,682 ms | 1,026 ms | 784 ms | 691 ms |
+| Long, about 77 MiB | 79 ms | 1,664 ms | 1,191 ms | 892 ms | 894 ms |
+
+CLI: median of three fresh `cadre session history` processes, from launch to the first stdout
+bytes of the JSON page. All 24 post-change invocations returned a page. Desktop: one open of
+each session per route, from the open action to the first visible user or assistant text. Client
+profiles were fresh and the machine connection was established before desktop timing. The
+daemon and OS file caches were not reset between opens. The local desktop run used the same
+relay-bound daemon as the online runs; scoped loopback was enabled or blocked only in the
+benchmark WebView. No WebRTC channel opened during the relay-only run. This is a live relay
+round trip back to the same Windows host, not a two-machine test.
+
+The 74 MiB local desktop sample showed a prompt at 1.63 s and an answer at 4.49 s. Its full index
+did not finish within 18 s in either local or scoped mode; relay-only finished at 15.13 s after
+timeouts and retries. The 124 MiB index finished in 414 ms scoped and 521 ms relay-only. The
+77 MiB index finished in 7.61 s scoped and 3.00 s relay-only. The local desktop sampler did not
+observe index completion for any of the four rows. These are observations with a bounded test
+window, not latency percentiles or evidence that a route consistently wins.
+
+The pre-change relay-only desktop sample showed no text within 18 s for the 74 MiB and 77 MiB
+sessions. The pre-change short CLI relay read timed out three times. The post-change results
+do not meet the 100 ms short-chat desktop target or the 1 s target on every long-chat path.

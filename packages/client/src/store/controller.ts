@@ -1302,6 +1302,7 @@ export interface Controller {
   cacheTranscriptView?(sessionId: string, contextId: ContextId, view: CachedTranscript): void;
   /** Embedded replay-only controllers can omit indexed history. */
   readSessionRounds?(sessionId: string, roundId?: string, cursor?: string, fastOpen?: boolean): Promise<SessionRoundsResultMsg>;
+  readOpeningRounds?(sessionId: string): Promise<SessionRoundsResultMsg>;
   /**
    * Read one window of a background shell's output — the file Claude appends to while a `Bash`
    * call runs in the background (`docs/superpowers/specs/2026-09-07-claude-shells-design.md`).
@@ -8314,6 +8315,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       transcriptViews.set(key, { view, revision: transcriptRevision(ctx?.transcripts.get(sessionId) ?? []) });
       if (transcriptViews.size > SNAPSHOT_MAX_SESSIONS) transcriptViews.delete(transcriptViews.keys().next().value!);
       scheduleTranscriptWrite(sessionId, contextId);
+    },
+    readOpeningRounds(sessionId) {
+      return controller.readSessionRounds!(sessionId, undefined, "recent:opening", true);
     },
     readSessionRounds(sessionId, roundId, cursor, fastOpen) {
       return askVcs<SessionRoundsResultMsg>(sessionId, `session.rounds ${sessionId}`,

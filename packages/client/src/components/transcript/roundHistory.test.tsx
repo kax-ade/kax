@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import type { SessionEventMsg, SessionRoundSummaryMsg, SessionRoundsResultMsg } from "@cadre/protocol";
 import type { Controller } from "../../store/controller.js";
 import type { CachedTranscript } from "../../store/relaySnapshot.js";
+import { AppProvider } from "../../react/context.js";
+import { createSessionStore } from "../../store/store.js";
+import { createElement, type ReactNode } from "react";
 import { ROUND_PREVIEW_WINDOW, roundPreviewEvents, useRoundHistory } from "./roundHistory.js";
 
 const ts = "2026-10-01T10:00:00.000Z";
@@ -27,6 +30,27 @@ function harness(count = 40) {
 }
 
 describe("round history loading", () => {
+  it("renders a bounded Codex preview before the canonical index and disables detail in that preview", async () => {
+    const { controller, rounds, read } = harness(4);
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s", change: "created",
+      summary: { sessionId: "s", machineId: "local", vendor: "codex", cwd: "/repo",
+        name: "conversation", status: "running", startedAt: ts, lastSeq: 0, state: "alive" } });
+    controller.readOpeningRounds = vi.fn(async () => result(rounds.slice(-1)));
+    let finish!: (page: SessionRoundsResultMsg) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []), {
+      wrapper: ({ children }: { children: ReactNode }) => createElement(AppProvider, { value: { controller, store }, children }),
+    });
+    await waitFor(() => expect(hook.current?.cached).toBe(true));
+    expect(hook.current?.rounds.map(({ key }) => key)).toEqual(["round-3"]);
+    act(() => hook.current!.expand("round-3"));
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => finish(result(rounds)));
+    expect(hook.current?.cached).toBe(false);
+    expect(hook.current?.rounds).toHaveLength(4);
+  });
+
   it("draws the latest rounds before older pages arrive and keeps the viewport stable", async () => {
     const { controller, rounds, read } = harness(24);
     const recent = rounds.slice(-ROUND_PREVIEW_WINDOW);
