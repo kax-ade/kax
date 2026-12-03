@@ -15,7 +15,7 @@ const suspended: Record<SyncMethod, () => unknown> = {
   switchProvider: noop,
   acquireTurn: noop, releaseTurn: noop, addProject: noop, removeProject: noop, reconnectProject: noop,
   listProjects: noop, listWorktrees: noop, mergeWorktree: noop, openReview: noop, dispose: noop, cacheTranscriptView: noop,
-  peekSessionRounds: () => undefined,
+  peekSessionRounds: () => undefined, relayCredentialsFor: () => undefined,
 };
 
 /** Each connection gets a controller view. Old callbacks cannot borrow a new connection. */

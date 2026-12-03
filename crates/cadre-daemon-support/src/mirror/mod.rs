@@ -962,72 +962,63 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         if let Some(phase) = phase.as_mut() {
             phase.detail(format!("n={}", want.len()));
         }
-        for (path, session_id, size, _, cwd, indexed) in want {
-            let Some(locate) = self
-                .source_for(&path)
-                .filter(|source| self.opts.manager.vendor_enabled(source.vendor))
-                .map(|source| Arc::clone(&source.locate))
-            else {
-                continue;
-            };
-            if let Some(title) = indexed {
-                self.opts.manager.mark_title(&session_id, Some(&title));
-                continue;
-            }
-            let title = locate.title(&path).await;
-            let first_attempt = {
-                // Recorded whether or not a title was found. A transcript with neither a vendor title
-                // nor a human turn is a real answer, and re-asking it on every sweep for the life of
-                // the daemon would be the one case that pays the full read budget forever.
-                let mut state = self.state.lock().expect("mirror state");
-                let Some(entry) = state.tracked.get_mut(&path) else {
+        // Derive titles in small newest-first chunks so file reads overlap without breaking
+        // deterministic newest-first publication order.
+        const TITLE_DERIVE_CONCURRENCY: usize = 8;
+        let mut pending_items = want.into_iter().peekable();
+        while pending_items.peek().is_some() {
+            let chunk: Vec<_> = pending_items
+                .by_ref()
+                .take(TITLE_DERIVE_CONCURRENCY)
+                .collect();
+            let resolved = futures::future::join_all(chunk.into_iter().map(
+                |(path, session_id, size, _, cwd, indexed)| async move {
+                    let Some(locate) = self
+                        .source_for(&path)
+                        .filter(|source| self.opts.manager.vendor_enabled(source.vendor))
+                        .map(|source| Arc::clone(&source.locate))
+                    else {
+                        return None;
+                    };
+                    if let Some(title) = indexed {
+                        return Some((path, session_id, size, cwd, Some(title), true));
+                    }
+                    let title = locate.title(&path).await;
+                    Some((path, session_id, size, cwd, title, false))
+                },
+            ))
+            .await;
+
+            for item in resolved.into_iter().flatten() {
+                let (path, session_id, size, cwd, title, from_index) = item;
+                if from_index {
+                    if let Some(title) = title {
+                        self.opts.manager.mark_title(&session_id, Some(&title));
+                    }
                     continue;
+                }
+                let first_attempt = {
+                    // Recorded whether or not a title was found. A transcript with neither a vendor title
+                    // nor a human turn is a real answer, and re-asking it on every sweep for the life of
+                    // the daemon would be the one case that pays the full read budget forever.
+                    let mut state = self.state.lock().expect("mirror state");
+                    let Some(entry) = state.tracked.get_mut(&path) else {
+                        continue;
+                    };
+                    let first = entry.titled_size.is_none();
+                    entry.titled_size = Some(size);
+                    first
                 };
-                let first = entry.titled_size.is_none();
-                entry.titled_size = Some(size);
-                first
-            };
-            // **Reported either way**, and the `None` call is not a formality: it is what releases a
-            // row the client is holding back until the daemon has decided what to call it. A
-            // transcript with nothing to derive from would otherwise stay hidden for the life of the
-            // daemon — the one conversation nobody could ever see.
-            //
-            // Only on the *first* read, though. A conversation that had nothing to be called still
-            // has nothing to be called every time it grows, and saying so again answers a question
-            // nobody is still asking — the row was released the first time.
-            if title.is_none() && first_attempt {
-                self.opts.manager.mark_title(&session_id, None);
-            }
-            if let Some(title) = title {
-                // **Always.** The local list is not the publish scope's business — see
-                // [`MirrorDiscoveryOptions::publish_scope`] on the asymmetry — so the person at the
-                // keyboard keeps the real name of every conversation on their machine.
-                self.opts.manager.mark_title(&session_id, Some(&title));
-                // **Persisted for every conversation on the machine, published or not.**
-                //
-                // This reverses issue #485, which gated the write on the publish scope because a
-                // derived title is often the first thing the human typed, verbatim — so a row for an
-                // unshared folder is a durable copy of a private prompt. That reasoning was sound
-                // about the *content* and wrong about the *cost*, and the cost is what the gate was
-                // traded for: the table's whole purpose is to make the roster right the first time it
-                // is shown, and on the machine this was reported from only 294 of ~575 conversations
-                // sat inside a registered folder. The other half re-derived on every single boot and
-                // showed their folder name until they did, which is #436 returning for whoever is at
-                // the keyboard — the person whose prompts these are.
-                //
-                // What protects the prompt is unchanged, and it is not this line. A title crosses a
-                // relay only when its conversation carries a `binding_id`, and that is decided in
-                // [`Self::list`] from [`Self::publishable`] — #484's gate, still in force. Storing a
-                // title in a local SQLite file the daemon already keeps transcripts beside is a
-                // different act from publishing one, and only the second needed a scope.
-                //
-                // `size` is the one read *before* the file was opened, so a transcript appended to
-                // during the read is re-derived next sweep rather than remembered at a length it
-                // never had — the same rule `titled_size` above keeps.
-                self.opts
-                    .manager
-                    .remember_title(&session_id, &title, size, &cwd)
-                    .await;
+                if title.is_none() && first_attempt {
+                    self.opts.manager.mark_title(&session_id, None);
+                }
+                if let Some(title) = title {
+                    self.opts.manager.mark_title(&session_id, Some(&title));
+                    self.opts
+                        .manager
+                        .remember_title(&session_id, &title, size, &cwd)
+                        .await;
+                }
             }
         }
     }

@@ -1458,11 +1458,31 @@ export class RelayTransportClient implements SessionTransport {
      * transport that can decrypt nothing. Only the *answered* refusals below are reported instead
      * of thrown - see {@link KeyAccessFailure} for why the relay means them.
      */
+    let token: string;
+    try {
+      token = await this.credentials.get();
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.reportKeyAccessFailure({ machineId, reason, permanent: false }, generation);
+      throw error;
+    }
+    // Start `/keys` before `/relay-key` in the same tick so both HTTP requests run in parallel
+    // (saving 1 full RTT on every connect/refetch) while preserving `/keys`-first call ordering
+    // and reading current shared credentials for `/relay-key`.
+    let keysPromise: ReturnType<typeof fetchImpl>;
+    try {
+      keysPromise = fetchImpl(`${this.options.relayUrl}/machines/${encodeURIComponent(machineId)}/keys`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.reportKeyAccessFailure({ machineId, reason, permanent: false }, generation);
+      throw error;
+    }
+    const relayKeyPromise = this.fetchRelayKey();
     let res: Awaited<ReturnType<typeof fetchImpl>>;
     try {
-      res = await fetchImpl(`${this.options.relayUrl}/machines/${encodeURIComponent(machineId)}/keys`, {
-        headers: { authorization: `Bearer ${await this.credentials.get()}` },
-      });
+      res = await keysPromise;
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       this.reportKeyAccessFailure({ machineId, reason, permanent: false }, generation);
@@ -1503,7 +1523,7 @@ export class RelayTransportClient implements SessionTransport {
     }
     // Learned before the grants are applied, and this batch is judged against *this* answer. The
     // shared field takes it only while this is still the newest fetch.
-    const relayKey = await this.fetchRelayKey();
+    const relayKey = await relayKeyPromise;
     if (generation === this.keyFetchGeneration) this.relayKey = relayKey;
     for (const raw of grants) {
       const parsed = KeyGrant.safeParse(raw);

@@ -202,7 +202,7 @@ impl LivenessProbe for CodexLiveness {
             }
         };
 
-        let mut live: HashMap<String, LiveSessionEntry> = HashMap::new();
+        let mut lock_entries: Vec<(String, PathBuf)> = Vec::new();
         while let Ok(Some(entry)) = names.next_entry().await {
             let name = entry.file_name();
             let name = name.to_string_lossy();
@@ -212,12 +212,22 @@ impl LivenessProbe for CodexLiveness {
                 continue;
             }
             let thread_id = name[..name.len() - ".lock".len()].to_string();
-            // Asked every refresh rather than cached from the last one. A lock file is created by
-            // its holder and removed when released, so its holder cannot change while it exists —
-            // but the same thread can be released and re-taken by a different process between two
-            // sweeps, and a cached pid would then name a process that has moved on.
-            let pid = pid_from_holders(self.processes.holders_of(&entry.path()).await);
-            if pid > 0 {
+            lock_entries.push((thread_id, entry.path()));
+        }
+
+        // Asked every refresh rather than cached from the last one, batched across all lock files
+        // in the directory so stale locks do not multiply OS handle walks. A lock file is created
+        // by its holder and removed when released, so its holder cannot change while it exists —
+        // but the same thread can be released and re-taken by a different process between two
+        // sweeps, and a cached pid would then name a process that has moved on.
+        let paths: Vec<PathBuf> = lock_entries.iter().map(|(_, p)| p.clone()).collect();
+        let holders_batch = self.processes.holders_of_batch(&paths).await;
+        let mut prepared_pids = std::collections::HashSet::new();
+        let mut live: HashMap<String, LiveSessionEntry> =
+            HashMap::with_capacity(lock_entries.len());
+        for ((thread_id, _), holders) in lock_entries.into_iter().zip(holders_batch) {
+            let pid = pid_from_holders(holders);
+            if pid > 0 && prepared_pids.insert(pid) {
                 self.processes.prepare_name(pid).await;
             }
             live.insert(

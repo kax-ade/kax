@@ -1144,6 +1144,128 @@ mod codex {
             .expect("the OS answered");
         assert_eq!(after, Vec::<i64>::new(), "released, so nobody holds it");
     }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[tokio::test]
+    async fn the_real_batch_probe_distinguishes_all_idle_and_mixed_held_locks() {
+        let dir = locks(&[
+            "stale-a.lock",
+            "stale-b.lock",
+            "stale-c.lock",
+            "stale-d.lock",
+            "stale-e.lock",
+        ]);
+        let stale: Vec<std::path::PathBuf> =
+            ["stale-a", "stale-b", "stale-c", "stale-d", "stale-e"]
+                .iter()
+                .map(|name| dir.join(format!("{name}.lock")))
+                .collect();
+        let probe = DefaultProcessProbe::new();
+        let idle = probe.holders_of_batch(&stale).await;
+        assert_eq!(idle, vec![Some(Vec::new()); stale.len()]);
+
+        let active_path = dir.join("active.lock");
+        let held = std::fs::File::create(&active_path).unwrap();
+        let mut mixed = stale.clone();
+        mixed.insert(2, active_path);
+        let answers = probe.holders_of_batch(&mixed).await;
+        assert_eq!(answers.len(), mixed.len());
+        assert_eq!(answers[2], Some(vec![i64::from(std::process::id())]));
+        for (idx, answer) in answers.iter().enumerate() {
+            if idx != 2 {
+                assert_eq!(
+                    *answer,
+                    Some(Vec::new()),
+                    "stale index {idx} must stay unheld"
+                );
+            }
+        }
+        drop(held);
+    }
+
+    #[tokio::test]
+    async fn refresh_batches_all_lock_files_into_one_holders_of_batch_call() {
+        struct CountingBatchProbe {
+            batch_calls: std::sync::atomic::AtomicUsize,
+            single_calls: std::sync::atomic::AtomicUsize,
+            prepared: std::sync::Mutex<Vec<i64>>,
+        }
+        #[async_trait::async_trait]
+        impl ProcessProbe for CountingBatchProbe {
+            fn is_alive(&self, _pid: i64) -> bool {
+                true
+            }
+            fn booted_at_ms(&self) -> i64 {
+                0
+            }
+            async fn start_token_of(&self, _pid: i64) -> Option<String> {
+                None
+            }
+            fn request_stop(&self, _pid: i64) -> bool {
+                false
+            }
+            async fn holders_of(&self, _path: &std::path::Path) -> Option<Vec<i64>> {
+                self.single_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(vec![])
+            }
+            async fn holders_of_batch(
+                &self,
+                paths: &[std::path::PathBuf],
+            ) -> Vec<Option<Vec<i64>>> {
+                self.batch_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                paths
+                    .iter()
+                    .map(|p| {
+                        let name = p.file_name().unwrap().to_string_lossy();
+                        if name == "t-a.lock" || name == "t-b.lock" {
+                            Some(vec![4242])
+                        } else {
+                            Some(vec![])
+                        }
+                    })
+                    .collect()
+            }
+            async fn prepare_name(&self, pid: i64) {
+                self.prepared.lock().unwrap().push(pid);
+            }
+        }
+
+        let dir = locks(&["t-a.lock", "t-b.lock", "t-c.lock"]);
+        let probe = Arc::new(CountingBatchProbe {
+            batch_calls: std::sync::atomic::AtomicUsize::new(0),
+            single_calls: std::sync::atomic::AtomicUsize::new(0),
+            prepared: std::sync::Mutex::new(Vec::new()),
+        });
+        let codex = CodexLiveness::with_dir(dir.path(), probe.clone());
+        assert!(codex.refresh().await);
+        assert_eq!(
+            probe.batch_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            probe.single_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+        assert_eq!(
+            *probe.prepared.lock().unwrap(),
+            vec![4242],
+            "duplicate holder pids prepared once"
+        );
+        assert_eq!(
+            codex.occupant_of(Vendor::Codex, "t-a").and_then(|o| o.pid),
+            Some(4242)
+        );
+        assert_eq!(
+            codex.occupant_of(Vendor::Codex, "t-b").and_then(|o| o.pid),
+            Some(4242)
+        );
+        assert_eq!(
+            codex.occupant_of(Vendor::Codex, "t-c").map(|o| o.kind),
+            Some(SessionOccupantKind::Unnamed)
+        );
+    }
 }
 
 mod vendor_dispatch {

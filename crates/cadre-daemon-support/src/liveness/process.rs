@@ -29,6 +29,18 @@ pub trait ProcessProbe: Send + Sync {
     async fn holders_of(&self, _path: &Path) -> Option<Vec<i64>> {
         None
     }
+    /// Batched [`Self::holders_of`], returning one answer per path in input order.
+    ///
+    /// Default delegates to [`Self::holders_of`] so fake probes in tests work unchanged; the real
+    /// probe uses this to collapse an N-file Restart Manager sweep into one session when no lock is
+    /// actively held and to bound parallel probes when one is.
+    async fn holders_of_batch(&self, paths: &[PathBuf]) -> Vec<Option<Vec<i64>>> {
+        let mut out = Vec::with_capacity(paths.len());
+        for path in paths {
+            out.push(self.holders_of(path).await);
+        }
+        out
+    }
     /// The executable behind `pid`, as the OS names it (`claude.exe`, `codex`), or `None` when it
     /// will not say. The sixth question, and the one the take-over warning turns on: "process 152036"
     /// is a number a person cannot act on, and the vendor's name is a guess about the process rather
@@ -130,6 +142,16 @@ impl ProcessProbe for DefaultProcessProbe {
             .flatten()
     }
 
+    async fn holders_of_batch(&self, paths: &[PathBuf]) -> Vec<Option<Vec<i64>>> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        if paths.len() == 1 {
+            return vec![self.holders_of(&paths[0]).await];
+        }
+        holders_of_batch_real(paths).await
+    }
+
     fn name_of(&self, pid: i64) -> Option<String> {
         if pid <= 0 {
             return None;
@@ -148,6 +170,108 @@ impl ProcessProbe for DefaultProcessProbe {
     fn force_stop(&self, pid: i64) -> bool {
         terminate(pid, true)
     }
+}
+
+/// Maximum concurrent blocking holder probes. Kept low on Windows so concurrent refreshes stay
+/// well below the OS-wide Restart Manager cap of 64 simultaneous sessions.
+const MAX_CONCURRENT_HOLDER_PROBES: usize = 4;
+
+async fn probe_paths_parallel(paths: &[PathBuf]) -> Vec<Option<Vec<i64>>> {
+    use futures::stream::{self, StreamExt as _};
+
+    let mut indexed: Vec<(usize, Option<Vec<i64>>)> = stream::iter(
+        paths
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(index, path)| async move {
+                let holders = tokio::task::spawn_blocking(move || platform::holders_of(&path))
+                    .await
+                    .ok()
+                    .flatten();
+                (index, holders)
+            }),
+    )
+    .buffer_unordered(MAX_CONCURRENT_HOLDER_PROBES)
+    .collect()
+    .await;
+    indexed.sort_by_key(|(index, _)| *index);
+    indexed.into_iter().map(|(_, holders)| holders).collect()
+}
+
+#[cfg(windows)]
+async fn holders_of_batch_real(paths: &[PathBuf]) -> Vec<Option<Vec<i64>>> {
+    use futures::stream::{self, StreamExt as _};
+
+    let owned = paths.to_vec();
+    let any = tokio::task::spawn_blocking(move || platform::any_holders_of(&owned))
+        .await
+        .ok()
+        .flatten();
+    if any == Some(false) {
+        return vec![Some(Vec::new()); paths.len()];
+    }
+    if paths.len() <= MAX_CONCURRENT_HOLDER_PROBES {
+        return probe_paths_parallel(paths).await;
+    }
+
+    // Divide into chunks of 4: chunks with zero active holders finish in one Restart Manager call,
+    // and only chunks with a live holder (or an error such as a vanished file) probe per file.
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HOLDER_PROBES));
+    let chunks: Vec<(usize, Vec<PathBuf>)> = paths
+        .chunks(MAX_CONCURRENT_HOLDER_PROBES)
+        .enumerate()
+        .map(|(chunk_idx, slice)| (chunk_idx, slice.to_vec()))
+        .collect();
+    let mut resolved: Vec<(usize, Vec<Option<Vec<i64>>>)> =
+        stream::iter(chunks.into_iter().map(|(chunk_idx, chunk)| {
+            let sem = std::sync::Arc::clone(&sem);
+            async move {
+                let permit = std::sync::Arc::clone(&sem)
+                    .acquire_owned()
+                    .await
+                    .expect("holder probe semaphore");
+                let check = chunk.clone();
+                let chunk_any =
+                    tokio::task::spawn_blocking(move || platform::any_holders_of(&check))
+                        .await
+                        .ok()
+                        .flatten();
+                drop(permit);
+                if chunk_any == Some(false) {
+                    return (chunk_idx, vec![Some(Vec::new()); chunk.len()]);
+                }
+                let mut per_file: Vec<(usize, Option<Vec<i64>>)> =
+                    stream::iter(chunk.into_iter().enumerate().map(|(i, path)| {
+                        let sem = std::sync::Arc::clone(&sem);
+                        async move {
+                            let _permit =
+                                sem.acquire_owned().await.expect("holder probe semaphore");
+                            let holders =
+                                tokio::task::spawn_blocking(move || platform::holders_of(&path))
+                                    .await
+                                    .ok()
+                                    .flatten();
+                            (i, holders)
+                        }
+                    }))
+                    .buffer_unordered(MAX_CONCURRENT_HOLDER_PROBES)
+                    .collect()
+                    .await;
+                per_file.sort_by_key(|(i, _)| *i);
+                (chunk_idx, per_file.into_iter().map(|(_, h)| h).collect())
+            }
+        }))
+        .buffer_unordered(MAX_CONCURRENT_HOLDER_PROBES)
+        .collect()
+        .await;
+    resolved.sort_by_key(|(chunk_idx, _)| *chunk_idx);
+    resolved.into_iter().flat_map(|(_, chunk)| chunk).collect()
+}
+
+#[cfg(not(windows))]
+async fn holders_of_batch_real(paths: &[PathBuf]) -> Vec<Option<Vec<i64>>> {
+    probe_paths_parallel(paths).await
 }
 
 /// The last path component of an executable path, or `None` for an empty one.
@@ -681,6 +805,74 @@ mod platform {
                     }
                 }
                 None
+            })();
+            RmEndSession(session);
+            result
+        }
+    }
+
+    /// Whether **any** file in `paths` has an open handle right now, answered in one Restart
+    /// Manager session (`RmStartSession` + `RmRegisterResources(n)` + one sizing `RmGetList`).
+    ///
+    /// Returns `Some(false)` when `RmGetList` succeeds with `needed == 0` (proving none of the
+    /// files is held), `Some(true)` when at least one handle is open, and `None` if the batch
+    /// could not be registered or queried (for example when one file vanished mid-sweep).
+    pub(super) fn any_holders_of(paths: &[std::path::PathBuf]) -> Option<bool> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+        use windows_sys::Win32::System::RestartManager::{
+            RmEndSession, RmGetList, RmRegisterResources, RmStartSession, CCH_RM_SESSION_KEY,
+        };
+
+        if paths.is_empty() {
+            return Some(false);
+        }
+        let n_files = u32::try_from(paths.len()).ok()?;
+        let wides: Vec<Vec<u16>> = paths
+            .iter()
+            .map(|p| {
+                p.as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect()
+            })
+            .collect();
+        let ptrs: Vec<*const u16> = wides.iter().map(|w| w.as_ptr()).collect();
+        let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
+        let mut session: u32 = 0;
+        // SAFETY: `wides` and `ptrs` outlive `RmRegisterResources`; `session` is ended on every
+        // path out of this block; `RmGetList` is called with a null buffer solely for sizing.
+        unsafe {
+            if RmStartSession(&mut session, 0, key.as_mut_ptr()) != ERROR_SUCCESS {
+                return None;
+            }
+            let result = (|| {
+                if RmRegisterResources(
+                    session,
+                    n_files,
+                    ptrs.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null(),
+                ) != ERROR_SUCCESS
+                {
+                    return None;
+                }
+                let mut needed: u32 = 0;
+                let mut count: u32 = 0;
+                let mut reasons: u32 = 0;
+                match RmGetList(
+                    session,
+                    &mut needed,
+                    &mut count,
+                    std::ptr::null_mut(),
+                    &mut reasons,
+                ) {
+                    ERROR_SUCCESS if needed == 0 => Some(false),
+                    ERROR_SUCCESS | ERROR_MORE_DATA => Some(true),
+                    _ => None,
+                }
             })();
             RmEndSession(session);
             result

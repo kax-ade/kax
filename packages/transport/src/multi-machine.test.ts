@@ -194,8 +194,8 @@ describe("MultiMachineTransport", () => {
     expect(transport.connectedMachines()).toEqual(["m-a"]);
     expect(client.sent).toEqual([
       { type: "client.hello", userId: "u-1", name: "User One" },
-      { type: "session.list" },
       { type: "project.list" },
+      { type: "session.list" },
     ]);
 
     transport.removeMachine("m-a");
