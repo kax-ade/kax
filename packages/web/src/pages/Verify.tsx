@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { verifyEmail } from "../api.js";
 import { describeFailure } from "../api-errors.js";
 import { useT } from "../i18n.js";
 
-export function Verify({ navigate }: { navigate: (path: string) => void }): JSX.Element {
+export function Verify({ token, navigate }: { token: string; navigate: (path: string) => void }): JSX.Element {
   const t = useT();
   /*
    * The resolved *text* is held in state, not a key, so it will not re-render into another
@@ -11,23 +11,24 @@ export function Verify({ navigate }: { navigate: (path: string) => void }): JSX.
    * init from `navigator.language` and offers no switcher, so the language cannot change under it.
    * Storing a key and translating at render would be the right shape if that ever stops being true.
    */
-  const [status, setStatus] = useState(() => t("verify.verifying"));
+  const [status, setStatus] = useState(() => t(token ? "verify.verifying" : "verify.missingToken"));
+  const redemption = useRef<ReturnType<typeof verifyEmail>>();
 
   useEffect(() => {
-    const token = new URLSearchParams(location.search).get("token");
-    if (!token) {
-      setStatus(t("verify.missingToken"));
-      return;
-    }
-
-    verifyEmail(token)
-      .then(() => setStatus(t("verify.verified")))
-      // `invalid or expired token` is a 400, and it is the answer to a used link as well as a
-      // stale one -- the sentence has to cover both without claiming to know which.
-      .catch((err: unknown) =>
-        setStatus(describeFailure(t, err, { generic: "verify.failed", badRequest: "verify.invalidToken" })),
-      );
-  }, [t]);
+    if (!token) return;
+    // App keys this page by token. Effect replay can subscribe again to the same redemption.
+    const request = redemption.current ??= verifyEmail(token);
+    let active = true;
+    void request.then(
+      () => {
+        if (active) setStatus(t("verify.verified"));
+      },
+      (err: unknown) => {
+        if (active) setStatus(describeFailure(t, err, { generic: "verify.failed", badRequest: "verify.invalidToken" }));
+      },
+    );
+    return () => { active = false; };
+  }, [t, token]);
 
   return (
     <main className="shell">
