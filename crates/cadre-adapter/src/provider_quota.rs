@@ -30,7 +30,8 @@ fn snapshot(available: bool, windows: Vec<ProviderQuotaWindow>) -> ProviderQuota
     }
 }
 
-pub(crate) fn claude(value: &Value) -> Result<ProviderQuota, String> {
+#[cfg(test)]
+fn claude(value: &Value) -> Result<ProviderQuota, String> {
     if value["rate_limits_available"] == false {
         return Ok(snapshot(false, Vec::new()));
     }
