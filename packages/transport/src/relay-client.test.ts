@@ -231,6 +231,18 @@ describe("RelayTransportClient", () => {
     expect(mint).toHaveBeenCalledTimes(3);
   });
 
+  it("caches a credential with UTF-8 claims in an unpadded base64url payload", async () => {
+    const claims = JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 300, name: "\u96ea" });
+    const payload = b64(new TextEncoder().encode(claims)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const token = `header.${payload}.signature`;
+    const mint = vi.fn().mockResolvedValue(token);
+    const credentials = new RelayCredentials(mint);
+
+    expect(await credentials.get()).toBe(token);
+    expect(await credentials.get()).toBe(token);
+    expect(mint).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["jwt", "opaque"])("uses current shared credentials for grants after a %s credential dial", async (format) => {
     const expires = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 300 }));
     const first = format === "jwt" ? `header.${expires}.first` : "opaque-first";
@@ -294,6 +306,65 @@ describe("RelayTransportClient", () => {
     }
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(peerFactory).not.toHaveBeenCalled();
+  });
+
+  it("releases the socket and peer when the initial grant fetch fails, then permits retry", async () => {
+    let failGrants!: (error: Error) => void;
+    const unavailable = new Promise<never>((_, reject) => { failGrants = reject; });
+    const peerFactory = vi.fn(() => {
+      const peer = makeControllablePeer();
+      return { ...peer, close: vi.fn(peer.close) };
+    });
+    let fetcher: typeof fetch = (async (url: string) => {
+      if (url.endsWith("/keys")) return unavailable;
+      return fetchImpl(url);
+    }) as typeof fetch;
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: (...args) => fetcher(...args),
+      peerFactory,
+      log: () => undefined,
+    });
+    const connecting = client.connect();
+    const rejected = expect(connecting).rejects.toThrow("grant service unavailable");
+    await vi.waitFor(() => expect(peerFactory).toHaveBeenCalledTimes(1));
+
+    failGrants(new Error("grant service unavailable"));
+    await rejected;
+    expect(peerFactory.mock.results[0]!.value.close).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(serverSockets[0]?.connected).toBe(false));
+
+    fetcher = fetchImpl as unknown as typeof fetch;
+    await client.connect();
+    expect(client.send({ type: "session.list" })).toBe(true);
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+    expect(serverSockets).toHaveLength(2);
+  });
+
+  it("settles setup on close even when the socket never acknowledges the join", async () => {
+    const emit = vi.fn();
+    const disconnect = vi.fn();
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      socketFactory: () => ({
+        on: () => undefined,
+        once: (event, handler) => { if (event === "connect") queueMicrotask(handler); },
+        off: () => undefined,
+        emit,
+        connect: () => undefined,
+        disconnect,
+      }),
+    });
+    const rejected = expect(client.connect()).rejects.toThrow("relay connection closed during setup");
+    await vi.waitFor(() => {
+      expect(emit).toHaveBeenCalledWith("room", { type: "machine.join", machineId: MACHINE_ID }, expect.any(Function));
+    });
+
+    await client.close();
+    await rejected;
+    expect(disconnect).toHaveBeenCalledTimes(1);
   });
 
   it("tries ICE again with a new credential after an actual bearer refusal", async () => {
@@ -2372,6 +2443,7 @@ describe("RelayTransportClient parallel grant and relay-key fetch", () => {
     let releaseKeys!: (res: Response) => void;
     const makeFakeSocket = () => {
       const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      const onceHandlers = new Map<(...args: unknown[]) => void, (...args: unknown[]) => void>();
       const emitLocal = (ev: string, ...args: unknown[]) => {
         for (const fn of [...(listeners.get(ev) ?? [])]) fn(...args);
       };
@@ -2383,10 +2455,15 @@ describe("RelayTransportClient parallel grant and relay-key fetch", () => {
         },
         once(ev: string, fn: (...args: unknown[]) => void) {
           const wrapped = (...args: unknown[]) => {
-            listeners.get(ev)?.delete(wrapped);
+            this.off(ev, fn);
             fn(...args);
           };
+          onceHandlers.set(fn, wrapped);
           this.on(ev, wrapped);
+        },
+        off(ev: string, fn: (...args: unknown[]) => void) {
+          listeners.get(ev)?.delete(onceHandlers.get(fn) ?? fn);
+          onceHandlers.delete(fn);
         },
         emit(ev: string, _payload: unknown, ack?: (reply: { ok: boolean }) => void) {
           if (ev === "room" && ack) ack({ ok: true });
