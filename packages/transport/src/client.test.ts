@@ -59,6 +59,46 @@ describe("TransportClient", () => {
     expect(got).toEqual([EVENT]); // no second delivery
   });
 
+  it("ignores events from the socket replaced by a reconnect", async () => {
+    const first = fakeSocket();
+    const second = fakeSocket();
+    const sockets = [first.socket, second.socket];
+    const client = new TransportClient("ws://x", { socketFactory: () => sockets.shift()! });
+    const received: DaemonEventMsg[] = [];
+    const closed: unknown[] = [];
+    client.onEvent((event) => received.push(event));
+    client.onClose((info) => closed.push(info));
+
+    const firstDial = client.connect();
+    first.emit("open", {});
+    await firstDial;
+    first.emit("message", { data: new Blob([JSON.stringify(EVENT)]) });
+
+    const secondDial = client.connect();
+    second.emit("open", {});
+    await secondDial;
+    first.emit("message", { data: JSON.stringify(EVENT) });
+    first.emit("error", {});
+    first.emit("close", {});
+    second.emit("message", { data: JSON.stringify(EVENT) });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(first.isClosed()).toBe(true);
+    expect(received).toEqual([EVENT]);
+    expect(closed).toEqual([]);
+    await client.close();
+  });
+
+  it("rejects an opening connection when it is closed before open", async () => {
+    const fake = fakeSocket();
+    const client = new TransportClient("ws://x", { socketFactory: () => fake.socket });
+    const dial = expect(client.connect()).rejects.toThrow("the daemon connection closed");
+    await client.close();
+    await dial;
+    fake.emit("open", {});
+    expect(fake.sent).toEqual([]);
+  });
+
   it("close() resolves immediately after connect() rejects (Node 22 refused-connection path)", async () => {
     // Simulates Node 22 on Windows: error fires, readyState stays 0 forever,
     // close event never fires. close() must resolve without hanging.
