@@ -48,12 +48,10 @@
 //     `None`, and *everything else* -> `viewer`, including a string the vocabulary does not
 //     contain. `Share.role` is free `text` with no CHECK, so that is reachable rather than
 //     theoretical.
-//  3. **The machine layer widens the scope only when no workspace was named.** An explicit
-//     workspace in the scope wins over the machine's own, so a caller asking "may this user see
-//     this machine *as part of that workspace*" gets that question answered.
-//  4. **A missing row narrows nothing.** An unknown machine, project or workspace falls through
-//     to the remaining layers exactly as `machine?.ownerUserId` reads through a null, and ends at
-//     None.
+//  3. **A live machine belongs to its current workspace.** An explicit workspace must match.
+//     Persisted archives use their historical workspace through ResolveArchive.
+//  4. **A missing live machine grants nothing.** An unknown project can fall through to an
+//     explicit workspace. An archive whose machine is gone can still use its stored workspace.
 //  5. **The sharing switch gates the machine layer, and it is not one of its terms.** A machine
 //     that is not shared resolves to None for everybody but its owner, before the share, the grid
 //     and the membership are read at all. It is a boolean on the machine row rather than a
@@ -281,12 +279,27 @@ type Reader interface {
 
 // Resolve resolves a user's role over a scope. Most-specific-wins; None when no layer grants.
 func Resolve(ctx context.Context, reader Reader, userID string, scope Scope) (string, error) {
+	return resolve(ctx, reader, userID, scope, false)
+}
+
+// ResolveArchive resolves access to a persisted archive. The workspace and machine must come
+// from the stored archive and its producing session. A machine move leaves the archive in the
+// original workspace, where the machine's sharing switch, share and grid still govern access.
+// Any operation on a live machine requires its own Resolve call.
+func ResolveArchive(ctx context.Context, reader Reader, userID, workspaceID, machineID string) (string, error) {
+	return resolve(ctx, reader, userID, Scope{WorkspaceID: workspaceID, MachineID: machineID}, true)
+}
+
+func resolve(ctx context.Context, reader Reader, userID string, scope Scope, archive bool) (string, error) {
 	if scope.MachineID != "" {
 		ownerUserID, machineWorkspaceID, shared, found, err := reader.Machine(ctx, scope.MachineID)
 		if err != nil {
 			return None, err
 		}
 		if found {
+			if !archive && scope.WorkspaceID != "" && scope.WorkspaceID != machineWorkspaceID {
+				return None, nil
+			}
 			// Ownership is checked **first**, and the order is load-bearing. A `denied` share on
 			// the machine's own owner is data corruption -- no route can write one -- but it is
 			// reachable, and resolving it before ownership would lock an owner out of their own
@@ -332,10 +345,9 @@ func Resolve(ctx context.Context, reader Reader, userID string, scope Scope) (st
 			if shareFound {
 				granted = ShareToRole(share)
 			}
-			// Corner 3, unchanged: an explicit workspace in the scope wins over the machine's own.
-			workspaceID := scope.WorkspaceID
-			if workspaceID == "" {
-				workspaceID = machineWorkspaceID
+			workspaceID := machineWorkspaceID
+			if archive && scope.WorkspaceID != "" {
+				workspaceID = scope.WorkspaceID
 			}
 			if workspaceID != "" {
 				workspaceRole, memberFound, err := reader.WorkspaceMember(ctx, workspaceID, userID)
@@ -360,8 +372,9 @@ func Resolve(ctx context.Context, reader Reader, userID string, scope Scope) (st
 			// `RoleScope{MachineID: ...}` in this tree sets that field alone).
 			return granted, nil
 		}
-		// Corner 4 otherwise: an unknown machine narrows nothing, and falls through with the scope
-		// unchanged.
+		if !archive {
+			return None, nil
+		}
 	}
 
 	if scope.ProjectID != "" {

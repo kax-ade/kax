@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/rolelattice"
 )
 
 // The archive control plane's nine HTTP routes, ported from `packages/relay/src/archive/routes.ts`.
@@ -445,7 +446,7 @@ func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, pr
 	}
 	// The row that came back may be an older one naming a different machine than this request did,
 	// and returning it is a metadata read like GET's -- so it passes GET's gate on its own machine.
-	admitted, ok := a.machineAdmits(w, ctx, principal.ID, row.WorkspaceID, row.MachineID, row.SessionID)
+	admitted, ok := a.archiveMachineAdmits(w, ctx, principal.ID, row)
 	if !ok {
 		return
 	}
@@ -469,7 +470,7 @@ func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, pr
 // refusal. The refusal is the same concealing 404 the deny gets.
 //
 // With no live Session, the machine the request names is all there is to check; with neither, the
-// workspace-role fallback machineAdmits documents applies, which the caller has already passed.
+// caller's workspace role remains the only scope to check.
 func (a *ArchiveRoutes) createAdmits(w http.ResponseWriter, ctx context.Context, userID string, input *CreateArchiveInput) bool {
 	session, err := a.deps.Store.FindSession(ctx, input.SessionID)
 	if err != nil && !errors.Is(err, ErrNotFound) {
@@ -483,24 +484,19 @@ func (a *ArchiveRoutes) createAdmits(w http.ResponseWriter, ctx context.Context,
 		}
 		input.MachineID = pointer(session.MachineID)
 	}
+	scope := RoleScope{WorkspaceID: input.WorkspaceID}
 	if input.MachineID != nil {
-		machine, err := a.deps.Store.FindMachine(ctx, *input.MachineID)
-		if errors.Is(err, ErrNotFound) || (err == nil && machine.WorkspaceID != input.WorkspaceID) {
-			// The archive workspace is part of the authorization boundary. Never let a caller
-			// authorize in workspace B and attach a producing machine from workspace A.
+		if *input.MachineID == "" {
 			writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
 			return false
 		}
-		if err != nil {
-			a.storeFailure(w, err, "read the archive's producing machine")
-			return false
-		}
+		scope.MachineID = *input.MachineID
 	}
-	admitted, ok := a.machineAdmits(w, ctx, userID, input.WorkspaceID, input.MachineID, input.SessionID)
+	role, ok := a.resolveRole(w, ctx, userID, scope)
 	if !ok {
 		return false
 	}
-	if !admitted {
+	if !CanRead(role) {
 		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
 		return false
 	}
@@ -640,7 +636,7 @@ func (a *ArchiveRoutes) forkArchive(w http.ResponseWriter, r *http.Request, prin
 	   repeats the gate against its own copy of the roles (see `requestedBy`), so a relay that got
 	   this wrong would still not be the only line.
 	*/
-	targetRole, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{MachineID: target.ID})
+	targetRole, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{MachineID: target.ID, WorkspaceID: archive.WorkspaceID})
 	if !ok {
 		return
 	}
@@ -984,14 +980,12 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 	if !ok {
 		return
 	}
-	// Scope includes the source machine so a user shared onto that machine, but not a member of the
-	// workspace, still resolves a role. They hold valid session key material via a KeyGrant below,
-	// so rejecting them here made that grant unusable.
-	scope := RoleScope{WorkspaceID: row.WorkspaceID, SessionID: sessionID}
-	if row.MachineID != nil {
-		scope.MachineID = *row.MachineID
+	machineID, err := a.producingMachine(ctx, row.MachineID, row.SessionID)
+	if err != nil {
+		a.storeFailure(w, err, "read the archive's producing machine")
+		return
 	}
-	role, ok := a.resolveRole(w, ctx, principal.ID, scope)
+	role, ok := a.resolveArchiveRole(w, ctx, principal.ID, row, machineID)
 	if !ok {
 		return
 	}
@@ -1073,11 +1067,11 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 		// the archive -- which the caller may read -- so those grants are simply not consulted.
 		// No workspace is named: the grant machine need not be in the archive's workspace, and the
 		// lattice widens to the machine's own.
-		admitted, ok := a.machineAdmits(w, ctx, principal.ID, "", &grantMachineID, grantSessionID)
+		role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{MachineID: grantMachineID})
 		if !ok {
 			return
 		}
-		if !admitted {
+		if !CanRead(role) {
 			grantMachineID = ""
 		}
 	}
@@ -1158,7 +1152,15 @@ func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, pri
 	// their USK still needs the org material, and their owner wraps would otherwise crowd it out --
 	// nor on the workspace's *current* recovery mode, since archives written while org-key was
 	// active keep their wraps and break-glass has to keep working after the mode changes.
-	if CanManage(role) {
+	recoveryRole := role
+	if (row.MachineID == nil || *row.MachineID == "") && machineID != "" {
+		// A legacy archive's organization recovery wraps are governed by its workspace.
+		recoveryRole, ok = a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: row.WorkspaceID})
+		if !ok {
+			return
+		}
+	}
+	if CanManage(recoveryRole) {
 		for _, keyID := range keyIDs {
 			wrap, err := a.deps.Archives.FindArchiveKeyWrap(ctx, row.ID, WrapOrg, keyID)
 			if errors.Is(err, ErrNotFound) {
@@ -1515,7 +1517,7 @@ func (a *ArchiveRoutes) relayUnwraps(ctx context.Context, principal auth.Princip
 //
 // It does not replace the routes' own checks. Being admitted by the machine is necessary, not
 // sufficient: the workspace role still decides who may manage, rotate or write, exactly as before.
-// See machineAdmits for the scope, and for archives with no recorded machine.
+// See archiveMachineAdmits for the scope, and for archives with no recorded machine.
 func (a *ArchiveRoutes) findArchive(w http.ResponseWriter, ctx context.Context, principalID, sessionID string) (SessionArchive, bool) {
 	row, err := a.deps.Archives.FindSessionArchive(ctx, sessionID)
 	if errors.Is(err, ErrNotFound) {
@@ -1526,7 +1528,7 @@ func (a *ArchiveRoutes) findArchive(w http.ResponseWriter, ctx context.Context, 
 		a.storeFailure(w, err, "read an archive")
 		return SessionArchive{}, false
 	}
-	admitted, ok := a.machineAdmits(w, ctx, principalID, row.WorkspaceID, row.MachineID, row.SessionID)
+	admitted, ok := a.archiveMachineAdmits(w, ctx, principalID, row)
 	if !ok {
 		return SessionArchive{}, false
 	}
@@ -1559,14 +1561,12 @@ func (a *ArchiveRoutes) producingMachine(ctx context.Context, recorded *string, 
 	return session.MachineID, nil
 }
 
-// machineAdmits reports whether the producing machine's permissions let this user reach its
+// archiveMachineAdmits reports whether the producing machine's permissions let this user reach its
 // archives, answering 500 itself (and `ok == false`) when that could not be read.
 //
-// The predicate is `CanRead(EffectiveRole(...))` over the archive's workspace and that machine,
-// through the resolver every other machine decision uses (internal/rolelattice): the audience PR
-// #1474 addresses machine events to, and the scope readContents and forkArchive already resolved for
-// the source machine. The archive's workspace is named explicitly so the grid is applied to the role
-// the caller holds where the archive lives (lattice corner 3). That scope admits the machine's owner
+// The archive's stored workspace supplies the role used in the machine grid even when the machine
+// moves. Live machine operations resolve against the current workspace instead.
+// Archive access admits the machine's owner
 // first, then honours the sharing switch, then a `denied` share, then the union of a by-name grant
 // and the grid -- so a by-name Read or Write still admits somebody whose role the grid set to `none`.
 //
@@ -1579,25 +1579,34 @@ func (a *ArchiveRoutes) producingMachine(ctx context.Context, recorded *string, 
 //  1. Such rows are legacy. The daemon has recorded `machineId` on every archive since T4 (see
 //     SessionArchive.MachineID), so a NULL here is an archive older than that whose Session row has
 //     also gone.
-//  2. A NULL cannot be used to launder a deny. createArchive applies this same gate to the machine
+//  2. A NULL cannot be used to launder a deny. createArchive checks the machine
 //     the request names, or failing that to the one the live Session names, before it writes a row.
 //  3. Refusing would land on legitimate people: a workspace manager's org-recovery read of an old
 //     archive (`/contents`, Mechanism C) would stop working with no way back.
 //
 // Nothing is sent to a machine for such an archive either: rotateKey emits `session.rotate-key` only
-// when it can name one. A machine that is recorded but no longer exists resolves the same way, by
-// the lattice's corner 4: an unknown machine narrows nothing, so the workspace role answers.
-func (a *ArchiveRoutes) machineAdmits(w http.ResponseWriter, ctx context.Context, userID, workspaceID string, recorded *string, sessionID string) (bool, bool) {
-	machineID, err := a.producingMachine(ctx, recorded, sessionID)
+// when it can locate a writer in the archive's workspace. A deleted machine leaves the archive
+// under its stored workspace's role.
+func (a *ArchiveRoutes) archiveMachineAdmits(w http.ResponseWriter, ctx context.Context, userID string, row SessionArchive) (bool, bool) {
+	machineID, err := a.producingMachine(ctx, row.MachineID, row.SessionID)
 	if err != nil {
 		a.storeFailure(w, err, "read the archive's producing machine")
 		return false, false
 	}
-	role, ok := a.resolveRole(w, ctx, userID, RoleScope{WorkspaceID: workspaceID, SessionID: sessionID, MachineID: machineID})
+	role, ok := a.resolveArchiveRole(w, ctx, userID, row, machineID)
 	if !ok {
 		return false, false
 	}
 	return CanRead(role), true
+}
+
+func (a *ArchiveRoutes) resolveArchiveRole(w http.ResponseWriter, ctx context.Context, userID string, row SessionArchive, machineID string) (Role, bool) {
+	role, err := rolelattice.ResolveArchive(ctx, latticeReader{store: a.deps.Store}, userID, row.WorkspaceID, machineID)
+	if err != nil {
+		a.storeFailure(w, err, "resolve the archive role")
+		return RoleNone, false
+	}
+	return Role(role), true
 }
 
 // findActiveArchive is findArchive plus the two gates the chunk routes share: archiving must be on

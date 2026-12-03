@@ -15,7 +15,7 @@ import (
 // answers every question that suite asks the way it answers them, the two agree on the whole of
 // the behaviour anyone has written down. The rest are the corners *neither* suite covers and
 // that a port is most likely to get wrong -- a share shadowing the machine owner, a share role
-// outside the vocabulary, an explicit workspace beating the machine's own.
+// outside the vocabulary, and a mismatched machine and workspace.
 //
 // The room-path cases (owner joins, stranger denied, workspace viewer admitted, share without a
 // workspace admitted) are asserted over the wire instead, by TypeScript clients driving the
@@ -157,9 +157,7 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 			userID: "u-1", scope: RoleScope{MachineID: "m-1"}, want: RoleMember,
 		},
 		{
-			// An explicit workspace in the scope is not overwritten by the machine's own, so
-			// "may this user see this machine as part of *that* workspace" is answerable.
-			name: "an explicit workspace in the scope beats the machine's own",
+			name: "a machine and workspace must match",
 			fixture: Fixture{
 				Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-machine", Shared: true}},
 				WorkspaceMembers: []FixtureMember{
@@ -167,7 +165,14 @@ func TestEffectiveRoleMatchesTheTypeScriptLattice(t *testing.T) {
 					{WorkspaceID: "ws-asked", UserID: "u-1", Role: RoleViewer},
 				},
 			},
-			userID: "u-1", scope: RoleScope{MachineID: "m-1", WorkspaceID: "ws-asked"}, want: RoleViewer,
+			userID: "u-1", scope: RoleScope{MachineID: "m-1", WorkspaceID: "ws-asked"}, want: RoleNone,
+		},
+		{
+			name: "a missing machine cannot inherit a workspace role",
+			fixture: Fixture{
+				WorkspaceMembers: []FixtureMember{{WorkspaceID: "ws-asked", UserID: "u-1", Role: RoleAdmin}},
+			},
+			userID: "u-1", scope: RoleScope{MachineID: "m-gone", WorkspaceID: "ws-asked"}, want: RoleNone,
 		},
 		{
 			name:    "a machine in no workspace grants nothing to a non-owner",
@@ -327,22 +332,17 @@ func TestTheSharingSwitchGatesTheMachineLayer(t *testing.T) {
 
 // An **explicit workspace in the scope does not route around the switch.**
 //
-// Corner 3 says a named workspace wins over the machine's own, which is a widening of *which*
-// workspace the membership is read from -- not a way to reach a machine the gate has closed. The
-// gate returns before that widening happens, and this is the test that says so: without it, a caller
-// asking "may this user see this machine as part of that workspace" could be answered from the
-// workspace layer with the machine's own switch never consulted.
+// A matching workspace still requires the machine to be shared.
 func TestAnExplicitWorkspaceDoesNotBypassTheSharingSwitch(t *testing.T) {
 	t.Parallel()
 	fixture := Fixture{
 		Machines: []FixtureMachine{{ID: "m-1", OwnerUserID: "u-owner", WorkspaceID: "ws-machine"}},
 		WorkspaceMembers: []FixtureMember{
-			{WorkspaceID: "ws-named", UserID: "u-1", Role: RoleAdmin},
 			{WorkspaceID: "ws-machine", UserID: "u-1", Role: RoleViewer},
 		},
 	}
 	role, err := EffectiveRole(context.Background(), NewFixtureStore(fixture), "u-1",
-		RoleScope{MachineID: "m-1", WorkspaceID: "ws-named"})
+		RoleScope{MachineID: "m-1", WorkspaceID: "ws-machine"})
 	if err != nil {
 		t.Fatalf("EffectiveRole: %v", err)
 	}
