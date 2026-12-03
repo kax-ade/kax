@@ -17,6 +17,7 @@
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use base64::Engine as _;
+use zeroize::Zeroizing;
 
 use crate::{CryptoError, Result};
 
@@ -58,12 +59,44 @@ pub fn b64_encode(bytes: &[u8]) -> String {
 /// TypeScript `try { … } catch { return null }` map the error to `None`.
 pub fn b64_decode(text: &str) -> Result<Vec<u8>> {
     // `atob` strips tab, LF, FF, CR and space anywhere in the input — not just at the ends.
-    let cleaned: String = text
-        .chars()
-        .filter(|c| !matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{0C}'))
-        .collect();
-    ATOB.decode(cleaned.as_bytes())
+    let cleaned: Vec<u8> = base64_bytes(text).collect();
+    ATOB.decode(&cleaned)
         .map_err(|error| CryptoError::Base64(error.to_string()))
+}
+
+fn base64_bytes(text: &str) -> impl Iterator<Item = u8> + '_ {
+    text.bytes()
+        .filter(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
+}
+
+/// Decode into guarded storage so partial bytes are wiped even when decoding fails.
+pub(crate) fn b64_decode_secret(text: &str) -> Result<Zeroizing<Vec<u8>>> {
+    let mut cleaned = Zeroizing::new(Vec::with_capacity(text.len()));
+    cleaned.extend(base64_bytes(text));
+    let mut decoded = Zeroizing::new(vec![0; base64::decoded_len_estimate(cleaned.len())]);
+    let len = ATOB
+        .decode_slice(&*cleaned, &mut decoded)
+        .map_err(|error| {
+            let message = match error {
+                base64::DecodeSliceError::DecodeError(inner) => inner.to_string(),
+                other => other.to_string(),
+            };
+            CryptoError::Base64(message)
+        })?;
+    decoded.truncate(len);
+    Ok(decoded)
+}
+
+pub(crate) fn b64_decode_secret_exact(
+    text: &str,
+    what: &'static str,
+    expected: usize,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let bytes = b64_decode_secret(text)?;
+    if bytes.len() != expected {
+        return Err(CryptoError::bad_length(what, expected, bytes.len()));
+    }
+    Ok(bytes)
 }
 
 /// `utf8ToBytes(text)`. Trivial in Rust; named for symmetry with the TypeScript so a reader
@@ -167,6 +200,17 @@ mod tests {
         // …and still rejects genuine garbage, which is how `verifyDetached("!!!", …)`
         // reaches its `false` instead of a panic.
         assert!(b64_decode("!!!").is_err());
+    }
+
+    #[test]
+    fn guarded_base64_decoding_preserves_the_existing_format() {
+        for input in ["", "AA==", "AA", "+/+/\nAA==", "AB=="] {
+            assert_eq!(
+                b64_decode_secret(input).unwrap().as_slice(),
+                b64_decode(input).unwrap()
+            );
+        }
+        assert!(b64_decode_secret_exact("AA==", "test key", 2).is_err());
     }
 
     #[test]

@@ -46,8 +46,11 @@ use crypto_box::aead::generic_array::GenericArray;
 use crypto_box::aead::AeadInPlace as _;
 use crypto_box::{PublicKey, SalsaBox, SecretKey};
 use rand_core::{OsRng, RngCore as _};
+use zeroize::Zeroizing;
 
-use crate::codec::{b64_decode, b64_decode_exact, b64_encode};
+use crate::codec::{
+    b64_decode, b64_decode_exact, b64_decode_secret, b64_decode_secret_exact, b64_encode,
+};
 use crate::convert::is_low_order;
 use crate::secretbox::{Sealed, KEY_LEN, NONCE_LEN, TAG_LEN};
 use crate::{CryptoError, Result};
@@ -55,17 +58,15 @@ use crate::{CryptoError, Result};
 /// Build the NaCl box for a (recipient public, sender secret) pair.
 fn salsa_box(public_key_b64: &str, secret_key_b64: &str) -> Result<SalsaBox> {
     let public = b64_decode_exact(public_key_b64, "curve public key", KEY_LEN)?;
-    let secret = b64_decode_exact(secret_key_b64, "curve secret key", KEY_LEN)?;
+    let secret = b64_decode_secret_exact(secret_key_b64, "curve secret key", KEY_LEN)?;
     let mut public_bytes = [0u8; KEY_LEN];
     public_bytes.copy_from_slice(&public);
-    let mut secret_bytes = [0u8; KEY_LEN];
-    secret_bytes.copy_from_slice(&secret);
     // `SecretKey::from_bytes` re-clamps. Our input is already clamped by `convert_secret_key`
     // and clamping is idempotent, so this matches tweetnacl, which also clamps inside
     // `crypto_scalarmult`.
     Ok(SalsaBox::new(
         &PublicKey::from(public_bytes),
-        &SecretKey::from(secret_bytes),
+        &SecretKey::from_slice(&secret).expect("32-byte curve secret key"),
     ))
 }
 
@@ -100,10 +101,9 @@ pub fn box_seal_with_nonce(
     nonce: &[u8; NONCE_LEN],
 ) -> Result<Sealed> {
     reject_low_order_recipient(recipient_curve_public_key_b64)?;
-    let message = b64_decode(message_b64)?;
+    let mut buffer = b64_decode_secret(message_b64)?;
     let sealer = salsa_box(recipient_curve_public_key_b64, sender_curve_secret_key_b64)?;
 
-    let mut buffer = message;
     let tag = sealer
         .encrypt_in_place_detached(GenericArray::from_slice(nonce), b"", &mut buffer)
         .map_err(|_| crate::CryptoError::bad_length("message", 0, buffer.len()))?;
@@ -156,7 +156,7 @@ pub fn box_open(
     }
 
     let (tag, body) = framed.split_at(TAG_LEN);
-    let mut buffer = body.to_vec();
+    let mut buffer = Zeroizing::new(body.to_vec());
     opener
         .decrypt_in_place_detached(
             GenericArray::from_slice(&nonce),

@@ -35,8 +35,11 @@
 use crypto_secretbox::aead::generic_array::GenericArray;
 use crypto_secretbox::{AeadInPlace as _, KeyInit as _, XSalsa20Poly1305};
 use rand_core::{OsRng, RngCore as _};
+use zeroize::Zeroizing;
 
-use crate::codec::{b64_decode, b64_decode_exact, b64_encode, bytes_to_utf8};
+use crate::codec::{
+    b64_decode, b64_decode_exact, b64_decode_secret_exact, b64_encode, bytes_to_utf8,
+};
 use crate::Result;
 
 /// Length of the Poly1305 authenticator NaCl prepends to the ciphertext.
@@ -63,9 +66,9 @@ pub struct Sealed {
 /// `generateSymmetricKey()` — 32 bytes from the OS CSPRNG, base64.
 #[must_use]
 pub fn generate_symmetric_key() -> String {
-    let mut key = [0u8; KEY_LEN];
-    OsRng.fill_bytes(&mut key);
-    b64_encode(&key)
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
+    OsRng.fill_bytes(key.as_mut_slice());
+    b64_encode(key.as_slice())
 }
 
 /// Seal arbitrary bytes under `key_b64` with an explicit nonce.
@@ -77,10 +80,10 @@ pub fn secretbox_seal_bytes_with_nonce(
     key_b64: &str,
     nonce: &[u8; NONCE_LEN],
 ) -> Result<Sealed> {
-    let key = b64_decode_exact(key_b64, "secretbox key", KEY_LEN)?;
+    let key = b64_decode_secret_exact(key_b64, "secretbox key", KEY_LEN)?;
     let cipher = XSalsa20Poly1305::new(GenericArray::from_slice(&key));
 
-    let mut buffer = plaintext.to_vec();
+    let mut buffer = Zeroizing::new(plaintext.to_vec());
     let tag = cipher
         .encrypt_in_place_detached(GenericArray::from_slice(nonce), b"", &mut buffer)
         // XSalsa20-Poly1305 encryption is infallible for any in-memory plaintext (the only
@@ -123,7 +126,12 @@ pub fn secretbox_seal(plaintext_utf8: &str, key_b64: &str) -> Result<Sealed> {
 /// (`flipped`, `truncated`, `wrongKey`, flipped nonce) return `null` rather than throwing.
 #[must_use]
 pub fn secretbox_open_bytes(sealed: &Sealed, key_b64: &str) -> Option<Vec<u8>> {
-    let key = b64_decode_exact(key_b64, "secretbox key", KEY_LEN).ok()?;
+    let mut buffer = secretbox_open_buffer(sealed, key_b64)?;
+    Some(std::mem::take(&mut *buffer))
+}
+
+fn secretbox_open_buffer(sealed: &Sealed, key_b64: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let key = b64_decode_secret_exact(key_b64, "secretbox key", KEY_LEN).ok()?;
     let nonce = b64_decode_exact(&sealed.nonce, "nonce", NONCE_LEN).ok()?;
     let framed = b64_decode(&sealed.ciphertext).ok()?;
     if framed.len() < TAG_LEN {
@@ -132,7 +140,7 @@ pub fn secretbox_open_bytes(sealed: &Sealed, key_b64: &str) -> Option<Vec<u8>> {
 
     // Split the NaCl framing back apart: tag first, then ciphertext.
     let (tag, body) = framed.split_at(TAG_LEN);
-    let mut buffer = body.to_vec();
+    let mut buffer = Zeroizing::new(body.to_vec());
     let cipher = XSalsa20Poly1305::new(GenericArray::from_slice(&key));
     cipher
         .decrypt_in_place_detached(
@@ -148,7 +156,7 @@ pub fn secretbox_open_bytes(sealed: &Sealed, key_b64: &str) -> Option<Vec<u8>> {
 /// `secretboxOpen(sealed, keyB64)` — the plaintext as (lossily decoded) UTF-8, or `None`.
 #[must_use]
 pub fn secretbox_open(sealed: &Sealed, key_b64: &str) -> Option<String> {
-    secretbox_open_bytes(sealed, key_b64).map(|bytes| bytes_to_utf8(&bytes))
+    secretbox_open_buffer(sealed, key_b64).map(|bytes| bytes_to_utf8(&bytes))
 }
 
 #[cfg(test)]

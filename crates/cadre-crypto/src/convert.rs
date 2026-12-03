@@ -39,7 +39,7 @@ use sha2::{Digest as _, Sha512};
 use subtle::ConstantTimeEq as _;
 use zeroize::Zeroize as _;
 
-use crate::codec::{b64_decode, b64_encode};
+use crate::codec::{b64_decode, b64_decode_secret, b64_encode};
 use crate::{CryptoError, Result};
 
 /// Is this curve25519 public key incapable of carrying a secret?
@@ -103,7 +103,7 @@ pub fn convert_public_key(ed_public_key_b64: &str) -> Option<String> {
 /// is in `@cadre/crypto` too (issue #100 C2); before that the TypeScript hashed the short array
 /// as though it had been zero-padded and returned a plausible-looking curve secret.
 pub fn convert_secret_key(ed_secret_key_b64: &str) -> Result<String> {
-    let bytes = b64_decode(ed_secret_key_b64)?;
+    let bytes = b64_decode_secret(ed_secret_key_b64)?;
     if bytes.len() < 32 {
         return Err(CryptoError::bad_length("secret key", 32, bytes.len()));
     }
