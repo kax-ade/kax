@@ -1,4 +1,6 @@
 //! Isolated actual WebKit player fixture. Its parent owns a fresh daemon and run.
+// Includes `src/game_preview` directly as a probe binary, so Tauri commands only wired in main.rs are unused here.
+#![allow(dead_code)]
 #[cfg(target_os = "macos")]
 #[path = "game_preview_probe/build_preview.rs"]
 mod build_preview_probe;
@@ -47,7 +49,12 @@ fn main() {
             .map_err(|_| "invalid base64")?;
         let decoder = png::Decoder::new(Cursor::new(bytes));
         let mut reader = decoder.read_info().map_err(|_| "PNG header")?;
-        let mut output = vec![0; reader.output_buffer_size()];
+        let mut output = vec![
+            0;
+            reader
+                .output_buffer_size()
+                .ok_or("PNG buffer size overflow")?
+        ];
         let info = reader.next_frame(&mut output).map_err(|_| "PNG pixels")?;
         let channels = match info.color_type {
             png::ColorType::Rgb => 3,

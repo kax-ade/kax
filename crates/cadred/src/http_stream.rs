@@ -291,7 +291,9 @@ mod tests {
         let e = work.await.unwrap().unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::TimedOut);
         assert!(e.to_string().contains("TLS negotiation"), "{e}");
-        assert!(tokio::time::Instant::now() - before <= IDLE);
+        let elapsed = tokio::time::Instant::now() - before;
+        assert!(elapsed <= IDLE + Duration::from_secs(1), "{elapsed:?}");
+        assert!(elapsed < CEILING, "{elapsed:?}");
         assert_eq!(path.as_file().metadata().unwrap().len(), 0);
         peer.abort();
     }

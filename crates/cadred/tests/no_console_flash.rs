@@ -96,6 +96,30 @@ const ALLOWED: &[(&str, &str)] = &[
         "Godot Play refuses every operation with PLATFORM_UNSUPPORTED before creating a run \
          on non-macOS hosts; these owned process groups only run on macOS",
     ),
+    (
+        "cadred/src/web_preview/hidden_playtest/runner.rs",
+        "the web_preview module is #[cfg(target_os = \"macos\")]; it never compiles or spawns on Windows",
+    ),
+    (
+        "cadred/src/web_preview/hidden_playtest/store.rs",
+        "the web_preview module is #[cfg(target_os = \"macos\")], and the only spawn is /bin/cat in #[cfg(test)]",
+    ),
+    (
+        "cadred/src/web_preview/values_file.rs",
+        "the web_preview module is #[cfg(target_os = \"macos\")], and the only spawn is mkfifo in #[cfg(test)]",
+    ),
+    (
+        "cadred/src/web_preview/pacing.rs",
+        "the web_preview module is #[cfg(target_os = \"macos\")]; it never compiles or spawns on Windows",
+    ),
+    (
+        "cadred/src/build_execution/checks.rs",
+        "build_execution::checks is #[cfg(unix)]; it never compiles or spawns on Windows",
+    ),
+    (
+        "cadre-cli/src/verbs/provider_accounts_verb.rs",
+        "interactive CLI command (`cadre provider-accounts login`) that runs vendor login in the user's terminal",
+    ),
 ];
 
 /// Source roots to scan: shipped crate code only.
