@@ -37,7 +37,7 @@ not, for example Delete is still shown greyed out, you are on a pre-alpha build:
 | **The Claude Desktop mirror may show a live session as ended** | Mirrors of sessions started in Claude Desktop can go quiet or read as ended while the session is still running. | #571 |
 | **A machine cannot be un-enrolled** | A machine enrolled by mistake stays in the roster as `offline`. | `docs/troubleshooting.md` |
 | **On Windows, nothing restarts a crashed daemon** | Task Scheduler starts it at login, but not after a crash. On macOS launchd restarts it, and on Linux systemd does. | `docs/troubleshooting.md` |
-| **UDP-blocked networks fall back to the relay** | TURN over TCP/TLS on port 443 is not enabled yet, so strict networks use the relay's socket. The chip reads **Relay**. It is slower, but it works. | #748, DESIGN.md §13 |
+| **Restricted networks may use the relay** | The hosted relay advertises TURN on `cadre.tc-imba.com:3478` and currently has no advertised TURN-over-TLS endpoint on TCP 443. Self-hosted relays can enable that endpoint. If the client falls back to the relay socket, the transport chip reads **Relay**. | #748, [TURN over TLS setup](../../deploy/README.md#turn-over-tls-on-443) |
 | **The data path cannot be read from the CLI** | Only the desktop app's transport chip shows Direct, P2P or Relay. | `docs/troubleshooting.md` |
 | **Uninstalling does not delete your account** | `cadre uninstall` removes the app, the daemon and (with `--purge`) your keys, but the relay's records of your machine and devices stay until you delete your account yourself: desktop **Settings › Account**, or `/account` on the relay. See [onboarding.md](./onboarding.md#leaving-the-alpha). | #747 |
 
