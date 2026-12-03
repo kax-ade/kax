@@ -157,6 +157,82 @@ func TestAConflictingCreateIsAnsweredWithTheRowThatWonTheSessionID(t *testing.T)
 	}
 }
 
+func TestCreatingAnArchiveWaitsForAWorkspaceMove(t *testing.T) {
+	store, dsn, ctx := newArchiveStore(t, "archive_create_machine_move")
+	dbtest.SeedWorkspace(t, dsn, "ws-2", "Destination")
+
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	move, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = move.Rollback() })
+	var movePID int
+	if err := move.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&movePID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := move.ExecContext(ctx,
+		`UPDATE public."Machine" SET "workspaceId" = 'ws-2' WHERE "id" = 'm-1'`); err != nil {
+		t.Fatal(err)
+	}
+
+	createCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	created := make(chan error, 1)
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		_ = move.Rollback()
+		<-done
+	})
+	go func() {
+		defer close(done)
+		_, err := store.CreateSessionArchive(createCtx, CreateArchiveInput{
+			SessionID: "s-1", WorkspaceID: "ws-1", OwnerUserID: "u-owner",
+			MachineID: pointer("m-1"), Vendor: VendorClaude,
+		})
+		created <- err
+	}()
+
+	// The archive insert must wait for the move and then check the resulting workspace.
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var waiting bool
+		if err := conn.QueryRowContext(createCtx,
+			`SELECT EXISTS (
+			    SELECT 1 FROM pg_stat_activity
+			    WHERE datname = current_database() AND wait_event_type = 'Lock'
+			      AND $1 = ANY(pg_blocking_pids(pid))
+			      AND query LIKE '%INSERT INTO public."SessionArchive"%'
+			)`, movePID).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-created:
+			t.Fatalf("archive creation completed before the machine move committed: %v", err)
+		case <-ticker.C:
+		case <-createCtx.Done():
+			t.Fatal(createCtx.Err())
+		}
+	}
+	if err := move.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-created; !errors.Is(err, ErrNotFound) {
+		t.Fatalf("creation with the previous workspace: got %v, want not found", err)
+	}
+	if _, err := store.FindSessionArchive(ctx, "s-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("archive was written during the move: %v", err)
+	}
+}
+
 // The chunk slot's rules: a stale epoch is refused **and writes nothing**, an abandoned slot is
 // re-stamped, and a confirmed one is immutable.
 func TestTheChunkSlotComparesTheEpochBeforeItWrites(t *testing.T) {
