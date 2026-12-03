@@ -685,9 +685,17 @@ func loadArchiveConfig(read func(string) string, fail func(string, ...any)) *Arc
 			strings.Join(missing, ", "), EnvS3AccessKey, EnvS3Secret, EnvS3Bucket)
 		return nil
 	}
-	if endpoint != "" && !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
-		fail("%s must be an http:// or https:// URL (value omitted)", EnvS3Endpoint)
-		return nil
+	if endpoint != "" {
+		parsed, err := url.Parse(endpoint)
+		// URL parse errors can include the original value, including user information.
+		if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			fail("%s must be an HTTP or HTTPS URL with a host (value omitted)", EnvS3Endpoint)
+			return nil
+		}
+		if parsed.User != nil {
+			fail("%s must not include URL credentials (value omitted)", EnvS3Endpoint)
+			return nil
+		}
 	}
 
 	region := read(EnvS3Region)
