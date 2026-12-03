@@ -795,9 +795,55 @@ process.stdin.on("data", (chunk) => {
         supervisor.state.last_used_ms.store(0, Ordering::SeqCst);
         assert!(supervisor.stop_if_idle().await);
     }
+    /// A minimal stand-in service that writes frames with raw `fs.writeSync(1, ...)` and closes fd
+    /// 1 directly with `fs.closeSync(1)`, never touching `process.stdout`. Accessing `process.stdout`
+    /// lazily initializes libuv's stdio pipe handle, which prevents closing the OS stdout pipe handle
+    /// on Windows while the process stays alive.
+    struct CloseStdoutLauncher;
+
+    impl Launcher for CloseStdoutLauncher {
+        fn spawn(&self) -> std::io::Result<Child> {
+            const CLOSE_STDOUT_SERVICE: &str = r#"
+const fs = require("node:fs");
+const writeAll = (buf) => {
+  let offset = 0;
+  while (offset < buf.length) offset += fs.writeSync(1, buf, offset, buf.length - offset);
+};
+const frameOf = (head) => {
+  const json = Buffer.from(JSON.stringify(head));
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(json.length, 0);
+  header.writeUInt32BE(0, 4);
+  return Buffer.concat([header, json]);
+};
+let buf = Buffer.alloc(0);
+process.stdin.on("data", (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  if (buf.length < 8) return;
+  const j = buf.readUInt32BE(0), b = buf.readUInt32BE(4);
+  if (buf.length < 8 + j + b) return;
+  const req = JSON.parse(buf.subarray(8, 8 + j).toString());
+  buf = buf.subarray(8 + j + b);
+  writeAll(frameOf({ activity: { version: 1, sequence: 1, busy: true } }));
+  writeAll(frameOf({ id: req.id, ok: { value: { op: req.op } } }));
+  setTimeout(() => fs.closeSync(1), 100);
+  setInterval(() => {}, 1000);
+});
+"#;
+            cadre_process::tokio_command(test_node())
+                .arg("-e")
+                .arg(CLOSE_STDOUT_SERVICE)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .kill_on_drop(true)
+                .spawn()
+        }
+    }
+
     #[tokio::test]
     async fn closing_stdout_cannot_leave_an_unobserved_child_running() {
-        let supervisor = echo_supervisor();
+        let supervisor = Arc::new(Supervisor::new(Arc::new(CloseStdoutLauncher)));
         activity_call(&supervisor, "activity-close-output").await;
         wait_inactive(&supervisor).await;
         let until = Instant::now() + std::time::Duration::from_secs(2);
