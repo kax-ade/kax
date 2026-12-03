@@ -205,7 +205,7 @@ func (f *routesFixture) seed(t *testing.T, id, version, name, description, platf
 	if !withIcon {
 		kept := entries[:0]
 		for _, entry := range entries {
-			if entry.name != "icon.svg" {
+			if entry.name != "icon.png" {
 				kept = append(kept, entry)
 			}
 		}
@@ -549,7 +549,7 @@ func TestRoutesIconRedirectsToTheLatestVersionsIconOr404s(t *testing.T) {
 	if got.status != http.StatusFound {
 		t.Fatalf("the icon route answered %d, want 302: %s", got.status, got.text())
 	}
-	if !strings.Contains(got.headers.Get("Location"), "plugins/acme.widgets/1.0.0/icon.svg") {
+	if !strings.Contains(got.headers.Get("Location"), "plugins/acme.widgets/1.0.0/icon.png") {
 		t.Errorf("the icon redirect points at %q", got.headers.Get("Location"))
 	}
 

@@ -256,6 +256,7 @@ impl ProviderAccounts {
     }
 
     /// The account is the immutable launch decision, never whichever default is selected now.
+    #[allow(dead_code)] // exercised by provider_accounts quota tests pending live daemon wiring
     pub(crate) fn record_quota(
         &self,
         launch: &AccountLaunch,

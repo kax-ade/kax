@@ -312,16 +312,16 @@ impl Builder<'_> {
         let existing = self.read_asset(touch::SCRIPT, 128 * 1024)?;
         let patch = touch::prepare(&layout, words.as_deref(), &html, entry, existing.as_deref())?;
         if let Some(asset) = self.assets.get_mut(entry) {
-            replace_asset(&self.root, asset, &patch.html)?;
+            replace_asset(self.root, asset, &patch.html)?;
         }
         if let Some(asset) = self.assets.get_mut(touch::SCRIPT) {
-            replace_asset(&self.root, asset, &patch.script)?;
+            replace_asset(self.root, asset, &patch.script)?;
         } else {
             if self.assets.len() >= MAX_FILES {
                 return Err(invalid("Touch runtime exceeds the 4096-file limit"));
             }
             let slot = self.assets.len().to_string();
-            write_new_asset(&self.root, &slot, &patch.script)?;
+            write_new_asset(self.root, &slot, &patch.script)?;
             self.assets.insert(
                 touch::SCRIPT.into(),
                 Asset {

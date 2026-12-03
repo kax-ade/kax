@@ -161,6 +161,8 @@ async fn authenticate_socket(
 ) -> Option<WebSocketStream<TcpStream>> {
     stream.set_nodelay(true).ok()?;
     let policy = cadre_transport::OriginPolicy::default();
+    #[allow(clippy::result_large_err)]
+    // tokio-tungstenite's Callback trait fixes the Err type to ErrorResponse
     let check = |request: &Request, response: Response| {
         let mut origins = request.headers().get_all(header::ORIGIN).iter();
         let allowed = match (origins.next(), origins.next()) {

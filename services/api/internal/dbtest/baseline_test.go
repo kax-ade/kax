@@ -229,6 +229,14 @@ var indexesAddedAfterBaseline = map[string]string{
 	// conversation it points at.
 	"Session.Session_id_machineId_key": "migration 00009; the referenced pair for Mention's " +
 		"composite foreign key",
+	// Migration 00024 (#1769): non-unique hot-path indexes for account erasure, suspension, and
+	// grant lookups. None constrains data.
+	"AuthKey.AuthKey_createdByUserId_idx":            "migration 00024; hot-path index for account erasure and key lookups (#1769)",
+	"DeviceAuthRequest.DeviceAuthRequest_userId_idx": "migration 00024; hot-path index for device-auth lookups (#1769)",
+	"KeyGrant.KeyGrant_granteeDeviceId_idx":          "migration 00024; hot-path index for grantee device lookups (#1769)",
+	"KeyGrant.KeyGrant_granteeUserId_idx":            "migration 00024; hot-path index for grantee user lookups (#1769)",
+	"Machine.Machine_ownerUserId_idx":                "migration 00024; hot-path index for owner machine lookups (#1769)",
+	"RefreshToken.RefreshToken_deviceId_idx":         "migration 00024; hot-path index for device token revocation (#1769)",
 }
 
 // prismaReferencePath is the frozen dump, relative to this package's directory (which is the

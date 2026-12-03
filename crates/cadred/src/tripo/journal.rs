@@ -470,6 +470,7 @@ impl Journal {
         self.directory()?;
         self.publish(&format!("{}.glb", job.id), bytes)
     }
+    #[allow(dead_code)] // read by tripo::coins::Router::coin_gate (exercised in tripo::tests)
     pub fn exception(&self, id: &str) -> Result<CoinReceipt> {
         self.with(
             |data| {

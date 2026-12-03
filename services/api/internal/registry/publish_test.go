@@ -302,6 +302,8 @@ func reorderTopLevel(t *testing.T, raw []byte) []byte {
 	return out.Bytes()
 }
 
+var testIconPNG = []byte("\x89PNG\r\n\x1a\nfake")
+
 // packageFiles is a well-formed package: the manifest, the four documents it names, and an icon.
 func packageFiles(t *testing.T, manifest []byte) []archiveEntry {
 	t.Helper()
@@ -311,7 +313,7 @@ func packageFiles(t *testing.T, manifest []byte) []archiveEntry {
 		{name: serviceEntry, body: []byte("export const greet = () => \"hi\";\n")},
 		{name: sectionEntry, body: []byte("<!doctype html><title>section</title>")},
 		{name: viewEntry, body: []byte("<!doctype html><title>view</title>")},
-		{name: "icon.svg", body: []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)},
+		{name: "icon.png", body: testIconPNG},
 	}
 }
 
@@ -443,7 +445,7 @@ func archiveKey(platform string) string {
 	return fmt.Sprintf("plugins/%s/%s/%s.tgz", testPluginID, testVersion, platform)
 }
 
-const iconKey = "plugins/" + testPluginID + "/" + testVersion + "/icon.svg"
+const iconKey = "plugins/" + testPluginID + "/" + testVersion + "/icon.png"
 
 // ---------------------------------------------------------------------------------------------
 // The happy paths
@@ -482,14 +484,14 @@ func TestPublishStoresATarGzArchiveItsIconAndItsRow(t *testing.T) {
 	// The icon is stored beside it and recorded on the version, which is the whole point of the
 	// two columns migration 00002 adds: without them `GET /plugins/{id}/icon` cannot find it.
 	icon := fixture.objects.object(t, iconKey)
-	if !bytes.Equal(icon.body, []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)) {
-		t.Errorf("the stored icon is not the archive's icon.svg")
+	if !bytes.Equal(icon.body, testIconPNG) {
+		t.Errorf("the stored icon is not the archive's icon.png")
 	}
-	if icon.contentType != "image/svg+xml" {
-		t.Errorf("icon content type %q, want image/svg+xml", icon.contentType)
+	if icon.contentType != "image/png" {
+		t.Errorf("icon content type %q, want image/png", icon.contentType)
 	}
-	if result.Version.IconObjectKey != iconKey || result.Version.IconMediaType != "image/svg+xml" {
-		t.Errorf("the version records icon %q/%q, want %q/image/svg+xml",
+	if result.Version.IconObjectKey != iconKey || result.Version.IconMediaType != "image/png" {
+		t.Errorf("the version records icon %q/%q, want %q/image/png",
 			result.Version.IconObjectKey, result.Version.IconMediaType, iconKey)
 	}
 
@@ -557,7 +559,7 @@ func TestPublishStoresAZipArchive(t *testing.T) {
 func TestPublishStoresNoIconWhenTheArchiveHasNone(t *testing.T) {
 	fixture := openPublish(t, "publish_no_icon")
 	manifest := manifestJSON(t, manifestFields())
-	files := withoutEntries(t, packageFiles(t, manifest), "icon.svg")
+	files := withoutEntries(t, packageFiles(t, manifest), "icon.png")
 	archive := tarGz(t, files)
 
 	result, err := fixture.publish(archive, "any")
@@ -581,14 +583,14 @@ func TestPublishStoresNoIconWhenTheArchiveHasNone(t *testing.T) {
 	}
 }
 
-// icon.png is stored under its own key and media type; icon.svg wins when both are present, which
-// is the order `packages.rs::discovered_icon_file` probes in.
-func TestPublishPrefersTheSvgIconAndRecordsAPngOne(t *testing.T) {
+// icon.png is stored under its own key and media type; SVG icons are refused because the
+// registry's public object redirect cannot guarantee a restrictive CSP across S3 endpoints.
+func TestPublishRecordsAPngIconAndRefusesSvgIcons(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\nfake")
 
 	fixture := openPublish(t, "publish_icon_png")
 	manifest := manifestJSON(t, manifestFields())
-	files := append(withoutEntries(t, packageFiles(t, manifest), "icon.svg"), archiveEntry{name: "icon.png", body: png})
+	files := append(withoutEntries(t, packageFiles(t, manifest), "icon.png"), archiveEntry{name: "icon.png", body: png})
 	result, err := fixture.publish(tarGz(t, files), "any")
 	if err != nil {
 		t.Fatalf("Publish: %v", err)
@@ -602,14 +604,14 @@ func TestPublishPrefersTheSvgIconAndRecordsAPngOne(t *testing.T) {
 		t.Errorf("the stored icon is not the archive's icon.png")
 	}
 
-	both := openPublish(t, "publish_icon_both")
-	files = append(packageFiles(t, manifest), archiveEntry{name: "icon.png", body: png})
-	result, err = both.publish(tarGz(t, files), "any")
-	if err != nil {
-		t.Fatalf("Publish: %v", err)
+	both := openPublish(t, "publish_icon_svg_refused")
+	svgFiles := append(packageFiles(t, manifest), archiveEntry{name: "icon.svg", body: []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)})
+	_, err = both.publish(tarGz(t, svgFiles), "any")
+	if !errors.Is(err, ErrArchiveRefused) {
+		t.Fatalf("publishing an archive with icon.svg returned %v, want ErrArchiveRefused", err)
 	}
-	if result.Version.IconObjectKey != iconKey {
-		t.Errorf("with both icons the version records %q, want the svg", result.Version.IconObjectKey)
+	if !strings.Contains(err.Error(), "SVG icons are not accepted") {
+		t.Errorf("error = %q, want it to explain why SVG icons are refused", err.Error())
 	}
 }
 

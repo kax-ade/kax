@@ -1,6 +1,7 @@
 //! The machine doing the work owns the sleep assertion, including when every UI disconnects.
 //! A small dedicated thread samples the authoritative lifecycle once a second. OS acquisition
 //! never runs on an adapter callback, under the manager lock, or on a Tokio executor thread.
+#![allow(dead_code)] // keep-awake monitor pending daemon startup wiring; unit-tested directly
 
 use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
