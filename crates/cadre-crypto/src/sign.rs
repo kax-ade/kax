@@ -25,8 +25,9 @@
 use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
 use rand_core::{OsRng, RngCore as _};
 use subtle::ConstantTimeEq as _;
+use zeroize::Zeroizing;
 
-use crate::codec::{b64_decode, b64_decode_exact, b64_encode};
+use crate::codec::{b64_decode, b64_decode_exact, b64_decode_secret_exact, b64_encode};
 use crate::{CryptoError, Result};
 
 /// A signing key pair in the exact base64 shapes the TypeScript persists.
@@ -60,20 +61,20 @@ pub fn signing_key_pair_from_seed(seed: &[u8; 32]) -> SigningKeyPairB64 {
     // `to_keypair_bytes()` is `seed ‖ publicKey` — the same layout tweetnacl produces. Spelled
     // out rather than concatenated by hand so that a dalek change to the layout would be a
     // compile/vector failure instead of a silent one.
-    let keypair = signing.to_keypair_bytes();
+    let keypair = Zeroizing::new(signing.to_keypair_bytes());
     debug_assert_eq!(&keypair[..32], seed.as_slice());
     debug_assert_eq!(&keypair[32..], verifying.as_bytes().as_slice());
     SigningKeyPairB64 {
         public_key: b64_encode(verifying.as_bytes()),
-        secret_key: b64_encode(&keypair),
+        secret_key: b64_encode(keypair.as_slice()),
     }
 }
 
 /// `generateSigningKeyPair()` — 32 fresh bytes of seed from the OS CSPRNG.
 #[must_use]
 pub fn generate_signing_key_pair() -> SigningKeyPairB64 {
-    let mut seed = [0u8; 32];
-    OsRng.fill_bytes(&mut seed);
+    let mut seed = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(seed.as_mut_slice());
     signing_key_pair_from_seed(&seed)
 }
 
@@ -85,15 +86,9 @@ pub fn generate_signing_key_pair() -> SigningKeyPairB64 {
 /// key. dalek recomputes the public key and would produce a *different* (valid-under-the-real-
 /// key) signature. Rather than pick a bug-compatible behaviour for a corrupt input, refuse it.
 fn signing_key_from_64(secret_key_b64: &str) -> Result<SigningKey> {
-    let bytes = b64_decode(secret_key_b64)?;
-    // tweetnacl throws "bad secret key size" for anything but 64; the golden vectors assert
-    // that a bare 32-byte seed is rejected here, so this length check is load-bearing.
-    if bytes.len() != 64 {
-        return Err(CryptoError::bad_length("secret key", 64, bytes.len()));
-    }
-    let mut seed = [0u8; 32];
-    seed.copy_from_slice(&bytes[..32]);
-    let signing = SigningKey::from_bytes(&seed);
+    let bytes = b64_decode_secret_exact(secret_key_b64, "secret key", 64)?;
+    let seed = bytes[..32].try_into().expect("32-byte seed");
+    let signing = SigningKey::from_bytes(seed);
     // Constant-time, even though both operands are public (the trailing half of the key *is* the
     // public key, and it is derivable from the seed anyway). The reason is not this comparison's
     // own leak but the habit: a `!=` on key material is indistinguishable at a glance from one

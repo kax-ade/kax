@@ -52,8 +52,11 @@
 //! transcription is *checked* rather than trusted.
 
 use rand_core::{OsRng, RngCore};
+use zeroize::Zeroizing;
 
-use crate::codec::{b64_decode, b64_encode};
+#[cfg(test)]
+use crate::codec::b64_decode;
+use crate::codec::{b64_decode_secret, b64_encode};
 use crate::{CryptoError, Result};
 
 /// `LOG_TABLE[x]` = logarithm of `x` base 0xe5.
@@ -213,7 +216,7 @@ pub fn split_shares_with_rng(
     total: usize,
     rng: &mut impl RngCore,
 ) -> Result<Vec<String>> {
-    let secret = b64_decode(secret_b64)?;
+    let secret = b64_decode_secret(secret_b64)?;
     if secret.is_empty() {
         return Err(CryptoError::Shamir("secret cannot be empty"));
     }
@@ -233,18 +236,18 @@ pub fn split_shares_with_rng(
 
     let x_coordinates = new_coordinates(rng);
     // Each share is `secret.len()` evaluations followed by its x coordinate.
-    let mut shares: Vec<Vec<u8>> = (0..total)
+    let mut shares: Vec<_> = (0..total)
         .map(|i| {
-            let mut share = vec![0u8; secret.len() + 1];
+            let mut share = Zeroizing::new(vec![0u8; secret.len() + 1]);
             share[secret.len()] = x_coordinates[i];
             share
         })
         .collect();
 
     let degree = threshold - 1;
+    let mut coefficients = Zeroizing::new(vec![0u8; degree + 1]);
     for (byte_index, byte) in secret.iter().enumerate() {
         // A fresh random polynomial per secret byte, with the byte as the constant term.
-        let mut coefficients = vec![0u8; degree + 1];
         coefficients[0] = *byte;
         rng.fill_bytes(&mut coefficients[1..]);
         for (share_index, share) in shares.iter_mut().enumerate() {
@@ -273,9 +276,9 @@ pub fn combine_shares(share_bytes_b64: &[String]) -> Result<String> {
             "shares must have at least 2 and at most 255 elements",
         ));
     }
-    let shares: Vec<Vec<u8>> = share_bytes_b64
+    let shares: Vec<_> = share_bytes_b64
         .iter()
-        .map(|share| b64_decode(share))
+        .map(|share| b64_decode_secret(share))
         .collect::<Result<_>>()?;
 
     let share_length = shares[0].len();
@@ -302,8 +305,8 @@ pub fn combine_shares(share_bytes_b64: &[String]) -> Result<String> {
     }
 
     let secret_length = share_length - 1;
-    let mut secret = Vec::with_capacity(secret_length);
-    let mut y_samples = vec![0u8; shares.len()];
+    let mut secret = Zeroizing::new(Vec::with_capacity(secret_length));
+    let mut y_samples = Zeroizing::new(vec![0u8; shares.len()]);
     for i in 0..secret_length {
         for (j, share) in shares.iter().enumerate() {
             y_samples[j] = share[i];
