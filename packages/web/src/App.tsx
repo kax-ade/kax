@@ -55,10 +55,10 @@ function subscribePath(update: () => void): () => void {
  return () => { window.removeEventListener("popstate", update); window.removeEventListener(NAVIGATE_EVENT, update); };
 }
 
-function usePathname(): string {
+function useLocation(): URL {
  // Re-check after subscribing: /device can navigate from its mount effect,
  // before the router's subscription exists on a direct browser entry.
- return useSyncExternalStore(subscribePath, () => location.pathname);
+ return new URL(useSyncExternalStore(subscribePath, () => location.href));
 }
 
 function Welcome(): JSX.Element {
@@ -93,7 +93,7 @@ function AccountPage(): JSX.Element {
 }
 
 export function App(): JSX.Element {
-  const pathname = usePathname();
+  const { pathname, searchParams } = useLocation();
   let page: JSX.Element;
 
   switch (pathname) {
@@ -106,15 +106,19 @@ export function App(): JSX.Element {
     case "/register":
       page = <LoginPolicy navigate={navigate}><Register navigate={navigate} /></LoginPolicy>;
       break;
-    case "/verify":
-      page = <LoginPolicy navigate={navigate}><Verify navigate={navigate} /></LoginPolicy>;
+    case "/verify": {
+      const token = searchParams.get("token") ?? "";
+      page = <LoginPolicy navigate={navigate}><Verify key={token} token={token} navigate={navigate} /></LoginPolicy>;
       break;
+    }
     case "/reclaim":
       page = <LoginPolicy navigate={navigate}><Reclaim navigate={navigate} /></LoginPolicy>;
       break;
-    case "/device":
-      page = <Device navigate={navigate} />;
+    case "/device": {
+      const userCode = searchParams.get("user_code") ?? "";
+      page = <Device key={userCode} userCode={userCode} navigate={navigate} />;
       break;
+    }
     case "/account":
       page = <AccountPage />;
       break;
