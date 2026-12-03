@@ -45,11 +45,11 @@ describe("probeRelay", () => {
     expect(calls).toEqual(["https://relay.example.com/version"]);
   });
 
-  it("assumes https when no scheme is typed", async () => {
+  it.each(["relay.example.com", "relay.example.com:9443", "localhost:9443", "[::1]:9443"])("assumes https for a bare address (%s)", async (address) => {
     const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
-    const result = await probeRelay("relay.example.com", { fetchImpl: fetch, clientVersion: "0.1.0" });
-    expect(calls).toEqual(["https://relay.example.com/version"]);
-    expect(result).toMatchObject({ kind: "ok", url: "https://relay.example.com" });
+    const result = await probeRelay(address, { fetchImpl: fetch, clientVersion: "0.1.0" });
+    expect(calls).toEqual([`https://${address}/version`]);
+    expect(result).toMatchObject({ kind: "ok", url: `https://${address}` });
   });
 
   it("reports an unreachable host separately from a wrong one", async () => {
@@ -165,10 +165,11 @@ describe("probeRelay", () => {
       expect(calls).toEqual([]);
     });
 
-    it("refuses a non-http scheme", async () => {
-      const { fetch } = stubFetch(() => ({ body: cadreBody }));
-      const result = await probeRelay("file:///etc/passwd", { fetchImpl: fetch, clientVersion: "0.1.0" });
+    it.each(["file:///etc/passwd", "mailto:user@example.test", "javascript:alert(1)"])("refuses a non-http scheme (%s)", async (address) => {
+      const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
+      const result = await probeRelay(address, { fetchImpl: fetch, clientVersion: "0.1.0" });
       expect(result.kind).toBe("malformed");
+      expect(calls).toEqual([]);
     });
 
     it("refuses an empty address", async () => {
