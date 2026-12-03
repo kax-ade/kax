@@ -1054,6 +1054,11 @@ impl<T: TokenSource> Driver<T> {
 
     /// Re-establish room membership, then serve until the connection ends.
     async fn serve(&mut self, connection: &mut Connection, attempt: u32) -> SessionEnd {
+        let end = self.serve_until_end(connection, attempt).await;
+        self.refine(connection, end).await
+    }
+
+    async fn serve_until_end(&mut self, connection: &mut Connection, attempt: u32) -> SessionEnd {
         let mut pending: HashMap<String, PendingRoom> = HashMap::new();
 
         // The membership replay. Empty on the first connection, which is why this is one code
@@ -1154,7 +1159,7 @@ impl<T: TokenSource> Driver<T> {
         for (_, room) in pending.drain() {
             let _ = room.reply.send(Err(RelayError::Disconnected));
         }
-        self.refine(connection, end).await
+        end
     }
 
     /// Read out what the relay already said before calling a lost connection a transport fault.
