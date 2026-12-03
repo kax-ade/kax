@@ -174,7 +174,8 @@ var (
 )
 
 type accountWriteHandlers struct {
-	routes *AccountRoutes
+	routes   *AccountRoutes
+	reclaims *ReclaimWorkers
 	// log is routes.Logger, or a discard handler when that is nil -- normalised once here, as
 	// every other optional logger in this service is, so no call site needs a nil check.
 	log *slog.Logger
@@ -194,7 +195,11 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	handlers := &accountWriteHandlers{routes: routes, log: logger}
+	reclaims := routes.Reclaims
+	if reclaims == nil {
+		reclaims = &ReclaimWorkers{}
+	}
+	handlers := &accountWriteHandlers{routes: routes, log: logger, reclaims: reclaims}
 	guarded := func(pattern string, handler http.HandlerFunc) {
 		mux.Handle(pattern, routes.Verifier.RequireUser(handler))
 	}

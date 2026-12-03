@@ -290,6 +290,7 @@ func (t *SMTPTransport) Send(ctx context.Context, message Message) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	}
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
 
 	client, err := smtp.NewClient(conn, t.host)
 	if err != nil {
