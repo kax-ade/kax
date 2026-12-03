@@ -2,18 +2,18 @@ name: Packaged smoke
 
 # Install the builds users actually download, on all three platforms, and prove they start (#754).
 #
-# `release.yml` lives in the public `AlayaGear/gear-cadre-releases` repository and publishes a
+# `release.yml` lives in `DASHUIBOJI/gear-cadre-releases` and publishes a
 # `.dmg`, an `.AppImage` and an NSIS `-setup.exe`. Nothing launched any of them after the build:
 # `installer.yml` here builds its own Windows installer on dispatch, which says nothing about the
-# artefact the releases repository published. This workflow downloads the published assets -
-# public URLs, no credential - installs each on a clean GitHub-hosted image, and runs
+# artefact the releases repository published. This workflow downloads the published assets using
+# a token scoped to the private release repository, installs each on a clean hosted image, and runs
 # `scripts/smoke-packaged.mjs`: the app starts, it starts its own daemon through the bundled
 # sidecar, and that daemon answers `daemon.info` through the bundled CLI.
 #
 # ## "After each release build", from this side of the repository boundary
 #
 # The tight version is a last job in `release.yml` that dispatches this workflow. That needs a
-# token able to dispatch workflows in this private repository stored in the *public* one's
+# token able to dispatch workflows in this repository stored in the release repository's
 # secrets, which is an owner decision (#754 records it) and not something this file can make. So
 # until then:
 #
@@ -37,7 +37,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag in AlayaGear/gear-cadre-releases to smoke (e.g. v0.2.15)'
+        description: 'Release tag in DASHUIBOJI/gear-cadre-releases to smoke (e.g. v0.2.15)'
         required: false
         default: latest
 
@@ -49,7 +49,7 @@ permissions:
   contents: read
 
 env:
-  RELEASES_REPO: AlayaGear/gear-cadre-releases
+  RELEASES_REPO: DASHUIBOJI/gear-cadre-releases
 
 jobs:
   pick:
@@ -60,13 +60,13 @@ jobs:
       tag: ${{ steps.pick.outputs.tag }}
       run: ${{ steps.pick.outputs.run }}
     steps:
-      # `github-script` rather than `gh`: the self-hosted fleet has no `gh`. The releases
-      # repository is public, so the job's own token reads it.
+      # The job's token cannot read releases in the other private repository.
       - id: pick
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           INPUT_TAG: ${{ inputs.tag }}
         with:
+          github-token: ${{ secrets.RELEASES_REPO_TOKEN }}
           script: |
             const [owner, repo] = process.env.RELEASES_REPO.split('/');
             const wanted = process.env.INPUT_TAG || 'latest';
@@ -96,23 +96,20 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      # **No GitHub-hosted runners in this project**: the self-hosted Mac and Linux machines, and
-      # Windows only once a self-hosted Windows runner exists (repository variable
-      # `SELF_HOSTED_WINDOWS` = `true`) — until then that row is not in the matrix at all.
       matrix:
-        include: ${{ fromJSON(vars.SELF_HOSTED_WINDOWS == 'true' && '[{"os":"macos-arm64","runner":["self-hosted","macOS","ARM64","build"]},{"os":"linux-x64","runner":["self-hosted","Linux","X64","build"]},{"os":"windows-x64","runner":["self-hosted","Windows","X64","build"]}]' || '[{"os":"macos-arm64","runner":["self-hosted","macOS","ARM64","build"]},{"os":"linux-x64","runner":["self-hosted","Linux","X64","build"]}]') }}
+        include:
+          - { os: macos-arm64, runner: macos-15 }
+          - { os: linux-x64, runner: ubuntu-24.04 }
+          - { os: windows-x64, runner: windows-2025 }
     defaults:
       run:
         shell: bash
     steps:
-      # Self-hosted, so the workspace may hold a sparse checkout an earlier job left: see `ci.yml`.
+      # The shared-state checker treats a dynamic runner label as potentially self-hosted.
       - name: Undo a sparse checkout an earlier job left in this workspace
         working-directory: ${{ github.workspace }}
-        shell: bash
         run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
 
-      # A full checkout, not a sparse one: a sparse checkout left on a self-hosted runner's workspace
-      # breaks the next job there (`scripts/check-workflow-shared-state.mjs`).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -123,6 +120,7 @@ jobs:
         env:
           TAG: ${{ needs.pick.outputs.tag }}
           OS: ${{ matrix.os }}
+          RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
         run: |
           set -euo pipefail
           case "$OS" in
@@ -131,13 +129,18 @@ jobs:
             linux-x64)   pattern='_amd64\.AppImage$' ;;
           esac
           api="https://api.github.com/repos/$RELEASES_REPO/releases/tags/$TAG"
-          url=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" "$api" \
-            | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const r=JSON.parse(s);const a=r.assets.find(a=>new RegExp(process.argv[1]).test(a.name));if(!a){console.error("no asset matches "+process.argv[1]+" in "+r.assets.map(a=>a.name).join(", "));process.exit(1)}console.log(a.browser_download_url)})' "$pattern")
-          echo "downloading $url"
-          mkdir -p "$RUNNER_TEMP/asset"
-          curl -fsSL -o "$RUNNER_TEMP/asset/$(basename "$url")" "$url"
-          echo "ASSET=$RUNNER_TEMP/asset/$(basename "$url")" >> "$GITHUB_ENV"
-          echo "### $OS: \`$(basename "$url")\` from $TAG" >> "$GITHUB_STEP_SUMMARY"
+          asset_id=$(curl -fsSL -H "Authorization: Bearer $RELEASES_REPO_TOKEN" "$api" \
+            | node -e 'const {assets}=JSON.parse(require("node:fs").readFileSync(0,"utf8"));const asset=assets.find(a=>new RegExp(process.argv[1]).test(a.name));if(!asset)throw new Error("No release asset matches " + process.argv[1]);console.log(asset.id)' "$pattern")
+          case "$OS" in
+            windows-x64) asset="$RUNNER_TEMP/cadre-setup.exe" ;;
+            macos-arm64) asset="$RUNNER_TEMP/cadre.dmg" ;;
+            linux-x64)   asset="$RUNNER_TEMP/cadre.AppImage" ;;
+          esac
+          curl -fsSL -H "Authorization: Bearer $RELEASES_REPO_TOKEN" \
+            -H 'Accept: application/octet-stream' -o "$asset" \
+            "https://api.github.com/repos/$RELEASES_REPO/releases/assets/$asset_id"
+          echo "ASSET=$asset" >> "$GITHUB_ENV"
+          echo "### $OS release asset $asset_id from $TAG" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Install (windows)
         if: matrix.os == 'windows-x64'
@@ -156,9 +159,10 @@ jobs:
         if: matrix.os == 'macos-arm64'
         run: |
           set -euo pipefail
-          mount=$(hdiutil attach -nobrowse -readonly "$ASSET" | awk -F'\t' '/\/Volumes\//{print $NF}')
+          mount=$(mktemp -d "$RUNNER_TEMP/cadre-dmg.XXXXXX")
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$ASSET"
+          trap 'hdiutil detach "$mount"' EXIT
           cp -R "$mount/Gear Cadre.app" "$RUNNER_TEMP/"
-          hdiutil detach "$mount"
           echo "CADRE_PACKAGED_APP=$RUNNER_TEMP/Gear Cadre.app/Contents/MacOS/cadre-desktop" >> "$GITHUB_ENV"
 
       # Extracted rather than mounted, so no FUSE is needed and the bundled `cadre` has a path the
@@ -169,10 +173,7 @@ jobs:
         run: |
           set -euo pipefail
           # libEGL/libGL/libGLES are what any desktop already has (Mesa) and what the AppImage
-          # expects from the host rather than bundling: measured, `cadre-desktop` exits 127 with
-          # "libEGL.so.1: cannot open shared object file" without them. The self-hosted runner has no
-          # passwordless sudo (see `ci.yml`'s Playwright step), so they are installed only where it
-          # can, and otherwise must already be there — said by name rather than failing at launch.
+          # expects from the host rather than bundling. Check the runtime dependencies before launch.
           if sudo -n true 2>/dev/null; then
             sudo apt-get update -qq
             sudo apt-get install -y -qq xvfb libegl1 libgl1 libgles2
