@@ -3969,17 +3969,14 @@ impl RelayForwarder {
             let Some(inner) = event_forwarder.upgrade() else {
                 return;
             };
-            let Ok(value) = serde_json::to_value(&event) else {
+            let Ok(mut value) = serde_json::to_value(&event) else {
                 return;
             };
+            let forwarder = RelayForwarder { inner };
+            forwarder.restamp_summaries(&event, &mut value);
             let allow_text_chunks =
                 allow_round_text_chunks && matches!(event, DaemonEvent::SessionRoundsResult(_));
-            RelayForwarder { inner }.send_event_scoped(
-                &value,
-                event_target.as_deref(),
-                false,
-                allow_text_chunks,
-            );
+            forwarder.send_event_scoped(&value, event_target.as_deref(), false, allow_text_chunks);
         });
         let binary = Arc::new(move |header: &BinaryFrameHeader, payload: &[u8]| {
             let Some(inner) = forwarder.upgrade() else {

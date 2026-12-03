@@ -303,6 +303,26 @@ async fn offerer_signals_its_description_and_candidates_and_applies_the_answer()
 }
 
 #[tokio::test]
+async fn pending_ice_candidates_are_bounded_before_remote_description() {
+    let h = harness(PeerRole::Answerer, Some("u-1"), false);
+    h.path.start().await.expect("starts");
+    for index in 0..300 {
+        h.signaling.push(signal(
+            "m-1",
+            "p-1",
+            ice(&format!("candidate:{index}"), Some("0")),
+        ));
+    }
+    settle().await;
+    h.signaling.push(signal("m-1", "p-1", offer("v=0-offer")));
+    settle().await;
+    assert_eq!(
+        h.factory.peers()[0].state.lock().unwrap().candidates.len(),
+        256
+    );
+}
+
+#[tokio::test]
 async fn signals_for_another_peer_or_machine_are_ignored() {
     let h = harness(PeerRole::Offerer, None, false);
     h.path.start().await.expect("starts");

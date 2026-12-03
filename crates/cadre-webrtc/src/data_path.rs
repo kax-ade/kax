@@ -114,6 +114,9 @@ pub enum ActiveDataPath {
 /// opening — and dropping past the cap is the correct behaviour for a path that may never open.
 const MAX_QUEUE: usize = 256;
 
+/// Bound the ICE candidates waiting for the remote description, matching the TypeScript path.
+const MAX_PENDING_CANDIDATES: usize = 256;
+
 /// How a data path is configured. One-to-one with `WebRTCDataPathOptions`.
 pub struct WebRtcDataPathOptions {
     /// Which end of the exchange this is.
@@ -548,7 +551,9 @@ impl WebRtcDataPath {
                 let peer = {
                     let mut state = self.state.lock().await;
                     if state.peer.is_none() || !state.remote_described {
-                        state.pending_candidates.push((ice.candidate, ice.sdp_mid));
+                        if state.pending_candidates.len() < MAX_PENDING_CANDIDATES {
+                            state.pending_candidates.push((ice.candidate, ice.sdp_mid));
+                        }
                         return None;
                     }
                     state.peer.clone()?

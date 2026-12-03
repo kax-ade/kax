@@ -1216,11 +1216,17 @@ async fn a_revocation_rotates_every_key_the_revoked_user_held() {
             "a {:?} frame sealed after the revocation opens under the revoked user's key",
             frame.scope
         );
-        assert!(
-            cadre_crypto::secretbox_open(&sealed, new).is_some(),
-            "a {:?} frame sealed after the revocation does not open under the rotated key",
-            frame.scope
-        );
+        let plain = cadre_crypto::secretbox_open(&sealed, new).unwrap_or_else(|| {
+            panic!(
+                "a {:?} frame did not open under the rotated key",
+                frame.scope
+            )
+        });
+        if frame.scope == FrameScope::Machine {
+            let event: serde_json::Value = serde_json::from_str(&plain).expect("machine reply");
+            assert_eq!(event["type"], "session.list.result");
+            assert_eq!(event["sessions"][0]["machineId"], "m-rotate");
+        }
     }
 }
 
