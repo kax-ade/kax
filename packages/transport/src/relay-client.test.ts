@@ -27,6 +27,7 @@ type ControllablePeer = RtcDataPeer & {
   fireOffer: () => void;
   fireOpen: () => void;
   fireClose: () => void;
+  fireState: (state: string) => void;
   fireMessage: (data: string) => void;
 };
 
@@ -76,7 +77,7 @@ describe("RelayTransportClient", () => {
   });
 
   function makeControllablePeer(): ControllablePeer {
-    const cbs: { desc?: (sdp: string, type: "offer" | "answer") => void; open?: () => void; close?: () => void; msg?: (data: string) => void } = {};
+    const cbs: { desc?: (sdp: string, type: "offer" | "answer") => void; open?: () => void; close?: () => void; msg?: (data: string) => void; state?: (state: string) => void } = {};
     const peer: ControllablePeer = {
       sent: [] as string[],
       opts: undefined as unknown,
@@ -88,13 +89,14 @@ describe("RelayTransportClient", () => {
       onChannelOpen: (cb: () => void) => { cbs.open = cb; },
       onChannelClose: (cb: () => void) => { cbs.close = cb; },
       onMessage: (cb: (data: string) => void) => { cbs.msg = cb; },
-      onStateChange: () => undefined,
+      onStateChange: (cb) => { cbs.state = cb; },
       selectedCandidatePair: () => undefined,
       send: (data: string) => { peer.sent.push(data); },
       close: () => undefined,
       fireOffer: () => cbs.desc?.("v=0-offer", "offer"),
       fireOpen: () => cbs.open?.(),
       fireClose: () => cbs.close?.(),
+      fireState: (state) => cbs.state?.(state),
       fireMessage: (data: string) => cbs.msg?.(data),
     };
     return peer;
@@ -403,6 +405,74 @@ describe("RelayTransportClient", () => {
     expect(logs.some((l) => l.includes("relay-socket floor"))).toBe(true);
   });
 
+  it("disposes a failed peer before its replacement and ignores late callbacks", async () => {
+    const peers: ControllablePeer[] = [];
+    const closePeer = vi.fn();
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      peerFactory: () => {
+        const peer = makeControllablePeer();
+        peer.close = () => { closePeer(peer); peer.fireState("closed"); };
+        peers.push(peer);
+        return peer;
+      },
+      dataPathRetry: { baseMs: 5, maxMs: 20 },
+      log: () => undefined,
+    });
+    await client.connect();
+    await vi.waitFor(() => expect(peers).toHaveLength(1));
+    const first = peers[0]!;
+    first.fireOpen();
+    first.fireState("failed");
+    expect(closePeer.mock.calls).toEqual([[first]]);
+    expect(client.dataPathOpen).toBe(false);
+
+    const event = { type: "session.list.result", sessions: [] };
+    const received = vi.fn();
+    client.onEvent(received);
+    first.fireOffer();
+    first.fireMessage(JSON.stringify({
+      type: "relay.frame", scope: "machine", machineId: MACHINE_ID,
+      ...secretboxSeal(JSON.stringify(event), machineKey),
+    }));
+    expect(received).not.toHaveBeenCalled();
+
+    await vi.waitFor(() => expect(peers).toHaveLength(2));
+    peers[1]!.fireOpen();
+    expect(uplink.signals).toEqual([]);
+    expect(client.dataPathOpen).toBe(true);
+    await client.close();
+    expect(closePeer.mock.calls).toEqual([[first], [peers[1]]]);
+  });
+
+  it("retries a peer that reports failure during start", async () => {
+    const closed = vi.fn();
+    let attempts = 0;
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      peerFactory: () => {
+        const peer = makeControllablePeer();
+        if (++attempts === 1) {
+          peer.start = async () => { peer.fireState("failed"); };
+          peer.close = closed;
+        } else {
+          peer.start = async () => { peer.fireOpen(); };
+        }
+        return peer;
+      },
+      dataPathRetry: { baseMs: 5, maxMs: 20 },
+      log: () => undefined,
+    });
+    await client.connect();
+    await vi.waitFor(() => expect(client.dataPathOpen).toBe(true));
+    expect(attempts).toBe(2);
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
   it("re-joins rooms, re-fetches grants, and restarts the data path after a relay drop", async () => {
     const peers: ReturnType<typeof makeControllablePeer>[] = [];
     client = new RelayTransportClient({
@@ -520,6 +590,81 @@ describe("RelayTransportClient", () => {
     await client.connect();
     client.send({ type: "session.detach", sessionId: "s-1" });
     await vi.waitFor(() => expect(uplink.joins).toContainEqual({ type: "session.leave", sessionId: "s-1" }));
+  });
+
+  it.each(["detach", "reattach", "denied"] as const)("handles %s before the pending join acknowledgement", async (action) => {
+    let acknowledge: ((result: { ok: boolean }) => void) | undefined;
+    relay.removeAllListeners("connection");
+    relay.on("connection", (socket) => {
+      socket.on("frame", (frame) => uplink.frames.push(frame));
+      socket.on("room", (raw, ack) => {
+        const request = raw as { type: string; sessionId?: string };
+        uplink.joins.push(request);
+        if (request.type === "session.join") acknowledge = ack;
+        else ack({ ok: true });
+      });
+    });
+    const attach = (fromSeq: number): ClientCommandMsg => ({ type: "session.attach", sessionId: "s-1", fromSeq });
+    const input = (text: string): ClientCommandMsg => ({
+      type: "session.input", sessionId: "s-1", text, userId: "u-1", clientMsgId: text,
+      mentions: [], queueWhenBusy: false, steer: false,
+    });
+    await client.connect();
+    client.send(attach(0));
+    client.send(input("old"));
+    if (action !== "denied") client.send({ type: "session.detach", sessionId: "s-1" });
+    if (action === "reattach") {
+      client.send(attach(42));
+      client.send(input("current"));
+    }
+    await vi.waitFor(() => expect(acknowledge).toBeDefined());
+    expect(uplink.frames).toEqual([]);
+    const received = new Promise<void>((resolve) => {
+      client.onEvent((event) => { if (event.type === "presence") resolve(); });
+    });
+    acknowledge!({ ok: action !== "denied" });
+    serverSockets[0]!.emit("presence", { type: "presence", sessionId: "s-1", viewers: [] });
+    await received;
+    client.send({ type: "session.list" });
+    const expectedFrames = action === "reattach" ? 3 : 1;
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(expectedFrames));
+
+    const sessionRooms = uplink.joins.filter((request) => (request as { sessionId?: string }).sessionId === "s-1");
+    expect(sessionRooms).toEqual([
+      { type: "session.join", sessionId: "s-1" },
+      ...(action === "detach" ? [{ type: "session.leave", sessionId: "s-1" }] : []),
+    ]);
+    if (action === "reattach") {
+      const commands = uplink.frames.slice(0, -1).map((raw) => {
+        const frame = raw as { nonce: string; ciphertext: string };
+        return JSON.parse(secretboxOpen(frame, sessionKey)!);
+      });
+      expect(commands).toEqual([attach(42), input("current")]);
+    }
+  });
+
+  it("replays an unacknowledged session join once when the relay socket reconnects", async () => {
+    const joins: FakeRelayConnection[] = [];
+    relay.removeAllListeners("connection");
+    relay.on("connection", (socket) => {
+      socket.on("frame", (frame) => uplink.frames.push(frame));
+      socket.on("room", (raw, ack) => {
+        if ((raw as { type: string }).type === "session.join") {
+          joins.push(socket);
+          if (socket === serverSockets[0]) return;
+        }
+        ack({ ok: true });
+      });
+    });
+    await client.connect();
+    client.send({ type: "session.attach", sessionId: "s-1", fromSeq: 4 });
+    await vi.waitFor(() => expect(joins).toEqual([serverSockets[0]]));
+    expect(uplink.frames).toEqual([]);
+    serverSockets[0]!.drop();
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(1), { timeout: 3_000 });
+    expect(joins).toEqual([serverSockets[0], serverSockets[1]]);
+    const frame = uplink.frames[0] as { nonce: string; ciphertext: string };
+    expect(JSON.parse(secretboxOpen(frame, sessionKey)!)).toMatchObject({ type: "session.attach", fromSeq: 4 });
   });
 
   it("decrypts inbound frames and drops garbage", async () => {
