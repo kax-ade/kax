@@ -30,7 +30,7 @@ export function installGamePreviewFixture(unsupported=false,evidence?:StaticEvid
     async call(identity,method,params){
       if(identity.pluginId!=="cadre.game-preview"){if(previous)return previous.call(identity,method,params);throw new Error("No scenario service")}
       calls.push({method,params});const input=params as Record<string,unknown>;
-      if(method==="build.prepare")return {ok:true,value:{token:buildId,project:"/games/puzzle-garden",expiresInSeconds:60,plan:{command:"npm run build",script:"node build.mjs",executable:"/usr/local/bin/npm",directory:input.directory,entry:input.entry,fingerprint:"a".repeat(64)}}};
+      if(method==="build.prepare")return {ok:true,value:{token:buildId,project:"/games/puzzle-garden",expiresInSeconds:60,plan:{command:"npm run build",script:`node build.mjs ${"--fixture-check ".repeat(120)}END OF FIXTURE BUILD SCRIPT`,executable:"/usr/local/bin/npm",directory:input.directory,entry:input.entry,fingerprint:"a".repeat(64)}}};
       if(method==="build.poll")return {ok:true,value:{build:build(buildReady)}};
       if(method==="build.cancel")return {ok:true,value:{}};
       if(method==="build.finish"){const run:Run={id:builtRunId,state:"running",capture:build(true).capture!,stale:false};runs.set(run.id,run);return {ok:true,value:{run}};}
@@ -64,7 +64,7 @@ export function installGamePreviewFixture(unsupported=false,evidence?:StaticEvid
     async detach(runId){nativeCalls.push({method:"detach",runId})},async onError(){return ()=>{}},
   };
   let sourceToken:string|undefined;
-  registerGamePreviewBridge({native,...(evidence?{evidenceScope:evidence.scopeFor,prepareEvidence:evidence.prepare,phone:{store:evidence.store,scopeFor:evidence.scopeFor}}:{}),start:async()=>({build:build(buildReady)}),isLocal:()=>!unsupported,confirmPacing:async(directory,revision)=>{calls.push({method:"fixture.pacing.confirm",params:{directory,revision}});return true;},
+  registerGamePreviewBridge({native,...(evidence?{evidenceScope:evidence.scopeFor,prepareEvidence:evidence.prepare,phone:{store:evidence.store,scopeFor:evidence.scopeFor}}:{}),start:async(identity)=>{calls.push({method:"fixture.build.start",params:identity});return {build:build(buildReady)};},isLocal:()=>!unsupported,confirmPacing:async(directory,revision)=>{calls.push({method:"fixture.pacing.confirm",params:{directory,revision}});return true;},
     sourcePrepare:async runId=>{
       calls.push({method:"game.source.prepare",params:{runId}});
       if(runs.get(runId)?.stale)throw new Error("Rebuild and reload before saving again");
