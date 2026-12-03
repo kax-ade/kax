@@ -425,10 +425,10 @@ impl Run {
                 }
             }
         }
-        if !lead
-            && !(self.phase == Phase::Paused
-                && self.admission.purpose == Purpose::Build
-                && self.sessions.is_empty())
+        let paused_before_launch = self.phase == Phase::Paused
+            && self.admission.purpose == Purpose::Build
+            && self.sessions.is_empty();
+        if !(lead || paused_before_launch)
             && matches!(
                 self.phase,
                 Phase::Active | Phase::Waiting | Phase::Paused | Phase::WrappingUp
