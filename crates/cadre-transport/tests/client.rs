@@ -577,6 +577,19 @@ async fn exposes_the_mismatch_from_the_event() {
     let mismatch = client.protocol_mismatch().unwrap();
     assert_eq!(mismatch.daemon_version, "0.1.0");
     assert_eq!(mismatch.client_version, "0.2.0");
+
+    client.close().await;
+    client.connect().await.expect("reconnects");
+    client.send(&hello("U", None, Some("0.1.0")));
+    client.send(&input());
+    wait_for(
+        || host.received_len() == 1,
+        3000,
+        "a command on the compatible connection",
+    )
+    .await;
+    assert!(client.protocol_mismatch().is_none());
+    client.close().await;
     server.stop().await;
 }
 

@@ -9,8 +9,8 @@
 //!   issued microseconds later land in the pending buffer instead of being dropped. Its own test
 //!   depends on the ordering: `client.connect()` is called **without** `await`, then two commands
 //!   are sent, then the socket opens and both arrive in order.
-//! - `close()` sets `closeAnnounced` before it awaits, which is what makes the `close` event that
-//!   its own `socket.close()` provokes *not* be reported to `onClose` subscribers.
+//! - `close()` takes the current connection before it awaits. Its socket's eventual close is
+//!   silent, and awaiting the future cannot take a replacement connection.
 //!
 //! An `async fn` runs none of its body until first poll, so either would have become a race. A
 //! plain `fn` that mutates and then returns a future reproduces the TypeScript's ordering exactly.
@@ -57,7 +57,7 @@
 //!   later than `close()` returned. The TypeScript's `close()` during a connect is worse in a
 //!   different way: its connect promise has no rejection path for a close and simply never settles.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -211,6 +211,14 @@ enum Conn {
     Closed,
 }
 
+struct State {
+    conn: Conn,
+    /// Checked under the same lock as the state changes it authorizes.
+    generation: u64,
+    /// A protocol refusal belongs to the current attempt, including after it ends.
+    refusal: Option<DaemonProtocolMismatch>,
+}
+
 enum Outgoing {
     Text(String),
     Binary(Vec<u8>),
@@ -236,34 +244,10 @@ struct Inner {
     /// `refusal_note` is what turns a later "UnknownIssuer" into a sentence that says whether this
     /// process ever managed to read the machine's trust store.
     trust: std::sync::OnceLock<Result<crate::tls::TrustDecision, crate::tls::TlsError>>,
-    conn: Mutex<Conn>,
+    state: Mutex<State>,
     events: Arc<HandlerSet<EventHandler>>,
     binaries: Arc<HandlerSet<BinaryHandler>>,
     closes: Arc<HandlerSet<CloseHandler>>,
-    /// Guards [`Inner::announce_close`]: one notification per connection, and none once
-    /// [`TransportClient::close`] has been called. A socket produces both an error and a close for
-    /// a single failure, and a peer-initiated close is also what `close()` provokes — a caller told
-    /// about all three would treat a connection it hung up on as one that died under it.
-    close_announced: AtomicBool,
-    /// Which connection attempt is current.
-    ///
-    /// Every path that writes a *terminal* state — a failed dial, and a connection task on its way
-    /// out — carries the generation it belongs to and stands down if it is no longer the current
-    /// one. Without it a slow attempt A, finishing after a fresh attempt B has opened, writes
-    /// `Conn::Closed` over B's `Conn::Open`: the socket stays up, its sender is dropped, and every
-    /// later `send` is silently discarded on a connection that looks alive. The same overwrite
-    /// happens on a plain reconnect, where the previous task's exit races the new attempt.
-    ///
-    /// The TypeScript has no counterpart because its handlers close over `socket` and compare
-    /// against `this.socket`; a generation counter is the same identity test where there is no
-    /// object to compare.
-    generation: AtomicU64,
-    /// Set when the daemon refused this connection for protocol skew — either because it sent a
-    /// `daemon.protocol.mismatch` event, or because the close code was
-    /// [`PROTOCOL_MISMATCH_CLOSE_CODE`]. Either signal alone is enough, which is the point: a
-    /// refusal stays legible whether the client reads events or only watches the socket, and it is
-    /// never confused with a network failure (no dropped connection produces 4426).
-    refusal: Mutex<Option<DaemonProtocolMismatch>>,
 }
 
 /// The direct WebSocket client.
@@ -307,13 +291,14 @@ impl TransportClient {
                 connect_timeout: Duration::from_millis(options.connect_timeout_ms),
                 tls,
                 trust: std::sync::OnceLock::new(),
-                conn: Mutex::new(Conn::Idle),
+                state: Mutex::new(State {
+                    conn: Conn::Idle,
+                    generation: 0,
+                    refusal: None,
+                }),
                 events: Arc::new(HandlerSet::new()),
                 binaries: Arc::new(HandlerSet::new()),
                 closes: Arc::new(HandlerSet::new()),
-                close_announced: AtomicBool::new(false),
-                generation: AtomicU64::new(0),
-                refusal: Mutex::new(None),
             }),
         }
     }
@@ -339,19 +324,24 @@ impl TransportClient {
     ) -> impl std::future::Future<Output = Result<(), ClientError>> + Send + '_ {
         // Claimed at call time, with the state change, so a `send` or a second `connect` racing
         // this line is ordered against it rather than around it.
-        let generation = self.inner.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        {
-            let mut conn = self.inner.conn.lock().expect("client state mutex poisoned");
-            let pending = match std::mem::replace(&mut *conn, Conn::Idle) {
+        let generation = {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .expect("client state mutex poisoned");
+            let pending = match std::mem::replace(&mut state.conn, Conn::Idle) {
                 // A reconnect keeps whatever a caller handed over before it; every other state
                 // starts empty. Commands held for a *previous* socket are cleared when that socket
                 // fails, not here.
                 Conn::Connecting { pending } => pending,
                 _ => Vec::new(),
             };
-            *conn = Conn::Connecting { pending };
-        }
-        self.inner.close_announced.store(false, Ordering::SeqCst);
+            state.conn = Conn::Connecting { pending };
+            state.refusal = None;
+            state.generation += 1;
+            state.generation
+        };
         let inner = Arc::clone(&self.inner);
         async move { Inner::finish_connect(inner, generation).await }
     }
@@ -359,8 +349,12 @@ impl TransportClient {
     /// Queue a command. Never fails and never blocks; see the module docs for what each state does
     /// with it.
     pub fn send(&self, command: &ClientCommand) {
-        let mut conn = self.inner.conn.lock().expect("client state mutex poisoned");
-        match &mut *conn {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .expect("client state mutex poisoned");
+        match &mut state.conn {
             Conn::Connecting { pending } => pending.push(command.clone()),
             Conn::Open { outbox, .. } => {
                 let _ = outbox.send(Outgoing::Text(encode_client_command(command)));
@@ -375,8 +369,12 @@ impl TransportClient {
     /// is large, and holding megabytes for a socket that may never open trades a dropped request
     /// for a memory leak. Returns `false` when nothing was sent.
     pub fn send_binary(&self, header: &BinaryFrameHeader, payload: &[u8]) -> bool {
-        let conn = self.inner.conn.lock().expect("client state mutex poisoned");
-        let Conn::Open { outbox, .. } = &*conn else {
+        let state = self
+            .inner
+            .state
+            .lock()
+            .expect("client state mutex poisoned");
+        let Conn::Open { outbox, .. } = &state.conn else {
             return false;
         };
         let Ok(frame) = encode_binary_frame(header, payload) else {
@@ -404,9 +402,10 @@ impl TransportClient {
     #[must_use]
     pub fn protocol_mismatch(&self) -> Option<DaemonProtocolMismatch> {
         self.inner
-            .refusal
+            .state
             .lock()
-            .expect("refusal mutex poisoned")
+            .expect("client state mutex poisoned")
+            .refusal
             .clone()
     }
 
@@ -424,9 +423,15 @@ impl TransportClient {
     /// Marks the close as ours **at call time** — from here on a close event is the answer to this
     /// call, not news — and then waits for the handshake.
     pub fn close(&self) -> impl std::future::Future<Output = ()> + Send + '_ {
-        self.inner.close_announced.store(true, Ordering::SeqCst);
-        let inner = Arc::clone(&self.inner);
-        async move { Inner::finish_close(inner).await }
+        let conn = {
+            let mut state = self
+                .inner
+                .state
+                .lock()
+                .expect("client state mutex poisoned");
+            std::mem::replace(&mut state.conn, Conn::Closed)
+        };
+        Inner::finish_close(conn)
     }
 }
 
@@ -464,15 +469,8 @@ impl Inner {
             match crate::tls::refuse_unreachable_url(&url).and_then(|()| inner.connector()) {
                 Ok(resolved) => resolved,
                 Err(err) => {
-                    inner.fail_connect(generation);
                     let detail = err.to_string();
-                    inner.announce_close(
-                        generation,
-                        &TransportCloseInfo {
-                            code: None,
-                            reason: Some(detail.clone()),
-                        },
-                    );
+                    inner.fail_connect(generation, detail.clone());
                     return Err(ClientError::Tls { url, detail });
                 }
             };
@@ -485,7 +483,6 @@ impl Inner {
             Ok(Err(err)) => {
                 // The `error` event path. Nothing will carry the held commands now; keeping them
                 // would replay a dead session's work onto whatever socket comes next.
-                inner.fail_connect(generation);
                 // A refused certificate is reported as itself. Folding it into
                 // `websocket connection error` would leave an operator with a message that fits an
                 // absent daemon equally well, when the two need opposite fixes.
@@ -495,43 +492,21 @@ impl Inner {
                     // could not read your corporate root", which need opposite fixes.
                     let detail = tls_note
                         .map_or_else(|| refusal.clone(), |note| format!("{refusal} — {note}"));
-                    inner.announce_close(
-                        generation,
-                        &TransportCloseInfo {
-                            code: None,
-                            reason: Some(detail.clone()),
-                        },
-                    );
+                    inner.fail_connect(generation, detail.clone());
                     return Err(ClientError::Tls { url, detail });
                 }
-                inner.announce_close(
-                    generation,
-                    &TransportCloseInfo {
-                        code: None,
-                        reason: Some("websocket connection error".to_owned()),
-                    },
-                );
+                inner.fail_connect(generation, "websocket connection error".to_owned());
                 return Err(ClientError::Connect(err));
             }
             Err(_elapsed) => {
                 // Dropping the in-flight `connect_async` future closes the socket, which is what
                 // the TypeScript's explicit `socket.close()` does on the same path.
-                inner.fail_connect(generation);
                 let timeout_ms = inner.connect_timeout.as_millis() as u64;
                 let reason = format!("connection to {url} timed out after {timeout_ms}ms");
-                inner.announce_close(
-                    generation,
-                    &TransportCloseInfo {
-                        code: None,
-                        reason: Some(reason),
-                    },
-                );
+                inner.fail_connect(generation, reason);
                 return Err(ClientError::Timeout { url, timeout_ms });
             }
         };
-
-        let (outbox_tx, outbox_rx) = mpsc::unbounded_channel::<Outgoing>();
-        let task = tokio::spawn(pump(Arc::downgrade(&inner), generation, socket, outbox_rx));
 
         {
             // Swap into `Open` **and** drain the held commands under one lock. Releasing it between
@@ -539,20 +514,21 @@ impl Inner {
             // over first — the TypeScript's `open` handler flushes the whole array synchronously,
             // and "in order" is what its own test asserts. `send` on an unbounded channel never
             // blocks, so holding the lock across the drain costs nothing.
-            let mut conn = inner.conn.lock().expect("client state mutex poisoned");
-            let pending = match std::mem::replace(&mut *conn, Conn::Idle) {
-                Conn::Connecting { pending } => pending,
-                // `close()` won the race. Leave it closed and drop the socket we just opened.
-                other => {
-                    *conn = other;
-                    task.abort();
-                    return Ok(());
-                }
+            let mut state = inner.state.lock().expect("client state mutex poisoned");
+            if state.generation != generation {
+                return Ok(());
+            }
+            let Conn::Connecting { pending } = &mut state.conn else {
+                return Ok(());
             };
-            for command in pending {
+            let (outbox_tx, outbox_rx) = mpsc::unbounded_channel::<Outgoing>();
+            for command in pending.drain(..) {
                 let _ = outbox_tx.send(Outgoing::Text(encode_client_command(&command)));
             }
-            *conn = Conn::Open {
+            // The pump takes this lock before dispatching or finishing, so it always sees the
+            // installed state even if its first read finds the peer already gone.
+            let task = tokio::spawn(pump(Arc::downgrade(&inner), generation, socket, outbox_rx));
+            state.conn = Conn::Open {
                 outbox: outbox_tx,
                 task,
             };
@@ -560,27 +536,22 @@ impl Inner {
         Ok(())
     }
 
-    /// Move to `Closed` and drop whatever was held for the socket that never opened — unless a
-    /// newer attempt has already taken over. See [`Inner::generation`].
-    fn fail_connect(&self, generation: u64) {
-        if self.generation.load(Ordering::SeqCst) != generation {
-            return;
+    fn fail_connect(&self, generation: u64, reason: String) {
+        {
+            let mut state = self.state.lock().expect("client state mutex poisoned");
+            if state.generation != generation || !matches!(state.conn, Conn::Connecting { .. }) {
+                return;
+            }
+            state.conn = Conn::Closed;
         }
-        *self.conn.lock().expect("client state mutex poisoned") = Conn::Closed;
+        self.announce_close(&TransportCloseInfo {
+            code: None,
+            reason: Some(reason),
+        });
     }
 
-    async fn finish_close(inner: Arc<Self>) {
-        let open = {
-            let mut conn = inner.conn.lock().expect("client state mutex poisoned");
-            match std::mem::replace(&mut *conn, Conn::Closed) {
-                Conn::Open { outbox, task } => Some((outbox, task)),
-                // Idle, a connect that already failed, or a peer that already hung up: there is
-                // nothing to hand shake with, and waiting would be waiting for an event that will
-                // never fire.
-                _ => None,
-            }
-        };
-        let Some((outbox, mut task)) = open else {
+    async fn finish_close(conn: Conn) {
+        let Conn::Open { outbox, mut task } = conn else {
             return;
         };
         let _ = outbox.send(Outgoing::Close);
@@ -601,20 +572,32 @@ impl Inner {
         }
     }
 
-    fn on_text(&self, raw: &str) {
+    fn on_text(&self, generation: u64, raw: &str) {
         let Some(event) = decode_daemon_frame(raw) else {
             return;
         };
-        if let DaemonEvent::DaemonProtocolMismatch(mismatch) = &event {
-            *self.refusal.lock().expect("refusal mutex poisoned") = Some(mismatch.clone());
+        {
+            let mut state = self.state.lock().expect("client state mutex poisoned");
+            if state.generation != generation || !matches!(state.conn, Conn::Open { .. }) {
+                return;
+            }
+            if let DaemonEvent::DaemonProtocolMismatch(mismatch) = &event {
+                state.refusal = Some(mismatch.clone());
+            }
         }
         for handler in self.events.snapshot() {
             handler(&event);
         }
     }
 
-    fn on_binary(&self, bytes: Bytes) {
+    fn on_binary(&self, generation: u64, bytes: Bytes) {
         if let Some(frame) = decode_binary_frame(bytes.clone()) {
+            {
+                let state = self.state.lock().expect("client state mutex poisoned");
+                if state.generation != generation || !matches!(state.conn, Conn::Open { .. }) {
+                    return;
+                }
+            }
             for handler in self.binaries.snapshot() {
                 handler(&frame);
             }
@@ -627,11 +610,50 @@ impl Inner {
         // today, and a Rust client that silently dropped it would be the stricter of the two ends
         // on a link where both must agree.
         if let Ok(text) = std::str::from_utf8(&bytes) {
-            self.on_text(text);
+            self.on_text(generation, text);
         }
     }
 
-    /// Tell subscribers this connection is over — once, and never for a close we asked for.
+    fn finish_open(&self, generation: u64, close_frame: Option<(u16, String)>, socket_error: bool) {
+        let code = close_frame.as_ref().map(|(code, _)| *code);
+        let wire_reason = close_frame
+            .map(|(_, reason)| reason)
+            .filter(|reason| !reason.is_empty());
+        let reason = {
+            let mut state = self.state.lock().expect("client state mutex poisoned");
+            if state.generation != generation || !matches!(state.conn, Conn::Open { .. }) {
+                return;
+            }
+            state.conn = Conn::Closed;
+            if code == Some(PROTOCOL_MISMATCH_CLOSE_CODE) && state.refusal.is_none() {
+                // The event may have been lost with the close. Keep the refusal visible even
+                // when only the close code arrives.
+                state.refusal = Some(DaemonProtocolMismatch {
+                    r#type: DaemonProtocolMismatch::TYPE.to_owned(),
+                    daemon_version: "unknown".to_owned(),
+                    client_version: "unknown".to_owned(),
+                    reason: wire_reason
+                        .clone()
+                        .unwrap_or_else(|| "daemon refused this protocol version".to_owned()),
+                    hint: PROTOCOL_MISMATCH_HINT.to_owned(),
+                });
+            }
+            state.refusal.as_ref().map(|refusal| refusal.reason.clone())
+        };
+        let reason = reason.or(wire_reason).unwrap_or_else(|| {
+            if socket_error {
+                "websocket connection error".to_owned()
+            } else {
+                "the daemon connection closed".to_owned()
+            }
+        });
+        self.announce_close(&TransportCloseInfo {
+            code,
+            reason: Some(reason),
+        });
+    }
+
+    /// Tell subscribers after the attempt has claimed its terminal transition.
     ///
     /// A handler that panics must not stop the others from hearing: this is the notification a
     /// caller fails its in-flight work from, and a half-delivered one leaves half the app believing
@@ -639,16 +661,7 @@ impl Inner {
     /// around each handler, and `AssertUnwindSafe` is sound here because nothing this function owns
     /// is observed after the unwind — the snapshot is dropped and the next handler gets a fresh
     /// borrow of `info`.
-    fn announce_close(&self, generation: u64, info: &TransportCloseInfo) {
-        // A close belonging to a superseded attempt is not news about the live one. Checked before
-        // the flag is taken, so a stale report cannot consume the one notification the current
-        // connection is entitled to.
-        if self.generation.load(Ordering::SeqCst) != generation {
-            return;
-        }
-        if self.close_announced.swap(true, Ordering::SeqCst) {
-            return;
-        }
+    fn announce_close(&self, info: &TransportCloseInfo) {
         for handler in self.closes.snapshot() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handler(info)));
         }
@@ -699,11 +712,11 @@ async fn pump<S>(
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         let Some(inner) = inner.upgrade() else { break };
-                        inner.on_text(text.as_str());
+                        inner.on_text(generation, text.as_str());
                     }
                     Some(Ok(Message::Binary(bytes))) => {
                         let Some(inner) = inner.upgrade() else { break };
-                        inner.on_binary(bytes);
+                        inner.on_binary(generation, bytes);
                     }
                     Some(Ok(Message::Close(frame))) => {
                         saw_close = true;
@@ -721,68 +734,7 @@ async fn pump<S>(
     }
 
     let Some(inner) = inner.upgrade() else { return };
-    // Only this connection's own generation may declare the client closed. A task winding down
-    // after a newer `connect()` has already installed its socket would otherwise strand it: the
-    // state would say Closed, its sender would be dropped, and every later `send` would disappear
-    // into a connection that is in fact alive.
-    if inner.generation.load(Ordering::SeqCst) == generation {
-        *inner.conn.lock().expect("client state mutex poisoned") = Conn::Closed;
-    }
-
-    if let Some((code, _)) = close_frame {
-        if code == PROTOCOL_MISMATCH_CLOSE_CODE {
-            let mut refusal = inner.refusal.lock().expect("refusal mutex poisoned");
-            if refusal.is_none() {
-                // The event may have been lost with the close; synthesise what we know so a caller
-                // watching only `protocol_mismatch()` still gets a legible answer rather than
-                // silence.
-                let reason = close_frame
-                    .as_ref()
-                    .map(|(_, reason)| reason.clone())
-                    .filter(|reason| !reason.is_empty())
-                    .unwrap_or_else(|| "daemon refused this protocol version".to_owned());
-                *refusal = Some(DaemonProtocolMismatch {
-                    r#type: DaemonProtocolMismatch::TYPE.to_owned(),
-                    daemon_version: "unknown".to_owned(),
-                    client_version: "unknown".to_owned(),
-                    reason,
-                    hint: PROTOCOL_MISMATCH_HINT.to_owned(),
-                });
-            }
-        }
-    }
-
-    let refusal_reason = inner
-        .refusal
-        .lock()
-        .expect("refusal mutex poisoned")
-        .as_ref()
-        .map(|r| r.reason.clone());
-    let reason = refusal_reason
-        .or_else(|| {
-            close_frame
-                .as_ref()
-                .map(|(_, reason)| reason.clone())
-                .filter(|r| !r.is_empty())
-        })
-        .unwrap_or_else(|| {
-            if errored && !saw_close {
-                // An error after the socket opened is a connection that has gone away
-                // mid-session. Announcing from this path as well as from a clean close (and
-                // de-duplicating in `announce_close`) is what makes "the daemon died" reportable
-                // rather than merely eventual.
-                "websocket connection error".to_owned()
-            } else {
-                "the daemon connection closed".to_owned()
-            }
-        });
-    inner.announce_close(
-        generation,
-        &TransportCloseInfo {
-            code: close_frame.map(|(code, _)| code),
-            reason: Some(reason),
-        },
-    );
+    inner.finish_open(generation, close_frame, errored && !saw_close);
 }
 
 impl SessionTransport for TransportClient {
