@@ -113,6 +113,9 @@ function RegistryUrlField() {
           setDraft(next);
           const parsed = parseRegistryUrl(next);
           setProblem(parsed.ok ? undefined : parsed.reason);
+          if (timer.current !== undefined) clearTimeout(timer.current);
+          timer.current = undefined;
+          pending.current = parsed.ok ? parsed.url : undefined;
           if (!parsed.ok) return;
           /*
             Held for a moment rather than committed on the keystroke, which is what the daemon URL
@@ -129,8 +132,6 @@ function RegistryUrlField() {
 
             `commit` runs on blur and on unmount, so the wait costs no edit.
           */
-          pending.current = parsed.url;
-          if (timer.current !== undefined) clearTimeout(timer.current);
           timer.current = setTimeout(commit, REGISTRY_URL_COMMIT_DELAY_MS);
         }}
         onBlur={() => {
