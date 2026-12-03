@@ -308,10 +308,13 @@ impl Client {
                     .to_string(),
             ),
         )?;
-        cadre_process::command("/usr/bin/open")
+        let mut browser = cadre_process::command("/usr/bin/open")
             .arg(format!("{server}/desktop/connect"))
             .spawn()
             .map_err(io)?;
+        std::thread::spawn(move || {
+            let _ = browser.wait();
+        });
         Ok(json!({"userCode":result["userCode"],"expiresIn":result["expiresIn"]}))
     }
     pub async fn poll_login(&self, server: &str) -> Result<Value> {
