@@ -14,6 +14,7 @@ interface FakePeer extends RtcDataPeer {
   fireOpen(): void;
   fireClose(): void;
   fireMessage(data: string): void;
+  fireState(state: string): void;
 }
 
 function makeFakePeer(opts: PeerOptions): FakePeer {
@@ -38,6 +39,7 @@ function makeFakePeer(opts: PeerOptions): FakePeer {
     fireOpen: () => (cbs.open as (() => void) | undefined)?.(),
     fireClose: () => (cbs.close as (() => void) | undefined)?.(),
     fireMessage: (data) => (cbs.msg as ((d: string) => void) | undefined)?.(data),
+    fireState: (state) => (cbs.state as ((s: string) => void) | undefined)?.(state),
   };
   return peer;
 }
@@ -201,13 +203,77 @@ describe("WebRTCDataPath", () => {
       peerFactory: (opts) => { const p = makeFakePeer(opts); peers.push(p); return p; },
       signaling,
     });
+    const state = vi.fn();
+    const frame = vi.fn();
+    path.onStateChange(state);
+    path.onFrame(frame);
     await path.start();
-    peers[0]!.fireOpen();
+    const peer = peers[0]!;
+    peer.fireOpen();
     path.close();
-    expect(peers[0]!.closed).toBe(true);
+    expect(peer.closed).toBe(true);
     expect(path.isOpen).toBe(false);
+    peer.fireState("failed");
+    peer.fireOpen();
+    expect(path.isOpen).toBe(false);
+    peer.fireClose();
+    peer.fireMessage("late frame");
+    peer.fireLocalDescription("late offer", "offer");
+    peer.fireLocalCandidate("late candidate");
     signaling.push({ type: "relay.signal", machineId: "m-1", peerId: "p-1", body: { kind: "answer", sdp: "x" } });
     await settle();
-    expect(peers[0]!.acceptedDescriptions).toHaveLength(0);
+    expect(peer.acceptedDescriptions).toHaveLength(0);
+    expect(state.mock.calls).toEqual([["open"]]);
+    expect(frame).not.toHaveBeenCalled();
+    expect(signaling.sent).toEqual([]);
+  });
+
+  it("cleans up an offerer whose peer rejects startup", async () => {
+    const signaling = makeSignaling();
+    const peer = makeFakePeer({ role: "offerer", iceServers: [] });
+    vi.mocked(peer.start).mockRejectedValueOnce(new Error("startup failed"));
+    const path = new WebRTCDataPath({
+      role: "offerer", machineId: "m-1", peerId: "p-1", iceServers: [],
+      peerFactory: () => peer, signaling,
+    });
+    await expect(path.start()).rejects.toThrow("startup failed");
+    expect(peer.closed).toBe(true);
+    signaling.push({ type: "relay.signal", machineId: "m-1", peerId: "p-1", body: { kind: "answer", sdp: "answer" } });
+    await settle();
+    expect(peer.acceptedDescriptions).toEqual([]);
+  });
+
+  it("preserves the startup error when the partially initialized peer cannot close", async () => {
+    const peer = makeFakePeer({ role: "offerer", iceServers: [] });
+    vi.mocked(peer.start).mockRejectedValueOnce(new Error("startup failed"));
+    peer.close = () => { throw new Error("close failed"); };
+    const path = new WebRTCDataPath({
+      role: "offerer", machineId: "m-1", peerId: "p-1", iceServers: [],
+      peerFactory: () => peer, signaling: makeSignaling(),
+    });
+    await expect(path.start()).rejects.toThrow("startup failed");
+  });
+
+  it.each([false, true])("close during startup keeps the peer detached (rejects: %s)", async (rejects) => {
+    const signaling = makeSignaling();
+    const peer = makeFakePeer({ role: "offerer", iceServers: [] });
+    let finish!: () => void;
+    vi.mocked(peer.start).mockImplementationOnce(() => new Promise<void>((resolve, reject) => {
+      finish = () => rejects ? reject(new Error("startup failed")) : resolve();
+    }));
+    const path = new WebRTCDataPath({
+      role: "offerer", machineId: "m-1", peerId: "p-1", iceServers: [],
+      peerFactory: () => peer, signaling,
+    });
+    const start = path.start();
+    path.close();
+    finish();
+    if (rejects) await expect(start).rejects.toThrow("startup failed");
+    else await start;
+    peer.fireLocalDescription("late offer", "offer");
+    peer.fireOpen();
+    expect(peer.closed).toBe(true);
+    expect(path.isOpen).toBe(false);
+    expect(signaling.sent).toEqual([]);
   });
 });
