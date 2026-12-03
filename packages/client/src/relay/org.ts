@@ -75,12 +75,13 @@ async function jsonRequest<T>(
     const res = await fetchImpl(`${relayUser.relayUrl}${path}`, { ...init, headers });
     return { token, res };
   };
-  let { token, res } = await attempt();
+  const first = await attempt();
+  let res = first.res;
   // If a shared cached token was rejected (e.g. expired right at the boundary), invalidate it and
   // retry once with a freshly minted token.
   if (res.status === 401 && credentials) {
-    credentials.invalidate(token);
-    ({ token, res } = await attempt());
+    credentials.invalidate(first.token);
+    ({ res } = await attempt());
   }
   if (!res.ok) {
     /*

@@ -973,13 +973,10 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 .collect();
             let resolved = futures::future::join_all(chunk.into_iter().map(
                 |(path, session_id, size, _, cwd, indexed)| async move {
-                    let Some(locate) = self
+                    let locate = self
                         .source_for(&path)
                         .filter(|source| self.opts.manager.vendor_enabled(source.vendor))
-                        .map(|source| Arc::clone(&source.locate))
-                    else {
-                        return None;
-                    };
+                        .map(|source| Arc::clone(&source.locate))?;
                     if let Some(title) = indexed {
                         return Some((path, session_id, size, cwd, Some(title), true));
                     }
