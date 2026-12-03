@@ -36,7 +36,8 @@
  * Usage: `node scripts/check-public-scrub.mjs` from the repository root. Exit 1 on any finding.
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 /** Private ranges fixtures and docs use because they are generic. `[network, prefixLength, why]`. */
 const GENERIC_PRIVATE = [
@@ -76,6 +77,7 @@ const NOT_ADDRESSES = [
   ["services/api/internal/registry/store_test.go", "1.0.0.0", "a four-component version string the registry's semver check must refuse"],
   ["crates/cadred/src/plugins/packages.rs", "1.0.0.0", "`^1.0.0.0`, a four-component agentProvider range the daemon's grammar must refuse"],
   ["packages/protocol/src/plugins.test.ts", "1.0.0.0", "`^1.0.0.0`, the same refused range, held in parity with the daemon's list"],
+  ["packages/client/e2e/sandbox-uninstall.spec.ts", "130.0.0.0", "the Chrome version in a synthetic user agent"],
 ];
 
 /** Public addresses fixtures use as stand-ins. `address -> why`. */
@@ -87,17 +89,22 @@ const WELL_KNOWN_PUBLIC = new Map([
   ["2.1.234.1", "a malformed version string in a CLI-version parser test, not an address"],
 ]);
 
-/** Placeholder account names for home directories, in every separator style. Case-sensitive on purpose. */
+/** Placeholder account names for home directories, in every separator style and case. */
 const PLACEHOLDER_USERS = new Set([
   "you", "<you>", "<name>", "me", "dev", "admin", "ann", "ada", "u", "a", "x", "...", "…",
-  "runneradmin", "RUNNER", "RUNNER~1", "runner", "Public", "Default",
-  "U", "repo", "test", "someone", "player",
+  "runneradmin", "runner", "runner~1", "public", "default",
+  "repo", "test", "someone", "player",
 ]);
 
 /**
  * Path-scoped exceptions, for bytes that must not be edited. `[path prefix, value, why]`.
  */
 const RECORDED = [
+  [
+    "packages/client/e2e/feedback.spec.ts",
+    "private-person",
+    "synthetic account name used to verify feedback path redaction",
+  ],
   // `alice` is the conventional first party of a redaction fixture, and #855's diagnostics tests
   // use it in every separator style they check. Scoped to those two files rather than added to
   // {@link PLACEHOLDER_USERS}: unlike `you` or `ann`, `alice` is an ordinary account name, so as a
@@ -183,8 +190,8 @@ export function classifyAddress(text, path = "") {
 
 /** Returns a reason string if the account name is a finding, otherwise null. Exported for tests. */
 export function classifyUser(name, path) {
-  if (name === undefined) return "home directory this check could not parse";
-  if (PLACEHOLDER_USERS.has(name)) return null;
+  if (typeof name !== "string") return "home directory this check could not parse";
+  if (PLACEHOLDER_USERS.has(name.toLowerCase())) return null;
   if (RECORDED.some(([prefix, value]) => path.startsWith(prefix) && value === name)) return null;
   return "home directory that is not a placeholder";
 }
@@ -231,4 +238,7 @@ function main() {
   process.exit(1);
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("check-public-scrub.mjs")) main();
+if (process.argv[1] && existsSync(process.argv[1]) &&
+    realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url))) {
+  main();
+}

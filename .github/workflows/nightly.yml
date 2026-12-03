@@ -24,11 +24,9 @@ name: Nightly platforms
 #   but no Go (installed below). Self-hosted costs no GitHub minutes. GitHub-hosted `macos-14` also
 #   works from this private repository (same probe), but bills at 10x the Linux rate; it is the
 #   fallback if the mini is ever retired, and a one-word `runs-on` change.
-# - **Windows: `windows-latest`** - GitHub-hosted, billed at 2x on a private repository. This is the
-#   job that used to live in `ci.yml` behind `workflow_dispatch` for exactly that bill (f13d242). One
-#   run a night is ~20-30 minutes of Windows, i.e. roughly 40-60 billed minutes a day; the
-#   self-hosted `[self-hosted, Windows, X64, build]` label exists in the releases repository but did
-#   not pick up a probe job from this one within 10 minutes on 2026-09-25, so it is not relied on.
+# - **Windows: `[self-hosted, Windows, X64, build]`** - the releases repository's Windows builder.
+#   The runner is shared, so the job uses the same cleanup and cache-isolation rules as the other
+#   self-hosted jobs in this workflow.
 #
 # ## Triggers
 #
@@ -135,6 +133,7 @@ jobs:
       # own limit is cancelled and loses its log. The whole workspace ran in ~4 minutes warm on an
       # M-series laptop (3,686 passed, 2026-09-24); 30 leaves room for a cold build.
       - name: Rust workspace
+        id: rust-tests
         timeout-minutes: 30
         working-directory: crates
         env:
@@ -143,9 +142,9 @@ jobs:
 
       # `ci.yml`'s Clippy step runs on Linux only, so code under `cfg(target_os = "macos")` was
       # compiled and tested here but never linted (#993). Same command and the same `-D warnings`;
-      # after the tests so it reuses their build, and `!cancelled()` so a red test does not hide it.
+      # after the tests so it reuses their build, even when the tests fail.
       - name: Clippy (macOS)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.rust-tests.outcome != 'skipped' }}
         timeout-minutes: 20
         working-directory: crates
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
@@ -153,20 +152,23 @@ jobs:
       # The client's unit suite drives the real `cadre` binary; this is the one built by the tests
       # above from this same tree, so `CADRE_TEST_BINARY` cannot point at a stale artefact.
       - name: Build the cadre binary for the client suite
-        if: ${{ !cancelled() }}
+        id: client-cli
+        if: ${{ !cancelled() && steps.rust-tests.outcome != 'skipped' }}
         working-directory: crates
         run: cargo build -p cadre-cli --locked
 
       - name: Install
-        if: ${{ !cancelled() }}
+        id: client-install
+        if: ${{ !cancelled() && steps.client-cli.outcome == 'success' }}
         run: pnpm install --frozen-lockfile
 
       - name: Build
-        if: ${{ !cancelled() }}
+        id: client-build
+        if: ${{ !cancelled() && steps.client-install.outcome == 'success' }}
         run: pnpm build
 
       - name: Client unit suite
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.client-build.outcome == 'success' }}
         timeout-minutes: 20
         env:
           CADRE_TEST_BINARY: ${{ github.workspace }}/crates/target/debug/cadre
@@ -254,15 +256,13 @@ jobs:
           cache-bin: false
           workspaces: crates
 
-      # The one Go step that keeps its cache: `windows-latest` is destroyed after the job, so
-      # `GOMODCACHE` is empty when the restore runs (the reason the self-hosted steps set
-      # `cache: false` does not apply here).
+      # This runner is persistent and shared. Keep setup-go's cache disabled so one job cannot
+      # restore over another job's live module cache.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # Off on a self-hosted runner: the cache is the machine's, shared with later jobs. See `check-workflow-machine-scope.mjs`.
           cache: false
           go-version-file: services/api/go.mod
-          cache-dependency-path: '**/go.sum'
 
       - name: Build the Go relay for the live interop suite
         working-directory: services/api
@@ -273,9 +273,9 @@ jobs:
         with:
           node-version: '22'
 
-      # 30 on the step against 45 on the job, so a slow `rust-cache` save on a hosted Windows image
-      # still has room and a hang fails the step (keeping its log) rather than cancelling the job.
+      # 30 on the step against 45 on the job leaves time for cache and job cleanup.
       - name: Test
+        id: rust-tests
         timeout-minutes: 30
         env:
           CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay.exe
@@ -284,7 +284,7 @@ jobs:
       # The Windows half of the macOS job's `Clippy (macOS)`: code under `cfg(windows)` is linted
       # nowhere else (#993).
       - name: Clippy (Windows)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.rust-tests.outcome != 'skipped' }}
         timeout-minutes: 20
         working-directory: crates
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
