@@ -134,7 +134,8 @@ func (s *Session) DeleteAccount(ctx context.Context, store *lifecycle.Store, use
 
 	// The user row first, then its machines, then its workspaces, each in id order: one lock
 	// order for every deletion, so two of them cannot deadlock on each other's rows.
-	var found, email string
+	var found string
+	var email sql.NullString
 	err := s.tx.QueryRowContext(ctx,
 		`SELECT "id", "email" FROM public."User" WHERE "id" = $1 FOR UPDATE`, userID).Scan(&found, &email)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -185,8 +186,15 @@ func (s *Session) DeleteAccount(ctx context.Context, store *lifecycle.Store, use
 
 	// What the account holds or is named in, across everybody's resources.
 	u, d, m := userID, devices, machines
-	if err := s.steps(ctx, []step{
-		{"reclaim links for its email address", `DELETE FROM public."EmailReclaim" WHERE "email" = $1`, []any{email}},
+	deleteSteps := make([]step, 0, 12)
+	if email.Valid && email.String != "" {
+		deleteSteps = append(deleteSteps, step{
+			"reclaim links for its email address",
+			`DELETE FROM public."EmailReclaim" WHERE lower("email") = lower($1)`,
+			[]any{email.String},
+		})
+	}
+	deleteSteps = append(deleteSteps, []step{
 		{"its session archives", `DELETE FROM public."SessionArchive" WHERE "ownerUserId" = $1`, []any{u}},
 		{"key grants to it, its devices and its machines",
 			`DELETE FROM public."KeyGrant"
@@ -210,7 +218,8 @@ func (s *Session) DeleteAccount(ctx context.Context, store *lifecycle.Store, use
 			`UPDATE public."WorkspaceInvite" SET "usedByUserId" = NULL WHERE "usedByUserId" = $1`, []any{u}},
 		{"auth keys it created", `DELETE FROM public."AuthKey" WHERE "createdByUserId" = $1`, []any{u}},
 		{"its project memberships", `DELETE FROM public."WorkspaceProjectMember" WHERE "userId" = $1`, []any{u}},
-	}); err != nil {
+	}...)
+	if err := s.steps(ctx, deleteSteps); err != nil {
 		return report, err
 	}
 

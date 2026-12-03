@@ -551,8 +551,15 @@ impl AgentSession for FakeSession {
     }
 
     async fn stop(&self) -> Result<(), AgentError> {
-        self.state.lock().unwrap().stops += 1;
-        if let Some(error) = &self.stop_error {
+        let (state_error, gate) = {
+            let mut state = self.state.lock().unwrap();
+            state.stops += 1;
+            (state.stop_error.clone(), state.stop_gate.clone())
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        if let Some(error) = self.stop_error.as_ref().or(state_error.as_ref()) {
             return Err(AgentError::new(error.clone()));
         }
         // Idempotent against the live count: `stop` is called twice on some paths (a rebind that

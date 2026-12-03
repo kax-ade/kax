@@ -3682,15 +3682,19 @@ impl RelayForwarder {
             );
             return;
         }
-        if let Some(session_id) = command_session_id.as_deref() {
-            if !self.owns_session(session_id) {
-                self.report_inbound_drop(
-                    frame,
-                    sender,
-                    InboundDrop::ForeignSession,
-                    "the command names a session owned by another binding or no session at all",
-                );
-                return;
+        // Machine-key `session.attach` fallback reaches the daemon host so `ops::attach` enforces
+        // binding isolation and returns an `unknown session` refusal instead of dropping silently.
+        if !(via_machine_fallback && matches!(command, ClientCommand::SessionAttach(_))) {
+            if let Some(session_id) = command_session_id.as_deref() {
+                if !self.owns_session(session_id) {
+                    self.report_inbound_drop(
+                        frame,
+                        sender,
+                        InboundDrop::ForeignSession,
+                        "the command names a session owned by another binding or no session at all",
+                    );
+                    return;
+                }
             }
         }
 

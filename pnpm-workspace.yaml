@@ -34,6 +34,9 @@ overrides:
   # - node-forge < 1.4.4 (GHSA-w73w-hhm4-q25p), reached through the Claude sandbox runtime.
   # - zod 4 < 4.6.6 (GHSA-mrhx-c7xc-m3w5, high), the Agent SDK's and dsh-game-asset-studio's.
   #   Our own @cadre/protocol and @cadre/client ask for ^4.6.7 directly since #1459.
+  # - @anthropic-ai/sandbox-runtime>zod: sandbox-runtime@0.0.83 pulls zod 3.25.76 (flagged by
+  #   GHSA-mrhx-c7xc-m3w5) but imports only `zod/v3`, which zod 4.6.7 exports natively. Scoped to
+  #   that package so any future Zod 3 root-API consumer is not silently forced onto Zod 4.
   # Drop an entry once its parent's own range already resolves to a fixed version.
   'nanoid@<3.3.18': 3.3.19
   'dompurify@<3.4.17': 3.4.17
@@ -41,6 +44,7 @@ overrides:
   'cross-spawn@<7.1.0': 7.1.2
   'node-forge@<1.4.4': 1.4.4
   'zod@>=4.0.0 <4.6.6': 4.6.7
+  '@anthropic-ai/sandbox-runtime>zod': 4.6.7
 allowBuilds:
   esbuild: true
   node-datachannel: true
