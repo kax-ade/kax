@@ -321,8 +321,21 @@ function outcomeWord(
   if (outcome === "unknown") return undefined;
   const at = round.endedAt === undefined ? Number.NaN : Date.parse(round.endedAt);
   if (Number.isNaN(at)) return tr(OUTCOME_KEY[outcome]);
-  const time = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(new Date(at));
+  const time = outcomeTimeFormatter(locale).format(new Date(at));
   return tr(OUTCOME_AT_KEY[outcome], { time });
+}
+
+const outcomeFormatters = new Map<string, Intl.DateTimeFormat>();
+function outcomeTimeFormatter(locale: string): Intl.DateTimeFormat {
+  // Include current UTC offset so a long-running desktop window picks up system timezone changes.
+  const key = `${locale}\u0000${new Date().getTimezoneOffset()}`;
+  let formatter = outcomeFormatters.get(key);
+  if (formatter === undefined) {
+    formatter = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
+    outcomeFormatters.set(key, formatter);
+    if (outcomeFormatters.size > 16) outcomeFormatters.delete(outcomeFormatters.keys().next().value!);
+  }
+  return formatter;
 }
 
 /**

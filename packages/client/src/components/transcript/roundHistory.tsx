@@ -140,6 +140,16 @@ function replaySeam(round: SessionRoundSummaryMsg, sessionId: string, live: read
 }
 
 /** The rail uses the whole index; the renderer receives only a bounded group of round previews. */
+export function isCanonicalOpeningReply(page: SessionRoundsResultMsg | undefined): boolean {
+  return page !== undefined && page.error === undefined && Array.isArray(page.rounds) && page.rounds.length > 0
+    && page.rounds.every((round) =>
+      !round.id.startsWith("opening:") && typeof round.revision === "string" && round.revision.length > 0);
+}
+
+function hasPeekedRounds(page: SessionRoundsResultMsg | undefined): page is SessionRoundsResultMsg {
+  return page !== undefined && page.error === undefined && Array.isArray(page.rounds) && page.rounds.length > 0;
+}
+
 export function useRoundHistory(
   sessionId: string,
   controller: Controller,
@@ -155,8 +165,25 @@ export function useRoundHistory(
   const readOpening = controller.readOpeningRounds;
   const vendor = useOptionalSessionState((state) => state.sessions.get(sessionId)?.vendor, undefined);
   const cachedIndex = cached?.rounds !== undefined;
-  const [index, setIndex] = useState<{ scope: string; rounds: readonly SessionRoundSummaryMsg[]; watermark: number }>();
-  const [openingIndex, setOpeningIndex] = useState<typeof index>();
+  const [index, setIndex] = useState<{ scope: string; rounds: readonly SessionRoundSummaryMsg[]; watermark: number } | undefined>(() => {
+    const peeked = controller.peekSessionRounds?.(sessionId, RECENT_INDEX_CURSOR);
+    if (hasPeekedRounds(peeked)) {
+      return { scope, rounds: peeked.rounds, watermark: -1 };
+    }
+    const peekedOpening = controller.peekSessionRounds?.(sessionId, "recent:opening");
+    if (hasPeekedRounds(peekedOpening) && isCanonicalOpeningReply(peekedOpening)) {
+      return { scope, rounds: peekedOpening.rounds, watermark: -1 };
+    }
+    return undefined;
+  });
+  const [openingIndex, setOpeningIndex] = useState<typeof index>(() => {
+    if (cachedIndex) return undefined;
+    const peeked = controller.peekSessionRounds?.(sessionId, "recent:opening");
+    if (hasPeekedRounds(peeked) && !isCanonicalOpeningReply(peeked)) {
+      return { scope, rounds: peeked.rounds, watermark: -1 };
+    }
+    return undefined;
+  });
   const [fallback, setFallback] = useState<string>();
   const [start, setStart] = useState<string>();
   const [details, setDetails] = useState<ReadonlyMap<string, Detail>>(new Map());
@@ -174,16 +201,44 @@ export function useRoundHistory(
     ["result", "task_complete", "turn_complete", "turn/completed", "turn_aborted"].includes(String((event.event.data as { phase?: unknown } | undefined)?.phase)))).at(-1)?.seq;
   const revisionRef = useRef(revision);
   revisionRef.current = revision;
+  /** Tracks whether the latest render's reconciled `liveEvents` actually contain a revision event beyond the canonical index. */
+  const liveRevisionStateRef = useRef<{ followingLatest: boolean; hasLiveRevision: boolean }>({
+    followingLatest: false,
+    hasLiveRevision: false,
+  });
 
+  const cachedIndexRef = useRef(cachedIndex);
+  cachedIndexRef.current = cachedIndex;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+
+  const resetKeyRef = useRef({ scope, controller, openAttempt });
   useEffect(() => {
+    const prev = resetKeyRef.current;
+    if (prev.scope === scope && prev.controller === controller && prev.openAttempt === openAttempt) {
+      return () => { generation.current += 1; };
+    }
+    resetKeyRef.current = { scope, controller, openAttempt };
     generation.current += 1;
-    setIndex(undefined);
-    setOpeningIndex(undefined);
+    const targetSessionId = sessionIdRef.current;
+    const peekedCanonical = controller.peekSessionRounds?.(targetSessionId, RECENT_INDEX_CURSOR);
+    const peekedOpening = controller.peekSessionRounds?.(targetSessionId, "recent:opening");
+    const canonicalSeed = hasPeekedRounds(peekedCanonical)
+      ? peekedCanonical
+      : hasPeekedRounds(peekedOpening) && isCanonicalOpeningReply(peekedOpening)
+        ? peekedOpening
+        : undefined;
+    setIndex(canonicalSeed !== undefined
+      ? { scope, rounds: canonicalSeed.rounds, watermark: -1 }
+      : undefined);
+    setOpeningIndex(!cachedIndexRef.current && canonicalSeed === undefined && hasPeekedRounds(peekedOpening)
+      ? { scope, rounds: peekedOpening.rounds, watermark: -1 }
+      : undefined);
     setFallback(undefined);
     setStart(undefined);
-    setDetails(new Map());
-    setLoading(new Set());
-    setErrors(new Map());
+    setDetails((cache) => (cache.size === 0 ? cache : new Map()));
+    setLoading((cache) => (cache.size === 0 ? cache : new Set()));
+    setErrors((cache) => (cache.size === 0 ? cache : new Map()));
     pending.current.clear();
     versions.current.clear();
     return () => { generation.current += 1; };
@@ -212,13 +267,15 @@ export function useRoundHistory(
      */
     let retryAt = 0;
     let retryDelay = 1_000;
-    async function load() {
+    async function load(seededFirst?: SessionRoundsResultMsg) {
       if (busy || disabled || pending.current.size > 0) return;
       if (Date.now() < retryAt) return;
       busy = true;
       needsRefresh = false;
       loadedRevision = revisionRef.current;
-      const watermark = liveRef.current.at(-1)?.seq ?? -1;
+      // A prefetched opening reply started before this panel mounted, so stamp `-1` rather than
+      // mount-time `live.at(-1)?.seq` so `replaySeam` always inspects live events that arrived in between.
+      const watermark = seededFirst !== undefined ? -1 : (liveRef.current.at(-1)?.seq ?? -1);
       try {
         let cursor: string | undefined = RECENT_INDEX_CURSOR;
         let count = 0;
@@ -244,15 +301,20 @@ export function useRoundHistory(
           return page;
         }
         let first: SessionRoundsResultMsg;
-        try {
-          // Retry a lost first page quickly once; a genuinely slow daemon still gets the regular deadline.
-          const probe = !openingProbeSent;
+        if (seededFirst !== undefined) {
           openingProbeSent = true;
-          first = await readPage(cursor, probe);
-        } catch (error) {
-          if (cancelled || !/\binvalid round index cursor\b/i.test(String(error))) throw error;
-          cursor = undefined;
-          first = await readPage(cursor);
+          first = seededFirst;
+        } else {
+          try {
+            // Retry a lost first page quickly once; a genuinely slow daemon still gets the regular deadline.
+            const probe = !openingProbeSent;
+            openingProbeSent = true;
+            first = await readPage(cursor, probe);
+          } catch (error) {
+            if (cancelled || !/\binvalid round index cursor\b/i.test(String(error))) throw error;
+            cursor = undefined;
+            first = await readPage(cursor);
+          }
         }
         const backwards = first.cursor?.startsWith(RECENT_INDEX_CURSOR) === true;
         let page = first;
@@ -318,20 +380,39 @@ export function useRoundHistory(
     // Give the bounded reply a head start without making compatibility or a lost packet
     // block the canonical read. The provisional view never supplies detail or branch IDs.
     let previewHeadStart: ReturnType<typeof setTimeout> | undefined;
-    if (vendor === "codex" && readOpening !== undefined && !cachedIndex) {
+    const alreadyHasCanonical = hasPeekedRounds(controller.peekSessionRounds?.(sessionId, RECENT_INDEX_CURSOR));
+    if (!alreadyHasCanonical && (vendor === "codex" || vendor === "claude") && readOpening !== undefined && !cachedIndex) {
+      let seededCanonical = false;
       previewHeadStart = setTimeout(() => {
         previewHeadStart = undefined;
         void load();
       }, 100);
-      const watermark = liveRef.current.at(-1)?.seq ?? -1;
       void readOpening.call(controller, sessionId).then((page) => {
-        if (!cancelled && !displayed && page.error === undefined && page.rounds.length > 0) {
-          setOpeningIndex({ scope, rounds: page.rounds, watermark });
+        if (cancelled) return;
+        if (isCanonicalOpeningReply(page)) {
+          seededCanonical = true;
+          if (previewHeadStart !== undefined) {
+            clearTimeout(previewHeadStart);
+            previewHeadStart = undefined;
+          }
+          if (!displayed) {
+            if (!busy) {
+              void load(page);
+            } else {
+              // The 100ms head-start timer already launched `load()` on a high-RTT link; paint
+              // the canonical opening page immediately instead of waiting for that second RTT.
+              setIndex({ scope, rounds: page.rounds, watermark: -1 });
+            }
+          }
+          return;
+        }
+        if (!displayed && hasPeekedRounds(page)) {
+          setOpeningIndex({ scope, rounds: page.rounds, watermark: -1 });
         }
       }).catch(() => {
         // Older engines do not implement the preview cursor. The full index still opens.
       }).finally(() => {
-        if (!cancelled && previewHeadStart !== undefined) {
+        if (!cancelled && !seededCanonical && previewHeadStart !== undefined) {
           clearTimeout(previewHeadStart);
           previewHeadStart = undefined;
           void load();
@@ -340,7 +421,25 @@ export function useRoundHistory(
     } else {
       void load();
     }
-    const timer = setInterval(() => { if (needsRefresh || loadedRevision !== revisionRef.current) void load(); }, 500);
+    const timer = setInterval(() => {
+      if (needsRefresh) {
+        void load();
+        return;
+      }
+      if (loadedRevision !== revisionRef.current) {
+        // On a cold open, `session.attach` initial replay often lands right after the canonical
+        // index finishes (`loadedRevision === undefined`), moving `revisionRef.current` even when
+        // every replayed event is deduplicated against the index (`hasLiveRevision === false`).
+        // Absorbing only that initial replay avoids re-fetching the entire round index 500ms after
+        // every cold open without ever suppressing a subsequent live turn.
+        if (displayed && !backfilling && loadedRevision === undefined
+          && liveRevisionStateRef.current.followingLatest && !liveRevisionStateRef.current.hasLiveRevision) {
+          loadedRevision = revisionRef.current;
+          return;
+        }
+        void load();
+      }
+    }, 500);
     return () => { cancelled = true; clearInterval(timer); clearTimeout(previewHeadStart); };
   }, [sessionId, scope, controller, readRounds, readOpening, vendor, cachedIndex, openAttempt, onEmptyIndex]);
 
@@ -471,6 +570,12 @@ export function useRoundHistory(
       extend: () => { if (!showingCache) setStart(rounds[Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)]?.key); },
     };
   }, [current, showingCache, showingOpening, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry]);
+  liveRevisionStateRef.current = {
+    followingLatest: fresh !== undefined && !showingCache && (view?.hasLater === false),
+    hasLiveRevision: (view?.liveEvents ?? EMPTY_EVENTS).some((event) =>
+      event.event.kind === "user_message" || event.event.kind === "assistant_text" || event.event.kind === "state_update"
+      || (event.event.kind === "status" && ["result", "task_complete", "turn_complete", "turn/completed", "turn_aborted"].includes(String((event.event.data as { phase?: unknown } | undefined)?.phase)))),
+  };
   useEffect(() => {
     if (fresh === undefined || contextId === undefined) return;
     // A reply received during the request is not represented by this index yet.

@@ -1,4 +1,4 @@
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
 import { useStore } from "zustand";
 import type { StoreApi } from "zustand/vanilla";
@@ -19,7 +19,14 @@ export function AppProvider({
   value: AppContextValue;
   children: ReactNode;
 }) {
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  // Stabilize on the underlying store and controller identities so a parent passing an inline
+  // `{ store, controller }` object cannot invalidate every `useSessionState`/`useController`
+  // subscriber and bypass `React.memo` across the entire app on unrelated shell re-renders.
+  const stable = useMemo(
+    () => ({ store: value.store, controller: value.controller }),
+    [value.store, value.controller],
+  );
+  return <AppContext.Provider value={stable}>{children}</AppContext.Provider>;
 }
 
 export function useController(): Controller {

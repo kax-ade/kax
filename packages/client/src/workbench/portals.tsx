@@ -1,4 +1,4 @@
-import { useSyncExternalStore, type ReactNode } from "react";
+import { memo, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { ErrorBoundary } from "../components/ErrorBoundary.js";
 
@@ -149,6 +149,10 @@ export function usePortals(): readonly PortalEntry[] {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
+const PortalHost = memo(function PortalHost({ node }: { node: ReactNode }) {
+  return <ErrorBoundary label="this panel">{node}</ErrorBoundary>;
+});
+
 /**
  * Renders every registered portal. Mount exactly one of these, inside the
  * providers - that placement is what makes context available to a pane whose DOM
@@ -173,7 +177,7 @@ export function PortalOutlet() {
          * *this* outlet - which draws nothing of its own - so the message would land in the shell's
          * layout instead of in the pane whose content failed.
          */
-        createPortal(<ErrorBoundary label="this panel">{host.node}</ErrorBoundary>, host.element, host.key),
+        createPortal(<PortalHost node={host.node} />, host.element, host.key),
       )}
     </>
   );
