@@ -352,12 +352,16 @@ mod sandbox_tests {
 
     #[test]
     fn acp_grants_its_project_and_forwards_configured_environment_names() {
-        let project = std::env::temp_dir().join("cadre-acp-sandbox-project");
+        let project = tempfile::tempdir().unwrap();
         let agent = AgentProcess::new(AcpAgentConfig::new("agent").env("ACP_SETTING", "value"))
-            .with_cwd(project.to_str().unwrap());
+            .with_cwd(project.path().to_str().unwrap());
         let policy = agent.sandbox_policy();
-        assert_eq!(policy.cwd, Some(project.clone()));
-        assert!(policy.allow_write.contains(&project));
+        let cwd = policy.cwd.as_ref().unwrap();
+        assert_eq!(
+            std::fs::canonicalize(cwd).unwrap(),
+            std::fs::canonicalize(project.path()).unwrap(),
+        );
+        assert!(policy.allow_write.contains(cwd));
         assert_eq!(policy.forward_env, vec!["ACP_SETTING"]);
     }
 }
