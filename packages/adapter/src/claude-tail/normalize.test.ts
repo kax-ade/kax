@@ -13,6 +13,47 @@ const line = (record: unknown): string => JSON.stringify(record);
 const silent = { onUnknown: () => {} };
 
 describe("normalizeClaudeTranscriptLine", () => {
+  it("carries a record patch only on an unambiguous tool result", () => {
+    const patch = [{ oldStart: 12, oldLines: 1, newStart: 12, newLines: 1, lines: ["-old", "+new"] }];
+    const result = { type: "tool_result", tool_use_id: "edit", content: "updated" };
+    const events = (content: unknown[], structuredPatch: unknown) => normalizeClaudeTranscriptLine(line({
+      type: "user", message: { content }, toolUseResult: { structuredPatch },
+    }));
+    expect(events([result], patch)).toEqual([{
+      kind: "tool_result", data: { toolCallId: "edit", output: "updated", isError: false, patch },
+    }]);
+    expect(events([result, { ...result, tool_use_id: "second" }], patch))
+      .toEqual([
+        { kind: "tool_result", data: { toolCallId: "edit", output: "updated", isError: false } },
+        { kind: "tool_result", data: { toolCallId: "second", output: "updated", isError: false } },
+      ]);
+    expect(events([result], [{ ...patch[0], oldStart: "12" }])[0]!.data).not.toHaveProperty("patch");
+    expect(events([result], [{ ...patch[0], lines: ["é".repeat(300_000)] }])[0]!.data).not.toHaveProperty("patch");
+  });
+
+  it("emits complete TodoWrite plans beside their correlated tool calls", () => {
+    const events = (todos: unknown) => normalizeClaudeTranscriptLine(line({
+      type: "assistant", message: {
+        content: [{ type: "tool_use", id: "checklist", name: "TodoWrite", input: { todos } }],
+      },
+    }));
+    const todos = [
+      { content: "Open the file", status: "completed" },
+      { content: "Write the change", status: "in_progress" },
+      { content: "Verify the result" },
+    ];
+    expect(events(todos)).toEqual([
+      { kind: "tool_call", data: { toolCallId: "checklist", name: "TodoWrite", input: { todos } } },
+      { kind: "plan", data: { entries: [
+        { content: "Open the file", priority: "medium", status: "completed" },
+        { content: "Write the change", priority: "medium", status: "in_progress" },
+        { content: "Verify the result", priority: "medium", status: "pending" },
+      ] } },
+    ]);
+    expect(events([]).at(-1)).toEqual({ kind: "plan", data: { entries: [] } });
+    expect(events([...todos, null]).map(({ kind }) => kind)).toEqual(["tool_call"]);
+  });
+
   describe("conversation (must not regress)", () => {
     it("maps assistant text and tool_use blocks", () => {
       expect(

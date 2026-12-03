@@ -80,6 +80,20 @@ describe("extractClaudeHumanInput", () => {
     expect(extractClaudeHumanInput(full)).toEqual({ text: "/plugin", injected: [] });
   });
 
+  it("rewrites slash commands with the command label before the name", () => {
+    const full = "<command-message>model</command-message>\n<command-name>/model</command-name>\n" +
+      "<command-args>example</command-args>";
+    expect(extractClaudeHumanInput(full)).toEqual({ text: "/model example", injected: [] });
+    expect(extractClaudeHumanInput(`${full}\nquoted for review`).text).toBe(`${full}\nquoted for review`);
+  });
+
+  it.each([extractClaudeHumanInput, extractCodexHumanInput])("keeps side conversations out of visible text", (extract) => {
+    const context = "<human-side-conversation>Previous team discussion</human-side-conversation>";
+    expect(extract(`${context}\n\nRead the notes`)).toEqual({
+      text: "Read the notes", injected: [{ kind: "human_side_conversation", chars: context.length }],
+    });
+  });
+
   it("leaves command markup a human quoted inside a message of their own", () => {
     // Unanchored, the rewrite keeps only the name and the args and drops the prose around them.
     const full = "the transcript writes <command-name>/x</command-name><command-message>label</command-message> — why?";

@@ -64,7 +64,7 @@ export interface TranscriptNormalizeOptions {
  *  - **human text plus injections** → the same `user_message`, but `text` is what the person
  *    typed, with `fullText` carrying the payload verbatim and `injected` naming what was removed.
  *    Nothing is dropped; the client renders `text` as the bubble and `fullText` behind a toggle;
- *  - **no human text at all** → a `status` aside phased by the injection that filled it
+ *  - **no human text or attachments** → a `status` aside phased by the injection that filled it
  *    (`task_notification`, `interrupted`, …), with the payload in `detail`. It was never speech,
  *    and a completion notice drawn as a right-aligned human bubble is the bug this fixes.
  *
@@ -75,7 +75,7 @@ export function humanTurn(full: string, extract: (full: string) => HumanInput, e
   if (full.trim().length === 0) return extra === undefined ? [] : [{ kind: "user_message", data: { text: "", ...extra } }];
 
   const { text, injected } = extract(full);
-  if (text.length === 0) {
+  if (text.length === 0 && extra === undefined) {
     // `injected_input` is unreachable today — an emptied payload always matched a rule — but the
     // fallback is the difference between an unforeseen vendor form becoming an unnamed aside and
     // it vanishing off the wire entirely.
