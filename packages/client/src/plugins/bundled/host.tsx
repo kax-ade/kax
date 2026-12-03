@@ -19,6 +19,7 @@ import { requirePluginHostRuntime } from "../hostRuntime.js";
 import { readPluginAssetText } from "../../workbench/pluginAssets.js";
 import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
 import { registerGameLibraryBridge } from "../gameLibraryBridge.js";
+import { registerGameExportBridge } from "../gameExportBridge.js";
 import { CATALOGUE_TARGETS, registerGameCatalogueBridge } from "../gameCatalogueBridge.js";
 import { isPluginInstalled } from "../../workbench/pluginScope.js";
 import { machinePlugins, onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
@@ -33,6 +34,7 @@ import { registerPhoneCheckBridge } from "../phoneCheckBridge.js";
 import { registerGamePreviewBridge } from "../gamePreviewBridge.js";
 import { registerGearZeroSyncBridge } from "../gearZeroSyncBridge.js";
 import { registerGearZeroAssetsBridge } from "../gearZeroAssetsBridge.js";
+import { registerTripoBridge } from "../tripoBridge.js";
 import { registerDesktopPetBridge } from "../desktopPetBridge.js";
 import { chooseGodotPlayDirectory } from "../godotPlayDirectory.js";
 import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProject } from "../gearZeroSyncTasks.js";
@@ -40,6 +42,18 @@ import { GearZeroSyncNotice } from "../../components/GearZeroSyncNotice.js";
 import type { BundledPluginHost } from "./api.js";
 
 export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, library, catalogue, build }) => {
+  const isLocalPlugin = (identity: PluginMachineBridgeIdentity) => {
+    const state = store.getState();
+    const machine = state.machines?.get(identity.machineId);
+    return state.active.contextId === "local" && (identity.contextId ?? "local") === "local"
+      && selectLocalMachineId(state) === identity.machineId && machine !== undefined && machine.online !== false
+      && isPluginInstalled(state.installedPlugins, identity.pluginId)
+      && pluginContributionStatus(identity.machineId, identity.pluginId, identity.contributionId) === "enabled";
+  };
+  const unregisterTripo = registerTripoBridge({ isLocal: isLocalPlugin });
+  const unregisterGameExport = registerGameExportBridge({
+    isLocal: identity => isLocalPlugin(identity) && pluginWorkspace(store.getState(), identity) !== undefined,
+  });
   const unregisterCoordinator = registerProjectCoordinatorBridge();
   const unregisterProof = registerGameBuildProofBridge();
   const unregisterExecution = registerGameBuildExecutionBridge();
@@ -64,6 +78,8 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   });
   const unregister = () => {
     unregisterGamePreview();
+    unregisterGameExport();
+    unregisterTripo();
     unregisterCoordinator();
     unregisterExecution();
     unregisterProof();
