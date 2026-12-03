@@ -434,7 +434,7 @@ will actually hold you to:
   verification.
 
 Self-review comes first, followed by an independent pass. For agent review, try Gemini through
-Antigravity CLI with `gemini-4-neon-high`, then Claude, then Codex. Skip the provider that
+Antigravity CLI with `gemini-4-neon-high`, then Claude, then Codex with `gpt-6.2-sol`. Skip the provider that
 implemented the change. If both alternatives are unavailable, use a fresh session of the
 implementing provider and record the fallback. When review raises a finding, triage it
 explicitly — confirmed, rejected with a reason, or needs a decision — and verify it against the
