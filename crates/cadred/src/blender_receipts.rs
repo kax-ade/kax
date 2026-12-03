@@ -112,7 +112,9 @@ pub(super) fn write(directory: &Path, path: &Path, bytes: &[u8]) -> StudioResult
     temporary.write_all(bytes).map_err(io)?;
     temporary.as_file().sync_all().map_err(io)?;
     temporary.persist(path).map_err(io)?;
-    File::open(directory).map_err(io)?.sync_all().map_err(io)
+    #[cfg(unix)]
+    File::open(directory).map_err(io)?.sync_all().map_err(io)?;
+    Ok(())
 }
 pub(super) fn private_directory(directory: &Path) -> StudioResult<PathBuf> {
     // The state directory is the daemon's trusted owner-only base. Refuse a substituted
@@ -126,6 +128,7 @@ pub(super) fn private_directory(directory: &Path) -> StudioResult<PathBuf> {
             builder.mode(0o700);
         }
         builder.create(directory).map_err(io)?;
+        #[cfg(unix)]
         File::open(directory.parent().unwrap())
             .map_err(io)?
             .sync_all()
@@ -297,6 +300,7 @@ impl Results {
                 || self.inflight_imports.lock().unwrap().contains(&r.id)
                 || (r.status == "running" && r.boot == self.boot)
         });
+        #[cfg(unix)]
         File::open(directory).map_err(io)?.sync_all().map_err(io)?;
         Ok(())
     }
@@ -844,6 +848,7 @@ impl Results {
                 Err(e) => return Err(io(e)),
             }
             self.leases.lock().unwrap().remove(id);
+            #[cfg(unix)]
             File::open(&directory).map_err(io)?.sync_all().map_err(io)?;
             return Ok(json!({"forgotten":true}));
         }
@@ -902,6 +907,7 @@ impl Results {
             Self::remove_output(&directory, id)?;
             std::fs::remove_file(Self::path(&directory, id, "json")?).map_err(io)?;
             self.leases.lock().unwrap().remove(id);
+            #[cfg(unix)]
             File::open(&directory).map_err(io)?.sync_all().map_err(io)?;
             return Ok(json!({"forgotten":true}));
         }
