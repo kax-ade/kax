@@ -48,7 +48,6 @@ function deps(overrides: Partial<EnrolmentDeps> = {}): EnrolmentDeps {
       deviceWrap: { wrap: "device" },
     })),
     provisionRecovery: vi.fn(async () => undefined),
-    fetchDevices: vi.fn(async () => []),
     sealUskForDevice: vi.fn(() => ({ wrap: "sealed" })),
     postRecoveryWrap: vi.fn(async () => undefined),
     // Default to "this account has no password wrap", which is every account before slice 2 and
@@ -185,7 +184,6 @@ describe("enrolDevice", () => {
         recoveryPublicKey: UPK,
         devicesMissingWrap: ["d2"],
       })),
-      fetchDevices: vi.fn(async () => [{ deviceId: "d2", publicKey: "d2-pub", revokedAt: null }]),
     });
 
     await enrolDevice({ ...BASE, existing: { usk: USK, recoverySecretKey: USK } }, d);
@@ -628,7 +626,7 @@ describe("defaultDeps().registerDevice", () => {
       return new Response(JSON.stringify({ deviceId: "d1", publicKey: keys.publicKey }), { status: 200 });
     }) as unknown as typeof fetch;
 
-    await defaultDeps(fetchImpl).registerDevice("https://relay.example.com", "tok", keys, fetchImpl);
+    await defaultDeps().registerDevice("https://relay.example.com", "tok", keys, fetchImpl);
 
     expect(calls[0]).toEqual({ url: "https://relay.example.com/auth/challenge", body: { publicKey: keys.publicKey } });
     const registration = calls[1];
@@ -652,7 +650,7 @@ describe("defaultDeps().registerDevice", () => {
       sent.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
       return new Response(JSON.stringify({ deviceId: "d1", publicKey: keys.publicKey }), { status: 200 });
     }) as unknown as typeof fetch;
-    const register = defaultDeps(fetchImpl).registerDevice;
+    const register = defaultDeps().registerDevice;
 
     await register("https://relay.example.com", "tok", keys, fetchImpl, "web");
     await register("https://relay.example.com", "tok", keys, fetchImpl, "mobile");

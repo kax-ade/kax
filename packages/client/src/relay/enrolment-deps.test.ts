@@ -77,7 +77,7 @@ describe("claimApproval", () => {
   it("accepts a wrap sealed under this account's root", async () => {
     const fetchImpl = relayWith(ACCOUNT, ACCOUNT.publicKey);
 
-    const claimed = await defaultDeps(fetchImpl).claimApproval(
+    const claimed = await defaultDeps().claimApproval(
       server({ recoveryPublicKey: ACCOUNT.publicKey }),
       fetchImpl,
     );
@@ -105,7 +105,7 @@ describe("claimApproval", () => {
     // relay really does report `attacker.publicKey` beside it.
     const fetchImpl = relayWith(attacker, attacker.publicKey);
 
-    const claimed = await defaultDeps(fetchImpl).claimApproval(
+    const claimed = await defaultDeps().claimApproval(
       server({ recoveryPublicKey: ACCOUNT.publicKey }),
       fetchImpl,
     );
@@ -118,7 +118,7 @@ describe("claimApproval", () => {
   it("falls back to the wrap's own key when the membership records none", async () => {
     const fetchImpl = relayWith(ACCOUNT, ACCOUNT.publicKey);
 
-    const claimed = await defaultDeps(fetchImpl).claimApproval(server(), fetchImpl);
+    const claimed = await defaultDeps().claimApproval(server(), fetchImpl);
 
     expect(claimed?.usk).toBe(ACCOUNT.secretKey);
   });
@@ -158,7 +158,7 @@ describe("approveDevice", () => {
         recoveryPublicKey: ACCOUNT.publicKey,
       }),
       { deviceId: "d-3", publicKey: joiner.publicKey },
-      defaultDeps(fetchImpl),
+      defaultDeps(),
       fetchImpl,
     );
 

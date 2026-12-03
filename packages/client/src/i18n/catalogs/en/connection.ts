@@ -351,7 +351,6 @@ export const connection = {
    */
   enrolment: {
     deviceRegistrationFailed: "device registration failed ({{status}})",
-    fetchDevicesFailed: "getting devices failed ({{status}})",
   },
 
   /**
