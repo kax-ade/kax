@@ -149,16 +149,17 @@ export function AppShell() {
       ? "daemon"
       : section === "machine" ? "general" : section === "node" || section === "providers" ? section : undefined;
     if (machineSection !== undefined) {
-      if (localMachineId !== undefined) {
+      const targetMachineId = localMachineId ?? (machineSection === "daemon" && platform.hasLocalDaemon ? "local" : undefined);
+      if (targetMachineId !== undefined) {
         setSettingsOpen(false);
-        openMachineSettings({ machineId: localMachineId, machineName: localMachineName ?? localMachineId, section: machineSection });
+        openMachineSettings({ machineId: targetMachineId, machineName: localMachineName ?? targetMachineId, section: machineSection });
         return;
       }
     }
     closeMachineSettingsDialog();
     setSettingsSection(section);
     setSettingsOpen(true);
-  }, [localMachineId, localMachineName]);
+  }, [localMachineId, localMachineName, platform.hasLocalDaemon]);
   /*
     And the other way round: whatever opened Machine settings -- the sidebar row, the home page,
     App settings' own entry, a project or the Plugin Store -- App settings closes. Watched here rather

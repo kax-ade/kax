@@ -181,9 +181,9 @@ function CheckoutBadge({ checkout, git }: { checkout: Checkout; git: boolean }) 
   const kind = badge?.kind ?? "folder";
   const name = badge?.name ?? checkout.name;
   const label = t(`session.review.card.location.${kind}`, { name });
-  const [Icon, color] = kind === "branch" ? [GitBranch, "text-sky-600 dark:text-sky-400"] :
-    kind === "worktree" ? [GitFork, "text-violet-600 dark:text-violet-400"] :
-      [Folder, "text-amber-700 dark:text-amber-400"];
+  const [Icon, color] = kind === "branch" ? [GitBranch, "text-primary-ink"] :
+    kind === "worktree" ? [GitFork, "text-ok"] :
+      [Folder, "text-warn"];
   const reveal = "min-w-0 pointer-events-none opacity-0 group-hover/checkout-title:pointer-events-auto group-hover/checkout-title:opacity-100 has-[:focus-visible]:pointer-events-auto has-[:focus-visible]:opacity-100";
   const trigger = (
     <span tabIndex={0} aria-label={label} data-turn-edits-checkout={kind}

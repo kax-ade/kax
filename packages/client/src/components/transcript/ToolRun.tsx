@@ -117,7 +117,7 @@ export function ToolRun({
             role="presentation"
             data-tool-chevron
             className={cn(
-              "h-3.5 w-3.5 shrink-0 transition-transform group-hover/tool-toggle:opacity-60 motion-reduce:transition-none",
+              "h-3.5 w-3.5 shrink-0 transition-transform group-hover/tool-toggle:opacity-100 motion-reduce:transition-none",
               commandGroup ? "opacity-60" : "hidden opacity-60 group-hover/tool-toggle:block group-focus-visible/tool-toggle:block",
               expanded ? undefined : "-rotate-90",
             )}

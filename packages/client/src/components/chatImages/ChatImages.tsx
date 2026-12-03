@@ -481,7 +481,7 @@ export function ImageLightbox({
             // inside the dialog; on macOS AppKit still owns the original top-left traffic lights.
             <div
               data-lightbox-window-chrome=""
-              className={cn("flex shrink-0 items-stretch text-white", !chrome.native && "border-b border-white/10 bg-neutral-900")}
+              className={cn("flex shrink-0 items-stretch text-white", !chrome.native && "border-b border-white/10 bg-black/90")}
               style={{ height: chrome.native ? MAC_TITLE_BAR_HEIGHT : TAB_HEIGHT }}
             >
               {!chrome.native ? <WindowControls side="left" tone="lightbox" /> : null}

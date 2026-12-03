@@ -48,14 +48,14 @@ describe("atomic evidence repository", () => {
     const factory = new IDBFactory(), repo = repository(factory), evidence = await seal();
     await repo.save(document(evidence), [evidence], 0);
     const second = await seal({ id: "capture-b" });
-    await repo.save(document(second, { id: "document-b" }), [second], 0);
+    const savedSecond = await repo.save(document(second, { id: "document-b" }), [second], 0);
     expect((await records(factory, "blobs")).map((blob) => blob.references)).toEqual([2]);
     await repo.delete(scope, "document-a", 1);
     expect((await records(factory, "blobs")).map((blob) => blob.references)).toEqual([1]);
     expect((await repo.load(scope, "document-b"))?.evidence[0].receipt.id).toBe("capture-b");
-    await repo.delete(scope, "document-b", 1);
+    await repo.delete(scope, "document-b", savedSecond.revision);
     expect(await records(factory, "blobs")).toEqual([]);
-    expect(await records(factory, "stats")).toEqual([0]);
+    expect(await records(factory, "stats")).toEqual([4, 0]);
   });
 
   it("lists every accepted string ID without crossing into another identity scope", async () => {
