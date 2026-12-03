@@ -187,7 +187,7 @@ func run(settings observe.Settings, structured *slog.Logger) error {
 		// had before it.
 		Handler:           observe.NewMiddleware(structured, registry.HealthPath).Wrap(limiter.Wrap(observe.Routes(mux))),
 		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Minute,
+		ReadTimeout:       registry.HTTPReadTimeout,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
