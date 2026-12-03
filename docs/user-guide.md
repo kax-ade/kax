@@ -1420,13 +1420,12 @@ gap between the dots and the chat. A transcript loaded mid-reply also has a dot 
 Space for the rail stays reserved while history loads, keeping the chat and composer width stable.
 Opening a session shows its newest rounds and their final replies first, then fills in the
 older history dots. The rail includes rounds outside the initial replay window, even when a single
-round contains thousands of tool calls.
+round contains thousands of tool calls. If the transcript changes while older rounds are loading,
+the client keeps the visible rounds on screen and reloads the history index from the newest page.
 When an online machine has a WebRTC connection, round index replies can use it even if they
 need to be split into smaller messages. The encrypted relay remains the fallback.
-Online machine connections can reuse an unexpired account credential. The relay path can load
-sessions while WebRTC connects in the background. See the
-[workspace transport validation guide](workspace-transport-validation.md) for the target paths
-and how to measure cold and warm loads.
+Online machine connections can reuse an unexpired account credential. Sessions can load through
+the relay while the direct WebRTC channel connects in the background.
 An online workspace can use scoped loopback for a daemon on the same desktop after relay
 admission. It keeps the workspace identity and permissions. Live session events prefer an
 available direct channel; relay fallback stays available for older, mixed, or disconnected clients.
