@@ -1172,6 +1172,8 @@ To start one inside a project instead, press the **+** on that project's heading
 | **Full access** | Every tool call runs immediately. Nobody is asked, including you. |
 | **Plan only** | The agent writes a plan instead of acting on it. |
 
+When a new chat draft is restored after a restart, it keeps the approval mode you selected.
+
 **Approve for me** uses the agent's own reviewer: Claude's auto mode, or Codex's automatic review
 (`approvalsReviewer: auto_review`). It is greyed out for Gemini, which has none. Like **Full access**,
 only the chat's owner can choose it. In Codex it changes when the next reply starts, and leaving it

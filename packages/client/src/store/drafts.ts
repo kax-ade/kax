@@ -1,4 +1,4 @@
-import type { PermissionMode, Vendor } from "@cadre/protocol";
+import { PermissionMode, type Vendor } from "@cadre/protocol";
 
 /**
  * An unsent chat: what the composer has been told, before there is a session to tell it to.
@@ -204,6 +204,8 @@ export function loadDrafts(value: unknown): DraftMap {
     // rather than silently switching the user to claude.
     if (typeof candidate.vendor === "string") draft.vendor = candidate.vendor as Vendor;
     if (typeof candidate.model === "string") draft.model = candidate.model;
+    const permissionMode = PermissionMode.safeParse(candidate.permissionMode);
+    if (permissionMode.success) draft.permissionMode = permissionMode.data;
     if (typeof candidate.runIn === "string") draft.runIn = candidate.runIn;
     if (typeof candidate.projectKey === "string") draft.projectKey = candidate.projectKey;
     if (candidate.locationCleared === true) draft.locationCleared = true;
