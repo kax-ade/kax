@@ -666,66 +666,74 @@ impl SessionArchiver {
         self.flush().await;
     }
 
-    /// Adopt a key epoch the relay says the archive has moved to.
+    /// Adopt a key epoch for the current archive after claiming it through the archive client.
     ///
-    /// Called from the `session.rotate-key` event. The `new_key_id <= state.key_id` guard is
-    /// re-checked *inside* the lock because an epoch this archiver claimed itself echoes back as
-    /// a relay event, and by then `state.key_id` already covers it — handling the echo would
-    /// publish a second wrap over the one that is already correct.
+    /// # Errors
+    /// See [`Self::rotate_key_for_archive`].
+    pub async fn rotate_key(&self, new_key_id: i64) -> Result<()> {
+        self.install_key_epoch(new_key_id, None).await
+    }
+
+    /// Adopt the epoch from a rotation event for the active archive with this persisted ID.
+    ///
+    /// The identity and epoch are checked under the key lock so an event for a previous archive
+    /// or an echo of an already installed epoch cannot publish wraps.
     ///
     /// # Errors
     /// If the new epoch's wraps cannot be published. The archiver is stopped and marked failed:
     /// the relay has *already* moved, so every future chunk would be stamped with an epoch whose
     /// wraps are missing.
-    pub async fn rotate_key(&self, new_key_id: i64) -> Result<()> {
+    pub async fn rotate_key_for_archive(&self, archive_id: &str, new_key_id: i64) -> Result<()> {
+        self.install_key_epoch(new_key_id, Some(archive_id)).await
+    }
+
+    async fn install_key_epoch(
+        &self,
+        new_key_id: i64,
+        expected_archive_id: Option<&str>,
+    ) -> Result<()> {
         let rotated = {
             let _guard = self.key_op.lock().await;
-            // Two conditions, one outcome — "this rotation is not ours to perform":
-            //   * not active: a disabled, failed or fenced archiver has no epoch to move;
-            //   * `new_key_id <= state.key_id`: the echo of an epoch we claimed ourselves.
-            // Read inside the lock, because a rotation in flight ahead of us is exactly what
-            // makes a check taken outside it wrong.
-            let already_covered = match self.state() {
-                Some(state) => state.status != ArchiverStatus::Active || new_key_id <= state.key_id,
-                None => true,
+            let Some(state) = self.state() else {
+                return Ok(());
             };
-            if already_covered {
-                None
-            } else {
-                let new_session_key = generate_symmetric_key();
-                let archive = self
-                    .state()
-                    .and_then(|state| state.archive)
-                    .ok_or_else(|| {
-                        ArchiveError::message("rotate on an archiver with no archive")
-                    })?;
-                if let Err(err) = self
-                    .post_key_wraps(&archive, &new_session_key, new_key_id)
-                    .await
-                {
-                    // Stop rather than upload ciphertext that no recovery key can open.
-                    self.stop();
-                    self.set_status(ArchiverStatus::Failed);
-                    return Err(err);
-                }
-                if let Some(store) = &self.deps.session_key_store {
-                    store.rotate(&self.init.session_id, &new_session_key, Some(new_key_id));
-                }
-                self.with_state(|state| state.key_id = new_key_id);
-                *self
-                    .session_key
-                    .lock()
-                    .expect("archiver session key poisoned") = new_session_key.clone();
-                Some(new_session_key)
+            if state.status != ArchiverStatus::Active || new_key_id <= state.key_id {
+                return Ok(());
             }
+            if expected_archive_id.is_some_and(|id| {
+                state.archive.as_ref().map(|archive| archive.id.as_str()) != Some(id)
+            }) {
+                return Ok(());
+            }
+            let archive = state
+                .archive
+                .ok_or_else(|| ArchiveError::message("rotate on an archiver with no archive"))?;
+            let new_session_key = generate_symmetric_key();
+            if let Err(err) = self
+                .post_key_wraps(&archive, &new_session_key, new_key_id)
+                .await
+            {
+                // Stop rather than upload ciphertext that no recovery key can open.
+                self.stop();
+                self.set_status(ArchiverStatus::Failed);
+                return Err(err);
+            }
+            if let Some(store) = &self.deps.session_key_store {
+                store.rotate(&self.init.session_id, &new_session_key, Some(new_key_id));
+            }
+            self.with_state(|state| state.key_id = new_key_id);
+            *self
+                .session_key
+                .lock()
+                .expect("archiver session key poisoned") = new_session_key.clone();
+            new_session_key
         };
 
         // Deliberately outside the lock: an external callback awaited while holding it would
         // deadlock the moment it re-entered the archiver.
-        if let Some(key) = rotated {
-            if let Some(sink) = &self.deps.on_session_key_rotated {
-                sink.session_key_rotated(&self.init.session_id, &key).await;
-            }
+        if let Some(sink) = &self.deps.on_session_key_rotated {
+            sink.session_key_rotated(&self.init.session_id, &rotated)
+                .await;
         }
         Ok(())
     }

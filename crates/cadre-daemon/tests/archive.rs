@@ -322,13 +322,28 @@ async fn starts_an_archiver_under_the_same_id_when_a_discovered_conversation_is_
 }
 
 #[tokio::test]
-async fn rotates_the_active_archivers_key_and_tells_the_grant_hook() {
+async fn rotates_only_the_current_archive_and_tells_the_grant_hook() {
     let b = build(true, true, true);
     b.manager
         .handle(spawn("m-1"), &quiet_ctx("c-1", Some(("u-owner", "Owner"))))
         .await;
     b.manager.await_archiver_start("s-1").await;
     let old_key = b.keys.get("s-1").expect("a started archiver minted a key");
+
+    let wraps_before = b.client.key_wraps().len();
+    let notifications_before = b.rotations.seen().len();
+    b.manager
+        .handle_session_rotate_key(&SessionRotateKeyEvent {
+            r#type: SessionRotateKeyEvent::TYPE.to_string(),
+            session_id: "s-1".to_string(),
+            archive_id: "previous-archive".to_string(),
+            new_key_id: 1.0,
+        })
+        .await;
+    assert_eq!(b.keys.key_id_of("s-1"), 0);
+    assert_eq!(b.keys.get("s-1").as_deref(), Some(old_key.as_str()));
+    assert_eq!(b.client.key_wraps().len(), wraps_before);
+    assert_eq!(b.rotations.seen().len(), notifications_before);
 
     b.manager
         .handle_session_rotate_key(&SessionRotateKeyEvent {
