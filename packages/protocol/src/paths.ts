@@ -108,25 +108,31 @@ export function usesWindowsPaths(style: PathStyle | undefined, path: string): bo
 }
 
 /**
- * Collapse `.`/`..`/duplicate separators and convert `\` to `/`. Leading `..` segments survive,
- * because a relative path that climbs above its own base cannot be resolved without knowing the
- * base — and silently dropping them would turn an escape into an innocuous-looking path.
+ * Collapse dot segments and duplicate separators. Absolute paths stop at their root.
+ * Leading parent segments are retained for relative and drive-relative paths.
  */
-export function normalizePath(p: string): string {
+export function normalizePath(p: string, style?: PathStyle): string {
   const slashed = p.replace(/\\/g, "/");
-  const isAbs = /^([a-zA-Z]:)?\//.test(slashed);
-  const drive = /^[a-zA-Z]:/.exec(slashed)?.[0] ?? "";
+  const drive = style === "posix" ? "" : /^[a-zA-Z]:/.exec(slashed)?.[0] ?? "";
   const body = drive ? slashed.slice(drive.length) : slashed;
-  const out: string[] = [];
-  for (const seg of body.split("/")) {
-    if (seg === "" || seg === ".") continue;
+  const isAbs = body.startsWith("/");
+  const parts = body.split("/").filter(Boolean);
+  const [server, share] = parts;
+  const unc = style !== "posix" && !drive && /^\/\/[^/]/.test(body)
+    && server !== undefined && server !== "." && server !== ".." && server !== "?"
+    && share !== undefined && share !== "." && share !== "..";
+  const rootLength = unc ? 2 : 0;
+  const out = parts.slice(0, rootLength);
+  for (const seg of parts.slice(rootLength)) {
+    if (seg === ".") continue;
     if (seg === "..") {
-      if (out.length === 0) { out.push(".."); } else if (out[out.length - 1] === "..") { out.push(".."); } else { out.pop(); }
+      if (out.length > rootLength && out.at(-1) !== "..") out.pop();
+      else if (!isAbs) out.push("..");
     } else {
       out.push(seg);
     }
   }
-  return drive + (isAbs ? "/" : "") + out.join("/");
+  return drive + (unc ? "//" : isAbs ? "/" : "") + out.join("/");
 }
 
 /**
@@ -138,6 +144,7 @@ export function normalizePath(p: string): string {
 export function isUnderRoot(root: string, path: string): boolean {
   const r = normalizePath(root);
   const p = normalizePath(path);
+  if (r.startsWith("//") !== p.startsWith("//")) return false;
   return p === r || p.startsWith(r.endsWith("/") ? r : r + "/");
 }
 
