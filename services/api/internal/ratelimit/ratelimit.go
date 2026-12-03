@@ -26,10 +26,8 @@
 //
 // A map keyed by client address is itself a memory-exhaustion vector: without a bound, an
 // attacker with many source addresses makes this process allocate an entry per address. So the
-// map is capped (DefaultMaxKeys), swept of expired entries at most once per window, and purged
-// down to seven eighths of the cap when it is still full afterwards. Nothing is ever refused for
-// want of a slot -- a limiter whose failure mode is "429 for everyone" hands an attacker a
-// switch to turn the service off -- and nothing grows without limit. See Limiter.Take.
+// map is capped (DefaultMaxKeys). Each request reclaims a bounded number of expired entries.
+// At capacity, a new key takes the slot with the earliest window end. See Limiter.Take.
 //
 // # What is deliberately *not* here
 //
@@ -50,6 +48,7 @@
 package ratelimit
 
 import (
+	"container/list"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -101,26 +100,10 @@ const (
 const DefaultCredentialMax = 10
 
 // DefaultMaxKeys bounds the tracked addresses, and therefore the memory.
-//
-// One entry is an address string (15 bytes for IPv4, up to 45 for IPv6) plus a counter and a
-// reset instant; in a Go map that is roughly 120 bytes all told, so 50,000 keys is about 6 MB
-// per limiter and about 12 MB for the global and credential pair a service runs. That is the
-// number to hold against the alternatives: a bound low enough to be evicting during normal
-// operation makes the limiter approximate, and no bound at all is the vector this exists to
-// close.
-//
-// 50,000 distinct client addresses inside one window is far above anything this deployment sees,
-// which is the property that matters: eviction is what happens under attack, not under load.
 const DefaultMaxKeys = 50_000
 
-// purgeNumerator and purgeDenominator set how far a full map is purged: to seven eighths of the
-// cap, so a purge costs O(cap) and then admits cap/8 more keys before the next one -- amortised
-// O(1) per request. Purging exactly one entry per insertion would be O(cap) *per request* while
-// the map stayed full, which is the quadratic sweep internal/challenge's package doc rejects.
-const (
-	purgeNumerator   = 7
-	purgeDenominator = 8
-)
+// Count only a bounded amount of expired-key cleanup toward any one request.
+const expiryLimit = 128
 
 // Trust is how many proxy hops in front of this process are believed.
 //
@@ -297,18 +280,20 @@ type Decision struct {
 
 // entry is one key's window: how many requests have landed in it, and when it ends.
 type entry struct {
+	key     string
 	count   int
 	resetAt time.Time
 }
 
 // Limiter is a fixed-window counter over a bounded set of keys. Safe for concurrent use.
 type Limiter struct {
-	policy      Policy
-	maxKeys     int
-	now         func() time.Time
-	mu          sync.Mutex
-	keys        map[string]entry
-	lastSweptAt time.Time
+	policy  Policy
+	maxKeys int
+	now     func() time.Time
+	mu      sync.Mutex
+	lastNow time.Time
+	keys    map[string]*list.Element
+	windows list.List // earliest window end at the front
 }
 
 // NewLimiter builds one bucket. A non-positive Max, Window or maxKeys takes the default, so a
@@ -326,7 +311,7 @@ func NewLimiter(policy Policy, maxKeys int, now func() time.Time) *Limiter {
 	if now == nil {
 		now = time.Now
 	}
-	return &Limiter{policy: policy, maxKeys: maxKeys, now: now, keys: map[string]entry{}}
+	return &Limiter{policy: policy, maxKeys: maxKeys, now: now, keys: map[string]*list.Element{}}
 }
 
 // Take counts one request against a key and says whether it may proceed.
@@ -337,30 +322,46 @@ func NewLimiter(policy Policy, maxKeys int, now func() time.Time) *Limiter {
 // terminate. Extending it on every refusal is the "ban by accident" behaviour that turns a busy
 // NAT into an indefinite outage.
 func (l *Limiter) Take(key string) Decision {
-	now := l.now()
-
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	// Amortised, not per-call: a hot key must not make every request scan the whole map merely
-	// because the capacity is full. A fresh key performs the bounded purge below when it needs room.
-	if now.Sub(l.lastSweptAt) >= l.policy.Window {
-		l.sweepLocked(now)
+	// Keep window starts in queue order even if the clock moves backward.
+	now := l.now()
+	if now.Before(l.lastNow) {
+		now = l.lastNow
+	}
+	l.lastNow = now
+	for range expiryLimit {
+		head := l.windows.Front()
+		if head == nil {
+			break
+		}
+		expiring := head.Value.(*entry)
+		if expiring.resetAt.After(now) {
+			break
+		}
+		delete(l.keys, expiring.key)
+		l.windows.Remove(head)
 	}
 
-	current, found := l.keys[key]
-	if !found || !current.resetAt.After(now) {
-		// A fresh window. This is the only path that grows the map, so it is the only one that
-		// has to make room.
-		if len(l.keys) >= l.maxKeys {
-			l.purgeLocked()
+	window := l.keys[key]
+	if window == nil || !window.Value.(*entry).resetAt.After(now) {
+		if window == nil && len(l.keys) == l.maxKeys {
+			window = l.windows.Front()
+			delete(l.keys, window.Value.(*entry).key)
 		}
-		l.keys[key] = entry{count: 1, resetAt: now.Add(l.policy.Window)}
+		if window == nil {
+			window = l.windows.PushBack(new(entry))
+		} else {
+			l.windows.MoveToBack(window)
+		}
+		*window.Value.(*entry) = entry{key: key, count: 1, resetAt: now.Add(l.policy.Window)}
+		l.keys[key] = window
 		return Decision{Allowed: true, Limit: l.policy.Max, Remaining: l.policy.Max - 1}
 	}
 
+	current := window.Value.(*entry)
 	current.count++
-	l.keys[key] = current
 	if current.count > l.policy.Max {
 		return Decision{
 			Allowed:    false,
@@ -377,45 +378,6 @@ func (l *Limiter) Size() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.keys)
-}
-
-// sweepLocked drops keys whose window has ended. The caller holds the mutex.
-func (l *Limiter) sweepLocked(now time.Time) {
-	for key, tracked := range l.keys {
-		if !tracked.resetAt.After(now) {
-			delete(l.keys, key)
-		}
-	}
-	l.lastSweptAt = now
-}
-
-// purgeLocked makes room in a map that is full of *live* entries, by dropping keys until it is
-// at seven eighths of the cap. The caller holds the mutex.
-//
-// # Why arbitrary keys rather than the oldest, and why not a refusal
-//
-// Reaching here means more distinct addresses inside one window than DefaultMaxKeys, which is a
-// flood rather than a workload -- and the two obvious alternatives are both worse:
-//
-//   - **Refuse the request** (429 once the map is full). That hands an attacker a switch: fill the
-//     map, and every address that is not already tracked is refused. The limiter's failure mode
-//     must not be "the service is off".
-//   - **Evict the least recently used.** Correct, and it needs a second data structure kept in step
-//     with the map on every request -- on the hot path, under the same mutex, for a case that only
-//     occurs under attack.
-//
-// Go randomises map iteration order, so the keys dropped are effectively a random sample: a
-// caller that is actually being limited has a one in eight chance of losing its counter per purge,
-// and each purge costs the attacker another cap/8 fresh addresses. What is bounded absolutely is
-// the memory, which is what this is for.
-func (l *Limiter) purgeLocked() {
-	target := l.maxKeys * purgeNumerator / purgeDenominator
-	for key := range l.keys {
-		if len(l.keys) <= target {
-			return
-		}
-		delete(l.keys, key)
-	}
 }
 
 // Middleware applies the buckets to an http.Handler.
