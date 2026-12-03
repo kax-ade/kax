@@ -16,6 +16,7 @@ import { observeNativeBuild } from "../gameBuildNativeObservations.js";
 import { requirePluginHostRuntime } from "../hostRuntime.js";
 import { readPluginAssetText } from "../../workbench/pluginAssets.js";
 import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
+import { registerGameLibraryBridge } from "../gameLibraryBridge.js";
 import { isPluginInstalled } from "../../workbench/pluginScope.js";
 import { onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
 import { addFolder } from "../../components/addFolder.js";
@@ -35,12 +36,13 @@ import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProje
 import { GearZeroSyncNotice } from "../../components/GearZeroSyncNotice.js";
 import type { BundledPluginHost } from "./api.js";
 
-export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, build }) => {
+export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, library, build }) => {
   const unregisterCoordinator = registerProjectCoordinatorBridge();
   const unregisterProof = registerGameBuildProofBridge();
   const unregisterExecution = registerGameBuildExecutionBridge();
   const unregisterBuild = build ? registerGameBuildBridge(build) : () => {};
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
+  const unregisterLibrary = library ? registerGameLibraryBridge(library, fileSystemFor) : () => {};
   const unregisterPhoneCheck = registerPhoneCheckBridge();
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
@@ -63,6 +65,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterProof();
     unregisterBuild();
     unregisterIdeas();
+    unregisterLibrary();
     unregisterPhoneCheck();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
@@ -194,6 +197,37 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
   },
  };
  const ideas = runtime.ideas!;
+ runtime.library = {
+   scope: ideas.scope,
+   current: ideas.current,
+   watch: ideas.watch,
+   createDirectory: ideas.createDirectory,
+   draftAvailable: ideas.draftAvailable,
+   async chooseFolder(identity, signal, initialPath) {
+     return (await choosePluginTarget({
+       link: "project", pluginTitle: "Choose a game folder", options: [],
+       contextId: identity.contextId ?? "local", directory: { machineId: identity.machineId, initialPath },
+     }, signal)) ?? undefined;
+   },
+   async inspect(machineId, path) {
+     const answer = await controller.inspectProject(machineId, path);
+     if (!answer.inspection || answer.error) throw new Error(answer.error ?? "Folder inspection is unavailable.");
+     return answer.inspection;
+   },
+   writeExclusive: (machineId, path, bytes, signal) =>
+     controller.writeFile(machineId, path, bytes, { signal, overwrite: false }),
+   async openReviewedDraft(identity, path, registrationRoot, prompt, signal) {
+     const scope = ideas.scope(identity);
+     const current = () => !signal.aborted && ideas.scope(identity) === scope && ideas.current(identity);
+     if (!current()) throw new Error("The game connection changed.");
+     if (!ideas.draftAvailable(identity.machineId)) throw new Error("An unsent chat already exists. Finish it before opening a game chat.");
+     const registered = await controller.addDaemonProject(identity.machineId, path);
+     if (registered.path !== registrationRoot) throw new Error(`The registration root changed to ${registered.path}. Review this folder again before opening chat.`);
+     if (!current() || !ideas.draftAvailable(identity.machineId)) throw new Error("An unsent chat appeared or the connection changed.");
+     store.getState().setDraft(identity.machineId, { path, text: prompt });
+     await openDraftPane(identity.machineId);
+   },
+ };
  runtime.build = {
    observeNative: (identity, project, selectedRunId) => observeNativeBuild({ getState: store.getState, current: ideas.current, watch: ideas.watch, contributionEnabled: machine => pluginContributionStatus(machine, "cadre.game-build", "cadre.game-build.execution-service") === "enabled", call: (target, method, params) => requirePluginHostRuntime().call(target, method, params) }, identity, project, selectedRunId),
    observe: (identity, project, selectedSessionId) => observeBuildProject({ getState: store.getState, readVcsSummary: sessionId => controller.readVcsSummary(sessionId) }, identity, project, selectedSessionId),

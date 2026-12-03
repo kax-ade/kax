@@ -50,6 +50,10 @@ import {
   type PluginWriteState,
 } from "./hostInstall.js";
 import { pluginHostRuntime, resetPluginHostRuntime } from "./hostRuntime.js";
+import { bundledPluginRuntime } from "./bundled/host.js";
+import { createSessionStore } from "../store/store.js";
+import type { Controller } from "../store/controller.js";
+import { resetPluginRegistry, setMachinePlugins } from "../workbench/pluginRegistry.js";
 import { PLUGIN_ASSET_SOURCE_MISSING, readPluginAsset, resetPluginAssetsForTest } from "../workbench/pluginAssets.js";
 import { pluginWidgetPrefs, resetPluginWidgetPrefsForTest, setPluginWidgetHidden, type PluginWidgetPrefs } from "../workbench/pluginWidgets.js";
 import {
@@ -724,6 +728,55 @@ describe("installPluginHost", () => {
     expect(pluginHostRuntime()).toBe(host.runtime);
     host.dispose();
     expect(pluginHostRuntime()).toBeUndefined();
+  });
+
+  it("routes a Game Library preview through the installed production host", async () => {
+    const store = createSessionStore();
+    const machine = { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" };
+    store.getState().setMachines([machine]);
+    const identity = {
+      pluginId: "cadre.game-library",
+      contributionId: "cadre.game-library.editor",
+      instanceId: INSTANCE,
+      machineId: MACHINE,
+      contextId: "local",
+    };
+    setMachinePlugins(MACHINE, [{
+      enabled: true,
+      manifest: {
+        id: identity.pluginId, name: "Game Library", version: "1.0.0", engines: { cadre: "*" },
+        permissions: [], contributions: [{
+          kind: "editor", id: identity.contributionId, title: "Game Library", entry: "editor.html",
+          scope: { min: "machine", max: "machine" },
+        }],
+      },
+    }]);
+    store.getState().setPluginInstalled(identity.pluginId, true);
+    const inspectProject = vi.fn(async () => { throw new Error("fixture inspection stopped"); });
+    const controller = { inspectProject } as unknown as Controller;
+    const host = installPluginHost({
+      ...bundledPluginRuntime({ store, controller }),
+      engine: createFakeEngine().engine,
+      store,
+      sendInput: vi.fn(),
+      fileSystemFor: () => undefined,
+    });
+    const session = new PluginBridgeSession(identity, () => true);
+    const request = { ...bridgeRequest("gameLibrary.preview", { kind: "adopt", path: "/games/existing" }),
+      ...identity, sessionId: undefined };
+    try {
+      await session.handle(request);
+      expect(inspectProject).toHaveBeenCalledTimes(1);
+      expect(inspectProject).toHaveBeenCalledWith(MACHINE, "/games/existing");
+      host.dispose();
+      expect(messageOf(await session.handle({ ...request, nonce: "library-after-dispose" }))).toBe(
+        'no handler registered for "gameLibrary.preview"',
+      );
+    } finally {
+      session.dispose();
+      host.dispose();
+      resetPluginRegistry();
+    }
   });
 
   it("installs the engine-backed asset source, and un-installs it on dispose", async () => {
