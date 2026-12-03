@@ -1,5 +1,6 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Device } from "./Device.js";
 import { Verify } from "./Verify.js";
@@ -45,10 +46,17 @@ afterEach(() => {
 });
 
 describe("the verify page", () => {
+  it("redeems the single-use token once when Strict Mode replays the effect", async () => {
+    const calls = stubFetch(() => json({ ok: true }));
+    render(<StrictMode><Verify token="one-shot" navigate={vi.fn()} /></StrictMode>);
+
+    expect(await screen.findByText("Email verified. You can now log in.")).toBeTruthy();
+    expect(calls).toEqual(["/auth/verify?token=one-shot"]);
+  });
+
   it("redeems the token from the link and says so", async () => {
     const calls = stubFetch(() => json({ ok: true }));
-    window.history.replaceState(null, "", "/verify?token=abc123");
-    render(<Verify navigate={vi.fn()} />);
+    render(<Verify token="abc123" navigate={vi.fn()} />);
 
     expect(await screen.findByText("Email verified. You can now log in.")).toBeTruthy();
     // The token is a credential in a URL: it must be sent, and encoded rather than concatenated.
@@ -57,8 +65,7 @@ describe("the verify page", () => {
 
   it("says a used or stale link is used or stale, without claiming to know which", async () => {
     stubFetch(() => json({ error: "invalid or expired token" }, 400));
-    window.history.replaceState(null, "", "/verify?token=spent");
-    render(<Verify navigate={vi.fn()} />);
+    render(<Verify token="spent" navigate={vi.fn()} />);
 
     const status = await screen.findByRole("status");
     expect(status.textContent).toContain("already been used or has expired");
@@ -67,8 +74,7 @@ describe("the verify page", () => {
 
   it("says the link is missing a token at all, without asking the relay", async () => {
     const calls = stubFetch(() => json({ ok: true }));
-    window.history.replaceState(null, "", "/verify");
-    render(<Verify navigate={vi.fn()} />);
+    render(<Verify token="" navigate={vi.fn()} />);
 
     expect(await screen.findByText("Missing verification token.")).toBeTruthy();
     expect(calls).toHaveLength(0);
@@ -78,8 +84,7 @@ describe("the verify page", () => {
     // The text changes after a round trip with focus nowhere near it, so a screen reader needs the
     // live region to hear it at all.
     stubFetch(() => json({ ok: true }));
-    window.history.replaceState(null, "", "/verify?token=abc123");
-    render(<Verify navigate={vi.fn()} />);
+    render(<Verify token="abc123" navigate={vi.fn()} />);
 
     const status = await screen.findByRole("status");
     expect(status.getAttribute("aria-live")).toBe("polite");
@@ -92,8 +97,7 @@ describe("the device page", () => {
     let release: (response: Response) => void = () => undefined;
     stubFetch(() => new Promise<Response>((resolve) => { release = resolve; }));
     localStorage.setItem("cadre.relay.token", "session-token");
-    window.history.replaceState(null, "", "/device?user_code=ABCD-1234");
-    render(<Device navigate={vi.fn()} />);
+    render(<Device userCode="ABCD-1234" navigate={vi.fn()} />);
     const region = screen.getByRole("status");
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Approve" }));
@@ -108,8 +112,7 @@ describe("the device page", () => {
     const calls = stubFetch(() => json({ ok: true }));
 
     localStorage.setItem("cadre.relay.token", "session-token");
-    window.history.replaceState(null, "", "/device?user_code=ABCD-1234");
-    render(<Device navigate={vi.fn()} />);
+    render(<Device userCode="ABCD-1234" navigate={vi.fn()} />);
     // Mounted, empty, before anything happens: a status region that arrives with its text is
     // commonly not announced.
     expect(screen.getByRole("status").textContent).toBe("");
@@ -126,9 +129,8 @@ describe("the device page", () => {
     // "sign in again", not "approval failed".
     stubFetch(() => json({ error: "unauthorized" }, 401));
     localStorage.setItem("cadre.relay.token", "expired-token");
-    window.history.replaceState(null, "", "/device?user_code=ABCD-1234");
     const navigate = vi.fn();
-    render(<Device navigate={navigate} />);
+    render(<Device userCode="ABCD-1234" navigate={navigate} />);
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Approve" }));
 
@@ -141,8 +143,7 @@ describe("the device page", () => {
   it("says an unknown or already-used code is no longer valid", async () => {
     stubFetch(() => json({ error: "invalid request" }, 400));
     localStorage.setItem("cadre.relay.token", "session-token");
-    window.history.replaceState(null, "", "/device?user_code=STALE-0000");
-    render(<Device navigate={vi.fn()} />);
+    render(<Device userCode="STALE-0000" navigate={vi.fn()} />);
 
     await userEvent.setup().click(screen.getByRole("button", { name: "Approve" }));
     const alert = await screen.findByRole("alert");
@@ -153,8 +154,7 @@ describe("the device page", () => {
   it("does not offer to approve when there is no code in the URL", () => {
     stubFetch(() => json({ ok: true }));
     localStorage.setItem("cadre.relay.token", "session-token");
-    window.history.replaceState(null, "", "/device");
-    render(<Device navigate={vi.fn()} />);
+    render(<Device userCode="" navigate={vi.fn()} />);
 
     expect(screen.getByText(/This link has no device code/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
@@ -162,9 +162,8 @@ describe("the device page", () => {
 
   it("sends an anonymous visitor to log in, remembering which code they were approving", async () => {
     stubFetch(() => json({ ok: true }));
-    window.history.replaceState(null, "", "/device?user_code=ABCD-1234");
     const navigate = vi.fn();
-    render(<Device navigate={navigate} />);
+    render(<Device userCode="ABCD-1234" navigate={navigate} />);
 
     await waitFor(() =>
       expect(navigate).toHaveBeenCalledWith(`/login?next=${encodeURIComponent("/device?user_code=ABCD-1234")}`),

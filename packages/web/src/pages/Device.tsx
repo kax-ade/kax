@@ -1,16 +1,22 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, approveDevice, getToken, setToken } from "../api.js";
 import { describeFailure } from "../api-errors.js";
 import { useT } from "../i18n.js";
 
-export function Device({ navigate }: { navigate: (path: string) => void }): JSX.Element {
+export function Device({ userCode, navigate }: { userCode: string; navigate: (path: string) => void }): JSX.Element {
   const t = useT();
-  const userCode = useMemo(() => new URLSearchParams(location.search).get("user_code") ?? "", []);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const active = useRef(false);
 
   const loginPath = `/login?next=${encodeURIComponent(`/device?user_code=${encodeURIComponent(userCode)}`)}`;
+
+  // Leaving this code invalidates the approval's navigation and token side effects at commit.
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
 
   useEffect(() => {
     if (!getToken()) navigate(loginPath);
@@ -22,8 +28,9 @@ export function Device({ navigate }: { navigate: (path: string) => void }): JSX.
     setMessage(null);
     try {
       await approveDevice(userCode);
-      setMessage(t("device.approved"));
+      if (active.current) setMessage(t("device.approved"));
     } catch (err) {
+      if (!active.current) return;
       if (err instanceof ApiError && err.failure.status === 401) {
         // The stored access token has expired -- they live five minutes (`DefaultAccessTokenTTL`)
         // and this page keeps no refresh token. The remedy is to sign in again and come back to
@@ -37,7 +44,7 @@ export function Device({ navigate }: { navigate: (path: string) => void }): JSX.
       // code alike, so it is not an oracle for which codes exist; it gets its own sentence.
       setError(describeFailure(t, err, { generic: "device.failed", badRequest: "device.invalidCode" }));
     } finally {
-      setBusy(false);
+      if (active.current) setBusy(false);
     }
   }
 

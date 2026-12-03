@@ -539,7 +539,8 @@ The official relay uses the Clerk-only deployment policy. See
 On the official relay, people sign in with an AlayaLab account through Clerk. On a self-hosted
 relay with local login enabled, people register themselves at `/register` or in the app, and follow the verification link they
 are mailed (on a deployment with verification on; with it off, the account is usable at once and
-nothing below about links applies). The link is valid for 24 hours; a sign-up that is not confirmed
+nothing below about links applies). The verification page confirms the result before you sign in.
+Each link can be used once and is valid for 24 hours. A sign-up that is not confirmed
 by then is removed, and its address can be registered again. If someone else registered your
 address and never confirmed it, you do not have to wait: choose **Reclaim it** on the register page
 (or **Someone else registered your email address?** on the login page), and follow the link mailed
