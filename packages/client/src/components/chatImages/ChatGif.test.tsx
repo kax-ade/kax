@@ -13,6 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeGif } from "../../test-support/gifEncoder.js";
 import { MarkdownContent } from "../markdown/Markdown.js";
 import { FileLinkProvider, type FileLinkHost } from "../transcript/fileLinks.js";
+import { GifPlayer } from "./ChatGif.js";
+import { parseGif } from "./gif.js";
 import { ImageReaderProvider, resetImageCache, type ImageReader } from "./source.js";
 
 vi.mock("./openImageInPanel.js", () => ({ openImageInPanel: vi.fn(async () => {}) }));
@@ -99,6 +101,50 @@ function player(container: HTMLElement): HTMLElement {
 }
 
 describe("an animated GIF in a chat turn", () => {
+  it("starts at frame one with the new defaults when the animation changes", async () => {
+    setReducedMotion(true);
+    const original = animated();
+    const replacement = encodeGif(3, 1, [1, 2].map((color) => ({
+      width: 3, height: 1, pixels: [color, color, color], delayCs: 2,
+    })), { loop: false });
+    const props = {
+      label: "walk", name: "walk.gif", size: "inline" as const, onOpen: () => {},
+      fallback: <span>Fallback image</span>,
+    };
+    const { container, rerender } = render(<GifPlayer {...props} bytes={original} gif={parseGif(original)} />);
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    expect(player(container).dataset.chatGif).toBe("playing");
+    fireEvent.change(screen.getByRole("slider", { name: "Seek" }), { target: { value: "2" } });
+    expect(painted).toEqual(BLUE);
+
+    rerender(<GifPlayer {...props} bytes={replacement} gif={parseGif(replacement)} />);
+
+    expect(player(container).dataset.chatGif).toBe("paused");
+    expect(screen.getByRole("slider", { name: "Seek" }).getAttribute("aria-valuetext")).toBe("Frame 1 of 2");
+    expect(screen.getByRole("button", { name: "Loop" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("img", { name: "walk" }).getAttribute("width")).toBe("3");
+    expect(painted).toEqual(RED);
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 60)));
+    expect(player(container).dataset.chatGifFrame).toBe("0");
+  });
+
+  it("tries the canvas again when a replacement follows a failed animation", () => {
+    setReducedMotion(true);
+    getContext.mockReturnValueOnce(null);
+    const original = animated();
+    const replacement = animated({ loop: false });
+    const props = {
+      label: "walk", name: "walk.gif", size: "inline" as const, onOpen: () => {},
+      fallback: <span>Fallback image</span>,
+    };
+    const { rerender } = render(<GifPlayer {...props} bytes={original} gif={parseGif(original)} />);
+    expect(screen.getByText("Fallback image")).toBeTruthy();
+    rerender(<GifPlayer {...props} bytes={replacement} gif={parseGif(replacement)} />);
+    expect(screen.queryByText("Fallback image")).toBeNull();
+    expect(screen.getByRole("img", { name: "walk" }).tagName).toBe("CANVAS");
+    expect(painted).toEqual(RED);
+  });
+
   it("plays on a canvas with play/pause, seek, loop and open-larger controls", async () => {
     const { container } = mount("![walk](out/walk.gif)", animated());
     await waitFor(() => expect(container.querySelector("[data-chat-gif-canvas]")).not.toBeNull());
