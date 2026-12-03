@@ -87,7 +87,7 @@ import {
 } from "@codingame/monaco-vscode-api/vscode/vs/platform/files/common/files";
 
 import type { FileStat, FileSystem } from "../fs/types.js";
-import { usesWindowsPaths } from "@cadre/protocol";
+import { normalizePath, usesWindowsPaths } from "@cadre/protocol";
 
 import { DaemonUnavailableError } from "../fs/types.js";
 import { isUnderRoot, normalize } from "../fs/sandbox.js";
@@ -175,15 +175,11 @@ export function toAuthority(machineId: string): string {
 /** Filesystem path -> `URI.path` (always absolute, always forward slashes). */
 export function toUriPath(path: string, opts: PathOptions = {}): string {
   const windows = opts.windows ?? usesWindowsPaths(undefined, path);
-  // UNC is refused, not mishandled: `normalize()` in src/fs/sandbox.ts collapses
-  // the leading "\\\\" of "\\\\server\\share\\x" to a single "/", silently turning
-  // the share host into a top-level directory. Supporting UNC means teaching the
-  // shared normalizer about it, which is out of scope here; failing loudly beats
-  // routing writes to a path that does not exist.
+  // The provider supports local paths. Its URI authority is the CADRE machine ID.
   if (windows && /^[\\/]{2}/.test(path)) {
     throw new Error(`UNC paths are not supported by the cadre:// provider: ${path}`);
   }
-  let p = normalize(path);
+  let p = normalizePath(path, windows ? "windows" : "posix");
   if (windows && DRIVE.test(p)) {
     // "C:work" is drive-*relative*; silently promoting it to "C:/work" would
     // address a different file.
@@ -205,7 +201,11 @@ export function toUriPath(path: string, opts: PathOptions = {}): string {
  * named `c:`, whose daemon is too old to send `pathStyle`, has that directory's case folded.
  */
 export function fromUriPath(uriPath: string, opts: PathOptions = {}): string {
-  const windows = opts.windows ?? usesWindowsPaths(undefined, uriPath.replace(/^\//, ""));
+  const unc = /^[\\/]{2}/.test(uriPath);
+  const windows = opts.windows ?? (unc || usesWindowsPaths(undefined, uriPath.replace(/^\//, "")));
+  if (windows && unc) {
+    throw new Error(`UNC paths are not supported by the cadre:// provider: ${uriPath}`);
+  }
   let p = uriPath;
   if (windows && /^\/[a-zA-Z]:/.test(p)) {
     // Upper-case the drive: VS Code emits "c:", the daemon reports "C:", and
@@ -213,7 +213,7 @@ export function fromUriPath(uriPath: string, opts: PathOptions = {}): string {
     p = p.slice(1);
     p = p[0].toUpperCase() + p.slice(1);
   }
-  return normalize(p);
+  return normalizePath(p, windows ? "windows" : "posix");
 }
 
 // ---------------------------------------------------------------------------

@@ -227,6 +227,9 @@ describe("cadre:// URI encoding", () => {
   it("refuses UNC paths rather than collapsing the share host", () => {
     expect(() => toUriPath("\\\\server\\share\\x", { windows: true })).toThrow(/UNC/);
     expect(() => toCadreUri("m-1", "//server/share/x", { windows: true })).toThrow(/UNC/);
+    expect(() => fromUriPath("//server/share/x")).toThrow(/UNC/);
+    expect(() => fromUriPath("//server", { windows: true })).toThrow(/UNC/);
+    expect(fromUriPath("//srv/project/file", { windows: false })).toBe("/srv/project/file");
   });
 
   it("treats /c: as a drive only on Windows", () => {

@@ -21,6 +21,17 @@ describe("normalizePath", () => {
     expect(normalizePath("C:/a")).toBe("C:/a");
     expect(normalizePath("a/b")).toBe("a/b");
   });
+  it("retains a UNC server and share when simplifying the rest of the path", () => {
+    expect(normalizePath("\\\\server\\share\\src\\..\\file.txt")).toBe("//server/share/file.txt");
+    expect(normalizePath("//server/share/")).toBe("//server/share");
+    expect(normalizePath("//server/share/..")).toBe("//server/share");
+  });
+  it("bounds absolute paths at their root while preserving drive-relative parents", () => {
+    expect(normalizePath("/../home")).toBe("/home");
+    expect(normalizePath("C:/../work")).toBe("C:/work");
+    expect(normalizePath("C:../work")).toBe("C:../work");
+    expect(normalizePath("//srv/data", "posix")).toBe("/srv/data");
+  });
 });
 
 describe("isUnderRoot", () => {
@@ -39,6 +50,11 @@ describe("isUnderRoot", () => {
   });
   it("treats separators as interchangeable", () => {
     expect(isUnderRoot("C:\\srv\\project", "C:/srv/project/src/a.ts")).toBe(true);
+  });
+  it("keeps UNC shares distinct from each other and from the POSIX root", () => {
+    expect(isUnderRoot("\\\\server\\share", "//server/share/notes.txt")).toBe(true);
+    expect(isUnderRoot("//server/share", "//server/shared/notes.txt")).toBe(false);
+    expect(isUnderRoot("/", "//server/share/notes.txt")).toBe(false);
   });
 });
 

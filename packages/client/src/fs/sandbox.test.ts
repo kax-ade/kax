@@ -23,6 +23,12 @@ describe("sandbox", () => {
     expect(assertUnderRoot("C:/u/proj", "C:\\u\\proj\\src\\a.ts")).toBe("C:/u/proj/src/a.ts");
     expect(() => assertUnderRoot("C:/u/proj", "C:\\u\\evil")).toThrow();
   });
+  it("uses the shared normalization for network shares and relative paths", () => {
+    expect(assertUnderRoot("\\\\office\\shared", "//office/shared/drafts/../plan.txt"))
+      .toBe("//office/shared/plan.txt");
+    expect(normalize("C:/../work")).toBe("C:/work");
+    expect(normalize("../work")).toBe("../work");
+  });
 });
 
 describe("normalize", () => {
