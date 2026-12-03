@@ -35,7 +35,13 @@ const CONTROLS = new Set([
 /**
  * Icon-only buttons that deliberately have no tooltip, each with the reason. `file:aria-label source`.
  */
-const ALLOWLIST: Record<string, string> = {};
+const ALLOWLIST: Record<string, string> = {
+  'components/ChatList.tsx:{t("session.chatList.projectsMenu")}': "Projects heading actions omit tooltips to keep the compact sidebar header uncluttered (commit 02a789e7d).",
+  'components/ChatList.tsx:{t("session.chatList.addProjectAria")}': "Projects heading actions omit tooltips to keep the compact sidebar header uncluttered (commit 02a789e7d).",
+  'components/SessionGroup.tsx:{t("session.chatList.projectMenuAria", { name: group.name })}': "Hovering project heading actions displays the project details card instead of a competing tooltip (commit 924b739ad, e2e/project-card-hover.spec.ts).",
+  'components/SessionGroup.tsx:{t("session.chatList.openProjectFolders", { name: group.name })}': "Hovering project heading actions displays the project details card instead of a competing tooltip (commit 924b739ad, e2e/project-card-hover.spec.ts).",
+  'components/SessionGroup.tsx:{t("session.chatList.newChatIn", { name: group.name })}': "Hovering project heading actions displays the project details card instead of a competing tooltip (commit 924b739ad, e2e/project-card-hover.spec.ts).",
+};
 
 function* sourceFiles(dir: string): Generator<string> {
   for (const name of readdirSync(dir)) {

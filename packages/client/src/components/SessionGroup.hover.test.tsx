@@ -93,35 +93,30 @@ describe("the project card", () => {
   });
 
   /*
-    **The card is for the heading, not for its buttons** (`hoverCard.ts`). Each button has its own
-    tooltip, and a card opening over a pointer resting on `+` or `...` covered the label that says
-    what the button does. `pointerover`, because moving from the name onto a button never leaves the
-    heading.
+    **Hovering the heading's action buttons still opens and preserves the project card**
+    (commit 924b739ad, mirrored by `e2e/project-card-hover.spec.ts`). The buttons omit tooltips so
+    they do not compete with the card; opening the `...` menu closes the card so it never sits
+    behind the menu.
   */
-  it("does not open while the pointer rests on the heading's + or ...", () => {
+  it("opens while the pointer rests on the heading's + or ... buttons", () => {
     mount();
     fireEvent.pointerOver(screen.getByRole("button", { name: "New chat in cadre" }));
     advance(1000);
-    expect(card()).toBeNull();
+    expect(card()).not.toBeNull();
     fireEvent.pointerOver(screen.getByRole("button", { name: "actions for cadre" }));
     advance(1000);
-    expect(card()).toBeNull();
-    // ...and the name itself still opens it.
-    fireEvent.pointerOver(heading());
-    advance(750);
     expect(card()).not.toBeNull();
   });
 
-  it("closes when the pointer moves onto a button, and reopens back on the name", () => {
+  it("stays open when the pointer moves onto a button, and closes when the actions menu opens", () => {
     mount();
     fireEvent.pointerOver(heading());
     expect(card()).not.toBeNull();
     fireEvent.pointerOver(screen.getByRole("button", { name: "New chat in cadre" }));
-    expect(card()).toBeNull();
-    fireEvent.pointerOver(heading());
     expect(card()).not.toBeNull();
     fireEvent.pointerOver(screen.getByRole("button", { name: "actions for cadre" }));
-    advance(1000);
+    expect(card()).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "actions for cadre" }));
     expect(card()).toBeNull();
   });
 

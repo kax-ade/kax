@@ -219,21 +219,21 @@ describe("an unreachable machine in the fan-out", () => {
       const fetchImpl = vi.fn(async () => {
         calls += 1;
         /*
-          The first three are the pool's dial, the org-tree refresh, and the access fetch that
-          follows it, in whichever order they interleave; all three fail. The fourth can only be
-          the retry dial -- it is armed by a timer that fires after the other three have settled
-          -- and it never answers.
+          The pool's dial and the org-tree refresh coalesce onto one shared singleflight auth
+          handshake, followed by the access fetch; both fail. The third can only be the retry dial
+          -- it is armed by a timer that fires after the initial calls have settled -- and it never
+          answers.
 
           Counted rather than matched on the url because every one of them opens with
           `/auth/challenge`, so the request line does not say which caller it belongs to.
         */
-        if (calls <= 3) return { ok: false, status: 503, json: async () => ({}) };
+        if (calls <= 2) return { ok: false, status: 503, json: async () => ({}) };
         return new Promise(() => {});
       });
       const controller = createController(store, engine, {
         fetchImpl: fetchImpl as unknown as typeof fetch,
         reconnect: { enabled: false },
-        // Same reason: the fourth call has to be the retry dial, so the org tree must not be
+        // Same reason: the third call has to be the retry dial, so the org tree must not be
         // asking again on a timer of its own.
         orgRetry: { enabled: false },
       });
@@ -244,7 +244,7 @@ describe("an unreachable machine in the fan-out", () => {
 
       await vi.advanceTimersByTimeAsync(1_000);
 
-      expect(calls).toBe(4);
+      expect(calls).toBe(3);
       /*
         One timer, and it is the in-flight request's own deadline rather than a re-arm.
 
@@ -257,7 +257,7 @@ describe("an unreachable machine in the fan-out", () => {
       */
       expect(vi.getTimerCount()).toBe(1);
       await vi.advanceTimersByTimeAsync(2_000);
-      expect(calls).toBe(4);
+      expect(calls).toBe(3);
 
       controller.dispose?.();
     } finally {
