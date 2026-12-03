@@ -886,6 +886,26 @@ describe("MultiMachineTransport", () => {
       expect(closes[0]!.reason).toContain("m-a");
     });
 
+    it("announces one outage through failed retries until a machine connects", async () => {
+      const failures = new Set(["m-a"]);
+      let now = 0;
+      const { transport, clients, dials } = makeTransport(failures, { now: () => now });
+      const closes: unknown[] = [];
+      transport.onClose((info) => closes.push(info));
+
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await transport.addMachine("m-a");
+        now = transport.machineDialFailure("m-a")!.retryAfter;
+      }
+      expect(dials.get("m-a")).toBe(3);
+      expect(closes).toHaveLength(1);
+
+      failures.delete("m-a");
+      await transport.addMachine("m-a");
+      clients.get("m-a")!.die();
+      expect(closes).toHaveLength(2);
+    });
+
     it("does not call a pool that has never held a machine closed", async () => {
       // The boot state of every fan-out: `connect()` has resolved and the reconciler has not run
       // yet. Calling that closed would report an outage on every start - and invite the caller to
@@ -1109,12 +1129,48 @@ describe("MultiMachineTransport", () => {
       });
       const changes: MachineDialChange[] = [];
       transport.onMachineDialChange((change) => changes.push(change));
+      const closes: unknown[] = [];
+      transport.onClose((info) => closes.push(info));
 
       await expect(transport.addMachine("m-a")).resolves.toBeUndefined();
 
       expect(transport.machineDialFailure("m-a")?.reason).toBe("no transport for this machine");
       expect(changes).toHaveLength(1);
+      expect(closes).toHaveLength(1);
       expect(transport.connectedMachines()).toEqual([]);
+    });
+
+    it("releases earlier subscriptions and closes the client when the close subscription throws", async () => {
+      const client = new FakeRelayClient("m-a");
+      const subscribe = client.onEvent.bind(client);
+      client.onEvent = (handler) => {
+        const unsubscribe = subscribe(handler);
+        return () => {
+          unsubscribe();
+          throw new Error("event cleanup failed");
+        };
+      };
+      client.onClose = () => { throw new Error("cannot subscribe to close"); };
+      const { transport } = makeTransport(new Set(), { clientFactory: () => client });
+
+      await expect(transport.addMachine("m-a")).resolves.toBeUndefined();
+
+      expect(transport.machineDialFailure("m-a")?.reason).toBe("cannot subscribe to close");
+      expect(client.subscriptionCount).toBe(0);
+      expect(client.closeCalls).toBe(1);
+      expect(client.connectCalls).toBe(0);
+    });
+
+    it("does not restore readiness if the client closes while sending its hello", async () => {
+      const client = new FakeRelayClient("m-a");
+      client.send = () => client.die("connection ended during hello");
+      const { transport } = makeTransport(new Set(), { clientFactory: () => client });
+
+      await transport.addMachine("m-a");
+
+      expect(transport.connectedMachines()).toEqual([]);
+      expect(transport.machineReady("m-a")).toBe(false);
+      expect(transport.machineDialFailure("m-a")?.reason).toBe("connection ended during hello");
     });
 
     it("says nothing about a dial whose machine was removed while it was in flight", async () => {
