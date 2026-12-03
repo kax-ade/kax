@@ -40,19 +40,24 @@ export class WebRTCDataPath {
   get isOpen(): boolean { return this.open; }
 
   async start(): Promise<void> {
+    if (this.closed || this.unsubscribeSignals) return;
     this.unsubscribeSignals = this.options.signaling.onSignal((msg) => {
-      void this.handleSignal(msg).catch(() => {
-        if (!this.closed) this.emitState("failed");
-      });
+      void this.handleSignal(msg).catch(() => this.emitState("failed"));
     });
     if (this.options.role === "offerer") {
-      await this.createPeer().start();
+      try {
+        await this.createPeer().start();
+      } catch (error) {
+        try { this.close(); } catch { /* Preserve the startup error. */ }
+        throw error;
+      }
     }
     // answerer: the peer is created when the offer arrives
   }
 
   /** Queue until the channel opens; the owner falls back to the socket floor when !isOpen. */
   send(data: string): void {
+    if (this.closed) return;
     const peer = this.peer;
     if (this.open && peer) { peer.send(data); return; }
     if (this.queue.length < MAX_QUEUE) this.queue.push(data);
@@ -86,8 +91,19 @@ export class WebRTCDataPath {
     if (this.closed) return;
     this.closed = true;
     this.open = false;
-    this.unsubscribeSignals?.();
-    this.peer?.close();
+    const unsubscribeSignals = this.unsubscribeSignals;
+    this.unsubscribeSignals = undefined;
+    this.queue.length = 0;
+    this.pendingCandidates.length = 0;
+    this.frameHandlers.clear();
+    this.stateHandlers.clear();
+    const peer = this.peer;
+    this.peer = undefined;
+    try {
+      unsubscribeSignals?.();
+    } finally {
+      peer?.close();
+    }
   }
 
   private createPeer(): RtcDataPeer {
@@ -110,12 +126,16 @@ export class WebRTCDataPath {
       this.open = false;
       this.emitState("closed");
     });
-    peer.onMessage((data) => { for (const cb of this.frameHandlers) cb(data); });
+    peer.onMessage((data) => {
+      if (this.closed) return;
+      for (const cb of this.frameHandlers) cb(data);
+    });
     peer.onStateChange((state) => this.emitState(state));
     return peer;
   }
 
   private emitSignal(body: SignalBody): void {
+    if (this.closed) return;
     const { machineId, peerId, role, userId, relayOnly } = this.options;
     this.options.signaling.sendSignal({
       type: "relay.signal", machineId, peerId,
@@ -126,6 +146,7 @@ export class WebRTCDataPath {
   }
 
   private emitState(state: string): void {
+    if (this.closed) return;
     for (const cb of this.stateHandlers) cb(state);
   }
 
