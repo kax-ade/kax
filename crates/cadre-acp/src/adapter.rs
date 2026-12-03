@@ -303,29 +303,7 @@ impl AgentAdapter for GeminiAcpAdapter {
                                     _cx: ConnectionTo<Agent>| {
                             // The dispatch loop blocks until this returns, so it must **not**
                             // wait for a human: the responder is parked and the loop moves on.
-                            let request_id = request_id_of(&request);
-                            let tool = tool_name_of(&request);
-                            let options = permission::describe(&request.options);
-                            lock(&pending).insert(
-                                request_id.clone(),
-                                Pending {
-                                    options: request.options.clone(),
-                                    responder,
-                                },
-                            );
-                            sink.emit(
-                                EventKind::PermissionRequest,
-                                json!({
-                                    "requestId": request_id,
-                                    "tool": tool,
-                                    "input": serde_json::to_value(&request.tool_call)
-                                        .unwrap_or(serde_json::Value::Null),
-                                    // The menu, without which no client can choose an `optionId`.
-                                    // The *typed* field is Spec B's; this is the same key and
-                                    // shape so the two meet rather than collide.
-                                    "options": options,
-                                }),
-                            );
+                            publish_permission(&pending, &sink, request, responder);
                             Ok(())
                         }
                     },
@@ -514,18 +492,33 @@ impl AgentAdapter for GeminiAcpAdapter {
     }
 }
 
-/// A `requestId` for CADRE's side of the conversation.
-///
-/// ACP's permission request carries no id of its own — the JSON-RPC request id is the
-/// correlation, and the SDK keeps that inside the `Responder`. So CADRE mints one and keys its
-/// pending map on it, which is also what makes the id safe to broadcast: it names an entry in a
-/// map this process owns rather than a transport-level id a client could use to forge a reply.
-fn request_id_of(request: &RequestPermissionRequest) -> String {
-    request_id_for(&request.session_id.0, &request.tool_call.tool_call_id.0)
-}
-
-fn request_id_for(session_id: &str, tool_call_id: &str) -> String {
-    format!("acp:{}:{}:{}", session_id.len(), session_id, tool_call_id)
+fn publish_permission(
+    pending: &PendingMap,
+    sink: &EventSink,
+    request: RequestPermissionRequest,
+    responder: Responder<RequestPermissionResponse>,
+) {
+    // The SDK correlates the wire response. Each permission request gets its own CADRE id,
+    // independent of the tool call and of approvals from an earlier adapter binding.
+    let request_id = format!("acp:{}", uuid::Uuid::new_v4());
+    let tool = tool_name_of(&request);
+    let options = permission::describe(&request.options);
+    lock(pending).insert(
+        request_id.clone(),
+        Pending {
+            options: request.options,
+            responder,
+        },
+    );
+    sink.emit(
+        EventKind::PermissionRequest,
+        json!({
+            "requestId": request_id,
+            "tool": tool,
+            "input": serde_json::to_value(&request.tool_call).unwrap_or(serde_json::Value::Null),
+            "options": options,
+        }),
+    );
 }
 
 /// What the approval is *for*, as a client renders it. v1's tool-call update carries a `title`
@@ -587,22 +580,19 @@ impl AgentSession for AcpSession {
         scope: ApprovalScope,
         _by: Option<&ApprovalDecider>,
     ) -> Result<(), AdapterError> {
-        let Some(entry) = lock(&self.pending).remove(request_id) else {
-            // The one operation that can be *stale* — `OperationCorrelation::Request`. Refused
-            // rather than guessed: the request it names may already have been answered or died
-            // with a cancelled turn.
-            return Err(AdapterError::Other(format!(
-                "no permission request {request_id} is outstanding on this session"
-            )));
-        };
-        let selection = match permission::select(&entry.options, allow, scope) {
-            Ok(selection) => selection,
-            Err(refusal) => {
-                // Put it back: the request is still outstanding, and a human who asked for a
-                // scope this agent does not offer must be able to answer it another way.
-                lock(&self.pending).insert(request_id.to_owned(), entry);
-                return Err(AdapterError::Other(refusal.message()));
-            }
+        let (entry, selection) = {
+            let mut pending = lock(&self.pending);
+            let std::collections::hash_map::Entry::Occupied(entry) =
+                pending.entry(request_id.to_owned())
+            else {
+                return Err(AdapterError::Other(format!(
+                    "no permission request {request_id} is outstanding on this session"
+                )));
+            };
+            // A declined selection leaves the request pending under the same lock as cancellation.
+            let selection = permission::select(&entry.get().options, allow, scope)
+                .map_err(|refusal| AdapterError::Other(refusal.message()))?;
+            (entry.remove(), selection)
         };
         // **Recorded before it is sent, because after this the option id is all there is.** The
         // wire reply cannot say "the human meant `once` and only `always` was on offer" — it names
@@ -881,9 +871,100 @@ mod tests {
         assert!(!session.supports(SessionCapability::SessionScopedApprovals { request_id: "no" }));
     }
 
-    #[test]
-    fn permission_request_ids_keep_session_and_tool_boundaries() {
-        assert_ne!(request_id_for("a:b", "c"), request_id_for("a", "b:c"));
+    #[tokio::test]
+    async fn concurrent_permission_prompts_keep_their_own_responses() {
+        use agent_client_protocol::schema::v1::{
+            PermissionOptionKind, ToolCallUpdate, ToolCallUpdateFields,
+        };
+        use agent_client_protocol::{Channel, Client};
+
+        let (sink, mut events) = cadre_adapter::queue::channel::<NormalizedEvent>();
+        let session = AcpSession {
+            _sink: sink.clone(),
+            ..empty_session()
+        };
+        let (client_channel, agent_channel) = Channel::duplex();
+        let pending = Arc::clone(&session.pending);
+        let client = tokio::spawn(
+            Client
+                .builder()
+                .on_receive_request(
+                    async move |request: RequestPermissionRequest,
+                                responder: Responder<RequestPermissionResponse>,
+                                _cx: ConnectionTo<Agent>| {
+                        publish_permission(&pending, &sink, request, responder);
+                        Ok(())
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .connect_to(client_channel),
+        );
+        let agent = tokio::spawn(Agent.builder().connect_with(
+            agent_channel,
+            async |connection: ConnectionTo<Client>| {
+                let read = RequestPermissionRequest::new(
+                    "session",
+                    ToolCallUpdate::new("read", ToolCallUpdateFields::default()),
+                    vec![PermissionOption::new(
+                        "read-once",
+                        "Read",
+                        PermissionOptionKind::AllowOnce,
+                    )],
+                );
+                let write = RequestPermissionRequest::new(
+                    "session",
+                    ToolCallUpdate::new("write", ToolCallUpdateFields::default()),
+                    vec![PermissionOption::new(
+                        "skip-write",
+                        "Skip",
+                        PermissionOptionKind::RejectOnce,
+                    )],
+                );
+                let (read, write) = tokio::try_join!(
+                    connection.send_request(read).block_task(),
+                    connection.send_request(write).block_task(),
+                )?;
+                for (response, expected) in [(read, "read-once"), (write, "skip-write")] {
+                    let RequestPermissionOutcome::Selected(outcome) = response.outcome else {
+                        panic!("the agent should receive a selection");
+                    };
+                    assert_eq!(outcome.option_id.0.as_ref(), expected);
+                }
+                Ok(())
+            },
+        ));
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut ids = HashMap::new();
+            for _ in 0..2 {
+                let event = events.recv().await.expect("permission prompt");
+                assert_eq!(event.kind, EventKind::PermissionRequest);
+                let id = event.data["requestId"].as_str().unwrap();
+                assert!(uuid::Uuid::parse_str(id.strip_prefix("acp:").unwrap()).is_ok());
+                ids.insert(
+                    event.data["tool"].as_str().unwrap().to_owned(),
+                    id.to_owned(),
+                );
+            }
+            assert_ne!(ids["read"], ids["write"]);
+
+            session
+                .respond_permission(&ids["write"], false, ApprovalScope::Once, None)
+                .await
+                .expect("the write prompt is declined");
+            assert!(session
+                .respond_permission(&ids["read"], true, ApprovalScope::Session, None)
+                .await
+                .is_err());
+            session
+                .respond_permission(&ids["read"], true, ApprovalScope::Once, None)
+                .await
+                .expect("the read prompt is approved");
+            agent.await.unwrap().unwrap();
+            client.await.unwrap().unwrap();
+        })
+        .await
+        .expect("both responses arrived");
     }
 
     /// A model change is refused **because ACP has no such request**, not because this session is
