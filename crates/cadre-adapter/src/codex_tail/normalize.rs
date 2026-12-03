@@ -505,7 +505,7 @@ fn input_attachments(content: Option<&Value>) -> Option<Value> {
         image_number += 1;
         Some(json!({ "mediaType": media_type, "base64": base64, "name": format!("image-{}", image_number) }))
     }).collect();
-    (!attachments.is_empty()).then(|| Value::Array(attachments))
+    (!attachments.is_empty()).then_some(Value::Array(attachments))
 }
 
 fn json_of(value: Option<&Value>) -> String {
