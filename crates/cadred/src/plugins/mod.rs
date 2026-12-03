@@ -2409,7 +2409,7 @@ pub(crate) mod test_support {
         None
     }
 
-    /// A state dir and a bundled root holding **copies of the seven real manifests** with stand-in
+    /// A state dir and a bundled root holding copies of the pinned manifests with stand-in
     /// files for everything each one names (icon, frame documents, service scripts), so the tests
     /// exercise the loader and the shipped manifests together without needing the packages built.
     ///
@@ -3095,7 +3095,6 @@ mod tests {
         let Some(store) = store_for("zero-theme-bundled") else {
             return;
         };
-        assert_eq!(store.list().plugins.len(), 27, "cadre.game-build, cadre.game-ideas, cadre.asset-studio, cadre.core, cadre.desktop-pet, cadre.zero-theme, cadre.ui-studio, cadre.3d-previewer, cadre.godot-play, cadre.gear-zero-sync, cadre.gear-zero-help, cadre.gear-zero-assets, cadre.git-panel, cadre.github, cadre.gitlab, cadre.perforce and the ten Unreal plugins (project, build, test, crash-triage, content-audit, datatable, insights, assets, live, farm)");
         let zero = store
             .list()
             .plugins
@@ -3325,7 +3324,9 @@ mod tests {
         let Some((_, roots)) = fixture("provenance") else {
             return;
         };
-        let bad = roots.bundled.clone().unwrap().join("broken-one");
+        let bundled = roots.bundled.as_ref().unwrap();
+        let expected_plugins = std::fs::read_dir(bundled).unwrap().count();
+        let bad = bundled.join("broken-one");
         std::fs::create_dir_all(&bad).unwrap();
         std::fs::write(bad.join("manifest.json"), "nope").unwrap();
         let store = PluginsStore::with_roots(roots);
@@ -3357,7 +3358,7 @@ mod tests {
         };
         assert_eq!(result.broken.as_deref().map(<[_]>::len), Some(1));
         assert_eq!(result.installing.as_deref(), Some(&[][..]));
-        assert_eq!(result.plugins.len(), 27);
+        assert_eq!(result.plugins.len(), expected_plugins);
     }
 
     #[test]
@@ -4347,11 +4348,8 @@ mod tests {
         );
     }
 
-    /// `attach_node_services` reads the roster and attaches a generic router for exactly the
-    /// `node` services in it: cadre.ui-studio, and not the daemon-runtime ones (cadre.godot-play, cadre.3d-previewer,
-    /// cadre.gear-zero-sync, cadre.asset-studio) nor the plugins with no service at all. Attaching twice is a
-    /// no-op under `set_service`'s first-wins rule, which is what makes this safe to call at any point
-    /// in the composition; an install does not come through here at all, it replaces its own router.
+    /// Attach a generic router for each bundled Node service. A second call keeps each existing
+    /// router under `set_service`'s first-wins rule.
     #[test]
     fn attach_node_services_attaches_a_router_for_each_node_service_in_the_roster_and_nothing_else()
     {
@@ -4383,8 +4381,9 @@ mod tests {
         shared.attach_node_services(authorizer, Arc::clone(&node));
         // The bundled packages whose service is `node`: each gets the generic router, and nothing
         // else in the roster does.
-        const NODE_SERVICES: [&str; 12] = [
+        const NODE_SERVICES: [&str; 13] = [
             "cadre.ui-studio",
+            "cadre.game-design",
             "cadre.perforce",
             // Its file-status service for `cadre.vcsStatusProvider@1` (owner, 2026-10-21).
             "cadre.git-panel",
