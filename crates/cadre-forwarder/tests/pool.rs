@@ -18,6 +18,7 @@
 //! | `an_empty_pool_that_never_had_a_member_is_not_closed` | `ever_had_member` set on every dial, as the TypeScript does | red |
 //! | `a_pool_that_refills_and_empties_again_reports_the_second_outage` | `ever_had_member` never armed | red |
 //! | `closing_the_pool_clears_and_announces_its_failures` | `close` forgets the failures instead of announcing them | red |
+//! | `a_factory_panic_leaves_the_machine_available_for_retry` | reservation survives factory unwind | red |
 //!
 //! **A false green found and answered.** The first version of
 //! `an_empty_pool_that_never_had_a_member_is_not_closed` asserted only that `connect()` announces
@@ -776,4 +777,28 @@ async fn closing_the_pool_clears_and_announces_its_failures() {
     pool.add_machine("m-down").await;
     assert!(pool.connected_machines().is_empty());
     assert!(pool.machine_dial_failure("m-down").is_none());
+}
+
+#[tokio::test]
+async fn a_factory_panic_leaves_the_machine_available_for_retry() {
+    let attempts = std::sync::atomic::AtomicUsize::new(0);
+    let pool = MultiMachineTransport::new(MultiMachineTransportOptions::new(
+        move |machine_id: &str| {
+            assert_ne!(
+                attempts.fetch_add(1, Ordering::Relaxed),
+                0,
+                "factory failed"
+            );
+            FakeTransport::new(machine_id) as Arc<dyn SessionTransport>
+        },
+    ));
+    let first = tokio::spawn({
+        let pool = Arc::clone(&pool);
+        async move { pool.add_machine("m-retry").await }
+    });
+    assert!(first.await.unwrap_err().is_panic());
+
+    pool.add_machine("m-retry").await;
+    assert_eq!(pool.connected_machines(), ["m-retry"]);
+    pool.close().await;
 }

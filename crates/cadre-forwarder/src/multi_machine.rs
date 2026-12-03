@@ -48,7 +48,7 @@
 //! and that is news.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cadre_protocol::generated::{BinaryFrameHeader, ClientCommand, DaemonEvent};
@@ -181,12 +181,29 @@ struct Handlers {
 pub type AttributedEventHandler = Arc<dyn Fn(&str, &DaemonEvent) + Send + Sync>;
 
 struct State {
+    creating: HashMap<String, u64>,
     members: HashMap<String, Member>,
     session_machine: HashMap<String, String>,
     failures: HashMap<String, MachineDialFailure>,
     /// Whether this pool has ever held a member. See the module docs.
     ever_had_member: bool,
     next_generation: u64,
+    closed: bool,
+}
+
+struct CreationReservation<'a> {
+    state: &'a Mutex<State>,
+    machine_id: &'a str,
+    generation: u64,
+}
+
+impl Drop for CreationReservation<'_> {
+    fn drop(&mut self) {
+        let mut state = self.state.lock().expect("pool mutex poisoned");
+        if state.creating.get(self.machine_id) == Some(&self.generation) {
+            state.creating.remove(self.machine_id);
+        }
+    }
 }
 
 /// One [`SessionTransport`] over many machines.
@@ -198,15 +215,16 @@ pub struct MultiMachineTransport {
     /// any caller forgot to drop a subscription.
     handlers: Arc<Mutex<Handlers>>,
     next_handler_id: AtomicU64,
-    /// Set by [`Self::close`]: from then on an emptying pool is our own doing, not news.
-    closed: AtomicBool,
 }
 
 impl std::fmt::Debug for MultiMachineTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MultiMachineTransport")
             .field("machines", &self.connected_machines())
-            .field("closed", &self.closed.load(Ordering::SeqCst))
+            .field(
+                "closed",
+                &self.state.lock().expect("pool mutex poisoned").closed,
+            )
             .finish_non_exhaustive()
     }
 }
@@ -218,15 +236,16 @@ impl MultiMachineTransport {
         Arc::new(Self {
             options,
             state: Mutex::new(State {
+                creating: HashMap::new(),
                 members: HashMap::new(),
                 session_machine: HashMap::new(),
                 failures: HashMap::new(),
                 ever_had_member: false,
                 next_generation: 0,
+                closed: false,
             }),
             handlers: Arc::new(Mutex::new(Handlers::default())),
             next_handler_id: AtomicU64::new(0),
-            closed: AtomicBool::new(false),
         })
     }
 
@@ -235,14 +254,12 @@ impl MultiMachineTransport {
     /// Never fails: see the module docs on why a rejection would be unreportable, and
     /// [`Self::machine_dial_failure`] for the signal that replaces it.
     pub async fn add_machine(self: &Arc<Self>, machine_id: &str) {
-        // A closed pool stays closed. Without this a caller still holding a reference — the fan-out
-        // reconciler runs off a store subscription — could repopulate a transport nobody reads.
-        if self.closed.load(Ordering::SeqCst) {
-            return;
-        }
         let (generation, retrying_a_known_failure) = {
             let mut state = self.state.lock().expect("pool mutex poisoned");
-            if state.members.contains_key(machine_id) {
+            if state.closed
+                || state.creating.contains_key(machine_id)
+                || state.members.contains_key(machine_id)
+            {
                 return;
             }
             let held = state.failures.get(machine_id);
@@ -253,46 +270,65 @@ impl MultiMachineTransport {
                 }
             }
             state.next_generation += 1;
-            (state.next_generation, retrying)
+            let generation = state.next_generation;
+            state.creating.insert(machine_id.to_owned(), generation);
+            (generation, retrying)
         };
 
+        // Release the reservation if the factory or subscription setup unwinds.
+        let reservation = CreationReservation {
+            state: &self.state,
+            machine_id,
+            generation,
+        };
         let client = (self.options.client_factory)(machine_id);
         let subscriptions = self.subscribe(machine_id, generation, &client);
-        {
+        let installed = {
             let mut state = self.state.lock().expect("pool mutex poisoned");
-            state.members.insert(
-                machine_id.to_owned(),
-                Member {
-                    client: Arc::clone(&client),
-                    subscriptions,
-                    generation,
-                },
-            );
-            // **Divergence from the TypeScript, and a defect fixed rather than transcribed.**
-            // `multi-machine.ts` sets `everHadMember = true` unconditionally here — before the
-            // `await client.connect()` that may fail — while its own comment on the flag says it is
-            // "re-armed by the next *successful* addMachine". Code and comment disagree, and the
-            // code loses: the fan-out reconciler retries an unreachable machine forever, so every
-            // retry re-arms the flag and raises another `onClose`. A subscriber then sees "the pool
-            // reaches nothing" once per store update rather than once per outage.
-            //
-            // Setting it only for a machine with no failure on record keeps both behaviours the
-            // comment asks for: a *first* dial that fails still announces (the pool was expected to
-            // carry something and carries nothing), and a retry of a machine already known to be
-            // down does not.
-            if !retrying_a_known_failure {
-                state.ever_had_member = true;
+            if state.creating.get(machine_id) == Some(&generation) {
+                state.creating.remove(machine_id);
+                state.members.insert(
+                    machine_id.to_owned(),
+                    Member {
+                        client: Arc::clone(&client),
+                        subscriptions,
+                        generation,
+                    },
+                );
+                // A first failed dial announces the outage. Retries within that outage leave
+                // the notification disarmed.
+                state.ever_had_member |= !retrying_a_known_failure;
+                true
+            } else {
+                false
             }
+        };
+        drop(reservation);
+        if !installed {
+            client.close().await;
+            return;
         }
 
         match client.connect().await {
             Ok(()) => {
                 // `connect()` is several round trips long, and `remove_machine` or `close` can land
                 // inside it. A dial that no longer speaks for the machine must not install itself.
-                if !self.is_current(machine_id, generation) {
+                let cleared = {
+                    let mut state = self.state.lock().expect("pool mutex poisoned");
+                    if state
+                        .members
+                        .get(machine_id)
+                        .is_some_and(|member| member.generation == generation)
+                    {
+                        Some(state.failures.remove(machine_id).is_some())
+                    } else {
+                        None
+                    }
+                };
+                let Some(cleared) = cleared else {
                     client.close().await;
                     return;
-                }
+                };
                 let hello = self.options.client_hello.clone();
                 if let Some(hello) = hello {
                     client.send(&ClientCommand::ClientHello(hello));
@@ -302,44 +338,38 @@ impl MultiMachineTransport {
                         r#type: cadre_protocol::generated::SessionList::TYPE.to_owned(),
                     },
                 ));
-                self.clear_dial_failure(machine_id);
+                self.announce_cleared_failure(machine_id, cleared);
             }
             Err(err) => {
-                let current = self.is_current(machine_id, generation);
-                if current {
-                    let mut state = self.state.lock().expect("pool mutex poisoned");
-                    state.members.remove(machine_id);
-                    prune_machine_sessions(&mut state, machine_id);
+                if let Some((member, failure)) =
+                    self.take_failed_member(machine_id, generation, &describe(&err))
+                {
+                    drop(member);
+                    self.announce_dial_change(&MachineDialChange {
+                        machine_id: machine_id.to_owned(),
+                        failure: Some(failure),
+                    });
+                    self.announce_close_if_empty(&format!(
+                        "no machine in the pool could be reached (last: \"{machine_id}\")"
+                    ));
                 }
                 client.close().await;
-                // Whether this dial still speaks for the machine. Recording a failure for a machine
-                // the caller deliberately dropped would mark it unreachable, and on a closed pool it
-                // would repopulate state `close` had just cleared.
-                if !current || self.closed.load(Ordering::SeqCst) {
-                    return;
-                }
-                self.record_dial_failure(machine_id, &describe(&err));
-                // Every member this pool ever had has now failed or gone. `connect()` resolved the
-                // moment it was called, so without this the engine reports a healthy fan-out that
-                // can reach nothing.
-                self.announce_close_if_empty(&format!(
-                    "no machine in the pool could be reached (last: \"{machine_id}\")"
-                ));
             }
         }
     }
 
     /// Drop a machine, on purpose. Nothing is held against it afterwards.
     pub fn remove_machine(self: &Arc<Self>, machine_id: &str) {
-        let member = {
+        let (member, cleared) = {
             let mut state = self.state.lock().expect("pool mutex poisoned");
+            state.creating.remove(machine_id);
             let member = state.members.remove(machine_id);
             prune_machine_sessions(&mut state, machine_id);
-            member
+            (member, state.failures.remove(machine_id).is_some())
         };
         // Asked for, so there is nothing wrong with the machine any more. Keeping the record would
         // hold a machine that went offline and came back in a backoff window it did not earn.
-        self.clear_dial_failure(machine_id);
+        self.announce_cleared_failure(machine_id, cleared);
         if let Some(member) = member {
             let client = member.client;
             drop(member.subscriptions);
@@ -483,36 +513,23 @@ impl MultiMachineTransport {
     /// engine has one status: a pool that still reaches three of four machines is connected. What
     /// the engine must not be told is that a pool reaching nothing is fine.
     fn on_member_closed(&self, machine_id: &str, generation: u64, info: &TransportCloseInfo) {
-        let member = {
-            let mut state = self.state.lock().expect("pool mutex poisoned");
-            match state.members.get(machine_id) {
-                Some(member) if member.generation == generation => {}
-                _ => return,
-            }
-            let member = state.members.remove(machine_id);
-            prune_machine_sessions(&mut state, machine_id);
-            member
-        };
-        if let Some(member) = member {
-            // Deferred, not dropped here. This closure is running *inside* the member's own close
-            // handler registry; dropping its `Subscription`s on this stack would re-enter that
-            // registry while the client is iterating it, which is a lock the client is entitled to
-            // still hold. The TypeScript gets away with the equivalent because a JS listener list is
-            // copied before iteration; Rust has to say so.
-            tokio::spawn(async move {
-                drop(member.subscriptions);
-                member.client.close().await;
-            });
-        }
         let reason = info
             .reason
             .clone()
             .unwrap_or_else(|| format!("machine \"{machine_id}\" disconnected"));
-        // A member that died is as unreachable as one that never answered, and the reconciler that
-        // re-adds it runs on every store update. Without a window here a daemon that accepts a
-        // socket and drops it immediately is re-dialled per transcript line, which is the same hot
-        // loop the failed-dial path exists to stop.
-        self.record_dial_failure(machine_id, &reason);
+        let Some((member, failure)) = self.take_failed_member(machine_id, generation, &reason)
+        else {
+            return;
+        };
+        // The transport may still hold its close handler registry while calling us.
+        tokio::spawn(async move {
+            drop(member.subscriptions);
+            member.client.close().await;
+        });
+        self.announce_dial_change(&MachineDialChange {
+            machine_id: machine_id.to_owned(),
+            failure: Some(failure),
+        });
         self.announce_close_if_empty(&reason);
     }
 
@@ -535,52 +552,43 @@ impl MultiMachineTransport {
         }
     }
 
-    /// Remember that this machine could not be dialled, and widen its window.
-    ///
-    /// `attempts` counts *consecutive* failures, so the window doubles only while the machine keeps
-    /// refusing. A machine that connects and is then dropped by its daemon starts again from the
-    /// base interval, because [`Self::clear_dial_failure`] ran on the successful dial — the honest
-    /// reading of "it worked, then it stopped working", and still bounded to one dial per
-    /// [`DIAL_BASE_MS`] rather than one per store update.
-    fn record_dial_failure(&self, machine_id: &str, reason: &str) {
+    /// Remove only the failed attempt and record its retry window in the same transition.
+    fn take_failed_member(
+        &self,
+        machine_id: &str,
+        generation: u64,
+        reason: &str,
+    ) -> Option<(Member, MachineDialFailure)> {
         let (base, max) = self
             .options
             .dial_backoff
             .unwrap_or((DIAL_BASE_MS, DIAL_MAX_MS));
-        let failure = {
-            let mut state = self.state.lock().expect("pool mutex poisoned");
-            let attempts = state
-                .failures
-                .get(machine_id)
-                .map_or(0, |failure| failure.attempts)
-                + 1;
-            let widened = base.saturating_mul(1u64 << attempts.saturating_sub(1).min(32));
-            let failure = MachineDialFailure {
-                machine_id: machine_id.to_owned(),
-                attempts,
-                reason: reason.to_owned(),
-                retry_after: self.clock() + widened.min(max),
-            };
-            state
-                .failures
-                .insert(machine_id.to_owned(), failure.clone());
-            failure
-        };
-        self.announce_dial_change(&MachineDialChange {
+        let mut state = self.state.lock().expect("pool mutex poisoned");
+        if state.members.get(machine_id)?.generation != generation {
+            return None;
+        }
+        let member = state.members.remove(machine_id)?;
+        prune_machine_sessions(&mut state, machine_id);
+        let attempts = state
+            .failures
+            .get(machine_id)
+            .map_or(0, |failure| failure.attempts)
+            + 1;
+        let widened = base.saturating_mul(1u64 << attempts.saturating_sub(1).min(32));
+        let failure = MachineDialFailure {
             machine_id: machine_id.to_owned(),
-            failure: Some(failure),
-        });
+            attempts,
+            reason: reason.to_owned(),
+            retry_after: self.clock() + widened.min(max),
+        };
+        state
+            .failures
+            .insert(machine_id.to_owned(), failure.clone());
+        Some((member, failure))
     }
 
-    fn clear_dial_failure(&self, machine_id: &str) {
-        let had = self
-            .state
-            .lock()
-            .expect("pool mutex poisoned")
-            .failures
-            .remove(machine_id)
-            .is_some();
-        if had {
+    fn announce_cleared_failure(&self, machine_id: &str, cleared: bool) {
+        if cleared {
             self.announce_dial_change(&MachineDialChange {
                 machine_id: machine_id.to_owned(),
                 failure: None,
@@ -607,10 +615,7 @@ impl MultiMachineTransport {
     fn announce_close_if_empty(&self, reason: &str) {
         {
             let mut state = self.state.lock().expect("pool mutex poisoned");
-            if self.closed.load(Ordering::SeqCst)
-                || !state.ever_had_member
-                || !state.members.is_empty()
-            {
+            if state.closed || !state.ever_had_member || !state.members.is_empty() {
                 return;
             }
             // Re-armed by the next successful `add_machine`, so a pool that refills and empties
@@ -915,31 +920,30 @@ impl SessionTransport for MultiMachineTransport {
 
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            self.closed.store(true, Ordering::SeqCst);
-            let (clients, failed) = {
+            let (members, failed) = {
                 let mut state = self.state.lock().expect("pool mutex poisoned");
-                let clients: Vec<Arc<dyn SessionTransport>> = state
-                    .members
-                    .drain()
-                    .map(|(_, member)| member.client)
-                    .collect();
+                state.closed = true;
+                state.creating.clear();
+                let members: Vec<Member> =
+                    state.members.drain().map(|(_, member)| member).collect();
                 state.session_machine.clear();
-                let failed: Vec<String> = state.failures.keys().cloned().collect();
-                (clients, failed)
+                let failed: Vec<String> = state.failures.drain().map(|(id, _)| id).collect();
+                (members, failed)
             };
             // Announced, not merely forgotten: a subscriber holding "machine unreachable" for a pool
             // that no longer exists would keep a row marked unreachable after the connection it
             // belonged to is gone.
             for machine_id in failed {
-                self.clear_dial_failure(&machine_id);
+                self.announce_cleared_failure(&machine_id, true);
             }
             self.handlers
                 .lock()
                 .expect("handler mutex poisoned")
                 .dial
                 .clear();
-            for client in clients {
-                client.close().await;
+            for member in members {
+                drop(member.subscriptions);
+                member.client.close().await;
             }
         })
     }

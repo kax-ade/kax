@@ -518,26 +518,22 @@ impl PeerBridge {
     }
 
     fn link(&self, machine_id: &str) -> Arc<Link> {
-        {
-            let links = self
+        let (link, evicted) = {
+            let mut links = self
                 .links
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(link) = links.get(machine_id) {
                 return Arc::clone(link);
             }
-        }
-        let link = Link::new(
-            &self.identity,
-            machine_id,
-            Arc::clone(&self.http),
-            self.pins.clone(),
-        );
-        let evicted = {
-            let mut links = self
-                .links
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Link construction is synchronous. Store it before unlocking so first callers share
+            // its dial lock. The relay dial itself happens outside the map lock.
+            let link = Link::new(
+                &self.identity,
+                machine_id,
+                Arc::clone(&self.http),
+                self.pins.clone(),
+            );
             // **Bounded, least-recently-used out.** Every link holds a relay connection, a key store
             // and a reply subscription, and a caller supplies the machine id -- an agent could name a
             // new one per call. The bound is generous because a real account has a handful of
@@ -558,7 +554,7 @@ impl PeerBridge {
                 }
             }
             links.insert(machine_id.to_owned(), Arc::clone(&link));
-            evicted
+            (link, evicted)
         };
         if let Some(evicted) = evicted {
             // Off the runtime, so a caller is not held behind someone else's socket teardown.

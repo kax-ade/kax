@@ -3921,7 +3921,7 @@ impl ForwarderHost for PeerServiceHost {
 /// **user principal** to a machine room, forwards its frame to that machine's uplink, and delivers
 /// the machine's **targeted** reply back to the same connection rather than to the daemon's own
 /// uplink. A bridge that received nothing would have looked exactly like an offline machine.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_machine_calls_a_service_on_another_through_the_real_relay() {
     use cadre_forwarder::peer::{PeerBridge, PeerIdentity, PeerRequest};
 
@@ -3971,7 +3971,7 @@ async fn a_machine_calls_a_service_on_another_through_the_real_relay() {
         .expect("the build box's uplink starts against the real relay");
 
     // ---- the calling machine, as the **user** its daemon is signed in as.
-    let bridge = PeerBridge::new(
+    let bridge = Arc::new(PeerBridge::new(
         PeerIdentity {
             relay_url: relay.http_url(),
             user_id: OWNER.to_owned(),
@@ -3985,40 +3985,43 @@ async fn a_machine_calls_a_service_on_another_through_the_real_relay() {
             user: OWNER,
         }) as Arc<dyn HttpTransport>,
         None,
-    );
+    ));
 
     let workspace = "D:/build/Game";
-    let answer = bridge
-        .call(
-            PeerRequest::new(
-                MM_B,
-                "cadre.unreal-build",
-                "cadre.unreal-build.service",
-                "cook.start",
-                serde_json::json!({"projectId": "Game", "platform": "Linux"}),
-            )
-            .in_workspace(workspace),
+    let request = || {
+        PeerRequest::new(
+            MM_B,
+            "cadre.unreal-build",
+            "cadre.unreal-build.service",
+            "cook.start",
+            serde_json::json!({"projectId": "Game", "platform": "Linux"}),
         )
-        .await
-        .expect("the build box answered");
-    assert_eq!(answer["run"]["runId"], serde_json::json!("run-from-b"));
+        .in_workspace(workspace)
+    };
+    let first = tokio::spawn({
+        let bridge = Arc::clone(&bridge);
+        let request = request();
+        async move { bridge.call(request).await }
+    });
+    let second = bridge.call(request()).await;
+    for result in [first.await.expect("the first call task ran"), second] {
+        let answer = result.expect("the build box answered");
+        assert_eq!(answer["run"]["runId"], serde_json::json!("run-from-b"));
+    }
 
     // What arrived, as the answering side saw it — not as the caller believes it sent it.
     let seen = service.seen.lock().expect("seen mutex").clone();
-    assert_eq!(
-        seen.len(),
-        1,
-        "exactly one call reached the build box: {seen:?}"
-    );
-    let (machine_id, method, workspace_path, sender) = &seen[0];
-    assert_eq!(machine_id, MM_B, "the context names the answering machine");
-    assert_eq!(method, "cook.start");
-    assert_eq!(workspace_path.as_deref(), Some(workspace));
-    assert_eq!(
-        sender.as_deref(),
-        Some(OWNER),
-        "the peer sees the relay's stamp, which is the identity it resolves a role for"
-    );
+    assert_eq!(seen.len(), 2, "both calls reached the build box: {seen:?}");
+    for (machine_id, method, workspace_path, sender) in &seen {
+        assert_eq!(machine_id, MM_B, "the context names the answering machine");
+        assert_eq!(method, "cook.start");
+        assert_eq!(workspace_path.as_deref(), Some(workspace));
+        assert_eq!(
+            sender.as_deref(),
+            Some(OWNER),
+            "the peer sees the relay's stamp, which is the identity it resolves a role for"
+        );
+    }
 
     // ---- and the roster, off the real `GET /machines` the relay serves from its fixture.
     let machines = bridge.machines().await.expect("the roster reads");
@@ -4029,5 +4032,6 @@ async fn a_machine_calls_a_service_on_another_through_the_real_relay() {
     ids.sort();
     assert_eq!(ids, vec![MM_A.to_owned(), MM_B.to_owned()]);
 
+    bridge.close().await;
     forwarder.stop().await;
 }
