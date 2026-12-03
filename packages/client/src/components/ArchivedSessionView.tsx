@@ -171,7 +171,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
    */
   const held = useRef<ArchiveReadResult | undefined>(undefined);
   /** One step in flight at a time; a scroll listener fires far faster than a network round trip. */
-  const stepping = useRef(false);
+  const stepping = useRef<ArchiveReadResult | undefined>(undefined);
   /**
    * Where the reader was when a step was asked for, so the prepended history does not move them.
    *
@@ -198,6 +198,10 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
     async function load(): Promise<void> {
       setState({ status: "loading" });
       held.current = undefined;
+      stepping.current = undefined;
+      anchor.current = undefined;
+      setExtending(false);
+      setContents(undefined);
       setStepProblem(undefined);
       if (!server) {
         setState({ status: "error", reason: "no-server", message: failureMessage("no-server") });
@@ -240,6 +244,8 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
     void load();
     return () => {
       cancelled = true;
+      held.current = undefined;
+      stepping.current = undefined;
     };
   }, [server, fetchImpl, keyInputs, sessionId, windowBytes]);
 
@@ -260,8 +266,8 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
      */
     const asked = held.current;
     const more = asked?.loadMore;
-    if (more === undefined || stepping.current) return;
-    stepping.current = true;
+    if (asked === undefined || more === undefined || stepping.current === asked) return;
+    stepping.current = asked;
     setStepProblem(undefined);
     setExtending(true);
     const viewport = pane.current?.querySelector<HTMLElement>(`[${VIEWPORT_ATTR}]`);
@@ -279,12 +285,14 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch, windowBytes 
       held.current = next;
       setState({ status: "ok", window: next, events: toSessionEventMsgs(sessionId, next.events) });
     } catch (err) {
-      anchor.current = undefined;
       if (held.current !== asked) return;
+      anchor.current = undefined;
       setStepProblem(err instanceof ArchiveReadError ? failureMessage(err.reason) : String(err));
     } finally {
-      stepping.current = false;
-      setExtending(false);
+      if (stepping.current === asked) {
+        stepping.current = undefined;
+        setExtending(false);
+      }
     }
   }, [sessionId]);
 

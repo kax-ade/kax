@@ -79,6 +79,24 @@ function renderSection(fetchImpl: typeof fetch) {
 }
 
 describe("machine permissions section", () => {
+  it("shows permissions after switching from a machine whose permissions are refused", async () => {
+    const store = createSessionStore();
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setActiveScope({ contextId: server.serverId });
+    const refused = relay({ status: 401 });
+    const allowed = relay();
+    const component = (machineId: string, fetchImpl: typeof fetch) => (
+      <AppProvider value={{ store, controller: {} as Controller }}>
+        <PermissionsSection machineId={machineId} machineName="Studio" fetchImpl={fetchImpl} />
+      </AppProvider>
+    );
+    const { rerender } = render(component("m-old", refused.fetchImpl));
+    await screen.findByText(/only .*owner/i);
+    rerender(component("m-1", allowed.fetchImpl));
+    await screen.findByLabelText("permission for the member role");
+  });
+
   it("renders the grid and every person's setting beside its consequence", async () => {
     const { fetchImpl } = relay();
     renderSection(fetchImpl);
