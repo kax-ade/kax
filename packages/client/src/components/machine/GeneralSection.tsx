@@ -377,6 +377,7 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
    */
   const generation = useRef(0);
   const daemonState = daemon.status?.state;
+  const writeInFlight = useRef(false);
 
   useEffect(() => {
     const mine = ++generation.current;
@@ -401,6 +402,8 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
 
   const save = useCallback(
     async (next: string | null) => {
+      if (writeInFlight.current) return;
+      writeInFlight.current = true;
       const mine = ++generation.current;
       setBusy(true);
       setError(undefined);
@@ -418,7 +421,8 @@ function DefaultNameField({ machineId, mayEdit }: { machineId: string; mayEdit: 
         if (generation.current !== mine) return;
         setError(err instanceof Error ? err.message : String(err));
       } finally {
-        if (generation.current === mine) setBusy(false);
+        writeInFlight.current = false;
+        setBusy(false);
       }
     },
     [controller, machineId, version],
