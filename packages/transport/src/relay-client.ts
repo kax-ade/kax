@@ -1400,7 +1400,7 @@ export class RelayTransportClient implements SessionTransport {
    * The log is unconditional and the callback is de-duplicated: a support line wants every attempt,
    * a person wants one sentence.
    */
-  private reportKeyAccessFailure(failure: KeyAccessFailure, generation?: number): void {
+  private reportKeyAccessFailure(failure: KeyAccessFailure, generation: number): void {
     const log = this.options.log ?? ((line: string) => console.error(line));
     log(
       `[cadre:relay] no key grants for machine=${failure.machineId}: ${failure.reason}. ` +
@@ -1409,15 +1409,9 @@ export class RelayTransportClient implements SessionTransport {
           + "retrying will keep getting the same answer."
         : "Frames stay undecryptable until this succeeds; it is retried on the next miss."),
     );
-    // Set before the de-duplication below, which guards only the *callback*: the second report of
-    // an unchanged refusal still has to leave this flag standing.
-    //
-    // Skipped entirely for a superseded fetch: the log line above is still worth having (it says
-    // what the relay answered, and when), but a verdict a newer fetch has already overtaken must not
-    // decide what `send` tells the person holding the keyboard.
-    if (generation === undefined || generation === this.keyFetchGeneration) {
-      this.keyAccessDenied = failure.permanent;
-    }
+    // Keep superseded failures in the log without changing delivery or notification state.
+    if (generation !== this.keyFetchGeneration) return;
+    this.keyAccessDenied = failure.permanent;
     const signature = `${failure.status ?? "none"}:${failure.reason}`;
     // Re-armed, so the recovery after this failure is announced even though an earlier one was.
     this.keyAccessAnnounced = false;
@@ -1510,7 +1504,7 @@ export class RelayTransportClient implements SessionTransport {
       const reason = error instanceof Error ? error.message : String(error);
       this.reportKeyAccessFailure({
         machineId, status: res.status, reason: `the key grants could not be read: ${reason}`, permanent: false,
-      });
+      }, generation);
       return false;
     }
     if (!Array.isArray(grants)) {
@@ -1518,7 +1512,7 @@ export class RelayTransportClient implements SessionTransport {
       // this - so the shape the relay is least likely to send was the one failure that stayed silent.
       this.reportKeyAccessFailure({
         machineId, status: res.status, reason: "the key grants were not a list", permanent: false,
-      });
+      }, generation);
       return false;
     }
     // Learned before the grants are applied, and this batch is judged against *this* answer. The
@@ -1549,7 +1543,7 @@ export class RelayTransportClient implements SessionTransport {
           ? "the relay released no key grants for this machine"
           : `the relay released ${grants.length} key grant(s), none of them usable for this machine`,
         permanent: false,
-      });
+      }, generation);
     }
     return true;
   }
