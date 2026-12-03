@@ -18,7 +18,8 @@ use std::sync::Arc;
 use super::activity::Activity;
 use cadre_plugin_ipc::{read_frame, write_frame, Frame, ServiceRequest, ServiceResponse};
 use std::time::Instant;
-use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::io::AsyncRead;
+use tokio::process::{Child, ChildStdin};
 
 use super::{StudioError, StudioResult};
 
@@ -538,7 +539,7 @@ async fn receive_reply(
 /// Sole owner of stdout, so settlement/death is observed while nobody asks the plugin anything.
 /// Notifications never accumulate in a queue; at most one bounded reply may be waiting.
 async fn read_service(
-    mut stdout: ChildStdout,
+    mut stdout: impl AsyncRead + Unpin,
     replies: tokio::sync::mpsc::Sender<std::io::Result<Frame>>,
     state: std::sync::Weak<State>,
     epoch: u64,
@@ -671,7 +672,6 @@ process.stdin.on("data", (chunk) => {
       const activity = busy => process.stdout.write(frameOf({activity:{version:1,sequence:++activitySequence,busy}}));
       activity(req.op !== "activity-settle");
       if (req.op === "activity-exit") setTimeout(() => process.exit(0), 100);
-      if (req.op === "activity-close-output") { setTimeout(() => { process.stdout.on("error", () => {}); try { process.stdout._handle?.close?.(); } catch {} try { require("node:fs").closeSync(1); } catch {} }, 100); setInterval(() => {}, 1000); }
       if (req.op === "activity-flood") setTimeout(() => { for(let i=0;i<70;i++) activity(true); }, 100);
       if (req.op === "activity-late-settle") setTimeout(() => activity(false), 100);
     }
@@ -795,78 +795,35 @@ process.stdin.on("data", (chunk) => {
         supervisor.state.last_used_ms.store(0, Ordering::SeqCst);
         assert!(supervisor.stop_if_idle().await);
     }
-    /// A minimal stand-in service that writes frames with raw `fs.writeSync(1, ...)` and closes fd
-    /// 1 directly with `fs.closeSync(1)`, never touching `process.stdout`. Accessing `process.stdout`
-    /// lazily initializes libuv's stdio pipe handle, which prevents closing the OS stdout pipe handle
-    /// on Windows while the process stays alive.
-    struct CloseStdoutLauncher;
-
-    impl Launcher for CloseStdoutLauncher {
-        fn spawn(&self) -> std::io::Result<Child> {
-            const CLOSE_STDOUT_SERVICE: &str = r#"
-const fs = require("node:fs");
-const writeAll = (buf) => {
-  let offset = 0;
-  while (offset < buf.length) offset += fs.writeSync(1, buf, offset, buf.length - offset);
-};
-const frameOf = (head) => {
-  const json = Buffer.from(JSON.stringify(head));
-  const header = Buffer.alloc(8);
-  header.writeUInt32BE(json.length, 0);
-  header.writeUInt32BE(0, 4);
-  return Buffer.concat([header, json]);
-};
-let buf = Buffer.alloc(0);
-process.stdin.on("data", (chunk) => {
-  buf = Buffer.concat([buf, chunk]);
-  if (buf.length < 8) return;
-  const j = buf.readUInt32BE(0), b = buf.readUInt32BE(4);
-  if (buf.length < 8 + j + b) return;
-  const req = JSON.parse(buf.subarray(8, 8 + j).toString());
-  buf = buf.subarray(8 + j + b);
-  writeAll(frameOf({ activity: { version: 1, sequence: 1, busy: true } }));
-  writeAll(frameOf({ id: req.id, ok: { value: { op: req.op } } }));
-  setTimeout(() => fs.closeSync(1), 100);
-  setInterval(() => {}, 1000);
-});
-"#;
-            cadre_process::tokio_command(test_node())
-                .arg("-e")
-                .arg(CLOSE_STDOUT_SERVICE)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::inherit())
-                .kill_on_drop(true)
-                .spawn()
-        }
-    }
-
     #[tokio::test]
     async fn closing_stdout_cannot_leave_an_unobserved_child_running() {
-        let supervisor = Arc::new(Supervisor::new(Arc::new(CloseStdoutLauncher)));
-        activity_call(&supervisor, "activity-close-output").await;
-        wait_inactive(&supervisor).await;
-        let until = Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            let exited = supervisor
-                .state
-                .child
-                .lock()
-                .unwrap()
-                .as_mut()
-                .unwrap()
-                .try_wait()
-                .unwrap()
-                .is_some();
-            if exited {
-                break;
-            }
-            assert!(
-                Instant::now() < until,
-                "the exact channel-less child must stop"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let supervisor = echo_supervisor();
+        let state = &supervisor.state;
+        let mut child = EchoLauncher.spawn().unwrap();
+        // Keep the child waiting on input even when Child::wait closes its stdin.
+        let _stdin = child.stdin.take().unwrap();
+        let epoch = 1;
+        state.epoch.store(epoch, Ordering::SeqCst);
+        *state.child.lock().unwrap() = Some(child);
+        {
+            let mut activity = state.activity.lock().unwrap();
+            activity.start(epoch);
+            activity.observe(epoch, true, Instant::now());
         }
+        assert!(supervisor.has_active_work());
+
+        // Windows libuv preserves the inherited stdout handle even after Node closes fd 1.
+        let (sender, mut replies) = tokio::sync::mpsc::channel(1);
+        read_service(tokio::io::empty(), sender, Arc::downgrade(state), epoch).await;
+        let error = replies.recv().await.unwrap().expect_err("EOF error");
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        assert!(!state.activity.lock().unwrap().outstanding());
+
+        let mut child = state.child.lock().unwrap().take().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), child.wait())
+            .await
+            .expect("the exact channel-less child must stop")
+            .expect("wait for service child");
     }
     #[tokio::test]
     async fn process_death_disable_and_reenable_cannot_retain_old_activity() {
