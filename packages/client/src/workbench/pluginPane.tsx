@@ -455,6 +455,13 @@ export class PluginFrameController {
     this.reconcile();
   }
 
+  /** Refresh a retained tab whose input changed while its watcher was detached. */
+  refreshRetainedTarget(target: PluginFrameTarget): void {
+    if (this.target !== undefined && this.target.input !== target.input) {
+      this.setTarget(target);
+    }
+  }
+
   /** No tab is showing: drop the frame, the bridge, the placeholder and the subscriptions. */
   clear(): void {
     this.teardownFrame();
@@ -939,6 +946,10 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
       }
     }
 
+    function frameTarget(input: PluginEditorInput): PluginFrameTarget {
+      return { ...input.ref, title: input.getName() };
+    }
+
     /**
      * The placeholder for one frame host: a sibling the frame host's parent column holds, shown while
      * the controller has no frame and hidden the moment it builds one. React through a portal, so the
@@ -1051,11 +1062,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
           this.contextLabel.textContent = input.getDescription() ?? "";
           this.contextLabel.title = input.getDescription() ?? "";
         }
-        const target = {
-          pluginId: input.pluginId, contributionId: input.contributionId, sessionId: input.sessionId,
-          workspacePath: input.workspacePath, contextId: input.contextId,
-          machineId: input.machineId, title: input.getName(), input: input.ref.input,
-        };
+        const target = frameTarget(input);
         /*
           A frame's `init` is its only channel for the view input, so a re-pointed tab gets a fresh
           frame: `setTarget` tears the old one (and its port) down and builds one whose `init` carries
@@ -1072,7 +1079,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
         }
         this.inputWatch = input.onDidChangePluginInput(() => {
           if (this.input !== input) return;
-          const next = { ...target, input: input.ref.input };
+          const next = frameTarget(input);
           const retained = this.nativeFrames.get(input);
           if (retained) retained.frames.setTarget(next);
           else this.frames.setTarget(next);
@@ -1102,6 +1109,8 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
             retained = { container, frames, close: { dispose() { close.dispose(); placeholder.dispose(); } } };
             this.nativeFrames.set(input, retained);
             frames.setTarget(target);
+          } else {
+            retained.frames.refreshRetainedTarget(target);
           }
           // Released while it was being built (`releaseUnretainable`), which has already put an
           // ordinary frame and the right label in its place.
@@ -1130,11 +1139,7 @@ export function registerPluginEditor(): Promise<PluginEditorApi> {
           this.disposeNative(input);
           if (!showing) continue;
           if (this.contextLabel) this.contextLabel.hidden = pluginLevelOf(input) !== "project";
-          this.frames.setTarget({
-            pluginId: input.pluginId, contributionId: input.contributionId, sessionId: input.sessionId,
-            workspacePath: input.workspacePath, contextId: input.contextId,
-            machineId: input.machineId, title: input.getName(),
-          });
+          this.frames.setTarget(frameTarget(input));
         }
       }
 
