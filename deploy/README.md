@@ -741,9 +741,27 @@ other key material they had for them.
 The hosted relay at `cadre.tc-imba.com` does **not** set this key (owner decision, 2026-10-26): it
 stays off there until the hosted privacy notice is updated and signed off. Self-hosters can opt in.
 
-Generate one with `openssl rand -base64 32`. A malformed value, or both variables set, stops the
-service, and the message never quotes the key. The design is
+Generate the server key with `openssl rand -base64 32`. A malformed value, or both variables set,
+stops the service, and the message never quotes the key. The design is
 [`2026-10-26-relay-held-keys-design.md`](../docs/superpowers/specs/2026-10-26-relay-held-keys-design.md).
+
+Rust CLI readers opt in through `trusted_relays.json` in `~/.cadre` or `CADRE_CONFIG_DIR`.
+Key each entry by the relay URL used by the CLI, omitting the final slash. Obtain the workspace
+ID and the Base64 Ed25519 **public** key independently from the relay administrator. Use that
+public key in the following file shape.
+
+```json
+{
+  "https://relay.example": {
+    "workspaceId": "workspace-id",
+    "publicKey": "BASE64_ED25519_PUBLIC_KEY"
+  }
+}
+```
+
+The CLI requires both the workspace and the public key to match. Each relay URL supports one
+workspace pin. When the relay key rotates, verify the replacement public key independently and
+update the entry. Remove the entry to disable relay-held grants for that URL.
 
 ### Device-key proof (`CADRE_API_REQUIRE_KEY_PROOF`)
 

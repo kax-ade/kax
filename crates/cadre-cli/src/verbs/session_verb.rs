@@ -114,6 +114,7 @@ impl Connection {
                     Arc::new(cadred::http::DaemonHttpTransport::default()),
                 )
             };
+            let options = super::relay_trust::RelayGrantPin::configure(options);
             let transport = RelayTransportClient::new(if is_watch {
                 options.without_reconnect()
             } else {
