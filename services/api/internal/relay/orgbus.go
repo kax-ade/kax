@@ -334,15 +334,19 @@ func (p *OrgPublisher) Run(ctx context.Context) {
 		return
 	}
 	defer close(p.done)
-	if p == nil || p.bus == nil {
+	if p.bus == nil {
 		return
 	}
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case message := <-p.outbound:
-			p.publish(message, ctx)
+			// Finish a dequeued message before handing the queue to Drain.
+			p.publish(message, context.WithoutCancel(ctx))
 		}
 	}
 }
@@ -367,11 +371,12 @@ func (p *OrgPublisher) Drain(ctx context.Context) {
 		return
 	}
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		select {
 		case message := <-p.outbound:
 			p.publish(message, ctx)
-		case <-ctx.Done():
-			return
 		default:
 			return
 		}
@@ -379,9 +384,7 @@ func (p *OrgPublisher) Drain(ctx context.Context) {
 }
 
 func (p *OrgPublisher) publish(message OrgMessage, ctx context.Context) {
-	// Keep a shutdown drain independent of the signal context. The per-message timeout bounds the
-	// carrier call.
-	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), orgPublishTimeout)
+	publishCtx, cancel := context.WithTimeout(ctx, orgPublishTimeout)
 	err := p.bus.PublishOrg(publishCtx, message)
 	cancel()
 	if err != nil {

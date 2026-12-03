@@ -148,6 +148,8 @@ func NewRedis(ctx context.Context, config RedisConfig) (*RedisCluster, error) {
 		// than a footgun with a one-line trigger.
 		ttl = MinSharedTTL
 	}
+	// Bound socket operations by the caller's deadline as well as the Redis I/O timeouts.
+	options.ContextTimeoutEnabled = true
 	client := redis.NewClient(options)
 	if err := client.Ping(ctx).Err(); err != nil {
 		_ = client.Close()
