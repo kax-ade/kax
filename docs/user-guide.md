@@ -1016,6 +1016,8 @@ for the chat in front of you. This is deliberate: the tab stays open when you sw
 project's chats. If the project has several folders on the machine, CADRE asks which one to use.
 The Store has no "for this chat" option. A plugin opens for the current chat only when it cannot
 open for a project, or when the selected project has no folder on this machine.
+When a native plugin tab is reopened to show a different item, it displays the new selection.
+The selection also carries over if a plugin update switches the open tab to a regular frame.
 
 ### Toolbox drafts and local result versions
 
