@@ -252,6 +252,7 @@ export function useRoundHistory(
     let disabled = false;
     let needsRefresh = false;
     let loadedRevision = revisionRef.current;
+    let deferred: { revision: typeof loadedRevision; publish: () => void } | undefined;
     let displayed = false;
     let backfilling = false;
     let openingProbeSent = false;
@@ -267,12 +268,22 @@ export function useRoundHistory(
      */
     let retryAt = 0;
     let retryDelay = 1_000;
-    async function load(seededFirst?: SessionRoundsResultMsg) {
-      if (busy || disabled || pending.current.size > 0) return;
+    async function load(seededFirst?: SessionRoundsResultMsg, canRestart = true) {
+      if (cancelled || busy || disabled || pending.current.size > 0) return;
       if (Date.now() < retryAt) return;
+      if (deferred !== undefined) {
+        const completed = deferred;
+        deferred = undefined;
+        if (completed.revision === revisionRef.current) {
+          completed.publish();
+          return;
+        }
+      }
       busy = true;
       needsRefresh = false;
-      loadedRevision = revisionRef.current;
+      const requestedRevision = revisionRef.current;
+      loadedRevision = requestedRevision;
+      let restart = false;
       // A prefetched opening reply started before this panel mounted, so stamp `-1` rather than
       // mount-time `live.at(-1)?.seq` so `replaySeam` always inspects live events that arrived in between.
       const watermark = seededFirst !== undefined ? -1 : (liveRef.current.at(-1)?.seq ?? -1);
@@ -326,7 +337,8 @@ export function useRoundHistory(
           if (page.hasMore && (page.cursor === undefined || page.cursor === cursor || visited.has(page.cursor))) {
             throw new Error("round index did not advance");
           }
-          if (backwards && pages.length === 1 && (!displayed || backfilling) && page.hasMore && page.rounds.length > 0) {
+          if (backwards && pages.length === 1 && (!displayed || backfilling) && pending.current.size === 0
+            && page.hasMore && page.rounds.length > 0) {
             publish(page.rounds);
             shownThisRead = true;
             backfilling = true;
@@ -336,26 +348,41 @@ export function useRoundHistory(
           visited.add(cursor);
           page = await readPage(cursor);
         }
-        // An older page only adds rounds before the opening page; its details can keep loading.
-        if (pending.current.size > 0 && !shownThisRead) { needsRefresh = true; return; }
+        const rounds = (backwards ? pages.reverse() : pages).flat();
         retryAt = 0;
         retryDelay = 1_000;
-        backfilling = false;
-        if (count > 0) {
-          publish((backwards ? pages.reverse() : pages).flat());
-        } else {
-          displayed = false;
-          versions.current.clear();
-          setIndex(undefined);
-          setOpeningIndex(undefined);
-          setFallback(scope);
-          onEmptyIndex?.();
+        const publishCompleted = () => {
+          backfilling = false;
+          if (rounds.length > 0) {
+            publish(rounds);
+          } else {
+            displayed = false;
+            versions.current.clear();
+            setIndex(undefined);
+            setOpeningIndex(undefined);
+            setFallback(scope);
+            onEmptyIndex?.();
+          }
+        };
+        // Older pages can extend the opening page while details for that same page load.
+        // A replacement index waits so it can keep detail reads tied to their original rounds.
+        if (pending.current.size > 0 && !shownThisRead) {
+          deferred = { revision: requestedRevision, publish: publishCompleted };
+          return;
         }
+        publishCompleted();
       } catch (error) {
         if (!cancelled) {
+          const sentence = String(error);
+          const indexChanged = /\bround index changed; reload the index\b/i.test(sentence);
+          if (indexChanged && canRestart) {
+            needsRefresh = true;
+            restart = true;
+            return;
+          }
           // Backfill failure does not turn a successfully opened conversation into a spinner.
           // A refresh refusal still retires the old index, as before.
-          if (!(backfilling && /timeout|timed out|connection|disconnect/i.test(String(error)))) {
+          if (!indexChanged && !(backfilling && /timeout|timed out|connection|disconnect/i.test(sentence))) {
             displayed = false;
             backfilling = false;
             versions.current.clear();
@@ -367,7 +394,6 @@ export function useRoundHistory(
           // the round index off for the life of the pane, so the reader kept the plain window and a
           // rebuilt daemon was never asked again. The interval above retries it: `loadedRevision` is
           // already this revision, so the retry comes from `needsRefresh`, which a failure sets.
-          const sentence = String(error);
           disabled = /unsupported|unknown command/i.test(sentence);
           needsRefresh = !disabled;
           retryAt = Date.now() + retryDelay;
@@ -375,6 +401,7 @@ export function useRoundHistory(
         }
       } finally {
         busy = false;
+        if (restart) void load(undefined, false);
       }
     }
     // Give the bounded reply a head start without making compatibility or a lost packet
@@ -422,7 +449,8 @@ export function useRoundHistory(
       void load();
     }
     const timer = setInterval(() => {
-      if (needsRefresh) {
+      if (busy) return;
+      if (needsRefresh || deferred !== undefined) {
         void load();
         return;
       }
