@@ -31,6 +31,7 @@
  */
 
 import process from "node:process";
+import { finished } from "node:stream/promises";
 import { FrameReader, METHOD, error, notification, result, writeFrame } from "./frames.mjs";
 import { Session } from "./session.mjs";
 import { startArgs } from "./start-args.mjs";
@@ -48,6 +49,7 @@ function log(fields) {
 */
 const reply = (id, value) => writeFrame(process.stdout, result(id, value));
 const refuse = (id, message) => writeFrame(process.stdout, error(id, message));
+const SHUTDOWN_TIMEOUT_MS = 5_000;
 
 async function main() {
   const reader = new FrameReader();
@@ -58,6 +60,36 @@ async function main() {
   */
   const emit = (frame) => writeFrame(process.stdout, frame);
   let queue = Promise.resolve();
+  let shutdownTimer;
+
+  const enqueue = (run) => {
+    queue = queue.then(run).catch((err) => {
+      log({ op: "handler", error: String(err?.message ?? err) });
+    });
+  };
+
+  function boundShutdown() {
+    shutdownTimer ??= setTimeout(() => {
+      log({ op: "shutdown", error: "timed out waiting for the host to close" });
+      process.exit(1);
+    }, SHUTDOWN_TIMEOUT_MS);
+  }
+
+  async function shutdown() {
+    boundShutdown();
+    try {
+      const flushed = finished(process.stdout, { readable: false });
+      process.stdout.end();
+      await flushed;
+    } catch (err) {
+      // The daemon may close its read end during teardown.
+      if (err?.code !== "EPIPE" && err?.code !== "ERR_STREAM_PREMATURE_CLOSE") {
+        log({ op: "stdout", error: String(err?.message ?? err) });
+        process.exit(1);
+      }
+    }
+    process.exit(0);
+  }
 
   const handle = async (head) => {
     const { id, method, params = {} } = head ?? {};
@@ -114,12 +146,16 @@ async function main() {
         return;
       }
       case METHOD.CLOSE: {
-        await session?.close();
-        reply(id, { ok: true });
-        // The last thing this process does. `cadred` treats exit as the end either way, so a close
-        // that reported success and then stayed alive would be a process to reap by hand.
-        process.exit(0);
-        break;
+        boundShutdown();
+        try {
+          await session?.close();
+          reply(id, { ok: true });
+        } catch (err) {
+          refuse(id, String(err?.message ?? err));
+        } finally {
+          await shutdown();
+        }
+        return;
       }
       default:
         /*
@@ -181,16 +217,25 @@ async function main() {
         continue;
       }
       // Sequential by construction: `handle` is async, so a second frame cannot overtake the first.
-      queue = queue.then(() => handle(head)).catch((err) => {
-        log({ op: "handler", error: String(err?.message ?? err) });
-      });
+      enqueue(() => handle(head));
     }
   });
 
-  process.stdin.on("end", () => {
-    // The daemon closed the pipe. Nothing here has a session worth keeping alive without a parent.
-    void session?.close().finally(() => process.exit(0));
-  });
+  let parentClosed = false;
+  function closeFromParent() {
+    if (parentClosed) return;
+    parentClosed = true;
+    boundShutdown();
+    enqueue(async () => {
+      try {
+        await session?.close();
+      } finally {
+        await shutdown();
+      }
+    });
+  }
+  process.stdin.on("end", closeFromParent);
+  process.stdout.on("error", closeFromParent);
 
   // Ready. The Rust side spawns and waits, so saying so is what turns "the process started" into
   // "the protocol is live".
