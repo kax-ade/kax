@@ -252,22 +252,31 @@ jobs:
       # So the job's own proxy variables are handed to the builder as `driver-opts env.*`. The
       # buildx CLI's token fetch from auth.docker.io runs in the job's environment and already uses
       # them, so this is the half that was missing, not the whole of it. On a runner that sets no
-      # proxy this emits nothing and the builder is created exactly as before. The proxy URL is
-      # logged by setup-buildx, so a proxy carrying credentials would need masking first.
+      # proxy this emits nothing and the builder is created exactly as before. Mask the values
+      # before setup-buildx prints its inputs.
       #
-      # `no_proxy` is CSV-quoted because buildx parses each driver-opt as a CSV record, and the
-      # list's own commas otherwise split it (`invalid value "127.0.0.1", expecting k=v`).
+      # Quote each driver option because buildx parses it as CSV, including commas in a URL
+      # or bypass list.
       - name: Hand the runner's proxy to the BuildKit container
         id: buildkit-proxy
         run: |
           https="${https_proxy:-${HTTPS_PROXY:-}}"
           http="${http_proxy:-${HTTP_PROXY:-}}"
           bypass="${no_proxy:-${NO_PROXY:-}}"
+          for value in "${https_proxy:-}" "${HTTPS_PROXY:-}" "${http_proxy:-}" "${HTTP_PROXY:-}"; do
+            if [ -n "$value" ]; then echo "::add-mask::$value"; fi
+          done
+          proxy_opt() {
+            local name="$1" value="$2"
+            if [ -n "$value" ]; then
+              printf '"env.%s=%s"\n' "$name" "${value//\"/\"\"}"
+            fi
+          }
           {
             echo 'opts<<EOF'
-            if [ -n "$https" ]; then echo "env.https_proxy=$https"; fi
-            if [ -n "$http" ]; then echo "env.http_proxy=$http"; fi
-            if [ -n "$bypass" ]; then echo "\"env.no_proxy=$bypass\""; fi
+            proxy_opt https_proxy "$https"
+            proxy_opt http_proxy "$http"
+            proxy_opt no_proxy "$bypass"
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
 
@@ -287,11 +296,21 @@ jobs:
       #
       # `context: .` because the Dockerfiles COPY from the repo root - which is also what compose
       # passes them (`context: ..`).
+      # BuildKit's own proxy covers image pulls. Dockerfile RUN steps also need the client proxy
+      # as predefined build args. Passing only the names tells buildx to read the runner's
+      # environment and keeps proxy values out of the build command log.
       - name: Build cadre-api
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: deploy/cadre-api.Dockerfile
+          build-args: &proxy-build-args |
+            HTTP_PROXY
+            HTTPS_PROXY
+            NO_PROXY
+            http_proxy
+            https_proxy
+            no_proxy
           load: true
           push: false
           tags: ${{ env.API_IMAGE }}
@@ -303,6 +322,7 @@ jobs:
         with:
           context: .
           file: deploy/cadre-relay.Dockerfile
+          build-args: *proxy-build-args
           load: true
           push: false
           tags: ${{ env.RELAY_IMAGE }}
@@ -314,6 +334,7 @@ jobs:
         with:
           context: .
           file: deploy/cadre-registry.Dockerfile
+          build-args: *proxy-build-args
           load: true
           push: false
           tags: ${{ env.REGISTRY_IMAGE }}
@@ -325,6 +346,7 @@ jobs:
         with:
           context: .
           file: deploy/web.Dockerfile
+          build-args: *proxy-build-args
           load: true
           push: false
           tags: ${{ env.WEB_IMAGE }}
