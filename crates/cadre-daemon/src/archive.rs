@@ -589,9 +589,8 @@ impl SessionManager {
 
     /// `session.rotate-key`: the relay says this archive has moved to a new epoch.
     ///
-    /// The daemon does no key work here at all — it hands the epoch to the archiver, which publishes
-    /// the wraps *before* adopting the new key. Doing any of that here would be a second party
-    /// writing the epoch map, which is the thing the module header forbids.
+    /// The archiver checks the event's archive ID and publishes the wraps before adopting the new
+    /// key. The daemon leaves the epoch map to the archiver.
     pub async fn handle_session_rotate_key(&self, event: &SessionRotateKeyEvent) {
         let archiver = self
             .inner
@@ -633,7 +632,10 @@ impl SessionManager {
         let Some(archiver) = archiver else { return };
         #[allow(clippy::cast_possible_truncation)]
         let new_key_id = event.new_key_id.trunc() as i64;
-        if let Err(err) = archiver.rotate_key(new_key_id).await {
+        if let Err(err) = archiver
+            .rotate_key_for_archive(&event.archive_id, new_key_id)
+            .await
+        {
             self.inner.with_state(|state| {
                 state.emit_error(&event.session_id, &err.to_string(), None);
             });
