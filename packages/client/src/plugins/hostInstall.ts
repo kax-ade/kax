@@ -342,7 +342,7 @@ const EMPTY_OPENERS: PluginOpenDeps = {
  * and `assetStudioBridge.ts` decided *what* it means, so a second opinion here would be a third
  * place for the three to drift apart.
  */
-export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, open, openBuildProofPlayer, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby, ideas, library, build }: PluginHostDeps): InstalledPluginHost {
+export function installPluginHost({ engine, store, sendInput, fileSystemFor, makeDir, writeFile, data, open, openBuildProofPlayer, chooseGodotDirectory, chooseSyncFolder, helpProjectRoots, openHelpProject, openHelpLobby, ideas, library, catalogue, build }: PluginHostDeps): InstalledPluginHost {
   const client = new PluginClient(engine);
   const transfers = new AssetStudioTransfers(
     engine,
@@ -679,7 +679,7 @@ function hostConfirmNonce(): string {
   // -- and where each widget sits, which lives in the GUI document rather than a localStorage key.
   const uninstallWidgets = installWidgetPrefs(store);
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
-  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace, ideas, library, build });
+  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace, ideas, library, catalogue, build });
   let disposed = false;
 
   return {
