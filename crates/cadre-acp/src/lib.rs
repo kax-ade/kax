@@ -2,17 +2,13 @@
 //!
 //! CADRE drives an ACP agent over JSON-RPC on stdio and presents it to the daemon as an ordinary
 //! [`cadre_adapter::AgentAdapter`], so an ACP session is indistinguishable from a native one at
-//! the boundary. The first — and, by D11, the only — vendor in this batch is **Gemini CLI**.
+//! the boundary. CADRE uses Antigravity CLI for the Gemini provider.
 //!
-//! # The three things this crate is not
+//! CADRE launches the installed `agy` executable with the `acp` subcommand. It finds the
+//! executable through [`cadre_adapter::path_search::resolve_vendor_command`], the same resolver
+//! Codex uses.
 //!
-//! **Not a bridge, and not a Node runtime.** D3 is absolute: no Node is bundled and none is
-//! downloaded. Gemini CLI *is* Node software, and CADRE spawns it exactly the way it spawns
-//! `claude` and `codex` — by its own command name, which the user installed. The resolution is
-//! [`cadre_adapter::path_search::resolve_vendor_command`], the same chain Codex uses, including
-//! the rule that decides whether npm's `.cmd` shim is launchable by the spawn in hand — for a
-//! stdio agent like this one it is, which is what makes an npm install enough. There is no
-//! Node-locating code here and there must never be.
+//! # Protocol and session ownership
 //!
 //! **Not a second wire implementation.** The official Apache-2.0 SDK owns the framing, the
 //! request/response correlation, the cancellation rules and the method table. Nothing here is
@@ -34,18 +30,17 @@
 //! - [`permission`] — ACP offers *options* and a reply selects an `optionId`; CADRE's model is
 //!   `allow`/`deny` × `once`/`session`. This resolves one against the other, per the permission
 //!   translation matrix §4.3.
-//! - [`executable`] — where `gemini` is found, delegating to the shared resolver.
+//! - [`executable`] — where `agy` is found, delegating to the shared resolver.
 //! - [`normalize`] — v1 `SessionUpdate` → CADRE's normalized event log.
 //! - [`adapter`] — the [`cadre_adapter::AgentAdapter`] itself.
 //! - `process` — the agent's spawn through `cadre_process`, and its process-group teardown (#1532).
 //!
 //! # What is verified, and what still is not
 //!
-//! The first version of this crate shipped with the wire unverified — no `gemini` was installed on
-//! the machine it was written on. That has been repaired: `crates/cadre-acp/tests/live_acp.rs`
-//! drives a real `gemini --acp` 0.55.1 through `initialize`, `session/new` and a `session/prompt`,
-//! and the crate's documented behaviour below was corrected against what it did rather than what
-//! `schema/v1` says it would.
+//! `crates/cadre-acp/tests/live_acp.rs` runs `initialize`, `session/new`, and teardown against
+//! `agy acp`. A separate opt-in case sends a prompt and can use the account's quota.
+//! The original nested authentication error in [`failure`] was recorded against the former
+//! Gemini CLI 0.55.1 adapter.
 //!
 //! Still unverified, and named so a reader knows which half is evidence:
 //!
@@ -56,8 +51,8 @@
 //!   which made the first-run failure path the thing that got measured end to end. Streaming
 //!   `agent_message_chunk`s, `tool_call` updates and `usage_update` are normalized from the
 //!   schema, not from a captured turn.
-//! - **Any agent other than Gemini CLI.** D11 makes that the whole batch, but the interoperability
-//!   matrix in [`interop`] still describes one implementation.
+//! - **Other ACP agents.** The interoperability matrix in [`interop`] retains the observations
+//!   from the original implementation.
 
 #![forbid(unsafe_code)]
 

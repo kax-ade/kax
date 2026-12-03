@@ -110,7 +110,7 @@ fn cancel_pending(pending: &PendingMap) {
     }
 }
 
-/// The ACP client adapter for Gemini CLI.
+/// The ACP client adapter for Antigravity CLI.
 #[derive(Debug, Default)]
 pub struct GeminiAcpAdapter;
 

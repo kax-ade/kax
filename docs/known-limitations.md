@@ -320,14 +320,12 @@ lists it as **unavailable**, with the engine's reason and fix, and the vendor's 
 **Machine settings → Providers** says the same at the top; neither hides it. The reason is not
 carried over a relay, so for another machine the menu says only that it cannot run the vendor.
 
-**Gemini is experimental.** It appears in the provider list, marked **Experimental**, but:
+**Antigravity is experimental.** CADRE runs Gemini sessions through `agy acp`.
 
-- the setup tutorial never reports it as signed in, because CADRE reads none of Gemini's own
-  configuration;
-- a Gemini session cannot be restarted once it has stopped;
-- its model menu offers only **Default** and the model ids you add yourself, because the Gemini
-  CLI no longer reports its models;
-- it gets less testing than the other two.
+- Sign in by running `agy` in a terminal. CADRE does not read Antigravity's sign-in configuration.
+- Start a new chat after an Antigravity session stops.
+- The picker offers **Default** and the model IDs you add locally. CADRE does not import an
+  Antigravity model catalog.
 
 The desktop setup tutorial links to vendor installation instructions and reuses the provider
 configuration panels from Settings. Installing an agent and signing in still happen through the vendor's own tools.
@@ -758,10 +756,10 @@ CADRE routes a tool-call approval only when the agent CLI asks for one:
 - **Approve for me** lets the agent's own reviewer (Claude's auto mode, Codex's automatic review)
   approve what it judges safe. Those approvals are the vendor's, not CADRE's, so they do not appear
   as approval requests in the chat.
-- **Gemini**: experimental, with no detection.
-- **Computer use in Gemini** asks for every call, screenshots included, unless the chat is in
-  no-approval mode: CADRE cannot tell Gemini which of the driver's tools only look. Gemini also does
-  not get CADRE's plugin tools yet.
+- **Antigravity** routes the approval requests it receives over ACP. CADRE does not inspect
+  Antigravity's approval configuration.
+- **Computer use in Antigravity** asks for every call, including screenshots, in chats with
+  approvals on. CADRE's plugin tools are unavailable in Antigravity sessions.
 
 **Do not rely on approval routing as a security control** without checking the agent's
 configuration on the machine that runs it. The details are in the
