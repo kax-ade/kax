@@ -338,6 +338,13 @@ func (s *Session) CreateWorkspaceInvite(ctx context.Context, invite NewInvite) (
 // -- because the route answers `400 INVALID_INVITE` to all four and telling them apart is an
 // oracle over other tenants' invite codes.
 func (s *Session) ConsumeWorkspaceInvite(ctx context.Context, code, userID string, now time.Time) (Invite, error) {
+	invite, _, _, err := s.ConsumeWorkspaceInviteWithMember(ctx, code, userID, now)
+	return invite, err
+}
+
+// ConsumeWorkspaceInviteWithMember returns the redeemed invite, the effective membership, and
+// whether this redemption created the membership.
+func (s *Session) ConsumeWorkspaceInviteWithMember(ctx context.Context, code, userID string, now time.Time) (Invite, WorkspaceMember, bool, error) {
 	// The row lock is taken here so the role check and the claim see one state. The relay's
 	// non-locking `findUnique` leaves a window in which the role it validated is not the role it
 	// redeems.
@@ -346,13 +353,13 @@ func (s *Session) ConsumeWorkspaceInvite(ctx context.Context, code, userID strin
 		`SELECT "role" FROM public."WorkspaceInvite" WHERE "code" = $1 FOR UPDATE`, code).Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) {
 		// The code is not quoted into the error: it is a live bearer secret.
-		return Invite{}, fmt.Errorf("%w: no such invite", ErrNotFound)
+		return Invite{}, WorkspaceMember{}, false, fmt.Errorf("%w: no such invite", ErrNotFound)
 	}
 	if err != nil {
-		return Invite{}, fmt.Errorf("org: reading a workspace invite: %w", err)
+		return Invite{}, WorkspaceMember{}, false, fmt.Errorf("org: reading a workspace invite: %w", err)
 	}
 	if !IsRedeemable(role) {
-		return Invite{}, fmt.Errorf("%w: that invite carries a role that may not be redeemed", ErrNotFound)
+		return Invite{}, WorkspaceMember{}, false, fmt.Errorf("%w: that invite carries a role that may not be redeemed", ErrNotFound)
 	}
 
 	invite, err := scanInvite(s.tx.QueryRowContext(ctx,
@@ -360,14 +367,15 @@ func (s *Session) ConsumeWorkspaceInvite(ctx context.Context, code, userID strin
 		  WHERE "code" = $1 AND "usedByUserId" IS NULL AND "expiresAt" > $3
 		 RETURNING `+inviteColumns, code, userID, now.UTC()))
 	if errors.Is(err, sql.ErrNoRows) {
-		return Invite{}, fmt.Errorf("%w: that invite is spent or expired", ErrNotFound)
+		return Invite{}, WorkspaceMember{}, false, fmt.Errorf("%w: that invite is spent or expired", ErrNotFound)
 	}
 	if err != nil {
-		return Invite{}, fmt.Errorf("org: claiming a workspace invite: %w", err)
+		return Invite{}, WorkspaceMember{}, false, fmt.Errorf("org: claiming a workspace invite: %w", err)
 	}
 
-	if _, err := s.AddWorkspaceMemberIfAbsent(ctx, invite.WorkspaceID, userID, invite.Role); err != nil {
-		return Invite{}, err
+	member, inserted, err := s.addWorkspaceMemberIfAbsent(ctx, invite.WorkspaceID, userID, invite.Role)
+	if err != nil {
+		return Invite{}, WorkspaceMember{}, false, err
 	}
-	return invite, nil
+	return invite, member, inserted, nil
 }

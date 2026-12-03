@@ -1687,11 +1687,13 @@ func (h *orgWriteHandlers) consumeInvite(w http.ResponseWriter, r *http.Request)
 	body, parseErr := decodeBody(r, decodeInviteConsumeRequest)
 
 	var response workspaceInfoResponse
+	var fanout memberFanout
+	var membershipAdded bool
 	h.write(w, r, func(ctx context.Context, session *org.Session) error {
 		if parseErr != nil || !body.valid() {
 			return errOrgBadRequest
 		}
-		invite, err := session.ConsumeWorkspaceInvite(ctx, body.Code, principal.ID, h.now())
+		invite, member, inserted, err := session.ConsumeWorkspaceInviteWithMember(ctx, body.Code, principal.ID, h.now())
 		if errors.Is(err, org.ErrNotFound) {
 			return errOrgInvalidInvite
 		}
@@ -1705,9 +1707,42 @@ func (h *orgWriteHandlers) consumeInvite(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			return err
 		}
-		response = toWorkspaceInfo(workspace, invite.Role)
+		response = toWorkspaceInfo(workspace, member.Role)
+		membershipAdded = inserted
+		if !inserted {
+			return nil
+		}
+		machines, err := session.ListMachinesInWorkspace(ctx, invite.WorkspaceID)
+		if err != nil {
+			return err
+		}
+		target, err := session.FindUserByID(ctx, principal.ID)
+		if err != nil {
+			return err
+		}
+		for _, machine := range machines {
+			if machine.OwnerUserID == principal.ID || len(target.Devices) == 0 {
+				continue
+			}
+			role, err := org.EffectiveRole(ctx, session, principal.ID, org.RoleScope{MachineID: machine.ID})
+			if err != nil {
+				return err
+			}
+			if org.CanRead(role) {
+				fanout.shares = append(fanout.shares, MachineShare{
+					MachineID: machine.ID, UserID: principal.ID,
+					Role: string(org.ToDaemonShareRole(role)), PublicKey: target.PublicKey(),
+					Devices: target.Devices, DisplayName: target.DisplayName,
+				})
+			}
+		}
 		return nil
-	}, func() { writeJSON(w, http.StatusOK, response) })
+	}, func() {
+		if membershipAdded {
+			h.emitMemberChange(r.Context(), response.WorkspaceID, principal.ID, fanout)
+		}
+		writeJSON(w, http.StatusOK, response)
+	})
 }
 
 // tombstonedInvite reproduces `POST /invites` (app.ts:1596): a permanent 410 with no table behind
