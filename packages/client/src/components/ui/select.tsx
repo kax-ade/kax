@@ -54,19 +54,23 @@ const SelectScrollDownButton = React.forwardRef<HTMLDivElement, SelectPrimitive.
 type SelectContentProps = SelectPrimitive.Popup.Props & Pick<SelectPrimitive.Positioner.Props, "side" | "align" | "sideOffset" | "alignOffset" | "collisionPadding"> & { position?: "popper" | "item-aligned" };
 const SelectContent = React.forwardRef<HTMLDivElement, SelectContentProps>(({ className, children, position = "popper", side, align = "start", sideOffset = 4, alignOffset, collisionPadding = 8, ...props }, ref) => {
   const { preferred, report } = React.useContext(SelectSideContext);
-  const watch = React.useRef<MutationObserver | null>(null);
   const attach = React.useCallback((element: HTMLDivElement | null) => {
-    watch.current?.disconnect();
-    watch.current = null;
     if (!element) return;
     const read = () => { const placed = element.getAttribute("data-side"); if (placed === "top" || placed === "bottom") report(placed); };
     read();
-    watch.current = new MutationObserver(read);
-    watch.current.observe(element, { attributes: true, attributeFilter: ["data-side"] });
+    const watch = new MutationObserver(read);
+    watch.observe(element, { attributes: true, attributeFilter: ["data-side"] });
     // The last input, for `SelectItem`'s ring: the row the pointer moves over is highlighted by its fill, and the ring
     // returns with the first key. On the popup rather than in state so a pointer move costs no render.
-    element.addEventListener("pointermove", () => element.setAttribute("data-input", "pointer"));
-    element.addEventListener("keydown", () => element.setAttribute("data-input", "keyboard"), true);
+    const markPointer = () => element.setAttribute("data-input", "pointer");
+    const markKeyboard = () => element.setAttribute("data-input", "keyboard");
+    element.addEventListener("pointermove", markPointer);
+    element.addEventListener("keydown", markKeyboard, true);
+    return () => {
+      watch.disconnect();
+      element.removeEventListener("pointermove", markPointer);
+      element.removeEventListener("keydown", markKeyboard, true);
+    };
   }, [report]);
   const mergedRef = useMergedRefs(attach, ref);
   return <SelectPrimitive.Portal><SelectPrimitive.Positioner className="z-50" side={side ?? preferred} align={align} sideOffset={sideOffset} alignOffset={alignOffset} collisionPadding={collisionPadding} alignItemWithTrigger={position === "item-aligned"}>

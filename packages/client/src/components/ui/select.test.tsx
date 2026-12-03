@@ -1,4 +1,5 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { createRef } from "react";
 import { describe, expect, it } from "vitest";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./select.js";
 
@@ -68,4 +69,25 @@ describe("select long names", () => {
     // Radix sets the variable in popper mode only; item-aligned falls back to the viewport.
     expect(screen.getByRole("listbox").parentElement!.className).toContain("max-w-[min(var(--available-width),calc(100vw-1rem))]");
   });
+});
+
+it("stops listening for input after the select popup is detached", () => {
+  const ref = createRef<HTMLDivElement>();
+  const { unmount } = render(
+    <Select open value="a">
+      <SelectTrigger aria-label="thing"><SelectValue /></SelectTrigger>
+      <SelectContent ref={ref}><SelectItem value="a">A</SelectItem></SelectContent>
+    </Select>,
+  );
+  const popup = ref.current!;
+  fireEvent.pointerMove(popup);
+  expect(popup.getAttribute("data-input")).toBe("pointer");
+  fireEvent.keyDown(popup, { key: "Shift" });
+  expect(popup.getAttribute("data-input")).toBe("keyboard");
+
+  unmount();
+  popup.removeAttribute("data-input");
+  fireEvent.pointerMove(popup);
+  fireEvent.keyDown(popup, { key: "Shift" });
+  expect(popup.hasAttribute("data-input")).toBe(false);
 });
