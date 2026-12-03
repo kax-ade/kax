@@ -50,7 +50,7 @@ for(const theme of ["dark","light"] as const)test(`Build and preview requires it
   await page.evaluate(theme=>window.__cadreWorkbench!.setThemeMode(theme),theme);
   const frame=page.locator('iframe[title="Game Preview"]').contentFrame();
   await frame.getByRole("button",{name:"Play",exact:true}).click();
-  await expect(frame.getByRole("status")).toHaveText("Playing the captured build");
+  await expect(frame.locator(".preview-status")).toHaveText("Playing the captured build");
   await frame.getByRole("button",{name:"Build and preview",exact:true}).click();
   const dialog=page.getByRole("dialog");
   await expect(dialog.getByRole("heading",{name:"Build and preview this project?"})).toBeVisible();
@@ -68,7 +68,7 @@ for(const theme of ["dark","light"] as const)test(`Build and preview requires it
   await page.evaluate(()=>window.__cadreGamePreviewFixture!.completeBuild());
   await expect(frame.locator(".preview-build-message")).toContainText("Built output captured");
   await expect(frame.locator(".preview-revision")).toContainText("222222222222");
-  await expect(frame.getByRole("status")).toHaveText("Playing the captured build");
+  await expect(frame.locator(".preview-status")).toHaveText("Playing the captured build");
   expect(await page.evaluate(()=>window.__cadreGamePreviewFixture!.calls.filter(c=>c.method==="fixture.build.start").length)).toBe(1);
   await page.screenshot({path:`screenshots/game-preview-built-${theme}.png`,animations:"disabled"});
 });
@@ -79,14 +79,14 @@ test("a narrow build view can cancel without replacing its captured preview",asy
   await gotoScenario(page,"buddy-game-preview");
   const frame=page.locator('iframe[title="Game Preview"]').contentFrame();
   await frame.getByRole("button",{name:"Play",exact:true}).click();
-  await expect(frame.getByRole("status")).toHaveText("Playing the captured build");
+  await expect(frame.locator(".preview-status")).toHaveText("Playing the captured build");
   await frame.getByRole("button",{name:"Build and preview",exact:true}).click();
   await page.getByRole("dialog").getByRole("button",{name:"Build and preview",exact:true}).click();
   await expect(frame.getByRole("log",{name:"Build output"})).toBeVisible();
   await page.screenshot({path:"screenshots/game-preview-building-narrow.png",animations:"disabled"});
   await frame.getByRole("button",{name:"Cancel build",exact:true}).click();
   await expect(frame.locator(".preview-build-message")).toContainText("Cancellation requested");
-  await expect(frame.getByRole("status")).toHaveText("Playing the captured build");
+  await expect(frame.locator(".preview-status")).toHaveText("Playing the captured build");
   await expect(frame.locator(".preview-revision")).toContainText("111111111111");
   expect(await page.evaluate(()=>window.__cadreGamePreviewFixture!.calls.some(c=>c.method==="build.finish"))).toBe(false);
 });
