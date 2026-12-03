@@ -1037,8 +1037,8 @@ disk-fill risk:
 docker compose logs -f cadre-api cadre-relay
 ```
 
-**Rotation.** Every service carries the same `logging:` block (`x-logging` at the top of
-`docker-compose.yml`): Docker's `json-file` driver, rotated at `CADRE_LOG_MAX_SIZE`
+**Rotation.** The base stack and monitoring overlay use Docker's `json-file` driver,
+rotated at `CADRE_LOG_MAX_SIZE`
 (default `10m`) and keeping `CADRE_LOG_MAX_FILE` (default `5`) files, so each container is
 capped at 50 MiB of logs and eight of them at 400 MiB. Without it the driver's default is
 unbounded, and a full disk takes Postgres down with it. `docker compose logs` reads the
@@ -1064,6 +1064,9 @@ overridable from `.env`:
 | `coturn` | `CADRE_COTURN_MEMORY=512m` | `CADRE_COTURN_CPUS=1` | 65536 fds | the relay port range; see `total-quota` |
 | `garage` | `CADRE_GARAGE_MEMORY=512m` | `CADRE_GARAGE_CPUS=1` | | the `s3` profile only |
 | `web` | `CADRE_WEB_MEMORY=64m` | `CADRE_WEB_CPUS=0.5` | | static files |
+| `prometheus` | `CADRE_PROMETHEUS_MEMORY=512m` | `CADRE_PROMETHEUS_CPUS=1` | 256 pids | monitoring overlay |
+| `alertmanager` | `CADRE_ALERTMANAGER_MEMORY=128m` | `CADRE_ALERTMANAGER_CPUS=0.5` | 128 pids | monitoring overlay |
+| `grafana` | `CADRE_GRAFANA_MEMORY=512m` | `CADRE_GRAFANA_CPUS=1` | 256 pids | monitoring overlay |
 
 The memory defaults add up to about 4 GiB, and a 2-4 GiB host is fine because limits are
 ceilings rather than reservations and the services idle far below them. **No CPU default is

@@ -40,6 +40,8 @@ COPY packages/client/distribution.env packages/client/distribution.env
 RUN pnpm --filter "@cadre/web..." build
 
 FROM caddy:2-alpine
+RUN adduser -D -H -u 10001 cadre && chown -R cadre /config /data
 COPY --from=build /repo/packages/web/dist /srv
 COPY deploy/caddy/web.Caddyfile /etc/caddy/Caddyfile
+USER cadre
 EXPOSE 8080

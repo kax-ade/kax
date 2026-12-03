@@ -424,6 +424,8 @@ services:
     expose: ["8792"]
     environment:
       CADRE_REGISTRY_ADDR: ":8792"
+      CADRE_LOG_LEVEL: ${CADRE_LOG_LEVEL:-info}
+      CADRE_METRICS_ADDR: ${CADRE_METRICS_ADDR:-:9464}
       DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
       # The schema this service owns and applies DDL to. No default **in the service**, for
       # the reason cadre-api's CADRE_API_DB_SCHEMA has none: a default is how a service ends
