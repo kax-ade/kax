@@ -310,6 +310,8 @@ impl RelayTransportClientOptions {
 }
 
 /// Where [`RelayTransportClientOptions::machine_key_pins`] keeps what it has trusted.
+///
+/// The relay client calls these methods on a blocking worker so stores can use synchronous I/O.
 pub trait MachineKeyPinStore: Send + Sync {
     /// The key first trusted for this machine, if any.
     fn get(&self, machine_id: &str) -> Option<String>;
@@ -380,12 +382,7 @@ impl MachineKeyPinStore for FileMachineKeyPins {
         // Read, decide and write under an OS advisory lock on a sibling file, so two processes
         // pinning at once agree on one winner: the second finds the first's pin on its re-read. The
         // kernel releases the lock when its holder exits, so nothing is ever left stale.
-        let lock = match std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(self.path.with_extension("json.lock"))
-        {
+        let lock = match self.open_lock_file() {
             Ok(file) => file,
             // No usable state directory: the pin file lives in the same one, so nothing can be
             // recorded there by anybody, and refusing every grant for it would leave the CLI unable
@@ -441,6 +438,18 @@ impl MachineKeyPinStore for FileMachineKeyPins {
 const PIN_LOCK_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl FileMachineKeyPins {
+    fn open_lock_file(&self) -> std::io::Result<std::fs::File> {
+        if let Some(parent) = self.path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(self.path.with_extension("json.lock"))
+    }
+
     /// Insert-if-absent in memory, answering whichever key is held after it.
     fn remember_first(&self, machine_id: &str, public_key: &str) -> String {
         self.memory
@@ -550,7 +559,7 @@ struct Inner {
     /// replaced is a rollback and is ignored (see `is_rollback`). Keys are random, so a genuinely
     /// newer grant never carries the previous key.
     grant_clock: AtomicU64,
-    applied_at: Mutex<HashMap<String, u64>>,
+    applied_at: Arc<tokio::sync::Mutex<HashMap<String, u64>>>,
     handlers: Arc<Mutex<Handlers>>,
     next_handler_id: AtomicU64,
     close_announced: AtomicBool,
@@ -671,7 +680,7 @@ impl RelayTransportClient {
                 previous_machine_key: Mutex::new(None),
                 previous_session_keys: Mutex::new(HashMap::new()),
                 grant_clock: AtomicU64::new(0),
-                applied_at: Mutex::new(HashMap::new()),
+                applied_at: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
                 handlers: Arc::new(Mutex::new(Handlers::default())),
                 next_handler_id: AtomicU64::new(0),
                 close_announced: AtomicBool::new(false),
@@ -1908,31 +1917,59 @@ impl RelayTransportClient {
                 *held = (generation, relay_key.clone());
             }
         }
+        self.with_grant_worker(move |client, applied| {
+            client.apply_grant_batch(&grants, &relay_key, started, applied);
+        })
+        .await;
+        self.release_awaiting(Some(started))
+    }
+
+    /// Share grant ordering with the application code and let close wait for any started file I/O.
+    async fn with_grant_worker<T: Send + 'static>(
+        &self,
+        apply: impl FnOnce(&Self, &mut HashMap<String, u64>) -> T + Send + 'static,
+    ) -> Option<T> {
+        let mut applied = Arc::clone(&self.inner.applied_at).lock_owned().await;
+        let client = self.clone();
+        match tokio::task::spawn_blocking(move || {
+            client.client()?;
+            Some(apply(&client, &mut applied))
+        })
+        .await
+        {
+            Ok(result) => result,
+            Err(error) => {
+                if error.is_panic() {
+                    self.log("[cadre:relay] a key grant worker panicked");
+                }
+                None
+            }
+        }
+    }
+
+    fn apply_grant_batch(
+        &self,
+        grants: &[KeyGrant],
+        relay_key: &crate::rest::RelayKeyAnswer,
+        started: u64,
+        applied: &HashMap<String, u64>,
+    ) {
         let mut opened: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut failed: Vec<&KeyGrant> = Vec::new();
-        for grant in &grants {
+        for grant in grants {
             let scope_key = Self::miss_key(grant.scope, grant.session_id.as_deref());
-            // Checked and installed under one lock. See `Inner::applied_at`.
-            let applied = self
-                .inner
-                .applied_at
-                .lock()
-                .expect("applied-at mutex poisoned");
             if applied.get(&scope_key).is_some_and(|at| *at > started) || self.is_rollback(grant) {
-                drop(applied);
                 opened.insert(scope_key);
                 continue;
             }
-            let accepted = self.accept_grant(grant, &relay_key);
-            drop(applied);
+            let accepted = self.accept_grant(grant, relay_key);
             if accepted {
                 opened.insert(scope_key);
             } else {
                 failed.push(grant);
             }
         }
-        self.report_batch_verdict(&grants, &opened, &failed);
-        self.release_awaiting(Some(started))
+        self.report_batch_verdict(grants, &opened, &failed);
     }
 
     /// What one fetch is worth saying: **at most one line per scope kind**, and nothing at all
@@ -2037,7 +2074,7 @@ impl RelayTransportClient {
         while let Some(event) = events.recv().await {
             match event {
                 RelayEvent::Frame(frame) => self.on_frame(&frame),
-                RelayEvent::Event { name, data } => self.on_named_event(&name, data),
+                RelayEvent::Event { name, data } => self.on_named_event(&name, data).await,
                 // The room replay for a *later* connection has finished. Room membership is the
                 // relay client's to restore; the grants are this layer's, and a machine that
                 // rotated a session key while this client was away has published a new one.
@@ -2074,7 +2111,7 @@ impl RelayTransportClient {
         });
     }
 
-    fn on_named_event(&self, name: &str, data: Option<Value>) {
+    async fn on_named_event(&self, name: &str, data: Option<Value>) {
         match name {
             "presence" => {
                 // Plaintext: presence is relay state, not machine state, so it is not sealed. A
@@ -2102,31 +2139,31 @@ impl RelayTransportClient {
                 // against. A stamped one is one of a set, and the set does not arrive together --
                 // the relay pushes each grant as the machine publishes it -- so it is left to the
                 // batch fetch, which the miss on the next frame or command provokes.
-                let accepted = {
-                    let mut applied = self
-                        .inner
-                        .applied_at
-                        .lock()
-                        .expect("applied-at mutex poisoned");
-                    let current = self
-                        .inner
-                        .relay_key
-                        .lock()
-                        .expect("relay key mutex poisoned")
-                        .1
-                        .clone();
-                    let accepted = self.accept_grant(&grant, &current);
-                    if accepted {
-                        let at = self.inner.grant_clock.fetch_add(1, Ordering::SeqCst) + 1;
-                        applied
-                            .insert(Self::miss_key(grant.scope, grant.session_id.as_deref()), at);
-                    }
-                    accepted
-                };
-                if !accepted && grant.grantee_device_id.is_none() {
-                    self.report_unopenable(&grant);
-                }
-                if accepted && grant.scope == FrameScope::Session {
+                let scope = grant.scope;
+                let accepted = self
+                    .with_grant_worker(move |client, applied| {
+                        let current = client
+                            .inner
+                            .relay_key
+                            .lock()
+                            .expect("relay key mutex poisoned")
+                            .1
+                            .clone();
+                        let accepted = client.accept_grant(&grant, &current);
+                        if accepted {
+                            let at = client.inner.grant_clock.fetch_add(1, Ordering::SeqCst) + 1;
+                            applied.insert(
+                                Self::miss_key(grant.scope, grant.session_id.as_deref()),
+                                at,
+                            );
+                        }
+                        if !accepted && grant.grantee_device_id.is_none() {
+                            client.report_unopenable(&grant);
+                        }
+                        accepted
+                    })
+                    .await;
+                if accepted == Some(true) && scope == FrameScope::Session {
                     // What was typed before this key arrived goes out now, in order.
                     self.release_awaiting(None);
                 }
@@ -2524,6 +2561,9 @@ impl SessionTransport for RelayTransportClient {
                 .lock()
                 .expect("client mutex poisoned")
                 .take();
+            // A worker that saw the client may still be persisting a pin. Later workers see
+            // that the client has been taken and skip application.
+            drop(self.inner.applied_at.lock().await);
             if let Some(client) = client {
                 client.close().await;
             }
