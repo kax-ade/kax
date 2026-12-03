@@ -31,7 +31,6 @@ function enrolmentDeps(overrides: Partial<EnrolmentDeps> = {}): EnrolmentDeps {
       deviceWrap: { wrap: "device" },
     })),
     provisionRecovery: vi.fn(async () => undefined),
-    fetchDevices: vi.fn(async () => []),
     sealUskForDevice: vi.fn(() => ({ wrap: "sealed" })),
     postRecoveryWrap: vi.fn(async () => undefined),
     adoptPasswordWrap: vi.fn(async () => undefined),

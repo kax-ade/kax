@@ -208,7 +208,6 @@ export const connection = {
   },
   enrolment: {
     deviceRegistrationFailed: "デバイス登録に失敗しました（{{status}}）",
-    fetchDevicesFailed: "デバイスの取得に失敗しました（{{status}}）"
   },
   relayOffline: {
     title: "リレーネットワークが切断されました",
