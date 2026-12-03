@@ -2367,28 +2367,27 @@ mod tests {
             [
                 "cadre.3d-previewer",
                 "cadre.asset-studio",
-                // **Eleven since the core plugin** (AlayaGear/gear-cadre-plugins#6). This list is
-                // the *bundled* set, so adding a plugin to the `plugins/` submodule is what moves
-                // it — the assertion is what caught the pin, which is the job it is here for.
                 "cadre.core",
                 "cadre.desktop-pet",
                 "cadre.game-build",
+                "cadre.game-design",
+                "cadre.game-export",
                 "cadre.game-ideas",
+                "cadre.game-library",
+                "cadre.game-preview",
                 "cadre.gear-zero-assets",
                 "cadre.gear-zero-help",
                 "cadre.gear-zero-sync",
-                // **Ten since the git panel plugin** (AlayaGear/gear-cadre-plugins#5).
                 "cadre.git-panel",
                 "cadre.github",
                 "cadre.gitlab",
                 "cadre.godot-play",
-                // **Fourteen since the Perforce plugin**, the git panel's sibling for a depot.
                 "cadre.perforce",
                 "cadre.phone-check",
                 "cadre.project-coordinator",
+                "cadre.remote-file-manager",
                 "cadre.tripo",
                 "cadre.ui-studio",
-                // **Twenty-four since the Unreal family** (AlayaGear/gear-cadre-plugins#15).
                 "cadre.unreal-assets",
                 "cadre.unreal-build",
                 "cadre.unreal-content-audit",
