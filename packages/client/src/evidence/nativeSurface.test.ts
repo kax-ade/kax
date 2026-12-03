@@ -156,6 +156,9 @@ describe("native evidence surface", () => {
     const host = setup(); host.stop.mockRejectedValueOnce(new Error("offline"));
     const result = await host.surface.comment(); expect(result.stopped).toBe(false);
     host.surface.release(result.evidence!.receipt.id);
+    await expect(host.surface.capture()).rejects.toThrow("Resolve the pending stop");
+    expect(() => host.surface.record(true)).toThrow("Stop is unconfirmed");
+    expect(await host.surface.retryStop()).toMatchObject({ stopped: true });
     await expect(host.surface.capture()).rejects.toThrow("closed");
     const count = host.capture.mock.calls.length;
     host.surface.record(true); await host.surface.sample(); expect(host.capture).toHaveBeenCalledTimes(count);

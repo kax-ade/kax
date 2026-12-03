@@ -113,7 +113,7 @@ export function sessionCheckouts(context: ScopeContext): Checkout[] {
     const key = normalizePath(root);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    const git = project?.vcs.kind === "git" ? worktrees.find((tree) => normalizePath(tree.path) === key) : undefined;
+    const git = project?.vcs?.kind === "git" ? worktrees.find((tree) => normalizePath(tree.path) === key) : undefined;
     checkouts.push({ root: tidy(root), name: folderName(root), ...(git ? { git: { ref: git.ref, isPrimary: git.isPrimary } } : {}) });
   }
   return checkouts;

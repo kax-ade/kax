@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeDraftPane, openDraftPane, setDraftSurface } from "./openDraft.js";
 
+const openSession = vi.fn(async () => undefined);
 vi.mock("./panes.js", () => ({
-  openSessionEditor: vi.fn(async () => undefined),
+  initSessionPanes: vi.fn(async () => ({ openSession })),
   closeSessionEditor: vi.fn(async () => undefined),
 }));
 
@@ -11,6 +12,7 @@ describe("draft surface", () => {
   afterEach(() => {
     unregister?.();
     unregister = undefined;
+    openSession.mockClear();
   });
 
   it("routes open and close to a registered surface instead of the workbench", async () => {
@@ -21,17 +23,16 @@ describe("draft surface", () => {
     await closeDraftPane("machine-a");
     expect(surface.open).toHaveBeenCalledWith("machine-a");
     expect(surface.close).toHaveBeenCalledWith("machine-a");
-    expect(panes.openSessionEditor).not.toHaveBeenCalled();
+    expect(openSession).not.toHaveBeenCalled();
     expect(panes.closeSessionEditor).not.toHaveBeenCalled();
   });
 
   it("falls back to the workbench once the surface unregisters", async () => {
-    const panes = await import("./panes.js");
     const surface = { open: vi.fn(), close: vi.fn() };
     setDraftSurface(surface)();
     await openDraftPane("machine-b");
     expect(surface.open).not.toHaveBeenCalled();
-    expect(panes.openSessionEditor).toHaveBeenCalledWith("draft:machine-b");
+    expect(openSession).toHaveBeenCalledWith("draft:machine-b", undefined, undefined);
   });
 
   it("an older unregister does not remove a newer surface", async () => {
