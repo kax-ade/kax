@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { PERMISSION_MODES } from "@cadre/protocol";
 import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionEventMsg, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { emptyContext, selectActiveServer } from "./context.js";
 import { MAX_DRAFT_TEXT } from "./drafts.js";
@@ -2290,6 +2291,14 @@ describe("drafts: durability and the active marker", () => {
     const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
     expect((persisted.drafts as Record<string, unknown>)["m-1"]).toMatchObject({ path: "C:/work/cadre" });
     expect(createSessionStore().getState().drafts["m-1"]).toMatchObject({ text: "keep me" });
+  });
+
+  it.each(PERMISSION_MODES)("restores a draft's %s permission mode from settings", (permissionMode) => {
+    const store = createSessionStore();
+    store.getState().setDraft("m-1", { path: "/work/cadre" });
+    store.getState().setDraft("m-1", { permissionMode });
+
+    expect(createSessionStore().getState().drafts["m-1"].permissionMode).toBe(permissionMode);
   });
 
   /**

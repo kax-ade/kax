@@ -107,6 +107,27 @@ describe("loadDrafts", () => {
     expect(loaded["m-1"].vendor).toBe("some-future-vendor");
   });
 
+  it("restores an older draft without a permission mode", () => {
+    expect(loadDrafts({ "m-1": { path: "/a", text: "keep me" } })["m-1"]).toStrictEqual({
+      machineId: "m-1",
+      path: "/a",
+      text: "keep me",
+    });
+  });
+
+  it.each(["", 42, null, { mode: "bypass" }])("ignores a malformed permission mode: %j", (permissionMode) => {
+    expect(loadDrafts({ "m-1": { path: "/a", text: "keep me", permissionMode } })["m-1"]).toStrictEqual({
+      machineId: "m-1",
+      path: "/a",
+      text: "keep me",
+    });
+  });
+
+  it("keeps a permission mode added by a newer build", () => {
+    const loaded = loadDrafts({ "m-1": { path: "/a", permissionMode: "future-mode" } });
+    expect(loaded["m-1"].permissionMode).toBe("future-mode");
+  });
+
   it("caps the entry count on the way in", () => {
     const stored: Record<string, unknown> = {};
     for (let i = 0; i < MAX_DRAFTS + 5; i += 1) stored[`m-${i}`] = { path: `/p/${i}` };
