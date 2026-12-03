@@ -23,7 +23,7 @@ impl DaemonHttpTransport {
         report: &(dyn Fn(Option<u64>) -> io::Result<()> + Send + Sync),
     ) -> io::Result<()> {
         let target = parse(url).map_err(invalid)?;
-        refuse_proxied(url, target.secure, self.proxies.as_ref()).map_err(invalid)?;
+        refuse_proxied(&target, self.proxies.as_ref()).map_err(invalid)?;
         report(Some(0))?;
         let work = async {
             let tcp = tokio::time::timeout(IDLE, tokio::net::TcpStream::connect(&target.authority))
