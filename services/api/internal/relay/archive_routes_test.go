@@ -884,12 +884,19 @@ func TestRotationAfterWorkspaceMoveStaysWithTheArchive(t *testing.T) {
 			fixture := harness.store.fixture
 			fixture.Machines = []FixtureMachine{fixture.Machines[0]}
 			fixture.Machines[0].WorkspaceID = "ws-moved"
+			fixture.Shares = []FixtureShare{{MachineID: testMachine, UserID: testStranger, Role: ShareObserver}}
 			harness.replaceStore(t, NewFixtureStore(fixture))
 
 			path := "/archives/" + testSession
 			status, body := harness.call(t, http.MethodGet, path, testAdmin, nil)
 			if status != http.StatusOK || body["workspaceId"] != testWorkspace {
 				t.Fatalf("read retained archive = %d %v", status, body)
+			}
+			if status, body := harness.call(t, http.MethodGet, path+"/contents", testAdmin, nil); status != http.StatusOK {
+				t.Fatalf("read retained archive contents = %d %v", status, body)
+			}
+			if status, body := harness.call(t, http.MethodGet, path+"/contents", testStranger, nil); status != http.StatusOK {
+				t.Fatalf("read retained contents through a machine share = %d %v", status, body)
 			}
 
 			status, body = harness.call(t, http.MethodPost, path+"/rotate-key", testAdmin,
