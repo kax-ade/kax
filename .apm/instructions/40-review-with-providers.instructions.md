@@ -12,7 +12,7 @@ Use providers in this order for the independent review:
 
 1. **Gemini through Antigravity CLI** (`agy`), using `gemini-4-neon-high`.
 2. **Claude**, using the available Claude Code interface.
-3. **Codex**, using `codex exec` with the artifact supplied on stdin.
+3. **Codex**, using `codex exec` with `gpt-6.2-sol` and the artifact supplied on stdin.
 
 Skip the implementing provider and start a fresh session with the first eligible reviewer. If
 its CLI is unavailable or the session cannot complete the review, try the next provider.
@@ -60,7 +60,7 @@ sandbox helper is missing and Codex cannot fetch the diff itself.
 {
   printf '%s\n\n' 'Review the diff below. Do not run commands, read files, or edit the workspace. Return a ranked defect list with file or section anchors.'
   git diff --cached
-} | codex exec -c model="gpt-5.6-sol" --sandbox read-only -
+} | codex exec -c model="gpt-6.2-sol" --sandbox read-only -
 ```
 
 If the WinGet shim fails, invoke the installed executable at
