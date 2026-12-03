@@ -31,6 +31,7 @@ import type { Engine, EngineBinaryFrame, EngineStatus } from "../engine/engine.j
 import { emptyContext, type ContextId, type JoinedServer, type RelayContext } from "../store/context.js";
 import {
   PluginBridgeSession,
+  PLUGIN_BRIDGE_GENERIC_FAILURE,
   resetPluginBridgeMethods,
   type PluginBridgeCallError,
   type PluginBridgeCallRequest,
@@ -776,6 +777,39 @@ describe("installPluginHost", () => {
       session.dispose();
       host.dispose();
       resetPluginRegistry();
+    }
+  });
+
+  it("registers Toolbox catalogue, execution and shelf methods with the production host", async () => {
+    const store = createSessionStore();
+    const host = installPluginHost({
+      ...bundledPluginRuntime({ store, controller: {} as Controller }),
+      engine: createFakeEngine().engine,
+      store,
+      sendInput: vi.fn(),
+      fileSystemFor: () => undefined,
+    });
+    const identity = {
+      pluginId: "cadre.game-design",
+      contributionId: "cadre.game-design.toolbox",
+      instanceId: INSTANCE,
+      machineId: MACHINE,
+      contextId: "local",
+    };
+    const session = new PluginBridgeSession(identity, () => true);
+    const methods = ["host.toolbox.services", "host.toolbox.execution.list", "host.toolbox.shelves.begin"];
+    const call = (method: string) => session.handle({ ...bridgeRequest(method), ...identity, sessionId: undefined });
+    try {
+      for (const method of methods) {
+        expect(messageOf(await call(method))).toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
+      }
+      host.dispose();
+      for (const method of methods) {
+        expect(messageOf(await call(method))).toBe(`no handler registered for "${method}"`);
+      }
+    } finally {
+      session.dispose();
+      host.dispose();
     }
   });
 
