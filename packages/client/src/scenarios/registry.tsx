@@ -1,6 +1,7 @@
 import { installBlenderSaveCardsFixture } from "./blenderSaveCardsFixture.js";
 import { installGameAssetsFixture } from "./gameAssetsFixture.js";
 import { installToolboxFixture } from "./toolboxFixture.js";
+import { installTripoFixture } from "./tripoFixture.js";
 import { installGameDesignFixture } from "./gameDesignFixture.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
@@ -3459,6 +3460,12 @@ function WorkbenchBoot({
           const { openPlugin: openCatalogue } = await import("../components/openPlugin.js");
           await openCatalogue({store},{pluginId:"cadre.game-design",contributionId:openPlugin,title:target.title},
             {machineId:WORKBENCH_PROJECT.machineId,workspacePath:WORKBENCH_PROJECT.path,sessionId:"session-editor"},{contextId:store.getState().active.contextId});
+        } else if (openPlugin === "cadre.tripo") {
+          const { openPlugin: openTripo } = await import("../components/openPlugin.js");
+          const outcome = await openTripo({ store }, { pluginId: openPlugin, contributionId: "cadre.tripo.editor", title: target.title },
+            { machineId: WORKBENCH_PROJECT.machineId, sessionId: "session-editor" },
+            { contextId: store.getState().active.contextId });
+          if (outcome !== "opened") throw new Error(`Tripo Membership did not open: ${JSON.stringify(outcome)}`);
         } else if (openPlugin === "cadre.gear-zero-assets") {
           const { openPlugin: openAssets } = await import("../components/openPlugin.js");
           await openAssets({ store }, { pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", title: target.title },
@@ -4141,6 +4148,8 @@ function workbenchScenario(
     gameDesignEnabled?: boolean;
     gameAssetsEnabled?: boolean;
     toolboxEnabled?: boolean;
+    tripoEnabled?: boolean;
+    tripoUncertain?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -4235,6 +4244,7 @@ function workbenchScenario(
         || (options.pbrEnabled === true && plugin.manifest.id === "cadre.3d-previewer")
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gameExportEnabled === true && plugin.manifest.id === "cadre.game-export")
+        || (options.tripoEnabled === true && plugin.manifest.id === "cadre.tripo")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
         || ((options.gameDesignEnabled === true || options.gameAssetsEnabled === true || options.toolboxEnabled === true)
@@ -4272,6 +4282,7 @@ function workbenchScenario(
     if (options.gameDesignEnabled) installGameDesignFixture();
     if (options.gameAssetsEnabled) installGameAssetsFixture(store, controller);
     if (options.toolboxEnabled) installToolboxFixture(store, controller);
+    if (options.tripoEnabled) installTripoFixture(options.tripoUncertain);
     if (options.gameLibraryEnabled) installGameLibraryFixture(store);
     if (options.gameIdeasEnabled) installGameIdeasFixture(store);
     if (options.perforceEnabled === true) {
@@ -5692,6 +5703,7 @@ function seedPluginRoster(store: StoreApi<SessionState>, machineId: string, plug
 const PLUGIN_OPEN_TARGETS = {
   "cadre.game-design.assets": { action: "cadre.game-design:cadre.game-design.assets", title: "Game Assets", openTitle: "Game Assets" },
   "cadre.game-design.toolbox": { action: "cadre.game-design:cadre.game-design.toolbox", title: "Toolbox" },
+  "cadre.tripo": { action: "cadre.tripo:cadre.tripo.editor", title: "Tripo Membership" },
   "cadre.game-design": { action: "cadre.game-design:cadre.game-design.editor", title: "Game Design", openTitle: "Game Design" },
   "cadre.game-library": { action: "cadre.game-library:cadre.game-library.editor", title: "Game Library", openTitle: "Game Library" },
   "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
@@ -9143,6 +9155,27 @@ export const SCENARIOS: Scenario[] = [
     render() {
       return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true,
         toolboxEnabled: true, gearZeroAssetsEnabled: true, openPlugin: "cadre.game-design.toolbox" });
+    },
+  },
+  {
+    id: "tripo-membership-chat", title: "Tripo Membership", description: "Tripo review and generation with a fixture account.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true,
+        tripoEnabled: true, openPlugin: "cadre.tripo" });
+    },
+  },
+  {
+    id: "tripo-membership-uncertain", title: "Tripo recovery", description: "Uncertain generation recovery with a fixture account.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
+        tripoEnabled: true, tripoUncertain: true, openPlugin: "cadre.tripo" });
+    },
+  },
+  {
+    id: "toolbox-tripo-chat", title: "Toolbox with Tripo", description: "Tripo and Gear Zero routing with fixture providers.",
+    render() {
+      return workbenchScenario({ themeMode: "light", layoutMode: "buddy", pluginEnabled: true,
+        toolboxEnabled: true, tripoEnabled: true, gearZeroAssetsEnabled: true, openPlugin: "cadre.game-design.toolbox" });
     },
   },
   {id:"game-assets-chat",title:"Game Assets in a chat",description:"Bound unsent composer insertion through the product host bridge.",render(){return workbenchScenario({themeMode:"dark",layoutMode:"buddy",pluginEnabled:true,gameAssetsEnabled:true,openPlugin:"cadre.game-design.assets"});}},
