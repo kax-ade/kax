@@ -8,6 +8,7 @@ describe("normalizeClaude", () => {
       message: {
         role: "assistant",
         content: [
+          null,
           { type: "text", text: "working on it" },
           { type: "tool_use", id: "tu-1", name: "Bash", input: { command: "ls" } },
         ],
@@ -25,6 +26,7 @@ describe("normalizeClaude", () => {
       message: {
         role: "user",
         content: [
+          null,
           { type: "tool_result", tool_use_id: "tu-1", content: "file1\nfile2", is_error: false },
         ],
       },

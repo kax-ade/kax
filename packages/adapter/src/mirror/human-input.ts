@@ -58,6 +58,7 @@ export type InjectionKind =
   | "local_command_stdout"
   | "interrupted"
   | "agents_instructions"
+  | "human_side_conversation"
   | "reply_language";
 
 /** One removed span: what it was, and how much of the payload it accounted for. */
@@ -101,6 +102,7 @@ const wrapped = (tag: string, anchored = false): RegExp =>
  * `crates/cadre-adapter/src/mirror/human_input.rs`.
  */
 const REPLY_LANGUAGE_RULE: Rule = { kind: "reply_language", re: /<reply-language>Reply in [^<]*<\/reply-language>\s*$/g };
+const SIDE_CONVERSATION_RULE: Rule = { kind: "human_side_conversation", re: wrapped("human-side-conversation") };
 
 const CLAUDE_RULES: readonly Rule[] = [
   { kind: "system_reminder", re: wrapped("system-reminder") },
@@ -113,12 +115,17 @@ const CLAUDE_RULES: readonly Rule[] = [
   // keeps the open-ended tail from turning "[Request interrupted by user-facing timeout]" — a
   // sentence a person could plausibly open with — into a marker.
   { kind: "interrupted", re: /^[ \t]*\[Request interrupted by user(?![\w-])[^\]\n]*\][ \t]*(?:\r?\n|$)/g },
+  SIDE_CONVERSATION_RULE,
   REPLY_LANGUAGE_RULE,
 ];
 
 // Anchored: Codex composes the turn as instructions-then-text, and all 31 observed dumps are the
 // payload's prefix. Nothing is lost by refusing to strip one from the middle of a person's message.
-const CODEX_RULES: readonly Rule[] = [{ kind: "agents_instructions", re: wrapped("agents-instructions", true) }, REPLY_LANGUAGE_RULE];
+const CODEX_RULES: readonly Rule[] = [
+  { kind: "agents_instructions", re: wrapped("agents-instructions", true) },
+  SIDE_CONVERSATION_RULE,
+  REPLY_LANGUAGE_RULE,
+];
 
 /**
  * The markup Claude Code writes when the human runs a slash command. It is not injected *context*
@@ -159,10 +166,12 @@ export function extractCodexHumanInput(full: string): HumanInput {
 }
 
 function rewriteCommandMarkup(full: string): string {
-  const name = readCommandBlock(full.trim(), "command-name");
+  const payload = full.trim();
+  const leadingMessage = readCommandBlock(payload, "command-message");
+  const name = readCommandBlock(leadingMessage?.rest ?? payload, "command-name");
   if (!name) return full;
 
-  const message = readCommandBlock(name.rest, "command-message");
+  const message = leadingMessage === undefined ? readCommandBlock(name.rest, "command-message") : undefined;
   const rest = message?.rest ?? name.rest;
   let args = "";
   if (rest) {

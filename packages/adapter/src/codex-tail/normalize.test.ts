@@ -251,6 +251,23 @@ describe("normalizeCodexRollout", () => {
     }}]);
   });
 
+  it("preserves images when the only text is injected context", () => {
+    const fullText = "<agents-instructions>Project notes</agents-instructions>";
+    const line = JSON.stringify({
+      type: "event_msg",
+      payload: { type: "item_completed", item: { type: "UserMessage", content: [
+        { type: "input_image", image_url: "data:image/png;base64,AAAA" },
+        { type: "input_text", text: fullText },
+      ] } },
+    });
+    expect(normalizeCodexRollout(line)).toEqual([{ kind: "user_message", data: {
+      text: "",
+      fullText,
+      injected: [{ kind: "agents_instructions", chars: fullText.length }],
+      attachments: [{ mediaType: "image/png", base64: "AAAA", name: "image-1" }],
+    } }]);
+  });
+
   // `AgentMessage` and `Reasoning` items have exact `response_item` twins that
   // are already rendered, so claiming those here would print every agent paragraph twice.
   it("leaves a non-user item_completed as the status it always was", () => {
