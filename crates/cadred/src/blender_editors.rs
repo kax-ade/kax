@@ -160,12 +160,14 @@ impl Editors {
         let folder = self.folder(id)?;
         let path = folder.join("snapshots");
         if !path.try_exists().map_err(io)? {
-            let mut builder = std::fs::DirBuilder::new();
+            let builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
-            {
+            let builder = {
                 use std::os::unix::fs::DirBuilderExt;
+                let mut builder = builder;
                 builder.mode(0o700);
-            }
+                builder
+            };
             builder.create(&path).map_err(io)?;
         }
         receipts::private_directory(&path)

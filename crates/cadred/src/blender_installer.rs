@@ -144,7 +144,7 @@ impl Toolchains {
             download_url: Mutex::new(None),
         }
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn set_test_download_url(&self, url: String) {
         *self.download_url.lock().unwrap() = Some(url);
     }

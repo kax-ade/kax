@@ -39,35 +39,37 @@ pub(crate) fn check(workspace: &Path, params: &Value) -> Result<(), StudioError>
         (&canonical, "workspaceIdentity"),
         (&directory, "gameIdentity"),
     ] {
-        let metadata = std::fs::symlink_metadata(path).map_err(|_| changed())?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(changed());
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let device = metadata.dev().to_string();
-            let inode = metadata.ino().to_string();
-            if expected[key]["dev"].as_str() != Some(device.as_str())
-                || expected[key]["ino"].as_str() != Some(inode.as_str())
-            {
-                return Err(changed());
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (metadata, key);
-            return Err(StudioError::new(
-                "TOOLBOX_PLATFORM_UNSUPPORTED",
-                "Toolbox physical-origin dispatch is currently supported on macOS and Linux.",
-            ));
-        }
+        check_directory_identity(path, &expected[key])?;
     }
     let manifest = native_files::read(&canonical, &relative.join(".cadre-game.json"), 128 * 1024)?;
     if expected["manifestSha256"] != crate::gear_zero_api::digest(&manifest) {
         return Err(changed());
     }
     Ok(())
+}
+
+fn check_directory_identity(path: &Path, _identity: &Value) -> Result<(), StudioError> {
+    let metadata = std::fs::symlink_metadata(path).map_err(|_| changed())?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(changed());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let device = metadata.dev().to_string();
+        let inode = metadata.ino().to_string();
+        if _identity["dev"].as_str() != Some(device.as_str())
+            || _identity["ino"].as_str() != Some(inode.as_str())
+        {
+            return Err(changed());
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    Err(StudioError::new(
+        "TOOLBOX_PLATFORM_UNSUPPORTED",
+        "Toolbox physical-origin dispatch is currently supported on macOS and Linux.",
+    ))
 }
 #[cfg(all(test, unix))]
 mod tests {

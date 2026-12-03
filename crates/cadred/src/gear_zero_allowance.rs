@@ -344,12 +344,14 @@ impl Journal {
     }
     fn transact<T>(&self, write: bool, action: impl FnOnce(&mut State) -> Result<T>) -> Result<T> {
         let _gate = self.gate.lock().map_err(|_| invalid())?;
-        let mut builder = std::fs::DirBuilder::new();
+        let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         match builder.create(&self.directory) {
             Ok(()) => {
                 #[cfg(unix)]
@@ -698,7 +700,7 @@ impl Journal {
         }
         Ok(None)
     }
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub fn reserve(&self, scope: &Scope, request: Request, wallet_balance: u64) -> Result<Request> {
         self.reserve_automatic(scope, request, wallet_balance, None)
     }
@@ -724,7 +726,7 @@ impl Journal {
         })
     }
     /// The closure must synchronously verify current native authority. No provider IO here.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub fn dispatch(
         &self,
         scope: &Scope,

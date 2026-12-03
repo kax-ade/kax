@@ -55,12 +55,14 @@ impl Store {
             "Another coordinator runtime owns this authority. No live runtime was recovered."
         })?;
         let worktrees = authority.join("worktrees");
-        let mut builder = std::fs::DirBuilder::new();
+        let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt as _;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         match builder.create(&worktrees) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -267,11 +269,11 @@ impl Drop for Locked {
         let _ = self._lock.unlock();
     }
 }
-pub(super) fn secure(options: &mut OpenOptions) {
+pub(super) fn secure(_options: &mut OpenOptions) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options
+        _options
             .mode(0o600)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }

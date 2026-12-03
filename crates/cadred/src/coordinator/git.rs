@@ -476,6 +476,7 @@ pub(crate) mod test_barriers {
         state: Arc<State>,
     }
     impl Barrier {
+        #[cfg(unix)]
         pub fn install(root: &Path, nth_status: usize) -> Self {
             Self::install_command(root, "status", nth_status)
         }

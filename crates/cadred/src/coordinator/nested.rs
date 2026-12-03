@@ -170,7 +170,9 @@ impl Drop for OriginalIndexLock {
 // Directory descriptors follow a renamed .git, so cleanup never targets a recreated path.
 struct NestedGitLock {
     _file: File,
+    #[cfg(unix)]
     directory: File,
+    #[cfg(unix)]
     name: std::ffi::OsString,
 }
 impl NestedGitLock {
@@ -1010,37 +1012,7 @@ impl Landing {
         if let Some(admit) = admission {
             admit()?;
         }
-        #[cfg(unix)]
-        let mut file = {
-            use std::os::unix::fs::MetadataExt as _;
-            let descriptor = rustix::fs::openat(
-                &directory,
-                "exclude",
-                rustix::fs::OFlags::WRONLY
-                    | rustix::fs::OFlags::APPEND
-                    | rustix::fs::OFlags::CREATE
-                    | rustix::fs::OFlags::CLOEXEC
-                    | rustix::fs::OFlags::NOFOLLOW,
-                rustix::fs::Mode::from_bits_truncate(0o600),
-            )
-            .map_err(message)?;
-            let file = File::from(descriptor);
-            let metadata = file.metadata().map_err(message)?;
-            if !metadata.is_file()
-                || metadata.nlink() != 1
-                || metadata.uid() != rustix::process::getuid().as_raw()
-            {
-                return Err("The Git exclusion file must be an owner-controlled regular file with one link.".into());
-            }
-            file
-        };
-        #[cfg(not(unix))]
-        let mut file = {
-            return Err("Nested conversion requires macOS or Linux.".into());
-            #[allow(unreachable_code)]
-            // Preserve the File type for unsupported-platform compilation; native admission already refuses there.
-            File::open(exclude).map_err(message)?
-        };
+        let mut file = open_conversion_exclusion(&directory)?;
         snapshot.root.check()?;
         snapshot.administration.check()?;
         if let Some(admit) = admission {
@@ -1064,17 +1036,7 @@ impl Landing {
             if let Some(admit) = admission {
                 admit()?;
             }
-            #[cfg(unix)]
-            rustix::fs::renameat_with(
-                rustix::fs::CWD,
-                directory.join(".git"),
-                rustix::fs::CWD,
-                directory.join(BACKUP),
-                rustix::fs::RenameFlags::NOREPLACE,
-            )
-            .map_err(message)?;
-            #[cfg(not(unix))]
-            return Err("Nested metadata conversion requires macOS or Linux.".into());
+            move_nested_git_backup(&directory)?;
             File::open(&directory)
                 .and_then(|f| f.sync_all())
                 .map_err(message)?;
@@ -1111,6 +1073,55 @@ impl Landing {
         self.locked.phase(Phase::Applied)?;
         fault(root, "applied")
     }
+}
+
+fn open_conversion_exclusion(_directory: &File) -> Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let descriptor = rustix::fs::openat(
+            _directory,
+            "exclude",
+            rustix::fs::OFlags::WRONLY
+                | rustix::fs::OFlags::APPEND
+                | rustix::fs::OFlags::CREATE
+                | rustix::fs::OFlags::CLOEXEC
+                | rustix::fs::OFlags::NOFOLLOW,
+            rustix::fs::Mode::from_bits_truncate(0o600),
+        )
+        .map_err(message)?;
+        let file = File::from(descriptor);
+        let metadata = file.metadata().map_err(message)?;
+        if !metadata.is_file()
+            || metadata.nlink() != 1
+            || metadata.uid() != rustix::process::getuid().as_raw()
+        {
+            return Err(
+                "The Git exclusion file must be an owner-controlled regular file with one link."
+                    .into(),
+            );
+        }
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    Err("Nested conversion requires macOS or Linux.".into())
+}
+
+#[cfg(unix)]
+fn move_nested_git_backup(directory: &Path) -> Result<()> {
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        directory.join(".git"),
+        rustix::fs::CWD,
+        directory.join(BACKUP),
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(message)
+}
+
+#[cfg(not(unix))]
+fn move_nested_git_backup(_directory: &Path) -> Result<()> {
+    Err("Nested metadata conversion requires macOS or Linux.".into())
 }
 
 async fn inspect_locked(root: &Path, locked: &Locked) -> Result<Inspection> {
