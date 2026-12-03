@@ -231,19 +231,12 @@ part-way through a run whose tests all passed. Serialising costs ~15s and
 makes the result mean something. Full detail is in
 [`.github/workflows/ci.yml`](./.github/workflows/ci.yml).
 
-CI runs the same three commands on every pull request and on pushes to `main`, plus the
-Playwright client suite and **two** separate Rust jobs: `cargo test --workspace --locked
---no-fail-fast` for the daemon port (`crates/`), on every event; and `cargo test --locked` for
-the Tauri shell (`packages/client/src-tauri`), on the events that change it. The shell is a
-Windows job, so [`.github/workflows/tauri-shell.yml`](./.github/workflows/tauri-shell.yml)
-triggers on `paths: packages/client/src-tauri/**` rather than on everything — which covers this crate,
-because it has no `path =` dependencies and nothing else depends on it, so nothing else in this
-repository's tree is in its build graph. The workflow's own header lists what that filter still
-cannot see. Until issue #356 that job was dispatch-only and
-the paragraph you are reading was wrong: a Rust file that did not parse reached `main` with
-every job green (#349).
+CI runs these checks in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) on every pull
+request and on pushes to `main`: TypeScript build/typecheck/lint/unit tests, Go race and
+database-backed tests (against throwaway Postgres and Redis), Playwright client and web E2E, and
+Rust `cargo test --workspace --locked --no-fail-fast` + `clippy` on Linux, macOS, and Windows.
 
-To reproduce those two jobs locally, run them exactly as CI does. Keep `--locked`: without it
+To reproduce the Rust checks locally, run them exactly as CI does. Keep `--locked`: without it
 Cargo may quietly update the lockfile, and CI will then reject what passed for you.
 
 ```sh
@@ -254,23 +247,8 @@ cargo test --manifest-path crates/Cargo.toml --workspace --locked --no-fail-fast
 cargo test --manifest-path packages/client/src-tauri/Cargo.toml --locked
 ```
 
-It also runs `go test -p 1 -count=1 -v ./...` against a throwaway Postgres and
-Redis — the `go (database-backed)` job — so the cases that skip above are gated
-too, and it fails if any of them skips rather than letting the silence read as a
-pass. That means a database-backed test you write is enforced on every PR, and
-that a local run with `DATABASE_URL` unset is a smaller check than CI's, not the
-same one.
-
-**Rebase before you merge.** A separate workflow,
-[`.github/workflows/base-freshness.yml`](./.github/workflows/base-freshness.yml),
-fails a PR whose branch does not contain the tip of its base. A green tick only
-covers the base as it stood when the run happened, and this repo has twice merged
-two independently green PRs into a broken `main` (#76/#78, #106/#107). The fix it
-asks for is `git rebase origin/main && git push --force-with-lease`; if a PR
-genuinely does not need it, the `ci:stale-base-ok` label says so on the record.
-Neither that job nor the other five are *required* checks — GitHub gates those
-behind a paid plan for private repos — so all of them are signals for whoever
-presses merge rather than locks.
+**Rebase before you merge.** Rebase your branch onto `main` (`git rebase origin/main`) before
+merging so CI reflects the current tip of `main`.
 
 The desktop GUI renders in a Tauri webview, so you cannot eyeball it directly.
 To see a change, run `pnpm --filter @cadre/client screenshots` and open the PNGs

@@ -153,8 +153,9 @@ describe("relay avatar reads", () => {
   });
 
   it("resolves concurrent requests for the same failed avatar to initials", async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new Error("offline"));
-    const read = () => fetchAvatarBlobUrl("https://relay.test", "tok", "u-1", "v1", fetchImpl);
+    const fetchImpl = vi.fn().mockRejectedValue(new Error("offline"));
+    const read = () =>
+      fetchAvatarBlobUrl("https://relay.test", "tok", "u-1", "v1", fetchImpl as unknown as typeof fetch);
 
     await expect(Promise.all([read(), read()])).resolves.toEqual([undefined, undefined]);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
