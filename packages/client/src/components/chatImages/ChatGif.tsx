@@ -104,7 +104,8 @@ export function GifPlayer({
   const count = gif.frames.length;
   const { starts, duration } = useMemo(() => timeline(gif.frames), [gif]);
   const compositor = useMemo(() => new GifCompositor(bytes, gif), [bytes, gif]);
-  const [frame, setFrame] = useState(0);
+  const [source, setSource] = useState(bytes);
+  const [frameIndex, setFrame] = useState(0);
   const [playing, setPlaying] = useState(() => !prefersReducedMotion());
   const [loop, setLoop] = useState(gif.loops);
   const [broken, setBroken] = useState(false);
@@ -112,6 +113,15 @@ export function GifPlayer({
   // One ImageData per player, refilled each frame, rather than a fresh canvas-sized buffer per tick.
   const imageData = useRef<ImageData | undefined>(undefined);
   const visible = useOnScreen(canvas);
+  // Reset before committing a render with the new compositor and the old playback state.
+  if (source !== bytes) {
+    setSource(bytes);
+    setFrame(0);
+    setPlaying(!prefersReducedMotion());
+    setLoop(gif.loops);
+    setBroken(false);
+  }
+  const frame = frameIndex >= 0 && frameIndex < count ? frameIndex : 0;
 
   // Paint the frame. Any failure - no 2D context, a decode that throws - is the plain `<img>`.
   // A seek that needs many frames decoded runs in slices, painting as it goes and yielding between
@@ -151,14 +161,15 @@ export function GifPlayer({
 
   // The clock: one timer per frame, for that frame's own delay. Off screen, it stops.
   useEffect(() => {
-    if (!playing || !visible || broken) return;
+    const current = gif.frames[frame];
+    if (!playing || !visible || broken || current === undefined) return;
     const id = setTimeout(() => {
       const next = nextFrame(frame, count, loop);
       if (next === undefined) setPlaying(false);
       else setFrame(next);
-    }, gif.frames[frame]!.delayMs);
+    }, current.delayMs);
     return () => clearTimeout(id);
-  }, [playing, visible, broken, frame, count, loop, gif]);
+  }, [playing, visible, broken, frame, count, loop, gif, bytes]);
 
   if (broken) return <>{fallback}</>;
 
