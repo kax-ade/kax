@@ -938,9 +938,13 @@ export class PluginBridgeSession {
     // The open confirmation is cancelled **before** the cleanups run. A person cannot gesture on
     // behalf of a frame that is gone, so the honest resolution is a refusal -- and this is what
     // stops the handler running at all, rather than running and having its answer discarded.
+    this.cancelConfirmations();
+    this.runCleanups();
+  }
+
+  private cancelConfirmations(): void {
     for (const abort of this.confirmAborts) abort.abort();
     this.confirmAborts.clear();
-    this.runCleanups();
   }
 
   /**
@@ -955,7 +959,7 @@ export class PluginBridgeSession {
    * came from; `params` rides along for display only and decides nothing.
    */
   private async confirmCall(request: PluginBridgeCallRequest, params: unknown, effect: "confirm" | "gesture", custody?: AbortSignal): Promise<boolean> {
-    if (this.confirm === undefined || this.disposed) return false;
+    if (this.confirm === undefined || this.disposed || this.reloading) return false;
     const abort = new AbortController();
     this.confirmAborts.add(abort);
     const revoke = () => abort.abort();
@@ -1003,6 +1007,7 @@ export class PluginBridgeSession {
     if (![...methodRegistry].some(([key, registration]) => key.startsWith(prefix) && retainsLocalSnapshot(registration))) return false;
     this.reloading = true;
     this.blobs.clear();
+    this.cancelConfirmations();
     this.runCleanups();
     return true;
   }
