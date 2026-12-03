@@ -52,13 +52,8 @@
 //! relay uplink and the archive both run on machines behind corporate proxies. So the check
 //! `cadre-transport` already applies to `wss://` applies here too.
 //!
-//! `refuse_unreachable_url` is WebSocket-scheme-shaped and `cadre-transport` is not this task's to
-//! change, so the **scheme is mapped before the call** (`http` -> `ws`, `https` -> `wss`) — the
-//! alternative that module offers. That is safe to do because the parts of the answer this file uses
-//! (`ProxyUnsupported`'s host, variable and proxy value) name no scheme at all; only the
-//! `UnsupportedScheme` variant would carry the rewritten URL, and this file has already refused a
-//! non-`http(s)` scheme before it can be reached. It is still mapped to a refusal rather than
-//! ignored, so the failure direction stays closed if that ever stops being true.
+//! The proxy check takes a WebSocket URL, so this transport maps `http` to `ws` and `https`
+//! to `wss`. It uses the same parsed authority that the TCP connection will dial.
 
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -357,80 +352,59 @@ struct Target {
 /// caller and is reported as one instead of being silently deduplicated.
 const GENERATED_HEADERS: [&str; 4] = ["host", "connection", "content-length", "transfer-encoding"];
 
-fn parse(url: &str) -> Result<Target, String> {
-    // Scheme first, and **exhaustively**: anything that is not one of these two is refused by name.
-    // `https` before `http` because the second is a prefix of the first.
-    let (rest, secure) = match url.strip_prefix("https://") {
-        Some(rest) => (rest, true),
-        None => (
-            url.strip_prefix("http://").ok_or_else(|| {
-                format!(
-                    "{url} is not an http:// or https:// URL; cadred builds relay requests from \
-                     the binding's relayUrl"
-                )
-            })?,
-            false,
-        ),
-    };
-    // The authority ends at the first `/`, `?` or `#`. Splitting on `/` alone made `host?x` an
-    // authority, which fails to resolve with a message about a hostname nobody wrote.
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, path) = rest.split_at(end);
+fn parse(input: &str) -> Result<Target, String> {
+    let wire_url = input.split_once('#').map_or(input, |(before, _)| before);
+    let (scheme, rest) = wire_url
+        .split_once("://")
+        .filter(|(scheme, _)| matches!(*scheme, "http" | "https"))
+        .ok_or("expected an http:// or https:// URL")?;
+    if wire_url
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control() || ch == '\\')
+    {
+        return Err("HTTP URL contains whitespace, a control character, or a backslash".into());
+    }
+
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, raw_path) = rest.split_at(end);
     if authority.is_empty() {
-        return Err(format!("{url} has no host"));
+        return Err("HTTP URL has no host".into());
     }
-    // An IPv6 literal is bracketed and full of colons, so "does it contain `:`" is the wrong
-    // question — `[::1]` would be read as already carrying a port. The port, if any, follows the
-    // closing bracket.
-    let (has_port, bare_host) = match authority.rfind(']') {
-        Some(bracket) => (
-            authority[bracket + 1..].starts_with(':'),
-            authority[..bracket].trim_start_matches('['),
-        ),
-        None => (
-            authority.contains(':'),
-            authority.split(':').next().unwrap_or(authority),
-        ),
-    };
-    let path = if path.is_empty() {
-        "/".to_string()
+    if authority.ends_with(':')
+        || !authority.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':' | b'[' | b']')
+        })
+    {
+        return Err("HTTP URL has an invalid authority".into());
+    }
+    let parsed = url::Url::parse(wire_url).map_err(|err| format!("invalid HTTP URL: {err}"))?;
+    let host = parsed.host_str().ok_or("HTTP URL has no host")?;
+    let port = parsed
+        .port_or_known_default()
+        .ok_or("HTTP URL has no port")?;
+
+    // Presigned requests depend on the original host header and escaped path and query bytes.
+    let path = if raw_path.starts_with('/') {
+        raw_path.to_owned()
     } else {
-        path.to_string()
+        format!("/{raw_path}")
     };
-    // A request target is interpolated into the request line, so it is exactly as dangerous as a
-    // header value: a space or a CRLF in it ends the line early and whatever follows becomes HTTP
-    // syntax of the sender's choosing.
-    if path.chars().any(char::is_whitespace) {
-        return Err(format!(
-            "{url} has a path containing whitespace, which cannot be sent"
-        ));
-    }
     Ok(Target {
-        // A URL with no explicit port is 443 for https and 80 for http. Spelled out because
-        // `TcpStream::connect` takes an authority and would otherwise fail with "invalid socket
-        // address" on the common case — and because defaulting an https URL to 80 would dial the
-        // plaintext port and then try to negotiate TLS on it, which fails with a parse error about
-        // a record that is really an HTTP response.
-        authority: if has_port {
-            authority.to_string()
-        } else if secure {
-            format!("{authority}:443")
-        } else {
-            format!("{authority}:80")
-        },
+        authority: format!("{host}:{port}"),
         path,
-        host_header: authority.to_string(),
-        server_name: bare_host.to_string(),
-        secure,
+        host_header: authority.to_owned(),
+        server_name: host.trim_matches(['[', ']']).to_owned(),
+        secure: scheme == "https",
     })
 }
 
 /// Refuse a URL a proxy was configured for. See the module header for why the scheme is mapped.
-fn refuse_proxied(url: &str, secure: bool, proxies: &dyn ProxyConfig) -> Result<(), String> {
-    let Some((_, rest)) = url.split_once("://") else {
-        return Err(format!("{url} has no scheme"));
-    };
-    let as_websocket = format!("{}://{rest}", if secure { "wss" } else { "ws" });
+fn refuse_proxied(target: &Target, proxies: &dyn ProxyConfig) -> Result<(), String> {
+    let as_websocket = format!(
+        "{}://{}",
+        if target.secure { "wss" } else { "ws" },
+        target.authority
+    );
     match refuse_unreachable_url_with(&as_websocket, proxies) {
         Ok(()) => Ok(()),
         Err(TlsError::ProxyUnsupported {
@@ -445,7 +419,7 @@ fn refuse_proxied(url: &str, secure: bool, proxies: &dyn ProxyConfig) -> Result<
         // Unreachable as this file is composed — `parse` has already accepted the scheme and the
         // host — but a refusal rather than an `Ok` so that the failure direction stays closed if
         // the two parsers ever disagree about what a host is.
-        Err(other) => Err(format!("{url} cannot be reached: {other}")),
+        Err(other) => Err(format!("{} cannot be reached: {other}", target.authority)),
     }
 }
 
@@ -458,8 +432,7 @@ impl HttpTransport for DaemonHttpTransport {
         // 12.6 MB upload that was making steady progress at 50 KB/s, and the registry saw a
         // truncated body. No duration is right for a body whose transfer time the network decides.
         let target = parse(&request.url).map_err(ArchiveError::Transport)?;
-        refuse_proxied(&request.url, target.secure, self.proxies.as_ref())
-            .map_err(ArchiveError::Transport)?;
+        refuse_proxied(&target, self.proxies.as_ref()).map_err(ArchiveError::Transport)?;
         // **The policy follows the method, not the size.** Every upload this transport makes is a
         // `PUT` and every control request is a `GET` (`plugin_publish`, the archive client, the Gear
         // Zero sync upload; the relay's and GitHub's token endpoints). That is a fact about what the
@@ -498,8 +471,7 @@ impl HttpTransport for DaemonHttpTransport {
         max_bytes: usize,
     ) -> Result<HttpResponse, ArchiveError> {
         let target = parse(&request.url).map_err(ArchiveError::Transport)?;
-        refuse_proxied(&request.url, target.secure, self.proxies.as_ref())
-            .map_err(ArchiveError::Transport)?;
+        refuse_proxied(&target, self.proxies.as_ref()).map_err(ArchiveError::Transport)?;
         // Bound raw framing too, while permitting small chunks without subtracting from the file limit.
         let response = tokio::time::timeout(
             std::time::Duration::from_secs(180),
@@ -531,8 +503,7 @@ impl HttpTransport for DaemonHttpTransport {
         timeout: std::time::Duration,
     ) -> Result<HttpResponse, ArchiveError> {
         let target = parse(&request.url).map_err(ArchiveError::Transport)?;
-        refuse_proxied(&request.url, target.secure, self.proxies.as_ref())
-            .map_err(ArchiveError::Transport)?;
+        refuse_proxied(&target, self.proxies.as_ref()).map_err(ArchiveError::Transport)?;
         tokio::time::timeout(
             timeout,
             self.connect_and_exchange(&target, &request, MAX_RESPONSE_BYTES),
@@ -596,7 +567,7 @@ impl DaemonHttpTransport {
     pub async fn download(&self, url: &str, limits: DownloadLimits) -> std::io::Result<Vec<u8>> {
         let invalid = |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
         let target = parse(url).map_err(invalid)?;
-        refuse_proxied(url, target.secure, self.proxies.as_ref()).map_err(invalid)?;
+        refuse_proxied(&target, self.proxies.as_ref()).map_err(invalid)?;
         let request = HttpRequest {
             method: "GET",
             url: url.to_string(),
@@ -714,7 +685,7 @@ impl DaemonHttpTransport {
                 |what: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
             let target = parse(&current).map_err(invalid)?;
             was_secure |= target.secure;
-            refuse_proxied(&current, target.secure, self.proxies.as_ref()).map_err(invalid)?;
+            refuse_proxied(&target, self.proxies.as_ref()).map_err(invalid)?;
             let request = HttpRequest {
                 method: "GET",
                 url: current.clone(),
@@ -1657,11 +1628,28 @@ mod tests {
     }
 
     #[test]
-    fn the_authority_ends_at_the_first_slash_question_mark_or_hash() {
-        let target = parse("http://relay.example.com?token=x").expect("parse");
-        assert_eq!(target.authority, "relay.example.com:80");
-        assert_eq!(target.host_header, "relay.example.com");
-        assert_eq!(target.path, "?token=x");
+    fn the_target_preserves_escaped_path_and_query_bytes() {
+        let target =
+            parse("https://Example.com:443/file%2Fname?tag=a%2Bb&tag=c#section").expect("parse");
+        assert_eq!(target.authority, "example.com:443");
+        assert_eq!(target.host_header, "Example.com:443");
+        assert_eq!(target.path, "/file%2Fname?tag=a%2Bb&tag=c");
+    }
+
+    #[tokio::test]
+    async fn a_query_only_url_uses_the_root_path_and_leaves_out_the_fragment() {
+        let (addr, server) = serve(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+        DaemonHttpTransport::new()
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("http://{addr}?view=summary#overview"),
+                headers: vec![],
+                body: None,
+            })
+            .await
+            .expect("exchange");
+        let request = server.await.expect("server consumed request");
+        assert!(request.starts_with(b"GET /?view=summary HTTP/1.1\r\n"));
     }
 
     #[test]
