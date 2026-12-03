@@ -1,4 +1,4 @@
-//! The handshake, driven against a **real `gemini --acp`**.
+//! The handshake and optional prompt, driven against a real `agy acp`.
 //!
 //! # What only this test can establish
 //!
@@ -10,9 +10,8 @@
 //!
 //! One run of [`live_handshake_and_session`] exercises:
 //!
-//! - `--acp` being the flag this build of Gemini CLI accepts (the crate sends only the current
-//!   spelling and never falls back to the deprecated `--experimental-acp`);
-//! - the executable resolution, including the `.cmd`-shim rule an npm-installed `gemini` hits;
+//! - starting Antigravity CLI with the `acp` subcommand;
+//! - finding `agy` through the same executable resolver used for a chat;
 //! - `initialize` at `protocolVersion: 1`, and [`cadre_acp::accept_initialize`] agreeing that the
 //!   reply is one CADRE can proceed on;
 //! - `session/new`, and the `modes` menu reaching the event log rather than being discarded;
@@ -25,19 +24,17 @@
 //!
 //! # Cost
 //!
-//! **Neither test spends model tokens.** `initialize` and `session/new` are free, and the prompt
-//! test only reaches the model on a machine that *is* authenticated — where it sends four words to
-//! whatever model the agent defaults to. On an unauthenticated machine (which is where the defect
-//! it covers lives) the request is rejected before any model runs.
+//! The handshake sends no prompt. The prompt test can run a model turn on an authenticated
+//! machine and use the account's quota.
 //!
 //! # Running it
 //!
 //! ```sh
-//! cargo test -p cadre-acp --test live_acp -- --ignored --nocapture
+//! cargo test -p cadre-acp --test live_acp live_handshake_and_session -- --ignored --nocapture
 //! ```
 //!
 //! `#[ignore]`d because it spawns a real agent process, takes tens of seconds, and reaches the
-//! network. It **skips** — loudly, saying what went unverified — when no `gemini` can be found,
+//! network. It **skips** — loudly, saying what went unverified — when no `agy` can be found,
 //! because unlike `crates/cadre-adapter/tests/live_pty.rs` this crate's agent is not something
 //! most machines have. `CADRE_ACP_LIVE=require` turns the skip back into the failure that
 //! repository's convention prefers, for a machine that is *supposed* to have one.
@@ -49,7 +46,7 @@ use cadre_adapter::{AgentAdapter as _, Events, SpawnOptions};
 use cadre_protocol::generated::EventKind;
 use serde_json::Value;
 
-/// The `gemini` under test, through the same resolution a spawn performs — so the resolver is part
+/// The `agy` under test, through the same resolution a spawn performs — so the resolver is part
 /// of what this test covers, and `CADRE_GEMINI_PATH` configures it for free.
 fn executable() -> Option<String> {
     let resolved = cadre_acp::executable::resolve_gemini_command(&PathSearchDeps::host()).ok()?;
@@ -67,7 +64,7 @@ fn executable() -> Option<String> {
 /// Printing `SKIPPED` still reports `ok`, which this repository has been bitten by — a green line
 /// for a test that verified nothing. The escape hatch is therefore inverted from the sibling live
 /// suites: they fail by default and skip on request, and this one skips by default and fails on
-/// request, because `gemini` is a third-party agent most contributors will not have installed.
+/// request, because `agy` is a third-party agent most contributors will not have installed.
 macro_rules! require_gemini {
     () => {
         match executable() {
@@ -147,7 +144,7 @@ fn spawn_options() -> SpawnOptions {
 
 /// `initialize` + `session/new` against the real agent. No model runs, so no tokens.
 #[tokio::test]
-#[ignore = "spawns a real `gemini --acp`; no model tokens, but tens of seconds and network access"]
+#[ignore = "spawns a real `agy acp`; uses the network without sending a prompt"]
 async fn live_handshake_and_session() {
     let path = require_gemini!();
     eprintln!("driving {path}");
@@ -222,7 +219,7 @@ async fn live_handshake_and_session() {
 
 /// The first-run failure, end to end: a prompt with no credentials must produce a sentence.
 ///
-/// **This is the test the fix exists for.** Measured on an unauthenticated machine, `gemini --acp`
+/// The original failure was measured using the former `gemini --acp` adapter. Gemini CLI
 /// 0.55.1 answers `session/prompt` with `{"code":400,"message":"{\"error\":{\"message\":\"{\\n
 /// \\\"error\\\": …"}}` — the readable sentence three JSON encodings down. So the assertion is not
 /// "an error arrived" but "the error is not an envelope": no braces, no backslashes, and a fix
@@ -232,8 +229,7 @@ async fn live_handshake_and_session() {
 /// same claim — that a working turn produces assistant text rather than an error. Both outcomes
 /// are real information; only "neither happened" is a failure.
 #[tokio::test]
-#[ignore = "spawns a real `gemini --acp` and sends one prompt; free while unauthenticated, one \
-            cheap turn if the machine has credentials"]
+#[ignore = "spawns a real `agy acp` and sends one prompt; can use model quota"]
 async fn live_unauthenticated_prompt_is_actionable() {
     let path = require_gemini!();
     eprintln!("driving {path}");

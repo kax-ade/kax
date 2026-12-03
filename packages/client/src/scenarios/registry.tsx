@@ -5836,7 +5836,7 @@ const MACHINE_PROVIDERS: MachineProvider[] = [
     // hidden. `VendorUnavailable`'s argument, on the page where somebody would act on it.
     executable: {
       detail:
-        "CADRE_GEMINI_PATH is not set in the CADRE daemon's environment, so there is no Gemini CLI "
+        "CADRE_GEMINI_PATH is not set in the CADRE daemon's environment, so there is no Antigravity CLI "
         + "executable to launch. Set it and restart the daemon, or choose another method in "
         + "Providers › Executable / CLI.",
       // The variable method with the variable unset: nothing found, so the page below is hidden.
@@ -19864,13 +19864,13 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "local-home-checking-agents",
     title: "Local Home - waiting for provider settings",
-    description: "Installed Claude and Codex are still being checked; a missing Gemini is not an installation recommendation.",
+    description: "Installed Claude and Codex are still being checked; a missing Antigravity CLI is not an installation recommendation.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       return homeScenario(store, controller, {
         daemonState: "running",
         capabilities: ["claude", "codex"],
-        unavailable: [{ vendor: "gemini", reason: "Gemini CLI was not found on PATH" }],
+        unavailable: [{ vendor: "gemini", reason: "Antigravity CLI was not found on PATH" }],
         providersPending: true,
         projects: 1,
       });

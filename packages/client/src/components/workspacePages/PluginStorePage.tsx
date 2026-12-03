@@ -157,7 +157,7 @@ function unreadableKey(reason: PluginUnreadableReasonMsg): MessageKey {
 
 function contributionName(contribution: Contribution): string {
   if (contribution.kind === "extensionPoint" || contribution.kind === "extension") return contribution.title ?? contribution.id;
-  // The agent's own product name -- "Gemini CLI", the program a person would recognise.
+  // Use the name of the program the user installs.
   if (contribution.kind === "agentProvider") return contribution.provider.productName;
   return "title" in contribution ? contribution.title : contribution.name;
 }
