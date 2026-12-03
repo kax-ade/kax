@@ -2,30 +2,25 @@
 
 **CADRE = CADRE · Agents · Daemons · Remote Engineers** (recursive acronym, GNU-style: the leading C expands to the name itself; A-D-R-E = the three pillars.)
 
-A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex. Think "Claude Desktop for distributed teams": view and steer agent sessions running on any connected machine, with multiple humans collaborating live, over a peer-to-peer data path.
+A multi-agent, multi-machine, multi-human control plane for Claude Code, Codex and experimental
+Antigravity sessions. View and steer agent sessions on connected machines with collaborators
+using peer-to-peer data channels and encrypted relay fallback.
 
 > Status: Draft v1 · Date: 2026-06-04 · (naming & trademark notes in Appendix B)
 >
-> **Build status (2026-06-14):** Phases 1a (the engine — `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI), 1b (the `@cadre/client` Tauri 2 + React desktop GUI), **2** (read-only mirror of human-started Claude **and** Codex sessions, plus take-over into a writable session), **0** (relay core, E2E forwarding, relay-wide presence), **3R** (machine sharing — multi-human over relay), **4** (P2P transport — WebRTC data channels with relay signaling + ephemeral TURN, socket.io floor retained), and **5** (multi-machine fan-out — capability advertisement, one client driving sessions across many machines, `cadre ps`/`attach`) are implemented and tested end-to-end. See §11.
+> **Build status:** The engine, CLI, desktop client, Claude and Codex mirrors, relay presence, machine sharing, WebRTC and multi-machine fan-out are implemented. See §11 for the original phase records.
 >
-> **Server side, 2026-08-16: the relay is Go.** The TypeScript `cadre-relay` — Fastify, socket.io,
-> Prisma — is deleted. Two Go binaries in `services/api` replace it: `cadre-api` (identity,
-> accounts, tokens, devices, recovery, and the whole org model) and `cadre-relay` (the `/relay/v1`
-> raw-WebSocket ingress, the machine plane, presence, and the archive control plane), behind a
-> path-splitting Caddy. socket.io is gone from every client and from the wire; the reliability
-> floor named below is now that raw ingress. §4.3, §4.6 and §12 are updated; the phase records in
-> §11 are left as they were written, because they are a record of what was true then. The
-> migration spec is
+> **Server side:** Caddy routes to three Go services from `services/api`. `cadre-api` owns
+> identity, accounts and organizations. `cadre-relay` handles the machine plane, presence,
+> archive control and the raw WebSocket ingress at `/relay/v1`. `cadre-registry` handles the
+> plugin catalog, publishing and downloads. The raw WebSocket carries the fallback path for
+> encrypted frames. The earlier protocol in §11 predates the Go migration, documented in
 > [2026-08-16-delete-the-typescript-relay](./docs/superpowers/specs/2026-08-16-delete-the-typescript-relay.md).
 >
-> **Machine side, 2026-08-17: the daemon is Rust, and the TypeScript one is deleted.** `crates/`
-> is a seventeen-crate Cargo workspace — `cadred` (composition root), `cadre-cli`, `cadre-daemon`,
-> `cadre-adapter`, `cadre-acp`, `cadre-protocol`, `cadre-transport`, `cadre-crypto`, and the
-> shell/fs/vcs/archive/webrtc subsystems. The desktop app runs the `cadre` binary as a bundled
-> sidecar, and `packages/cli` and `packages/daemon` are both gone. The name collision this note
-> used to warn about is gone with them: `cadred` now means `crates/cadred` and nothing else.
-> §4.1, §4.5 and §12 describe the shipping state, which as of 2026-08-18 they do without
-> qualification: no passage still speaks of a TypeScript daemon or CLI as current.
+> **Machine side:** The 21-crate Rust workspace in `crates/` contains the engine, CLI, vendor
+> drivers and transport and machine subsystems. The desktop app bundles the `cadre` binary as a
+> sidecar. Managed Claude Code sessions use the supervised Claude Agent SDK host in
+> `packages/claude-host`. See §4.1, §4.5 and §12.
 
 ## 1. Vision & Scope
 
@@ -41,7 +36,7 @@ Build a system where:
 | Decision | Choice | Implication |
 | --- | --- | --- |
 | Hosting | Self-hosted single team now → hosted SaaS later | Server must be simple to self-host; design for multi-tenancy later |
-| Transport | Signaling/discovery relay + P2P data path | Relay never carries session payloads; WebRTC (or an encrypted overlay, see §5) carries them |
+| Transport | Relay signaling and WebRTC data channels | The relay forwards encrypted session frames when the data channel is unavailable |
 | Sessions | Full control of app-spawned + read-only mirror of human-started | Two session classes (see §6) |
 | v1 client | Desktop (Win / macOS / Linux) | Single desktop client first; mobile/web later |
 | Trust | **Trusted relay** per workspace (2026-09-26); zero-trust is a future *private* mode | Every workspace is `trustMode: "trusted"` and none can be created `private` yet (§10). The E2E machinery below is still on the wire, but the relay is now trusted by policy, so it may be relaxed |
@@ -214,9 +209,11 @@ Stores only ciphertext metadata + routing info. Never session payloads.
 
 Stack (2026-08-16): **Go** (`net/http` + `coder/websocket`) + Redis (pub/sub, cross-node fan-out, and the org projection bus) + Postgres (registry, goose migrations). It was Node + Fastify + socket.io + Prisma until the Go migration, which mirrored Happy so code could be lifted; nothing is lifted from Happy any more and the wire is this repository's own (`docs/relay-ws-protocol.md`). Self-host via Docker now; same service multi-tenants later for SaaS.
 
-**Scope boundary:** the relay contains only what must sit on the connection path (auth issuance, registry, presence, signaling, forwarding). Product-level REST features live in sibling services instead — see §4.6.
+**Scope boundary:** the relay verifies API-issued credentials and handles machine and session
+routing, presence, signaling, and encrypted forwarding. Identity and plugin publishing live in
+sibling services. See §4.6.
 
-### 4.6 Application API services (cadre-api) — future, boundary decided
+### 4.6 Application API and plugin registry
 
 **Decision (2026-06-11):** product-level features served over REST — issue/task tracking (Multica-style task board), and later things like audit dashboards or billing — do **not** go into cadre-relay. They live in sibling services (working name `cadre-api`, a separate package, e.g. `services/api`).
 
@@ -225,6 +222,10 @@ Stack (2026-08-16): **Go** (`net/http` + `coder/websocket`) + Redis (pub/sub, cr
 - **The stack is Go, not "TypeScript + Fastify".** The polyglot rewrite this section warned about happened deliberately and schema drift is fenced instead of avoided: `services/api/migrations` owns the schema outright, and the drift check runs against a committed reference dump.
 - **Identity is not shared by extracting a package — `cadre-api` *is* the issuer.** It signs Ed25519 tokens and publishes the key set at `/.well-known/jwks.json`; `cadre-relay` verifies against that document and mints nothing. One issuer, many verifiers, as intended, by a different mechanism.
 - **The two do not mount in one process.** They are separate containers behind a Caddy that routes by path prefix (`deploy/caddy/Caddyfile`), which is what makes the ownership boundary observable rather than a convention.
+
+`cadre-registry` is a separate Go service mounted at `/registry/v1`. It owns the plugin
+catalog and publishing metadata in PostgreSQL and uses object storage for package archives.
+See [self-hosting](./deploy/README.md) for the registry profile.
 
 The original shape, as recorded on 2026-06-11:
 
@@ -247,7 +248,10 @@ Stack (decided): React + TypeScript UI in Tauri 2 for desktop v1. The UI is web 
 
 **This is why the front end stays TypeScript, and why three shared packages stay with it** (§12 names a fourth, `@cadre/adapter`, which stays for a related but distinct reason). The client runs in two modes — the Tauri native window and a plain browser served by the gateway. In browser mode there is no Rust process in the page, so `@cadre/protocol` (types), `@cadre/transport` (the client half of the wire) and `@cadre/crypto` (E2E crypto in the webview) must remain TypeScript regardless of how far the daemon port goes. They sit outside `packages/client` because the TypeScript daemon shared them until it was retired (#202) — not because they are daemon code. Nothing under `crates/` imports them: `crates/cadre-protocol` is generated from the JSON Schema `packages/protocol` emits and never reads the TypeScript (§12).
 
-Why not the alternatives: React Native was rejected — its desktop story needs the MS forks and Linux is unsupported, but v1 targets Win/macOS/Linux. Electron (the choice of the closest competitor, stablyai/orca) is pure-TS and covers all desktop OSes, but is heavier and has no mobile path; Tauri's Rust shell buys a lighter binary and a real mobile story while keeping all UI code in TS. That shell was described as "tiny" when Rust was confined to it; with the daemon port it is no longer the only Rust in the product, though `packages/client/src-tauri` remains a standalone crate outside the `crates/` workspace and is still mostly configuration.
+Why not the alternatives: React Native was rejected because v1 targets Windows, macOS and Linux.
+Electron covers those desktop platforms at a higher runtime cost. The Tauri shell is a standalone
+crate with its own lockfile and path dependencies on `cadre-protocol` and `cadre-transport`.
+The client uses `packages/assistant-ui-base` for its Base UI integration with assistant-ui.
 
 **Amended 2026-10-26 — the phone app is Capacitor 8, not Tauri 2's mobile targets.** Tauri mobile has no credible push-notification path and puts a Rust rebuild in the phone's inner dev loop; Capacitor wraps the same web build and makes push a plugin away. The app is a third `Platform` (`capacitor`) behind the phone shell in `packages/client/src/mobile/` — the same shell the PWA uses, built with `vite build --mode capacitor` — differing from the browser build in where it keeps credentials (Keychain / Keystore), how it opens links, and its native shell; native projects live in `packages/client/ios` and `packages/client/android`. v1 is foreground-only: it connects while open and posts no notifications. Desktop stays Tauri. Design: `docs/superpowers/specs/2026-10-26-mobile-client-capacitor-redesign.md`; the reasoning against Tauri mobile and React Native: `docs/superpowers/specs/2026-08-08-mobile-client-capacitor-design.md`.
 
@@ -285,7 +289,11 @@ Goal: session payloads never touch the relay; direct, E2E-encrypted peer links.
 
 > **Superseded in part (2026-08-18), kept as the record of why.** The comparison and the choice of WebRTC still hold; what carries the daemon's half no longer does. With the Node daemon retired (#202) the validated `webrtc-rs` peer stopped being a fallback and became the data path as `crates/cadre-webrtc` — still in-process, still no IPC. `node-datachannel` has **not** left the tree: it remains the Node-side peer factory in `packages/transport` (`src/webrtc/node-peer.ts`, the `@cadre/transport/webrtc-node` subpath) and is still exercised by that package's loopback test in CI, which is why §11's Phase 4 record below reads as written and is still accurate. What it no longer has is a shipping consumer, since the daemon that used it is gone. The client side is unchanged: the webview's native `RTCPeerConnection`.
 
-**Implemented (2026-06-12, Phase 4):** `relay.frame` envelopes ride a WebRTC data channel between client and daemon, established via the relay `signal` forward, with the socket.io `frame` event retained as the always-available reliability floor (preference order: direct WebRTC → TURN WebRTC → socket floor; both carriers move only E2E ciphertext, so the floor costs no secrecy). See `docs/superpowers/specs/2026-06-12-phase4-p2p-overview.md` and §11.
+**Implemented in Phase 4:** A WebRTC data channel carries `relay.frame` envelopes between the
+client and daemon. The relay forwards signaling to establish the channel. The client prefers
+direct WebRTC, then WebRTC through TURN, then `frame` messages on the raw WebSocket at `/relay/v1`.
+Both data paths carry encrypted session frames. See [the relay wire protocol](./docs/relay-ws-protocol.md)
+and §11.
 
 ## 6. Two Session Classes
 
@@ -453,9 +461,13 @@ Phase **5 is done** — multi-machine fan-out, in three sub-phases (specs under 
 
 ## 12. Tech Stack Summary
 
-**Language posture (revised 2026-08-17): Rust on the machine side, Go on the server side, TypeScript in the front end.** The daemon and the CLI are Rust (`crates/`); the two server binaries are Go (`services/api`); React in the Tauri webview and the browser sign-in pages are TypeScript. The §8 message schema is authored once in Zod (`packages/protocol`) and the Go and Rust types are **generated** from the JSON Schema it emits, so the three languages agree by construction.
+**Language posture.** Rust supplies the daemon and CLI, Go supplies the API, relay and plugin
+registry, and TypeScript supplies the front ends. The Claude Agent SDK runs in a supervised Node
+host. The §8 message schema is authored in Zod (`packages/protocol`) and emits the JSON Schema
+used to generate the Go and Rust types.
 
-> **Status (2026-08-18).** Both halves are done. `crates/` is a seventeen-crate workspace compiled and tested in CI, it is what packages, and the daemon and CLI users install are the Rust ones: `packages/daemon` was retired in #202 and `packages/cli` in #174, which also made the desktop app run the `cadre` binary as a sidecar. §4.1 and §4.5 describe what ships. What remains TypeScript under `packages/` is the front end plus the four packages the note below explains — `protocol`, `transport`, `crypto` and `adapter` — none of which the port retires.
+The desktop bundles the Rust `cadre` binary as a sidecar. See §4.1 and §4.5 for its entry points
+and [the repository layout](./CONTRIBUTING.md#repository-layout) for the packages it ships with.
 
 **Four TypeScript packages are permanent, not transitional.** `@cadre/protocol`, `@cadre/transport` and `@cadre/crypto` are the *client* half of the wire, and the client also runs in a plain browser where no Rust process exists in the page. `@cadre/adapter` is permanent for the same reason from the other direction: an archive is end-to-end encrypted, so no server can normalize it, and `packages/client/src/crypto/archive-reader.ts` decrypts one **in the page** with the viewer's own key and has to render it. What is left there is the rendering — `normalizeClaudeTranscript` and `normalizeCodexRollout` plus the shared mirror helpers they need (and `normalizeClaude`, which is the *Agent SDK* normalizer, not an archive one). The drivers that *launched* Claude and Codex went to `crates/cadre-adapter` (#200). A completed Rust daemon retires none of the four. Anyone "finishing the port" by deleting them breaks browser mode.
 
@@ -463,12 +475,13 @@ This posture has been revised twice. The original was TS-first everywhere, with 
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
-| Daemon (cadred) | **Rust** (`crates/cadred`); the TypeScript / Node original is deleted | A self-contained binary retires the "user must have Node ≥ 22" requirement. TS chosen originally for the first-class Claude Agent SDK; matches clay/Happy |
+| Daemon (cadred) | **Rust** (`crates/cadred`) | The engine is a native binary. Managed Claude Code sessions and Node-based plugins also need Node.js 22 or newer. |
 | CLI (cadre) | **Rust** (`crates/cadre-cli`); the TypeScript / Node original is deleted | One binary is both the CLI and the daemon, and the desktop app bundles it as a sidecar |
 | Adapter | Claude Agent SDK + Codex app-server, normalized | clay's YOKE pattern; cleaner than CLI-wrapping. The Claude half runs through the vendor's own SDK in a supervised Node host (`packages/claude-host`); the hand-written Rust control-protocol driver it replaced was deleted 2026-10-03 |
 | Read-only mirror | Rust — `notify` (tail JSONL) + `portable-pty` (PTY) | Lives in the daemon. Was chokidar + node-pty; `notify` replaced two different TypeScript watchers, not one (`crates/cadre-daemon-support/Cargo.toml:12-19`) |
 | API (cadre-api) | **Go** + Postgres (goose) + Redis | Identity, accounts, org model. Owns the schema and the signing key |
 | Relay (cadre-relay) | **Go** + `coder/websocket` + Postgres + Redis | Connection plane only. Was Node + Fastify + socket.io + Prisma until 2026-08-16 |
+| Registry (cadre-registry) | **Go** + Postgres + S3-compatible storage | Plugin catalog, publishing and downloads |
 | Browser sign-in pages | React + vite, served as static files | `/login`, `/register`, `/verify`, `/device`. Imports nothing; same-origin fetch |
 | Multi-human logic | Presence in the Go relay, ordering in the daemon, UI in TS | Daemon = single source of truth; no CRDT needed |
 | P2P | WebRTC (`crates/cadre-webrtc` in-process on daemon; webview RTCPeerConnection on client) + STUN/TURN | Decided by P2P spike (2026-06-10): browser interop proven on both node-datachannel and webrtc-rs. node-datachannel won then on integration cost and shipped in the Node daemon; the `webrtc-rs` fallback stopped being a fallback when that daemon was retired, and `crates/cadre-webrtc` is now the data path — in-process there too. mycelium dropped (no browser mesh join) |

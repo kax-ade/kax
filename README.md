@@ -1,7 +1,8 @@
 # CADRE
 
-**CADRE · Agents · Daemons · Remote Engineers** — a desktop app for running Claude Code and Codex
-sessions across several machines, with several people watching and steering them live.
+**CADRE · Agents · Daemons · Remote Engineers** is a desktop app for running Claude Code and
+Codex sessions across several machines, with several people watching and steering them live.
+Antigravity is available as an experimental provider.
 
 Think "Claude Desktop for distributed teams". Each machine runs a small background engine that
 starts and supervises agent sessions in your folders. From one window you can see every session

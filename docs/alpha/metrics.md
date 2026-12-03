@@ -51,7 +51,8 @@ stores, in plaintext:
   `services/api/internal/relay/registry_pgstore.go`).
 
 It also holds live presence, in memory and in Redis. It sees connecting IP addresses. And
-it routes signaling, TURN credentials and the socket.io frame "floor". Each TURN
+it routes signaling and fallback frames over the WebSocket at `/relay/v1`. It issues TURN
+credentials to authenticated clients. Each TURN
 credential's username embeds the principal's id (`services/api/internal/relay/ice.go`).
 #169 §0 is the honest summary of all this: *the relay always knows a session exists, on
 which machine, and when it changed.*
@@ -99,7 +100,7 @@ A wave reports the ones whose prerequisite is in place, plus M1–M4.
 | M5 | **Sessions active per day**: session rows whose `updatedAt` falls within the day | `Session.updatedAt`, read by a **daily** job that keeps only the count | `updatedAt` is overwritten on each change and rows are deleted on removal. A weekly query would miss days, and even the daily job misses a session created and removed between two runs. So this is a lower bound |
 | M6 | **Active machines per day and per week** | machine-presence connect events | a per-day distinct-count sketch (Rule 3), shared across relay replicas through Redis |
 | M7 | **Sessions with more than one person present**, sampled every 5 minutes. The metric is the day's maximum and the daily share of samples with at least one such session | the relay's live per-session presence, which already holds the viewers | a **sampled gauge**: each sample counts sessions whose live presence has two or more distinct users right now, and keeps only that number. No set of sessions or people is kept across samples. Answers "how often does multi-human happen at all" for Q1 and Q4 |
-| M8 | **Floor vs P2P**: the share of user↔machine connections whose session frames kept arriving on the socket.io floor after signaling, against those whose floor traffic fell below a small threshold once signaling completed, because a data channel took over | counts of `signal` and `frame` events the relay already routes (`services/api/internal/relay/server.go`) | a **proxy**, and it must be labelled as one. It cannot tell direct WebRTC from TURN. The threshold cannot be zero: while a channel is open, oversized frames still take the floor, and so does a send that races the channel closing (`packages/transport/src/relay-client.ts`) |
+| M8 | **WebSocket fallback vs P2P**: the share of user↔machine connections with continued fallback frame traffic after signaling, compared with those whose fallback traffic dropped below a small, nonzero threshold | counts of `signal` and `frame` messages on `/relay/v1` (`services/api/internal/relay/server.go`) | Label it as a proxy for data-channel use. It cannot distinguish direct WebRTC from TURN. Oversized frames and sends that race channel closure can still use the WebSocket (`packages/transport/src/relay-client.ts`). |
 | M9 | **TURN share**: TURN allocations, against the number of connections that completed signaling | coturn's Prometheus exporter | **Requires enabling** the exporter in `deploy/coturn/turnserver.conf`, which configures none today, with **per-username labels left off**. Usernames carry principal ids, so labelled series would break Rule 3. Do not derive this from coturn's logs, which carry the same usernames. **Relay-only mode** (DESIGN.md §13) forces TURN by design, so M9 overstates how often TURN was *needed*. The relay cannot tell a relay-only connection apart, so report M9 with that caveat rather than trying to exclude them |
 
 Read together, M8 and M9 approximate the split between direct WebRTC, TURN and the floor.
