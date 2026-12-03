@@ -99,10 +99,10 @@ The reasoning in full is in
 
 ## 1. Download
 
-Get the file for your platform from the
-**[latest release](https://github.com/AlayaGear/gear-cadre-releases/releases/latest)**. Every
-version stays downloadable under its own `v<version>` tag on the
-[releases page](https://github.com/AlayaGear/gear-cadre-releases/releases).
+The **[download page](https://cadre-release.tc-imba.com/)** lists the current installers.
+The current files require an authenticated GitHub account with access to the private
+[releases repository](https://github.com/DASHUIBOJI/gear-cadre-releases/releases).
+Each published version has its own `v<version>` tag.
 
 Ignore the other files there. The `.sig` files, `Gear.Cadre.app.tar.gz` and `latest.json` are
 what the built-in updater uses, not installers.
@@ -132,22 +132,15 @@ To fetch the published digests from a terminal instead of reading them off the p
 [GitHub CLI](https://cli.github.com/):
 
 ```sh
-gh release view v<version> -R AlayaGear/gear-cadre-releases \
+gh release view v<version> -R DASHUIBOJI/gear-cadre-releases \
   --json assets --jq '.assets[] | "\(.digest)  \(.name)"'
-```
-
-Or, with only `curl`:
-
-```sh
-curl -s https://api.github.com/repos/AlayaGear/gear-cadre-releases/releases/tags/v<version> \
-  | grep -E '"(name|digest)"'
 ```
 
 **What this proves, and what it does not.** A match means your file is byte-for-byte the one
 published on that release, so it was not corrupted or swapped on the way to you. It cannot tell
 you who built the file: only code signing does that, and signing is deferred until after the
 alpha. If the digests differ, delete the file and download it again. If they still differ,
-[open an issue](https://github.com/AlayaGear/gear-cadre/issues) and do not run the file.
+[open an issue](https://github.com/DASHUIBOJI/gear-cadre/issues) and do not run the file.
 
 ## 3. Install
 
@@ -280,7 +273,7 @@ repository layout.
 ## 8. Clone and build
 
 ```sh
-git clone https://github.com/AlayaGear/gear-cadre.git
+git clone https://github.com/DASHUIBOJI/gear-cadre.git
 cd gear-cadre
 pnpm install
 pnpm -r build

@@ -63,7 +63,7 @@ schema source of truth. The top-level directory names the language of what ships
 | `packages/protocol/` | TypeScript | **The schema source of truth**, authored in Zod. It emits JSON Schema, and the Go and Rust types are generated from that. Never hand-edit `crates/cadre-protocol/src/generated.rs`: regenerate it. `packages/protocol/go` is the Go conformance runner for the emitted schema. |
 | `packages/transport/`, `packages/crypto/` | TypeScript | The client half of the wire and of the end-to-end crypto. |
 | `packages/adapter/` | TypeScript | Only the transcript normalizers a browser runs to render an archived session in the page (`normalizeClaudeTranscript`, `normalizeCodexRollout`). The drivers that launch Claude and Codex are in `crates/cadre-adapter`. |
-| `plugins/` | TypeScript | The official plugins, bundled with the desktop app. **A git submodule** of [AlayaGear/gear-cadre-plugins](https://github.com/AlayaGear/gear-cadre-plugins) (private): plugin changes are made there, and arrive here as a bump of the pinned commit. |
+| `plugins/` | TypeScript | The official plugins, bundled with the desktop app. **A git submodule** of [DASHUIBOJI/gear-cadre-plugins](https://github.com/DASHUIBOJI/gear-cadre-plugins) (private): plugin changes are made there, and arrive here as a bump of the pinned commit. |
 
 **`protocol`, `transport`, `crypto` and `adapter` are permanent, despite having Rust twins.** The
 client also runs in a plain browser, where no Rust process exists in the page, so these are the
@@ -107,7 +107,7 @@ pnpm typecheck    # tsc --noEmit, and go vet ./... for services/api
 ### Without `plugins/`
 
 `plugins/` is a git submodule of the private
-[AlayaGear/gear-cadre-plugins](https://github.com/AlayaGear/gear-cadre-plugins), so an outside
+[DASHUIBOJI/gear-cadre-plugins](https://github.com/DASHUIBOJI/gear-cadre-plugins), so an outside
 contributor's clone has an empty `plugins/` (#740). That is supported. Install, build and the test
 suites run without it, and the bundled plugins are left out, each with a line that starts
 `[cadre] plugins/ is not checked out` and names `git submodule update --init plugins`:
@@ -573,10 +573,9 @@ the fields at `255.255.65535`, which the same test enforces.
 
 ### Releases
 
-Users download releases from the public
-[AlayaGear/gear-cadre-releases](https://github.com/AlayaGear/gear-cadre-releases/releases)
-repository, and the release workflow lives there too, because GitHub-hosted runners are free on a
-public repository. It is started by hand with the source ref to build. It builds the Windows
+GitHub users with repository access can download releases from the private
+[DASHUIBOJI/gear-cadre-releases](https://github.com/DASHUIBOJI/gear-cadre-releases/releases)
+repository. Maintainers start its release workflow by hand with the source ref to build. It builds the Windows
 `.exe`, the Apple-silicon `.dmg` and the x86_64 `.AppImage` (the latter inside an `ubuntu:22.04`
 container, which is what holds the glibc floor at 2.35). It publishes each build under **two**
 tags: `v<version>`, kept forever, and a rolling `latest`, which exists because the update feed URL

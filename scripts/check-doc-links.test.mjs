@@ -47,6 +47,8 @@ test("a missing file, a missing anchor, and a repo URL to a deleted path all fai
       "[bad anchor](docs/guide.md#no-such-heading)",
       "[self](#readme-heading)",
       "[repo url](https://github.com/AlayaGear/gear-cadre/blob/main/docs/nope.md)",
+      "[current repo url](https://github.com/DASHUIBOJI/gear-cadre/blob/main/docs/nope.md)",
+      "[earlier repo url](https://github.com/Gear-for-games/gear-cadre/blob/main/docs/nope.md)",
       "[external](https://example.com/whatever)",
       "[issue](https://github.com/AlayaGear/gear-cadre/issues/1)",
       "# README heading",
@@ -60,6 +62,8 @@ test("a missing file, a missing anchor, and a repo URL to a deleted path all fai
       ["README.md", "docs/deleted.md"],
       ["README.md", "docs/guide.md#no-such-heading"],
       ["README.md", "https://github.com/AlayaGear/gear-cadre/blob/main/docs/nope.md"],
+      ["README.md", "https://github.com/DASHUIBOJI/gear-cadre/blob/main/docs/nope.md"],
+      ["README.md", "https://github.com/Gear-for-games/gear-cadre/blob/main/docs/nope.md"],
     ],
   );
 });
