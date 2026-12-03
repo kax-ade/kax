@@ -2300,10 +2300,14 @@ impl SessionTransport for RelayTransportClient {
             // again.
             self.inner.close_announced.store(false, Ordering::SeqCst);
 
-            let joined = client
-                .join_machine(self.inner.machine_id.clone())
-                .await
-                .map_err(|err| refused(err.to_string()))?;
+            let joined = match client.join_machine(self.inner.machine_id.clone()).await {
+                Ok(joined) => joined,
+                Err(err) => {
+                    client.close().await;
+                    *self.inner.client.lock().expect("client mutex poisoned") = None;
+                    return Err(refused(err.to_string()));
+                }
+            };
             if !joined {
                 client.close().await;
                 *self.inner.client.lock().expect("client mutex poisoned") = None;
