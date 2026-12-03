@@ -46,10 +46,9 @@ import (
 	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
-// How long an in-flight request gets to finish once a shutdown signal arrives. Both routes
-// answer from memory, so this is generous; it exists so a rolling deploy does not sever a
-// JWKS fetch mid-body and leave a relay briefly unable to verify anything.
+// Give in-flight HTTP requests time to finish while reserving time for background cleanup.
 const shutdownGrace = 5 * time.Second
+const shutdownCleanupGrace = 4 * time.Second
 
 // How long the whole database startup sequence gets: connect, migrate, read the writer
 // generation. Generous compared to internal/db's own connect budget, because a migration on a
@@ -378,6 +377,12 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			return err
 		}
 	}
+	reclaims := &server.ReclaimWorkers{}
+	defer func() {
+		done := reclaims.Stop()
+		reclaims.Cancel()
+		<-done
+	}()
 	apiHandler, err := server.New(server.Config{
 		Signer: signer,
 		// The probe is the pool's own cheapest round trip. It is bounded and cached inside
@@ -432,6 +437,7 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			Events:                   orgEvents,
 			RefreshTokenTTL:          cfg.RefreshTokenTTL,
 			RequireEmailVerification: cfg.RequireEmailVerification,
+			Reclaims:                 reclaims,
 			RequireKeyProof:          cfg.RequireKeyProof,
 			// #995 §2: the bare-nonce binding proof is accepted until the floor passes the
 			// first build that sends the transcript; raising MinClientVersion ends the window.
@@ -604,26 +610,33 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 		return err
 	case <-ctx.Done():
 		logger.Printf("shutting down")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
-		defer cancel()
-		if err := httpServer.Shutdown(shutdownCtx); err != nil {
-			return err
+		cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), shutdownGrace+shutdownCleanupGrace)
+		defer cancelCleanup()
+		httpCtx, cancelHTTP := context.WithTimeout(cleanupCtx, shutdownGrace)
+		shutdownErr := httpServer.Shutdown(httpCtx)
+		cancelHTTP()
+		reclaimsDone := reclaims.Stop()
+		defer context.AfterFunc(cleanupCtx, reclaims.Cancel)()
+		if shutdownErr != nil {
+			shutdownErr = errors.Join(shutdownErr, httpServer.Close())
 		}
 		// Drain the goroutine's ErrServerClosed so a shutdown cannot be reported as a
 		// clean exit while Serve was actually failing for another reason.
 		if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
+			shutdownErr = errors.Join(shutdownErr, err)
 		}
 		stopWorkers()
-		if orgCarrier.Wait(shutdownCtx) {
-			orgCarrier.Drain(shutdownCtx)
+		if orgCarrier.Wait(cleanupCtx) {
+			orgCarrier.Drain(cleanupCtx)
 		} else {
 			logger.Printf("shutdown grace expired while stopping the org publisher")
 		}
-		if !server.WaitForReclaims(shutdownCtx) {
+		select {
+		case <-reclaimsDone:
+		case <-cleanupCtx.Done():
 			logger.Printf("shutdown grace expired while waiting for reclaim work")
 		}
-		return nil
+		return shutdownErr
 	}
 }
 

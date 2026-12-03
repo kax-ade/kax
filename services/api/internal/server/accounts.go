@@ -127,6 +127,8 @@ type AccountRoutes struct {
 	// It used to *withdraw* the register route, because this service could not send the mail.
 	// That is what internal/email changed. See registerAccountWrites.
 	RequireEmailVerification bool
+	// Reclaims tracks post-response email reclaim work. Nil creates a tracker for this handler.
+	Reclaims *ReclaimWorkers
 	// Email delivers the confirmation link. Required when RequireEmailVerification is true, and
 	// unused otherwise -- internal/config enforces that pairing, so a nil here in a verifying
 	// deployment is a wire-up bug rather than a configuration one.
