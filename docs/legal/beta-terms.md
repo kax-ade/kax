@@ -6,7 +6,7 @@
 
 These terms cover your use of the **hosted CADRE relay** that the CADRE maintainers run at
 `cadre.tc-imba.com`, and the accounts on it. The CADRE software itself is open source under the
-[MIT licence](https://github.com/AlayaGear/gear-cadre/blob/main/LICENSE), which governs the code;
+[MIT licence](https://github.com/DASHUIBOJI/gear-cadre/blob/main/LICENSE), which governs the code;
 these terms do not restrict what that licence allows. By creating an account you agree to them.
 How we handle your data is described in the [privacy notice](./privacy-notice.md).
 
@@ -45,7 +45,7 @@ Do not use the relay or an account on it to:
 - access a machine, account or session you are not authorised to use;
 - attack, probe, overload or disrupt the relay or other users' connections, including automated
   scanning, load testing or denial of service (report security problems privately instead, as
-  described in [SECURITY.md](https://github.com/AlayaGear/gear-cadre/blob/main/SECURITY.md));
+  described in [SECURITY.md](https://github.com/DASHUIBOJI/gear-cadre/blob/main/SECURITY.md));
 - distribute malware, spam, or content that harasses or endangers others;
 - create accounts in bulk, or share one account between several people.
 
@@ -68,7 +68,7 @@ independent project and is not affiliated with, endorsed by, or sponsored by Ant
 We will update these terms during the alpha; the version at `/terms` on the relay is the one that
 applies, and its history is the history of `docs/legal/beta-terms.md` in the repository. If you keep
 using the service after a change, the new terms apply. General questions go to the maintainers
-through the repository on GitHub ([AlayaGear/gear-cadre](https://github.com/AlayaGear/gear-cadre)).
+through the repository on GitHub ([DASHUIBOJI/gear-cadre](https://github.com/DASHUIBOJI/gear-cadre)).
 Anything private (a security report, a conduct report, or a request about your data) goes through
-[GitHub private vulnerability reporting](https://github.com/AlayaGear/gear-cadre/security/advisories/new),
-as described in SECURITY.md.
+[GitHub private vulnerability reporting](https://github.com/DASHUIBOJI/gear-cadre/security/advisories/new),
+as described in SECURITY.md. The form requires access to the private GitHub repository.

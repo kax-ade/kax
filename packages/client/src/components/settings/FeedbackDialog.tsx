@@ -8,7 +8,7 @@ import { Input } from "../ui/input.js";
 import { Textarea } from "../ui/textarea.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../ui/dialog.js";
 
-const ISSUE_URL = "https://github.com/Gear-for-games/gear-cadre/issues/new";
+const ISSUE_URL = "https://github.com/DASHUIBOJI/gear-cadre/issues/new";
 
 export function FeedbackDialog({ buildDiagnostics, homeDir, onClose, onDiagnosticsSelected, save = saveStudioExport, readPicture = feedbackPicture }: {
   buildDiagnostics: () => string;

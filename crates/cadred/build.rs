@@ -137,7 +137,7 @@ fn stage_scene_assets_helper() {
     if let Some(reason) = required {
         panic!(
             "\n\nplugins/ is empty, and this build requires it because {reason}.\nIt is a git \
-             submodule (AlayaGear/gear-cadre-plugins), and this checkout has not fetched it.\nRun: \
+             submodule (DASHUIBOJI/gear-cadre-plugins), and this checkout has not fetched it.\nRun: \
              git submodule update --init plugins\n\n"
         );
     }
@@ -145,7 +145,7 @@ fn stage_scene_assets_helper() {
         "cargo:warning=plugins/ is not checked out, so this daemon builds without the 3D \
          Previewer's scene helper, and its plugin-reading tests skip: they report ok having \
          checked nothing (run with --nocapture to see each SKIPPED line). It is the private \
-         submodule AlayaGear/gear-cadre-plugins; with access, run: git submodule update --init plugins"
+         submodule DASHUIBOJI/gear-cadre-plugins; with access, run: git submodule update --init plugins"
     );
     std::fs::write(&staged, "").expect("stage an empty scene-assets helper");
 }

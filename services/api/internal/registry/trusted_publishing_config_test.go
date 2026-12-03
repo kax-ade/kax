@@ -17,7 +17,7 @@ func TestLoadConfigReadsTrustedPublishing(t *testing.T) {
 	}
 
 	env := minimal()
-	env[EnvTrustedPublishers] = "cadre=AlayaGear/gear-cadre-plugins/.github/workflows/plugins.yml@refs/heads/main"
+	env[EnvTrustedPublishers] = "cadre=DASHUIBOJI/gear-cadre-plugins/.github/workflows/plugins.yml@refs/heads/main"
 	env[EnvOIDCAudience] = "https://relay.example.com"
 	on, err := LoadConfig(envMap(env))
 	if err != nil {
@@ -28,7 +28,7 @@ func TestLoadConfigReadsTrustedPublishing(t *testing.T) {
 		t.Fatalf("got %+v, audience %q", on.TrustedPublishers, on.OIDCAudience)
 	}
 	if line := on.String(); !strings.Contains(line,
-		"trusted-publishers=cadre=AlayaGear/gear-cadre-plugins/.github/workflows/plugins.yml@refs/heads/main") {
+		"trusted-publishers=cadre=DASHUIBOJI/gear-cadre-plugins/.github/workflows/plugins.yml@refs/heads/main") {
 		t.Errorf("the startup line does not name the grant: %s", line)
 	}
 

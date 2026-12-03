@@ -1,7 +1,7 @@
 // (No shebang: `vite.config.ts` imports this through `build-plugin-packages.mjs`, and Vite's config
 // bundler puts its own shims above an imported module, where esbuild refuses a `#!` line.)
 /**
- * `plugins/` is a git submodule (AlayaGear/gear-cadre-plugins), and it is **private**. This module
+ * `plugins/` is a git submodule (DASHUIBOJI/gear-cadre-plugins), and it is **private**. This module
  * is the one place that decides what a checkout without it does (#740).
  *
  * # Optional, unless the build says otherwise
@@ -63,7 +63,7 @@ export function pluginsSubmoduleProblem(root) {
   if (!/^\s*path\s*=\s*plugins\s*$/m.test(readFileSync(gitmodules, "utf8"))) return undefined;
   if (pluginsPopulated(root)) return undefined;
   return (
-    "plugins/ is empty. It is a git submodule (AlayaGear/gear-cadre-plugins), and this checkout has not fetched it.\n" +
+    "plugins/ is empty. It is a git submodule (DASHUIBOJI/gear-cadre-plugins), and this checkout has not fetched it.\n" +
     `Run: ${FETCH_COMMAND}\n` +
     "(A fresh clone needs it once; so does every new git worktree.)"
   );
@@ -113,7 +113,7 @@ export function bundledPluginsMode(root, env = process.env) {
   if (requiredBy !== undefined) {
     throw new Error(
       "plugins/ is empty, and this build requires it because " + requiredBy + ".\n" +
-        "It is a git submodule (AlayaGear/gear-cadre-plugins), and this checkout has not fetched it.\n" +
+        "It is a git submodule (DASHUIBOJI/gear-cadre-plugins), and this checkout has not fetched it.\n" +
         `Run: ${FETCH_COMMAND}`,
     );
   }
@@ -124,7 +124,7 @@ export function bundledPluginsMode(root, env = process.env) {
 export function absentPluginsNotice(what) {
   return (
     `[cadre] plugins/ is not checked out, so ${what}. ` +
-    `It is the private submodule AlayaGear/gear-cadre-plugins; with access, run: ${FETCH_COMMAND}`
+    `It is the private submodule DASHUIBOJI/gear-cadre-plugins; with access, run: ${FETCH_COMMAND}`
   );
 }
 

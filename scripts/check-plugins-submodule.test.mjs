@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FETCH_COMMAND, absentPluginsNotice, bundledPluginsMode, pluginsRequiredBy, pluginsSubmoduleProblem } from "./check-plugins-submodule.mjs";
 
-const GITMODULES = '[submodule "plugins"]\n\tpath = plugins\n\turl = https://github.com/AlayaGear/gear-cadre-plugins.git\n';
+const GITMODULES = '[submodule "plugins"]\n\tpath = plugins\n\turl = https://github.com/DASHUIBOJI/gear-cadre-plugins.git\n';
 
 function checkout({ gitmodules = GITMODULES, plugins } = {}) {
   const root = mkdtempSync(join(tmpdir(), "cadre-submodule-"));

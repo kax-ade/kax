@@ -55,7 +55,7 @@ no longer matches what reaches Garage, and every download answers `SignatureDoes
 A registry can also let a GitHub Actions workflow publish with the run's OIDC token instead
 of anyone's account: `CADRE_REGISTRY_TRUSTED_PUBLISHERS` maps a publisher to a repository,
 ref and optionally workflow file, and `cadre plugin publish --github-oidc` is the client
-half. It is how the official plugins' CI (AlayaGear/gear-cadre-plugins) publishes under
+half. It is how the official plugins' CI (DASHUIBOJI/gear-cadre-plugins) publishes under
 `cadre`. `.env.example`'s "Plugin registry" section has the grammar and the value to set.
 
 `cadre-relay` consumes `CADRE_RELAY_REDIS_URL` for cross-node presence and room fan-out,

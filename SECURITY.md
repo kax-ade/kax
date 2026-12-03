@@ -15,10 +15,10 @@ security reports as the highest-priority work in the project.
 
 Report it privately through **GitHub private vulnerability reporting**. On this repository, open
 the **Security** tab and choose **Report a vulnerability**
-([direct link](https://github.com/AlayaGear/gear-cadre/security/advisories/new)). The report is
+([direct link](https://github.com/DASHUIBOJI/gear-cadre/security/advisories/new)). The report is
 visible only to the maintainers, and we can discuss it, credit you and publish the fix from the same
-advisory. This is the only reporting route: there is no security email address. You need a GitHub
-account to use it.
+advisory. This is the only reporting route. It requires a GitHub account with access to the
+repository and private vulnerability reporting enabled.
 
 A useful report says:
 
@@ -53,7 +53,7 @@ queue. Put **no details of the vulnerability** in it.
 ## Supported versions
 
 CADRE is in **alpha**. Releases are published at
-[AlayaGear/gear-cadre-releases](https://github.com/AlayaGear/gear-cadre-releases/releases), and
+[DASHUIBOJI/gear-cadre-releases](https://github.com/DASHUIBOJI/gear-cadre-releases/releases), and
 only the **latest** of them receives security fixes: there are no backports, and a fix ships as
 a new release. Please reproduce on the latest release, or on `main`, before reporting.
 
