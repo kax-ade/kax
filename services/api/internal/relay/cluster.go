@@ -556,17 +556,18 @@ func (c *Cluster) apply(key string, sets map[string]string, deletes []string) ([
 // fields at the start. An independent review found that; the budget turns it into a truncated pass
 // that says so, and the next beat starts again from a map whose iteration order Go randomises, so
 // no subject is systematically last.
-func (c *Cluster) assert(ctx context.Context, state map[string]map[string]string) {
+func (c *Cluster) assert(ctx context.Context, state map[string]func() map[string]string) {
 	if !c.hasShared() {
 		return
 	}
-	deadline := time.Now().Add(assertPassBudget)
+	passCtx, cancelPass := context.WithTimeout(ctx, assertPassBudget)
+	defer cancelPass()
 	asserted := 0
-	for key, fields := range state {
+	for key, readFields := range state {
 		if ctx.Err() != nil {
 			return
 		}
-		if time.Now().After(deadline) {
+		if passCtx.Err() != nil {
 			c.log.Warn("relay: the shared-presence heartbeat ran out of time before it had "+
 				"re-asserted everything this node holds; some of it may be treated as gone by other "+
 				"nodes until a later beat reaches it",
@@ -577,10 +578,17 @@ func (c *Cluster) assert(ctx context.Context, state map[string]map[string]string
 		if unlock == nil {
 			continue
 		}
-		callCtx, cancel := context.WithTimeout(ctx, sharedTimeout)
-		_, err := c.shared.Apply(callCtx, key, fields, nil)
-		cancel()
-		unlock()
+		err := func() error {
+			defer unlock()
+			fields := readFields()
+			if len(fields) == 0 {
+				return nil
+			}
+			callCtx, cancel := context.WithTimeout(passCtx, sharedTimeout)
+			defer cancel()
+			_, err := c.shared.Apply(callCtx, key, fields, nil)
+			return err
+		}()
 		if err != nil && ctx.Err() == nil {
 			c.log.Warn("relay: could not re-assert a shared presence key; if this keeps failing for "+
 				"longer than the TTL, other nodes will treat what this node holds as gone",
