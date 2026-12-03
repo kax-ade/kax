@@ -615,10 +615,11 @@ func run(logger *log.Logger, structured *slog.Logger, settings observe.Settings)
 			return err
 		}
 		stopWorkers()
-		if !orgCarrier.Wait(shutdownCtx) {
+		if orgCarrier.Wait(shutdownCtx) {
+			orgCarrier.Drain(shutdownCtx)
+		} else {
 			logger.Printf("shutdown grace expired while stopping the org publisher")
 		}
-		orgCarrier.Drain(shutdownCtx)
 		if !server.WaitForReclaims(shutdownCtx) {
 			logger.Printf("shutdown grace expired while waiting for reclaim work")
 		}

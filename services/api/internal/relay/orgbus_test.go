@@ -10,6 +10,38 @@ import (
 	"github.com/AlayaGear/gear-cadre/services/api/internal/tokens"
 )
 
+type deadlineOrgBus struct {
+	OrgBus
+	publish func(context.Context, OrgMessage) error
+}
+
+func (b deadlineOrgBus) PublishOrg(ctx context.Context, message OrgMessage) error {
+	return b.publish(ctx, message)
+}
+
+func TestOrgPublisherDrainKeepsShutdownDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	want, _ := ctx.Deadline()
+	calls := 0
+	publisher := NewOrgPublisher(OrgPublisherConfig{Bus: deadlineOrgBus{
+		publish: func(ctx context.Context, _ OrgMessage) error {
+			calls++
+			if got, ok := ctx.Deadline(); !ok || !got.Equal(want) {
+				t.Errorf("publish deadline = %v, want %v", got, want)
+			}
+			cancel()
+			return nil
+		},
+	}})
+	publisher.Publish(OrgMessage{Kind: OrgKindOrg})
+	publisher.Publish(OrgMessage{Kind: OrgKindShare})
+	publisher.Drain(ctx)
+	if calls != 1 || len(publisher.outbound) != 1 {
+		t.Fatalf("drain made %d calls and left %d queued, want one of each", calls, len(publisher.outbound))
+	}
+}
+
 // The cross-binary cases: `cadre-api` publishes an org decision, `cadre-relay` applies it.
 //
 // Every case here goes through a **real Redis**, because the thing under test is precisely the
