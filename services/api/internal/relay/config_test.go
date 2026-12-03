@@ -328,6 +328,37 @@ func TestTheArchiveSweepDefaultsToOff(t *testing.T) {
 	}
 }
 
+func TestArchiveEndpointConfiguration(t *testing.T) {
+	t.Parallel()
+	const endpoint = "https://storage.example:8443/s3%20gateway"
+	cfg, err := LoadConfig(envMap(baseEnvWithStorage(t, map[string]string{EnvS3Endpoint: endpoint})))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.Archive == nil || cfg.Archive.Endpoint != endpoint {
+		t.Fatal("valid archive endpoint was not preserved")
+	}
+
+	for _, tc := range []struct {
+		name     string
+		endpoint string
+	}{
+		{"userinfo", "https://example-user:example-password@storage.example"},
+		{"malformed", "https://storage.example/%example"},
+		{"missing host", "https:///storage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadConfig(envMap(baseEnvWithStorage(t, map[string]string{EnvS3Endpoint: tc.endpoint})))
+			if err == nil || !strings.Contains(err.Error(), EnvS3Endpoint) {
+				t.Fatal("LoadConfig should reject the endpoint and identify the setting")
+			}
+			if strings.Contains(err.Error(), tc.endpoint) || strings.Contains(err.Error(), "example-password") {
+				t.Fatal("configuration error exposed the endpoint value")
+			}
+		})
+	}
+}
+
 func TestTheArchiveSweepReadsTheSpellingsAComposeFileInvites(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"true", "TRUE", "1", "yes", "on"} {
