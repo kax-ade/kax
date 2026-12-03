@@ -814,6 +814,24 @@ mod tests {
     }
     #[test]
     fn kernel_quota_is_shared_across_independent_instances_and_released_on_drop() {
+        // Concurrent sibling tests that fork/exec can briefly hold a CLOEXEC copy of a dropped
+        // flock fd on macOS until exec completes; poll briefly after drop before failing.
+        fn acquire_after_release(root: &str) -> Quota {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            loop {
+                match Quota::acquire(root) {
+                    Ok(quota) => return quota,
+                    Err(err) => {
+                        let busy = err.contains("Another daemon is checking")
+                            || err.contains("Two hidden game checks are already running");
+                        if !busy || std::time::Instant::now() >= deadline {
+                            panic!("quota acquire failed after drop: {err}");
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                }
+            }
+        }
         let _lock = quota_test_lock();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().to_string_lossy().into_owned();
@@ -822,9 +840,9 @@ mod tests {
         let two = Quota::acquire(&format!("{root}/two")).unwrap();
         assert!(Quota::acquire(&format!("{root}/three")).is_err());
         drop(two);
-        let three = Quota::acquire(&format!("{root}/three")).unwrap();
+        let three = acquire_after_release(&format!("{root}/three"));
         drop(three);
         drop(one);
-        assert!(Quota::acquire(&root).is_ok());
+        let _reacquired = acquire_after_release(&root);
     }
 }
