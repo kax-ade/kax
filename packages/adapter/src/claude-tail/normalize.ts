@@ -234,7 +234,7 @@ function assistantRecord(rec: VendorRecord, opts: TranscriptNormalizeOptions): N
       case "text":
         return typeof block.text === "string" ? [{ kind: "assistant_text", data: { text: block.text } }] : [];
       case "tool_use":
-        return [{ kind: "tool_call", data: { toolCallId: block.id, name: block.name, input: block.input } }];
+        return toolUse(block);
       case "thinking":
         return typeof block.thinking === "string" && block.thinking.trim().length > 0
           ? [{ kind: "status", data: { phase: "thinking", detail: block.thinking } }]
@@ -250,6 +250,24 @@ function assistantRecord(rec: VendorRecord, opts: TranscriptNormalizeOptions): N
         return [];
     }
   })];
+}
+
+function toolUse(block: VendorRecord): NormalizedEvent[] {
+  const events: NormalizedEvent[] = [
+    { kind: "tool_call", data: { toolCallId: block.id, name: block.name, input: block.input } },
+  ];
+  const todos: unknown = block.input?.todos;
+  if (block.name !== "TodoWrite" || !Array.isArray(todos)) return events;
+  const entries = [];
+  for (const todo of todos) {
+    // A plan replaces the previous list, so a malformed row invalidates the entire update.
+    const text: unknown = todo?.content;
+    if (typeof text !== "string") return events;
+    const status = todo.status === "in_progress" || todo.status === "completed" ? todo.status : "pending";
+    entries.push({ content: text, priority: "medium", status });
+  }
+  events.push({ kind: "plan", data: { entries } });
+  return events;
 }
 
 /**
@@ -296,6 +314,8 @@ function userRecord(rec: VendorRecord, opts: TranscriptNormalizeOptions): Normal
   const agentId = recordString("agentId");
   const backgroundTaskId = recordString("backgroundTaskId");
   const isAsync = result.isAsync === true;
+  const patch = content.filter((block) => block?.type === "tool_result").length === 1
+    ? editPatch(result.structuredPatch) : undefined;
 
   return content.flatMap((block): NormalizedEvent[] => {
     switch (block?.type) {
@@ -310,6 +330,7 @@ function userRecord(rec: VendorRecord, opts: TranscriptNormalizeOptions): Normal
               ...(agentId === undefined ? {} : { agentId }),
               ...(backgroundTaskId === undefined ? {} : { backgroundTaskId }),
               ...(isAsync ? { async: true } : {}),
+              ...(patch === undefined ? {} : { patch }),
             },
           },
         ];
@@ -325,6 +346,21 @@ function userRecord(rec: VendorRecord, opts: TranscriptNormalizeOptions): Normal
         return [];
     }
   });
+}
+
+const PATCH_LINE_COUNTS = ["oldStart", "oldLines", "newStart", "newLines"];
+const MAX_EDIT_PATCH_BYTES = 512 * 1024;
+
+/** Claude's record-level patch has the original file line numbers. Match the Rust size limit. */
+function editPatch(patch: unknown): unknown[] | undefined {
+  if (!Array.isArray(patch) || patch.length === 0) return;
+  for (const hunk of patch) {
+    if (!hunk || typeof hunk !== "object") return;
+    if (!PATCH_LINE_COUNTS.every((key) => Number.isSafeInteger(hunk[key]) && hunk[key] >= 0)) return;
+    if (!Array.isArray(hunk.lines) || !hunk.lines.every((line: unknown) => typeof line === "string")) return;
+  }
+  if (new TextEncoder().encode(safeJson(patch)).length > MAX_EDIT_PATCH_BYTES) return;
+  return patch;
 }
 
 /** Renders a tool_result whose `content` is structured. Guarded because a throw

@@ -30,14 +30,14 @@ function blocksOf(msg: VendorRecord): VendorRecord[] {
 }
 
 function assistantBlock(block: VendorRecord): NormalizedEvent[] {
-  if (block.type === "text") return [{ kind: "assistant_text", data: { text: block.text } }];
-  if (block.type === "tool_use")
+  if (block?.type === "text") return [{ kind: "assistant_text", data: { text: block.text } }];
+  if (block?.type === "tool_use")
     return [{ kind: "tool_call", data: { toolCallId: block.id, name: block.name, input: block.input } }];
   return [];
 }
 
 function userBlock(block: VendorRecord): NormalizedEvent[] {
-  if (block.type === "tool_result")
+  if (block?.type === "tool_result")
     return [{
       kind: "tool_result",
       data: {
