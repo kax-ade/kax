@@ -1948,7 +1948,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .any(|event| event["value"]["cancelled"] == true));
+            .any(|event| event["result"]["value"]["cancelled"] == true));
         for _ in 0..10 {
             tokio::task::yield_now().await;
         }

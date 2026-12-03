@@ -104,7 +104,7 @@ fn fixture_records_the_dependency_versions_this_port_targets() {
     assert_eq!(recorded.get("ed2curve").map(String::as_str), Some("0.3.0"));
     assert_eq!(
         recorded.get("hash-wasm").map(String::as_str),
-        Some("4.12.0")
+        Some("4.13.0")
     );
     assert_eq!(
         recorded.get("shamir-secret-sharing").map(String::as_str),

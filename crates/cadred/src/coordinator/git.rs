@@ -10,7 +10,7 @@ pub(crate) async fn run_index(root: &Path, index: &Path, args: &[&str]) -> Resul
     run_with_index(root, args, Some(index)).await
 }
 async fn run_with_index(root: &Path, args: &[&str], index: Option<&Path>) -> Result<String> {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     test_barriers::wait(root, args).await;
     use tokio::io::AsyncReadExt as _;
     let mut command = git_command();
@@ -274,7 +274,7 @@ pub(crate) async fn no_nested(root: &Path) -> Result<()> {
 /// Lock HEAD and its branch before touching the index. Git's prepared ref transaction fences
 /// symbolic HEAD changes as well as ref updates; cancellation aborts the transaction and retains
 /// the durable uncertainty marker. A failed index update never publishes a new commit.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) async fn fast_forward(
     root: &Path,
     before: &str,
@@ -283,7 +283,7 @@ pub(crate) async fn fast_forward(
 ) -> Result<()> {
     fast_forward_admitted(root, before, after, expected_branch, None).await
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) async fn fast_forward_admitted(
     root: &Path,
     before: &str,
@@ -451,7 +451,7 @@ fn git_command() -> tokio::process::Command {
 
 /// A per-root scheduling barrier for race regressions. It does not change Git's production
 /// flags (notably disabled hooks/fsmonitor), command result, filesystem or process environment.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) mod test_barriers {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
