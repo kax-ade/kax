@@ -7,7 +7,7 @@ use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 
 const BACKUP: &str = ".git.cadre-backup";
@@ -176,7 +176,7 @@ struct NestedGitLock {
     name: std::ffi::OsString,
 }
 impl NestedGitLock {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn acquire(path: &Path) -> Result<Self> {
         let parent = path.parent().ok_or("A nested Git lock has no parent.")?;
         let mut options = OpenOptions::new();
@@ -965,7 +965,7 @@ impl Landing {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         store::secure(&mut options);
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         tests::before_index_lock(root).await;
         let mut custody = OriginalIndexLock {
             file: options.open(&index_lock).map_err(|e| {
@@ -1870,11 +1870,11 @@ async fn verify_entry(root: &Path, entry: &TreeEntry) -> Result<()> {
 // Faults are keyed by the disposable checkout; concurrent tests never share a process-wide
 // environment switch. Each models loss of the caller immediately after a durable effect.
 pub(super) fn fault(root: &Path, boundary: &str) -> Result<()> {
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     {
         tests::fault(root, boundary)
     }
-    #[cfg(not(test))]
+    #[cfg(not(all(test, unix)))]
     {
         let _ = (root, boundary);
         Ok(())

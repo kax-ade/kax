@@ -155,15 +155,19 @@ describe("Avatar", () => {
 
   it("shows the next person's initial while their picture loads", async () => {
     const store = signedInStore();
-    const fetchImpl = vi.fn<typeof fetch>()
+    const fetchImpl = vi
+      .fn()
       .mockResolvedValueOnce(new Response(new Blob(["png"])))
       .mockImplementation(() => new Promise(() => {}));
-    const { rerender } = renderAvatar(store, <Avatar userId="u-1" name="Alice" avatar="v1" fetchImpl={fetchImpl} />);
+    const { rerender } = renderAvatar(
+      store,
+      <Avatar userId="u-1" name="Alice" avatar="v1" fetchImpl={fetchImpl as unknown as typeof fetch} />,
+    );
     await screen.findByRole("presentation", { hidden: true });
 
     rerender(
       <AppProvider value={{ store, controller: noop() }}>
-        <Avatar userId="u-2" name="Bob" avatar="v1" fetchImpl={fetchImpl} />
+        <Avatar userId="u-2" name="Bob" avatar="v1" fetchImpl={fetchImpl as unknown as typeof fetch} />
       </AppProvider>,
     );
     expect(screen.queryByRole("presentation", { hidden: true })).toBeNull();

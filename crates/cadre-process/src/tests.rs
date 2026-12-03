@@ -149,7 +149,16 @@ async fn a_child_retains_only_explicit_custody_through_exec() {
     let probe = OpenOptions::new().write(true).open(&path).unwrap();
     let settled_before_exit = probe.try_lock();
     child.kill().await.unwrap();
-    let settled_after_exit = probe.try_lock();
+    // Sibling tests fork/exec concurrently; a child forked before `drop(file)` transiently holds
+    // the CLOEXEC duplicate until it reaches `exec`. Poll briefly for that window to drain.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut settled_after_exit = probe.try_lock();
+    while matches!(settled_after_exit, Err(TryLockError::WouldBlock))
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        settled_after_exit = probe.try_lock();
+    }
     fs::remove_file(path).unwrap();
     assert!(matches!(settled_before_exit, Err(TryLockError::WouldBlock)));
     assert!(settled_after_exit.is_ok());

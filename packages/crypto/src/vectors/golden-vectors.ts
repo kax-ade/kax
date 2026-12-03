@@ -35,7 +35,7 @@ export const GOLDEN_VECTORS: GoldenVectors = {
     "recordedAgainst": {
       "tweetnacl": "1.0.3",
       "ed2curve": "0.3.0",
-      "hash-wasm": "4.12.0",
+      "hash-wasm": "4.13.0",
       "shamir-secret-sharing": "0.0.4"
     },
     "freezePolicy": "Frozen. A failing vector means the implementation changed behaviour (a bug: existing archives become unreadable and recovery codes invalid) or the format was revised on purpose (which requires a version discriminator, dual-read, and a migration for data already on disk). Regenerating is not the fix."

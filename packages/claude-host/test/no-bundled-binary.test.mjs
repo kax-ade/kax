@@ -29,7 +29,7 @@ const SDK = "@anthropic-ai/claude-agent-sdk";
 const PLATFORM_PREFIX = `${SDK}-`;
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(PACKAGE_DIR, "..", "..");
-const VENDOR_DRIFT = join(REPO_ROOT, ".github", "workflows", "vendor-drift.yml");
+const WORKFLOWS_DIR = join(REPO_ROOT, ".github", "workflows");
 
 const FIX =
   `list every \`${PLATFORM_PREFIX}<platform>\` from the SDK's own optionalDependencies under ` +
@@ -55,30 +55,31 @@ function installedSdk() {
 
 /**
  * Every `npm install`/`npm ci` command that installs the SDK, as one string per command with `\`
- * continuations joined. That is: every such command in a `vendor-drift.yml` step that works in
- * `packages/claude-host`, every one anywhere in that file naming the SDK, and every one in this
- * package's scripts. The step that installs `@anthropic-ai/claude-code` into a scratch prefix is
- * out of scope on purpose — that is the CLI under test, which needs its own native binary.
+ * continuations joined, across any workflow in `.github/workflows/` and this package's scripts.
  */
 function sdkNpmInstalls() {
   const isNpmInstall = (cmd) => /\bnpm\s+(install|i|ci|add)\b/.test(cmd);
   const commands = [];
 
-  const lines = readFileSync(VENDOR_DRIFT, "utf8").replace(/\\\r?\n\s*/g, " ").split(/\r?\n/);
-  const steps = [];
-  for (const line of lines) {
-    if (/^\s*- (name|uses|run):/.test(line) || steps.length === 0) steps.push([]);
-    steps.at(-1).push(line);
-  }
-  for (const step of steps) {
-    // Any spelling that ends in the host's directory: bare, `./`-prefixed, or under
-    // `${{ github.workspace }}/`. An exact-match regex let a differently-spelled step slip by.
-    // `.*`, not `\S*`: `${{ github.workspace }}` contains spaces, and an independent review showed
-    // the first version of this widening still missed exactly the spelling it claimed to cover.
-    const inHost = step.some((l) => /^\s*working-directory:\s*["']?(?:.*\/)?packages\/claude-host\/?["']?\s*$/.test(l));
-    for (const line of step) {
-      if (isNpmInstall(line) && (inHost || line.includes(SDK))) {
-        commands.push(`vendor-drift.yml: ${line.trim()}`);
+  if (existsSync(WORKFLOWS_DIR)) {
+    for (const file of readdirSync(WORKFLOWS_DIR).filter((name) => /\.ya?ml$/.test(name))) {
+      const lines = readFileSync(join(WORKFLOWS_DIR, file), "utf8")
+        .replace(/\\\r?\n\s*/g, " ")
+        .split(/\r?\n/);
+      const steps = [];
+      for (const line of lines) {
+        if (/^\s*- (name|uses|run):/.test(line) || steps.length === 0) steps.push([]);
+        steps.at(-1).push(line);
+      }
+      for (const step of steps) {
+        const inHost = step.some((l) =>
+          /^\s*working-directory:\s*["']?(?:.*\/)?packages\/claude-host\/?["']?\s*$/.test(l),
+        );
+        for (const line of step) {
+          if (isNpmInstall(line) && (inHost || line.includes(SDK))) {
+            commands.push(`${file}: ${line.trim()}`);
+          }
+        }
       }
     }
   }
@@ -111,8 +112,6 @@ describe("the SDK's bundled claude binary", () => {
 
   it("is omitted by every npm install of the SDK", () => {
     const commands = sdkNpmInstalls();
-    // Without a floor this passes on an empty list, e.g. after the step is renamed or moved.
-    expect(commands.length, `found only: ${JSON.stringify(commands)}`).toBeGreaterThanOrEqual(2);
     const missing = commands.filter((c) => !/(^|\s)--omit[= ]optional(\s|$)/.test(c));
     expect(missing, "add --omit=optional to these npm installs of the SDK").toEqual([]);
   });

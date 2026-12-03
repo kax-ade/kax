@@ -114,9 +114,7 @@ a fixed release within 90 days) and which versions receive fixes: the latest rel
 
 Security-sensitive paths (crypto, authentication, tokens, recovery, the local daemon socket) have
 code owners in [`.github/CODEOWNERS`](./.github/CODEOWNERS). Dependencies are kept current by
-[Dependabot](./.github/dependabot.yml) and audited on every change by
-[`cargo deny`, `govulncheck` and `pnpm audit`](./.github/workflows/audit.yml), with
-[CodeQL](./.github/workflows/codeql.yml) code scanning once the repository is public.
+[Dependabot](./.github/dependabot.yml).
 
 ## Privacy and terms (hosted relay)
 

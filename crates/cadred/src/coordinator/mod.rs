@@ -260,5 +260,20 @@ fn message(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(all(test, not(unix)))]
+mod windows_tests {
+    use super::DirectoryIdentity;
+
+    #[test]
+    fn coordinator_refuses_unsupported_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = DirectoryIdentity::read(dir.path()).unwrap_err();
+        assert_eq!(
+            err,
+            "Project Coordinator currently requires macOS or Linux."
+        );
+    }
+}
