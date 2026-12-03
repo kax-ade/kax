@@ -2392,6 +2392,32 @@ describe("the effect class and the data family", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
+  it("cancels an open confirmation as soon as reload drain begins", async () => {
+    const handler = vi.fn(() => "typed");
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "plugin.data.gated", { handler, effect: "confirm" });
+    registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, "snapshot", {
+      handler: vi.fn(),
+      inputBytesLimit: 8,
+      retainOnReload: true,
+    });
+    const signals: AbortSignal[] = [];
+    const session = new PluginBridgeSession(IDENTITY, () => true, undefined, (_request, signal) => {
+      signals.push(signal);
+      return new Promise<boolean>(() => {});
+    }, () => ({ handler, effect: "confirm" }), undefined, declaresData);
+    const pending = session.handle(request({ method: "plugin.data.gated" }));
+    try {
+      expect(signals).toHaveLength(1);
+      expect(session.beginReloadDrain()).toBe(true);
+      expect(signals[0]!.aborted).toBe(true);
+      expect((await pending)?.type).toBe("cadre-plugin-bridge.error");
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      session.dispose();
+      await pending;
+    }
+  });
+
   it("lets a plugin's own registration win over the host family, so a bundled plugin may supersede one", async () => {
     const handler = vi.fn(() => "ours");
     registerPluginBridgeMethod(IDENTITY.pluginId, IDENTITY.contributionId, `${PLUGIN_DATA_PREFIX}sessions.list`, { handler });

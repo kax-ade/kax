@@ -91,7 +91,9 @@ function normalise(raw: string): { url: URL } | { error: string } {
   // A bare host is what people type. Assuming https rather than http means the guess is
   // always the safe one, and an origin that is really cleartext still works via the upgrade
   // path below when it is loopback.
-  const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const bareHostAndPort = /^[a-z0-9.-]+:\d+(?=$|[/?#])/i.test(trimmed);
+  const hasScheme = /^https?:/i.test(trimmed) || (!bareHostAndPort && /^[a-z][a-z0-9+.-]*:/i.test(trimmed));
+  const withScheme = hasScheme ? trimmed : `https://${trimmed}`;
 
   let url: URL;
   try {
