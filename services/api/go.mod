@@ -21,11 +21,10 @@ module github.com/AlayaGear/gear-cadre/services/api
 // code needs, and that the floor moves when goose's does.
 //
 // The version this module is *built* with is the `toolchain` line below, and it is the single
-// declaration of it in the repository. Every `actions/setup-go` in `ci.yml` reads it through
-// `go-version-file`; the one that does not, `go-toolchain-drift.yml`, is the job whose subject is a
-// newer Go than this line. `deploy/*.Dockerfile` cannot read it -- the official `golang:` images
-// set `GOTOOLCHAIN=local`, so a container builds with the image's own Go -- which is why those
-// base images repeat the major.minor by hand. `go` and `toolchain` are deliberately not equal: the
+// declaration of it for CI. Every `actions/setup-go` in `ci.yml` reads it through
+// `go-version-file`. The service Dockerfiles use the official `golang:` images with
+// `GOTOOLCHAIN=local`, so they repeat the full Go version in their base image tags.
+// `go` and `toolchain` are deliberately not equal: the
 // floor answers "what may build this", the toolchain answers "what does", and collapsing them
 // would move the floor every time a patch release landed. #736 is what the drift cost: three
 // declarations that disagreed, and a test that passed on one of them and failed on another.
@@ -57,8 +56,8 @@ module github.com/AlayaGear/gear-cadre/services/api
 // `SetReadLimit`, which enforces the protocol's 1 MiB ceiling and answers close 1009 itself.
 go 1.26.0
 
-// Bump together with the `golang:1.xx-alpine` base in deploy/cadre-api.Dockerfile and
-// deploy/cadre-relay.Dockerfile (same major.minor; the image floats the patch).
+// Update the matching full Go version in deploy/cadre-api.Dockerfile,
+// deploy/cadre-relay.Dockerfile and deploy/cadre-registry.Dockerfile.
 toolchain go1.26.11
 
 require (
