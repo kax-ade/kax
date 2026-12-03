@@ -9,7 +9,7 @@ for(const width of [390,1280]){
   await page.setViewportSize({width,height:1000});await gotoScenario(page,'buddy-blender-save-cards');
   const evidence=page.getByRole('region',{name:'Blender save evidence'});
   await expect(evidence).toBeVisible();await expect(evidence.getByRole('article')).toHaveCount(3);
-  await expect(evidence).toContainText('Historical save bytes are not archived');
+  await expect(evidence).toContainText('Each new card keeps an owner-only byte snapshot for explicit review');
   const card=evidence.getByRole('article',{name:'Blender save 3 for hero'});await card.scrollIntoViewIfNeeded();
   expect(await evidence.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
   await page.screenshot({path:`screenshots/blender-save-cards-${width}.png`});
