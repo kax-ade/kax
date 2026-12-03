@@ -855,7 +855,7 @@ export function AppShell() {
       clearRegistryProblems();
       registry.stop();
     };
-  }, [server, setMachines, applyRegistryEvent, setRelayReachability]);
+  }, [server, controller, setMachines, applyRegistryEvent, setRelayReachability]);
 
   /*
     The daemon's own `(relayUrl, machineId)` bindings, mirrored into the store.
