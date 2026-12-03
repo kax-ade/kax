@@ -1,4 +1,4 @@
-import { PROVIDERS, type Vendor } from "@cadre/protocol";
+import { CODEX_CLI_MINIMUM, PROVIDERS, type Vendor } from "@cadre/protocol";
 import { compareVersions } from "../../plugins/pluginUpdates.js";
 
 // Claude: claudeCodeVersion in the pinned SDK 0.3.310's package.json.
@@ -6,7 +6,7 @@ import { compareVersions } from "../../plugins/pluginUpdates.js";
 // Antigravity (gemini): cadre-acp live ACP v1 reference.
 export const RECOMMENDED_CLI_VERSIONS: Record<Vendor, string> = {
   claude: "2.1.310",
-  codex: "0.164.0",
+  codex: CODEX_CLI_MINIMUM,
   gemini: "1.5.22",
 };
 
