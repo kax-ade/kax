@@ -5,8 +5,9 @@ node_modules
 **/node_modules
 
 # Local credentials, backups and generated toolchains must never enter image contexts.
-.env
-.env.*
+**/.env
+**/.env.*
+!deploy/.env.example
 deploy/backups
 crates/target
 **/target
