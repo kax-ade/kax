@@ -42,7 +42,7 @@ impl Store {
         {
             return Err("Coordinator authority must be a real private directory.".into());
         }
-        private(&File::open(authority).map_err(message)?, true)?;
+        private_dir(authority)?;
         let authority = authority.canonicalize().map_err(message)?;
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
@@ -72,7 +72,7 @@ impl Store {
         {
             return Err("Coordinator worktrees must use a real private directory.".into());
         }
-        private(&File::open(&worktrees).map_err(message)?, true)?;
+        private_dir(&worktrees)?;
         Ok(Self {
             authority,
             runtime,
@@ -276,10 +276,33 @@ pub(super) fn secure(options: &mut OpenOptions) {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
 }
+pub(super) fn private_dir(path: &Path) -> Result<()> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    secure(&mut options);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    private(&options.open(path).map_err(message)?, true)
+}
 pub(super) fn private(file: &File, directory: bool) -> Result<()> {
     let m = file.metadata().map_err(message)?;
     if if directory { !m.is_dir() } else { !m.is_file() } {
         return Err("Coordinator state must be a regular private file/directory.".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if directory && m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("Coordinator directories must not be reparse points.".into());
+        }
     }
     #[cfg(unix)]
     {
