@@ -224,7 +224,6 @@ export const connection = {
 
   enrolment: {
     deviceRegistrationFailed: "设备注册失败（{{status}}）",
-    fetchDevicesFailed: "获取设备列表失败（{{status}}）",
   },
 
   relayOffline: {

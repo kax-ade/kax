@@ -101,7 +101,7 @@ describe("an exported recovery key recovers the account on a new device", () => 
       return new Response(JSON.stringify({ error: `unexpected ${init?.method ?? "GET"} ${url}` }), { status: 500 });
     };
 
-    const recovered = await recoverWithKey(fresh, "bearer", fileText, status, defaultDeps(relay), relay);
+    const recovered = await recoverWithKey(fresh, "bearer", fileText, status, defaultDeps(), relay);
 
     expect(recovered).not.toBeNull();
     expect(recovered?.usk).toBe(root.secretKey);
@@ -195,7 +195,7 @@ describe("an exported recovery key recovers the account on a new device", () => 
       "bearer",
       readFileSync(out, "utf8"),
       { provisioned: true, recoveryPublicKey: root.publicKey, devicesMissingWrap: [] },
-      defaultDeps(relay),
+      defaultDeps(),
       relay,
     );
     expect(recovered).toBeNull();
@@ -228,7 +228,7 @@ describe("an exported recovery key recovers the account on a new device", () => 
         "bearer",
         selfConsistent,
         { provisioned: true, recoveryPublicKey: null, devicesMissingWrap: [] },
-        defaultDeps(relay),
+        defaultDeps(),
         relay,
       ),
     ).rejects.toThrow(/cannot be checked/);
