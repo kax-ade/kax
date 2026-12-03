@@ -1,6 +1,7 @@
+import { TRIPO_REVIEW, TRIPO_AUTHORIZE, tripoReviewText, reviewTripoCoinException } from './tripoBridge.js';
 import { registerMachinePluginBridgeMethod, type PluginBridgeCallContext, type PluginMachineBridgeIdentity as Identity } from '../workbench/pluginBridge.js';
 import { requirePluginHostRuntime } from './hostRuntime.js';
-import { confirmPluginAction } from './pluginConfirm.js';
+import { confirmPluginAction, TRIPO_CONFIRM_EFFECT } from './pluginConfirm.js';
 import { grantGearZeroAllowance } from './gearZeroAllowance.js';
 import { DownloadToken } from './assetStudioContract.js';
 import type { GameCatalogueSupport } from './bundled/api.js';
@@ -40,8 +41,19 @@ const hash = async (bytes: Uint8Array) => Array.from(new Uint8Array(await crypto
 const fingerprint = (request: Draft) => hash(new TextEncoder().encode(JSON.stringify(request)));
 const path = (s: Scope, input: string) => s.game ? `${s.game}/${input}` : input;
 const apiSpec = (request: Draft) => request.operation === 'sprite-grid' ? { kind: 'animation', spec: { style: 'hd', frameCount: 4, columns: 4, rows: 1, fps: 8, loop: true, action: 'idle', direction: 'front', keyframeControl: false, whitespace: 0, centered: true, backgroundRemoval: 'none', ...request.parameters } } : request.operation === 'image-edit' ? { kind: 'edit', spec: { style: 'hd', speed: 'standard', backgroundRemoval: 'none', ...request.parameters } } : { kind: 'create', spec: { style: 'hd', assetType: 'prop', transparent: true, ...request.parameters } };
-const target = (identity: Identity, route: ToolboxRoute): Identity => ({ ...identity, pluginId: route === 'gear-zero' ? 'cadre.gear-zero-assets' : 'cadre.asset-studio', contributionId: route === 'gear-zero' ? 'cadre.gear-zero-assets.editor' : 'cadre.asset-studio.editor', instanceId: `toolbox-${identity.instanceId ?? 'pane'}` });
+const target = (identity: Identity, route: ToolboxRoute): Identity => ({ ...identity, pluginId: route === 'tripo' ? 'cadre.tripo' : route === 'gear-zero' ? 'cadre.gear-zero-assets' : 'cadre.asset-studio', contributionId: route === 'tripo' ? 'cadre.tripo.editor' : route === 'gear-zero' ? 'cadre.gear-zero-assets.editor' : 'cadre.asset-studio.editor', instanceId: `toolbox-${identity.instanceId ?? 'pane'}` });
 const done = (status: string) => ['completed', 'succeeded', 'failed', 'cancelled', 'interrupted', 'needs_attention'].includes(status);
+// Match Rust str::trim, including Unicode whitespace.
+const tripoPrompt = (prompt: string) => prompt.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
+function supportsOwnTripo(request: Draft): boolean {
+    const prompt = tripoPrompt(request.prompt);
+    const { faces = 5000, keepPrivate = true, ...other } = request.parameters ?? {};
+    return request.operation === 'tripo.text' && !request.input && !request.inputAssetId
+        && !request.sourceAssetId && !request.sourceJobId && !request.references
+        && prompt.length > 0 && [...prompt].length <= 1000 && Object.keys(other).length === 0
+        && typeof faces === 'number' && Number.isInteger(faces) && faces >= 1000 && faces <= 100000
+        && typeof keepPrivate === 'boolean';
+}
 /** Fixed provider routing and actual callback reads; the frame cannot supply job IDs or status. */
 export class ToolboxExecutionActions {
     private disposed = false;
@@ -72,7 +84,7 @@ export class ToolboxExecutionActions {
         version: string | null;
     }>(identity, 'toolbox.read', s); if (p.gameId !== s.expectedGameId || typeof p.root !== 'string' || !p.root || p.root.length > 4096 || !p.custody)
         throw new Error('The original game changed.'); return p; }
-    private async confirm(identity: Identity, signal: AbortSignal, text: string, copy = false) { return confirmPluginAction({ nonce: crypto.randomUUID(), pluginId: identity.pluginId, contributionId: identity.contributionId, instanceId: identity.instanceId ?? '', machineId: identity.machineId, sessionId: identity.sessionId, method: 'toolbox.execute', effect: 'gesture', params: { text } }, { pluginName: 'Toolbox', effectLabel: copy ? 'plugin.confirm.effectWriteFile' : 'plugin.confirm.effectOffMachine' }, signal); }
+    private async confirm(identity: Identity, signal: AbortSignal, text: string, copy = false, tripo=false) { return confirmPluginAction({ nonce: crypto.randomUUID(), pluginId: identity.pluginId, contributionId: identity.contributionId, instanceId: identity.instanceId ?? '', machineId: identity.machineId, sessionId: identity.sessionId, method: 'toolbox.execute', effect: 'gesture', params: { text } }, { pluginName: 'Toolbox', effectLabel: tripo ? TRIPO_CONFIRM_EFFECT : copy ? 'plugin.confirm.effectWriteFile' : 'plugin.confirm.effectOffMachine' }, signal); }
     private async withGearZero<T>(identity: Identity, signal: AbortSignal, run: (who: Identity, params: ObjectValue) => Promise<T>): Promise<T> { const who = { ...target(identity, 'gear-zero'), instanceId: `toolbox-${crypto.randomUUID()}` }; const opened = await this.call<{
         viewGeneration: number;
     }>(who, 'view.open'); if (!Number.isSafeInteger(opened.viewGeneration))
@@ -84,6 +96,15 @@ export class ToolboxExecutionActions {
     finally {
         await this.call(who, 'view.reset', { viewGeneration: opened.viewGeneration }).catch(() => undefined);
     } }
+    private async ownTripoReady(identity:Identity,signal:AbortSignal,original:string) {
+        this.check(identity,signal,original);
+        if (identity.contextId !== 'local') return false;
+        const who=target(identity,'tripo');
+        if(!this.support.providerReady?.(identity,who.pluginId,who.contributionId))return false;
+        const ready=await this.call<ObjectValue>(who,'readiness');
+        this.check(identity,signal,original);
+        return ready.ready===true && ready.connected===true;
+    }
     async capabilities(raw: unknown, identity: Identity, signal: AbortSignal) { const s = scope(raw), original = this.support.scope(identity); this.check(identity, signal, original, 'gear-zero'); await this.page(identity, s); return this.withGearZero(identity, signal, async (who, view) => { this.check(identity, signal, original, 'gear-zero'); return this.call(who, 'generation.operations', view); }); }
     /** Resolve the cheapest available provider before any dispatch. A paid answer always gets a fresh owner gesture. */
     async freeFirst(raw: unknown, identity: Identity, signal: AbortSignal) {
@@ -127,10 +148,10 @@ export class ToolboxExecutionActions {
         throw new Error('Choose a total allowance from 0 to 200 coins.'); return this.withGearZero(identity, signal, async (who, view) => { this.check(identity, signal, original, 'gear-zero'); const runtime=requirePluginHostRuntime(); return grantGearZeroAllowance({...runtime,call:(provider,method,params)=>{this.check(identity,signal,original,'gear-zero');return runtime.call(provider,method,params);}}, who, { ...view, limit: p.limit }, signal); }); }
     async start(raw: unknown, identity: Identity, signal: AbortSignal) {
         const p = object(raw), s = scope(raw), original = this.support.scope(identity);
-        if (!uuid(p.id) || !['native', 'api', 'gear-zero'].includes(String(p.route)))
+        if (!uuid(p.id) || !['auto', 'native', 'api', 'gear-zero', 'tripo'].includes(String(p.route)))
             throw new Error('Choose a saved request and supported provider.');
-        const route = p.route as ToolboxRoute;
-        this.check(identity, signal, original, route);
+        const requestedRoute = p.route as ToolboxRoute | 'auto';
+        this.check(identity, signal, original, requestedRoute === 'auto' ? undefined : requestedRoute);
         const source = await this.source(identity, s, p.id), request = source.request, key = this.key(identity, s, source.root, source.custody), lock = JSON.stringify([key, request.id]);
         if (this.active.has(lock))
             throw new Error('This request is already being reviewed.');
@@ -138,19 +159,61 @@ export class ToolboxExecutionActions {
         try {
             if ((await this.repository.list(key)).some(row => row.requestId === request.id))
                 throw new Error('This saved request was already admitted. Read its retained job; use a new draft for different work.');
-            if (route !== 'gear-zero' && !['image-generate', 'image-edit', 'sprite-grid'].includes(request.operation) || route === 'native' && request.operation === 'sprite-grid' || route === 'gear-zero' && !/^(gemini|tripo|seedance|elevenlabs)\.[a-z-]+$/.test(request.operation))
+            if (requestedRoute === 'auto' && request.operation !== 'tripo.text')
+                throw new Error('Automatic Tripo selection applies to text models.');
+            const tripoCompatible = request.operation === 'tripo.text' && supportsOwnTripo(request);
+            const route: ToolboxRoute = requestedRoute === 'auto'
+                ? tripoCompatible && await this.ownTripoReady(identity, signal, original) ? 'tripo' : 'gear-zero'
+                : requestedRoute;
+            this.check(identity, signal, original, route);
+            const dispatchId = crypto.randomUUID();
+            if (route === 'tripo' && request.operation!=='tripo.text' || route !== 'gear-zero' && route !== 'tripo' && !['image-generate', 'image-edit', 'sprite-grid'].includes(request.operation) || route === 'native' && request.operation === 'sprite-grid' || route === 'gear-zero' && !/^(gemini|tripo|seedance|elevenlabs)\.[a-z-]+$/.test(request.operation))
                 throw new Error('This provider does not execute that Toolbox operation.');
-            if(route!=='gear-zero'&&(request.inputAssetId||request.sourceAssetId||request.sourceJobId||request.references))throw new Error('Use Gear Zero for these server source identities.');
-        if(route==='native'&&Object.keys(request.parameters??{}).length)throw new Error('Native static images do not support these structured parameters. Describe the image in the prompt.');
-        if(route==='api'&&request.operation==='image-generate'&&request.input)throw new Error('Choose image-edit to use a local input with the configured image API.');
-        const who = target(identity, route), expected = await fingerprint(request);
+            if (route === 'tripo' && (identity.contextId !== 'local' || !tripoCompatible))
+                throw new Error('Tripo own credits require a local chat, a text model without input assets, and supported text-model options.');
+            if (route !== 'gear-zero' && (request.inputAssetId || request.sourceAssetId || request.sourceJobId || request.references))
+                throw new Error('Use Gear Zero for these server source identities.');
+            if (route === 'native' && Object.keys(request.parameters ?? {}).length)
+                throw new Error('Native static images do not support these structured parameters. Describe the image in the prompt.');
+            if (route === 'api' && request.operation === 'image-generate' && request.input)
+                throw new Error('Choose image-edit to use a local input with the configured image API.');
+            const who = target(identity, route), expected = await fingerprint(request);
+            const checkSource = async () => {
+                this.check(identity, signal, original, route);
+                const fresh = await this.source(identity, s, request.id);
+                if (fresh.root !== source.root || JSON.stringify(fresh.custody) !== JSON.stringify(source.custody) || await fingerprint(fresh.request) !== expected)
+                    throw new Error('The reviewed game or saved request changed. Review it again.');
+            };
             const execute = async (provider: Identity, view: ObjectValue = {}) => {
                 let review: ObjectValue;
                 let funding: ToolboxExecution['funding'];
+                let tripoAccountId: string | undefined;
+                const gearZeroQuote = () => this.call<ObjectValue>(provider, 'generation.capabilities', { ...view, operation: request.operation });
+                const checkGearZeroQuote = async () => {
+                    if (JSON.stringify(await gearZeroQuote()) !== JSON.stringify(review))
+                        throw new Error('The Gear Zero price or account changed. Review it again.');
+                };
+                const providerCall = <T>(method: string, params: ObjectValue = {}) => {
+                    this.check(identity, signal, original, route);
+                    return this.call<T>(provider, method, { ...params, expectedToolboxCustody: source.custody });
+                };
                 if (route === 'native') {
                     review = await this.call<ObjectValue>(provider, 'nativeImages.readiness');
                     if (review.ready !== true || typeof review.accountRevision !== 'string')
                         throw new Error('Native Codex image generation is unavailable.');
+                }
+                else if (route === 'tripo') {
+                    const faces = request.parameters?.faces ?? 5000;
+                    review = await providerCall<ObjectValue>(TRIPO_REVIEW, {
+                        id: dispatchId, prompt: request.prompt, faces, keepPrivate: request.parameters?.keepPrivate ?? true,
+                    });
+                    const account = object(review.account).accountId;
+                    if (typeof account !== 'string' || !account.trim() || account.length > 512
+                        || review.prompt !== tripoPrompt(request.prompt) || review.faces !== faces
+                        || review.sessionId !== identity.sessionId || review.root !== source.custody.workspace
+                        || (review.tool ?? 'text-model') !== 'text-model')
+                        throw new Error('Invalid native Tripo review for the saved request.');
+                    tripoAccountId = account;
                 }
                 else if (route === 'api') {
                     const ready = await this.call<ObjectValue>(provider, 'readiness');
@@ -160,7 +223,7 @@ export class ToolboxExecutionActions {
                     review = { ready, quote, spec };
                 }
                 else {
-                    review = await this.call<ObjectValue>(provider, 'generation.capabilities', { ...view, operation: request.operation });
+                    review = await gearZeroQuote();
                     const state = await this.call<ObjectValue>(provider, 'generation.allowance', view);
                     const allowance = object(state.allowance);
                     if (state.authorizationCurrent !== true || allowance.active !== true || (allowance.unlimited !== true && Number(allowance.remaining) < Number(review.cost)))
@@ -168,35 +231,58 @@ export class ToolboxExecutionActions {
                     funding = uuid(state.automaticId) ? { automaticId: state.automaticId } : uuid(state.messageId) ? { messageId: state.messageId } : { originalFinite: true };
                 }
                 this.check(identity, signal, original, route);
-                const text = route === 'native' ? 'Generate one static image with native Codex and your ChatGPT included limits. Images consume those limits 3–5× faster on average; cancellation cannot refund usage. No API fallback. Reviewed subscription: ' + String(review.accountLabel ?? review.accountRevision) : route === 'api' ? `Generate with the configured image API. Current provider and estimate: ${JSON.stringify(review)}. Estimates exclude some inputs; the provider bills your account. This starts one job.` : `Generate ${request.operation} for ${JSON.stringify(review)}. This spends the exact server coin price from ${funding?.automaticId ? "Settings automatic spending with no total coin limit" : funding?.messageId ? "the finite accepted-message allowance" : "the finite chat allowance"}. Refunds require server confirmation.`;
-                if (!await this.confirm(identity, signal, `${text}\nGame: ${s.expectedGameId}\nPrompt: ${request.prompt}\nLocal input: ${request.input || 'none'}\nServer inputs/options: ${JSON.stringify({ parameters: request.parameters, inputAssetId: request.inputAssetId, sourceAssetId: request.sourceAssetId, sourceJobId: request.sourceJobId, references: request.references })}\nResults stay separate until explicit copy/import.`))
+                const text = route === 'tripo' ? tripoReviewText(review) : route === 'native' ? 'Generate one static image with native Codex and your ChatGPT included limits. Images consume those limits 3–5× faster on average; cancellation cannot refund usage. No API fallback. Reviewed subscription: ' + String(review.accountLabel ?? review.accountRevision) : route === 'api' ? `Generate with the configured image API. Current provider and estimate: ${JSON.stringify(review)}. Estimates exclude some inputs; the provider bills your account. This starts one job.` : `Generate ${request.operation} for ${JSON.stringify(review)}. This spends the exact server coin price from ${funding?.automaticId ? "Settings automatic spending with no total coin limit" : funding?.messageId ? "the finite accepted-message allowance" : "the finite chat allowance"}. Refunds require server confirmation.`;
+                if (!await this.confirm(identity, signal, `${text}\nGame: ${s.expectedGameId}\nPrompt: ${request.prompt}\nLocal input: ${request.input || 'none'}\nServer inputs/options: ${JSON.stringify({ parameters: request.parameters, inputAssetId: request.inputAssetId, sourceAssetId: request.sourceAssetId, sourceJobId: request.sourceJobId, references: request.references })}\nResults stay separate until explicit copy/import.`,false,route==='tripo'))
                     return { cancelled: true };
-                this.check(identity, signal, original, route);
-                const fresh = await this.source(identity, s, request.id);
-                if (fresh.root !== source.root || JSON.stringify(fresh.custody) !== JSON.stringify(source.custody) || await fingerprint(fresh.request) !== expected)
-                    throw new Error('The reviewed game or saved request changed. Review it again.');
+                await checkSource();
                 if (route === 'api') {
                     const ready = await this.call<ObjectValue>(provider, 'readiness');
                     if (ready.providerRevision !== object(review.ready).providerRevision)
                         throw new Error('The configured image provider changed. Review it again.');
                 }
+                let submitParams: ObjectValue = {};
+                let tripoException: string | undefined;
                 if (route === 'gear-zero') {
-                    const now = await this.call<ObjectValue>(provider, 'generation.capabilities', { ...view, operation: request.operation });
-                    if (JSON.stringify(now) !== JSON.stringify(review))
-                        throw new Error('The Gear Zero price or account changed. Review it again.');
+                    await checkGearZeroQuote();
+                    submitParams = { ...view, requestId: dispatchId.replaceAll('-', ''), operation: request.operation, prompt: request.prompt, parameters: request.parameters ?? {}, ...(request.input ? { inputPath: path(s, request.input), expectedInputSha256: request.inputVersion } : {}), ...(request.inputAssetId ? { inputAssetId: request.inputAssetId } : {}), ...(request.sourceAssetId ? { sourceAssetId: request.sourceAssetId } : {}), ...(request.sourceJobId ? { sourceJobId: request.sourceJobId } : {}), ...(request.references ? { references: Array.isArray(request.references) ? request.references.map(ref => { const item = object(ref); return item.inputPath ? { ...item, inputPath: path(s, String(item.inputPath)) } : item; }) : request.references } : {}), expectedCoinCost: review.cost, expectedAccountId: review.accountId, expectedFunding: funding, environment: review.server,expectedToolboxCustody:source.custody };
+                    if (request.operation === 'tripo.text' && await this.ownTripoReady(identity, signal, original)) {
+                        if (requestedRoute === 'auto' && tripoCompatible)
+                            throw new Error('Tripo is now ready. Review the original request again.');
+                        const detail = requestedRoute === 'auto'
+                            ? 'This draft uses inputs or options that Tripo Membership does not support. Approve Gear Zero for this exact request.'
+                            : 'Gear Zero was selected for this exact saved text-model request.';
+                        tripoException = await reviewTripoCoinException(target(identity, 'tripo'), submitParams, 'person_asked',
+                            detail, signal,
+                            () => { this.check(identity, signal, original, 'tripo'); this.check(identity, signal, original, 'gear-zero'); });
+                        if (!tripoException) return { cancelled: true };
+                        await checkSource();
+                        await checkGearZeroQuote();
+                        submitParams.tripoException = tripoException;
+                    }
+                }
+                if (route === 'tripo') {
+                    const approved = await providerCall<ObjectValue>(TRIPO_AUTHORIZE, { token: review.token });
+                    if (approved.id !== dispatchId || approved.accountId !== tripoAccountId)
+                        throw new Error('The native Tripo approval changed. Review the saved request again.');
                 }
                 this.check(identity, signal, original, route);
-                const receipt: ToolboxExecution = { id: crypto.randomUUID(), key, requestId: request.id, fingerprint: expected, route, operation: request.operation, createdAt: Date.now(), phase: 'dispatching', status: 'dispatching', ...(route === 'gear-zero' ? { server: String(review.server), accountId: String(review.accountId), funding } : {}) };
+                const receipt: ToolboxExecution = { id: dispatchId, key, requestId: request.id, fingerprint: expected, route, operation: request.operation, createdAt: Date.now(), phase: 'dispatching', status: 'dispatching', ...(route === 'tripo' ? { accountId: tripoAccountId, jobId: dispatchId } : {}), ...(route === 'gear-zero' ? { server: String(review.server), accountId: String(review.accountId), funding } : {}) };
+                if (tripoException) receipt.tripoException = tripoException;
                 await this.repository.begin(receipt);
                 this.check(identity, signal, original, route);
                 try {
                     let result: ObjectValue;
-                    const providerCall = <T>(method: string, params: ObjectValue = {}) => { this.check(identity, signal, original, route); return this.call<T>(provider, method, { ...params, expectedToolboxCustody: source.custody }); };
                     if (route === 'native') {
                         result = await providerCall<ObjectValue>('nativeImages.start', { prompt: request.prompt, confirmed: true, expectedAccountRevision: review.accountRevision, ...(request.input ? { referencePath: path(s, request.input), expectedReferenceSha256: request.inputVersion } : {}) });
                         if (!uuid(result.id))
                             throw new Error('Native image returned an invalid job identity.');
                         return this.repository.update(key, receipt.id, { phase: 'tracked', status: String(result.status), jobId: result.id });
+                    }
+                    if (route === 'tripo') {
+                        result = await providerCall<ObjectValue>('generation.submit', { id: dispatchId });
+                        if (result.id !== dispatchId || result.accountId !== tripoAccountId)
+                            throw new Error('The Tripo task identity changed. Its original receipt was retained.');
+                        return this.repository.update(key, receipt.id, { phase: 'tracked', status: String(result.status), jobId: dispatchId });
                     }
                     if (route === 'api') {
                         const project = await providerCall<ObjectValue>('createProject', { name: `Toolbox ${request.id}` });
@@ -221,7 +307,7 @@ export class ToolboxExecutionActions {
                             throw new Error('The image provider returned an invalid operation identity.');
                         return this.repository.update(key, receipt.id, { phase: 'tracked', status: String(result.status), jobId: result.id });
                     }
-                    result = await providerCall<ObjectValue>('generation.submit', { ...view, requestId: receipt.id.replaceAll('-', ''), operation: request.operation, prompt: request.prompt, parameters: request.parameters ?? {}, ...(request.input ? { inputPath: path(s, request.input), expectedInputSha256: request.inputVersion } : {}), ...(request.inputAssetId ? { inputAssetId: request.inputAssetId } : {}), ...(request.sourceAssetId ? { sourceAssetId: request.sourceAssetId } : {}), ...(request.sourceJobId ? { sourceJobId: request.sourceJobId } : {}), ...(request.references ? { references: Array.isArray(request.references) ? request.references.map(ref => { const item = object(ref); return item.inputPath ? { ...item, inputPath: path(s, String(item.inputPath)) } : item; }) : request.references } : {}), expectedCoinCost: review.cost, expectedAccountId: review.accountId, expectedFunding: funding, environment: review.server });
+                    result=await providerCall<ObjectValue>('generation.submit',submitParams);
                     const retained = object(result.request);
                     if (typeof retained.jobId !== 'string')
                         throw new Error('Submission remains uncertain. Its native reservation is retained.');
@@ -255,6 +341,13 @@ export class ToolboxExecutionActions {
                     throw new Error('Reconnect the original Gear Zero account before reading this execution.');
                 const answer = await this.call<ObjectValue>(provider, 'generation.job', { ...view, ...(receipt.funding ?? {originalRequestId:receipt.id.replaceAll('-', '')}), environment: receipt.server, requestId: receipt.id.replaceAll('-', '') }), request = object(answer.request);
                 patch = { phase: request.jobId ? 'tracked' : 'uncertain', status: String(request.status), ...(typeof request.jobId === 'string' ? { jobId: request.jobId } : {}), ...(answer.job ? { assets: object(answer.job).assets as string[] } : {}) };
+            }
+            else if(receipt.route==='tripo') {
+                const ready=await this.call<ObjectValue>(provider,'readiness');
+                if(ready.accountId!==receipt.accountId)throw new Error('Reconnect the original Tripo account before reading this execution.');
+                const job=await this.call<ObjectValue>(provider,'jobs.refresh',{id:receipt.jobId??receipt.id});
+                if(job.id!==(receipt.jobId??receipt.id)||job.accountId!==receipt.accountId)throw new Error('The Tripo provider returned a different original job.');
+                patch={phase:'tracked',status:String(job.status),jobId:String(job.id)};
             }
             else if (!receipt.jobId) {
                 return receipt;
@@ -305,15 +398,15 @@ export class ToolboxExecutionActions {
         this.check(identity, signal, original, receipt.route);
         const provider = target(identity, receipt.route);
         let bytes: Uint8Array, filename: string;
-        if (receipt.route === 'native') {
-            const job = await this.call<ObjectValue>(provider, 'nativeImages.get', { id: receipt.jobId }), result = object(job.result);
+        if (receipt.route === 'native' || receipt.route==='tripo') {
+            const job = await this.call<ObjectValue>(provider, receipt.route==='tripo'?'jobs.get':'nativeImages.get', { id: receipt.jobId }), result = object(job.result);
             const total = Number(result.bytes);
-            if (job.id !== receipt.jobId || job.status !== 'completed' || !Number.isSafeInteger(total) || total < 1 || total > 4 * 1024 * 1024 || typeof result.sha256 !== 'string')
+            if (job.id !== receipt.jobId || receipt.route==='tripo' && job.accountId!==receipt.accountId || job.status !== 'completed' || !Number.isSafeInteger(total) || total < 1 || total > 4 * 1024 * 1024 || typeof result.sha256 !== 'string')
                 throw new Error('The completed native result is unavailable or exceeds the 4 MiB snapshot limit.');
             bytes = new Uint8Array(total);
             for (let offset = 0; offset < total;) {
                 this.check(identity, signal, original, receipt.route);
-                const chunk = await this.call<ObjectValue>(provider, 'nativeImages.read', { id: receipt.jobId, offset });
+                const chunk = await this.call<ObjectValue>(provider, receipt.route==='tripo'?'jobs.read':'nativeImages.read', { id: receipt.jobId, offset });
                 if (chunk.offset !== offset || chunk.total !== total || chunk.sha256 !== result.sha256 || typeof chunk.base64 !== 'string' || chunk.base64.length > 32768)
                     throw new Error('The native result changed during download.');
                 const part = Uint8Array.from(atob(chunk.base64), c => c.charCodeAt(0));
@@ -324,7 +417,7 @@ export class ToolboxExecutionActions {
             }
             if (await hash(bytes) !== result.sha256)
                 throw new Error('The native result fingerprint changed.');
-            filename = 'result.png';
+            filename = receipt.route==='tripo'?'result.glb':'result.png';
         }
         else {
             const download = async (who: Identity, view: ObjectValue = {}) => {
@@ -401,8 +494,8 @@ export class ToolboxExecutionActions {
         return { ...recorded, copiedPath: imported.path };
     }
     async cancel(raw: unknown, identity: Identity, signal: AbortSignal) { const s = scope(raw), p = object(raw), original = this.support.scope(identity); this.check(identity, signal, original); const page=await this.page(identity,s),key=this.key(identity,s,page.root,page.custody),rows=await this.repository.list(key),receipt=rows.find(row=>row.id===p.id); if (!receipt?.jobId || done(receipt.status))
-        throw new Error('Choose an active tracked provider job.'); this.check(identity, signal, original, receipt.route); if (receipt.route === 'gear-zero')
-        throw new Error('This Gear Zero service exposes no safe cancellation contract. Read the existing job; it will never be resubmitted.'); await this.call(target(identity, receipt.route), receipt.route === 'native' ? 'nativeImages.cancel' : 'cancelOperation', receipt.route === 'native' ? { id: receipt.jobId } : { projectId: receipt.projectId, operationId: receipt.jobId }); return this.refresh({ ...s, id: receipt.id }, identity, signal); }
+        throw new Error('Choose an active tracked provider job.'); this.check(identity, signal, original, receipt.route); if (receipt.route === 'gear-zero' || receipt.route==='tripo')
+        throw new Error('This provider exposes no safe cancellation contract. Read the existing job; it will never be resubmitted.'); await this.call(target(identity, receipt.route), receipt.route === 'native' ? 'nativeImages.cancel' : 'cancelOperation', receipt.route === 'native' ? { id: receipt.jobId } : { projectId: receipt.projectId, operationId: receipt.jobId }); return this.refresh({ ...s, id: receipt.id }, identity, signal); }
 }
 export function registerToolboxExecutionBridge(support: GameCatalogueSupport, repository?: ToolboxExecutionRepository) { const actions = new ToolboxExecutionActions(support, repository); const off = (['list', 'grant', 'start', 'refresh', 'cancel', 'copy', 'capabilities', 'freeFirst'] as const).map(method => registerMachinePluginBridgeMethod('cadre.game-design', 'cadre.game-design.toolbox', `host.toolbox.execution.${method}`, { requiresWrite: true, effect: 'read', async handler(raw, identity, context: PluginBridgeCallContext) { const controller = new AbortController(), cleanup = context.registerCleanup(() => controller.abort()); try {
         return await actions[method](raw, identity, controller.signal);

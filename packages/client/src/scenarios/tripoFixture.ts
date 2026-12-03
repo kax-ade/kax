@@ -15,7 +15,7 @@ export function installTripoFixture(uncertain=false){
   if(method==='readiness')return respond(account());
   if(method==='cadre-plugin-bridge.tripo.auth.start')return respond({sent:true});
   if(method==='auth.finish'){connected=true;return respond({connected});}if(method==='auth.logout'){connected=false;return respond({connected});}
-  if(method===TRIPO_REVIEW){const token=crypto.randomUUID().replaceAll('-',''),q={token,account:account(),id:p.id,prompt:p.prompt,faces:p.faces??5000,public:true,root:'/studio',sessionId:identity.sessionId};reviews.set(token,q);return respond(q);}
+  if(method===TRIPO_REVIEW){const token=crypto.randomUUID().replaceAll('-',''),q={token,account:account(),id:p.id,prompt:p.prompt,faces:p.faces??5000,public:true,root:identity.workspacePath??'/studio',sessionId:identity.sessionId};reviews.set(token,q);return respond(q);}
   if(method===TRIPO_AUTHORIZE){const q=reviews.get(String(p.token));if(!q)throw new Error('Missing original native review');const job:Job={id:String(q.id),accountId:'tripo-original',prompt:String(q.prompt),faces:Number(q.faces),public:true,status:'approved',progress:0,uncertainCharge:false};state.jobs.push(job);save();return respond(job);}
   if(method===TRIPO_COIN_REVIEW){const token=crypto.randomUUID().replaceAll('-','');reviews.set(token,p);return respond({...p,token,tripoAccountId:'tripo-original',zeroAccountId:'toolbox-account',server:'http://toolbox.test'});}
   if(method===TRIPO_COIN_CONFIRM)return respond({tripoException:crypto.randomUUID()});
