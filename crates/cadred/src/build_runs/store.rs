@@ -265,7 +265,7 @@ impl RunStore {
         Ok(run.clone())
     }
 
-    fn confirm_publication(&self, document: &Document) -> Result<()> {
+    fn confirm_publication(&self, _document: &Document) -> Result<()> {
         let mut options = OpenOptions::new();
         options.read(true).write(true);
         no_follow(&mut options);
@@ -276,7 +276,7 @@ impl RunStore {
         File::open(&self.authority)?
             .sync_all()
             .map_err(|source| Error::DurabilityUncertain {
-                expected: document.runs.iter().map(Run::fence).collect(),
+                expected: _document.runs.iter().map(Run::fence).collect(),
                 source,
             })?;
         Ok(())

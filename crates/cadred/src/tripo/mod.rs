@@ -501,7 +501,7 @@ impl Router {
                     "Rig and animate need the original Tripo project id.",
                 ));
             }
-            if ["image-model", "multiview-model"].contains(&tool) && !source_project.is_none() {
+            if ["image-model", "multiview-model"].contains(&tool) && source_project.is_some() {
                 return Err(fail(
                     "INVALID_PARAMS",
                     "New Tripo models cannot include a source project.",

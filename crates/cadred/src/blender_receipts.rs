@@ -121,12 +121,14 @@ pub(super) fn private_directory(directory: &Path) -> StudioResult<PathBuf> {
     // receipt child; never derive storage from a workspace or frame-supplied path.
     std::fs::create_dir_all(directory.parent().unwrap()).map_err(io)?;
     if !directory.try_exists().map_err(io)? {
-        let mut builder = std::fs::DirBuilder::new();
+        let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         builder.create(directory).map_err(io)?;
         #[cfg(unix)]
         File::open(directory.parent().unwrap())
@@ -208,10 +210,9 @@ impl Results {
                 || r.sha256.len() != 64
                 || !r.sha256.bytes().all(|b| b.is_ascii_hexdigit())))
             || (r.status == "importing"
-                && !r
-                    .attempt_id
+                && r.attempt_id
                     .as_deref()
-                    .is_some_and(|id| identity(id).is_ok()))
+                    .is_none_or(|id| identity(id).is_err()))
         {
             return Err(error(
                 "Blender receipt metadata is damaged; no execution or import was attempted.",

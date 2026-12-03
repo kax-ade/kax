@@ -148,16 +148,16 @@ pub(crate) fn reserve(root: &Path, scope: &str, intent: &Value) -> Result<()> {
             )
         }
     })?;
-    file.write_all(serde_json::to_string(intent).unwrap().as_bytes()).and_then(|()| file.sync_all())
-        .and_then(|()| {
-            #[cfg(unix)] {
-                std::fs::File::open(&directory)?.sync_all()?;
-                // Persist the directory entry too when this is the first purchase.
-                std::fs::File::open(root)?.sync_all()?;
-            }
-            Ok(())
-        })
-        .map_err(|_| fail("PURCHASE_STORAGE", "Purchase intent could not be flushed. No purchase was submitted; inspect its state before retrying."))
+    let flush = file
+        .write_all(serde_json::to_string(intent).unwrap().as_bytes())
+        .and_then(|()| file.sync_all());
+    #[cfg(unix)]
+    let flush = flush.and_then(|()| {
+        std::fs::File::open(&directory)?.sync_all()?;
+        // Persist the directory entry too when this is the first purchase.
+        std::fs::File::open(root)?.sync_all()
+    });
+    flush.map_err(|_| fail("PURCHASE_STORAGE", "Purchase intent could not be flushed. No purchase was submitted; inspect its state before retrying."))
 }
 pub(crate) fn uncertain() -> StudioError {
     fail("PURCHASE_UNCERTAIN", "A purchase was already submitted or interrupted. Refresh ownership or check Gear Zero; Cadre will not submit it again. No local refund is assumed.")
