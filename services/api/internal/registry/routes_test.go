@@ -563,6 +563,48 @@ func TestRoutesIconRedirectsToTheLatestVersionsIconOr404s(t *testing.T) {
 	}
 }
 
+func TestRoutesTreatLegacyRegistryIconsAsAbsent(t *testing.T) {
+	f := openRoutes(t, "registry_routes_legacy_icon")
+	f.claim(t, "acme", "user_acme")
+	const id, version = "acme.widgets", "1.0.1"
+	f.seed(t, id, "1.0.0", "Widgets", "", "any", "user_acme", true)
+	f.seed(t, id, version, "Widgets", "", "any", "user_acme", false)
+	const base = RoutePrefix + "/plugins/" + id
+
+	for _, icon := range []struct{ name, key, mediaType string }{
+		{"legacy SVG", iconObjectKey(id, version, "icon.svg"), "image/svg+xml"},
+		{"SVG key with PNG type", iconObjectKey(id, version, "icon.svg"), "image/png"},
+		{"PNG key with SVG type", iconObjectKey(id, version, "icon.png"), "image/svg+xml"},
+		{"PNG key from an older release", iconObjectKey(id, "1.0.0", "icon.png"), "image/png"},
+	} {
+		t.Run(icon.name, func(t *testing.T) {
+			if _, err := f.database.Writer.ExecContext(f.ctx, `
+				UPDATE plugin_version SET icon_object_key = $1, icon_media_type = $2
+				WHERE plugin_id = $3 AND version = $4`,
+				icon.key, icon.mediaType, id, version); err != nil {
+				t.Fatal(err)
+			}
+
+			var page CatalogPage
+			f.get(t, RoutePrefix+"/plugins").decode(t, &page)
+			if len(page.Entries) != 1 || page.Entries[0].Latest.Version != version || page.Entries[0].IconURL != "" {
+				t.Errorf("catalog entries = %+v, want the latest version with no icon URL", page.Entries)
+			}
+			var detail CatalogDetail
+			f.get(t, base).decode(t, &detail)
+			if detail.Latest == nil || detail.Latest.Version != version || detail.IconURL != "" {
+				t.Errorf("plugin detail = %+v, want the latest version with no icon URL", detail)
+			}
+			if got := f.get(t, base+"/icon"); got.status != http.StatusNotFound || got.headers.Get("Location") != "" {
+				t.Errorf("legacy icon status = %d, Location = %q, want 404 without a redirect", got.status, got.headers.Get("Location"))
+			}
+		})
+	}
+	if got := f.get(t, base+"/versions/"+version+"/download"); got.status != http.StatusFound {
+		t.Errorf("archive download status = %d, want 302", got.status)
+	}
+}
+
 // The anonymous GETs are cacheable and the two redirects are not, and they do not all deserve the
 // same answer: a search result changes with every publish, a published version's metadata changes
 // only when a second platform lands, and a redirect carries a deadline.

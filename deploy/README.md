@@ -38,8 +38,14 @@ install fails at the client. With it set, the URL is signed for the public origi
 Host and path unchanged, which is what SigV4 needs to verify (Garage serves path-style buckets
 for any Host; verified against v2.4.1 with a URL signed for another origin). Only that one bucket is routed;
 transcript archives are not reachable through the public origin. Responses on that route carry
-a sandboxing `Content-Security-Policy` and `nosniff`, so a publisher's SVG icon opened directly
-cannot run script as this origin.
+a sandboxing `Content-Security-Policy` and `nosniff`.
+
+Registry catalog icons use PNG. Releases with legacy SVG icons show the usual fallback icon.
+Their archives remain downloadable. After upgrading, remove or block public access to the
+standalone `plugins/<id>/<version>/icon.svg` objects in the registry bucket, and purge
+copies in any CDN in front of that bucket. The upgrade stops issuing signed links for
+those icons. Previously issued links expire under the URL lifetime configured when they
+were signed. Publishers can ship a PNG catalog icon in a new release.
 
 A proxy in front of Caddy must forward the Host **as the client sent it, port included**: on a
 non-default port, nginx's `$host` drops the port, the signature (made over `relay.example.com:8443`)
