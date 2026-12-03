@@ -146,7 +146,7 @@ var publishFixtureSeq int
 func openPublish(t *testing.T, name string) *publishFixture {
 	t.Helper()
 	publishFixtureSeq++
-	store := openStore(t, fmt.Sprintf("%s_%d", name, publishFixtureSeq))
+	store := openStoreWithIdentity(t, fmt.Sprintf("%s_%d", name, publishFixtureSeq))
 	objects := newFakeObjectStore()
 	fixture := &publishFixture{
 		storeFixture: store,
@@ -155,6 +155,7 @@ func openPublish(t *testing.T, name string) *publishFixture {
 	}
 	// The publisher is claimed by the route in the real path; publish only reads the prefix and
 	// relies on the foreign key, so the tests need the namespace to exist.
+	seedUser(t, store.dsn, testUser, false)
 	if _, err := store.store.ClaimPublisher(store.ctx, testPublisher, testUser); err != nil {
 		t.Fatalf("ClaimPublisher(%q): %v", testPublisher, err)
 	}
@@ -176,6 +177,7 @@ func (f *publishFixture) publish(archive []byte, platform string) (PublishResult
 		Platform:    platform,
 		PublishedBy: testUser,
 		Archive:     bytes.NewReader(archive),
+		ownerUserID: testUser,
 	})
 }
 
@@ -762,7 +764,7 @@ func TestPublishRefusesAVersionItCannotOrder(t *testing.T) {
 
 			_, err := fixture.publications.Publish(fixture.ctx, PublishRequest{
 				PluginID: testPluginID, Version: version, Platform: "any",
-				PublishedBy: testUser, Archive: bytes.NewReader(archive),
+				PublishedBy: testUser, Archive: bytes.NewReader(archive), ownerUserID: testUser,
 			})
 
 			assertRefused(t, err, version, "order")
@@ -1120,12 +1122,10 @@ func TestPublishLeavesNoCatalogRowWhenTheVersionInsertFails(t *testing.T) {
 		t.Fatalf("a failed row insert reported success")
 	}
 
-	// The row is there -- this is the state that is knowingly left behind...
-	if rows := fixture.count(t, "plugin", ""); rows != 1 {
-		t.Errorf("%d plugin rows; the parent row is expected to survive", rows)
+	if rows := fixture.count(t, "plugin", ""); rows != 0 {
+		t.Errorf("%d plugin rows; the failed release left a parent row", rows)
 	}
-	// ...and it reaches nobody. (Search needs plugin_asset, which this test dropped, so it is
-	// restored first: the question is what the catalog answers, not what a broken schema does.)
+	// Restore the table so Search can confirm the catalog stayed unchanged.
 	if _, err := fixture.database.Writer.ExecContext(fixture.ctx,
 		`CREATE TABLE plugin_asset (plugin_id TEXT NOT NULL, version TEXT NOT NULL,
 		   platform TEXT NOT NULL, object_key TEXT NOT NULL, sha256 TEXT NOT NULL,
@@ -1140,6 +1140,37 @@ func TestPublishLeavesNoCatalogRowWhenTheVersionInsertFails(t *testing.T) {
 		t.Errorf("the catalog offers %v, and none of them has a version to install",
 			pluginIDs(page.Plugins))
 	}
+}
+
+type cancelAfterPut struct {
+	*fakeObjectStore
+	cancel context.CancelFunc
+}
+
+func (s cancelAfterPut) Put(ctx context.Context, key string, body []byte, contentType string) error {
+	err := s.fakeObjectStore.Put(ctx, key, body, contentType)
+	s.cancel()
+	return err
+}
+
+func TestPublishCannotCommitAfterLosingItsTransaction(t *testing.T) {
+	fixture := openPublish(t, "publish_transaction_lost")
+	ctx, cancel := context.WithCancel(fixture.ctx)
+	defer cancel()
+	publications := NewPublications(fixture.store, cancelAfterPut{
+		fakeObjectStore: fixture.objects,
+		cancel:          cancel,
+	})
+	files := packageFiles(t, manifestJSON(t, manifestFields()))
+	archive := tarGz(t, files)
+	_, err := publications.Publish(ctx, PublishRequest{
+		PluginID: testPluginID, Version: testVersion, Platform: "any",
+		PublishedBy: testUser, Archive: bytes.NewReader(archive), ownerUserID: testUser,
+	})
+	if err == nil {
+		t.Fatal("publish committed after its transaction was canceled")
+	}
+	fixture.assertNothingStored(t)
 }
 
 // A publish that loses a race for the same (id, version, platform) must not delete the object the
