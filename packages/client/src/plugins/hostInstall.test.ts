@@ -873,6 +873,66 @@ describe("installPluginHost", () => {
     }
   });
 
+  it("installs and disposes the Blender and model bridges with the production host", async () => {
+    const state = writeState({});
+    const machine = { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" };
+    state.machines = new Map([[MACHINE, machine]]);
+    state.contexts.get("local")!.machines.set(MACHINE, machine);
+    const identity = {
+      pluginId: THREE_D_PREVIEWER_PLUGIN_ID, contributionId: THREE_D_PREVIEWER_EDITOR_CONTRIBUTION,
+      instanceId: INSTANCE, machineId: MACHINE, sessionId: SESSION, contextId: "local",
+    };
+    const plugins = [
+      { pluginId: identity.pluginId, contributionId: identity.contributionId },
+      { pluginId: "cadre.game-design", contributionId: "cadre.game-design.assets" },
+    ];
+    state.installedPlugins = plugins.map(({ pluginId }) => pluginId);
+    setMachinePlugins(MACHINE, plugins.map(({ pluginId, contributionId }) => ({
+      enabled: true,
+      manifest: {
+        id: pluginId, name: pluginId, version: "1.0.0", engines: { cadre: "*" },
+        permissions: [], contributions: [{
+          kind: "editor", id: contributionId, title: pluginId, entry: "editor.html",
+          scope: { min: "project", max: "session" },
+        }],
+      },
+    })));
+    const { host, fake } = install(state);
+    const session = new PluginBridgeSession(identity, () => true);
+    const call = (method: string) => session.handle({ ...bridgeRequest(method, {}), ...identity });
+    try {
+      const routed = [
+        { method: "blender.program.discover", pluginId: identity.pluginId, contributionId: identity.contributionId },
+        { method: "blender.program.installation", pluginId: identity.pluginId, contributionId: identity.contributionId },
+        { method: "model.read", pluginId: "cadre.game-design", contributionId: "cadre.game-design.assets" },
+      ];
+      for (const [index, route] of routed.entries()) {
+        const pending = call(route.method);
+        await vi.waitFor(() => expect(fake.calls()).toHaveLength(index + 1));
+        const command = fake.calls()[index]!;
+        expect(command).toMatchObject(route);
+        fake.emit(resultFor(command, { ok: true, value: [] }));
+        expect(await pending).toMatchObject({ result: { ok: true, value: [] } });
+      }
+      expect(await call("host.blenderProgramPicker")).toMatchObject({ result: { ok: true, value: { available: false } } });
+      expect(await call("host.cancelBlenderInstall")).toMatchObject({ result: { ok: true, value: { cancelled: false } } });
+
+      state.active = { contextId: RELAY_CONTEXT };
+      expect(await call("blender.program.installation")).toMatchObject({ type: "cadre-plugin-bridge.error" });
+      expect(fake.calls()).toHaveLength(routed.length);
+
+      state.active = { contextId: "local" };
+      host.dispose();
+      for (const method of ["blender.program.discover", "host.blenderProgramPicker", "host.cancelBlenderInstall", "model.read"]) {
+        expect(messageOf(await call(method))).toBe(`no handler registered for "${method}"`);
+      }
+    } finally {
+      session.dispose();
+      host.dispose();
+      resetPluginRegistry();
+    }
+  });
+
   it("installs the engine-backed asset source, and un-installs it on dispose", async () => {
     const { fake, host } = install();
     // A read through the seam reaches the engine as `machine.plugins.asset.read` for that machine.
