@@ -5,7 +5,7 @@ the server side. Four pieces, from inside the stack out:
 
 | piece | where | what it answers |
 | --- | --- | --- |
-| JSON logs with request ids | `docker compose logs cadre-api cadre-relay` | "what happened to *this* request" |
+| JSON logs with request ids | `docker compose logs cadre-api cadre-relay` (and `cadre-registry` when enabled) | "what happened to *this* request" |
 | `/metrics` on each service's internal listener (`:9464`) | scraped by the overlay below | "how much, how often, how slow" |
 | `/ready` (per service, public as `/ready/api` and `/ready/relay`) | an external uptime monitor | "is it serving right now" |
 | Paging + a public status page | a hosted service (**OWNER**) | "who gets woken, and what users are told" |
@@ -21,12 +21,23 @@ docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
 ssh -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 your-host   # from your laptop
 ```
 
+Enable registry monitoring alongside the registry profile so Prometheus alerts when the
+registry goes down.
+
+```sh
+docker compose --profile registry -f docker-compose.yml -f docker-compose.monitoring.yml \
+  -f docker-compose.monitoring.registry.yml up -d
+```
+
+The base monitoring overlay has no registry target. Keep any object-store profiles already
+required by your registry configuration enabled as well.
+
 Grafana (`http://127.0.0.1:3000`, user `admin`) comes provisioned with the **CADRE relay
 overview** dashboard: sockets by principal kind, error rate, p95 latency by route, requests by
 status, relay message rate, rate-limit rejections and auth failures, database pool saturation,
 dependency probe latency, and the visibility sweep's duration.
 
-`alerts.yml` defines what pages (`severity: page`: a service down, Postgres or Redis
+`alerts.yml` defines what pages (`severity: page`: a service down, Postgres, Redis or object storage
 unreachable, more than 5% 5xx) and what only warns. **Alertmanager pages nobody until a
 receiver is configured** in `alertmanager.yml`; that is an owner step.
 
@@ -42,7 +53,7 @@ latencies, socket counts, pool statistics. No identifiers, no bodies, no address
 
 ## The metrics
 
-All names are shared by both services; Prometheus's `job` label tells them apart.
+Common metric names are shared across services. Prometheus's `job` label tells them apart.
 
 | metric | type | labels |
 | --- | --- | --- |
@@ -50,7 +61,7 @@ All names are shared by both services; Prometheus's `job` label tells them apart
 | `cadre_http_request_duration_seconds` | histogram | `route`, `method` (WebSocket upgrades excluded) |
 | `cadre_ratelimit_rejections_total` | counter | `bucket` (`global`, `credential`) |
 | `cadre_auth_failures_total` | counter | `surface` (`http` = any 401, `ws` = refused relay handshake) |
-| `cadre_dependency_up`, `cadre_dependency_probe_seconds` | gauge | `dependency` (`postgres`, `redis`), probed at scrape time |
+| `cadre_dependency_up`, `cadre_dependency_probe_seconds` | gauge | `dependency` (`postgres`, `redis`, or registry `objectstore`), probed at scrape time |
 | `cadre_db_pool_connections` | gauge | `pool`, `state` (`in_use`, `idle`, `max_open`) |
 | `cadre_db_pool_wait_total`, `cadre_db_pool_wait_seconds_total` | counter | `pool` |
 | `cadre_relay_sockets` | gauge | `principal_kind` (`pending` before `hello`, `user`, `machine`) |

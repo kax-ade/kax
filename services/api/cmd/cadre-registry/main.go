@@ -18,9 +18,11 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -32,6 +34,7 @@ import (
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/observe"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/ratelimit"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/registry"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/relay"
@@ -57,14 +60,20 @@ const shutdownGrace = 20 * time.Second
 const startupBudget = 30 * time.Second
 
 func main() {
-	logger := log.New(os.Stderr, "cadre-registry ", 0)
-	if err := run(logger); err != nil {
-		logger.Printf("fatal: %v", err)
+	settings, err := observe.LoadSettings(os.Getenv)
+	if err != nil {
+		log.Print(err)
+		os.Exit(1)
+	}
+	logger := observe.NewLogger(os.Stderr, "cadre-registry", settings.Level)
+	if err := run(settings, logger); err != nil {
+		logger.Error("registry stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run(logger *log.Logger) error {
+func run(settings observe.Settings, structured *slog.Logger) error {
+	logger := observe.StdLogger(structured, slog.LevelInfo)
 	cfg, err := registry.LoadConfig(registry.OSEnv)
 	if err != nil {
 		// The multi-problem error formats one line per problem, so a fresh .env is fixed in one
@@ -110,9 +119,10 @@ func run(logger *log.Logger) error {
 	// only ever meant to bound the boot.
 	cancelStart()
 
+	objectStoreProbe := registry.ObjectStoreProbe(storage)
 	reporter := registry.NewHealthReporter(registry.HealthConfig{
 		Postgres:    database.Ping,
-		ObjectStore: registry.ObjectStoreProbe(storage),
+		ObjectStore: objectStoreProbe,
 	})
 
 	// `/health` and §4.3's ten routes. Every other path 404s through http.ServeMux's own not-found
@@ -156,12 +166,26 @@ func run(logger *log.Logger) error {
 	if err != nil {
 		return err
 	}
+	defer listener.Close()
+
+	observe.RegisterDBPools(map[string]*sql.DB{"reader": database.Reader, "writer": database.Writer})
+	observe.RegisterDependencyProbes(map[string]func(context.Context) error{
+		"postgres":    database.Ping,
+		"objectstore": objectStoreProbe,
+	})
+	metricsAddr, err := observe.Serve(ctx, settings.MetricsAddr, observe.InternalHandler(nil), structured)
+	if err != nil {
+		return fmt.Errorf("binding the registry metrics listener: %w", err)
+	}
+	if metricsAddr != "" {
+		logger.Printf("metrics listening on %s (/metrics, internal only)", metricsAddr)
+	}
 
 	httpServer := &http.Server{
 		// The limiter goes in front of the mux rather than inside a route, so it runs before
 		// authentication -- the shape relay.Server.Handler uses and the shape `@fastify/rate-limit`
 		// had before it.
-		Handler:           limiter.Wrap(mux),
+		Handler:           observe.NewMiddleware(structured, registry.HealthPath).Wrap(limiter.Wrap(observe.Routes(mux))),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Minute,
 		WriteTimeout:      30 * time.Second,
