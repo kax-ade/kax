@@ -329,7 +329,6 @@ jobs:
     timeout-minutes: 45
     defaults:
       run:
-        shell: pwsh
         working-directory: crates
         shell: cmd
     env:
