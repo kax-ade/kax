@@ -5,6 +5,7 @@ import {
   KeyGrant, MAX_RELAY_FRAME_BYTES, OrgEvent, Presence, RegistryMentionState, RelayFrame,
   SignalMessage,
   type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse,
+  type SessionAttachMsg,
 } from "@cadre/protocol";
 import { base64Decode, base64Encode, fromBinaryEnvelope, toBinaryEnvelope } from "./binary-frame.js";
 import { decodeDaemonFrame } from "./frame.js";
@@ -375,7 +376,10 @@ export class RelayTransportClient implements SessionTransport {
   private readonly reconnectHandlers = new Set<() => void>();
   private closeAnnounced = false;
   private readonly joinedSessions = new Set<string>();
-  private readonly joiningSessions = new Map<string, { queued: ClientCommandMsg[]; leaving: boolean }>();
+  private readonly joiningSessions = new Map<string, {
+    attach?: SessionAttachMsg;
+    queued: ClientCommandMsg[];
+  }>();
   private refetching?: Promise<boolean>;
   /**
    * Session-scoped commands sent while this client held no key for their session, waiting on the
@@ -574,7 +578,10 @@ export class RelayTransportClient implements SessionTransport {
       this.peerAdmittedSessions.clear();
       socket.emit("room", { type: "machine.join", machineId }, () => undefined);
       for (const sessionId of this.joinedSessions) {
-        socket.emit("room", { type: "session.join", sessionId }, () => undefined);
+        // The socket already resends joins whose acknowledgements are outstanding.
+        if (!this.joiningSessions.has(sessionId)) {
+          socket.emit("room", { type: "session.join", sessionId }, () => undefined);
+        }
       }
       // `.catch` rather than `void`: this path is not `refetchOnce`, so a relay that has become
       // unreachable would surface here as an unhandled rejection. It has already been reported.
@@ -602,26 +609,36 @@ export class RelayTransportClient implements SessionTransport {
     const socket = this.socket;
     if (!socket) return false;
     if (command.type === "session.attach") {
-      this.joinedSessions.add(command.sessionId);
-      if (this.joiningSessions.has(command.sessionId)) return !this.keyAccessDenied;
-      const joining = { queued: [], leaving: false };
-      this.joiningSessions.set(command.sessionId, joining);
+      const { sessionId } = command;
+      this.joinedSessions.add(sessionId);
+      const pending = this.joiningSessions.get(sessionId);
+      if (pending !== undefined) {
+        pending.attach ??= command;
+        return !this.keyAccessDenied;
+      }
+      const joining: { attach?: SessionAttachMsg; queued: ClientCommandMsg[] } = { attach: command, queued: [] };
+      this.joiningSessions.set(sessionId, joining);
       // Join the room first: replayed events broadcast to the room, so membership must precede the frame.
-      socket.emit("room", { type: "session.join", sessionId: command.sessionId }, (ack: { ok: boolean }) => {
-        if (this.joiningSessions.get(command.sessionId) !== joining) return;
-        this.joiningSessions.delete(command.sessionId);
-        if (!ack.ok || !this.joinedSessions.has(command.sessionId) || socket !== this.socket) {
-          this.joinedSessions.delete(command.sessionId);
+      socket.emit("room", { type: "session.join", sessionId }, (ack: { ok: boolean }) => {
+        if (socket !== this.socket || this.joiningSessions.get(sessionId) !== joining) return;
+        this.joiningSessions.delete(sessionId);
+        if (!ack.ok) {
+          this.joinedSessions.delete(sessionId);
+          return;
+        }
+        const { attach } = joining;
+        if (attach === undefined) {
+          // The join succeeded after detach cancelled the attach and dropped its queued commands.
+          socket.emit("room", { type: "session.leave", sessionId });
           return;
         }
         // A relay-stamped attach proves session admission to the daemon. Older daemons ignore
         // the additive hint and continue using the room.
         if (this.options.peerFactory || this.options.scopedLoopback) {
-          const opted = { ...command, peerLive: true };
+          const opted = { ...attach, peerLive: true };
           this.emitFrame(opted, true);
-        } else this.emitFrame(command);
+        } else this.emitFrame(attach);
         for (const queued of joining.queued) this.emitFrame(queued);
-        if (joining.leaving) socket.emit("room", { type: "session.leave", sessionId: command.sessionId });
       });
       // Answered from what is already known rather than from the ack, which lands after this
       // returns: an attach seals under the machine key (see {@link keyFor}), so a stated refusal
@@ -640,11 +657,13 @@ export class RelayTransportClient implements SessionTransport {
       const joining = this.joiningSessions.get(command.sessionId);
       if (joining !== undefined) {
         if (command.type === "session.detach") {
-          joining.leaving = true;
+          joining.attach = undefined;
+          joining.queued.length = 0;
           this.joinedSessions.delete(command.sessionId);
+          this.peerAdmittedSessions.delete(command.sessionId);
           return true;
         }
-        if (joining.queued.length >= 256) return false;
+        if (joining.attach === undefined || joining.queued.length >= 256) return false;
         joining.queued.push(command);
         return !this.keyAccessDenied;
       }
@@ -713,9 +732,6 @@ export class RelayTransportClient implements SessionTransport {
     if (!socket) return;
     socket.resume?.();
     if (this.dataPath?.isOpen && !this.dataPathClosed) {
-      this.dataPathGeneration += 1;
-      this.dataPath.close();
-      this.dataPath = undefined;
       this.dataPathAttempts = 0;
       this.restartDataPath(socket, 0);
       // The daemon sends events down the channel too, and a dead one swallowed them without a word.
@@ -1093,7 +1109,7 @@ export class RelayTransportClient implements SessionTransport {
   /** 4b: best-effort - any failure (no /ice-servers, peer ctor throws) leaves the socket floor. */
   private async startDataPath(socket: RelaySocket): Promise<void> {
     const peerFactory = this.options.peerFactory;
-    if (!peerFactory || this.dataPathClosed) return;
+    if (!peerFactory || this.dataPathClosed || this.socket !== socket) return;
     const generation = ++this.dataPathGeneration;
     const isCurrent = () => !this.dataPathClosed && socket === this.socket && generation === this.dataPathGeneration;
     let iceServers: IceServer[] = [];
@@ -1125,7 +1141,7 @@ export class RelayTransportClient implements SessionTransport {
       relayOnly: this.options.relayOnly,
       peerFactory,
       signaling: {
-        sendSignal: (msg) => socket.emit("signal", msg),
+        sendSignal: (msg) => { if (isCurrent()) socket.emit("signal", msg); },
         onSignal: (cb) => {
           const handler = (raw: unknown) => {
             const parsed = SignalMessage.safeParse(raw);
@@ -1137,17 +1153,17 @@ export class RelayTransportClient implements SessionTransport {
       },
     });
     path.onFrame((data) => {
+      if (!isCurrent() || this.dataPath !== path) return;
       try { this.onFrame(JSON.parse(data)); } catch { /* malformed channel payload: drop */ }
     });
     const log = this.options.log ?? ((line: string) => console.error(line));
     path.onStateChange((state) => {
-      if (!isCurrent()) return;
+      if (!isCurrent() || this.dataPath !== path) return;
       if (state === "open") {
         this.dataPathAttempts = 0;
         const pair = path.selectedCandidatePair();
         log(`[cadre:webrtc] data path open path=${path.activePath()}${pair ? ` pairLocal=${pair.local} pairRemote=${pair.remote}` : ""}`);
-      } else if ((state === "closed" || state === "failed") && generation === this.dataPathGeneration) {
-        if (this.dataPath === path) this.dataPath = undefined;
+      } else if (state === "closed" || state === "failed") {
         const delay = this.nextRetryDelay();
         log(`[cadre:webrtc] data path ${state}, on relay-socket floor (retry in ${delay}ms)`);
         this.restartDataPath(socket, delay);
@@ -1161,10 +1177,8 @@ export class RelayTransportClient implements SessionTransport {
         return;
       }
     } catch {
-      path.close(); // peer backend unavailable: stay on the floor
-      if (!isCurrent()) return;
-      this.dataPath = undefined;
-      this.restartDataPath(socket, this.nextRetryDelay());
+      if (isCurrent()) this.restartDataPath(socket, this.nextRetryDelay());
+      else path.close();
     }
   }
 
@@ -1178,14 +1192,15 @@ export class RelayTransportClient implements SessionTransport {
 
   /** Schedule a single fresh establish attempt (new peerId - paths are single-use). */
   private restartDataPath(socket: RelaySocket, delayMs: number): void {
-    if (this.dataPathClosed) return;
+    if (this.dataPathClosed || this.socket !== socket) return;
     this.dataPathGeneration += 1;
+    const path = this.dataPath;
+    this.dataPath = undefined;
     if (this.dataPathTimer) clearTimeout(this.dataPathTimer);
+    path?.close();
+    if (this.dataPathClosed || this.socket !== socket) return;
     this.dataPathTimer = setTimeout(() => {
       this.dataPathTimer = undefined;
-      if (this.dataPathClosed) return;
-      this.dataPath?.close();
-      this.dataPath = undefined;
       void this.startDataPath(socket);
     }, delayMs);
   }
