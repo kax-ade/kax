@@ -1124,16 +1124,15 @@ fn bounded(value: &str) -> String {
 /// of the Anthropic API is overwhelmingly a bearer-token one. Verified on 2026-08-25 against the
 /// proxy this was developed on: `ANTHROPIC_AUTH_TOKEN` + `ANTHROPIC_BASE_URL` completes a turn.
 ///
-/// The other two are the vendors' documented defaults and are **weaker claims**, in the same way
-/// [`cadre_protocol::binding::endpoint_env`]'s Gemini entry is weaker than its Claude one:
+/// Codex and Antigravity select how to read credentials from the environment:
 ///
 /// - **Codex** reads the variable *its own `config.toml` names* in the selected provider's
 ///   `env_key`, and only falls back to `OPENAI_API_KEY` when the file names none. So the answer for
 ///   this vendor is not a constant, and [`ProvidersStore::token_env_name`] asks the file — a machine
 ///   whose `env_key = "MY_PROXY_KEY"` would otherwise store a profile that silently does nothing,
 ///   because CADRE would set a variable Codex is not looking at. (Raised by an independent review.)
-/// - **Gemini** reads `GEMINI_API_KEY` under API-key auth, and ignores it entirely when the CLI has
-///   a cached OAuth session — the same caveat, and for the same reason, as its base URL.
+/// - **Antigravity** reads `GEMINI_API_KEY` when Gemini API-key auth is selected. Supplying the
+///   key does not switch the auth method or guarantee that a custom base URL is used.
 #[must_use]
 fn default_token_env_name(vendor: Vendor) -> &'static str {
     match vendor {
