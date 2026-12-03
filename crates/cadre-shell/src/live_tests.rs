@@ -373,8 +373,10 @@ async fn a_real_shell_runs_a_command_gives_the_output_back_resizes_and_closes() 
         live.text()
     );
 
-    // A resize the child can observe: `mode con` on Windows and `stty size` elsewhere read the
-    // terminal's own geometry, which only changes if the resize reached the pty.
+    // A resize the child can observe: `process.stdout.rows/columns` via node on Windows
+    // (locale-independent, unlike `mode con` which localizes "Columns:" on non-English Windows)
+    // and `stty size` elsewhere read the terminal's own geometry, which only changes if the
+    // resize reached the pty.
     live.manager.handle(
         &ClientCommand::ShellResize(ShellResize {
             r#type: ShellResize::TYPE.to_string(),
@@ -388,7 +390,7 @@ async fn a_real_shell_runs_a_command_gives_the_output_back_resizes_and_closes() 
     live.send(
         &terminal_id,
         if cfg!(windows) {
-            "mode con"
+            r#"node -e "console.log('CADRE' + 'SIZE:' + process.stdout.rows + 'x' + process.stdout.columns)""#
         } else {
             "stty size"
         },
@@ -397,7 +399,7 @@ async fn a_real_shell_runs_a_command_gives_the_output_back_resizes_and_closes() 
         |screen| {
             let fresh = &screen[before.min(screen.len())..];
             if cfg!(windows) {
-                fresh.contains("Columns:") && fresh.contains("132")
+                fresh.contains("CADRESIZE:43x132")
             } else {
                 fresh.contains("43 132")
             }
