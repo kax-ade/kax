@@ -348,3 +348,92 @@ func TestExpiredKeysAreReclaimed(t *testing.T) {
 		t.Errorf("size %d after the window elapsed, want the expired keys reclaimed", size)
 	}
 }
+
+func TestFullLimiterEvictsOneWindowWithTheEarliestExpiry(t *testing.T) {
+	c := newClock()
+	limiter := NewLimiter(Policy{Max: 1, Window: time.Minute}, 3, c.now)
+	for _, key := range []string{"oldest", "next", "latest"} {
+		limiter.Take(key)
+		c.add(time.Second)
+	}
+	if limiter.Take("oldest").Allowed {
+		t.Fatal("the oldest window lost its count before eviction")
+	}
+	if !limiter.Take("new").Allowed || limiter.Size() != 3 {
+		t.Fatal("a fresh key should replace exactly one window at capacity")
+	}
+	for _, key := range []string{"next", "latest", "new"} {
+		if decision := limiter.Take(key); decision.Allowed {
+			t.Errorf("%q lost its existing window", key)
+		}
+	}
+	if !limiter.Take("oldest").Allowed {
+		t.Error("the oldest window should have been evicted")
+	}
+}
+
+func TestExpiredWindowsAreReclaimedInBoundedBatches(t *testing.T) {
+	c := newClock()
+	const capacity = expiryLimit + 2
+	limiter := NewLimiter(Policy{Max: 1, Window: time.Minute}, capacity, c.now)
+	for i := range capacity {
+		limiter.Take(strconv.Itoa(i))
+	}
+	c.add(time.Minute)
+	// This key expires behind the first batch. Its own request still starts a fresh window.
+	key := strconv.Itoa(capacity - 1)
+	if !limiter.Take(key).Allowed || limiter.Size() != 2 {
+		t.Fatal("the request should reset its own window and reclaim only the first batch")
+	}
+	if limiter.Take(key).Allowed || limiter.Size() != 1 {
+		t.Fatal("the next request should reclaim the final expired window and keep the new count")
+	}
+}
+
+func TestClockRollbackKeepsWindowsOrdered(t *testing.T) {
+	c := newClock()
+	limiter := NewLimiter(Policy{Max: 1, Window: time.Minute}, 3, c.now)
+	limiter.Take("first")
+	c.add(-time.Minute)
+	limiter.Take("second")
+	c.add(time.Minute)
+	if decision := limiter.Take("second"); decision.Allowed || decision.RetryAfter != time.Minute {
+		t.Fatalf("the second window should still have a minute left: %+v", decision)
+	}
+	c.add(time.Minute)
+	limiter.Take("new")
+	if size := limiter.Size(); size != 1 {
+		t.Fatalf("kept %d windows after both earlier keys expired, want 1", size)
+	}
+}
+
+func BenchmarkLimiterAtCapacity(b *testing.B) {
+	for _, operation := range []string{"cached", "admit", "expire"} {
+		b.Run(operation, func(b *testing.B) {
+			c := newClock()
+			limiter := NewLimiter(Policy{}, DefaultMaxKeys, c.now)
+			keys := make([]string, 2*DefaultMaxKeys)
+			for i := range keys {
+				keys[i] = strconv.Itoa(i)
+			}
+			for i := range DefaultMaxKeys {
+				limiter.Take(keys[i])
+			}
+			i := 0
+			for b.Loop() {
+				switch operation {
+				case "cached":
+					limiter.Take(keys[i%DefaultMaxKeys])
+				case "admit":
+					limiter.Take(keys[(i+DefaultMaxKeys)%len(keys)])
+				case "expire":
+					if i%DefaultMaxKeys == 0 {
+						c.add(DefaultWindow)
+					}
+					limiter.Take(keys[i%DefaultMaxKeys])
+				}
+				i++
+			}
+		})
+	}
+}
