@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -490,7 +492,7 @@ func TestAnAuthKeyResponseNeverCarriesItsVerifier(t *testing.T) {
 //
 // A `viewer` invite handed to the workspace owner must not demote them: that would be a role change
 // performed by whoever holds a bearer secret rather than by a manager calling the route allowed to
-// do it. The response still reports the *invite's* role, which is what the relay returns.
+// do it. The response reports the role the user holds after redemption.
 func TestConsumingAnInviteNeverRewritesAnExistingRole(t *testing.T) {
 	h := newOrgHarness(t, "org_invite_no_rewrite", orgHarnessOptions{})
 	dbtest.SeedWorkspaceInvite(t, h.dsn, "VIEWERCODE", "w1", "viewer", "u_owner",
@@ -501,12 +503,70 @@ func TestConsumingAnInviteNeverRewritesAnExistingRole(t *testing.T) {
 	if got.Code != http.StatusOK {
 		t.Fatalf("consuming the invite answered %d: %s", got.Code, got.Body.String())
 	}
+	if role := decodeJSON[workspaceInfoResponse](t, got).Role; role != "owner" {
+		t.Errorf("the redemption reports %q, want owner", role)
+	}
+	if events := h.events.taken(); len(events) != 0 {
+		t.Errorf("an unchanged membership emitted %v", events)
+	}
 	workspaces := decodeJSON[[]workspaceInfoResponse](t,
 		h.request(t, http.MethodGet, "/workspaces", h.token(t, "u_owner"), nil))
 	for _, workspace := range workspaces {
 		if workspace.WorkspaceID == "w1" && workspace.Role != "owner" {
 			t.Fatalf("the owner now holds %q in w1 -- a bearer secret demoted them", workspace.Role)
 		}
+	}
+}
+
+func TestConsumingAnInvitePublishesNewMembership(t *testing.T) {
+	h := newOrgHarness(t, "org_invite_events", orgHarnessOptions{})
+	dbtest.SeedDevice(t, h.dsn, "d_stranger", "u_stranger", "pk-stranger", "cli", "laptop", false)
+	dbtest.SeedWorkspaceInvite(t, h.dsn, "MEMBERCODE", "w1", "member", "u_owner", time.Now().Add(time.Hour), "")
+
+	got := h.request(t, http.MethodPost, "/invites/workspace/consume", h.token(t, "u_stranger"),
+		map[string]string{"code": "MEMBERCODE"})
+	if got.Code != http.StatusOK {
+		t.Fatalf("consuming the invite answered %d: %s", got.Code, got.Body.String())
+	}
+	want := []string{"share:m1:u_stranger:observer:pk-stranger", "org:member.changed:w1:u_stranger"}
+	if events := h.events.taken(); !slices.Equal(events, want) {
+		t.Errorf("the new membership emitted %v, want %v", events, want)
+	}
+}
+
+func TestConcurrentInvitesForOneMembershipPublishOnce(t *testing.T) {
+	h := newOrgHarness(t, "org_invites_concurrent", orgHarnessOptions{})
+	expires := time.Now().Add(time.Hour)
+	dbtest.SeedWorkspaceInvite(t, h.dsn, "MEMBERCODE", "w1", "member", "u_owner", expires, "")
+	dbtest.SeedWorkspaceInvite(t, h.dsn, "VIEWERCODE", "w1", "viewer", "u_owner", expires, "")
+	token := h.token(t, "u_stranger")
+
+	var responses [2]*httptest.ResponseRecorder
+	var requests sync.WaitGroup
+	start := make(chan struct{})
+	for i, code := range []string{"MEMBERCODE", "VIEWERCODE"} {
+		requests.Go(func() {
+			<-start
+			responses[i] = h.request(t, http.MethodPost, "/invites/workspace/consume", token,
+				map[string]string{"code": code})
+		})
+	}
+	close(start)
+	requests.Wait()
+
+	var roles [2]string
+	for i, response := range responses {
+		if response.Code != http.StatusOK {
+			t.Fatalf("redemption %d answered %d: %s", i, response.Code, response.Body.String())
+		}
+		roles[i] = decodeJSON[workspaceInfoResponse](t, response).Role
+	}
+	if roles[0] != roles[1] || (roles[0] != "member" && roles[0] != "viewer") {
+		t.Errorf("redemptions reported roles %v, want the same effective role", roles)
+	}
+	want := []string{"org:member.changed:w1:u_stranger"}
+	if events := h.events.taken(); !slices.Equal(events, want) {
+		t.Errorf("redemptions emitted %v, want %v", events, want)
 	}
 }
 

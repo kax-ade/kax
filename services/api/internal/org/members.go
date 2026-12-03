@@ -59,15 +59,24 @@ func (s *Session) UpsertWorkspaceMember(ctx context.Context, workspaceID, userID
 // changes performed by whoever holds a bearer secret rather than by a manager calling the route
 // that is allowed to do it.
 func (s *Session) AddWorkspaceMemberIfAbsent(ctx context.Context, workspaceID, userID string, role Role) (WorkspaceMember, error) {
-	member, err := scanMember(s.tx.QueryRowContext(ctx,
+	member, _, err := s.addWorkspaceMemberIfAbsent(ctx, workspaceID, userID, role)
+	return member, err
+}
+
+// The insert flag comes from the same statement as the upsert, including on concurrent redemptions.
+func (s *Session) addWorkspaceMemberIfAbsent(ctx context.Context, workspaceID, userID string, role Role) (WorkspaceMember, bool, error) {
+	var member WorkspaceMember
+	var inserted bool
+	err := s.tx.QueryRowContext(ctx,
 		`INSERT INTO public."WorkspaceMember" ("workspaceId", "userId", "role")
 		 VALUES ($1, $2, $3)
 		 ON CONFLICT ("workspaceId", "userId") DO UPDATE SET "userId" = EXCLUDED."userId"
-		 RETURNING `+memberColumns, workspaceID, userID, role))
+		 RETURNING `+memberColumns+`, (xmax = 0)`, workspaceID, userID, role).Scan(
+		&member.WorkspaceID, &member.UserID, &member.Role, &member.CreatedAt, &inserted)
 	if err != nil {
-		return WorkspaceMember{}, fmt.Errorf("org: adding a workspace member: %w", err)
+		return WorkspaceMember{}, false, fmt.Errorf("org: adding a workspace member: %w", err)
 	}
-	return member, nil
+	return member, inserted, nil
 }
 
 // RemoveWorkspaceMember removes a membership **and** every project-member row the user holds in
