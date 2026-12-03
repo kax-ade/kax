@@ -100,7 +100,7 @@ function providerSwitchesChanged(
 function providerSwitchedOff(roster: readonly { manifest: { id: string }; enabled: boolean }[]): boolean {
   return roster.some((plugin) => !plugin.enabled && isBuiltinProviderPlugin(plugin.manifest.id));
 }
-import { MultiMachineTransport, RelayCredentialRefusedError, RelayTransportClient, TransportClient, attributeMachineRecords, createBrowserPeer } from "@cadre/transport/client";
+import { MultiMachineTransport, RelayCredentialRefusedError, RelayCredentials, RelayTransportClient, TransportClient, attributeMachineRecords, createBrowserPeer, relayAuthenticate } from "@cadre/transport/client";
 import {
   localHello,
   resolveLoopbackToken,
@@ -181,6 +181,7 @@ import {
 } from "../relay/org.js";
 import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess, renameMachine as renameRelayMachine } from "../relay/permissions.js";
+import { reachable } from "../relay/errors.js";
 import { machineRosterIsStale } from "../relay/registry.js";
 import { effortForMessage } from "../components/effort.js";
 import type { DraftLocationReceipt } from "./draftLocations.js";
@@ -1303,6 +1304,8 @@ export interface Controller {
   /** Embedded replay-only controllers can omit indexed history. */
   readSessionRounds?(sessionId: string, roundId?: string, cursor?: string, fastOpen?: boolean): Promise<SessionRoundsResultMsg>;
   readOpeningRounds?(sessionId: string): Promise<SessionRoundsResultMsg>;
+  /** Non-destructive read of an already-resolved click-time prefetched round page, if any. */
+  peekSessionRounds?(sessionId: string, cursor: string): SessionRoundsResultMsg | undefined;
   /**
    * Read one window of a background shell's output — the file Claude appends to while a `Bash`
    * call runs in the background (`docs/superpowers/specs/2026-09-07-claude-shells-design.md`).
@@ -1437,6 +1440,12 @@ export interface Controller {
    * Optional for {@link dispose}'s reason, and a no-op when no cache was supplied.
    */
   forgetRelayCache?(serverId: string): Promise<void>;
+  /**
+   * Shared relay bearer-token cache for `server` so `RelayRegistry`, `fetchOrgTree`, and
+   * `MultiMachineTransport` coalesce onto one `/auth/challenge` + `/auth/verify` handshake instead
+   * of running three redundant auth sequences on cold relay load.
+   */
+  relayCredentialsFor?(server: RelayUser & { serverId: string }): RelayCredentials;
 }
 
 /**
@@ -2768,6 +2777,161 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     void runReconnect();
   }
 
+  function sendSessionRounds(
+    sessionId: string,
+    roundId?: string,
+    cursor?: string,
+    fastOpen?: boolean,
+  ): Promise<SessionRoundsResultMsg> {
+    return askVcs<SessionRoundsResultMsg>(sessionId, `session.rounds ${sessionId}`,
+      (requestId, machineId) => ({ type: "session.rounds", requestId, machineId, sessionId,
+        ...(roundId === undefined ? {} : { roundId }), ...(cursor === undefined ? {} : { cursor }) }), pendingRounds,
+      fastOpen && roundId === undefined ? Math.min(4_000, fsTimeoutMs) : fsTimeoutMs).then((result) => {
+        if (result.sessionId !== sessionId || result.roundId !== roundId) throw new Error("round history reply names a different session or round");
+        return result;
+      });
+  }
+
+  function isCanonicalOpeningReply(result: SessionRoundsResultMsg): boolean {
+    return result.error === undefined && result.rounds.length > 0 && result.rounds.every((round) =>
+      !round.id.startsWith("opening:") && typeof round.revision === "string" && round.revision.length > 0);
+  }
+
+  /**
+   * Short-lived opening round reads started at click time (`openSession`) so the wire round-trip
+   * overlaps with VS Code workbench tab opening and `SessionPanel` mounting instead of waiting
+   * until `useRoundHistory`'s passive effect runs. Keyed by `(contextId, sessionId, cursor)`.
+   */
+  const PREFETCH_ROUNDS_TTL_MS = 5_000;
+  const prefetchedRounds = new Map<string, {
+    promise: Promise<SessionRoundsResultMsg>;
+    resolved?: SessionRoundsResultMsg;
+    at: number;
+    machineId: string;
+  }>();
+  const prefetchTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Monotonic per-open token so a late reply from a closed tab cannot cancel a reopened tab. */
+  let prefetchAttemptSeq = 0;
+  const prefetchAttempts = new Map<string, number>();
+  /** Tracks sessions whose canonical `recent:` read was already claimed by the mounted panel. */
+  const canonicalPrefetchClaimed = new Set<string>();
+
+  function cancelCanonicalPrefetchTimer(timerKey: string): void {
+    const timer = prefetchTimers.get(timerKey);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      prefetchTimers.delete(timerKey);
+    }
+  }
+
+  function startRoundPrefetch(
+    contextId: string,
+    sessionId: string,
+    machineId: string,
+    cursor: string,
+  ): Promise<SessionRoundsResultMsg> {
+    const key = `${contextId}\u0000${sessionId}\u0000${cursor}`;
+    const existing = prefetchedRounds.get(key);
+    if (existing !== undefined && performance.now() - existing.at < PREFETCH_ROUNDS_TTL_MS) {
+      return existing.promise;
+    }
+    const entry: {
+      promise: Promise<SessionRoundsResultMsg>;
+      resolved?: SessionRoundsResultMsg;
+      at: number;
+      machineId: string;
+    } = {
+      promise: undefined as unknown as Promise<SessionRoundsResultMsg>,
+      at: performance.now(),
+      machineId,
+    };
+    const promise = sendSessionRounds(sessionId, undefined, cursor, true).then((result) => {
+      entry.resolved = result;
+      return result;
+    });
+    entry.promise = promise;
+    // Avoid unhandled rejection if the user switches away before SessionPanel consumes it.
+    promise.catch(() => {
+      if (prefetchedRounds.get(key) === entry) prefetchedRounds.delete(key);
+    });
+    prefetchedRounds.set(key, entry);
+    if (prefetchedRounds.size > 16) prefetchedRounds.delete(prefetchedRounds.keys().next().value!);
+    return promise;
+  }
+
+  function prefetchOpeningRounds(sessionId: string): void {
+    if (disposed || attachCounts.has(sessionId)) return;
+    const state = store.getState();
+    if (state.connection !== "connected") return;
+    const session = state.sessions.get(sessionId);
+    if (session === undefined) return;
+    const contextId = state.active.contextId;
+    const cacheKey = `${contextId}\u0000${sessionId}\u0000${session.machineId}`;
+    const hasCachedView = transcriptViews.get(cacheKey)?.view.rounds !== undefined;
+    const timerKey = `${contextId}\u0000${sessionId}`;
+    const attemptId = ++prefetchAttemptSeq;
+    prefetchAttempts.set(timerKey, attemptId);
+    cancelCanonicalPrefetchTimer(timerKey);
+    canonicalPrefetchClaimed.delete(timerKey);
+    if (!hasCachedView && (session.vendor === "codex" || session.vendor === "claude")) {
+      const kickCanonical = () => {
+        if (prefetchAttempts.get(timerKey) !== attemptId) return;
+        cancelCanonicalPrefetchTimer(timerKey);
+        if (disposed || canonicalPrefetchClaimed.has(timerKey)) return;
+        if (store.getState().active.contextId !== contextId) return;
+        if (store.getState().activeSessionId !== sessionId) return;
+        void startRoundPrefetch(contextId, sessionId, session.machineId, "recent:");
+      };
+      prefetchTimers.set(timerKey, setTimeout(kickCanonical, 100));
+      void startRoundPrefetch(contextId, sessionId, session.machineId, "recent:opening")
+        .then(
+          (result) => {
+            if (prefetchAttempts.get(timerKey) !== attemptId) return;
+            if (isCanonicalOpeningReply(result)) {
+              // Short or warm-cached sessions already returned canonical rounds on the first RPC.
+              cancelCanonicalPrefetchTimer(timerKey);
+              canonicalPrefetchClaimed.add(timerKey);
+              return;
+            }
+            kickCanonical();
+          },
+          () => {
+            kickCanonical();
+          },
+        );
+    } else {
+      void startRoundPrefetch(contextId, sessionId, session.machineId, "recent:");
+    }
+  }
+
+  function clearPrefetchedRoundsForSession(sessionId: string): void {
+    const prefix = `\u0000${sessionId}\u0000`;
+    for (const key of [...prefetchedRounds.keys()]) {
+      if (key.includes(prefix)) prefetchedRounds.delete(key);
+    }
+    const suffix = `\u0000${sessionId}`;
+    for (const [key, timer] of [...prefetchTimers]) {
+      if (key.endsWith(suffix)) {
+        clearTimeout(timer);
+        prefetchTimers.delete(key);
+      }
+    }
+    for (const key of [...prefetchAttempts.keys()]) {
+      if (key.endsWith(suffix)) prefetchAttempts.delete(key);
+    }
+    for (const key of [...canonicalPrefetchClaimed]) {
+      if (key.endsWith(suffix)) canonicalPrefetchClaimed.delete(key);
+    }
+  }
+
+  function clearAllPrefetchedRounds(): void {
+    prefetchedRounds.clear();
+    for (const timer of prefetchTimers.values()) clearTimeout(timer);
+    prefetchTimers.clear();
+    prefetchAttempts.clear();
+    canonicalPrefetchClaimed.clear();
+  }
+
   function openSession(sessionId: string) {
     /**
      * A draft tab is not a session, and must not be treated as one.
@@ -2795,6 +2959,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // per open tab. A first open still sends 0, because that is what `resumeSeq` returns when
     // there is no transcript yet.
     attachOnce(sessionId);
+    prefetchOpeningRounds(sessionId);
   }
 
   /**
@@ -3293,6 +3458,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /**
+   * Per-server shared `RelayCredentials` so `RelayRegistry`, `fetchOrgTree`, and
+   * `MultiMachineTransport` share one bearer token and singleflight auth handshake.
+   * Keyed by `serverId` (never embedding `secretKey` in the map key) and replaced whenever
+   * `relayUrl` or `publicKey` changes.
+   */
+  const sharedRelayCreds = new Map<string, { relayUrl: string; publicKey: string; credentials: RelayCredentials }>();
+  function relayCredentialsFor(server: RelayUser & { serverId: string }): RelayCredentials {
+    const existing = sharedRelayCreds.get(server.serverId);
+    if (existing && existing.relayUrl === server.relayUrl && existing.publicKey === server.publicKey) {
+      return existing.credentials;
+    }
+    const credentials = new RelayCredentials(
+      () => relayAuthenticate(server.relayUrl, server.publicKey, server.secretKey, reachable(fetchImpl)),
+    );
+    sharedRelayCreds.set(server.serverId, {
+      relayUrl: server.relayUrl,
+      publicKey: server.publicKey,
+      credentials,
+    });
+    return credentials;
+  }
+
+  /**
    * The request stamp that orders `GET /org` answers per relay. See {@link refreshOrgTree}, and
    * `machineAccessSeq` for the same rule on the fetch beside it.
    */
@@ -3362,7 +3550,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // Read before the fetch lands, so what is compared below is the tree this refresh replaces
       // rather than one a concurrent refresh may have written in the meantime.
       const before = store.getState().contexts.get(server.serverId)?.org;
-      const tree = await fetchOrgTree(server, fetchImpl);
+      const tree = await fetchOrgTree(server, fetchImpl, relayCredentialsFor(server));
       // Superseded: a newer refresh of this relay is in flight or has already landed, and it owns
       // the tree, the retry and the notice. `finally` still runs, so the access badge is refreshed
       // either way - it is per-caller and has an ordering rule of its own.
@@ -5150,6 +5338,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         entry.reject(new Error(reason));
       }
     }
+    for (const [key, held] of [...prefetchedRounds]) {
+      if (held.machineId === machineId) prefetchedRounds.delete(key);
+    }
     for (const [requestId, held] of [...pendingFirstMessages]) {
       if (held.machineId === machineId) pendingFirstMessages.delete(requestId);
     }
@@ -5177,6 +5368,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * plainly that the connection went, so a caller can tell it from a refusal and ask again.
    */
   function failPendingForConnection(reason: string): void {
+    clearAllPrefetchedRounds();
     const reads: Map<string, Omit<Pending<never>, "resolve">>[] = [
       pendingContext,
       pendingHistory,
@@ -5487,7 +5679,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       settleHistory(event);
     }
     if (event.type === "session.rounds.result") {
-      if (pendingRounds.get(event.requestId)?.machineId === event.machineId) settleVcs(pendingRounds, event);
+      if (pendingRounds.get(event.requestId)?.machineId === event.machineId) {
+        settleVcs(pendingRounds, event);
+        if (pendingRounds.size === 0 && historyQueue.length > 0) scheduleHistory();
+      }
     }
     if (event.type === "session.rewind.result") {
       const entry = pendingRewinds.get(event.requestId);
@@ -6593,6 +6788,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const pool = new MultiMachineTransport({
         relayUrl: server.relayUrl,
         identity: { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
+        credentials: relayCredentialsFor(server),
         clientHello: { userId: server.userId, name: server.displayName },
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
@@ -6992,8 +7188,34 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }, historyPrefetchDelayMs);
   }
 
+  const HISTORY_ROUND_YIELD_MAX_MS = 1_500;
+  let historyDeferredSince: number | undefined;
+
   async function pumpHistory(): Promise<void> {
     if (historyPumping || disposed) return;
+    // Yield to active round-index / opening-preview reads on the same machine so background 1 MiB
+    // history pages do not compete with cold-open first paint on bandwidth, daemon worker threads,
+    // or JSON parsing — bounded so overlapping round reads cannot starve the history queue.
+    const nextSessionId = historyQueue[0];
+    if (nextSessionId !== undefined && pendingRounds.size > 0) {
+      const nextMachineId = store.getState().sessions.get(nextSessionId)?.machineId;
+      let competingRoundRead = false;
+      for (const pending of pendingRounds.values()) {
+        if (nextMachineId === undefined || pending.machineId === nextMachineId) {
+          competingRoundRead = true;
+          break;
+        }
+      }
+      if (competingRoundRead) {
+        const now = performance.now();
+        historyDeferredSince ??= now;
+        if (now - historyDeferredSince < HISTORY_ROUND_YIELD_MAX_MS) {
+          scheduleHistory();
+          return;
+        }
+      }
+    }
+    historyDeferredSince = undefined;
     const sessionId = historyQueue.shift();
     if (sessionId === undefined) return;
     if (!historyWanted(sessionId)) {
@@ -7071,6 +7293,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     replyCommands,
     disconnect: disconnectEngine,
     async forgetRelayCache(serverId) {
+      sharedRelayCreds.delete(serverId);
       await snapshots?.clear(serverId);
     },
     switchContext,
@@ -7243,6 +7466,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         return;
       }
       attachCounts.delete(sessionId);
+      clearPrefetchedRoundsForSession(sessionId);
       // Drain the final burst and start the saved preview write before releasing its source arrays.
       flushSessionEvents();
       const contextId = attachContexts.get(sessionId) ?? store.getState().active.contextId;
@@ -8324,14 +8548,30 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     readOpeningRounds(sessionId) {
       return controller.readSessionRounds!(sessionId, undefined, "recent:opening", true);
     },
+    peekSessionRounds(sessionId, cursor) {
+      const key = `${store.getState().active.contextId}\u0000${sessionId}\u0000${cursor}`;
+      const prefetched = prefetchedRounds.get(key);
+      if (prefetched === undefined || performance.now() - prefetched.at >= PREFETCH_ROUNDS_TTL_MS) {
+        return undefined;
+      }
+      return prefetched.resolved;
+    },
     readSessionRounds(sessionId, roundId, cursor, fastOpen) {
-      return askVcs<SessionRoundsResultMsg>(sessionId, `session.rounds ${sessionId}`,
-        (requestId, machineId) => ({ type: "session.rounds", requestId, machineId, sessionId,
-          ...(roundId === undefined ? {} : { roundId }), ...(cursor === undefined ? {} : { cursor }) }), pendingRounds,
-        fastOpen && roundId === undefined ? Math.min(4_000, fsTimeoutMs) : fsTimeoutMs).then((result) => {
-            if (result.sessionId !== sessionId || result.roundId !== roundId) throw new Error("round history reply names a different session or round");
-            return result;
-          });
+      if (roundId === undefined && cursor !== undefined) {
+        const contextId = store.getState().active.contextId;
+        if (cursor === "recent:") {
+          const timerKey = `${contextId}\u0000${sessionId}`;
+          cancelCanonicalPrefetchTimer(timerKey);
+          canonicalPrefetchClaimed.add(timerKey);
+        }
+        const key = `${contextId}\u0000${sessionId}\u0000${cursor}`;
+        const prefetched = prefetchedRounds.get(key);
+        if (prefetched !== undefined) {
+          prefetchedRounds.delete(key);
+          if (performance.now() - prefetched.at < PREFETCH_ROUNDS_TTL_MS) return prefetched.promise;
+        }
+      }
+      return sendSessionRounds(sessionId, roundId, cursor, fastOpen);
     },
     readSessionHistory(sessionId, before, maxBytes) {
       return askVcs<SessionHistoryResultMsg>(
@@ -8471,7 +8711,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       await deleteRelayCheckout(server, checkoutId, fetchImpl);
       await refreshOrgTree();
     },
+    relayCredentialsFor,
     dispose() {
+      sharedRelayCreds.clear();
       replyCommands.dispose();
       // `disposed` first: an in-flight dial can still resolve after this returns, and without the
       // flag its `connectSucceeded` would repopulate `lastConnect` and start the redial loop again
@@ -8498,6 +8740,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         entry.reject(new Error("round history controller disposed"));
       }
       pendingRounds.clear();
+      clearAllPrefetchedRounds();
       disposeFanoutReconciler();
       // The cache writers are the last timers left. Cleared rather than left to fire: they read the
       // store on the way out, and a write scheduled by a controller nobody is using would record

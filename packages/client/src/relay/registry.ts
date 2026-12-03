@@ -1,6 +1,6 @@
 import { signDetached } from "@cadre/crypto";
 import { MachineInfo, RegistryEvent, type MachineInfo as MachineInfoData, type RegistryEvent as RegistryEventData } from "@cadre/protocol";
-import { RelayCredentialRefusedError, createRelayWsSocket, relayChallengeNonce, relayVerifyFailure } from "@cadre/transport/client";
+import { RelayCredentialRefusedError, type RelayCredentials, createRelayWsSocket, relayChallengeNonce, relayVerifyFailure } from "@cadre/transport/client";
 import type { RelayIdentity, RelaySocket, RelaySocketFactory } from "@cadre/transport/client";
 import type { RelayReachability } from "../store/context.js";
 
@@ -31,6 +31,8 @@ export interface RelayRegistryOptions {
    */
   onRefused?(error: RelayCredentialRefusedError): void;
   fetchImpl?: typeof fetch;
+  /** Shared token cache across registry, org tree, and machine transport. */
+  credentials?: RelayCredentials;
   /**
    * Test seam. Default: {@link createRelayWsSocket}, the relay's raw-WebSocket protocol.
    *
@@ -192,6 +194,7 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
   }));
 
   async function authenticate(): Promise<string> {
+    if (options.credentials) return options.credentials.get();
     const challengeRes = await fetchImpl(`${options.relayUrl}/auth/challenge`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -223,6 +226,7 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
     const res = await fetchImpl(`${options.relayUrl}/machines`, {
       headers: { authorization: `Bearer ${token}` },
     });
+    if (res.status === 401) options.credentials?.invalidate(token);
     if (!res.ok) throw new Error(`relay machine list failed: ${res.status}`);
     return ((await res.json()) as unknown[]).flatMap((raw) => {
       const parsed = MachineInfo.safeParse(raw);
@@ -293,7 +297,11 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       return authenticate();
     };
     const factory = options.socketFactory
-      ?? ((url, mint) => createRelayWsSocket({ relayUrl: url, getToken: mint }));
+      ?? ((url, mint) => createRelayWsSocket({
+        relayUrl: url,
+        getToken: mint,
+        onUnauthorized: (rejected) => options.credentials?.invalidate(rejected),
+      }));
     socket = factory(options.relayUrl, getToken);
     socket.on("registry", (raw: unknown) => {
       const parsed = RegistryEvent.safeParse(raw);

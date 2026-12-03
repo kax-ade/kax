@@ -455,6 +455,16 @@ impl SqliteConversationStore {
                     }
                 }
                 let db = Connection::open(&path)?;
+                // WAL + synchronous=NORMAL is SQLite's crash-safe fast write configuration: cold
+                // boot writes hundreds of mirror_entry / mirror_title cache rows, and default
+                // DELETE journal + FULL sync turns each row into multiple fsyncs.
+                if path != Path::new(":memory:") {
+                    db.execute_batch(
+                        "PRAGMA journal_mode = WAL;
+                         PRAGMA synchronous = NORMAL;
+                         PRAGMA busy_timeout = 5000;",
+                    )?;
+                }
                 // SQLite creates the file `0o644`, and it holds binding and conversation rows (#755).
                 // Best-effort: the daemon's start-time hardening covers a file this misses.
                 #[cfg(unix)]
@@ -1283,40 +1293,40 @@ impl crate::mirror_title::MirrorTitleStore for SqliteConversationStore {
     ) -> Result<(), crate::mirror_title::MirrorTitleStoreError> {
         let record = record.clone();
         self.with_db(move |db| {
-            // UPSERT rather than the whole-table replace `session_meta` uses: this is written once
-            // per derivation, and a cold boot deriving several hundred titles would otherwise rewrite
-            // the entire table once per title.
-            db.execute(
-                "INSERT INTO mirror_title (session_id, title, size, updated_at, cwd)
-                 VALUES (?, ?, ?, ?, ?)
-                 ON CONFLICT(session_id) DO UPDATE SET title = excluded.title,
-                     size = excluded.size, updated_at = excluded.updated_at, cwd = excluded.cwd",
-                params![
-                    record.session_id,
-                    record.title,
-                    i64::try_from(record.size).unwrap_or(i64::MAX),
-                    record.updated_at,
-                    record.cwd
-                ],
-            )?;
-            // Pruned here rather than on a timer, because this is the only thing that grows the
-            // table. Oldest-written first, and `updated_at` really is the whole key: the `rowid`
-            // beside it breaks ties **arbitrarily rather than by recency**, because `ON CONFLICT DO
-            // UPDATE` keeps a row's original rowid, so a re-derived old row sorts under a
-            // never-touched newer one written in the same millisecond. That is left as it is on
-            // purpose — unlike `session_meta`, nothing here is an eviction queue whose order a
-            // restart must reproduce, and the whole cost of evicting the wrong row is one
-            // re-derivation on the next sweep, never a name somebody typed. The tie-break is there to
-            // make the statement deterministic, not to rank. (Raised by an independent review.)
-            // Kept as one statement so the common case (under cap) is a cheap no-op.
-            db.execute(
-                "DELETE FROM mirror_title WHERE session_id IN (
-                     SELECT session_id FROM mirror_title
-                     ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?
-                 )",
-                params![i64::try_from(cap).unwrap_or(i64::MAX)],
-            )?;
-            Ok(())
+            let cap_i64 = i64::try_from(cap).unwrap_or(i64::MAX);
+            in_transaction(db, |db| {
+                // UPSERT rather than the whole-table replace `session_meta` uses: this is written once
+                // per derivation, and a cold boot deriving several hundred titles would otherwise rewrite
+                // the entire table once per title.
+                db.execute(
+                    "INSERT INTO mirror_title (session_id, title, size, updated_at, cwd)
+                     VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT(session_id) DO UPDATE SET title = excluded.title,
+                         size = excluded.size, updated_at = excluded.updated_at, cwd = excluded.cwd",
+                    params![
+                        record.session_id,
+                        record.title,
+                        i64::try_from(record.size).unwrap_or(i64::MAX),
+                        record.updated_at,
+                        record.cwd
+                    ],
+                )?;
+                // Only run the full-table sort prune when the row count actually exceeds `cap`.
+                // Under cap (almost every write), `SELECT COUNT(*)` avoids sorting the whole table
+                // and allocating a temp B-tree on every insert.
+                let count: i64 =
+                    db.query_row("SELECT COUNT(*) FROM mirror_title", [], |row| row.get(0))?;
+                if count > cap_i64 {
+                    db.execute(
+                        "DELETE FROM mirror_title WHERE session_id IN (
+                             SELECT session_id FROM mirror_title
+                             ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?
+                         )",
+                        params![cap_i64],
+                    )?;
+                }
+                Ok(())
+            })
         })
         .await
         .map_err(|err| crate::mirror_title::MirrorTitleStoreError::Store(err.to_string()))
@@ -1413,47 +1423,51 @@ impl crate::mirror_entry::MirrorEntryStore for SqliteConversationStore {
     ) -> Result<(), crate::mirror_entry::MirrorEntryStoreError> {
         let record = record.clone();
         self.with_db(move |db| {
-            db.execute(
-                "INSERT INTO mirror_entry (path, vendor, session_id, resume_id, cwd, size,
-                     modified_ms, updated_at, parent_session_id, parent_tool_call_id, rules,
-                     spawn_source, spawn_source_detail, subagent_path)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(path) DO UPDATE SET vendor = excluded.vendor,
-                     session_id = excluded.session_id, resume_id = excluded.resume_id,
-                     cwd = excluded.cwd, size = excluded.size,
-                     modified_ms = excluded.modified_ms, updated_at = excluded.updated_at,
-                     parent_session_id = excluded.parent_session_id,
-                     parent_tool_call_id = excluded.parent_tool_call_id, rules = excluded.rules,
-                     spawn_source = excluded.spawn_source,
-                     spawn_source_detail = excluded.spawn_source_detail, subagent_path = excluded.subagent_path",
-                params![
-                    record.path,
-                    record.vendor,
-                    record.session_id,
-                    record.resume_id,
-                    record.cwd,
-                    i64::try_from(record.size).unwrap_or(i64::MAX),
-                    record.modified_ms,
-                    record.updated_at,
-                    record.parent_session_id,
-                    record.parent_tool_call_id,
-                    record.rules.map(i64::from),
-                    record.spawn_source,
-                    record.spawn_source_detail,
-                    record.subagent_path
-                ],
-            )?;
-            // Pruned on write for `mirror_title::put`'s reason, and with the same deliberate
-            // arbitrariness in the tie-break: evicting the wrong row costs one re-read of one file,
-            // never anything a person chose.
-            db.execute(
-                "DELETE FROM mirror_entry WHERE path IN (
-                     SELECT path FROM mirror_entry
-                     ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?
-                 )",
-                params![i64::try_from(cap).unwrap_or(i64::MAX)],
-            )?;
-            Ok(())
+            let cap_i64 = i64::try_from(cap).unwrap_or(i64::MAX);
+            in_transaction(db, |db| {
+                db.execute(
+                    "INSERT INTO mirror_entry (path, vendor, session_id, resume_id, cwd, size,
+                         modified_ms, updated_at, parent_session_id, parent_tool_call_id, rules,
+                         spawn_source, spawn_source_detail, subagent_path)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT(path) DO UPDATE SET vendor = excluded.vendor,
+                         session_id = excluded.session_id, resume_id = excluded.resume_id,
+                         cwd = excluded.cwd, size = excluded.size,
+                         modified_ms = excluded.modified_ms, updated_at = excluded.updated_at,
+                         parent_session_id = excluded.parent_session_id,
+                         parent_tool_call_id = excluded.parent_tool_call_id, rules = excluded.rules,
+                         spawn_source = excluded.spawn_source,
+                         spawn_source_detail = excluded.spawn_source_detail, subagent_path = excluded.subagent_path",
+                    params![
+                        record.path,
+                        record.vendor,
+                        record.session_id,
+                        record.resume_id,
+                        record.cwd,
+                        i64::try_from(record.size).unwrap_or(i64::MAX),
+                        record.modified_ms,
+                        record.updated_at,
+                        record.parent_session_id,
+                        record.parent_tool_call_id,
+                        record.rules.map(i64::from),
+                        record.spawn_source,
+                        record.spawn_source_detail,
+                        record.subagent_path
+                    ],
+                )?;
+                let count: i64 =
+                    db.query_row("SELECT COUNT(*) FROM mirror_entry", [], |row| row.get(0))?;
+                if count > cap_i64 {
+                    db.execute(
+                        "DELETE FROM mirror_entry WHERE path IN (
+                             SELECT path FROM mirror_entry
+                             ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?
+                         )",
+                        params![cap_i64],
+                    )?;
+                }
+                Ok(())
+            })
         })
         .await
         .map_err(|err| crate::mirror_entry::MirrorEntryStoreError::Store(err.to_string()))

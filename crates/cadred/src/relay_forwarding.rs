@@ -708,7 +708,11 @@ async fn round_history_uses_the_owner_and_shares_of_the_receiving_binding() {
             &caller,
         )
         .await;
-        let Ok(cadre_protocol::generated::DaemonEvent::SessionRoundsResult(reply)) = rx.try_recv()
+        let Some(cadre_protocol::generated::DaemonEvent::SessionRoundsResult(reply)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .ok()
+                .flatten()
         else {
             panic!("expected a targeted round reply for {user} on {binding}");
         };

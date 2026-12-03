@@ -507,4 +507,72 @@ describe("round history loading", () => {
     expect(hook.current?.events).toEqual([]);
     expect(hook.current?.loaded.size).toBe(0);
   });
+
+  it("uses bounded opening previews for Claude sessions before the canonical index settles", async () => {
+    const { controller, rounds, read } = harness(4);
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s", change: "created",
+      summary: { sessionId: "s", machineId: "local", vendor: "claude", cwd: "/repo",
+        name: "claude chat", status: "running", startedAt: ts, lastSeq: 0, state: "alive" } });
+    controller.readOpeningRounds = vi.fn(async () =>
+      result([{ ...rounds[3]!, id: "opening:3:s" }]));
+    let finish!: (page: SessionRoundsResultMsg) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []), {
+      wrapper: ({ children }: { children: ReactNode }) => createElement(AppProvider, { value: { controller, store }, children }),
+    });
+    await waitFor(() => expect(hook.current?.cached).toBe(true));
+    expect(hook.current?.rounds.map(({ key }) => key)).toEqual(["opening:3:s"]);
+    await act(async () => finish(result(rounds)));
+    expect(hook.current?.cached).toBe(false);
+    expect(hook.current?.rounds).toHaveLength(4);
+  });
+
+  it("accepts a canonical opening reply directly without firing a redundant recent: read", async () => {
+    const { controller, rounds, read } = harness(4);
+    const canonicalRounds = rounds.map((r, i) => ({ ...r, revision: `rev-${i}` }));
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s", change: "created",
+      summary: { sessionId: "s", machineId: "local", vendor: "claude", cwd: "/repo",
+        name: "short chat", status: "running", startedAt: ts, lastSeq: 0, state: "alive" } });
+    const openingPage = result(canonicalRounds);
+    controller.readOpeningRounds = vi.fn(async () => openingPage);
+    controller.peekSessionRounds = vi.fn((_id: string, cursor: string) =>
+      cursor === "recent:opening" ? openingPage : undefined);
+
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []), {
+      wrapper: ({ children }: { children: ReactNode }) => createElement(AppProvider, { value: { controller, store }, children }),
+    });
+    // Seeded synchronously on the very first render via peekSessionRounds.
+    expect(hook.current?.initialLoading).toBe(false);
+    expect(hook.current?.cached).toBe(false);
+    expect(hook.current?.rounds).toHaveLength(4);
+
+    await act(async () => { await new Promise((r) => setTimeout(r, 150)); });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("does not trigger a redundant 500ms index refetch when attach replay matches the loaded index, but refreshes on new live messages", async () => {
+    const { controller, read } = harness(2);
+    const { result: hook, rerender } = renderHook(
+      ({ live }) => useRoundHistory("s", controller, live),
+      { initialProps: { live: [] as SessionEventMsg[] } },
+    );
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(2));
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // Attach replay arrives with the exact same final answer already in the canonical index.
+    rerender({ live: [event(1, "assistant_text", "answer 1")] });
+    await act(async () => { await new Promise((r) => setTimeout(r, 650)); });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // A genuinely new live prompt after the index watermark MUST still trigger a refresh.
+    rerender({
+      live: [
+        event(1, "assistant_text", "answer 1"),
+        { ...event(2, "user_message", "brand new prompt"), ts: "2026-10-01T10:00:05.000Z" },
+      ],
+    });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2), { timeout: 1_500 });
+  });
 });

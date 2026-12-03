@@ -159,6 +159,11 @@ struct BindingProjectRoles {
     shares: HashMap<String, ShareRole>,
 }
 
+/// Bound concurrent read-only project/worktree commands spawned off the relay forwarder's frame
+/// loop (`worktree.list`, `project.inspect`). Keeps a burst of `git worktree list` subprocesses
+/// from head-of-line blocking `session.list`, `project.list`, or `session.rounds` over relay.
+const RELAY_PROJECT_READ_CONCURRENCY: usize = 16;
+
 /// Answers the nine project/worktree commands for one relay binding, and passes the rest down.
 pub struct RelayProjectHost {
     inner: Arc<dyn ForwarderHost>,
@@ -187,6 +192,8 @@ pub struct RelayProjectHost {
     /// Where a folder added over this binding is recorded as this binding's (#203 SD). `None`
     /// records nothing, which leaves every folder to `crate::attribution`'s rule 2.
     owners: Option<Arc<crate::attribution::ProjectOwners>>,
+    /// Caps spawned read-only `worktree.list` / `project.inspect` tasks.
+    read_permits: Arc<tokio::sync::Semaphore>,
 }
 
 impl std::fmt::Debug for RelayProjectHost {
@@ -246,6 +253,7 @@ impl RelayProjectHost {
             handler,
             generation: std::sync::atomic::AtomicU64::new(0),
             owners: None,
+            read_permits: Arc::new(tokio::sync::Semaphore::new(RELAY_PROJECT_READ_CONCURRENCY)),
         }
     }
 
@@ -455,7 +463,7 @@ impl ForwarderHost for RelayProjectHost {
         caller: &'a Caller,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if let ClientCommand::ProjectInspectCmd(cmd) = &command {
+            if let ClientCommand::ProjectInspectCmd(cmd) = command {
                 if self.role_for(caller) != Some(Role::Owner) {
                     caller.reply(vcs_error(
                         "Only the machine owner can inspect unregistered folders.",
@@ -464,7 +472,15 @@ impl ForwarderHost for RelayProjectHost {
                     ));
                     return;
                 }
-                caller.reply(crate::game_inspect::answer(&self.projects, cmd).await);
+                let Ok(permit) = Arc::clone(&self.read_permits).acquire_owned().await else {
+                    return;
+                };
+                let projects = Arc::clone(&self.projects);
+                let caller = caller.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    caller.reply(crate::game_inspect::answer(&projects, &cmd).await);
+                });
                 return;
             }
             let Some(project_command) = project_command(&command) else {
@@ -506,6 +522,18 @@ impl ForwarderHost for RelayProjectHost {
                      collaborator or owner role"
                 };
                 caller.reply(vcs_error(message, command_request_id(&command), &self.now));
+                return;
+            }
+            if matches!(project_command, ProjectCommand::WorktreeList { .. }) {
+                let Ok(permit) = Arc::clone(&self.read_permits).acquire_owned().await else {
+                    return;
+                };
+                let projects = Arc::clone(&self.projects);
+                let reply = self.reply_for(caller);
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    projects.handle(project_command, &reply).await;
+                });
                 return;
             }
             let changes = OwnerChanges::before(&self.projects, &project_command);
@@ -817,6 +845,12 @@ mod tests {
         );
         let owner = Arc::new(Wire::default());
         host.handle(command(), &owner.caller("u-owner")).await;
+        // `project.inspect` is spawned off the forwarder's frame loop so folder scans never
+        // head-of-line block session/project listing; wait briefly for the reply to land.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while owner.events.lock().unwrap().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
         assert!(
             matches!(&owner.events.lock().unwrap()[0], DaemonEvent::ProjectInspectResult(result)
             if result.request_id == "inspect-request" && result.inspection.as_ref().is_some_and(|inspection| serde_json::to_value(&inspection.candidates[0]).unwrap()["engine"] == "godot"))
@@ -1626,5 +1660,50 @@ mod tests {
             1,
             "the byte path was never built"
         );
+    }
+
+    #[tokio::test]
+    async fn worktree_list_spawns_without_head_of_line_blocking_project_list() {
+        let state = tempdir("wt-spawn-state");
+        let manager = manager();
+        let projects = project_manager(&state);
+        let host = host(&manager, &projects);
+        host.set_machine_owner("u-owner");
+
+        let wt_wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::WorktreeListCmd(cadre_protocol::generated::WorktreeListCmd {
+                r#type: cadre_protocol::generated::WorktreeListCmd::TYPE.to_string(),
+                project_id: "missing-project".to_string(),
+                sizes: None,
+            }),
+            &wt_wire.caller("u-owner"),
+        )
+        .await;
+
+        let list_wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::ProjectListCmd(ProjectListCmd {
+                r#type: ProjectListCmd::TYPE.to_string(),
+            }),
+            &list_wire.caller("u-owner"),
+        )
+        .await;
+        assert_eq!(
+            list_wire.project_lists().len(),
+            1,
+            "project.list must answer inline without waiting on spawned worktree.list"
+        );
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while wt_wire.errors().is_empty() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            wt_wire.errors().len(),
+            1,
+            "spawned worktree.list must still deliver its reply"
+        );
+        let _ = std::fs::remove_dir_all(state);
     }
 }

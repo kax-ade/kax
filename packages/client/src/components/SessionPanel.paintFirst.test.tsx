@@ -16,6 +16,7 @@ function controllerWithPendingIndex(readRounds = vi.fn(() => new Promise<Session
   return new Proxy({}, {
     get(_target, key: string) {
       if (key === "readSessionRounds") return readRounds;
+      if (key === "readOpeningRounds" || key === "peekSessionRounds") return undefined;
       const held = spies.get(key);
       if (held !== undefined) return held;
       const spy = vi.fn(async () => undefined);

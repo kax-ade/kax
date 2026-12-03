@@ -1,4 +1,4 @@
-import { relayAuthenticate } from "@cadre/transport/client";
+import { relayAuthenticate, type RelayCredentials } from "@cadre/transport/client";
 import type {
   CheckoutCreateRequest,
   OrgCheckoutInfo,
@@ -15,7 +15,8 @@ import type {
 import type { RelayUser } from "../store/store.js";
 import { reachable } from "./errors.js";
 
-async function bearer(relayUser: RelayUser, fetchImpl: typeof fetch): Promise<string> {
+async function bearer(relayUser: RelayUser, fetchImpl: typeof fetch, credentials?: RelayCredentials): Promise<string> {
+  if (credentials) return credentials.get();
   return relayAuthenticate(relayUser.relayUrl, relayUser.publicKey, relayUser.secretKey, fetchImpl);
 }
 
@@ -61,15 +62,27 @@ async function jsonRequest<T>(
   init: RequestInit,
   label: string,
   rawFetch: typeof fetch,
+  credentials?: RelayCredentials,
 ): Promise<T> {
   // A rejection tagged where it happens, so the Members screen can say "could not reach the relay"
   // in the reader's language without mistaking a misread answer for a network outage (#1104).
   const fetchImpl = reachable(rawFetch);
-  const token = await bearer(relayUser, fetchImpl);
-  const headers = new Headers(init.headers);
-  headers.set("authorization", `Bearer ${token}`);
-  if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
-  const res = await fetchImpl(`${relayUser.relayUrl}${path}`, { ...init, headers });
+  const attempt = async () => {
+    const token = await bearer(relayUser, fetchImpl, credentials);
+    const headers = new Headers(init.headers);
+    headers.set("authorization", `Bearer ${token}`);
+    if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+    const res = await fetchImpl(`${relayUser.relayUrl}${path}`, { ...init, headers });
+    return { token, res };
+  };
+  const first = await attempt();
+  let res = first.res;
+  // If a shared cached token was rejected (e.g. expired right at the boundary), invalidate it and
+  // retry once with a freshly minted token.
+  if (res.status === 401 && credentials) {
+    credentials.invalidate(first.token);
+    ({ res } = await attempt());
+  }
   if (!res.ok) {
     /*
       A body that will not parse is not a second failure to report. A proxy's HTML error page, or a
@@ -88,8 +101,12 @@ async function jsonRequest<T>(
   return (await res.json()) as T;
 }
 
-export async function fetchOrgTree(relayUser: RelayUser, fetchImpl: typeof fetch = fetch): Promise<OrgTree> {
-  return jsonRequest<OrgTree>(relayUser, "/org", {}, "fetch org tree", fetchImpl);
+export async function fetchOrgTree(
+  relayUser: RelayUser,
+  fetchImpl: typeof fetch = fetch,
+  credentials?: RelayCredentials,
+): Promise<OrgTree> {
+  return jsonRequest<OrgTree>(relayUser, "/org", {}, "fetch org tree", fetchImpl, credentials);
 }
 
 export async function createCheckout(

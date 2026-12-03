@@ -54,6 +54,9 @@ impl ProcessProbe for VersionedProcessProbe {
     async fn holders_of(&self, path: &Path) -> Option<Vec<i64>> {
         self.processes.holders_of(path).await
     }
+    async fn holders_of_batch(&self, paths: &[std::path::PathBuf]) -> Vec<Option<Vec<i64>>> {
+        self.processes.holders_of_batch(paths).await
+    }
     fn executable_of(&self, pid: i64) -> Option<String> {
         self.processes.executable_of(pid)
     }
@@ -266,5 +269,59 @@ mod tests {
         probe.prepare_name(42).await;
         assert!(probe.in_flight.lock().unwrap().is_empty());
         assert_eq!(probe.name_of(42).as_deref(), Some("codex (deleted)"));
+    }
+
+    #[tokio::test]
+    async fn forwards_holders_of_batch_to_inner_probe() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingBatchInner {
+            batch_calls: AtomicUsize,
+            single_calls: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl ProcessProbe for CountingBatchInner {
+            fn is_alive(&self, _: i64) -> bool {
+                true
+            }
+            fn booted_at_ms(&self) -> i64 {
+                0
+            }
+            async fn start_token_of(&self, _: i64) -> Option<String> {
+                None
+            }
+            fn request_stop(&self, _: i64) -> bool {
+                false
+            }
+            async fn holders_of(&self, _: &Path) -> Option<Vec<i64>> {
+                self.single_calls.fetch_add(1, Ordering::SeqCst);
+                Some(vec![])
+            }
+            async fn holders_of_batch(
+                &self,
+                paths: &[std::path::PathBuf],
+            ) -> Vec<Option<Vec<i64>>> {
+                self.batch_calls.fetch_add(1, Ordering::SeqCst);
+                vec![Some(vec![77]); paths.len()]
+            }
+        }
+
+        let inner = Arc::new(CountingBatchInner {
+            batch_calls: AtomicUsize::new(0),
+            single_calls: AtomicUsize::new(0),
+        });
+        let wrapper = VersionedProcessProbe {
+            processes: inner.clone(),
+            versions: None,
+            in_flight: Arc::default(),
+        };
+        let paths = vec![
+            std::path::PathBuf::from("a.lock"),
+            std::path::PathBuf::from("b.lock"),
+        ];
+        let ans = wrapper.holders_of_batch(&paths).await;
+        assert_eq!(ans, vec![Some(vec![77]), Some(vec![77])]);
+        assert_eq!(inner.batch_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(inner.single_calls.load(Ordering::SeqCst), 0);
     }
 }

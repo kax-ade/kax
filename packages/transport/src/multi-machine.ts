@@ -37,6 +37,8 @@ export interface MultiMachineTransportOptions {
    */
   clientFactory?: (machineId: string) => SessionTransport | undefined;
   scopedLoopback?: (machineId: string) => boolean;
+  /** Shared token cache across registry, org tree, and pooled machine dials (saves 2 RTTs on cold connect). */
+  credentials?: RelayCredentials;
   /** Redial policy for a machine whose dial failed. Test hook; see {@link DIAL_BASE_MS}. */
   dialBackoff?: { baseMs?: number; maxMs?: number };
   /** The clock the backoff window is measured against. Test hook. */
@@ -160,7 +162,7 @@ export class MultiMachineTransport implements SessionTransport {
 
   constructor(private readonly options: MultiMachineTransportOptions) {
     const { relayUrl, identity, fetchImpl } = options;
-    this.credentials = new RelayCredentials(
+    this.credentials = options.credentials ?? new RelayCredentials(
       () => relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl),
     );
   }
@@ -223,8 +225,11 @@ export class MultiMachineTransport implements SessionTransport {
         name: this.options.identity.userId,
       };
       client.send({ type: "client.hello", ...hello });
-      client.send({ type: "session.list" });
+      // `project.list` is pure in-memory (<1 ms on the daemon) whereas `session.list` refreshes
+      // liveness; sending `project.list` first lets projects render immediately even on older
+      // forwarders that serialize inbound frames.
       client.send({ type: "project.list" });
+      client.send({ type: "session.list" });
       this.clearDialFailure(machineId);
       this.ready.add(machineId);
     } catch (err) {

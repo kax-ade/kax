@@ -591,6 +591,18 @@ export function applyMachineSessionView(
     return time(lastActivityAt(session, transcripts, liveEventAt)) >= since;
   });
 
+  const activityMs = view.sort === "created" ? undefined : new Map<string, number>();
+  if (activityMs) {
+    for (const s of visible) {
+      activityMs.set(s.sessionId, time(lastActivityAt(s, transcripts, liveEventAt)));
+    }
+  }
+  const startedMs = view.sort === "created" ? new Map<string, number>() : undefined;
+  if (startedMs) {
+    for (const s of visible) {
+      startedMs.set(s.sessionId, time(s.startedAt));
+    }
+  }
   return visible.sort((a, b) => {
     const pinRank = Number(!!pinnedSessions[sessionPinKey(b.machineId, b.sessionId)])
       - Number(!!pinnedSessions[sessionPinKey(a.machineId, a.sessionId)]);
@@ -603,9 +615,8 @@ export function applyMachineSessionView(
     */
     const doneRank = (a.done === true ? 1 : 0) - (b.done === true ? 1 : 0);
     if (doneRank !== 0) return doneRank;
-    if (view.sort === "created") return time(b.startedAt) - time(a.startedAt);
-    return time(lastActivityAt(b, transcripts, liveEventAt))
-      - time(lastActivityAt(a, transcripts, liveEventAt));
+    if (startedMs) return (startedMs.get(b.sessionId) ?? 0) - (startedMs.get(a.sessionId) ?? 0);
+    return (activityMs!.get(b.sessionId) ?? 0) - (activityMs!.get(a.sessionId) ?? 0);
   });
 }
 
@@ -711,6 +722,14 @@ const DAY = 24 * HOUR;
  * The last branch stays on `toLocaleDateString` untouched: past a week the row shows a date, and a
  * date is exactly what the platform formatter is right about.
  */
+let shortDateFormatter: Intl.DateTimeFormat | undefined;
+function formatShortDate(ms: number): string {
+  shortDateFormatter ??= new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+  return shortDateFormatter.format(ms);
+}
+
+const defaultCollator = new Intl.Collator();
+
 export function relativeTime(iso: string, now: number = Date.now()): string {
   const at = time(iso);
   if (at === 0) return "";
@@ -719,7 +738,7 @@ export function relativeTime(iso: string, now: number = Date.now()): string {
   if (elapsed < HOUR) return t("session.sessionList.minutesAgo", { count: Math.floor(elapsed / MINUTE) });
   if (elapsed < DAY) return t("session.sessionList.hoursAgo", { count: Math.floor(elapsed / HOUR) });
   if (elapsed < 7 * DAY) return t("session.sessionList.daysAgo", { count: Math.floor(elapsed / DAY) });
-  return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return formatShortDate(at);
 }
 
 function entryFor(key: string, name: string, path: string | undefined, kind: ProjectEntryKind): ProjectEntry {
@@ -1164,8 +1183,17 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   const nameFor = (machineId: string, fallback: string): string =>
     rosterNames.get(machineId) ?? machineNames[machineId] ?? fallback;
 
-  /** sessions of the active entry, per machine, in machine order. */
-  const hosts: HostGroup[] = [];
+  const sortHostSessions = (list: SessionSummary[]): SessionSummary[] => {
+    if (list.length <= 1) return list;
+    const atMs = new Map<string, number>();
+    for (const s of list) atMs.set(s.sessionId, time(lastActivityAt(s, transcripts, liveEventAt)));
+    return list.sort((a, b) => {
+      const doneRank = (a.done === true ? 1 : 0) - (b.done === true ? 1 : 0);
+      if (doneRank !== 0) return doneRank;
+      return (atMs.get(b.sessionId) ?? 0) - (atMs.get(a.sessionId) ?? 0);
+    });
+  };
+
   /**
    * Every entry's sessions, per machine — the same triples, none discarded.
    *
@@ -1180,7 +1208,6 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   const rosterHosts: HostGroup[] = [];
 
   for (const group of groups) {
-    const matched: SessionSummary[] = [];
     for (const { project, orgMatch } of group.projects.flatMap((project) => orgPartitions(
       index, project, group.machine.machineId, daemonPaths.get(`${group.machine.machineId}:${project.projectId}`), relayWorkspace,
     ))) {
@@ -1234,14 +1261,16 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
           // The newest across the bucket, not the first session's: the bucket is in no particular
           // order, and "last used" has to survive an old session being listed ahead of a recent one.
           let newest = "";
+          let newestMs = 0;
           for (const s of project.sessions) {
             const at = lastActivityAt(s, transcripts, liveEventAt);
-            if (time(at) > time(newest)) newest = at;
+            const atMs = time(at);
+            if (atMs > newestMs) { newest = at; newestMs = atMs; }
           }
           const held = discovered.get(key);
           if (held) {
             held.sessionCount += project.sessions.length;
-            if (time(newest) > time(held.lastActiveAt)) held.lastActiveAt = newest;
+            if (newestMs > time(held.lastActiveAt)) held.lastActiveAt = newest;
           } else {
             discovered.set(key, {
               machineId: group.machine.machineId,
@@ -1254,17 +1283,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         }
       }
       entry.sessionCount += project.sessions.length;
-      /*
-        An entry that is not in the list cannot be the active one, even when the persisted key names
-        it - which in a relay context is an inferred folder, since that key survives from whichever
-        context wrote it. Without this arm a workspace whose `entries` come out *empty* returns
-        sessions under a project the switcher does not show and `active` cannot resolve to: the
-        fallback below only re-runs the pass when there is an entry to fall back to, so there is
-        nothing else to catch it. That is the scoping leaking rather than an ordering nicety.
-      */
       const listable = entry.kind !== "inferred" || listsInferred(entry);
       if (!listable) for (const s of project.sessions) unlisted.add(s.sessionId);
-      if (entry.key === activeKey && listable) matched.push(...project.sessions);
       /*
         The same triple, kept for every entry rather than only the active one.
 
@@ -1296,109 +1316,8 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         paths: candidates.get(group.machine.machineId) ?? [],
       });
     }
-    const paths = candidates.get(group.machine.machineId) ?? [];
-    /*
-      Three reasons to list a machine, in the order they were added. Sessions is the original one.
-      A path means the project *is* startable here, which is what keeps a registered project's own
-      machine on screen now that the project row no longer carries a `+`. The workspace arm is the
-      virtual-project requirement: a relay project with nothing checked out anywhere still lists the
-      workspace's machines, because choosing the path is what the `+` is for.
-    */
-    const listed = matched.length > 0
-      || paths.length > 0
-      /*
-        **And this box, always, in a local workspace** (design 2026-09-06 D7).
-
-        The three arms above all ask "is there work here", and on a fresh install the answer is no
-        to all of them - so the one machine a local workspace has had no row, and machine settings
-        was *unreachable*: the only route in is this row's name (`MachineSection`), and there was no
-        row to press. That is the reported defect, not a cosmetic gap.
-
-        Three clauses, and the middle one is the one that took a test to find. `contextKind`
-        **defaults to `local`**, so the kind alone is not evidence: every caller that omits it would
-        have been handed a row per idle machine, and the relay-shaped cases in this file's own suite
-        are exactly those callers.
-
-        `index === undefined` is the belt. An org tree is a relay artefact - a local workspace never
-        has one - so it excludes those callers whatever they pass, and it says what is meant rather
-        than standing in for it. An earlier attempt used `machines.length === 1` instead, on the
-        grounds that a local roster holds exactly one row; an independent review pointed out that
-        cardinality is not the property being tested, since a relay workspace can perfectly well have
-        one machine.
-
-        `group.known` keeps it to the roster: a synthetic group invented by a session naming an
-        unreachable machine has nothing to configure and no id worth opening.
-      */
-      || (contextKind === "local" && index === undefined && group.known)
-      || (activeEntry?.orgProject !== undefined
-        && group.known
-        && machineForWorkspace(group.machine, index?.activeWorkspaceId));
-    if (listed) {
-      const seeded = seededMachines.has(group.machine.machineId);
-      hosts.push({
-        machineId: group.machine.machineId,
-        name: nameFor(group.machine.machineId, group.machine.name),
-        /*
-          **A cached row reports no liveness**, whatever the snapshot recorded.
-
-          `online: true` is precisely what a snapshot taken while the relay was answering holds, and
-          it is precisely the claim that has since stopped being checkable — so carrying it through
-          would put a green dot and an ONLINE heading over a machine no command can reach.
-          `categorizeHosts` splits on this field, so this is also what files the row under OFFLINE,
-          exactly as the synthetic rows below are constructed to.
-        */
-        online: seeded ? false : group.machine.online,
-        /*
-          The group's own answer, not a second lookup in `roster`: they agree by construction, and
-          one of them would eventually stop agreeing. See `MachineGroup.known`.
-
-          **And a seeded row is not `known` either**, which is what does most of the work here
-          rather than the mark: `known` already refuses the `+` and already carries the "liveness
-          unknown" title, so a cached machine inherits the treatment a synthetic one gets without a
-          second condition threaded through every reader. The distinction between the two is for the
-          reader, not for the code — see `HostGroup.seeded`.
-        */
-        known: group.known && !seeded,
-        seeded,
-        sessions: matched.sort((a, b) => {
-          /*
-            Two keys, and the second one is the *whole* of the old comparator rather than a variant
-            of it. A session somebody declared finished sinks below the ones that are not, and
-            inside each of those two runs the list is still ordered by activity exactly as before -
-            which is the half worth stating, because it is what makes this a sort rather than a
-            group: nothing is hidden, nothing is folded, and a done session is still findable at the
-            place its own recency puts it among its peers.
-
-            `=== true` rather than a truthiness test, because absent means not done (protocol §3.1)
-            and a `SessionSummary` from a daemon that has never heard of the field must land in the
-            not-done partition rather than anywhere its `undefined` happens to sort.
-          */
-          const doneRank = (a.done === true ? 1 : 0) - (b.done === true ? 1 : 0);
-          if (doneRank !== 0) return doneRank;
-          return time(lastActivityAt(b, transcripts, liveEventAt)) - time(lastActivityAt(a, transcripts, liveEventAt));
-        }),
-        paths,
-      });
-    }
   }
 
-  /*
-    And a row for every machine the active project is checked out on that the walk above never
-    reached.
-
-    `groups` is the roster plus whatever a session names, so a checkout on a machine that is in
-    neither had no row at all: the tree said the project lives on some machine and the sidebar showed
-    nowhere, which is the "hidden" half of the same defect as the old "Unknown machine" label. The relay
-    lists a machine to every member of its workspace whatever the role grid says they may *do* there,
-    so this is not the usual case -- but a machine can be missing for reasons that have nothing to do
-    with permission (a roster fetch that predates an enrolment, a machine moved to another
-    workspace), and the honest answer to "I have a path and a machine id and no name" is to say so
-    rather than to drop the project's only checkout.
-
-    `known` is false, so `MachineSpawnButton` refuses with the sentence it already has for a machine
-    the workspace list does not carry. It is placed offline because liveness is the relay's statement,
-    and there is no roster row here making one.
-  */
   for (const [machineId, paths] of candidates) {
     if (!rosterHosts.some((host) => host.machineId === machineId)) {
       rosterHosts.push({
@@ -1411,6 +1330,54 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         paths,
       });
     }
+  }
+
+  const entries = [
+    ...(index?.entries ?? []),
+    ...registered.values(),
+    // Unclaimed folders are projects only in a local context (D3), and there only the ones it keeps
+    // (#944). Every one of them is still in `discovered`.
+    ...[...inferred.values()].filter(listsInferred),
+    ...(none ? [none] : []),
+  ];
+  const found = [...discovered.values()].sort(
+    (a, b) => b.sessionCount - a.sessionCount || defaultCollator.compare(normalizePath(a.path), normalizePath(b.path)),
+  );
+  const active = entries.find((entry) => entry.key === activeKey) ?? entries[0];
+
+  // Build `hosts` once for the resolved `active` entry directly from `buckets`, avoiding the old
+  // recursive `buildChatListModel` call when `activeKey` fell back to `entries[0]`.
+  const activeCandidates = active === undefined
+    ? new Map<string, SpawnPathOption[]>()
+    : (active === activeEntry ? candidates : candidatePaths(active, daemonProjects));
+  /** sessions of the active entry, per machine, in machine order. */
+  const hosts: HostGroup[] = [];
+  for (const group of groups) {
+    const bucket = active === undefined
+      ? undefined
+      : buckets.get(JSON.stringify([group.machine.machineId, active.key]));
+    const matched = bucket ? [...bucket.sessions] : [];
+    const paths = activeCandidates.get(group.machine.machineId) ?? [];
+    const listedHost = matched.length > 0
+      || paths.length > 0
+      || (contextKind === "local" && index === undefined && group.known)
+      || (active?.orgProject !== undefined
+        && group.known
+        && machineForWorkspace(group.machine, index?.activeWorkspaceId));
+    if (listedHost) {
+      const seeded = seededMachines.has(group.machine.machineId);
+      hosts.push({
+        machineId: group.machine.machineId,
+        name: nameFor(group.machine.machineId, group.machine.name),
+        online: seeded ? false : group.machine.online,
+        known: group.known && !seeded,
+        seeded,
+        sessions: sortHostSessions(matched),
+        paths,
+      });
+    }
+  }
+  for (const [machineId, paths] of activeCandidates) {
     if (hosts.some((host) => host.machineId === machineId)) continue;
     hosts.push({
       machineId,
@@ -1422,30 +1389,6 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
       paths,
     });
   }
-
-  const entries = [
-    ...(index?.entries ?? []),
-    ...registered.values(),
-    // Unclaimed folders are projects only in a local context (D3), and there only the ones it keeps
-    // (#944). Every one of them is still in `discovered`.
-    ...[...inferred.values()].filter(listsInferred),
-    ...(none ? [none] : []),
-  ];
-  /*
-    Ordered, not insertion-ordered.
-
-    Insertion order here is "whichever machine group `groupSessionsByMachine` emitted first, then
-    whichever project bucket came out of `byProject` first" -- arbitrary from the reader's side, and
-    the settings page renders the whole list. On a machine with any mirror history that is a dozen or
-    more folders in no order at all, with the one the reader actually works in as likely to be
-    fourteenth as first. Busiest first is the closest thing to "the folders you work in" that the
-    data can actually support; the path breaks ties so the order is stable across renders rather than
-    reshuffling as counts move.
-  */
-  const found = [...discovered.values()].sort(
-    (a, b) => b.sessionCount - a.sessionCount || normalizePath(a.path).localeCompare(normalizePath(b.path)),
-  );
-  const active = entries.find((entry) => entry.key === activeKey) ?? entries[0];
   // The persisted key named nothing (a project was removed, or this is a first run): the model
   // falls back to the first entry, so re-run the pass to collect its sessions. Only `hosts` is taken
   // from the re-run: `entries` and `discovered` do not depend on `activeKey`, and a relay context
@@ -1495,17 +1438,5 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   };
   const collected = [...buckets.values()];
   const unlistedSessions = unlistedHidden(unlisted);
-  if (active && active.key !== activeKey) {
-    return {
-      entries,
-      active,
-      discovered: found,
-      hosts: buildChatListModel({ ...input, activeKey: active.key }).hosts,
-      buckets: collected,
-      rosterHosts,
-      hiddenAutomated,
-      unlistedSessions,
-    };
-  }
   return { entries, active, discovered: found, hosts, buckets: collected, rosterHosts, hiddenAutomated, unlistedSessions };
 }

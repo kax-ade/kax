@@ -77,6 +77,7 @@ import { usePlanReview } from "../PlanReview.js";
 
 const ResponseIdentityContext = createContext<{ identities: Map<number, ResponseIdentity>; fallback: ResponseIdentity }>({ identities: new Map(), fallback: {} });
 const EMPTY_IDENTITY: ResponseIdentity = {};
+const EMPTY_ROUNDS: readonly RoundStub[] = [];
 const EvidenceComposerGate = createContext<{ blocked: boolean; problem?: string }>({ blocked: false });
 export interface TranscriptEvidenceBinding { scope: EvidenceScope; current(): boolean }
 
@@ -750,8 +751,8 @@ export function TranscriptRuntimeProvider({
    */
   const stubCache = useRef<WeakMap<RoundMessageLike, RoundStub>>(new WeakMap());
   const rounds = useMemo(
-    () => indexRounds(conversation as readonly RoundMessageLike[], stubCache.current),
-    [conversation],
+    () => (roundHistory !== undefined ? EMPTY_ROUNDS : indexRounds(conversation as readonly RoundMessageLike[], stubCache.current)),
+    [conversation, roundHistory],
   );
 
   /**
