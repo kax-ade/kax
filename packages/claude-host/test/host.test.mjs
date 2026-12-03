@@ -9,6 +9,7 @@
 
 import { afterEach, describe, expect, it } from "vitest";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -141,6 +142,28 @@ describe("the host process", () => {
     ).resolves.toBeDefined();
   });
 
+  it("flushes queued replies through stdout backpressure before closing", async () => {
+    running = startHost();
+    await running.next((h) => h.method === "ready");
+    const { child, heads } = running;
+    const closed = once(child, "close");
+    child.stdout.pause();
+    child.stdin.end(Buffer.concat([
+      encodeFrame(request(1, "x".repeat(1024 * 1024))),
+      encodeFrame(request(2, METHOD.CLOSE)),
+    ]));
+    try {
+      await once(child.stdin, "finish");
+    } finally {
+      child.stdout.resume();
+    }
+    expect(await closed).toEqual([0, null]);
+    expect(heads.find((h) => h.id === 1)?.error?.message).toHaveLength(
+      "unsupported method: ".length + 1024 * 1024,
+    );
+    expect(heads.find((h) => h.id === 2)?.result).toEqual({ ok: true });
+  });
+
   it("reports a framing error on stderr instead of writing it to stdout", async () => {
     // stdout is the protocol; a diagnostic there corrupts the stream for every later frame.
     running = startHost();
@@ -204,6 +227,17 @@ describe("the start frame, through the host and the real SDK, to the process it 
     const reply = await running.next((h) => h.id === 1, 30_000);
     return { reply, launch: JSON.parse(readFileSync(recordPath, "utf8")) };
   }
+
+  it("finishes a queued start before handling stdin EOF", async () => {
+    running = startHost();
+    await running.next((h) => h.method === "ready");
+    const { child, heads } = running;
+    const closed = once(child, "close");
+    child.stdin.end(encodeFrame(request(1, METHOD.START, { executable: FAKE_CLAUDE })));
+    expect(await closed).toEqual([0, null]);
+    expect(heads.find((h) => h.id === 1)?.result?.ok).toBe(true);
+    expect(heads.some((h) => h.method === "writer_exit")).toBe(true);
+  });
 
   it("delivers exact inline PNG bytes through the host and real SDK to the fake CLI", { timeout: 60_000 }, async () => {
     const inputDir = mkdtempSync(join(tmpdir(), "cadre-image-input-"));
