@@ -22,6 +22,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cadre_archive::{HttpRequest, HttpResponse, HttpTransport};
@@ -138,12 +139,12 @@ pub struct StubRelay {
     /// get past `connect` without one — `RelayClient::join_machine` awaits the ack. Nothing the
     /// forwarder sends is a `room`, so this is inert for every test that predates it.
     denied_rooms: Arc<Mutex<Vec<String>>>,
+    pause_machine_acks: Arc<AtomicBool>,
     /// How long a session-join ack is withheld. **The race window of issue #183, made a duration a
     /// test can steer**: the real one is a relay round trip, and asserting what a client does inside
     /// it needs it to be longer than a scheduler hiccup rather than shorter.
     ///
-    /// A machine join is never stalled: `connect` awaits it, so stalling it would only slow every
-    /// test down.
+    /// Machine joins have a separate control for the initial connection deadline.
     room_ack_delay: Arc<Mutex<std::time::Duration>>,
 }
 
@@ -178,8 +179,10 @@ impl StubRelay {
         let disconnect: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
             Arc::new(Mutex::new(None));
         let denied_rooms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let pause_machine_acks = Arc::new(AtomicBool::new(false));
         let room_ack_delay = Arc::new(Mutex::new(std::time::Duration::ZERO));
 
+        let paused = Arc::clone(&pause_machine_acks);
         let delays = Arc::clone(&room_ack_delay);
         let delayed_acks = outbound.clone();
         let served = Arc::clone(&recorded);
@@ -249,6 +252,11 @@ impl StubRelay {
                                         .as_ref()
                                         .map(room_label)
                                         .unwrap_or_default();
+                                    if label.starts_with("machine:") && paused.load(Ordering::Relaxed) {
+                                        served.lock().expect("recorded mutex").envelopes.push(envelope);
+                                        notify.notify_waiters();
+                                        continue;
+                                    }
                                     let delay = if label.starts_with("session:") {
                                         *delays.lock().expect("room ack delay mutex")
                                     } else {
@@ -305,6 +313,7 @@ impl StubRelay {
             hung_up,
             disconnect,
             denied_rooms,
+            pause_machine_acks,
             room_ack_delay,
         }
     }
@@ -321,6 +330,11 @@ impl StubRelay {
     /// Withhold every **session**-join ack for `delay`. See [`StubRelay::room_ack_delay`].
     pub fn stall_session_joins(&self, delay: std::time::Duration) {
         *self.room_ack_delay.lock().expect("room ack delay mutex") = delay;
+    }
+
+    /// Control whether machine joins receive an acknowledgment.
+    pub fn pause_machine_acks(&self, pause: bool) {
+        self.pause_machine_acks.store(pause, Ordering::Relaxed);
     }
 
     /// Every `room` request the client made, in order, as `machine:<id>` / `session:<id>` /
