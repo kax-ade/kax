@@ -79,13 +79,18 @@ impl Drop for Running {
 #[tokio::test]
 async fn powershell_preserves_exact_text_exit_code_cwd_and_final_output_after_a_large_drain() {
     let dir = tempfile::tempdir().unwrap();
-    let command = "Write-Output ('cwd:' + (Get-Location).Path); Write-Output 'quotes & | > % ! 雪'; 1..10000 | ForEach-Object { Write-Output ('line:' + $_) }; Write-Output 'FINAL-DRAIN-MARKER'; exit 23";
+    let cwd_marker = "CADRE-WORKING-DIRECTORY";
+    std::fs::write(dir.path().join("cwd-proof.txt"), cwd_marker).unwrap();
+    let command = "Get-Content -LiteralPath 'cwd-proof.txt'; Write-Output 'quotes & | > % ! 雪'; 1..10000 | ForEach-Object { Write-Output ('line:' + $_) }; Write-Output 'FINAL-DRAIN-MARKER'; exit 23";
     let run = Running::start(dir.path(), Some(powershell()), command);
     assert_eq!(run.exit().await, 23);
     let text = run.text();
     assert!(text.contains("quotes & | > % ! 雪"), "{text}");
     assert!(text.contains("FINAL-DRAIN-MARKER"));
-    assert!(text.contains(&format!("cwd:{}", dir.path().display())));
+    assert!(
+        text.contains(cwd_marker),
+        "PowerShell did not read the working directory fixture"
+    );
     // A completed command must not become paused again while the console is being closed.
     assert!(!run.handle.channel().pause());
 }
