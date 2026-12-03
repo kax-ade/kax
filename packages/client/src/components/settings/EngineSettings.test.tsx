@@ -118,6 +118,22 @@ describe("EngineSettings", () => {
       expect(localStorage.getItem("cadre.settings")).toBeNull();
     });
 
+    it("does not save an earlier valid prefix when the current address is invalid", () => {
+      vi.useFakeTimers();
+      try {
+        const store = createSessionStore();
+        render(<AppProvider value={{ store, controller: noop() }}><EngineSettings /></AppProvider>);
+        const field = screen.getByLabelText("plugin registry url");
+        fireEvent.change(field, { target: { value: "https://reg.example" } });
+        fireEvent.change(field, { target: { value: "https://" } });
+        act(() => vi.advanceTimersByTime(REGISTRY_URL_COMMIT_DELAY_MS));
+        fireEvent.blur(field);
+        expect(store.getState().registryUrl).toBe(DEFAULT_REGISTRY_URL);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     /**
      * Typing a hostname commits **once**, not once per prefix that happens to parse.
      *

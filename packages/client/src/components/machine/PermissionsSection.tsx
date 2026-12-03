@@ -39,17 +39,25 @@ import { SECTION_LABEL } from "../ui/typography.js";
  * something this one already reports, and would have to be reconciled with it when the two
  * disagreed.
  */
-export function PermissionsSection({
-  machineId,
-  machineName,
-  fetchImpl,
-}: {
+interface PermissionsSectionProps {
   machineId: string;
   machineName: string;
   fetchImpl?: typeof fetch;
-}) {
-  const t = useT();
+}
+
+export function PermissionsSection(props: PermissionsSectionProps) {
   const server = useSessionState(selectActiveServer);
+  const scope = JSON.stringify([props.machineId, server?.relayUrl, server?.userId, server?.publicKey]);
+  return <MachinePermissionsEditor key={scope} {...props} server={server} />;
+}
+
+function MachinePermissionsEditor({
+  machineId,
+  machineName,
+  fetchImpl,
+  server,
+}: PermissionsSectionProps & { server: ReturnType<typeof selectActiveServer> }) {
+  const t = useT();
   const localName = useSessionState((s) => s.name);
   const localUserId = useSessionState((s) => s.userId);
   const [permissions, setPermissions] = useState<MachinePermissions>();
@@ -78,6 +86,7 @@ export function PermissionsSection({
         machineId,
         fetchImpl,
       ));
+      setNotOwner(false);
     } catch (err) {
       if (err instanceof NotOwnerError) setNotOwner(true);
       else setError(err instanceof Error ? err.message : String(err));

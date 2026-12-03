@@ -285,6 +285,34 @@ describe("ArchivedSessionView", () => {
     expect(screen.getByText(/2 KB of 8 KB/)).toBeDefined();
   });
 
+  it("allows a replacement archive to load older history while the former step is pending", async () => {
+    const store = activateRelayServer({
+      serverId: "http://relay.test#u-1", relayUrl: "http://relay.test", userId: "u-1",
+      publicKey: "pk", secretKey: "device-secret", displayName: "User",
+    });
+    vi.mocked(getArchiveContents).mockResolvedValue(contents);
+    const old = windowedArchive([{ kind: "assistant_text", data: { text: "First archive" } }], []);
+    old.loadMore = () => new Promise(() => {});
+    const replacement = windowedArchive(
+      [{ kind: "assistant_text", data: { text: "Replacement archive" } }],
+      [[{ kind: "assistant_text", data: { text: "Earlier replacement history" } }]],
+    );
+    vi.mocked(readArchive).mockResolvedValueOnce(old).mockResolvedValueOnce(replacement);
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+    const component = (sessionId: string) => (
+      <AppProvider value={{ store, controller: noopController() }}>
+        <ArchivedSessionView sessionId={sessionId} fetchImpl={fetchImpl} />
+      </AppProvider>
+    );
+    const { rerender } = render(component("first"));
+    await screen.findByText("First archive");
+    fireEvent.click(screen.getByRole("button", { name: /load earlier history/i }));
+    rerender(component("second"));
+    await screen.findByText("Replacement archive");
+    fireEvent.click(screen.getByRole("button", { name: /load earlier history/i }));
+    await screen.findByText("Earlier replacement history");
+  });
+
   /**
    * Scrolling to the top of what is loaded is the other way to ask, and the one the request named.
    *
