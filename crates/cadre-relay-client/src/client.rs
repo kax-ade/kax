@@ -355,7 +355,7 @@ pub enum RelayEvent {
     /// withholding delivered messages to tidy up an ordering, which is the wrong trade on a seam
     /// whose whole failure mode is messages that never arrive.
     Reconnected {
-        /// Which redial this was, counting from 1.
+        /// Which redial this was for the current outage, counting from 1.
         attempt: u32,
         /// Rooms the relay confirmed, in the order they were requested.
         rejoined: Vec<String>,
@@ -778,7 +778,7 @@ impl<T: TokenSource> Driver<T> {
         let mut connection = first;
         let mut attempt: u32 = 0;
         loop {
-            match self.serve(&mut connection, attempt).await {
+            match self.serve(&mut connection, &mut attempt).await {
                 SessionEnd::Shutdown(done) => {
                     // A courtesy close frame, then the driver is finished. The relay's read loop
                     // answers a peer close by tearing its side down, so a client that just
@@ -805,10 +805,6 @@ impl<T: TokenSource> Driver<T> {
                         self.emit(RelayEvent::Closed(cause));
                         return;
                     }
-                    // This connection completed its handshake and served normally. A later
-                    // outage is a fresh incident, so do not carry the previous outage's attempt
-                    // count into its backoff schedule.
-                    attempt = 0;
                     match self.redial(&mut attempt).await {
                         Some(next) => connection = next,
                         None => return,
@@ -1053,12 +1049,16 @@ impl<T: TokenSource> Driver<T> {
     }
 
     /// Re-establish room membership, then serve until the connection ends.
-    async fn serve(&mut self, connection: &mut Connection, attempt: u32) -> SessionEnd {
+    async fn serve(&mut self, connection: &mut Connection, attempt: &mut u32) -> SessionEnd {
         let end = self.serve_until_end(connection, attempt).await;
         self.refine(connection, end).await
     }
 
-    async fn serve_until_end(&mut self, connection: &mut Connection, attempt: u32) -> SessionEnd {
+    async fn serve_until_end(
+        &mut self,
+        connection: &mut Connection,
+        attempt: &mut u32,
+    ) -> SessionEnd {
         let mut pending: HashMap<String, PendingRoom> = HashMap::new();
 
         // The membership replay. Empty on the first connection, which is why this is one code
@@ -1083,9 +1083,12 @@ impl<T: TokenSource> Driver<T> {
                 Err(end) => return end,
             }
         }
-        if attempt > 0 {
+        // A reconnect is complete when room replay finishes. A retryable loss during replay
+        // still belongs to the same outage.
+        let completed_attempt = std::mem::take(attempt);
+        if completed_attempt > 0 {
             self.emit(RelayEvent::Reconnected {
-                attempt,
+                attempt: completed_attempt,
                 rejoined,
                 denied,
             });
