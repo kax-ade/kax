@@ -73,6 +73,11 @@ import (
 //     namespaces and must never reach a shared cache, and a cached 404 would outlive the publish
 //     that fixes it.
 const (
+	// HTTPReadTimeout bounds the registry's request reads, including package uploads.
+	HTTPReadTimeout = 10 * time.Minute
+
+	publishWriteTimeout = HTTPReadTimeout + time.Minute
+
 	searchCacheControl  = "public, max-age=60"
 	versionCacheControl = "public, max-age=300"
 	noStore             = "no-store"
@@ -505,6 +510,13 @@ func (r *routes) publish(w http.ResponseWriter, request *http.Request) {
 	}
 	if !allowed {
 		r.writeRefusal(w)
+		return
+	}
+
+	// net/http starts the server's write deadline at the headers. An authorized upload needs
+	// time to read its body, store the package, and respond.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(publishWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		r.fail(w, "setting the publish write deadline", err)
 		return
 	}
 
