@@ -73,7 +73,12 @@ pub fn build_index_attributed(
     attributions: &SessionAttributions,
 ) -> Result<Vec<IndexedRound>, String> {
     let events = read_round_index_events(path, vendor).map_err(|error| error.to_string())?;
-    Ok(build_index_from_events(events, vendor, session, attributions))
+    Ok(build_index_from_events(
+        events,
+        vendor,
+        session,
+        attributions,
+    ))
 }
 
 fn build_index_from_events(

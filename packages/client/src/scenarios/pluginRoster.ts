@@ -20,7 +20,6 @@ import gameDesignManifest from "../../../../plugins/game-design/manifest.json" w
 import { builtinProviderManifests, type MachinePluginStateMsg, type PluginInstalledMsg, type PluginManifestMsg } from "@cadre/protocol";
 import coordinatorManifest from "../../../../plugins/project-coordinator/manifest.json" with { type: "json" };
 import assetStudioManifest from "../../../../plugins/asset-studio/manifest.json" with { type: "json" };
-import gameLibraryManifest from "../../../../plugins/game-library/manifest.json" with { type: "json" };
 import gameBuildManifest from "../../../../plugins/game-build/manifest.json" with { type: "json" };
 import gameIdeasManifest from "../../../../plugins/game-ideas/manifest.json" with { type: "json" };
 import gitPanelManifest from "../../../../plugins/git-panel/manifest.json" with { type: "json" };
