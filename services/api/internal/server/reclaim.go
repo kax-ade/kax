@@ -85,11 +85,64 @@ func decodeReclaimConfirmRequest(raw []byte) (reclaimConfirmRequest, error) {
 // reclaimWorkTimeout bounds the work that happens after the answer: the transaction and the send.
 const reclaimWorkTimeout = time.Minute
 
-// reclaimWorkers is how many reclaim requests are processed at once, process-wide.
-const reclaimWorkers = 16
+const maxReclaimWorkers = 16
 
-var reclaimSlots = make(chan struct{}, reclaimWorkers)
-var reclaimWG sync.WaitGroup
+// ReclaimWorkers bounds post-response work and gives the API a point to stop admission.
+// The zero value is ready for use.
+type ReclaimWorkers struct {
+	mu     sync.Mutex
+	active int
+	done   chan struct{}
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func (workers *ReclaimWorkers) start(work func(context.Context)) bool {
+	workers.mu.Lock()
+	defer workers.mu.Unlock()
+	if workers.done != nil || workers.active >= maxReclaimWorkers {
+		return false
+	}
+	if workers.ctx == nil {
+		workers.ctx, workers.cancel = context.WithCancel(context.Background())
+	}
+	ctx := workers.ctx
+	workers.active++
+	go func() {
+		defer func() {
+			workers.mu.Lock()
+			defer workers.mu.Unlock()
+			workers.active--
+			if workers.active == 0 && workers.done != nil {
+				close(workers.done)
+			}
+		}()
+		work(ctx)
+	}()
+	return true
+}
+
+// Stop closes admission and returns a channel that closes when admitted work finishes.
+func (workers *ReclaimWorkers) Stop() <-chan struct{} {
+	workers.mu.Lock()
+	defer workers.mu.Unlock()
+	if workers.done == nil {
+		workers.done = make(chan struct{})
+		if workers.active == 0 {
+			close(workers.done)
+		}
+	}
+	return workers.done
+}
+
+// Cancel interrupts admitted work. Stop seals admission and lets callers join the workers.
+func (workers *ReclaimWorkers) Cancel() {
+	workers.mu.Lock()
+	defer workers.mu.Unlock()
+	if workers.cancel != nil {
+		workers.cancel()
+	}
+}
 
 func (h *accountWriteHandlers) requestReclaim(w http.ResponseWriter, r *http.Request) {
 	body, parseErr := decodeBody(r, decodeReclaimRequest)
@@ -109,39 +162,18 @@ func (h *accountWriteHandlers) requestReclaim(w http.ResponseWriter, r *http.Req
 		if !verifying {
 			return
 		}
-		select {
-		case reclaimSlots <- struct{}{}:
-			reclaimWG.Add(1)
-			go func() {
-				defer reclaimWG.Done()
-				defer func() { <-reclaimSlots }()
-				h.processReclaim(accounts.NormalizeEmail(body.Email))
-			}()
-		default:
-			h.log.Warn("cadre-api: too many reclaim requests at once; one was dropped")
+		if !h.reclaims.start(func(ctx context.Context) {
+			h.processReclaim(ctx, accounts.NormalizeEmail(body.Email))
+		}) {
+			h.log.Warn("cadre-api: reclaim worker unavailable; request was dropped")
 		}
 	})
 }
 
-// WaitForReclaims waits for post-response reclaim work during graceful shutdown.
-func WaitForReclaims(ctx context.Context) bool {
-	done := make(chan struct{})
-	go func() {
-		reclaimWG.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-		return true
-	case <-ctx.Done():
-		return false
-	}
-}
-
 // processReclaim is the request's work, after its answer: mint and mail a link if the address is
 // reclaimable. Failures are logged without the address, which is personal data.
-func (h *accountWriteHandlers) processReclaim(address string) {
-	ctx, cancel := context.WithTimeout(context.Background(), reclaimWorkTimeout)
+func (h *accountWriteHandlers) processReclaim(ctx context.Context, address string) {
+	ctx, cancel := context.WithTimeout(ctx, reclaimWorkTimeout)
 	defer cancel()
 	var rawToken string
 	err := h.routes.Writes.Do(ctx, func(ctx context.Context, session *accounts.Session) error {

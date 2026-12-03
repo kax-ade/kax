@@ -482,6 +482,53 @@ func TestSMTPTransportHonoursACancelledContext(t *testing.T) {
 	}
 }
 
+func TestSMTPTransportClosesAnOpenConnectionOnCancellation(t *testing.T) {
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	if err := listener.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	transport, err := NewSMTPTransport(SMTPConfig{
+		URL: "smtp://" + listener.Addr().String(), From: "cadre@relay.example",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sent := make(chan error, 1)
+	go func() {
+		sent <- transport.Send(ctx, Message{To: "u@e.co", Subject: "s", Text: "t"})
+	}()
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "220 relay.example ESMTP\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "EHLO ") {
+		t.Fatalf("SMTP greeting command = %q, err = %v", line, err)
+	}
+	cancel()
+	select {
+	case err := <-sent:
+		if err == nil {
+			t.Fatal("cancelled send succeeded")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancellation did not interrupt the SMTP reply read")
+	}
+}
+
 // Construction-time validation, because this is built at boot and a typo must fail there rather
 // than at the first registration.
 func TestNewSMTPTransportRejectsAnUnusableConfiguration(t *testing.T) {
