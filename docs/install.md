@@ -25,13 +25,13 @@ signs in for you and never stores your vendor credentials. Install at least one:
 | --- | --- | --- |
 | **Claude Code** | <https://docs.claude.com/en/docs/claude-code/setup> | `claude` on your `PATH`, the native `~/.local/bin` install, or an absolute path in `CADRE_CLAUDE_PATH`. On Windows an `npm i -g @anthropic-ai/claude-code` install works as-is: the app starts the `claude.exe` that npm's `claude.cmd` runs, because it cannot start the `.cmd` itself |
 | **Codex CLI** | <https://developers.openai.com/codex/cli/> | `codex` on your `PATH` (or an absolute path in `CADRE_CODEX_PATH`) |
+| **Antigravity CLI** (experimental) | <https://antigravity.google/docs/getting-started> | `agy` on your `PATH` (or an absolute path in `CADRE_GEMINI_PATH`) |
 
-Each has a minimum supported build, and newer builds are fine. The minimums, and what CADRE does
-when yours is older, are in [supported vendor versions](./vendor-versions.md).
+See [supported vendor versions](./vendor-versions.md) for the Claude and Codex version checks.
 
-Sign in to it the way you normally would, and check that it works in a terminal first. Whatever
-subscription or API key it uses is what CADRE's sessions use. Gemini also appears in the app but
-is **experimental** in this alpha: see [known limitations](./known-limitations.md#vendors).
+Sign in through the agent's CLI and check that it works in a terminal first. For Antigravity,
+run `agy` and follow its sign-in prompts. CADRE starts Antigravity sessions through `agy acp`.
+See the [Antigravity limitations](./known-limitations.md#vendors) for current feature support.
 
 **Game Library** is bundled and enabled through the Plugin Store. Folder review needs an updated daemon with read-only project inspection and machine-owner access. Godot starters require Godot 4 to run; dependency-free Web starters open in a browser. Creating/adopting a game starts no agent. See [Game Library](./user-guide.md#game-library-starters-and-existing-folders).
 

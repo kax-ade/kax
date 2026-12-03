@@ -131,9 +131,9 @@ press Enter to apply a typed path. These layouts are
 shared with the original Settings sections.
 The agent list shows installation status and version, with a tick only after an authentication test
 passes. Installation and update links are in the selected agent's panel. CADRE recommends Claude
-Code **2.1.331+** (the CLI paired with Claude Agent SDK 0.3.331), Codex **0.173.0+** (the recorded
-app-server contract), and Gemini **0.55.1+** (the tested ACP implementation). Older known versions
-show an update recommendation; this does not block configuration or force an update.
+Code **2.1.331+** (the CLI paired with Claude Agent SDK 0.3.331) and Codex **0.173.0+** (the recorded
+app-server contract). Older known versions show an update recommendation and can still be configured.
+For experimental Gemini sessions, install Antigravity CLI and sign in by running `agy`.
 
 Use the setup button in **Machine settings → Daemon** to resume the full tutorial. App Settings
 contains app-wide preferences; a machine's own settings (its name, Node.js, providers,
@@ -1115,22 +1115,21 @@ running independently. The agent's machine-settings page shows one disabled-plug
 These three cannot be
 installed over from a file or the registry, because they update with CADRE itself.
 
-### Updating Claude or Codex
+### Updating an agent
 
-Open **Machine settings > Providers**, choose Claude or Codex, and press **Update Claude** or
-**Update Codex** beside the recommended CLI version, above the version warning. Before anything
-changes, a window shows the command CADRE will run (`claude update` or `codex update`, using the
-executable the page shows) and lists every Claude or Codex process running on the machine, one per
-line: its version, the folder it is working in, and its process ID. That includes
+Open **Machine settings > Providers**, choose the agent, and press its **Update** button. Before
+anything changes, a window shows the command CADRE will run (`claude update`, `codex update`, or
+`agy update`, using the executable the page shows) and lists the detected processes for that agent
+with their version, working folder, and process ID. That includes
 ones CADRE did not start, such as a session in a terminal or an editor. The window also names each
 CADRE chat the update will stop. Press **Close and update** to go ahead, or **Cancel** to leave
 everything running.
 
 CADRE then stops its own chats with that agent, closes every listed process and runs the update.
 The window stays open and shows the update command's output as it runs, then what was closed. Unsaved work in those sessions is lost, and a reply that was in progress is cancelled. Each
-chat stays in the list: send your next message in it and CADRE resumes the same conversation on the
-new version. Only the machine's owner can update its agents; for a remote machine, use its
-**Machine settings > Providers**. Gemini has no update command, so its button opens the install page.
+chat stays in the list. Claude and Codex can resume their conversations on the new version.
+An Antigravity session that has stopped requires a new chat. Only the machine's owner can update
+its agents. For a remote machine, use its **Machine settings > Providers**.
 
 ### Restarting Codex's app-server daemon
 
@@ -2776,7 +2775,8 @@ table still does, so `network_access = true` or extra `writable_roots` there mea
 **If you want Codex to run with full access, choose Full access**: Codex's own `never` +
 `danger-full-access`, whatever your configuration says.
 
-**Gemini.** Experimental; CADRE reads none of its configuration and detects nothing.
+**Antigravity.** CADRE routes requests that `agy acp` sends and does not inspect Antigravity's
+approval configuration. Computer-use calls, including screenshots, ask in chats with approvals on.
 
 **And the obvious one.** A conversation's owner can choose **Full access**, and then nobody is
 asked, by design. The approvals control shows it: *"Approvals are off for this conversation."*
