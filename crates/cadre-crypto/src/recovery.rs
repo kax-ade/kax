@@ -41,6 +41,7 @@
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use rand_core::{OsRng, RngCore as _};
+use zeroize::Zeroizing;
 
 use crate::codec::{b64_decode, b64_encode};
 use crate::secretbox::{secretbox_open, secretbox_seal_with_nonce, Sealed, KEY_LEN, NONCE_LEN};
@@ -91,8 +92,8 @@ pub fn recovery_code_from_bytes(bytes: &[u8; RECOVERY_GROUPS * RECOVERY_GROUP_LE
 /// `generateRecoveryCode()` — 16 bytes from the OS CSPRNG, one per character.
 #[must_use]
 pub fn generate_recovery_code() -> String {
-    let mut bytes = [0u8; RECOVERY_GROUPS * RECOVERY_GROUP_LEN];
-    OsRng.fill_bytes(&mut bytes);
+    let mut bytes = Zeroizing::new([0u8; RECOVERY_GROUPS * RECOVERY_GROUP_LEN]);
+    OsRng.fill_bytes(bytes.as_mut_slice());
     recovery_code_from_bytes(&bytes)
 }
 
@@ -102,7 +103,8 @@ pub fn generate_recovery_code() -> String {
 /// TypeScript uses a global regex, so `A-B-C-D…` and `ABCD…` are the same password.
 pub fn derive_recovery_key(code: &str, salt_b64: &str) -> Result<String> {
     let salt = b64_decode(salt_b64)?;
-    let password: String = code.chars().filter(|c| *c != '-').collect();
+    let mut password = Zeroizing::new(String::with_capacity(code.len()));
+    password.extend(code.chars().filter(|c| *c != '-'));
 
     let params = Params::new(
         ARGON2_MEMORY_KIB,
@@ -113,11 +115,11 @@ pub fn derive_recovery_key(code: &str, salt_b64: &str) -> Result<String> {
     .map_err(|error| CryptoError::Argon2(error.to_string()))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
 
-    let mut key = [0u8; KEY_LEN];
+    let mut key = Zeroizing::new([0u8; KEY_LEN]);
     argon2
-        .hash_password_into(password.as_bytes(), &salt, &mut key)
+        .hash_password_into(password.as_bytes(), &salt, key.as_mut_slice())
         .map_err(|error| CryptoError::Argon2(error.to_string()))?;
-    Ok(b64_encode(&key))
+    Ok(b64_encode(key.as_slice()))
 }
 
 /// `sealWithRecoveryCode(secretB64, code)` with an explicit salt and nonce.
@@ -132,7 +134,7 @@ pub fn seal_with_recovery_code_parts(
     nonce: &[u8; NONCE_LEN],
 ) -> Result<RecoveryCodeWrap> {
     let salt_b64 = b64_encode(salt);
-    let key = derive_recovery_key(code, &salt_b64)?;
+    let key = Zeroizing::new(derive_recovery_key(code, &salt_b64)?);
     // What is sealed is the base64 *string* of the secret, not its bytes — `secretboxSeal`
     // takes a UTF-8 string, and the caller hands it `secretB64`. So the plaintext inside the
     // box is ASCII base64, and `openWithRecoveryCode` returns that string unchanged.
@@ -156,7 +158,7 @@ pub fn seal_with_recovery_code(secret_b64: &str, code: &str) -> Result<RecoveryC
 /// `openWithRecoveryCode(wrap, code)` → the sealed base64 string, or `None` for a wrong code.
 #[must_use]
 pub fn open_with_recovery_code(wrap: &RecoveryCodeWrap, code: &str) -> Option<String> {
-    let key = derive_recovery_key(code, &wrap.salt).ok()?;
+    let key = Zeroizing::new(derive_recovery_key(code, &wrap.salt).ok()?);
     secretbox_open(
         &Sealed {
             nonce: wrap.nonce.clone(),
