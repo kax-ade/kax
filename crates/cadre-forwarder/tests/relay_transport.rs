@@ -1004,6 +1004,80 @@ async fn the_first_key_whose_grant_opens_is_pinned() {
     );
 }
 
+#[tokio::test]
+async fn the_first_grant_persists_its_pin_in_a_fresh_config_directory() {
+    use cadre_forwarder::{FileMachineKeyPins, MachineKeyPinStore as _};
+    let dir = common::TempDir::new_public("pin-config");
+    let path = dir.0.join("config").join("known_machines.json");
+    let store_path = path.clone();
+    let harness = connected(move |options| {
+        options.machine_key_pins = Some(Arc::new(FileMachineKeyPins::new(
+            store_path,
+            &options.relay_url,
+        )));
+    })
+    .await;
+    harness.client.close().await;
+
+    let reopened = FileMachineKeyPins::new(&path, harness.relay.url());
+    assert_eq!(
+        reopened.get(MACHINE_ID).as_deref(),
+        Some(harness.machine.public_key.as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_live_pin_write_leaves_the_executor_free_and_finishes_before_close() {
+    struct SlowPins {
+        started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl cadre_forwarder::MachineKeyPinStore for SlowPins {
+        fn get(&self, _machine_id: &str) -> Option<String> {
+            None
+        }
+
+        fn trust(&self, _machine_id: &str, public_key: &str) -> Option<String> {
+            if let Some(started) = self.started.lock().expect("started").take() {
+                started.send(()).expect("test awaits the write");
+                self.release
+                    .lock()
+                    .expect("release")
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("the executor can release the write");
+            }
+            Some(public_key.to_owned())
+        }
+    }
+
+    let (started, writing) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let harness = built(move |options| {
+        options.machine_key_pins = Some(Arc::new(SlowPins {
+            started: Mutex::new(Some(started)),
+            release: Mutex::new(released),
+        }));
+    })
+    .await;
+    harness.rest.grants.lock().expect("grants").clear();
+    harness.client.connect().await.expect("connected");
+
+    let grant = harness.grant(FrameScope::Machine, &harness.machine_key, None);
+    harness
+        .relay
+        .push("key.grant", serde_json::json!({ "grant": grant }));
+    tokio::time::timeout(Duration::from_secs(5), writing)
+        .await
+        .expect("pin write started")
+        .expect("pin store is live");
+    let mut close = harness.client.close();
+    assert!(futures::poll!(&mut close).is_pending());
+    release.send(()).expect("pin write is still waiting");
+    close.await;
+    assert!(harness.client.has_machine_key());
+}
+
 /// **Exploit case** (issue #876). With a pin in place, a grant that opens but comes from another key
 /// -- a relay substituting its own keypair -- is refused and warned about once, and one that does not
 /// open for this identity at all is dropped without an alarm.
@@ -2656,13 +2730,13 @@ fn racing_writers_agree_on_one_pinned_key() {
 /// Guard case: with no usable state directory the pins live in memory for the session, and the first
 /// key still wins -- a second, different key for the same machine is answered with the first.
 #[test]
-fn without_a_state_directory_the_first_pin_still_wins_in_memory() {
+fn with_an_unusable_state_directory_the_first_pin_still_wins_in_memory() {
     use cadre_forwarder::MachineKeyPinStore as _;
-    let missing = std::env::temp_dir()
-        .join(format!("cadre-no-such-dir-{}", std::process::id()))
-        .join("nested")
-        .join("known_machines.json");
-    let pins = cadre_forwarder::FileMachineKeyPins::new(&missing, "https://relay.a");
+    let dir = common::TempDir::new_public("pin-unusable");
+    let file = dir.0.join("regular-file");
+    std::fs::write(&file, "").expect("regular file");
+    let path = file.join("known_machines.json");
+    let pins = cadre_forwarder::FileMachineKeyPins::new(&path, "https://relay.a");
     assert_eq!(pins.trust("m-1", "key-first").as_deref(), Some("key-first"));
     assert_eq!(
         pins.trust("m-1", "key-second").as_deref(),
