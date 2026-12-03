@@ -30,12 +30,16 @@ overrides:
   #   moderates), pinned exactly by @codingame/monaco-vscode-api@36.
   # - @modelcontextprotocol/sdk < 1.32.0 (GHSA-22jm-h49p-29qw, GHSA-46jr-4wx8-v453, high), the
   #   Claude Agent SDK's auto-installed peer (`^1.29.0`).
+  # - cross-spawn < 7.1.0 (GHSA-ghv9-86vm-4v8m), reached through the MCP SDK.
+  # - node-forge < 1.4.4 (GHSA-w73w-hhm4-q25p), reached through the Claude sandbox runtime.
   # - zod 4 < 4.6.6 (GHSA-mrhx-c7xc-m3w5, high), the Agent SDK's and dsh-game-asset-studio's.
   #   Our own @cadre/protocol and @cadre/client ask for ^4.6.7 directly since #1459.
   # Drop an entry once its parent's own range already resolves to a fixed version.
   'nanoid@<3.3.18': 3.3.19
   'dompurify@<3.4.17': 3.4.17
   '@modelcontextprotocol/sdk@<1.32.0': 1.32.1
+  'cross-spawn@<7.1.0': 7.1.2
+  'node-forge@<1.4.4': 1.4.4
   'zod@>=4.0.0 <4.6.6': 4.6.7
 allowBuilds:
   esbuild: true
