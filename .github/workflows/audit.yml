@@ -207,7 +207,7 @@ jobs:
   report:
     name: report a red scheduled audit
     needs: [cargo-deny, govulncheck, pnpm-audit]
-    if: failure() && github.event_name == 'schedule'
+    if: always() && github.event_name == 'schedule' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 5
     permissions:
@@ -224,7 +224,7 @@ jobs:
           set -euo pipefail
           title='scheduled dependency audit is red'
           body=$(printf '%s\n' \
-            "The scheduled dependency audit failed: $RUN_URL" \
+            "The scheduled dependency audit failed or was cancelled: $RUN_URL" \
             "" \
             "$RESULTS" \
             "" \
@@ -233,8 +233,15 @@ jobs:
             "\`.github/workflows/audit.yml\`).")
           auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
           # Exact title match, so a comment quoting the title elsewhere is not mistaken for it.
-          existing=$(curl -fsS "${auth[@]}" "$API/issues?state=open&per_page=100" \
-            | jq -r --arg t "$title" '[.[] | select(.pull_request == null and .title == $t) | .number] | first // empty')
+          existing=
+          page=1
+          while :; do
+            issues=$(curl -fsS "${auth[@]}" "$API/issues?state=open&per_page=100&page=$page")
+            existing=$(jq -r --arg t "$title" '[.[] | select(.pull_request == null and .title == $t) | .number] | first // empty' <<<"$issues")
+            [ -n "$existing" ] && break
+            [ "$(jq 'length' <<<"$issues")" -lt 100 ] && break
+            page=$((page + 1))
+          done
           if [ -n "$existing" ]; then
             jq -n --arg b "$body" '{body: $b}' \
               | curl -fsS "${auth[@]}" -X POST "$API/issues/$existing/comments" -d @- > /dev/null

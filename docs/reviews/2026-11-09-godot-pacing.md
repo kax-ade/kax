@@ -228,7 +228,8 @@ Its bounded `--version` invocation exited successfully and reports commit
 manifest is `/tmp/cadre-godot-pacing-cap-source-manifest.json`, SHA-256
 `13e4ca697b93c331c9a0820bf9b0555624e49d69f75e2639e0e219cd4db46284`.
 The [complete source manifest](godot-pacing/native-source-manifest.json)
-is retained with this evidence, with the same hash. The four external
+is retained with local home paths redacted, SHA-256
+`3e085ceb2fa19a0f3e5ed3ef5f7e36218ade413cedbb134a963ccc1fa6ff89d6`. The four external
 production includes were again verified byte-for-byte
 inside the CLI. This supersedes the pre-repair CLI for final validation;
 the earlier artifact and incomplete browser result remain preserved.

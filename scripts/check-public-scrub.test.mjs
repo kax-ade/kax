@@ -3,7 +3,12 @@
 // Addresses and home directories are assembled from parts, so that this file does not itself
 // contain what the check is looking for.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { classifyAddress, classifyUser, scan } from "./check-public-scrub.mjs";
 
@@ -64,5 +69,42 @@ test("`alice` is a placeholder only in the #855 diagnostics fixtures", () => {
   for (const name of ["alice", "Alice"]) {
     assert.equal(classifyUser(name, redaction), null, name);
     assert.notEqual(classifyUser(name, "packages/client/src/other.test.ts"), null, name);
+  }
+});
+
+test("synthetic home paths and browser versions are accepted in their fixture scopes", () => {
+  assert.notEqual(classifyUser(null, "x.rs"), null);
+  assert.equal(classifyUser("Ada", "x.rs"), null);
+  assert.equal(classifyUser("private-person", "packages/client/e2e/feedback.spec.ts"), null);
+  assert.notEqual(classifyUser("private-person", "docs/notes.md"), null);
+  const chromeVersion = ip(130, 0, 0, 0);
+  assert.equal(classifyAddress(chromeVersion, "packages/client/e2e/sandbox-uninstall.spec.ts"), null);
+  assert.notEqual(classifyAddress(chromeVersion, "docs/notes.md"), null);
+});
+
+test("script entry points run through an aliased directory", () => {
+  const fixture = mkdtempSync(join(tmpdir(), "cadre-check-alias-"));
+  const scripts = dirname(fileURLToPath(import.meta.url));
+  const alias = join(fixture, "scripts");
+  try {
+    symlinkSync(scripts, alias, process.platform === "win32" ? "junction" : "dir");
+    const cases = [
+      ["check-official-relay-url.mjs", [], 0, /official relay URL is set once/],
+      ["check-plugins-submodule.mjs", [], 1, /CADRE_REQUIRE_PLUGINS/],
+      ["mirror-liveness.mjs", ["summarize"], 0, /\[\]/],
+      ["check-public-scrub.mjs", [], 0, /no undocumented addresses/],
+    ];
+    for (const [script, args, status, output] of cases) {
+      const result = spawnSync(process.execPath, [join(alias, script), ...args], {
+        cwd: dirname(scripts),
+        env: { ...process.env, CADRE_REQUIRE_PLUGINS: "invalid" },
+        encoding: "utf8",
+      });
+      assert.equal(result.error, undefined, script);
+      assert.equal(result.status, status, result.stderr);
+      assert.match(result.stdout + result.stderr, output, script);
+    }
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
   }
 });
