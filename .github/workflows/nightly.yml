@@ -198,9 +198,9 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       # Git for Windows is installed, but its Bash directory need not be on a service's PATH.
+      # The default Windows shell falls back to Windows PowerShell when pwsh is unavailable.
       - name: Add Git for Windows Bash to PATH
         working-directory: ${{ github.workspace }}
-        shell: pwsh
         run: |
           $gitRoot = Split-Path (Split-Path (Get-Command git.exe -ErrorAction Stop).Source -Parent) -Parent
           $candidates = @((Join-Path $gitRoot 'bin/bash.exe'), (Join-Path $gitRoot '../bin/bash.exe'))
