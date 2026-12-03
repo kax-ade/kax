@@ -361,11 +361,7 @@ jobs:
           CADRE_LIVE_TURN: '1'
           CADRE_LIVE_SETTINGS_PROBE: '1'
         run: |
-          set -uo pipefail
-          # `set +e`, for the reason the Rust step above spells out: `shell: bash` already passed
-          # `-e`, and this step wants to report *which* check failed rather than stopping at the
-          # first non-zero exit.
-          set +e
+          set -euo pipefail
           # Credential-free by construction rather than by assumption. With these unset and an empty
           # `CLAUDE_CONFIG_DIR`, a turn ends as a synthetic result billing `total_cost_usd: 0`
           # (measured, claude 2.1.280); a credential that leaked into a self-hosted runner's
@@ -387,7 +383,7 @@ jobs:
             const name = [`${stem}-gnu`, `${stem}-msvc`, stem].find((n) => n in deps);
             if (!name) { console.error(`rollup lists no native package for ${stem}`); process.exit(1); }
             console.log(`${name}@${deps[name]}`);
-          ') || exit 1
+          ')
           npm install --omit=optional --no-audit --no-fund --no-save "@anthropic-ai/claude-agent-sdk@latest" "$rollup_native"
           sdk=$(node -p "require('./node_modules/@anthropic-ai/claude-agent-sdk/package.json').version")
           cli=$("${CADRE_CLAUDE_PATH:-claude}" --version 2>&1 | tr -d '\r')
@@ -407,9 +403,9 @@ jobs:
           # binary could not be started. The step summary above names both versions, which is what
           # makes the first three distinguishable from the last.
           report="$RUNNER_TEMP/claude-host-live-$GITHUB_RUN_ID.json"
+          status=0
           npx vitest run test/live.test.mjs \
-            --reporter=default --reporter=json --outputFile="$report"
-          status=$?
+            --reporter=default --reporter=json --outputFile="$report" || status=$?
           if [ "$status" -ne 0 ]; then
             echo "::error title=Vendor drift::the Claude host no longer matches the SDK or the claude it drives"
             echo "| \`claude host\` | **drifted** |" >> "$GITHUB_STEP_SUMMARY"

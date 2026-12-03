@@ -30,7 +30,7 @@
  * `pnpm install` *succeeds* -- the `plugins/*` workspace glob matches nothing -- so the directory
  * existing says nothing. A package directory with a manifest or a `package.json` in it does.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -128,7 +128,8 @@ export function absentPluginsNotice(what) {
   );
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && existsSync(process.argv[1]) &&
+    realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url))) {
   try {
     if (bundledPluginsMode(resolve(fileURLToPath(import.meta.url), "../..")) === "absent") {
       console.error(absentPluginsNotice("this checkout builds and tests without the bundled plugins"));

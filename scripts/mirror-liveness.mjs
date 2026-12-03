@@ -36,7 +36,7 @@
  * per session.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync, appendFileSync, existsSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync, appendFileSync, existsSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -449,7 +449,8 @@ function readRecords(files) {
   );
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && existsSync(process.argv[1]) &&
+    realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url))) {
   main().catch((err) => {
     console.error(err);
     process.exit(1);

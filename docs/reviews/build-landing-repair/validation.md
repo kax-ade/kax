@@ -132,7 +132,7 @@ launcher attempt failed before collection because the temporary directory lacked
 ESM package metadata; adding task-local `type: module` fixed the launcher without
 changing repository source. That diagnostic is retained in the log archive.
 Final ESLint and documentation links passed. The evidence folder includes
-[compressed raw validation/review logs](./evidence/validation-logs.zip), individual
+[compressed validation/review logs with local home paths redacted](./evidence/validation-logs.zip), individual
 meaningful-mutant results, result summaries and exact native/frontend hashes.
 All 720 native input hashes remained unchanged after Cargo lease release.
 
