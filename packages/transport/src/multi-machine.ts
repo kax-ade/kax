@@ -142,16 +142,8 @@ export class MultiMachineTransport implements SessionTransport {
   private readonly binaryHandlers = new Set<(frame: BinaryFrameMessage) => void>();
   private readonly closeHandlers = new Set<(info: TransportCloseInfo) => void>();
   private readonly reconnectHandlers = new Set<() => void>();
-  /**
-   * Whether this pool has ever held a machine.
-   *
-   * The distinction {@link announceCloseIfEmpty} turns on. A pool that is empty because no machine
-   * has joined yet is *waiting* - `connect()` resolves before the reconciler has anything to add,
-   * and calling that "closed" would report a dead connection on every boot and, worse, invite a
-   * caller to redial into a permanent loop. A pool that is empty because its members went away
-   * is genuinely carrying nothing, and that is news.
-   */
-  private everHadMember = false;
+  /** A notification stays delivered until a machine successfully joins the pool. */
+  private outageAnnounced = false;
   /** Set by {@link close}: from then on an emptying pool is our own doing, not news. */
   private closed = false;
   /** Machines whose last dial failed, and the window before the next one. See {@link addMachine}. */
@@ -199,20 +191,19 @@ export class MultiMachineTransport implements SessionTransport {
      * both halves of this defect back again: an unhandled rejection at a `void`ed call site, and a
      * machine with no window, re-attempted on the next store update.
      */
-    let client: SessionTransport;
+    let client: SessionTransport | undefined;
     let unsubscribe: () => void;
     try {
       client = this.createClient(machineId);
       unsubscribe = this.subscribe(machineId, client);
     } catch (err) {
-      // Nothing reached the maps, and `subscribe` releases its own partial subscriptions before it
-      // rethrows - so a window is the whole of the cleanup owed here.
       this.recordDialFailure(machineId, err);
+      this.announceCloseIfEmpty(`no machine in the pool could be reached (last: "${machineId}")`);
+      if (client) await this.closeClient(client);
       return;
     }
     this.clients.set(machineId, client);
     this.unsubscribers.set(machineId, unsubscribe);
-    this.everHadMember = true;
     try {
       await client.connect();
       if (this.clients.get(machineId) !== client) {
@@ -230,8 +221,10 @@ export class MultiMachineTransport implements SessionTransport {
       // forwarders that serialize inbound frames.
       client.send({ type: "project.list" });
       client.send({ type: "session.list" });
-      this.clearDialFailure(machineId);
+      if (this.clients.get(machineId) !== client) return;
       this.ready.add(machineId);
+      this.outageAnnounced = false;
+      this.clearDialFailure(machineId);
     } catch (err) {
       // Whether this dial still speaks for the machine. `connect()` is several round trips long, and
       // `removeMachine` or `close` can land inside it - after which this failure is nobody's news:
@@ -705,12 +698,8 @@ export class MultiMachineTransport implements SessionTransport {
     const release = (): void => {
       if (released) return;
       released = true;
-      try {
-        offEvent();
-      } finally {
-        offBinary?.();
-        offClose?.();
-        offReconnect?.();
+      for (const off of [offEvent, offBinary, offClose, offReconnect]) {
+        try { off?.(); } catch { /* Keep releasing the remaining subscriptions. */ }
       }
     };
     try {
@@ -759,8 +748,7 @@ export class MultiMachineTransport implements SessionTransport {
     } catch (err) {
       // Subscribing threw, so the subscriptions above would leak with no disposer to release them -
       // the caller only ever gets one.
-      offEvent();
-      offBinary?.();
+      release();
       throw err;
     }
     return release;
@@ -783,16 +771,10 @@ export class MultiMachineTransport implements SessionTransport {
     for (const client of this.clients.values()) client.resume?.();
   }
 
-  /**
-   * Report that the pool now reaches nothing - but only when it once reached something and nobody
-   * asked us to stop. See {@link everHadMember} for why an empty pool at boot is not a closed one,
-   * and {@link SessionTransport.onClose} for why a requested close is not news.
-   */
+  /** Report an unexpected empty pool once per outage. Initial idle and deliberate close stay quiet. */
   private announceCloseIfEmpty(reason: string): void {
-    if (this.closed || !this.everHadMember || this.clients.size > 0) return;
-    // Re-armed by the next successful `addMachine`, so a pool that refills and empties again says
-    // so twice - two separate outages, two separate answers.
-    this.everHadMember = false;
+    if (this.closed || this.outageAnnounced || this.clients.size > 0) return;
+    this.outageAnnounced = true;
     for (const handler of [...this.closeHandlers]) {
       try {
         handler({ reason });
