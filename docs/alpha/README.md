@@ -89,8 +89,9 @@ anything listed under that next wave. Numbers in brackets are the issues that ow
 - [ ] Wave 0 testers have a way to file reports that does not expose the private
       repository's history before #738's scrub and history scan are done
       ([feedback.md](./feedback.md#before-the-repository-is-public-wave-0)).
-- [ ] A **private route for security reports** exists: `SECURITY.md` [#740], or until then the
-      triage owner's direct contact, named in the invitation.
+- [ ] Tell invited testers which **private contact** to use for security reports while the
+      repository is private. The [security policy](../../SECURITY.md) describes the GitHub
+      reporting route for when the repository is public and the form is enabled [#740].
 - [x] The **bug template** is updated for outside reporters [#750]. The component dropdown is
       dropped, the `git rev-parse` field is gone (the diagnostics bundle carries the build
       commit), and the template asks for the bundle, with the three-command fallback in
@@ -122,8 +123,9 @@ These are EPIC #757 §8. Wave 1 is where the alpha actually becomes public.
 - [ ] The `curl` in #746 gets `403` from a foreign `Origin`.
 - [ ] A secret scan of the full history is clean or remediated [#738]. The repository is
       public, with branch protection on [#740].
-- [ ] **ToS, Privacy Policy, SECURITY.md and the non-affiliation disclaimer are live**
-      [#753, #740]. The privacy policy names every metric in [metrics.md](./metrics.md).
+- [ ] **ToS, Privacy Policy, the private reporting route and the non-affiliation disclaimer
+      are live** [#753, #740]. The [security policy](../../SECURITY.md) describes reporting,
+      and the privacy policy names every metric in [metrics.md](./metrics.md).
 - [ ] Self-service account deletion works [#747]. The privacy policy promises it.
       [onboarding.md § Leaving](./onboarding.md#leaving-the-alpha) and
       [known-issues.md](./known-issues.md) are updated to say so.
