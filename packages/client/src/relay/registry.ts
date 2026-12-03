@@ -171,8 +171,8 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
   let generation = 0;
   /** Which {@link RelayRegistry.refresh} is allowed to publish. See its own note. */
   let refreshSeq = 0;
-  /** Wakes the default backoff early, so `stop` leaves neither a timer nor a pending promise. */
-  let wakeBackoff: (() => void) | undefined;
+  let startupRetry: AbortController | undefined;
+  let reconnectRetry: AbortController | undefined;
   /**
    * Publish a reachability transition, if this loop still speaks for the relay.
    *
@@ -184,14 +184,30 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
     if (mine !== generation) return;
     options.onReachability?.(state);
   };
-  const sleep = options.sleepImpl ?? ((ms: number) => new Promise<void>((resolve) => {
-    const timer = setTimeout(() => wakeBackoff?.(), ms);
-    wakeBackoff = () => {
-      clearTimeout(timer);
-      wakeBackoff = undefined;
-      resolve();
-    };
-  }));
+  function sleep(ms: number, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = () => {
+        if (timer !== undefined) clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      signal.addEventListener("abort", done, { once: true });
+      if (options.sleepImpl) void Promise.resolve().then(() => {
+        if (!signal.aborted) return options.sleepImpl?.(ms);
+      }).then(done, done);
+      else timer = setTimeout(done, ms);
+    });
+  }
+
+  function stopSocket(): void {
+    reconnectRetry?.abort();
+    reconnectRetry = undefined;
+    const previous = socket;
+    socket = undefined;
+    previous?.disconnect();
+  }
 
   async function authenticate(): Promise<string> {
     if (options.credentials) return options.credentials.get();
@@ -242,7 +258,8 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
    * the `start` that owns the socket, and it must abandon if a later `start` or a `stop` happens
    * while it is away. A fresh generation would be current by construction, which is no check at all.
    */
-  async function refreshRoster(mine: number): Promise<void> {
+  async function refreshRoster(mine: number, isCurrent = () => mine === generation): Promise<void> {
+    if (!isCurrent()) return;
     /*
       And a second stamp, because the generation cannot order two refreshes *within* one.
 
@@ -258,12 +275,14 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       token = await authenticate();
     } catch (error) {
       // A refusal is the relay answering, so an offline an earlier failure left must go (#203 §F).
-      if (error instanceof RelayCredentialRefusedError) reachable("online", mine);
+      if (isCurrent() && error instanceof RelayCredentialRefusedError) reachable("online", mine);
       throw error;
     }
+    if (!isCurrent()) return;
     const machines = await fetchSnapshot(token);
-    if (mine !== generation || mineRefresh !== refreshSeq) return;
+    if (!isCurrent() || mineRefresh !== refreshSeq) return;
     options.onMachines(machines);
+    if (!isCurrent() || mineRefresh !== refreshSeq) return;
     // A snapshot that landed is a relay that answered, which is the Retry button's whole point:
     // it is the one way back online for a client whose socket has not noticed yet.
     reachable("online", mine);
@@ -283,6 +302,7 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
   }
 
   function openSocket(token: string, mine: number): void {
+    if (mine !== generation || socket !== undefined) return;
     // Spend the token the `/machines` snapshot just used on the first connection attempt, then
     // re-mint per attempt after that. Two challenge/verify round trips to open one socket is a
     // needless cost at every app start; a socket that never re-mints cannot survive an outage
@@ -302,8 +322,15 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
         getToken: mint,
         onUnauthorized: (rejected) => options.credentials?.invalidate(rejected),
       }));
-    socket = factory(options.relayUrl, getToken);
-    socket.on("registry", (raw: unknown) => {
+    const owner = factory(options.relayUrl, getToken);
+    if (mine !== generation || socket !== undefined) {
+      if (socket !== owner) owner.disconnect();
+      return;
+    }
+    socket = owner;
+    const isCurrent = () => mine === generation && socket === owner;
+    owner.on("registry", (raw: unknown) => {
+      if (!isCurrent()) return;
       const parsed = RegistryEvent.safeParse(raw);
       if (parsed.success) options.onRegistryEvent(parsed.data);
     });
@@ -320,8 +347,10 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       Every later one is a **reconnection**, which is a different thing entirely — see below.
     */
     let everConnected = false;
-    socket.on("connect", () => {
+    owner.on("connect", () => {
+      if (!isCurrent()) return;
       reachable("online", mine);
+      if (!isCurrent()) return;
       if (!everConnected) {
         everConnected = true;
         return;
@@ -348,25 +377,34 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
 
         The same backoff `start` uses, so a relay that is up but still warming gets the same grace.
       */
+      reconnectRetry?.abort();
+      const retry = new AbortController();
+      reconnectRetry = retry;
+      const retryIsCurrent = () => isCurrent() && !retry.signal.aborted;
       void (async () => {
         for (let attempt = 1; attempt <= attempts; attempt += 1) {
-          if (mine !== generation) return;
+          if (!retryIsCurrent()) return;
           try {
-            await refreshRoster(mine);
+            await refreshRoster(mine, retryIsCurrent);
             return;
           } catch {
             if (attempt >= attempts) return;
-            await sleep(Math.min(maxMs, baseMs * 2 ** (attempt - 1)));
+            await sleep(Math.min(maxMs, baseMs * 2 ** (attempt - 1)), retry.signal);
           }
         }
       })();
     });
-    socket.on("disconnect", () => reachable("offline", mine));
-    socket.on("connect_error", (error: unknown) => {
+    owner.on("disconnect", () => {
+      if (!isCurrent()) return;
+      reconnectRetry?.abort();
+      reachable("offline", mine);
+    });
+    owner.on("connect_error", (error: unknown) => {
+      if (!isCurrent()) return;
       // A refusal is an answer, not an outage: the relay is up, and the socket has stopped.
       if (error instanceof RelayCredentialRefusedError) {
         reachable("online", mine);
-        if (mine === generation) options.onRefused?.(error);
+        if (isCurrent()) options.onRefused?.(error);
         return;
       }
       reachable("offline", mine);
@@ -379,12 +417,14 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       // This start supersedes whatever came before it, including the socket a previous one opened:
       // one registry means one socket, and re-dialling on top of a live one would double every
       // event it delivers.
-      wakeBackoff?.();
-      socket?.disconnect();
-      socket = undefined;
+      startupRetry?.abort();
+      const retry = new AbortController();
+      startupRetry = retry;
+      stopSocket();
       for (let attempt = 1; ; attempt += 1) {
         try {
           const token = await authenticate();
+          if (mine !== generation) return "superseded";
           const machines = await fetchSnapshot(token);
           // Checked after each await: `stop` is the effect cleanup, so a window closed mid-flight
           // must not publish a roster or open a socket nobody will ever disconnect.
@@ -392,7 +432,7 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
           options.onMachines(machines);
           reachable("online", mine);
           openSocket(token, mine);
-          return "started";
+          return mine === generation ? "started" : "superseded";
         } catch (error) {
           // Rethrown on the last attempt rather than swallowed, so the caller has something to put
           // in front of the user. Retrying first is what makes the common case - one failed fetch
@@ -418,7 +458,7 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
             reachable("offline", mine);
             throw error;
           }
-          await sleep(Math.min(maxMs, baseMs * 2 ** (attempt - 1)));
+          await sleep(Math.min(maxMs, baseMs * 2 ** (attempt - 1)), retry.signal);
           if (mine !== generation) return "superseded";
         }
       }
@@ -428,9 +468,9 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
       generation += 1;
       // Woken rather than left to expire: the loop is abandoned either way, but an armed timer and
       // an unsettled promise outlive the component that owned them.
-      wakeBackoff?.();
-      socket?.disconnect();
-      socket = undefined;
+      startupRetry?.abort();
+      startupRetry = undefined;
+      stopSocket();
     },
   };
 }
