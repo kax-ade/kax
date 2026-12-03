@@ -459,6 +459,18 @@ pub(super) fn cdn(url: &str) -> bool {
     })
 }
 
+#[async_trait::async_trait]
+pub(super) trait Download: Send + Sync {
+    async fn model(&self, url: &str) -> Result<Vec<u8>>;
+}
+#[async_trait::async_trait]
+impl Download for crate::http::DaemonHttpTransport {
+    async fn model(&self, url: &str) -> Result<Vec<u8>> {
+        self.download_allowlisted(url, crate::http::DownloadLimits { max_bytes: MAX_MODEL, timeout: Duration::from_secs(300) }, cdn, 3).await
+            .map_err(|_| fail("TRIPO_DOWNLOAD", "The Tripo model could not be downloaded safely. The original task is retained; retry retrieval without generating again."))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,17 +539,5 @@ mod tests {
             |(name, value)| name == "authorization" && value.contains("Credential=AKIA_TEST/")
         ));
         assert!(requests[2].url.ends_with("/audit/image"));
-    }
-}
-
-#[async_trait::async_trait]
-pub(super) trait Download: Send + Sync {
-    async fn model(&self, url: &str) -> Result<Vec<u8>>;
-}
-#[async_trait::async_trait]
-impl Download for crate::http::DaemonHttpTransport {
-    async fn model(&self, url: &str) -> Result<Vec<u8>> {
-        self.download_allowlisted(url, crate::http::DownloadLimits { max_bytes: MAX_MODEL, timeout: Duration::from_secs(300) }, cdn, 3).await
-            .map_err(|_| fail("TRIPO_DOWNLOAD", "The Tripo model could not be downloaded safely. The original task is retained; retry retrieval without generating again."))
     }
 }

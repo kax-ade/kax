@@ -36,7 +36,12 @@ fn image(value: &Value) -> Result<Vec<u8>, String> {
     let mut reader = png::Decoder::new(Cursor::new(&bytes))
         .read_info()
         .map_err(|_| "sample PNG header")?;
-    let mut buffer = vec![0; reader.output_buffer_size()];
+    let mut buffer = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .ok_or("sample PNG buffer size overflow")?
+    ];
     let info = reader
         .next_frame(&mut buffer)
         .map_err(|_| "sample PNG decode")?;
@@ -61,7 +66,12 @@ fn tuned_render(bytes: &[u8]) -> Result<(), String> {
     let mut reader = png::Decoder::new(Cursor::new(bytes))
         .read_info()
         .map_err(|_| "tuned PNG header")?;
-    let mut buffer = vec![0; reader.output_buffer_size()];
+    let mut buffer = vec![
+        0;
+        reader
+            .output_buffer_size()
+            .ok_or("sample PNG buffer size overflow")?
+    ];
     let info = reader
         .next_frame(&mut buffer)
         .map_err(|_| "tuned PNG pixels")?;

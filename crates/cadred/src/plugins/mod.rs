@@ -1204,6 +1204,7 @@ impl PluginsShared {
     }
 
     /// Sample service activity without holding the registry lock during plugin work.
+    #[allow(dead_code)] // polled by power::Monitor once wired into daemon startup
     pub(crate) fn has_active_work(&self) -> bool {
         let services: Vec<_> = self
             .services

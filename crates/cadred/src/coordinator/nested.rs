@@ -409,10 +409,6 @@ impl Authority {
     pub fn new(path: PathBuf) -> Self {
         Self { path }
     }
-    #[cfg(test)]
-    pub(crate) fn hold_for_test(&self, root: &Path) -> Result<Locked> {
-        self.lock(root)
-    }
     fn lock(&self, root: &Path) -> Result<Locked> {
         self.lock_mode(root, true)
     }

@@ -2,8 +2,10 @@ use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
+#[cfg(test)]
 struct AttachmentCleanup<C: FnOnce()>(Option<C>);
 
+#[cfg(test)]
 impl<C: FnOnce()> Drop for AttachmentCleanup<C> {
     fn drop(&mut self) {
         if let Some(cancel) = self.0.take() {
@@ -12,6 +14,7 @@ impl<C: FnOnce()> Drop for AttachmentCleanup<C> {
     }
 }
 
+#[cfg(test)]
 pub async fn await_attachment<T, F, C>(work: F, cancel: C) -> Result<T, String>
 where
     F: Future<Output = Result<T, String>>,

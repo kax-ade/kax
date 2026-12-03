@@ -721,6 +721,7 @@ mod tests {
         assert_eq!(fs::read_dir(store.root.join("frames")).unwrap().count(), 0);
     }
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)] // serializes sync and async Quota tests sharing the per-UID slot directory
     async fn child_keeps_kernel_custody_after_native_admission_drops() {
         let _lock = quota_test_lock();
         let temp = tempfile::tempdir().unwrap();
