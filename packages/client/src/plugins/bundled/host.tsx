@@ -5,7 +5,9 @@
  * a checkout without `plugins/` swaps the whole of it for `host.none.ts` (#740).
  */
 import { selectLocalMachineId, selectViewerUserId } from "../../store/context.js";
-import { pluginTargetWritable } from "../hostInstall.js";
+import { pluginAnchorState, pluginTargetWritable, pluginWorkspace } from "../hostInstall.js";
+import { assertUnderRoot } from "../../fs/sandbox.js";
+import type { PluginMachineBridgeIdentity } from "../../workbench/pluginBridge.js";
 import { openDraftPane } from "../../workbench/openDraft.js";
 import { registerProjectCoordinatorBridge } from "../projectCoordinatorBridge.js";
 import { registerGameBuildProofBridge } from "../gameBuildProofBridge.js";
@@ -17,8 +19,9 @@ import { requirePluginHostRuntime } from "../hostRuntime.js";
 import { readPluginAssetText } from "../../workbench/pluginAssets.js";
 import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
 import { registerGameLibraryBridge } from "../gameLibraryBridge.js";
+import { CATALOGUE_TARGETS, registerGameCatalogueBridge } from "../gameCatalogueBridge.js";
 import { isPluginInstalled } from "../../workbench/pluginScope.js";
-import { onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
+import { machinePlugins, onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
 import { addFolder } from "../../components/addFolder.js";
 import { openPlugin } from "../../components/openPlugin.js";
 import { choosePluginTarget } from "../../components/pluginTarget.js";
@@ -36,13 +39,14 @@ import { focusSyncEnvironment, focusSyncProject, clearSyncFocus, syncFolderProje
 import { GearZeroSyncNotice } from "../../components/GearZeroSyncNotice.js";
 import type { BundledPluginHost } from "./api.js";
 
-export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, library, build }) => {
+export const registerBundledBridges: BundledPluginHost["registerBundledBridges"] = ({ store, fileSystemFor, pluginWorkspace, ideas, library, catalogue, build }) => {
   const unregisterCoordinator = registerProjectCoordinatorBridge();
   const unregisterProof = registerGameBuildProofBridge();
   const unregisterExecution = registerGameBuildExecutionBridge();
   const unregisterBuild = build ? registerGameBuildBridge(build) : () => {};
   const unregisterIdeas = ideas ? registerGameIdeasBridge(ideas) : () => {};
   const unregisterLibrary = library ? registerGameLibraryBridge(library, fileSystemFor) : () => {};
+  const unregisterCatalogue = catalogue ? registerGameCatalogueBridge(catalogue) : () => {};
   const unregisterPhoneCheck = registerPhoneCheckBridge();
   const unregisterStudio = registerAssetStudioBridge();
   const unregisterUiStudio = registerUiStudioBridge();
@@ -66,6 +70,7 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterBuild();
     unregisterIdeas();
     unregisterLibrary();
+    unregisterCatalogue();
     unregisterPhoneCheck();
     unregisterGearZeroAssets();
     unregisterGearZeroSync();
@@ -197,6 +202,113 @@ export const bundledPluginRuntime: BundledPluginHost["bundledPluginRuntime"] = (
   },
  };
  const ideas = runtime.ideas!;
+ const catalogueTargetIsLive = (state: ReturnType<typeof store.getState>, identity: PluginMachineBridgeIdentity) =>
+   identity.contextId === state.active.contextId && state.machines.has(identity.machineId)
+   && state.machines.get(identity.machineId)?.online !== false
+   && pluginWorkspace(state, identity) !== undefined && isPluginInstalled(state.installedPlugins, identity.pluginId)
+   && pluginContributionStatus(identity.machineId, identity.pluginId, identity.contributionId) === "enabled";
+ const catalogue: NonNullable<typeof runtime.catalogue> = {
+   providerReady(identity, pluginId, contributionId) {
+     const state = store.getState();
+     const plugin = machinePlugins(identity.machineId).find(row => row.manifest.id === pluginId);
+     return catalogue.current(identity) && isPluginInstalled(state.installedPlugins, pluginId)
+       && !!plugin && !plugin.blocked?.length
+       && pluginContributionStatus(identity.machineId, pluginId, contributionId) === "enabled";
+   },
+   services(identity) {
+     const state = store.getState();
+     if (!catalogueTargetIsLive(state, identity)) throw new Error("The bound game connection is unavailable.");
+     const roster = machinePlugins(identity.machineId);
+     return ([
+       { id: "image", target: "image", title: "2D Asset Studio", description: "Image generation and editing, grid extraction, and video frames." },
+       { id: "model", target: "model", title: "3D Asset Studio", description: "Inspect existing models." },
+       { id: "assets", target: "catalogue", title: "Game Assets", description: "Review requirements, local assets, and imports." },
+     ] as const).map(service => {
+       const target = CATALOGUE_TARGETS[service.target];
+       const plugin = roster.find(row => row.manifest.id === target.pluginId);
+       const status = !plugin ? "unknown"
+         : !isPluginInstalled(state.installedPlugins, target.pluginId) ? "not-installed"
+         : plugin.blocked?.length ? "blocked"
+         : pluginContributionStatus(identity.machineId, target.pluginId, target.contributionId) === "enabled" ? "available"
+         : "disabled";
+       const message = status === "available" ? "Installed surface available. Check provider readiness and cost there."
+         : status === "blocked" ? plugin?.blocked?.join(" ") ?? "This tool is blocked."
+         : status === "unknown" ? "No bound-machine roster entry."
+         : "Enable or install this tool on the bound machine.";
+       return { ...service, status, message };
+     });
+   },
+   scope(identity) {
+     const state = store.getState();
+     return JSON.stringify([ideas.scope(identity), pluginWorkspace(state, identity)]);
+   },
+   current(identity) {
+     const state = store.getState();
+     return catalogueTargetIsLive(state, identity) && pluginTargetWritable(state, identity);
+   },
+   prepare(identity, text) {
+     const state = store.getState();
+     const sessionId = identity.sessionId;
+     const session = sessionId === undefined ? undefined : state.sessions.get(sessionId);
+     if (!sessionId || !session || session.mode === "pty" || session.parentSessionId !== undefined
+       || !catalogue.current(identity) || pluginAnchorState(state, identity).session !== "present" || text.length > 24000) return false;
+     const previous = state.composerSeeds.get(sessionId) ?? "";
+     if (previous === text || previous.endsWith("\n\n" + text)) return true;
+     const next = previous ? previous + "\n\n" + text : text;
+     if (next.length > 48000) throw new Error("The pending composer draft is full. Review it before adding more context.");
+     state.seedComposer(sessionId, next);
+     return true;
+   },
+   async open(identity, target, game, signal, expectedGameId) {
+     const scope = catalogue.scope(identity);
+     const workspace = pluginWorkspace(store.getState(), identity);
+     const current = () => {
+       const state = store.getState();
+       return !signal.aborted && catalogueTargetIsLive(state, identity) && catalogue.scope(identity) === scope;
+     };
+     if (workspace === undefined || !current()) throw new Error("The game connection changed.");
+     if (expectedGameId !== undefined) {
+       const catalogueIdentity = { ...identity, pluginId: CATALOGUE_TARGETS.catalogue.pluginId,
+         contributionId: CATALOGUE_TARGETS.catalogue.contributionId };
+       const catalogueIsLive = () => catalogueTargetIsLive(store.getState(), catalogueIdentity);
+       if (!catalogueIsLive()) throw new Error("Enable Game Design on the bound machine to verify this game.");
+       const result = await requirePluginHostRuntime().call(catalogueIdentity, "catalogue.read", { game }) as { ok?: boolean; value?: { gameId?: string } };
+       if (!current() || !catalogueIsLive() || !result?.ok || result.value?.gameId !== expectedGameId) {
+         throw new Error("The selected game changed. Refresh before opening its tools.");
+       }
+     }
+     const workspacePath = game ? assertUnderRoot(workspace, workspace + "/" + game) : workspace;
+     const targetScope = { machineId: identity.machineId, workspacePath, sessionId: game ? undefined : identity.sessionId };
+     const opened = await openPlugin({ store }, CATALOGUE_TARGETS[target], targetScope,
+       { contextId: identity.contextId, stillWanted: current });
+     if (!current()) throw new Error("The game connection changed.");
+     if (opened !== "opened") throw new Error("Enable this asset tool on the bound machine before opening it.");
+     return true;
+   },
+   shelves: {
+     current: identity => store.getState().active.contextId === "local" && identity.contextId === "local"
+       && selectLocalMachineId(store.getState()) === identity.machineId && catalogue.current(identity),
+     scope: identity => catalogue.scope(identity),
+     libraryScope: ideas.scope,
+     watch: ideas.watch,
+     async openOrigin(identity, path, current, validate) {
+       const stillWanted = () => current() && catalogue.shelves?.current(identity) === true;
+       if (!stillWanted()) throw new Error("The shelf search changed.");
+       const { registerPluginEditor } = await import("../../workbench/pluginPane.js");
+       const api = await registerPluginEditor();
+       await validate();
+       if (!stillWanted()) throw new Error("The shelf search changed.");
+       const opened = await openPlugin({ store, open: async (ref, machineId) => {
+         await validate();
+         if (!stillWanted()) throw new Error("The shelf search changed.");
+         return api.open(ref, machineId, ref.title);
+       } }, CATALOGUE_TARGETS.toolbox,
+       { machineId: identity.machineId, workspacePath: path }, { contextId: identity.contextId, stillWanted });
+       return opened === "opened";
+     },
+   },
+ };
+ runtime.catalogue = catalogue;
  runtime.library = {
    scope: ideas.scope,
    current: ideas.current,
