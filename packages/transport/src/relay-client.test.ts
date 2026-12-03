@@ -2092,9 +2092,33 @@ describe("RelayTransportClient", () => {
      * clear a refusal the newer fetch has just re-confirmed, and the app would go back to answering
      * "sent" for a machine that is still dropping every frame.
      */
-    it("ignores a key fetch that a newer one has already overtaken", async () => {
+    it.each([
+      {
+        answer: "503",
+        response: () => ({ ok: false, status: 503, json: async () => ({}) }),
+        log: "the relay refused the key grants (503)",
+      },
+      {
+        answer: "unreadable JSON",
+        response: () => ({
+          ok: true, status: 200,
+          json: async () => { throw new SyntaxError("invalid JSON"); },
+        }),
+        log: "the key grants could not be read",
+      },
+      {
+        answer: "a non-list response",
+        response: () => ({ ok: true, status: 200, json: async () => ({}) }),
+        log: "the key grants were not a list",
+      },
+      {
+        answer: "an empty grant list",
+        response: () => ({ ok: true, status: 200, json: async () => [] }),
+        log: "the relay released no key grants",
+      },
+    ])("ignores $answer from a key fetch that a newer one has already overtaken", async ({ response, log }) => {
       const seen = { failures: [] as unknown[], restored: 0, logs: [] as string[] };
-      let stalled: ((status: number) => void) | undefined;
+      let finishOlderFetch: (() => void) | undefined;
       const gatedFetch = vi.fn(async (url: string, init?: unknown) => {
         if (!url.endsWith(`/machines/${MACHINE_ID}/keys`)) {
           return (fetchImpl as unknown as typeof fetch)(url as string, init as RequestInit);
@@ -2103,8 +2127,8 @@ describe("RelayTransportClient", () => {
         // The first keys fetch (connect's) and the third (the reconnect's) answer at once; the
         // second is held open until the test hands it its answer.
         if (keysFetches === 2) {
-          const status = await new Promise<number>((resolve) => { stalled = resolve; });
-          return { ok: status === 200, status, json: async () => (status === 200 ? grants : {}) };
+          await new Promise<void>((resolve) => { finishOlderFetch = resolve; });
+          return response();
         }
         return { ok: false, status: keysStatus, json: async () => ({}) };
       });
@@ -2121,20 +2145,23 @@ describe("RelayTransportClient", () => {
       expect(client.send({ type: "session.list" })).toBe(false);
 
       // The refused send starts fetch #2, which this test holds open.
-      await vi.waitFor(() => expect(stalled).toBeDefined());
+      await vi.waitFor(() => expect(finishOlderFetch).toBeDefined());
 
       // The socket vanishes and comes back, and the reconnect's own fetch (#3) re-confirms the 401
       // while #2 is still in the air.
       serverSockets[0]?.drop();
-      await vi.waitFor(() => expect(keysFetches).toBeGreaterThanOrEqual(3));
+      await vi.waitFor(() => {
+        expect(seen.logs.filter((line) => line.includes("the relay refused the key grants (401)"))).toHaveLength(2);
+      });
 
       // Only now does the overtaken fetch land, carrying the older, softer answer.
-      stalled?.(503);
-      await vi.waitFor(() => expect(seen.logs.some((line) => line.includes("(503)"))).toBe(true));
+      finishOlderFetch!();
+      await vi.waitFor(() => expect(seen.logs.some((line) => line.includes(log))).toBe(true));
 
       // Still refused, because the answer that decides is the newest one asked for - not the last
       // one to arrive.
       expect(client.send({ type: "session.list" })).toBe(false);
+      expect(seen.failures).toEqual([expect.objectContaining({ status: 401, permanent: true })]);
     });
 
     it("takes the refusal back once a grant is deposited", async () => {
