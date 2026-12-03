@@ -10,13 +10,13 @@ use cadre_archive::fence::{
 };
 use cadre_protocol::generated::WriterLease;
 
-fn temp_counter(name: &str) -> ClaimOptions {
-    let dir = std::env::temp_dir().join(format!("cadre-fence-{}-{}", std::process::id(), name));
-    std::fs::create_dir_all(&dir).expect("temp dir");
-    ClaimOptions {
-        path: Some(dir.join("fence.json")),
+fn temp_counter() -> (tempfile::TempDir, ClaimOptions) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let options = ClaimOptions {
+        path: Some(dir.path().join("fence.json")),
         writer_id: None,
-    }
+    };
+    (dir, options)
 }
 
 fn read(options: &ClaimOptions) -> String {
@@ -25,7 +25,7 @@ fn read(options: &ClaimOptions) -> String {
 
 #[tokio::test]
 async fn starts_at_epoch_one_and_persists_the_bump() {
-    let options = temp_counter("start");
+    let (_dir, options) = temp_counter();
     let first = claim_writer_lease(&options).await.expect("claim");
     assert_eq!(first.fence_epoch, 1);
     assert!(first.writer_id.len() > 8, "{}", first.writer_id);
@@ -35,7 +35,7 @@ async fn starts_at_epoch_one_and_persists_the_bump() {
 
 #[tokio::test]
 async fn bumps_monotonically_with_a_fresh_writer_id() {
-    let options = temp_counter("bump");
+    let (_dir, options) = temp_counter();
     let first = claim_writer_lease(&options).await.expect("claim");
     let second = claim_writer_lease(&options).await.expect("claim");
     assert_eq!(second.fence_epoch, 2);
@@ -51,7 +51,7 @@ async fn bumps_monotonically_with_a_fresh_writer_id() {
 
 #[tokio::test]
 async fn treats_a_missing_empty_or_corrupt_counter_as_never_claimed() {
-    let options = temp_counter("corrupt");
+    let (_dir, options) = temp_counter();
     let path = options.path.clone().unwrap();
     for content in [
         "{not json",
@@ -96,7 +96,7 @@ async fn resolves_the_counter_inside_the_daemon_state_dir() {
 /// its only host would be fenced on every start forever.
 #[tokio::test]
 async fn catches_up_to_an_observed_epoch_and_never_rolls_back() {
-    let options = temp_counter("catchup");
+    let (_dir, options) = temp_counter();
     claim_writer_lease(&options).await.expect("claim"); // epoch 1
     record_observed_epoch(40, &options).await.expect("record");
     assert_eq!(
@@ -120,7 +120,7 @@ async fn catches_up_to_an_observed_epoch_and_never_rolls_back() {
 /// One forwarder per binding, both started without awaiting the other.
 #[tokio::test]
 async fn serializes_concurrent_claims() {
-    let options = temp_counter("concurrent");
+    let (_dir, options) = temp_counter();
     let claims = futures_join3(
         claim_writer_lease(&options),
         claim_writer_lease(&options),
@@ -137,7 +137,7 @@ async fn serializes_concurrent_claims() {
 /// and with it the session registry — down. Better to run unfenced.
 #[tokio::test]
 async fn refuses_to_mint_an_epoch_the_protocol_would_reject() {
-    let options = temp_counter("exhausted");
+    let (_dir, options) = temp_counter();
     std::fs::write(
         options.path.as_ref().unwrap(),
         format!("{{\"fenceEpoch\":{MAX_FENCE_EPOCH}}}"),
@@ -153,7 +153,7 @@ async fn refuses_to_mint_an_epoch_the_protocol_would_reject() {
 /// one -- which exercises the error return rather than a crash, the half a drop guard can cover.
 #[tokio::test]
 async fn a_failed_write_leaves_no_temp_file_behind() {
-    let options = temp_counter("failed-rename");
+    let (_dir, options) = temp_counter();
     let path = options.path.clone().unwrap();
     std::fs::create_dir_all(path.join("occupied")).expect("directory in the counter's place");
 
