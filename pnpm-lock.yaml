@@ -130,6 +130,9 @@ importers:
       '@cadre/3d-previewer-plugin':
         specifier: workspace:*
         version: link:../../plugins/3d-previewer
+      '@cadre/adapter':
+        specifier: workspace:*
+        version: link:../adapter
       '@cadre/asset-studio-plugin':
         specifier: workspace:*
         version: link:../../plugins/asset-studio
@@ -407,9 +410,6 @@ importers:
         specifier: ^4.5.0
         version: 4.5.7(@types/react@19.3.0)(react@19.3.0)
     devDependencies:
-      '@cadre/adapter':
-        specifier: workspace:*
-        version: link:../adapter
       '@capacitor/android':
         specifier: ^8.6.2
         version: 8.6.2(@capacitor/core@8.6.2)
