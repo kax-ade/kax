@@ -1097,7 +1097,15 @@ mod tests {
     #[test]
     fn scratch_cleanup_liveness_distinguishes_current_and_dead_processes() {
         assert!(super::process_is_running(std::process::id()));
-        assert!(!super::process_is_running(4_000_000));
+        let mut child = crate::command(std::env::current_exe().expect("test binary"))
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn test child");
+        let pid = child.id();
+        assert!(child.wait().expect("wait for test child").success());
+        drop(child);
+        assert!(!super::process_is_running(pid));
     }
 
     #[test]
