@@ -370,6 +370,16 @@ impl VcsProvider for PerforceProvider {
     }
 
     async fn add_worktree(&self, params: &CreateWorktreeParams) -> Result<ProviderWorktree> {
+        validate_stream_ref(&params.git_ref)?;
+        let root = params.dest.to_string_lossy();
+        if root.contains(['\r', '\n', '\0']) {
+            return Err(VcsError::Rejected {
+                program: "p4",
+                what: "client root",
+                value: root.into_owned(),
+                reason: "a client spec field cannot contain a line break or NUL",
+            });
+        }
         let base = match params
             .base
             .clone()
@@ -381,6 +391,7 @@ impl VcsProvider for PerforceProvider {
                     .await?
             }
         };
+        validate_stream_ref(&base)?;
         let client = client_name(&params.git_ref);
         let cwd = in_dir(&params.project_path);
 
@@ -395,12 +406,7 @@ impl VcsProvider for PerforceProvider {
             .p4(&["client", "-S", &params.git_ref, "-o"], &cwd)
             .await?;
         spec.assert_ok("p4 client -o")?;
-        let updated = client_spec(
-            &spec.stdout,
-            &client,
-            &params.dest.to_string_lossy(),
-            &params.git_ref,
-        );
+        let updated = client_spec(&spec.stdout, &client, &root, &params.git_ref);
         self.p4(
             &["client", "-i"],
             &P4RunOptions::in_dir(&params.project_path).with_input(updated),
@@ -421,6 +427,9 @@ impl VcsProvider for PerforceProvider {
     }
 
     async fn remove_worktree(&self, params: &RemoveWorktreeParams) -> Result<()> {
+        if params.delete_ref {
+            validate_stream_ref(&params.git_ref)?;
+        }
         let client = client_name(&params.git_ref);
         self.p4(
             &["-c", &client, "revert", "//..."],
@@ -493,6 +502,8 @@ impl VcsProvider for PerforceProvider {
     }
 
     async fn merge(&self, params: &MergeParams) -> Result<MergeResult> {
+        validate_stream_ref(&params.git_ref)?;
+        validate_stream_ref(&params.into)?;
         let client = client_name(&params.into);
         let cwd = in_dir(&params.worktree_path);
         self.p4(
@@ -669,6 +680,20 @@ fn relative_client_path(path: &str, root: &Path) -> String {
 /// The client a stream's worktree uses. See defect 5: this is not injective.
 fn client_name(git_ref: &str) -> String {
     format!("cadre-{}", slug(git_ref))
+}
+
+/// Stream refs are supplied as positional p4 arguments and copied into a client spec. Require the
+/// Perforce depot form and reject controls so neither boundary can reinterpret caller input.
+fn validate_stream_ref(value: &str) -> Result<()> {
+    if !value.starts_with("//") || value.chars().any(char::is_control) {
+        return Err(VcsError::Rejected {
+            program: "p4",
+            what: "stream",
+            value: value.to_owned(),
+            reason: "a stream must start with // and contain no control characters",
+        });
+    }
+    Ok(())
 }
 
 fn slug(git_ref: &str) -> String {
