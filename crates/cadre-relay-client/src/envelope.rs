@@ -24,7 +24,10 @@
 
 use std::time::Duration;
 
+use cadre_protocol::generated::RelayFrame;
+use serde::de::{self, MapAccess, Visitor};
 use serde_json::Value;
+use std::fmt;
 
 /// Where the ingress is served (§1). Versioned in the path, which is the one piece of routing
 /// every proxy in front of a relay already understands.
@@ -247,7 +250,135 @@ pub fn encode_envelope(envelope: &Envelope) -> String {
 /// for anything outside the Basic Multilingual Plane.
 #[must_use]
 pub fn utf16_length(value: &str) -> usize {
+    if value.is_ascii() {
+        return value.len();
+    }
     value.chars().map(char::len_utf16).sum()
+}
+
+/// Decoded inbound message that avoids building a `serde_json::Value` DOM for hot `frame`
+/// envelopes when `"type":"frame"` precedes `"data"` (the canonical Go relay key order).
+pub(crate) enum InboundEnvelope {
+    Frame(Option<Box<RelayFrame>>),
+    Generic(Envelope),
+}
+
+pub(crate) fn decode_inbound(raw: &str) -> Result<InboundEnvelope, MalformedEnvelope> {
+    struct InboundVisitor;
+
+    impl<'de> Visitor<'de> for InboundVisitor {
+        type Value = InboundEnvelope;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a relay envelope JSON object")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: MapAccess<'de>,
+        {
+            let mut name: Option<String> = None;
+            let mut id: Option<String> = None;
+            let mut id_invalid = false;
+            let mut type_invalid = false;
+            let mut fast_frame: Option<Option<Box<RelayFrame>>> = None;
+            let mut data: Option<Value> = None;
+
+            while let Some(key) = map.next_key::<String>()? {
+                match key.as_str() {
+                    "type" => {
+                        if fast_frame.is_some() {
+                            return Err(de::Error::custom("fallback-to-generic"));
+                        }
+                        let value: Value = map.next_value()?;
+                        match value {
+                            Value::String(s) if !s.is_empty() => {
+                                name = Some(s);
+                                type_invalid = false;
+                            }
+                            _ => {
+                                name = None;
+                                type_invalid = true;
+                            }
+                        }
+                    }
+                    "id" => {
+                        let value: Value = map.next_value()?;
+                        match value {
+                            Value::String(s) if utf16_length(&s) <= MAX_CORRELATION_ID_LENGTH => {
+                                id = Some(s);
+                                id_invalid = false;
+                            }
+                            _ => {
+                                id = None;
+                                id_invalid = true;
+                            }
+                        }
+                    }
+                    "data" => {
+                        if name.as_deref() == Some(event::FRAME) && data.is_none() {
+                            // Fast path: deserialize `RelayFrame` directly from the JSON stream
+                            // without materialising a `Value` DOM + copying `ciphertext`.
+                            match map.next_value::<RelayFrame>() {
+                                Ok(frame) => fast_frame = Some(Some(Box::new(frame))),
+                                Err(_) => {
+                                    // `RelayFrame` failed to deserialize (e.g. malformed `data`);
+                                    // cannot re-parse consumed tokens, so fail to generic fallback
+                                    // only on syntax errors — `serde_json` already consumed valid
+                                    // JSON or returned a syntax error. Wait: a serde type mismatch
+                                    // aborts the deserializer, so we signal fallback via error.
+                                    return Err(de::Error::custom("fallback-to-generic"));
+                                }
+                            }
+                        } else {
+                            fast_frame = None;
+                            data = Some(map.next_value::<Value>()?);
+                        }
+                    }
+                    _ => {
+                        let _: de::IgnoredAny = map.next_value()?;
+                    }
+                }
+            }
+
+            if type_invalid || id_invalid {
+                return Err(de::Error::custom("malformed-envelope"));
+            }
+            let Some(name) = name else {
+                return Err(de::Error::custom("malformed-envelope"));
+            };
+            if name == event::FRAME {
+                if let Some(frame) = fast_frame {
+                    return Ok(InboundEnvelope::Frame(frame));
+                }
+            }
+            Ok(InboundEnvelope::Generic(Envelope { name, id, data }))
+        }
+    }
+
+    let mut de = serde_json::Deserializer::from_str(raw);
+    match de::Deserializer::deserialize_any(&mut de, InboundVisitor) {
+        Ok(env) if de.end().is_ok() => Ok(env),
+        _ => decode_envelope(raw).map(InboundEnvelope::Generic),
+    }
+}
+
+/// Serialize `{"type":"<name>","data":<payload>}` directly in one pass without building an
+/// intermediate `serde_json::Value` DOM. Returns `(wire, payload_byte_len)`.
+pub(crate) fn encode_fire_direct<T: serde::Serialize>(
+    event_name: &str,
+    payload: &T,
+    capacity_hint: usize,
+) -> (String, usize) {
+    let prefix = format!("{{\"type\":\"{event_name}\",\"data\":");
+    let prefix_len = prefix.len();
+    let mut buf = Vec::with_capacity(prefix_len + capacity_hint + 1);
+    buf.extend_from_slice(prefix.as_bytes());
+    serde_json::to_writer(&mut buf, payload).expect("relay payload always serializes");
+    let payload_len = buf.len() - prefix_len;
+    buf.push(b'}');
+    let wire = String::from_utf8(buf).expect("serde_json emits valid UTF-8");
+    (wire, payload_len)
 }
 
 #[cfg(test)]
