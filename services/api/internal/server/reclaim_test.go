@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"regexp"
@@ -20,6 +21,48 @@ somebody else made with it. See reclaim.go and internal/accounts/reclaim.go.
 */
 
 const ownerPassword = "owner-Password-long"
+
+func TestReclaimWorkersStopAdmissionAndWaitForActiveWork(t *testing.T) {
+	var workers ReclaimWorkers
+	release := make(chan struct{})
+	releaseWorker := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseWorker)
+	if !workers.start(func(context.Context) { <-release }) {
+		t.Fatal("worker refused work before shutdown")
+	}
+	done := workers.Stop()
+	if workers.start(func(context.Context) {}) {
+		t.Error("worker accepted new work during shutdown")
+	}
+	select {
+	case <-done:
+		t.Error("shutdown completed before the active worker finished")
+	default:
+	}
+	releaseWorker()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not observe the worker finishing")
+	}
+	if workers.Stop() != done {
+		t.Error("repeated shutdown returned a different completion channel")
+	}
+}
+
+func TestReclaimWorkersCancelAdmittedWork(t *testing.T) {
+	var workers ReclaimWorkers
+	if !workers.start(func(ctx context.Context) { <-ctx.Done() }) {
+		t.Fatal("worker refused work before shutdown")
+	}
+	done := workers.Stop()
+	workers.Cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("worker did not observe cancellation")
+	}
+}
 
 var reclaimLink = regexp.MustCompile(regexp.QuoteMeta(testWebBaseURL) + `/reclaim#token=([A-Za-z0-9_-]+)`)
 
