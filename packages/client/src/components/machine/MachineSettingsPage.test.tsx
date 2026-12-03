@@ -1466,6 +1466,23 @@ describe("MachineSettingsPage - provider profiles", () => {
   const withProviders = (over: Partial<Controller> = {}) =>
     stubController({ readMachineProviders: vi.fn(async () => snapshot()), ...over });
 
+  it("shows an unrecognized credential reference key verbatim", async () => {
+    const providers = PROVIDERS.map((entry) => entry.vendor === "claude"
+      ? { ...entry, reference: { ...entry.reference, entries: [{ key: "toString", value: "reported value" }] } }
+      : entry);
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    expect(await screen.findByText("reported value")).toBeTruthy();
+    expect(screen.getByText("toString")).toBeTruthy();
+  });
+
+  it("shows the fallback label for an unrecognized mode", async () => {
+    const providers = PROVIDERS.map((entry) => entry.vendor === "claude"
+      ? { ...entry, mode: "toString" as MachineProvider["mode"] }
+      : entry);
+    renderProviders(seed(), withProviders({ readMachineProviders: vi.fn(async () => snapshot({ providers })) }));
+    expect(await screen.findByText("Set by a newer version of CADRE (toString)")).toBeTruthy();
+  });
+
   it("shows a permanent provider picker with only provider names and logos", async () => {
     renderProviderList(seed(), withProviders());
     const picker = screen.getByTestId("provider-list");
