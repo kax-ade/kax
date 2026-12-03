@@ -39,16 +39,26 @@ fn request(p: &Value, server: &str, account: &str) -> Result<Value> {
         p.get("expectedFunding")
     ]))
 }
-#[allow(dead_code)] // exercised by tripo::tests pending live coin-route wiring
 pub(crate) struct CoinGate {
     router: Router,
     generation: u64,
     epoch: u64,
     receipt: Option<journal::CoinReceipt>,
 }
-#[allow(dead_code)] // exercised by tripo::tests pending live coin-route wiring
 impl CoinGate {
     pub(crate) fn check(&self, ctx: &dyn ReplyContext) -> Result<()> {
+        self.check_without_manager(ctx)?;
+        if let Some(r) = &self.receipt {
+            self.router.0.authorizer.check_session_root(
+                &r.scope.session,
+                &requester_of(ctx),
+                &r.scope.root,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_without_manager(&self, ctx: &dyn ReplyContext) -> Result<()> {
         if self.router.generation() != self.generation || self.router.0.auth.epoch() != self.epoch {
             return Err(fail(
                 "TRIPO_COIN_REVIEW_CHANGED",
@@ -66,18 +76,12 @@ impl CoinGate {
                     "The original owner coin-route exception expired or its connection closed.",
                 ));
             }
-            self.router.0.authorizer.check_session_root(
-                &r.scope.session,
-                &requester_of(ctx),
-                &r.scope.root,
-            )?;
             r.scope.check()?;
         }
         Ok(())
     }
 }
 impl Router {
-    #[allow(dead_code)] // exercised by tripo::tests pending live coin-route wiring
     pub(crate) async fn coin_gate(
         &self,
         call: &PluginCall,

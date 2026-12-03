@@ -327,6 +327,104 @@ async fn ask_as<T: Send + 'static>(
 }
 
 #[tokio::test]
+async fn native_asset_plugins_answer_through_the_daemon() {
+    use cadre_protocol::generated::{PluginCall, PluginContextRef};
+    use cadred::paths;
+    use serde_json::json;
+
+    let state = tempfile::tempdir().expect("state dir");
+    let plugins = [
+        (
+            "cadre.tripo",
+            "cadre-plugin-bridge.tripo.auth.start",
+            "OWNER_UI_REQUIRED",
+        ),
+        (
+            "cadre.gear-zero-assets",
+            "cadre-plugin-bridge.gearZero.message.status",
+            if cfg!(target_os = "macos") {
+                "SESSION_REQUIRED"
+            } else {
+                "OWNER_UI_REQUIRED"
+            },
+        ),
+    ];
+    for (id, _, _) in plugins {
+        let package = paths::plugin_package_dir(state.path(), id, "1.0.0");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("editor.html"), "<!doctype html>").unwrap();
+        std::fs::write(
+            package.join("manifest.json"),
+            json!({
+                "id": id, "name": id, "version": "1.0.0", "engines": { "cadre": "*" },
+                "permissions": [], "contributions": [
+                    { "kind": "editor", "id": format!("{id}.editor"), "title": id,
+                      "entry": "editor.html", "scope": { "min": "machine", "max": "session" } },
+                    { "kind": "service", "id": format!("{id}.service"), "name": id,
+                      "runtime": "daemon", "scope": { "min": "machine", "max": "session" } }
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        paths::set_plugin_enabled(state.path(), id, true).unwrap();
+    }
+    paths::update_installed_plugins(state.path(), |index| {
+        for (id, _, _) in plugins {
+            index.plugins.insert(
+                id.into(),
+                paths::InstalledPluginRecord {
+                    version: "1.0.0".into(),
+                    source: "local".into(),
+                    ..Default::default()
+                },
+            );
+        }
+        true
+    })
+    .unwrap();
+
+    let daemon = cadred::start_daemon(options(state.path()))
+        .await
+        .expect("start");
+    let machine_id = daemon.info().machine_id.unwrap_or_else(|| "local".into());
+    for (id, method, expected_code) in plugins {
+        let answer = ask_as(
+            daemon.port,
+            "owner",
+            ClientCommand::PluginCall(PluginCall {
+                r#type: PluginCall::TYPE.into(),
+                context: PluginContextRef {
+                    machine_id: machine_id.clone(),
+                    session_id: None,
+                    workspace_path: None,
+                },
+                plugin_id: id.into(),
+                contribution_id: format!("{id}.editor"),
+                instance_id: None,
+                method: method.into(),
+                params: Some(json!({})),
+                request_id: Some(id.into()),
+            }),
+            move |event| match event {
+                DaemonEvent::PluginResult(result) if result.request_id.as_deref() == Some(id) => {
+                    Some(Ok(result.result.clone().expect("plugin result payload")))
+                }
+                DaemonEvent::PluginError(error) if error.request_id.as_deref() == Some(id) => {
+                    Some(Err(error.message.clone()))
+                }
+                _ => None,
+            },
+        )
+        .await
+        .expect("plugin call must be answered")
+        .unwrap_or_else(|message| panic!("{id}: {message}"));
+        assert_eq!(answer["error"]["code"], expected_code, "{id}: {answer}");
+    }
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn fs_roots_is_answered_and_a_path_outside_every_grant_is_refused() {
     let state_dir = temp_state_dir("fs");
     let daemon = cadred::start_daemon(options(&state_dir))
