@@ -15,6 +15,7 @@ async function waitFor(cond: () => boolean, ms = 1000): Promise<void> {
 class FakeSessionHost implements SessionHost {
   readonly received: ClientCommandMsg[] = [];
   private readonly handlers = new Set<(e: DaemonEventMsg) => void>();
+  get subscriptionCount(): number { return this.handlers.size; }
   handle(command: ClientCommandMsg): void { this.received.push(command); }
   onEvent(handler: (e: DaemonEventMsg) => void): () => void {
     this.handlers.add(handler);
@@ -114,6 +115,29 @@ describe("TransportServer", () => {
 
 describe("TransportServer loopback token", () => {
   const hello = (token?: string) => JSON.stringify({ type: "client.hello", userId: "u-1", name: "U", ...(token ? { token } : {}) });
+
+  it("subscribes after authentication and drops the subscription before a refused socket closes", () => {
+    const host = new FakeSessionHost();
+    const transport = new TransportServer(host, { requireToken: "test-token" });
+    const listeners = new Map<string, (...args: unknown[]) => void>();
+    const subscriptionCountsOnClose: number[] = [];
+    const socket = {
+      on: (name: string, handler: (...args: unknown[]) => void) => { listeners.set(name, handler); },
+      close: () => { subscriptionCountsOnClose.push(host.subscriptionCount); },
+    };
+    (transport as unknown as { onConnection(socket: unknown): void }).onConnection(socket);
+    try {
+      expect(host.subscriptionCount).toBe(0);
+      listeners.get("message")?.(Buffer.from(hello("test-token")), false);
+      expect(host.subscriptionCount).toBe(1);
+      listeners.get("message")?.(Buffer.from(hello("test-token")), false);
+      expect(host.subscriptionCount).toBe(1);
+      listeners.get("message")?.(Buffer.from(hello("wrong-token")), false);
+      expect(subscriptionCountsOnClose).toEqual([0]);
+    } finally {
+      listeners.get("close")?.();
+    }
+  });
 
   it("binds loopback only", async () => {
     // The token is a capability, not a network boundary; refusing non-loopback is what keeps the

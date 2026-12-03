@@ -92,9 +92,18 @@ export class TransportServer {
     const daemonVersion = this.options.protocolVersion ?? PROTOCOL_VERSION;
     const required = this.options.requireToken;
     let authenticated = required === undefined && this.options.requireProtocolVersion !== true;
-    let refused = false;
+    let closing = false;
+    let unsubscribe: (() => void) | undefined;
+    let authTimer: ReturnType<typeof setTimeout> | undefined;
+    const retire = (): void => {
+      if (closing) return;
+      closing = true;
+      if (authTimer) clearTimeout(authTimer);
+      unsubscribe?.();
+      unsubscribe = undefined;
+    };
     const sendToSocket = (event: DaemonEventMsg) => {
-      if ((!authenticated && event.type !== "daemon.protocol.mismatch") || refused) return;
+      if (closing || (!authenticated && event.type !== "daemon.protocol.mismatch")) return;
       try {
         socket.send(encodeFrame(event));
       } catch (err) {
@@ -102,14 +111,13 @@ export class TransportServer {
       }
     };
     const sendBinaryToSocket = (header: BinaryFrameHeaderMsg, payload: Uint8Array) => {
-      if (!authenticated || refused) return;
+      if (!authenticated || closing) return;
       try {
         socket.send(encodeBinaryFrame(header, payload), { binary: true });
       } catch (err) {
         this.options.onError?.(err as Error);
       }
     };
-    const unsubscribe = this.host.onEvent(sendToSocket);
     const ctx: ReplyContext = {
       connectionId,
       // From the accepted socket, once, before any frame is read — so it describes the connection
@@ -131,12 +139,7 @@ export class TransportServer {
     // would refuse a client that declares the wrong version while letting through one that declares
     // none by never saying hello at all — a gate you can walk around is not a gate. It has no
     // effect while the flag is off, which is the default and the compatibility promise.
-    const authTimer = authenticated
-      ? undefined
-      : setTimeout(() => { if (!authenticated) socket.close(); }, AUTH_DEADLINE_MS);
-    // Set once the version gate has refused: everything after is ignored while the close lands.
-    // Distinct from `authenticated`, which starts true when nothing is required — this one answers
-    // "has this connection introduced itself yet", which is what tells a handshake from a rename.
+    // A connection can start authenticated and introduce its identity later.
     let helloSeen = false;
     // Whether the host has already been told about this connection. With no token required,
     // `authenticated` starts true and commands flow before any hello — so a connection can attach
@@ -152,7 +155,7 @@ export class TransportServer {
         type: "daemon.protocol.mismatch",
         daemonVersion, clientVersion, reason, hint: PROTOCOL_MISMATCH_HINT,
       });
-      refused = true;
+      retire();
       // RFC 6455 caps the close reason at 123 *bytes*, and `clientVersion` is peer-supplied — a
       // multibyte version string would sail past the limit under a `.slice()` on characters and
       // make `ws.close()` throw out of this message handler. The event above carries the full text
@@ -163,11 +166,10 @@ export class TransportServer {
         this.options.onError?.(err as Error);
         socket.close(PROTOCOL_MISMATCH_CLOSE_CODE);
       }
-      if (authTimer) clearTimeout(authTimer);
     };
 
     socket.on("message", (data: RawData, isBinary: boolean) => {
-      if (refused) return;
+      if (closing) return;
       if (isBinary) {
         // Bulk payloads are for an established connection; an unauthenticated one is dropped in
         // silence, exactly as its text commands are.
@@ -179,6 +181,7 @@ export class TransportServer {
       if (command.type === "client.hello") {
         if (required !== undefined && !constantTimeEquals(command.token, required)) {
           // Say nothing about why: a caller guessing tokens learns only that it was dropped.
+          retire();
           socket.close();
           return;
         }
@@ -198,6 +201,7 @@ export class TransportServer {
         if (authTimer) clearTimeout(authTimer);
         // Transport owns socket->identity; the daemon reads it off ctx.
         ctx.identity = { userId: command.userId, name: command.name };
+        unsubscribe ??= this.host.onEvent(sendToSocket);
         // Handed on unless it is a pure handshake — the opening hello of a connection the host has
         // never heard of. There is no cached identity to correct in that case, and every host treats
         // it as a no-op. Anything else is a *rename*: either a repeat hello, or a first hello from a
@@ -211,11 +215,18 @@ export class TransportServer {
       this.host.handle(command, ctx);
     });
     socket.on("close", () => {
-      if (authTimer) clearTimeout(authTimer);
-      unsubscribe();
+      retire();
       this.host.onDisconnect?.(connectionId);
     });
     socket.on("error", (err) => this.options.onError?.(err));
+    if (authenticated) {
+      unsubscribe = this.host.onEvent(sendToSocket);
+    } else {
+      authTimer = setTimeout(() => {
+        retire();
+        socket.close();
+      }, AUTH_DEADLINE_MS);
+    }
   }
 
   private onBinaryMessage(data: RawData, ctx: ReplyContext): void {
