@@ -65,11 +65,12 @@ function renderSignedIn(joined: JoinedServer, injected: AccountSettingsProps = {
   store.getState().patchContext(joined.serverId, (ctx) => {
     if (ctx.identity) ctx.identity.accessToken = "tok";
   });
-  return render(
+  const view = render(
     <AppProvider value={{ store, controller: noop() }}>
       <AccountSettings {...injected} />
     </AppProvider>,
   );
+  return { ...view, store };
 }
 
 /*
@@ -632,5 +633,128 @@ describe("the profile picture", () => {
 
     expect(await screen.findByRole("button", { name: "Upload a picture" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+  });
+
+  it.each(["PUT", "DELETE"] as const)("releases the picture when a %s reload finishes after unmount", async (method) => {
+    const create = vi.spyOn(URL, "createObjectURL")
+      .mockReturnValueOnce("blob:initial")
+      .mockReturnValueOnce("blob:late");
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    let finishReload!: (response: Response) => void;
+    const reload = new Promise<Response>((resolve) => { finishReload = resolve; });
+    const reloadStarted = vi.fn();
+    let wrote = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if (init?.method === method) {
+        wrote = true;
+        return method === "PUT" ? Response.json({ version: "v2" }) : new Response(null, { status: 204 });
+      }
+      if (!String(input).endsWith("/users/u-1/avatar")) return Response.json([]);
+      if (!wrote) return new Response("initial");
+      reloadStarted();
+      return reload;
+    };
+    try {
+      const view = renderSignedIn(server(), {
+        statusImpl: statusImpl(true),
+        fetchImpl,
+        toAvatarPngImpl: async (blob) => blob,
+      });
+      expect(await screen.findByRole("button", { name: "Remove" })).toBeDefined();
+      if (method === "PUT") {
+        fireEvent.change(screen.getByLabelText("Profile picture for tester"), {
+          target: { files: [new File(["x"], "x.png", { type: "image/png" })] },
+        });
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+      }
+      await waitFor(() => expect(reloadStarted).toHaveBeenCalledOnce());
+      view.unmount();
+      await act(async () => { finishReload(new Response("late")); });
+      expect(revoke.mock.calls).toEqual(create.mock.results.map(({ value }) => [value]));
+    } finally {
+      create.mockRestore();
+      revoke.mockRestore();
+    }
+  });
+
+  it("keeps the replacement when the initial picture finishes loading later", async () => {
+    const create = vi.spyOn(URL, "createObjectURL")
+      .mockReturnValueOnce("blob:replacement")
+      .mockReturnValueOnce("blob:initial");
+    const revoke = vi.spyOn(URL, "revokeObjectURL");
+    let finishInitial!: (response: Response) => void;
+    const initial = new Promise<Response>((resolve) => { finishInitial = resolve; });
+    let wrote = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if (init?.method === "PUT") {
+        wrote = true;
+        return Response.json({ version: "v2" });
+      }
+      if (!String(input).endsWith("/users/u-1/avatar")) return Response.json([]);
+      return wrote ? new Response("replacement") : initial;
+    };
+    try {
+      const view = renderSignedIn(server(), {
+        statusImpl: statusImpl(true),
+        fetchImpl,
+        toAvatarPngImpl: async (blob) => blob,
+      });
+      fireEvent.change(screen.getByLabelText("Profile picture for tester"), {
+        target: { files: [new File(["x"], "x.png", { type: "image/png" })] },
+      });
+
+      const picture = await screen.findByRole("presentation", { hidden: true });
+      expect(picture.getAttribute("src")).toBe("blob:replacement");
+      await act(async () => { finishInitial(new Response("initial")); });
+      await waitFor(() => expect(revoke.mock.calls).toEqual([["blob:initial"]]));
+      expect(screen.getByRole("presentation", { hidden: true }).getAttribute("src")).toBe("blob:replacement");
+
+      view.unmount();
+      expect(revoke.mock.calls).toEqual([["blob:initial"], ["blob:replacement"]]);
+    } finally {
+      create.mockRestore();
+      revoke.mockRestore();
+    }
+  });
+
+  it.each([true, false])("finishes a pending removal after token rotation (success: %s)", async (success) => {
+    const joined = server();
+    let finishDelete!: () => void;
+    const deleting = new Promise<void>((resolve) => { finishDelete = resolve; });
+    const readTokens: Array<string | null> = [];
+    let removed = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      if (init?.method === "DELETE") {
+        await deleting;
+        removed = success;
+        return success
+          ? new Response(null, { status: 204 })
+          : new Response("removal rejected", { status: 401 });
+      }
+      if (!String(input).endsWith("/users/u-1/avatar")) return Response.json([]);
+      readTokens.push(new Headers(init?.headers).get("authorization"));
+      return removed ? new Response(null, { status: 404 }) : new Response("initial");
+    };
+    const { store } = renderSignedIn(joined, { statusImpl: statusImpl(true), fetchImpl });
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+
+    await act(async () => {
+      store.getState().patchContext(joined.serverId, (ctx) => {
+        if (ctx.identity) ctx.identity.accessToken = "rotated";
+      });
+    });
+    const remove = await screen.findByRole("button", { name: "Remove" }) as HTMLButtonElement;
+    expect(remove.disabled).toBe(true);
+    await act(async () => { finishDelete(); });
+    if (success) {
+      expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
+      expect(readTokens).toEqual(["Bearer tok", "Bearer rotated", "Bearer rotated"]);
+      expect((screen.getByRole("button", { name: "Upload a picture" }) as HTMLButtonElement).disabled).toBe(false);
+    } else {
+      expect(screen.getByRole("alert").textContent).toContain("removal rejected");
+      expect(readTokens).toEqual(["Bearer tok", "Bearer rotated"]);
+      expect(remove.disabled).toBe(false);
+    }
   });
 });
