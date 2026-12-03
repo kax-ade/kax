@@ -260,7 +260,7 @@ func (c catalog) detail(ctx context.Context, pluginID string) (CatalogDetail, er
 	if newest, ok := latest[pluginID]; ok {
 		summary := latestOf(newest)
 		detail.Latest = &summary
-		if newest.IconObjectKey != "" {
+		if catalogIconKey(newest) != "" {
 			detail.IconURL = iconURL(plugin.ID)
 		}
 	}
@@ -330,8 +330,7 @@ func (c catalog) version(ctx context.Context, pluginID, version string) (Catalog
 //
 // The *latest* version's icon rather than any version's, so the catalog row shows the art a
 // publisher last shipped. A plugin that is unpublished, has no installable version, or whose latest
-// version shipped no icon file are all ErrNotFound: one answer, because a client's fallback is the
-// same in all three and distinguishing them would be a second thing for a caller to handle.
+// version has no supported icon file are all ErrNotFound: the client uses its usual fallback.
 func (c catalog) iconKey(ctx context.Context, pluginID string) (string, error) {
 	plugin, err := c.store.FindPlugin(ctx, pluginID)
 	if err != nil {
@@ -345,10 +344,24 @@ func (c catalog) iconKey(ctx context.Context, pluginID string) (string, error) {
 		return "", err
 	}
 	version, ok := latest[pluginID]
-	if !ok || version.IconObjectKey == "" {
+	if !ok {
 		return "", ErrNotFound
 	}
-	return version.IconObjectKey, nil
+	key := catalogIconKey(version)
+	if key == "" {
+		return "", ErrNotFound
+	}
+	return key, nil
+}
+
+// Older releases may still record SVG icons. Only the PNG key and media type used by current
+// publishes are eligible for catalog listings or object-store redirects.
+func catalogIconKey(version Version) string {
+	if version.IconMediaType == "image/png" &&
+		version.IconObjectKey == iconObjectKey(version.PluginID, version.Version, "icon.png") {
+		return version.IconObjectKey
+	}
+	return ""
 }
 
 func entryOf(plugin Plugin, version Version) CatalogEntry {
@@ -359,7 +372,7 @@ func entryOf(plugin Plugin, version Version) CatalogEntry {
 		Description: plugin.Description,
 		Latest:      latestOf(version),
 	}
-	if version.IconObjectKey != "" {
+	if catalogIconKey(version) != "" {
 		entry.IconURL = iconURL(plugin.ID)
 	}
 	return entry
