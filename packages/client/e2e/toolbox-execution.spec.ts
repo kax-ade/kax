@@ -10,7 +10,34 @@ test('Toolbox decline cannot dispatch and an explicit API route retains the sele
 });
 
 test('model, video and audio Toolbox operations use reviewed Gear Zero allowance and actual callbacks',async({page},info)=>{
- await page.setViewportSize({width:430,height:932});await gotoScenario(page,'toolbox-execution-chat');const view=page.frameLocator('iframe[title="Toolbox"]');await view.getByLabel('Execution provider').selectOption('gear-zero');await view.getByLabel('Total Gear Zero chat allowance (coins)').fill('50');await view.getByRole('button',{name:'Review finite Gear Zero allowance',exact:true}).click();const allowance=page.getByRole('dialog');await expect(allowance).toContainText('total allowance to 50 Gear Zero coins');await allowance.getByRole('button',{name:'Allow once',exact:true}).click();for(const operation of ['tripo.text','seedance.text','elevenlabs.sfx']){await view.getByLabel('Operation',{exact:true}).selectOption(operation);await view.getByLabel('Request words',{exact:true}).fill(`Fake provider ${operation}`);await view.getByRole('button',{name:'Save request draft',exact:true}).click();await view.getByRole('button',{name:'Start saved request',exact:true}).last().click();const dialog=page.getByRole('dialog');await expect(dialog).toContainText('10');await expect(dialog).toContainText('toolbox-account');await dialog.getByRole('button',{name:'Allow once',exact:true}).click();await view.getByRole('button',{name:'Refresh provider jobs',exact:true}).click();}await expect(view.locator('[data-execution-id]')).toHaveCount(3);for(const row of await view.locator('[data-execution-id]').all())await expect(row).toContainText('completed');expect(await page.evaluate(()=>window.__toolboxFixture!.generations)).toBe(3);expect(await page.evaluate(()=>window.__toolboxFixture!.imports)).toEqual([]);await view.locator('[data-execution-id]').first().screenshot({path:info.outputPath('toolbox-model-callback.png')});expect(await view.locator('body').evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:info.outputPath('toolbox-execution-narrow.png'),fullPage:true});
+ await page.setViewportSize({width:430,height:932});
+ await gotoScenario(page,'toolbox-execution-chat');
+ const view=page.frameLocator('iframe[title="Toolbox"]');
+ const dialog=page.getByRole('dialog');
+ await view.getByLabel('Total Gear Zero chat allowance (coins)').fill('50');
+ await view.getByRole('button',{name:'Review finite Gear Zero allowance',exact:true}).click();
+ await expect(dialog).toContainText('total allowance to 50 Gear Zero coins');
+ await dialog.getByRole('button',{name:'Set allowance',exact:true}).click();
+ for(const operation of ['tripo.text','seedance.text','elevenlabs.sfx']){
+  const prompt=`Fake provider ${operation}`;
+  await view.getByLabel('Operation',{exact:true}).selectOption(operation);
+  await view.getByLabel('Request words',{exact:true}).fill(prompt);
+  await view.getByRole('button',{name:'Save request draft',exact:true}).click();
+  const draft=view.locator('[data-request-id]').filter({hasText:prompt});
+  await draft.getByLabel('Saved request provider',{exact:true}).selectOption('gear-zero');
+  await draft.getByRole('button',{name:'Start saved request',exact:true}).click();
+  await expect(dialog).toContainText('10');
+  await expect(dialog).toContainText('toolbox-account');
+  await dialog.getByRole('button',{name:'Allow once',exact:true}).click();
+  await view.getByRole('button',{name:'Refresh provider jobs',exact:true}).click();
+ }
+ await expect(view.locator('[data-execution-id]')).toHaveCount(3);
+ for(const row of await view.locator('[data-execution-id]').all())await expect(row).toContainText('completed');
+ expect(await page.evaluate(()=>window.__toolboxFixture!.generations)).toBe(3);
+ expect(await page.evaluate(()=>window.__toolboxFixture!.imports)).toEqual([]);
+ await view.locator('[data-execution-id]').first().screenshot({path:info.outputPath('toolbox-model-callback.png')});
+ expect(await view.locator('body').evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ await page.screenshot({path:info.outputPath('toolbox-execution-narrow.png'),fullPage:true});
 });
 
 test('independent host stores atomically preserve concurrent result copy intents and snapshot identities',async({page})=>{
