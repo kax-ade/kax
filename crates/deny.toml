@@ -12,17 +12,6 @@ all-features = true
 # Vulnerabilities, unsound and unmaintained advisories are errors by default; yanked crates too.
 yanked = "deny"
 unmaintained = "workspace"
-# The three `zip` extraction advisories, for the Tauri shell's zip 4 only (#1327). It reaches that
-# graph solely through `tauri-plugin-updater`, whose newest release still requires `zip ^4`, so
-# there is nothing to bump to. The updater calls the vulnerable `ZipArchive::extract` only on
-# Windows, only for a download that *is* a zip, and only after `verify_signature` against our key;
-# our Windows artifact is `-setup.exe`, which never takes that path. The `crates/` workspace is on
-# zip 9 (#1326), and the `zip` < 9 ban in `[bans]` keeps an older one from coming back: the only
-# zip < 9 it lets through is zip 4 directly under `tauri-plugin-updater`, a crate only the Tauri
-# shell uses. Remove these ignores and the `zip@^4` wrapper exception together with #1327.
-# Re-checked 2026-10-24: tauri-plugin-updater 2.14.0 and 3.0.0-alpha.3 still require `zip ^4`, and
-# no zip 4.x release carries the fix. Review again by 2027-01-31.
-#
 # RUSTSEC-2026-0387 (timing variability in crypto-bigint) is reachable, so this ignore is time-boxed
 # rather than permanent (#1457). crypto-bigint 0.5.5 arrives only through webrtc 0.17 > dtls 0.17 >
 # p256/p384 0.13 > elliptic-curve 0.13, and the fix is crypto-bigint 0.7.6, which nothing in that
@@ -33,9 +22,6 @@ unmaintained = "workspace"
 # layer there. The `[bans]` entries for that chain keep anything else from pulling it in. Expires
 # 2027-01-31: port cadre-webrtc or re-justify this on #1457 by then.
 ignore = [
-  { id = "RUSTSEC-2026-0367", reason = "zip 4 via tauri-plugin-updater only; extract not reachable for our artifacts (#1327)" },
-  { id = "RUSTSEC-2026-0368", reason = "zip 4 via tauri-plugin-updater only; extract not reachable for our artifacts (#1327)" },
-  { id = "RUSTSEC-2026-0369", reason = "zip 4 via tauri-plugin-updater only; extract not reachable for our artifacts (#1327)" },
   { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via webrtc 0.17 DTLS ECDHE only; no fix in that line; expires 2027-01-31 (#1457)" },
 ]
 
@@ -87,11 +73,7 @@ ignore = true
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
-# zip < 9 carries RUSTSEC-2026-0367/0368/0369, which `[advisories]` ignores for one consumer. This
-# is what makes that ignore narrow: every major below 9 is banned outright, except zip 4 as a
-# direct dependency of `tauri-plugin-updater` (cargo-deny allows a banned crate only when every
-# direct parent is a listed wrapper). The updater moving to another vulnerable major, or anything
-# else pulling in zip < 9, fails here.
+# Both workspaces use zip 9. Ban earlier majors to keep RUSTSEC-2026-0367/0368/0369 from returning.
 # One entry per major rather than `zip@<9`: cargo-deny 0.20 does not honour `<` in a crate spec
 # (measured: `zip@<9` banned 9.0.4, `zip@<9.0.0` banned nothing), while `^N` matches as written.
 deny = [
@@ -99,7 +81,7 @@ deny = [
   { crate = "zip@^1", reason = "RUSTSEC-2026-0367/0368/0369" },
   { crate = "zip@^2", reason = "RUSTSEC-2026-0367/0368/0369" },
   { crate = "zip@^3", reason = "RUSTSEC-2026-0367/0368/0369" },
-  { crate = "zip@^4", wrappers = ["tauri-plugin-updater"], reason = "RUSTSEC-2026-0367/0368/0369 (#1327)" },
+  { crate = "zip@^4", reason = "RUSTSEC-2026-0367/0368/0369" },
   { crate = "zip@^5", reason = "RUSTSEC-2026-0367/0368/0369" },
   { crate = "zip@^6", reason = "RUSTSEC-2026-0367/0368/0369" },
   { crate = "zip@^7", reason = "RUSTSEC-2026-0367/0368/0369" },
