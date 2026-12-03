@@ -26,18 +26,29 @@ describe("resolveFilePath", () => {
     expect(resolveFilePath({ path: "C:\\work\\a.ts" }, POSIX)).toBe("C:/work/a.ts");
   });
 
-  it("collapses a climb that stays inside the base", () => {
+  it("resolves parent navigation within the filesystem root", () => {
     expect(resolveFilePath({ path: "../cadre/src/App.tsx" }, POSIX)).toBe("/work/cadre/src/App.tsx");
+    expect(resolveFilePath({ path: "../shared/a.ts" }, POSIX)).toBe("/work/shared/a.ts");
+    expect(resolveFilePath({ path: "C://work/.." }, POSIX)).toBe("C:/");
+    expect(resolveFilePath({ path: "/c:/../etc/hosts" }, POSIX)).toBe("/etc/hosts");
   });
 
   it("refuses a relative path when there is no cwd to resolve it against", () => {
     expect(resolveFilePath({ path: "src/App.tsx" }, { ...POSIX, cwd: "" })).toBeUndefined();
   });
 
-  it("refuses a climb that escapes its own base rather than guessing", () => {
+  it("refuses a relative path that climbs above the filesystem root", () => {
     expect(resolveFilePath({ path: "../../../../etc/hosts" }, { ...POSIX, cwd: "/work" }))
       .toBeUndefined();
   });
+
+  it.each(["/work/../../etc/hosts", "C:\\..\\a.ts", "C://../a.ts"])(
+    "refuses an absolute path that climbs above its root: %s",
+    (path) => {
+      expect(resolveFilePath({ path }, POSIX)).toBeUndefined();
+      expect(resolveCandidates({ path }, POSIX)).toEqual([]);
+    },
+  );
 });
 
 /**
@@ -60,17 +71,8 @@ describe("resolveCandidates", () => {
     ]);
   });
 
-  it("drops a candidate whose climb escapes that base, and keeps the others", () => {
-    /*
-      Three `..` climb past `/work/cadre` (two segments) and leave a surviving `..`, so that
-      candidate is refused — the case `resolveFilePath` has always guarded, and the reason the check
-      is for a surviving `..` rather than for the shape of the result. The same reference from the
-      worktree four levels deeper stays inside, and is still offered.
-
-      Note two `..` would *not* have been an escape from `/work/cadre` — it lands exactly on `/`, a
-      legitimate absolute path rather than a climb past the base, which `normalize` shows by leaving
-      nothing behind for the check to find.
-    */
+  it("drops only the candidates that climb above their filesystem root", () => {
+    // From /work/cadre, two parent segments reach /, while a third would climb above it.
     const context: ScopeContext = {
       cwd: "/work/cadre",
       roots: [{ kind: "worktree", path: "/home/me/.cadre/worktrees/feat-a" }],
