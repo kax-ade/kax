@@ -266,10 +266,13 @@ type PublishRequest struct {
 	// Platform is `any` or an `os-cpu` string, and is validated here rather than trusted from the
 	// query string -- it is the third component of an object key.
 	Platform string
-	// PublishedBy is the `cadre-api` user id the bearer token resolved to.
+	// PublishedBy identifies the person or workflow that made the request.
 	PublishedBy string
 	Archive     io.Reader
+	ownerUserID string
 }
+
+var errPublisherErased = errors.New("registry: the publisher's owner was erased")
 
 // PublishResult is what was stored, for the response §4.3 renders.
 type PublishResult struct {
@@ -332,6 +335,9 @@ func (p *Publications) Publish(ctx context.Context, in PublishRequest) (PublishR
 	if strings.TrimSpace(in.PublishedBy) == "" {
 		return PublishResult{}, fmt.Errorf("registry: publishing %s@%s needs a publisher",
 			in.PluginID, in.Version)
+	}
+	if in.ownerUserID == "" {
+		return PublishResult{}, errPublisherErased
 	}
 	if !pluginPlatform.MatchString(in.Platform) {
 		return PublishResult{}, refuse("%q is not a platform this registry publishes for", in.Platform)
@@ -406,16 +412,22 @@ func (p *Publications) Publish(ctx context.Context, in PublishRequest) (PublishR
 		return PublishResult{}, refuse("SVG icons are not accepted; publish a PNG icon instead")
 	}
 
+	tx, err := p.store.beginPublication(ctx, in.ownerUserID)
+	if err != nil {
+		return PublishResult{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	// Immutability and the cross-platform manifest check, both *before* anything is stored -- which
 	// is what makes a refused re-publish leave the first publish's objects and rows untouched.
-	switch existing, err := p.store.FindVersion(ctx, in.PluginID, in.Version); {
+	switch existing, err := findVersion(ctx, tx, in.PluginID, in.Version); {
 	case err == nil:
 		if !sameManifest(existing.Manifest, raw) {
 			return PublishResult{}, refuse(
 				"%s@%s was published with a different manifest; a version is immutable, so a second "+
 					"platform must carry the same one", in.PluginID, in.Version)
 		}
-		assets, err := p.store.AssetsOf(ctx, in.PluginID, in.Version)
+		assets, err := assetsOf(ctx, tx, in.PluginID, in.Version)
 		if err != nil {
 			return PublishResult{}, err
 		}
@@ -458,23 +470,7 @@ func (p *Publications) Publish(ctx context.Context, in PublishRequest) (PublishR
 		}
 	}
 
-	// The plugin row is written before the version, because the version's foreign key needs it --
-	// and it therefore survives a version insert that then fails, which an independent review pass
-	// called an all-or-nothing violation. It is, and it is left as one deliberately:
-	//
-	//   - The surplus is a plugin row with no installable version, which no route offers. Search
-	//     requires a non-yanked version carrying an asset (store.go's EXISTS clause), and
-	//     TestPublishLeavesNoCatalogRowWhenTheVersionInsertFails asserts exactly that rather than
-	//     leaving the claim to this comment.
-	//   - Removing it means writing the plugin row inside InsertVersion's transaction, which is a
-	//     change to the shape of a landed, separately-tested store method for a state nothing can
-	//     see. If a later task gives publish more to write, that is the moment to make the whole
-	//     thing one transaction.
-	//
-	// The one visible edge is `unpublished_at`: UpsertPlugin clears it, so a failed publish of a
-	// new version un-hides a plugin whose versions all remain yanked. Its detail route then answers
-	// with an empty version list, which is what a publisher whose publish failed should see anyway.
-	if _, err := p.store.UpsertPlugin(ctx, NewPlugin{
+	if _, err := upsertPlugin(ctx, tx, NewPlugin{
 		ID:            in.PluginID,
 		PublisherName: publisher,
 		DisplayName:   manifest.Name,
@@ -493,7 +489,7 @@ func (p *Publications) Publish(ctx context.Context, in PublishRequest) (PublishR
 	// backstop rather than the check: it is the database's own primary key, so it is the one answer
 	// that cannot be wrong, and it arrives after the objects are written -- which is why they are
 	// discarded on every error from this call and not only on an unexpected one.
-	version, err := p.store.InsertVersion(ctx, NewVersion{
+	version, err := insertVersion(ctx, tx, NewVersion{
 		PluginID:      in.PluginID,
 		Version:       in.Version,
 		Manifest:      raw,
@@ -508,6 +504,10 @@ func (p *Publications) Publish(ctx context.Context, in PublishRequest) (PublishR
 			return PublishResult{}, err
 		}
 		return PublishResult{}, p.discard(ctx, written, err)
+	}
+	if err := tx.Commit(); err != nil {
+		// A lost commit response can mean the release committed. Keep its objects in that case.
+		return PublishResult{}, fmt.Errorf("registry: committing publication: %w", err)
 	}
 
 	return PublishResult{Version: version, Asset: Asset{
