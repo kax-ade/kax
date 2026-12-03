@@ -188,9 +188,11 @@ Written down here and in `services/api/internal/observe`'s package doc:
 
 ## 8. Rotating secrets after a suspected compromise
 
-Every secret the stack reads, taken from `deploy/.env.example` and the two config loaders (`services/api/internal/config`, `services/api/internal/relay/config.go`). Every
-rotation ends with `docker compose up -d` so the changed `.env` is picked up. **Rotate one
-secret at a time** and confirm `/ready` is 200 before moving to the next.
+Use the live Compose project's working directory, env file, profiles and override files for all
+Compose commands below. Edit secrets through the deployment's protected configuration. Apply
+container environment changes with `docker compose up -d` for the named services. A container
+restart alone keeps its old environment. Rotate one credential or matching set at a time and
+verify the affected service before continuing.
 
 | secret | used by | how to rotate | effect on users |
 | --- | --- | --- | --- |
@@ -199,13 +201,85 @@ secret at a time** and confirm `/ready` is 200 before moving to the next.
 | Workspace auth keys (`public."AuthKey"`) and invites (`public."WorkspaceInvite"`) | cadre-api; each is a bearer credential that enrols a machine or admits a member | One key: a workspace admin revokes it (`DELETE /workspaces/{id}/auth-keys/{keyId}`, or the app's workspace settings). All of them: `UPDATE public."AuthKey" SET "revokedAt" = now() WHERE "revokedAt" IS NULL;` and `UPDATE public."WorkspaceInvite" SET "expiresAt" = now() WHERE "usedByUserId" IS NULL;` | Machines already enrolled keep working. Anyone holding an unused key or invite must be sent a new one |
 | `ALTCHA_HMAC_KEY` | cadre-api (registration proof-of-work) | `openssl rand -hex 32` → `.env`; `docker compose up -d cadre-api` | Challenges issued in the last few minutes fail; a registering user retries. Nothing else |
 | `TURN_SECRET` | cadre-relay mints TURN credentials; coturn verifies them (`--static-auth-secret`) | `openssl rand -hex 32` → `.env`; `docker compose up -d cadre-relay coturn` (both, together: they must match byte for byte) | Live P2P sessions using TURN drop to relayed frames and re-establish on the next ICE refresh. No user action |
-| `POSTGRES_PASSWORD` (compose builds both services' `DATABASE_URL` from it) | Postgres, cadre-api, cadre-relay | `docker compose exec postgres psql -U cadre cadre`, then `\password cadre` at the prompt (keeps the new password out of shell history and the server log). Put the same value in `POSTGRES_PASSWORD` in `.env` and `docker compose up -d cadre-api cadre-relay`. A `DATABASE_URL` in `.env` does nothing here: compose sets the services' own from `POSTGRES_PASSWORD`. The image's `POSTGRES_PASSWORD` only applies at first init, which is why the role is changed in `psql`. Also update wherever backups authenticate | Brief reconnect. No user action |
-| Redis | cadre-api, cadre-relay (`CADRE_RELAY_REDIS_URL`) | The default compose Redis has no password and is reachable only on the internal network, and compose hard-codes `CADRE_RELAY_REDIS_URL: redis://redis:6379` for both services, so `.env` cannot change it. To add or rotate one: add `command: ["redis-server", "--requirepass", "<new>"]` to the `redis` service and change both services' `CADRE_RELAY_REDIS_URL` to `redis://:<new>@redis:6379` in `docker-compose.yml` (at least 16 characters; both services refuse a weaker one at boot); `docker compose up -d redis cadre-api cadre-relay`. `CONFIG SET requirepass` alone does not survive a Redis restart | Brief reconnect. No user action |
+| `POSTGRES_PASSWORD` | Postgres, cadre-api, cadre-relay, optional cadre-registry | Generate a URL-safe password with `openssl rand -hex 32`. Open `docker compose exec postgres psql -U cadre -d cadre` and enter it via `\password cadre` so it stays out of SQL command history. Set the same value in `.env`. Run `docker compose up -d --no-deps cadre-api cadre-relay`. Compose constructs each service's database URL from this variable. The Postgres image uses it for initial setup only, so changing the existing role is essential. Update any separately configured backup consumers. Verify HTTP 200 and Postgres up on `/ready/api` and `/ready/relay`. When deployed, run `docker compose up -d --no-deps cadre-registry` after the API is ready and verify HTTP 200 from `/registry/v1/plugins` | Brief reconnect. No user action |
+| `REDIS_PASSWORD` | Redis, cadre-api and cadre-relay | Generate with `openssl rand -hex 32` and update `.env`. Compose uses the value in Redis's `--requirepass`, its health check, and both clients' connection URLs. Run `docker compose up -d redis cadre-api cadre-relay`. Check Redis is healthy, `/ready/api` reports `orgbus` up, and `/ready/relay` reports Redis up | Brief reconnect. No user action |
 | `SMTP_URL` (credentials inside it) | cadre-api (verification mail) | Rotate at the mail provider, update `.env`, `docker compose up -d cadre-api` | None. Mail sent in between fails and users can re-request it |
-| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | both services (archive control plane); also the key garage-init imports into the bundled Garage when the `s3` profile is enabled (off by default) | Create the new key at the provider, update `.env`, restart both services, then delete the old key. For the bundled Garage, rotate the **pair** (a new id as well as a new secret: garage-init refuses a changed secret for an existing id), `docker compose up -d` so garage-init imports and grants it, then `docker compose exec garage /garage key delete --yes <old id>` | None. Archive uploads in flight retry. Archive *contents* are end-to-end encrypted, so a leaked S3 key exposes ciphertext and metadata, not transcripts |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | cadre-api, cadre-relay and optional cadre-registry when it inherits the shared S3 pair | For provider-managed storage, issue a new pair with access to the same buckets. In both cases, set the new key ID and secret in `.env`. For bundled Garage, run `docker compose up -d garage garage-init` and confirm `garage-init` exits successfully after granting the replacement key. Garage requires a new ID because it refuses to re-import an existing ID with a different secret. Run `docker compose up -d cadre-api cadre-relay`, including `cadre-registry` when it inherits the pair. Verify archive operations and any affected registry download before revoking the old provider key or deleting the old Garage key with `docker compose exec garage /garage key delete --yes <old id>` | Archive uploads in flight may retry. Previously issued signed links may need to be fetched again |
 | Updater signing key (`TAURI_SIGNING_PRIVATE_KEY`, #743) | release workflow, not the relay | Follow the rotation plan in #743. A new public key can only reach installed clients inside an update signed by the *old* key, so rotation has to happen *before* the old key is revoked | If the old key leaked, users must be told to verify their next update manually, or to reinstall from the download site |
 | `GRAFANA_ADMIN_PASSWORD` | the monitoring overlay's Grafana (localhost-only) | `docker compose -f docker-compose.yml -f docker-compose.monitoring.yml exec grafana grafana cli admin reset-admin-password '<new>'`, and update `.env` to match | None; operators only |
-| `CADRE_BOOTSTRAP_ADMIN_PUBKEY` | cadre-api, first boot only | Not a secret (a public key). Nothing to rotate | — |
+| `CADRE_BOOTSTRAP_ADMIN_PUBKEY` | cadre-api, first boot only | This is the public part of the bootstrap admin key | — |
 
-After any rotation: watch `cadre_auth_failures_total` settle back to its baseline, and update
-the status page with what users must do (the right-hand column).
+### Clerk OAuth client
+
+Rotate `CADRE_CLERK_CLIENT_SECRET` in the configured Clerk confidential OAuth application.
+Keep the CADRE callback URL and issuer unchanged. If Clerk issues a replacement client ID
+alongside the secret, update `CADRE_CLERK_CLIENT_ID` too. Update every API replica and recreate
+each `cadre-api` with the active Compose overrides. If Clerk immediately invalidates the old
+secret, sign-in may fail until the replicas have switched. Verify HTTP 200 from `/ready/api`,
+then complete a new Clerk browser sign-in with a test account and check that it returns to the
+same CADRE account. Revoke the compromised credential in Clerk if it is still accepted. Users
+can retry an interrupted sign-in.
+
+### Garage management credentials
+
+For `GARAGE_RPC_SECRET`, generate a 64-character hex value with `openssl rand -hex 32`.
+Set it in `.env` and in any external Garage CLI configuration. On the bundled deployment with
+the `s3` profile and `CADRE_S3=true`, run `docker compose up -d garage`. For a multi-node
+installation, coordinate the change to the same secret across all nodes so they can reconnect.
+Confirm `docker compose exec garage /garage status` reports the expected nodes and layout.
+Check an archive or registry object read.
+
+For `GARAGE_ADMIN_TOKEN`, generate a value with `openssl rand -base64 32` and update the shared
+`.env` value consumed by `garage` and `garage-init`. Recreate both with
+`docker compose up -d garage garage-init` and confirm `garage-init` exits successfully.
+Update other authorized admin clients that use the same token. Keep `GARAGE_RPC_SECRET` and
+the S3 key pair separate from the admin token.
+
+### Relay grant key
+
+For deployments that enable relay-held grants, generate a new Ed25519 seed with
+`openssl rand -base64 32`. Replace the configured `CADRE_RELAY_GRANT_KEY` or the contents of
+`CADRE_RELAY_GRANT_KEY_FILE`, then recreate all relay replicas together with the same seed
+using `docker compose up -d --no-deps --force-recreate cadre-relay`. This also works when only
+the contents of a mounted file changed. Verify HTTP 200 from `/ready/relay`, daemon
+reconnection and decryption of a new trusted-workspace turn
+with a test reader. Update any independently verified CLI relay public-key pin.
+
+Daemons rotate live session keys and advance active archive epochs. Older archive epochs
+sealed to the former relay key need another authorized reader or recovery key. The old
+private key can still decrypt material already sealed to it. See [relay-held keys](../../deploy/README.md#relay-held-keys-cadre_relay_grant_key).
+
+### Offsite backup credentials and passphrase
+
+For S3, issue a new backup-store key pair and update `CADRE_OFFSITE_S3_ACCESS_KEY_ID` and
+`CADRE_OFFSITE_S3_SECRET_ACCESS_KEY` on the uploader and any separate fetch host that used
+the revoked credentials. Keep each key scoped to its backup prefix and required operations.
+For rsync over SSH, install the replacement backup identity on the destination and update
+the scheduled job's SSH configuration. Verify a new upload. From the `deploy/` directory on
+the fetch host, use `./backup-fetch.sh --list` and fetch the new backup with
+`./backup-fetch.sh`. Verify its restore in an isolated stack. Revoke the old S3 key or remove
+the old authorized SSH key once the replacement is verified.
+
+For `CADRE_OFFSITE_PASSPHRASE_FILE`, generate a new passphrase in a protected file and update
+the scheduled job and restore operator configuration. Store the new passphrase in the backup
+secret store. Take a new encrypted backup and verify a fetch and isolated restore with the
+new file. Retain and label the old passphrase for older backups that still need it. Rotating
+the file only encrypts future uploads with the new passphrase. Treat any older ciphertext
+copied with a leaked passphrase as exposed. See [scheduled off-host backups](../../deploy/README.md#scheduled-off-host-backups).
+
+### Registry S3 key pair
+
+When the registry uses its own credentials, create a replacement pair at the configured
+S3 provider with access to the registry bucket and update both
+`CADRE_REGISTRY_S3_ACCESS_KEY_ID` and `CADRE_REGISTRY_S3_SECRET_ACCESS_KEY`. For a separate
+Garage key, provision it and grant it registry-bucket access before starting the registry.
+The bundled `garage-init` only imports the shared `S3_*` key. If the registry inherits that
+pair, follow the shared procedure in the table.
+
+Recreate `cadre-registry` and check its Compose health status. Verify HTTP 200 from
+`/registry/v1/plugins` and check that a known public plugin download follows the signed
+redirect through the configured public endpoint. Revoke the old key at the provider after
+consumers have switched.
+
+After rotation, watch `cadre_auth_failures_total` settle back to its baseline and update
+the status page with any user action.
