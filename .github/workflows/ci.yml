@@ -330,6 +330,7 @@ jobs:
     defaults:
       run:
         working-directory: crates
+        shell: cmd
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -339,11 +340,22 @@ jobs:
       - name: Add Git for Windows Bash to PATH
         working-directory: ${{ github.workspace }}
         run: |
-          $gitRoot = Split-Path (Split-Path (Get-Command git.exe -ErrorAction Stop).Source -Parent) -Parent
-          $candidates = @((Join-Path $gitRoot 'bin/bash.exe'), (Join-Path $gitRoot '../bin/bash.exe'))
-          $bash = $candidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-          if (-not $bash) { throw 'Git for Windows Bash is required by this workflow' }
-          (Split-Path (Resolve-Path -LiteralPath $bash).Path -Parent) | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          for %%G in (git.exe) do set "git_exe=%%~$PATH:G"
+          if not defined git_exe (
+            echo git.exe is required on PATH 1>&2
+            exit /b 1
+          )
+          for %%G in ("%git_exe%") do (
+            for %%B in ("%%~dpG..\bin\bash.exe" "%%~dpG..\..\bin\bash.exe") do (
+              if exist "%%~fB" if not exist "%%~fB\" (
+                >>"%GITHUB_PATH%" echo(%%~dpB
+                if errorlevel 1 exit /b 1
+                exit /b 0
+              )
+            )
+          )
+          echo Git for Windows Bash is required by this workflow 1>&2
+          exit /b 1
 
       - name: Reset sparse checkout state
         working-directory: ${{ github.workspace }}
