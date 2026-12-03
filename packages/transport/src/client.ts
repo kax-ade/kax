@@ -64,8 +64,7 @@ export class TransportClient {
   private readonly binaryHandlers = new Set<BinaryHandler>();
   private readonly closeHandlers = new Set<CloseHandler>();
   private readonly socketFactory: SocketFactory;
-  /** Set to true when connect() rejects due to an error event. */
-  private connectErrored = false;
+  private abortDial: ((error: Error) => void) | undefined;
   /**
    * Guards {@link announceClose}: one notification per connection, and none once {@link close} has
    * been called. A socket produces both `error` and `close` for a single failure, and the browser
@@ -167,8 +166,10 @@ export class TransportClient {
   connect(): Promise<void> {
     return new Promise((resolve, reject) => {
       const socket = this.socketFactory(this.url);
+      void this.close();
       this.socket = socket;
       this.closeAnnounced = false;
+      this.refusal = undefined;
       // Browsers default to delivering binary messages as Blobs, which are async to read. Asking
       // for ArrayBuffer keeps binary-frame delivery in step with text frames. `ws` in Node ignores
       // this (it always yields a Buffer), and a test fake may not have the property at all.
@@ -178,27 +179,30 @@ export class TransportClient {
       // a daemon — fires nothing at all, and this promise would never settle. Callers then hang
       // with no way to report why.
       const timer = setTimeout(() => {
-        this.connectErrored = true;
-        try { socket.close(); } catch { /* already gone */ }
-        this.announceClose({ reason: `connection to ${this.url} timed out after ${this.connectTimeoutMs}ms` });
-        reject(new Error(`connection to ${this.url} timed out after ${this.connectTimeoutMs}ms`));
+        fail(new Error(`connection to ${this.url} timed out after ${this.connectTimeoutMs}ms`));
       }, this.connectTimeoutMs);
       const settle = () => clearTimeout(timer);
+      this.abortDial = (err) => {
+        settle();
+        reject(err);
+      };
+      const connected = () => {
+        if (this.socket !== socket) return;
+        this.abortDial = undefined;
+        resolve();
+      };
 
       /** Refuse the dial: nothing more is sent, the socket is dropped, and `connect()` rejects. */
-      const fail = (err: Error) => {
-        this.verifying = false;
-        this.identityWait = undefined;
-        this.identityAbort = undefined;
-        this.connectErrored = true;
-        this.pending = [];
+      const fail = (err: Error, reason = err.message) => {
+        if (this.socket !== socket) return;
+        this.retireSocket(err);
         try { socket.close(); } catch { /* already gone */ }
-        this.announceClose({ reason: err.message });
-        reject(err);
+        this.announceClose({ reason });
       };
       socket.addEventListener(
         "open",
         () => {
+          if (this.socket !== socket) return;
           settle();
           let hello: ClientCommandMsg | undefined;
           try {
@@ -207,6 +211,7 @@ export class TransportClient {
             fail(err instanceof Error ? err : new Error(String(err)));
             return;
           }
+          if (this.socket !== socket) return;
           /*
             A hello carrying the loopback token goes only to a listener that proved it holds that
             token (#995 §1). Without a token there is nothing to protect, and the dial is what it
@@ -217,7 +222,7 @@ export class TransportClient {
           const token = helloToken(hello) ?? this.pending.map(helloToken).find((t) => t !== undefined);
           if (token !== undefined) {
             void this.verifyThenFlush(socket, hello, token).then(
-              () => resolve(),
+              connected,
               (err: unknown) => fail(err instanceof Error ? err : new Error(String(err))),
             );
             return;
@@ -234,41 +239,21 @@ export class TransportClient {
              * handshake supplier added a second way to reach that state, but the queued sends below
              * it were always one; either way the connection is not usable and the dial has to say so.
              */
-            this.connectErrored = true;
-            this.pending = [];
-            try { socket.close(); } catch { /* already gone */ }
-            const reason = err instanceof Error ? err.message : String(err);
-            this.announceClose({ reason: `the daemon connection failed on open: ${reason}` });
-            reject(err instanceof Error ? err : new Error(reason));
+            const error = err instanceof Error ? err : new Error(String(err));
+            fail(error, `the daemon connection failed on open: ${error.message}`);
             return;
           }
-          resolve();
+          connected();
         },
         { once: true },
       );
       socket.addEventListener(
         "error",
-        () => {
-          settle();
-          this.verifying = false;
-          this.identityAbort?.();
-          this.connectErrored = true;
-          // Nothing will carry these now; holding them would replay a dead session's commands onto
-          // whatever socket comes next.
-          this.pending = [];
-          // An `error` after the socket opened is a connection that has gone away mid-session, and
-          // Node's `ws` does not always follow it with a `close`. Announcing from both paths (and
-          // de-duplicating in `announceClose`) is what makes "the daemon died" reportable rather
-          // than merely eventual.
-          this.announceClose({ reason: "websocket connection error" });
-          reject(new Error("websocket connection error"));
-        },
+        () => fail(new Error("websocket connection error")),
         { once: true },
       );
       socket.addEventListener("close", (ev) => {
-        // Gone while it was still proving itself: the dial fails now rather than at the deadline.
-        this.verifying = false;
-        this.identityAbort?.();
+        if (this.socket !== socket) return;
         if (ev.code === PROTOCOL_MISMATCH_CLOSE_CODE && this.refusal === undefined) {
           // The event may have been lost with the close; synthesise what we know so a caller
           // watching only `protocolMismatch` still gets a legible answer rather than silence.
@@ -279,27 +264,30 @@ export class TransportClient {
             hint: PROTOCOL_MISMATCH_HINT,
           };
         }
-        // Held commands cannot be carried by a socket that is gone, and the next socket is a
-        // different connection: replaying them there would re-issue a dead session's work.
-        this.pending = [];
+        const reason = this.refusal?.reason ?? (ev.reason || "the daemon connection closed");
+        this.retireSocket(this.verifying ? notTheDaemon(this.url) : new Error(reason));
         this.announceClose({
           ...(ev.code === undefined ? {} : { code: ev.code }),
-          reason: this.refusal?.reason ?? (ev.reason && ev.reason.length > 0 ? ev.reason : "the daemon connection closed"),
+          reason,
         });
       });
       socket.addEventListener("message", (ev) => {
+        if (this.socket !== socket) return;
         if (typeof ev.data === "string") { this.onText(ev.data); return; }
-        this.onBinaryData(ev.data);
+        this.onBinaryData(socket, ev.data);
       });
     });
   }
 
   /** Synchronous for every shape but `Blob`, so frame ordering within a socket is preserved. */
-  private onBinaryData(data: unknown): void {
+  private onBinaryData(socket: ClientSocket, data: unknown): void {
+    if (this.verifying) return;
     const bytes = toBytes(data);
     if (bytes) { this.dispatchBytes(bytes); return; }
     // Browser `WebSocket` with the default `binaryType: "blob"`: readable only asynchronously.
-    void toBytesAsync(data).then((async) => { if (async) this.dispatchBytes(async); });
+    void toBytesAsync(data).then((async) => {
+      if (async && this.socket === socket) this.dispatchBytes(async);
+    });
   }
 
   private dispatchBytes(bytes: Uint8Array): void {
@@ -337,10 +325,13 @@ export class TransportClient {
    * nowhere else, so this runs exactly once per socket, before `connect()` resolves.
    */
   private flushPending(socket: ClientSocket, hello: ClientCommandMsg | undefined): void {
-    if (hello !== undefined) socket.send(encodeFrame(hello));
     const queued = this.pending;
     this.pending = [];
-    for (const command of queued) socket.send(encodeFrame(command));
+    if (hello !== undefined) socket.send(encodeFrame(hello));
+    for (const command of queued) {
+      if (this.socket !== socket) return;
+      socket.send(encodeFrame(command));
+    }
   }
 
   /**
@@ -387,7 +378,7 @@ export class TransportClient {
     const infoNonce = await answered;
     const verdict = await judgeIdentity({ token, bootNonce: this.bootNonce?.() }, port, nonce, proof, infoNonce);
     // `verifying` is cleared by a close or error that landed while the HMAC was being checked.
-    if (verdict === undefined || !this.verifying) throw notTheDaemon(this.url);
+    if (verdict === undefined || this.socket !== socket || !this.verifying) throw notTheDaemon(this.url);
     this.verifying = false;
     this.verifiedSocket = socket;
     this.flushPending(socket, hello);
@@ -415,11 +406,11 @@ export class TransportClient {
       // checked the listener. Challenge it now; the hello is held until it answers.
       this.pending.push(command);
       void this.verifyThenFlush(socket, undefined, token).catch((err: unknown) => {
-        this.verifying = false;
-        this.identityAbort?.();
-        this.pending = [];
+        if (this.socket !== socket) return;
+        const error = err instanceof Error ? err : new Error(String(err));
+        this.retireSocket(error);
         try { socket.close(); } catch { /* already gone */ }
-        this.announceClose({ reason: err instanceof Error ? err.message : String(err) });
+        this.announceClose({ reason: error.message });
       });
       return;
     }
@@ -485,16 +476,24 @@ export class TransportClient {
     };
   }
 
+  private retireSocket(error: Error): void {
+    this.socket = undefined;
+    this.pending = [];
+    this.verifying = false;
+    this.verifiedSocket = undefined;
+    this.identityAbort?.();
+    this.abortDial?.(error);
+    this.abortDial = undefined;
+  }
+
   close(): Promise<void> {
     // Before anything else: from here on a `close` event is the answer to this call, not news.
     this.closeAnnounced = true;
     return new Promise((resolve) => {
       const socket = this.socket;
       if (!socket) { resolve(); return; }
-      // Short-circuit if already CLOSED (readyState === 3) or if connect() errored.
-      // On Node 22 a refused connection fires error but the socket never transitions to
-      // CLOSED — it stays CONNECTING (0) or CLOSING (2) and no close event ever fires.
-      if (socket.readyState === 3 /* CLOSED */ || this.connectErrored) { resolve(); return; }
+      this.retireSocket(new Error("the daemon connection closed"));
+      if (socket.readyState === 3 /* CLOSED */) { resolve(); return; }
 
       // `close()` starts a handshake the peer has to finish. A peer that never replies — a stalled
       // process, or a test server torn down without draining — leaves the connection half-open: this
@@ -513,7 +512,7 @@ export class TransportClient {
         finish();
       }, CLOSE_HANDSHAKE_GRACE_MS);
       socket.addEventListener("close", finish, { once: true });
-      socket.close();
+      try { socket.close(); } catch { finish(); }
     });
   }
 }
