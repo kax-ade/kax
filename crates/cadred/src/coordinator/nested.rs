@@ -434,7 +434,7 @@ impl Authority {
         {
             return Err("Nested adoption authority must be a real private directory.".into());
         }
-        store::private(&File::open(&self.path).map_err(message)?, true)?;
+        store::private_dir(&self.path)?;
         let canonical = root.canonicalize().map_err(message)?;
         let key = hex(&Sha256::digest(canonical.as_os_str().as_encoded_bytes()));
         let mut options = OpenOptions::new();
