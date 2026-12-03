@@ -679,7 +679,7 @@ function hostConfirmNonce(): string {
   // -- and where each widget sits, which lives in the GUI document rather than a localStorage key.
   const uninstallWidgets = installWidgetPrefs(store);
   // Every bundled plugin registers against the one seam, keyed by plugin and contribution.
-  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace, ideas, library, catalogue, build });
+  const unregister = registerBundledBridges({ store, fileSystemFor, pluginWorkspace, makeDir, writeFile, ideas, library, catalogue, build });
   let disposed = false;
 
   return {
