@@ -1547,7 +1547,7 @@ async fn brief_journal_lock_contention_waits_without_replaying_provider_work() {
     lock.try_lock().unwrap();
     let release = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(20));
-        drop(lock);
+        lock.unlock().unwrap();
     });
     assert_eq!(
         f.router
