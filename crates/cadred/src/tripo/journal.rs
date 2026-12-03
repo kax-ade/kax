@@ -243,6 +243,15 @@ pub(super) struct CoinReceipt {
     pub expires_at: u64,
     pub generation: u64,
 }
+pub(super) struct JournalLock(File);
+
+impl Drop for JournalLock {
+    fn drop(&mut self) {
+        // A forked child can retain the open file description until exec.
+        let _ = self.0.unlock();
+    }
+}
+
 pub(super) struct Journal {
     root: PathBuf,
 }
@@ -268,11 +277,11 @@ impl Journal {
     }
     /// Held across provider calls, in addition to atomic per-write journal locking.
     /// A separate router/process cannot act on a stale pre-intent state while this lease lives.
-    pub fn operation(&self) -> Result<File> {
+    pub fn operation(&self) -> Result<JournalLock> {
         self.directory()?;
         let file = self.open(&self.root.join(".operation.lock"), true)?;
         file.try_lock().map_err(|_|fail("TRIPO_BUSY","Another native process is working on retained Tripo tasks. Retry the read; nothing was resubmitted."))?;
-        Ok(file)
+        Ok(JournalLock(file))
     }
     fn open(&self, path: &Path, create: bool) -> Result<File> {
         let mut options = OpenOptions::new();
@@ -293,8 +302,7 @@ impl Journal {
     fn with<T>(&self, f: impl FnOnce(&mut Data) -> Result<T>, write: bool) -> Result<T> {
         self.directory()?;
         let lock = self.open(&self.root.join(".lock"), true)?;
-        // A fork can briefly retain the parent's CLOEXEC lock before exec completes. Wait only
-        // for the journal lock, before executing f; no provider operation is retried here.
+        // Wait only for the journal lock, before executing f. Provider calls are never retried here.
         let started = std::time::Instant::now();
         loop {
             match lock.try_lock() {
@@ -310,6 +318,7 @@ impl Journal {
                 }
             }
         }
+        let _lock = JournalLock(lock);
         let path = self.root.join("jobs.json");
         let mut data = if path.try_exists().map_err(io)? {
             let file = self.open(&path, false)?;
@@ -530,4 +539,21 @@ fn io(_: std::io::Error) -> super::Error {
 }
 fn corrupt() -> super::Error {
     fail("TRIPO_JOURNAL_INVALID", "Tripo receipts are invalid. Repair the native journal before new work; no existing task was replayed.")
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operation_releases_lock_while_an_inherited_descriptor_is_open() {
+        let state = tempfile::tempdir().unwrap();
+        let journal = Journal::new(state.path());
+        let operation = journal.operation().unwrap();
+        let inherited = operation.0.try_clone().unwrap();
+        drop(operation);
+        let next = journal.operation().unwrap();
+        drop(inherited);
+        drop(next);
+    }
 }
