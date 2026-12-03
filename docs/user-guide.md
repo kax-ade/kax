@@ -2765,7 +2765,7 @@ reply can also just report the failure. In practice Codex asks first for:
 
 The `sandbox_mode` in your `~/.codex/config.toml` does **not** apply in a CADRE session: a
 `danger-full-access` or `read-only` there is replaced by `workspace-write`
-([#1436](https://github.com/AlayaGear/gear-cadre/issues/1436)). Your `[sandbox_workspace_write]`
+([#1436](https://github.com/DASHUIBOJI/gear-cadre/issues/1436)). Your `[sandbox_workspace_write]`
 table still does, so `network_access = true` or extra `writable_roots` there mean fewer prompts.
 **If you want Codex to run with full access, choose Full access**: Codex's own `never` +
 `danger-full-access`, whatever your configuration says.
@@ -2831,7 +2831,7 @@ home directory are masked — but masking is not perfect, and the error screen d
 home directory at all, so read it and remove anything you would rather not share. CADRE sends no
 crash reports of its own. From the command line, `cadre --version` and
 `cadre daemon logs --lines 50` cover most of the same ground.
-Issues go to <https://github.com/AlayaGear/gear-cadre/issues>.
+Issues go to <https://github.com/DASHUIBOJI/gear-cadre/issues>.
 
 ### Native writer custody during Git operations
 

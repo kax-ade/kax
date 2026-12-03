@@ -2405,7 +2405,7 @@ pub(crate) mod test_support {
         );
         eprintln!(
             "SKIPPED {test}: plugins/ is not checked out, so nothing was checked. It is the private \
-             submodule AlayaGear/gear-cadre-plugins; with access, run: git submodule update --init plugins"
+             submodule DASHUIBOJI/gear-cadre-plugins; with access, run: git submodule update --init plugins"
         );
         None
     }

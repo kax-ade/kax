@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check [DESIGN.md](https://github.com/AlayaGear/gear-cadre/blob/main/DESIGN.md)
+        Check [DESIGN.md](https://github.com/DASHUIBOJI/gear-cadre/blob/main/DESIGN.md)
         first — most architectural
         decisions are already recorded there, and §11 lists the phased plan plus
         the gaps we've deliberately deferred.

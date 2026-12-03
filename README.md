@@ -26,7 +26,9 @@ Computer use ([user guide](./docs/user-guide.md#letting-the-agent-use-your-scree
 
 ## Download
 
-**[Download the latest release](https://github.com/AlayaGear/gear-cadre-releases/releases/latest)**
+**[CADRE downloads](https://cadre-release.tc-imba.com/)**
+
+Current installer files require access to the private GitHub releases repository.
 
 | Platform | File | Needs |
 | --- | --- | --- |
@@ -102,7 +104,7 @@ Sandboxed Windows agents use SDK or ACP mode; the runtime does not support PTY t
 | [DESIGN.md](./DESIGN.md) | The architecture, prior art and security model |
 | [CONTRIBUTING.md](./CONTRIBUTING.md) | Building, testing and sending a change |
 
-Found a bug? [Open an issue](https://github.com/AlayaGear/gear-cadre/issues). Include the version
+Found a bug? [Open an issue](https://github.com/DASHUIBOJI/gear-cadre/issues). Include the version
 from **Settings → About**. Everyone taking part is expected to follow the
 [Code of Conduct](./CODE_OF_CONDUCT.md).
 

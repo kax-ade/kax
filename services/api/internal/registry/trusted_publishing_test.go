@@ -49,7 +49,7 @@ const (
 	testKid      = "test-kid"
 	testIssuer   = "https://token.actions.githubusercontent.com"
 	testAudience = "cadre-registry"
-	testRepo     = "AlayaGear/gear-cadre-plugins"
+	testRepo     = "DASHUIBOJI/gear-cadre-plugins"
 	testWorkflow = ".github/workflows/plugins.yml"
 )
 
@@ -139,12 +139,12 @@ func (i *fakeIssuer) trusted(t *testing.T, mapping string) *TrustedPublishing {
 
 func TestParseTrustedPublishersReadsBothSpellings(t *testing.T) {
 	got, err := ParseTrustedPublishers(
-		"cadre=AlayaGear/gear-cadre-plugins@refs/heads/main,\n acme=Acme/plugins/.github/workflows/release.yaml@refs/tags/v1")
+		"cadre=DASHUIBOJI/gear-cadre-plugins@refs/heads/main,\n acme=Acme/plugins/.github/workflows/release.yaml@refs/tags/v1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []TrustedPublisher{
-		{Publisher: "cadre", Repository: "AlayaGear/gear-cadre-plugins", Ref: "refs/heads/main"},
+		{Publisher: "cadre", Repository: "DASHUIBOJI/gear-cadre-plugins", Ref: "refs/heads/main"},
 		{Publisher: "acme", Repository: "Acme/plugins", Ref: "refs/tags/v1", Workflow: ".github/workflows/release.yaml"},
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
@@ -271,7 +271,7 @@ func TestTrustedPublishingMatchesRefsExactlyAndPinsTheWorkflow(t *testing.T) {
 		anyOK, pinnedOK bool
 	}{
 		"the plugins workflow on main":   {direct(testRepo, main, testWorkflow+"@"+main), true, true},
-		"the repository in other case":   {direct("alayagear/Gear-Cadre-Plugins", main, testWorkflow+"@"+main), true, true},
+		"the repository in other case":   {direct("dashuiboji/Gear-Cadre-Plugins", main, testWorkflow+"@"+main), true, true},
 		"a branch that starts with main": {direct(testRepo, "refs/heads/main-evil", testWorkflow+"@refs/heads/main-evil"), false, false},
 		"a pull request's merge ref":     {direct(testRepo, "refs/pull/7/merge", testWorkflow+"@refs/pull/7/merge"), false, false},
 		"another repository":             {direct("Mallory/gear-cadre-plugins", main, testWorkflow+"@"+main), false, false},

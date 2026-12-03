@@ -37,7 +37,7 @@ describe("feedback selection and review", () => {
     expect(JSON.parse(new TextDecoder().decode(args[2]))).toEqual({ format: "cadre-feedback/v1", text, screenshot: null });
     expect(openExternal).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Open issue tracker" }));
-    await waitFor(() => expect(openExternal).toHaveBeenCalledWith("https://github.com/Gear-for-games/gear-cadre/issues/new"));
+    await waitFor(() => expect(openExternal).toHaveBeenCalledWith("https://github.com/DASHUIBOJI/gear-cadre/issues/new"));
     expect(openExternal.mock.calls[0]).toHaveLength(1);
     fireEvent.change(screen.getByLabelText("Subject"), { target: { value: "New subject" } });
     expect(screen.queryByLabelText("Report text (redacted)")).toBeNull();
@@ -63,7 +63,7 @@ describe("feedback selection and review", () => {
     await screen.findByText("Nothing was saved.");
     expect(screen.getByLabelText<HTMLTextAreaElement>("Subject").value).toContain("Broken");
     fireEvent.click(screen.getByRole("button", { name: "Open issue tracker" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("https://github.com/Gear-for-games/gear-cadre/issues/new");
+    expect((await screen.findByRole("alert")).textContent).toContain("https://github.com/DASHUIBOJI/gear-cadre/issues/new");
   });
   it("invalidates review for image selection and discards stale decode results", async () => {
     const pending: ((picture: { dataUrl: string; width: number; height: number }) => void)[] = [];
