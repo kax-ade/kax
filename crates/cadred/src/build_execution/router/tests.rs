@@ -189,7 +189,19 @@ pub(crate) async fn funding_workers() -> (Harness, Uuid, Vec<(String, PathBuf)>)
     let started = h.start_with_landing(false).await;
     h.approve(started.id).await;
     let record = h
-        .wait(started.id, |record| record.active_workers() == 2)
+        .wait(started.id, |record| {
+            record
+                .tasks
+                .iter()
+                .filter(|task| {
+                    matches!(task.role, TaskRole::Worker | TaskRole::Repair)
+                        && task.phase == TaskPhase::Running
+                        && task.session_id.is_some()
+                        && task.thread.is_some()
+                })
+                .count()
+                == 2
+        })
         .await;
     let workers = record
         .tasks

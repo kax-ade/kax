@@ -972,6 +972,9 @@ impl Router {
                 let local = operations::local_input(Path::new(&scope.cwd), params, &operation)?;
                 let references = operations::local_references(Path::new(&scope.cwd), params)?;
                 let mut fingerprint_body = body.clone();
+                if operation == "tripo.text" && params.get("tripoException").is_some() {
+                    fingerprint_body["tripoException"] = params["tripoException"].clone();
+                }
                 if let Some(local) = &local {
                     fingerprint_body["localInput"] =
                         json!({"path":local.path,"sha256":local.sha256});
@@ -983,6 +986,25 @@ impl Router {
                         json!({"request":prior,"replayed":false,"retained":true,"state":self.allowance_answer(&scope, invocation.credential)?}),
                     );
                 }
+                let tripo_gate = if operation == "tripo.text" {
+                    if let Some(tripo) = &self.0.tripo {
+                        Some(
+                            tripo
+                                .coin_gate(
+                                    invocation.call,
+                                    invocation.ctx,
+                                    params,
+                                    invocation.server,
+                                    account_id,
+                                )
+                                .await?,
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let view = self.0.generations.journal.view(&scope)?;
                 if view.authorization.as_deref()
                     != Some(digest(invocation.credential.as_bytes()).as_str())

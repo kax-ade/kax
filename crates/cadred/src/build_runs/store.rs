@@ -593,7 +593,8 @@ impl RunStore {
                 return Err(invalid("archived custody disagrees with retained journal"));
             }
             let mut options = OpenOptions::new();
-            options.read(true);
+            // Windows `FlushFileBuffers` (`sync_all`) requires write access even when no bytes are written.
+            options.read(true).write(true);
             no_follow(&mut options);
             let file = options.open(
                 self.authority
