@@ -671,7 +671,7 @@ process.stdin.on("data", (chunk) => {
       const activity = busy => process.stdout.write(frameOf({activity:{version:1,sequence:++activitySequence,busy}}));
       activity(req.op !== "activity-settle");
       if (req.op === "activity-exit") setTimeout(() => process.exit(0), 100);
-      if (req.op === "activity-close-output") { setTimeout(() => { process.stdout.on("error", () => {}); process.stdout.destroy(); try { require("node:fs").closeSync(1); } catch {} }, 100); setInterval(() => {}, 1000); }
+      if (req.op === "activity-close-output") { setTimeout(() => { process.stdout.on("error", () => {}); try { process.stdout._handle?.close?.(); } catch {} try { require("node:fs").closeSync(1); } catch {} }, 100); setInterval(() => {}, 1000); }
       if (req.op === "activity-flood") setTimeout(() => { for(let i=0;i<70;i++) activity(true); }, 100);
       if (req.op === "activity-late-settle") setTimeout(() => activity(false), 100);
     }
