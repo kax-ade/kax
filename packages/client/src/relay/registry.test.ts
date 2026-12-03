@@ -28,6 +28,7 @@ function harness(overrides: {
   verify?: () => { ok: boolean; status?: number; json?: () => Promise<unknown> };
   machines?: () => { ok: boolean; status?: number; json?: () => Promise<unknown> };
   retry?: { attempts?: number; baseMs?: number; maxMs?: number };
+  sleepImpl?: (ms: number) => Promise<void>;
 } = {}) {
   const requests: Recorded[] = [];
   const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
@@ -69,7 +70,7 @@ function harness(overrides: {
     fetchImpl: fetchImpl as unknown as typeof fetch,
     socketFactory: socketFactory as unknown as RelayRegistryOptions["socketFactory"],
     signImpl,
-    sleepImpl,
+    sleepImpl: overrides.sleepImpl ?? sleepImpl,
     retry: overrides.retry,
   });
   const requestTo = (suffix: string) => requests.find((entry) => entry.url.endsWith(suffix));
@@ -568,7 +569,34 @@ describe("relay registry client", () => {
       // superseded registry must not publish, or switching relays would have the old one's socket
       // marking the *new* relay offline.
       h.socket.emit("disconnect", "transport close");
+      h.socket.emit("registry", { type: "registry.machine.offline", machineId: machineRow.machineId });
       expect(h.reachability).toHaveLength(before);
+      expect(h.registryEvents).toEqual([]);
+    });
+
+    it("cancels a prior reconnect retry when the socket connects again", async () => {
+      const waits: (() => void)[] = [];
+      let down = false;
+      const h = harness({
+        machines: () => down ? { ok: false, status: 500 } : { ok: true, json: async () => [machineRow] },
+        sleepImpl: () => new Promise<void>((resolve) => waits.push(resolve)),
+      });
+      await h.registry.start();
+      h.socket.emit("connect");
+
+      down = true;
+      h.socket.emit("disconnect");
+      h.socket.emit("connect");
+      await vi.waitFor(() => expect(waits).toHaveLength(1));
+
+      down = false;
+      h.socket.emit("disconnect");
+      h.socket.emit("connect");
+      await vi.waitFor(() => expect(h.machineBatches).toHaveLength(2));
+      const afterRecovery = h.countOf("/machines");
+      waits[0]!();
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(h.countOf("/machines")).toBe(afterRecovery);
     });
   });
 
