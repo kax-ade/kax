@@ -1104,13 +1104,10 @@ fn same_mcp(
 /// materialises into `env` at spawn time rather than something callers are expected to spell per
 /// vendor.
 ///
-/// **`gemini`'s variable is the weakest of the three, and it is named here with that caveat.**
-/// `GOOGLE_GEMINI_BASE_URL` is read by the `@google/genai` SDK that Gemini CLI embeds rather than
-/// by the CLI itself, and it is honoured only under API-key auth — a cached OAuth session makes
-/// the CLI reach Google's own endpoint regardless. So a `gemini` endpoint is best-effort: CADRE
-/// puts the variable in the child's environment and cannot verify the child obeyed it. Named
-/// anyway rather than dropped, because dropping it silently is the worse failure — a binding that
-/// records an endpoint nothing was ever asked to use.
+/// Antigravity CLI 1.5.22 uses `GOOGLE_GEMINI_BASE_URL` when its selected auth method is
+/// `gemini-api-key`. In an isolated live check, setting both the URL and `GEMINI_API_KEY`
+/// on the default Google sign-in route still selected Google's service. CADRE supplies the
+/// environment variables, and Antigravity selects the auth method.
 #[must_use]
 pub fn endpoint_env(vendor: Vendor, endpoint: &str) -> BTreeMap<String, String> {
     // The variable is the provider descriptor's `endpoint_env` (`crate::providers`).
