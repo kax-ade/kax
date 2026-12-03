@@ -1,7 +1,7 @@
 # Static web preview substrate
 
 This is an internal prerequisite for the Game Preview plugin tracked in
-[#1580](https://github.com/Gear-for-games/gear-cadre/issues/1580), G17. It adds no
+[#1580](https://github.com/DASHUIBOJI/gear-cadre/issues/1580), G17. It adds no
 command, plugin, UI, automatically started listener, or project execution.
 Godot Play remains the available native game preview.
 

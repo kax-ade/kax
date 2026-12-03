@@ -5,7 +5,7 @@ package registry
 //
 // # Why this exists
 //
-// The official plugins are built and published by CI in AlayaGear/gear-cadre-plugins. The only
+// The official plugins are built and published by CI in DASHUIBOJI/gear-cadre-plugins. The only
 // other way to publish is a person's CADRE account, and `cadre plugin publish` signs in with that
 // account's whole key pair -- the same secret key that decrypts the person's end-to-end-encrypted
 // data. Storing it as a repository secret would hand every workflow in the repository that key.

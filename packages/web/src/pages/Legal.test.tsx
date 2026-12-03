@@ -62,7 +62,7 @@ describe("the documents render", () => {
     render(<Legal doc="knownIssues" navigate={vi.fn()} />);
     // `./README.md` from `docs/alpha/`: as a bare relative href it would resolve to `/README.md` here.
     const programme = screen.getByRole("link", { name: /alpha tester programme/i });
-    expect(programme.getAttribute("href")).toBe("https://github.com/AlayaGear/gear-cadre/blob/main/docs/alpha/README.md");
+    expect(programme.getAttribute("href")).toBe("https://github.com/DASHUIBOJI/gear-cadre/blob/main/docs/alpha/README.md");
     expect(programme.getAttribute("target")).toBe("_blank");
     /*
       `../known-limitations.md#…` climbs out of `docs/alpha/` and keeps its anchor.
@@ -87,7 +87,7 @@ describe("the documents render", () => {
     // Every one of them points at the repository file, and none at this site's own root.
     for (const link of screen.getAllByRole("link", { name: "known limitations" })) {
       expect(link.getAttribute("href")).toMatch(
-        /^https:\/\/github\.com\/AlayaGear\/gear-cadre\/blob\/main\/docs\/known-limitations\.md#.+/,
+        /^https:\/\/github\.com\/DASHUIBOJI\/gear-cadre\/blob\/main\/docs\/known-limitations\.md#.+/,
       );
     }
   });

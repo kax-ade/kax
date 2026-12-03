@@ -193,8 +193,9 @@ A few records are not deleted, and we want you to know which:
 
 If you cannot sign in to download your data or delete your account, or want something the export
 above does not cover, send the maintainers a private report through
-[GitHub private vulnerability reporting](https://github.com/AlayaGear/gear-cadre/security/advisories/new)
-with "Privacy request" in its title. Please do not put personal data in a public issue.
+[GitHub private vulnerability reporting](https://github.com/DASHUIBOJI/gear-cadre/security/advisories/new)
+with "Privacy request" in its title. This form requires access to the private GitHub
+repository. Please do not put personal data in a public issue.
 
 ## Changes
 

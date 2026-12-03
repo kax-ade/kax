@@ -6,10 +6,10 @@ already-installed clients poll.
 
 ## The shape of it
 
-- **Source:** this repository (`AlayaGear/gear-cadre`, private). Nothing here builds a release.
+- **Source:** this repository (`DASHUIBOJI/gear-cadre`, private). Nothing here builds a release.
 - **Pipeline and distribution:**
-  [`AlayaGear/gear-cadre-releases`](https://github.com/AlayaGear/gear-cadre-releases) is public
-  and holds no source. Its only workflow, `.github/workflows/release.yml`, checks this repository
+  [`DASHUIBOJI/gear-cadre-releases`](https://github.com/DASHUIBOJI/gear-cadre-releases) is private
+  and holds no application source. Its release workflow, `.github/workflows/release.yml`, checks this repository
   out over a read-only token (`SOURCE_READ_TOKEN`). It builds three legs:
 
   | platform | artefacts |
@@ -18,10 +18,8 @@ already-installed clients poll.
   | macOS arm64 | `.dmg` for a first install, `.app.tar.gz` for the updater |
   | Linux x64 | `.AppImage`, built in `ubuntu:22.04` for a glibc 2.35 floor |
 
-  It signs the updater payloads with minisign and publishes GitHub releases. It then mirrors the
-  download page to EdgeOne and GitHub Pages. It moved there on 2026-09-02, because hosted runners
-  are free on a public repository. The cost of the move is that **every build log is
-  world-readable**, so nothing a build step prints may be secret.
+  It signs the updater payloads with minisign and publishes GitHub releases. The download page
+  is hosted on EdgeOne. Keep secrets out of build logs.
 - **Trigger:** `workflow_dispatch` only. There is no schedule and no push trigger: a human decides
   every publish.
 - **Two releases per publish:**
@@ -32,12 +30,18 @@ already-installed clients poll.
   `CADRE_UPDATE_FEED_URL`:
   - `https://cadre-release.tc-imba.com/latest.json` is the EdgeOne mirror, from the
     `CADRE_DOWNLOAD_SITE_BASE` repository variable. Builds since that variable was set poll it.
-  - `https://github.com/AlayaGear/gear-cadre-releases/releases/download/latest/latest.json` is
-    what older builds poll. It must keep being published forever.
+  - Older builds poll the original
+    `https://github.com/AlayaGear/gear-cadre-releases/releases/download/latest/latest.json`
+    URL. The alias is maintained in the renamed release repository. An unauthenticated
+    updater cannot fetch it while the repository is private.
 
   Both manifests name the same minisign-signed artefacts. The EdgeOne manifest points at the
   EdgeOne-hosted copy of any artefact small enough to mirror (EdgeOne's 25 MB per-file ceiling), and
   at GitHub for the rest. See `packages/client/scripts/build-download-site.mjs`.
+
+  The current public EdgeOne feed lists assets in the private GitHub repository. Those links
+  require repository access. Check the feed and each installer URL without credentials before
+  announcing a public release.
 
 ## How the version is chosen
 
@@ -128,7 +132,7 @@ In this order. Each step depends on the one before it.
 
    A patch dispatch needs no bump, but its entry must name the version the run will produce:
    `<major>.<minor>.<next run number>`. Read the last number with
-   `gh run list -R AlayaGear/gear-cadre-releases --workflow release.yml --limit 1 --json number`
+   `gh run list -R DASHUIBOJI/gear-cadre-releases --workflow release.yml --limit 1 --json number`
    and add one. Check the entry before dispatching:
 
    ```sh
@@ -191,18 +195,16 @@ In this order. Each step depends on the one before it.
 
 ```sh
 # a tag release (the alpha's mode): the tag from step 4
-gh workflow run release.yml -R AlayaGear/gear-cadre-releases -f source-ref=v0.3.0 -f runners=hosted
+gh workflow run release.yml -R DASHUIBOJI/gear-cadre-releases -f source-ref=v0.3.0 -f runners=hosted
 
 # a patch dispatch on the current line: the full SHA, never `main`
-gh workflow run release.yml -R AlayaGear/gear-cadre-releases -f source-ref=<full sha> -f runners=hosted
+gh workflow run release.yml -R DASHUIBOJI/gear-cadre-releases -f source-ref=<full sha> -f runners=hosted
 ```
 
-**Pass `runners=hosted`.** The input defaults to `self-hosted`, but the workflow's own comments
-say a self-hosted runner must never be attached to a public repository. A job whose labels match
-no runner does not fail: it queues for up to 24 hours. Recent releases (0.2.15 onward) ran on
-hosted runners, which are free on a public repository.
+**Pass `runners=hosted`.** The input defaults to `self-hosted`. A job whose labels match no
+runner queues for up to 24 hours. Releases from 0.2.15 onward ran on hosted runners.
 
-Watch it with `gh run watch -R AlayaGear/gear-cadre-releases <run id>`. It takes about 20 minutes.
+Watch it with `gh run watch -R DASHUIBOJI/gear-cadre-releases <run id>`. It takes about 20 minutes.
 
 ### Release notes
 
@@ -216,8 +218,8 @@ same text to both releases by hand:
 
 ```sh
 node packages/client/scripts/changelog-cli.mjs notes <version> > notes.md
-gh release edit v<version> -R AlayaGear/gear-cadre-releases --notes-file notes.md
-gh release edit latest     -R AlayaGear/gear-cadre-releases --notes-file notes.md
+gh release edit v<version> -R DASHUIBOJI/gear-cadre-releases --notes-file notes.md
+gh release edit latest     -R DASHUIBOJI/gear-cadre-releases --notes-file notes.md
 ```
 
 Keep exploit detail out of security notes. Say that a fix is included, and name any mitigation for
@@ -225,7 +227,7 @@ older builds.
 
 ### After: verify
 
-1. **Artefacts.** `gh release view v<version> -R AlayaGear/gear-cadre-releases` lists these, each
+1. **Artefacts.** `gh release view v<version> -R DASHUIBOJI/gear-cadre-releases` lists these, each
    with its `.sig` where the updater uses it:
    - `*_x64-setup.exe`;
    - `*_aarch64.dmg`;
@@ -238,15 +240,14 @@ older builds.
 2. **Both feeds advertise the version, for all three platforms:**
 
    ```sh
-   for u in https://cadre-release.tc-imba.com/latest.json \
-            https://github.com/AlayaGear/gear-cadre-releases/releases/download/latest/latest.json; do
-     curl -fsSL "$u" | jq '{version, platforms: (.platforms | keys)}'
-   done
+   curl -fsSL https://cadre-release.tc-imba.com/latest.json \
+     | jq '{version, platforms: (.platforms | keys)}'
+   gh release download latest -R DASHUIBOJI/gear-cadre-releases -p latest.json -O - \
+     | jq '{version, platforms: (.platforms | keys)}'
    ```
 
 3. **Tag the source** if it was a dispatch (above), and delete the `release-candidate` branch.
-4. **Download page**: <https://cadre-release.tc-imba.com/> and
-   <https://alayagear.github.io/gear-cadre-releases/> name the new version.
+4. **Download page**: <https://cadre-release.tc-imba.com/> names the new version.
 5. **Raise the relay floor if this release carries a pending one.** Check
    [Pending floor raises](#pending-floor-raises) below. If this release is the version a pending
    raise waits for, do that raise now, once steps 1 and 2 show both feeds serving it. Then remove
@@ -360,11 +361,11 @@ previous version's assets and a manifest whose URLs point at them:
 
 ```sh
 prev=0.2.15
-gh release download v$prev -R AlayaGear/gear-cadre-releases -p latest.json -D rollback
+gh release download v$prev -R DASHUIBOJI/gear-cadre-releases -p latest.json -D rollback
 # the archive's manifest points at /download/v$prev/, which is fine for a rollback: those assets exist forever
-gh release upload latest -R AlayaGear/gear-cadre-releases --clobber rollback/latest.json
+gh release upload latest -R DASHUIBOJI/gear-cadre-releases --clobber rollback/latest.json
 # GitHub's "Latest" badge and the /releases/latest redirect still name the bad build until this runs
-gh release edit v$prev -R AlayaGear/gear-cadre-releases --latest
+gh release edit v$prev -R DASHUIBOJI/gear-cadre-releases --latest
 ```
 
 That makes the alias's `latest.json` advertise the previous version, with URLs into its own
@@ -381,19 +382,13 @@ by the release run's `mirror` job, and only that job holds `EDGEONE_API_TOKEN`. 
 may point at **EdgeOne-hosted copies** of the bad build, which only a redeploy removes. Either:
 
 - **re-run the `mirror` job of the previous version's release run**:
-  `gh run rerun <run id> -R AlayaGear/gear-cadre-releases --job <mirror job id>`, with the job id
-  from `gh run view <run id> -R AlayaGear/gear-cadre-releases --json jobs`. This works while that
+  `gh run rerun <run id> -R DASHUIBOJI/gear-cadre-releases --job <mirror job id>`, with the job id
+  from `gh run view <run id> -R DASHUIBOJI/gear-cadre-releases --json jobs`. This works while that
   run's `download-site-edgeone` artefact is retained (7 days); or
 - rebuild the site from the archive with `packages/client/scripts/build-download-site.mjs`, and
   deploy it with the EdgeOne CLI and the token.
 
 The first is the one to try; the second is the fallback once the artefact has expired.
-
-**GitHub Pages download page** (`alayagear.github.io/gear-cadre-releases`). This links straight to
-the bad build's `/download/v<version>/` assets. Re-running the previous run's `pages` job works
-only while its Pages artefact is retained, which is short. Otherwise rebuild the page with
-`build-download-site.mjs --no-mirror` and deploy it, or leave it until the remediation release
-replaces it.
 
 Then check both feeds with the loop under "After: verify".
 

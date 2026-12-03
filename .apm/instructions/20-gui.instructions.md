@@ -34,7 +34,7 @@ pass alone and fail beside its neighbours. Keep new spec files small for the sam
 shards by file, so one 87-case file is one worker no matter how many runners are free.
 
 **`plugins/` is a git submodule** of the private
-[AlayaGear/gear-cadre-plugins](https://github.com/AlayaGear/gear-cadre-plugins), and neither a
+[DASHUIBOJI/gear-cadre-plugins](https://github.com/DASHUIBOJI/gear-cadre-plugins), and neither a
 plain clone nor a new worktree fetches it — `EnterWorktree` and `git worktree add` included. Run
 `git submodule update --init plugins` first. Without it, install, build and tests still succeed
 for an outside contributor, skipping each plugin-dependent step with a line naming that command
