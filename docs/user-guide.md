@@ -143,6 +143,8 @@ General is the first and default tab. **Basics** contains General and Permission
 Providers, Prompt enhancement and Computer use; **System** contains Daemon, Node runtime and Sandbox
 (the local process controls appear only for this machine). Permissions also appears in a local
 workspace, with your local user as the sole owner with full access.
+The default machine name, Prompt enhancement, and Computer use controls unlock when their update
+finishes, even if the app refreshes the machine's settings during the update.
 
 Folders belong to projects and are managed from project controls, not machine settings. Chat-list
 order and history range are under **Switch machine → Workspace settings → Chat list**.
