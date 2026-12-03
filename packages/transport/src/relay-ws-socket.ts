@@ -171,6 +171,8 @@ export interface RelaySocket {
   once(event: string, handler: (...args: never[]) => void): void;
   off(event: string, handler: (...args: never[]) => void): void;
   emit(event: string, payload?: unknown, ack?: (result: never) => void): void;
+  /** Send a connection-local message without carrying it over to a new WebSocket. */
+  emitUnbuffered?(event: string, payload?: unknown): void;
   connect(): void;
   disconnect(): void;
   /**
@@ -370,8 +372,12 @@ class RelayWsSocket implements RelaySocket {
     this.request(event, payload, ack as ((result: unknown) => void) | undefined);
   }
 
+  emitUnbuffered(event: string, payload?: unknown): void {
+    if (this.ready) this.request(event, payload, undefined, false);
+  }
+
   /** {@link emit}, returning the correlation id it minted so an internal caller can retract it. */
-  private request(event: string, payload: unknown, ack?: (result: unknown) => void): string | undefined {
+  private request(event: string, payload?: unknown, ack?: (result: unknown) => void, buffer = true): string | undefined {
     const envelope: Envelope = { type: event, data: payload };
     const id = ack ? String((this.nextId += 1)) : undefined;
     if (id !== undefined) envelope.id = id;
@@ -411,7 +417,8 @@ class RelayWsSocket implements RelaySocket {
       if (this.ready) this.trySend(text);
       return id;
     }
-    this.write(text, bytes);
+    if (buffer) this.write(text, bytes);
+    else this.trySend(text);
     return undefined;
   }
 
@@ -947,11 +954,8 @@ class RelayWsSocket implements RelaySocket {
    * session) — `live-core.ts` says so explicitly and counts a retried join once — and a `leave` of
    * a room this connection is not in is a no-op. Nothing here mutates anything a second time.
    *
-   * It runs **before** the outbound queue is flushed, and that ordering is what keeps a caller's
-   * final intent intact. A `session.leave` is emitted without an ack by every call site, so it
-   * lives in the queue rather than here; a `session.join` whose ack was lost with the connection
-   * lives here. Sending this map first therefore replays `join` then `leave` — the order they were
-   * issued in — rather than resurrecting membership the caller has since dropped.
+   * It runs before the outbound queue is flushed so awaited joins can establish membership
+   * before buffered frames arrive.
    */
   private resendPending(): void {
     for (const pending of this.pendingAcks.values()) this.trySend(pending.text);

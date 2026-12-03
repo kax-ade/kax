@@ -639,7 +639,7 @@ export class RelayTransportClient implements SessionTransport {
         const { attach } = joining;
         if (attach === undefined) {
           // The join succeeded after detach cancelled the attach and dropped its queued commands.
-          socket.emit("room", { type: "session.leave", sessionId });
+          this.leaveSession(socket, sessionId);
           return;
         }
         // A relay-stamped attach proves session admission to the daemon. Older daemons ignore
@@ -682,9 +682,15 @@ export class RelayTransportClient implements SessionTransport {
     if (command.type === "session.detach") {
       this.joinedSessions.delete(command.sessionId);
       this.peerAdmittedSessions.delete(command.sessionId);
-      socket.emit("room", { type: "session.leave", sessionId: command.sessionId });
+      this.leaveSession(socket, command.sessionId);
     }
     return sent;
+  }
+
+  private leaveSession(socket: RelaySocket, sessionId: string): void {
+    // Membership ends with the connection. A queued leave could undo a newer join on the next one.
+    const emit = socket.emitUnbuffered ?? socket.emit;
+    emit.call(socket, "room", { type: "session.leave", sessionId });
   }
 
   /**
