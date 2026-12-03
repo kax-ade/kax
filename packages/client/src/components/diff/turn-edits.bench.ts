@@ -19,6 +19,16 @@ const history = Array.from({ length: turns }, (_, turn) => {
   ];
 }).flat();
 const live = [event(10_000, "assistant_text", { text: "Done." })];
+const liveWithEdit = [
+  event(10_000, "user_message", { text: "Streaming round" }),
+  event(10_001, "tool_call", { toolCallId: "live-edit", name: "Edit",
+    input: { file_path: "/repo/live.ts", old_string: "const a = 1;\n", new_string: "const a = 2;\n" } }),
+  event(10_002, "tool_result", { toolCallId: "live-edit", output: "done" }),
+];
+const streamingChunks = Array.from({ length: turns }, (_, i) => [
+  ...liveWithEdit,
+  ...Array.from({ length: i + 1 }, (_, k) => event(10_100 + k, "assistant_text", { text: `chunk ${k}` })),
+]);
 const freshCopies = () => Array.from({ length: turns }, () => history.slice());
 
 describe("derive edits for 12 mounted turn cards", () => {
@@ -27,6 +37,12 @@ describe("derive edits for 12 mounted turn cards", () => {
   bench("one shared calculation per snapshot", () => {
     const snapshots = freshCopies();
     for (const _ of snapshots) editsOfRoundEvents(snapshots[0]!, live);
+  });
+
+  bench("12 streaming text appends after a live edit (prefix cache hit)", () => {
+    const snapshot = history.slice();
+    editsOfRoundEvents(snapshot, liveWithEdit);
+    for (const nextLive of streamingChunks) editsOfRoundEvents(snapshot, nextLive);
   });
 
   bench("force a cache miss per card", () => {
