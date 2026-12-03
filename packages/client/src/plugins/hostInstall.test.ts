@@ -813,6 +813,66 @@ describe("installPluginHost", () => {
     }
   });
 
+  it("limits the installed Tripo and Game Export bridges to the local machine", async () => {
+    const state = writeState({});
+    const machine = { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" };
+    state.machines = new Map([[MACHINE, machine]]);
+    state.contexts.get("local")!.machines.set(MACHINE, machine);
+    const tripo = { pluginId: "cadre.tripo", contributionId: "cadre.tripo.editor", instanceId: INSTANCE,
+      machineId: MACHINE, contextId: "local" };
+    const gameExport = { ...tripo, pluginId: "cadre.game-export", contributionId: "cadre.game-export.editor",
+      workspacePath: "/workspace/game" };
+    state.installedPlugins = [tripo.pluginId, gameExport.pluginId];
+    setMachinePlugins(MACHINE, [tripo, gameExport].map(identity => ({
+      enabled: true,
+      manifest: {
+        id: identity.pluginId, name: identity.pluginId, version: "1.0.0", engines: { cadre: "*" },
+        permissions: [], contributions: [{
+          kind: "editor", id: identity.contributionId, title: identity.pluginId, entry: "editor.html",
+          scope: { min: "machine", max: "session" },
+        }],
+      },
+    })));
+    const { host, fake } = install(state);
+    const tripoSession = new PluginBridgeSession(tripo, () => true);
+    const exportSession = new PluginBridgeSession(gameExport, () => true);
+    const context = () => tripoSession.handle({ ...bridgeRequest("host.context"), ...tripo, sessionId: undefined });
+    const review = () => exportSession.handle({
+      ...bridgeRequest("export.review", {}), ...gameExport, sessionId: undefined,
+    });
+    try {
+      expect(await context()).toMatchObject({
+        type: "cadre-plugin-bridge.result", result: { ok: true, value: { hasSession: false } },
+      });
+      const localReview = review();
+      await vi.waitFor(() => expect(fake.calls()).toHaveLength(1));
+      const call = fake.calls()[0]!;
+      expect(call).toMatchObject({ pluginId: gameExport.pluginId, method: "export.review" });
+      fake.emit(resultFor(call, { ok: true, value: {} }));
+      await localReview;
+
+      state.active = { contextId: RELAY_CONTEXT };
+      expect(messageOf(await context())).toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
+      const refused = await review();
+      expect(refused).toMatchObject({ type: "cadre-plugin-bridge.result", result: { bytes: expect.anything() } });
+      const payload = (refused as PluginBridgeCallResult).result as { bytes: Uint8Array | ArrayBuffer };
+      expect(JSON.parse(new TextDecoder().decode(payload.bytes))).toMatchObject({
+        ok: false, error: { code: "GAME_EXPORT" },
+      });
+      expect(fake.calls()).toHaveLength(1);
+
+      state.active = { contextId: "local" };
+      host.dispose();
+      expect(messageOf(await context())).toBe('no handler registered for "host.context"');
+      expect(messageOf(await review())).toBe('no handler registered for "export.review"');
+    } finally {
+      tripoSession.dispose();
+      exportSession.dispose();
+      host.dispose();
+      resetPluginRegistry();
+    }
+  });
+
   it("installs the engine-backed asset source, and un-installs it on dispose", async () => {
     const { fake, host } = install();
     // A read through the seam reaches the engine as `machine.plugins.asset.read` for that machine.
