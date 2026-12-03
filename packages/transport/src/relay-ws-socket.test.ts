@@ -106,6 +106,27 @@ describe("createRelayWsSocket", () => {
     expect(seen[0]).toEqual({ type: "registry.machine.offline", machineId: "m-1" });
   });
 
+  it("can remove a once callback from one event while keeping it on another", async () => {
+    const socket = await connected();
+    const seen: unknown[] = [];
+    const callback = (payload: unknown) => { seen.push(payload); };
+    socket.once("registry", callback);
+    socket.once("signal", callback);
+    socket.off("registry", callback);
+
+    const dispatched = new Promise<void>((resolve) => socket.on("registry", (payload: unknown) => {
+      if (payload === "done") resolve();
+    }));
+    const peer = relay.connections.at(-1)!;
+    peer.emit("registry", "removed");
+    peer.emit("signal", "first");
+    peer.emit("signal", "second");
+    peer.emit("registry", "done");
+    await dispatched;
+
+    expect(seen).toEqual(["first"]);
+  });
+
   it("ignores a malformed message rather than closing the connection", async () => {
     const socket = await connected();
     const seen: unknown[] = [];
@@ -212,6 +233,46 @@ describe("createRelayWsSocket", () => {
       await reconnected;
 
       await vi.waitFor(() => expect(frames).toHaveLength(1), { timeout: 5_000 });
+    });
+
+    it("keeps the unsent queue suffix in order when the socket closes during flush", async () => {
+      let attempts = 0;
+      const frames: number[] = [];
+      const socket = open({
+        autoConnect: false,
+        webSocketFactory: () => {
+          const attempt = ++attempts;
+          let readyState = 0;
+          const peer = {
+            get readyState() { return readyState; },
+            onopen: null as RelayWebSocketLike["onopen"],
+            onmessage: null as RelayWebSocketLike["onmessage"],
+            onclose: null as RelayWebSocketLike["onclose"],
+            onerror: null as RelayWebSocketLike["onerror"],
+            send(data: string) {
+              const envelope = JSON.parse(data);
+              if (this.readyState !== 1 || envelope.type !== "frame") return;
+              frames.push(envelope.data.seq);
+              if (attempt === 1) {
+                readyState = 2;
+                queueMicrotask(() => this.onclose?.({ code: 1006, reason: "" }));
+              }
+            },
+            close() { readyState = 3; },
+          } satisfies RelayWebSocketLike;
+          queueMicrotask(() => {
+            readyState = 1;
+            peer.onopen?.({});
+            peer.onmessage?.({ data: JSON.stringify({ type: "ready", id: "h", data: { principal: { kind: "user", id: "u-1" } } }) });
+          });
+          return peer;
+        },
+      });
+      for (const seq of [1, 2, 3]) socket.emit("frame", { seq });
+      socket.connect();
+
+      await vi.waitFor(() => expect(frames).toEqual([1, 2, 3]));
+      expect(attempts).toBe(2);
     });
 
     /**
@@ -571,6 +632,31 @@ describe("createRelayWsSocket", () => {
       await vi.waitFor(() => expect(tokens.length).toBeGreaterThan(1), { timeout: 5_000 });
       expect(logs.some((line) => line.includes("liveness probe"))).toBe(true);
       void socket;
+    });
+
+    it("replays a room request but withdraws the heartbeat from the closed socket", async () => {
+      const replayed: unknown[] = [];
+      const join = { type: "machine.join", machineId: "m-1" };
+      const probe = { type: "session.leave", sessionId: HEARTBEAT_SESSION_ID };
+      relay.on("connection", (connection) => {
+        connection.on("room", (payload, ack) => {
+          replayed.push(payload);
+          if (connection.token === "tok-1") {
+            if (replayed.length === 2) connection.drop();
+          } else {
+            ack({ ok: true });
+          }
+        });
+      });
+      const socket = await connected();
+      const ack = vi.fn();
+      socket.emit("room", join, ack);
+      socket.resume?.(2_000);
+
+      const synced = { ...join, machineId: "m-2" };
+      await vi.waitFor(() => expect(ack).toHaveBeenCalledWith({ ok: true }));
+      await new Promise<void>((resolve) => socket.emit("room", synced, () => resolve()));
+      expect(replayed).toEqual([join, probe, join, synced]);
     });
   });
 
