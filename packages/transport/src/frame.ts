@@ -25,7 +25,10 @@ export function decodeDaemonFrame(raw: string): DaemonEventMsg | null {
   if (parsed === FAILED) return null;
   const result = decodeDaemonEvent(parsed);
   if (result.success) return result.data;
-  return decodeDaemonEventTolerant(parsed);
+  if (typeof parsed === "object" && parsed !== null && (parsed as { type?: unknown }).type === "machine.plugins.result") {
+    return decodeDaemonEventTolerant(parsed);
+  }
+  return null;
 }
 
 const FAILED = Symbol("parse-failed");
