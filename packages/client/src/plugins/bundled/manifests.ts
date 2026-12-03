@@ -4,6 +4,7 @@ import type { PluginManifestMsg } from "@cadre/protocol";
 import gameLibraryManifest from "../../../../../plugins/game-library/manifest.json" with { type: "json" };
 import coordinatorManifest from "../../../../../plugins/project-coordinator/manifest.json" with { type: "json" };
 import gameBuildManifest from "../../../../../plugins/game-build/manifest.json" with { type: "json" };
+import gameExportManifest from "../../../../../plugins/game-export/manifest.json" with { type: "json" };
 import gameIdeasManifest from "../../../../../plugins/game-ideas/manifest.json" with { type: "json" };
 import assetStudioManifest from "../../../../../plugins/asset-studio/manifest.json" with { type: "json" };
 import remoteFileManagerManifest from "../../../../../plugins/remote-file-manager/manifest.json" with { type: "json" };
@@ -17,6 +18,7 @@ import zeroThemeManifest from "../../../../../plugins/zero-theme/manifest.json" 
 import gearZeroSyncManifest from "../../../../../plugins/gear-zero-sync/manifest.json" with { type: "json" };
 import gearZeroHelpManifest from "../../../../../plugins/gear-zero-help/manifest.json" with { type: "json" };
 import gearZeroAssetsManifest from "../../../../../plugins/gear-zero-assets/manifest.json" with { type: "json" };
+import tripoManifest from "../../../../../plugins/tripo/manifest.json" with { type: "json" };
 import gitPanelManifest from "../../../../../plugins/git-panel/manifest.json" with { type: "json" };
 import githubManifest from "../../../../../plugins/github/manifest.json" with { type: "json" };
 import gitlabManifest from "../../../../../plugins/gitlab/manifest.json" with { type: "json" };
@@ -40,6 +42,8 @@ export const BUNDLED_MANIFESTS: BundledManifests = [
   coordinatorManifest,
   remoteFileManagerManifest,
   gameBuildManifest,
+  gameExportManifest,
   gameIdeasManifest,
+  tripoManifest,
   assetStudioManifest, desktopPetManifest, uiStudioManifest, threeDPreviewerManifest, godotPlayManifest, gamePreviewManifest, phoneCheckManifest, zeroThemeManifest, gearZeroSyncManifest, gearZeroHelpManifest, gearZeroAssetsManifest, gitPanelManifest, githubManifest, gitlabManifest, coreManifest, perforceManifest, unrealProjectManifest, unrealBuildManifest, unrealTestManifest, unrealCrashTriageManifest, unrealContentAuditManifest, unrealDatatableManifest, unrealInsightsManifest, unrealAssetsManifest, unrealLiveManifest, unrealFarmManifest,
 ].map((manifest) => manifest as PluginManifestMsg);
