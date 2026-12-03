@@ -329,9 +329,10 @@ func (tokenAsPrincipal) Verify(_ context.Context, token string) (auth.Principal,
 }
 
 type recordedEvent struct {
-	MachineID string
-	Name      string
-	Payload   any
+	MachineID   string
+	WorkspaceID string
+	Name        string
+	Payload     any
 }
 
 type recordingEmitter struct {
@@ -339,10 +340,10 @@ type recordingEmitter struct {
 	events []recordedEvent
 }
 
-func (e *recordingEmitter) emitToUplink(machineID, name string, payload any) {
+func (e *recordingEmitter) emitArchiveEvent(_ context.Context, machineID, workspaceID, name string, payload any) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.events = append(e.events, recordedEvent{MachineID: machineID, Name: name, Payload: payload})
+	e.events = append(e.events, recordedEvent{MachineID: machineID, WorkspaceID: workspaceID, Name: name, Payload: payload})
 }
 
 func (e *recordingEmitter) seen(name string) []recordedEvent {
@@ -922,7 +923,7 @@ func TestForkAndRotateReachTheMachinesUplink(t *testing.T) {
 		t.Fatalf("rotate-key = %d %v", status, body)
 	}
 	rotations := harness.emitter.seen("session.rotate-key")
-	if len(rotations) != 1 || rotations[0].MachineID != testMachine {
+	if len(rotations) != 1 || rotations[0].MachineID != testMachine || rotations[0].WorkspaceID != testWorkspace {
 		t.Fatalf("rotate-key emitted %+v", rotations)
 	}
 
@@ -932,7 +933,7 @@ func TestForkAndRotateReachTheMachinesUplink(t *testing.T) {
 		t.Fatalf("fork = %d %v", status, body)
 	}
 	forks := harness.emitter.seen("session.fork")
-	if len(forks) != 1 || forks[0].MachineID != testMachine {
+	if len(forks) != 1 || forks[0].MachineID != testMachine || forks[0].WorkspaceID != testWorkspace {
 		t.Fatalf("fork emitted %+v", forks)
 	}
 	event, _ := forks[0].Payload.(sessionForkEvent)

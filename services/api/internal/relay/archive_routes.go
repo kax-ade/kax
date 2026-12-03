@@ -212,9 +212,7 @@ type sessionRotateKeyEvent struct {
 // emitToUplink delivers one REST-side bridge event to a machine's uplink, here and on every other
 // node.
 //
-// `session.fork` and `session.rotate-key` are the two bridges the archive plane needs. Addressed to
-// `uplink:<machineId>` and nowhere else, exactly as `live-core.ts` addresses them: both name a
-// session the machine is being asked to act on, and neither is any client's business.
+// Archive events use emitArchiveEvent to enforce their workspace at delivery.
 func (s *Server) emitToUplink(machineID, name string, payload any) {
 	if revoked, ok := payload.(ShareRevoked); ok && name == machineRevokedEvent {
 		// The relay's own share routes, its sharing switch, its role grid and the share sweep all
@@ -674,7 +672,7 @@ func (a *ArchiveRoutes) forkArchive(w http.ResponseWriter, r *http.Request, prin
 	// fork is a *request* to a machine that may be offline, so the response says the request was
 	// accepted, not that a daemon acted on it.
 	if a.deps.Emitter != nil {
-		a.deps.Emitter.emitToUplink(target.ID, "session.fork", sessionForkEvent{
+		a.deps.Emitter.emitArchiveEvent(ctx, target.ID, archive.WorkspaceID, "session.fork", sessionForkEvent{
 			Type: "session.fork", ArchiveSessionID: sessionID, NewSessionID: newSessionID,
 			ParentSessionID: sessionID, Vendor: string(archive.Vendor), CWD: cwd,
 			WorkspaceID: archive.WorkspaceID, RequestedBy: principal.ID,
@@ -760,7 +758,7 @@ func (a *ArchiveRoutes) notifyArchiveWriter(ctx context.Context, archive Session
 	if machine.WorkspaceID != archive.WorkspaceID {
 		return
 	}
-	a.deps.Emitter.emitToUplink(machineID, "session.rotate-key", sessionRotateKeyEvent{
+	a.deps.Emitter.emitArchiveEvent(ctx, machineID, archive.WorkspaceID, "session.rotate-key", sessionRotateKeyEvent{
 		Type: "session.rotate-key", SessionID: archive.SessionID, ArchiveID: archive.ID, NewKeyID: newKeyID,
 	})
 }

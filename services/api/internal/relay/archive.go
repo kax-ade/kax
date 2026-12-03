@@ -302,7 +302,7 @@ var ErrArchiveKeyEpochChanged = errors.New("relay: the archive key epoch changed
 // archiveEmitter is how a route reaches a machine's uplink. `*Server` is the only implementation;
 // the seam exists so the plane can be built and tested without a WebSocket hub.
 type archiveEmitter interface {
-	emitToUplink(machineID, name string, payload any)
+	emitArchiveEvent(ctx context.Context, machineID, workspaceID, name string, payload any)
 }
 
 // archiveDeps is the resolved wiring, shared by every handler and by the lease check.
