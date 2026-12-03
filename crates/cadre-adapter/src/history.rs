@@ -629,7 +629,7 @@ pub fn read_round_index_events(
         .ok()
         .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |at| i64::try_from(at.as_millis()).unwrap_or(i64::MAX));
-    let mut reader = std::io::BufReader::new(file.take(metadata.len()));
+    let mut reader = std::io::BufReader::with_capacity(256 * 1024, file.take(metadata.len()));
     let mut lines = Vec::new();
     let mut records = Vec::new();
     let mut codex_events = Vec::new();
@@ -645,7 +645,7 @@ pub fn read_round_index_events(
         if bytes == 0 || !buffer.ends_with('\n') {
             break;
         }
-        let parsed = serde_json::from_str::<Value>(&buffer);
+        let parsed = serde_json::from_str::<CompactIndexValue>(&buffer).map(|v| v.0);
         if vendor == Vendor::Codex && offset == 0 {
             if parsed
                 .as_ref()
@@ -713,6 +713,86 @@ pub fn read_round_index_events(
             })
         })
         .collect())
+}
+
+/// Streaming JSON-to-`Value` deserializer that skips multi-megabyte discarded transcript fields
+/// (`output`, `encrypted_content`, `signature`, `toolUseResult`, `arguments`) directly in the JSON
+/// scanner via `serde::de::IgnoredAny` without allocating heap strings/trees for them.
+struct CompactIndexValue(Value);
+
+impl<'de> serde::Deserialize<'de> for CompactIndexValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct CompactVisitor;
+        impl<'de> serde::de::Visitor<'de> for CompactVisitor {
+            type Value = Value;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any valid JSON value")
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(Value::Bool(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(Value::Number(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(Value::Number(v.into()))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Value::String(v.to_owned()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+                Ok(Value::String(v))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(Value::Null)
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(Value::Null)
+            }
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut vec = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(64));
+                while let Some(elem) = seq.next_element::<CompactIndexValue>()? {
+                    vec.push(elem.0);
+                }
+                Ok(Value::Array(vec))
+            }
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut obj = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "output" | "encrypted_content" | "signature" | "toolUseResult" => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            obj.insert(key, Value::String(String::new()));
+                        }
+                        "arguments" => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                            obj.insert(key, Value::String("{}".to_owned()));
+                        }
+                        _ => {
+                            let val = map.next_value::<CompactIndexValue>()?.0;
+                            obj.insert(key, val);
+                        }
+                    }
+                }
+                Ok(Value::Object(obj))
+            }
+        }
+        deserializer
+            .deserialize_any(CompactVisitor)
+            .map(CompactIndexValue)
+    }
 }
 
 fn compact_index_record(value: &mut Value) {
@@ -1687,5 +1767,192 @@ mod tests {
         let window_seqs: Vec<i64> = window.events.iter().map(|e| e.seq).collect();
         let full_seqs: Vec<i64> = full.entries.iter().map(|e| e.event.seq).collect();
         assert_eq!(window_seqs, full_seqs);
+    }
+
+    #[test]
+    fn compact_index_deserializer_skips_heavy_fields_while_preserving_index_semantics() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let giant = "Z".repeat(256 * 1024);
+
+        // Codex: drops huge output/arguments/encrypted_content while keeping fileChange changes and text.
+        let codex_path = rollout(
+            dir.path(),
+            &[
+                codex_user(1, "fix it"),
+                serde_json::json!({
+                    "timestamp": iso(T + 1),
+                    "type": "response_item",
+                    "payload": {
+                        "type": "reasoning",
+                        "summary": [{"type": "summary_text", "text": "thinking"}],
+                        "encrypted_content": giant,
+                    }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "timestamp": iso(T + 2),
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call",
+                        "call_id": "call-1",
+                        "name": "exec_command",
+                        "arguments": format!("{{\"cmd\":\"{}\"}}", giant),
+                    }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "timestamp": iso(T + 3),
+                    "type": "response_item",
+                    "payload": {
+                        "type": "function_call_output",
+                        "call_id": "call-1",
+                        "output": giant,
+                    }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "timestamp": iso(T + 4),
+                    "type": "response_item",
+                    "payload": {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "done codex"}],
+                    }
+                })
+                .to_string(),
+            ],
+        );
+        let codex_events =
+            read_round_index_events(&codex_path, Vendor::Codex).expect("codex index events");
+        assert!(codex_events
+            .iter()
+            .any(|e| e.event.event.kind == EventKind::UserMessage));
+        assert!(codex_events
+            .iter()
+            .any(|e| e.event.event.kind == EventKind::ToolCall));
+        let codex_answer = codex_events
+            .iter()
+            .find(|e| e.event.event.kind == EventKind::AssistantText)
+            .expect("assistant answer");
+        assert_eq!(
+            codex_answer
+                .event
+                .event
+                .data
+                .as_ref()
+                .and_then(|d| d.get("text"))
+                .and_then(|v| v.as_str()),
+            Some("done codex")
+        );
+
+        // Claude: drops signature & toolUseResult while keeping TodoWrite input and assistant text.
+        let claude_path = write(
+            dir.path(),
+            "claude-compact.jsonl",
+            &[
+                serde_json::json!({
+                    "type": "user",
+                    "uuid": "u-1",
+                    "parentUuid": null,
+                    "timestamp": iso(T),
+                    "message": { "role": "user", "content": "plan work" },
+                    "toolUseResult": { "stdout": giant }
+                })
+                .to_string(),
+                serde_json::json!({
+                    "type": "assistant",
+                    "uuid": "a-1",
+                    "parentUuid": "u-1",
+                    "timestamp": iso(T + 1),
+                    "message": {
+                        "role": "assistant",
+                        "model": "claude",
+                        "stop_reason": "end_turn",
+                        "content": [
+                            { "type": "thinking", "thinking": "brief", "signature": giant },
+                            {
+                                "type": "tool_use",
+                                "id": "todo-1",
+                                "name": "TodoWrite",
+                                "input": { "todos": [{ "content": "Ship", "status": "completed", "activeForm": "Shipping" }] }
+                            },
+                            {
+                                "type": "tool_use",
+                                "id": "bash-1",
+                                "name": "Bash",
+                                "input": { "command": giant }
+                            },
+                            { "type": "text", "text": "done claude" }
+                        ]
+                    }
+                })
+                .to_string(),
+            ],
+        );
+        let claude_events =
+            read_round_index_events(&claude_path, Vendor::Claude).expect("claude index events");
+        let todo_call = claude_events
+            .iter()
+            .find(|e| {
+                e.event.event.kind == EventKind::ToolCall
+                    && e.event
+                        .event
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get("name"))
+                        .and_then(|v| v.as_str())
+                        == Some("TodoWrite")
+            })
+            .expect("TodoWrite call preserved");
+        assert!(
+            todo_call
+                .event
+                .event
+                .data
+                .as_ref()
+                .and_then(|d| d.get("input"))
+                .and_then(|i| i.get("todos"))
+                .is_some(),
+            "TodoWrite input must be preserved by streaming compact reader"
+        );
+        let bash_call = claude_events
+            .iter()
+            .find(|e| {
+                e.event.event.kind == EventKind::ToolCall
+                    && e.event
+                        .event
+                        .data
+                        .as_ref()
+                        .and_then(|d| d.get("name"))
+                        .and_then(|v| v.as_str())
+                        == Some("Bash")
+            })
+            .expect("Bash call present");
+        let bash_input_len = bash_call
+            .event
+            .event
+            .data
+            .as_ref()
+            .and_then(|d| d.get("input"))
+            .map(|v| v.to_string().len())
+            .unwrap_or(0);
+        assert!(
+            bash_input_len < 64,
+            "non-TodoWrite tool input should be dropped, got {bash_input_len} bytes"
+        );
+        let claude_answer = claude_events
+            .iter()
+            .find(|e| e.event.event.kind == EventKind::AssistantText)
+            .expect("claude answer");
+        assert_eq!(
+            claude_answer
+                .event
+                .event
+                .data
+                .as_ref()
+                .and_then(|d| d.get("text"))
+                .and_then(|v| v.as_str()),
+            Some("done claude")
+        );
     }
 }
