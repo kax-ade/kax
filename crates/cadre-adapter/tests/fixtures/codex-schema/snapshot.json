@@ -1565,7 +1565,7 @@
       ]
     }
   },
-  "recordedAgainst": "codex-cli 0.164.0",
+  "recordedAgainst": "codex-cli 0.173.0",
   "unionMethods": {
     "ClientNotification": [
       "initialized"
@@ -1642,6 +1642,9 @@
       "account/gatewayOAuth/read",
       "account/gatewayOAuth/login",
       "account/gatewayOAuth/cancel",
+      "modelProvider/list",
+      "modelProvider/config/write",
+      "modelProvider/default/set",
       "modelProvider/capabilities/read",
       "experimentalFeature/list",
       "permissionProfile/list",
@@ -1656,6 +1659,7 @@
       "account/login/start",
       "account/login/cancel",
       "account/logout",
+      "account/securitySetup/read",
       "account/rateLimits/read",
       "account/rateLimitResetCredit/consume",
       "account/usage/read",
@@ -1690,6 +1694,7 @@
       "thread/reverted",
       "skills/changed",
       "thread/name/updated",
+      "thread/section/changed",
       "thread/attachment/updated",
       "thread/goal/updated",
       "thread/prediction/updated",
@@ -1716,6 +1721,7 @@
       "item/plan/delta",
       "command/exec/outputDelta",
       "process/outputDelta",
+      "thread/search/partial",
       "process/exited",
       "item/commandExecution/outputDelta",
       "item/commandExecution/terminalInteraction",
