@@ -1073,6 +1073,57 @@ async fn room_membership_survives_a_relay_restart() {
     uplink.close().await;
 }
 
+#[tokio::test]
+async fn a_new_relay_outage_starts_at_the_first_redial() {
+    struct RestartToken {
+        token: String,
+        ready: std::sync::Arc<tokio::sync::Semaphore>,
+    }
+
+    #[async_trait::async_trait]
+    impl TokenSource for RestartToken {
+        async fn token(&self) -> Result<String, String> {
+            self.ready
+                .acquire()
+                .await
+                .expect("token gate open")
+                .forget();
+            Ok(self.token.clone())
+        }
+    }
+
+    let binary = relay_or_skip!("a_new_relay_outage_starts_at_the_first_redial");
+    let mut harness = Harness::start(binary, "backoff-reset").await;
+    // Allow one token per live relay, so process startup time cannot cause extra dial failures.
+    let ready = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+    let (owner, mut events) = harness
+        .connect_with(RestartToken {
+            token: harness.user_token(OWNER),
+            ready: std::sync::Arc::clone(&ready),
+        })
+        .await
+        .expect("owner");
+    assert!(owner.join_session(SESSION).await.expect("ack"));
+
+    for _ in 0..2 {
+        harness.restart().await;
+        ready.add_permits(1);
+        let attempt = wait_for(
+            &mut events,
+            "room replay after restart",
+            |event| match event {
+                RelayEvent::Reconnected {
+                    attempt, rejoined, ..
+                } if rejoined == &[format!("session:{SESSION}")] => Some(*attempt),
+                _ => None,
+            },
+        )
+        .await;
+        assert_eq!(attempt, 1);
+    }
+    owner.close().await;
+}
+
 /// A **denied** re-join is reported and the room is **kept**, so a later reconnect recovers it.
 ///
 /// This is the module's most contestable decision, so it is the one with a test. §4.1's denials
