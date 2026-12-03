@@ -9,7 +9,7 @@ response time. Part of the [alpha tester programme](./README.md).
 |---|---|---|
 | **A bug**: something is broken, wrong, or lost | a **GitHub issue** using the **Bug** template (`.github/ISSUE_TEMPLATE/bug.yml`) | from wave 0 |
 | **A question, an idea, "is this expected?", survey follow-ups** | **GitHub Discussions**, in a category named `Alpha` | once the repository is public (wave 1) |
-| **A security problem** | privately. Until `SECURITY.md` lands [#740], that means the triage owner's direct contact from the invitation. **Never a public issue.** | from wave 0 |
+| **A security problem** | While the repository is private, use the private contact named in your invitation. Once the repository is public and the GitHub form is enabled, follow the [security policy](../../SECURITY.md). **Never a public issue.** | from wave 0 |
 
 Why GitHub rather than a Discord or Slack: the reports land next to the code and the
 EPIC, they are searchable by the next tester, and nobody has to keep a second tool's
