@@ -8,13 +8,13 @@ the schema source of truth. The top-level directory names the language of what s
 `services/` is Go, `crates/` is Rust, `packages/` is TypeScript. Two things inside
 `packages/` are not TypeScript and are meant not to be — `packages/protocol/go` (the Go
 conformance runner for the emitted schema artifacts) and `packages/client/src-tauri` (the
-Rust Tauri shell) — but neither ships on its own. All three languages are settled now: the
-TypeScript relay, CLI and daemon have each been deleted in turn, so what remains under
-`packages/` is the front end, the schema, and the two libraries the webview still needs.
+Rust Tauri shell). The TypeScript packages cover the front ends, shared protocol and
+browser libraries, and the supervised Node host for the Claude Agent SDK.
 
-- **`services/api/`** — Go. Both server binaries. Settled; the TypeScript relay was deleted.
+- **`services/api/`** — Go. The deployed services are `cadre-api`, `cadre-relay` and
+  `cadre-registry`. This module also contains `cadre-loadgen` for relay load tests.
   It lived at `packages/api` until 2026-08-17, which is why older commits and specs say so.
-- **`crates/`** — Rust. An eighteen-crate workspace: the daemon (`cadred`, `cadre-daemon`), the
+- **`crates/`** — Rust. A 21-crate workspace: the daemon (`cadred`, `cadre-daemon`), the
   CLI (`cadre-cli`), the vendor drivers, and the shell/fs/vcs/archive/webrtc subsystems. This is
   what ships; the desktop app bundles the `cadre` binary as a sidecar. Tested with
   `cd crates && cargo test --workspace --locked --no-fail-fast`.
@@ -30,7 +30,12 @@ TypeScript relay, CLI and daemon have each been deleted in turn, so what remains
   either half alone would only offer two ways to reproduce #197. `normalizeClaude` is still here
   but is the *Agent SDK* normalizer, not an archive one; nothing outside the package calls it.
   The vendor drivers that *launched* Claude and Codex are gone: ported to `crates/cadre-adapter`.
-- **`packages/client/`, `packages/web/`** — TypeScript. The front end; stays.
+- **`packages/client/`, `packages/web/`** — TypeScript. The desktop and browser front ends.
+  The Tauri shell has its own Cargo manifest and lockfile and uses path dependencies on
+  `cadre-protocol` and `cadre-transport`.
+- **`packages/assistant-ui-base/`** — TypeScript. Base UI rendering for the client’s
+  assistant-ui runtime.
+- **`packages/claude-host/`** — Node.js. The supervised Claude Agent SDK host.
 - **`packages/protocol/`** — TypeScript, and **permanent**. Zod is the authoring format; the
   Go and Rust types are generated from the JSON Schema it emits. Never hand-edit
   `crates/cadre-protocol/src/generated.rs` — regenerate.

@@ -19,9 +19,8 @@ The two one-shots this stack used to have, `jwks-init` and a bucket-init, were d
 glue standing in for something a service should do itself, and are gone (see "The JWKS
 hand-off" below).
 
-All three are **Go binaries** (`services/api`). A TypeScript relay -- Fastify,
-socket.io, Prisma -- served all of this until 2026-08-16 and is deleted; where this
-document still describes measurements taken against it, it says so.
+The three CADRE services are Go binaries in `services/api`. Old TypeScript relay
+measurements are labeled where they appear in this guide.
 
 `cadre-registry` is the one service with a hard dependency on the object store: every
 catalog row points at an object, so it probes its bucket at boot and refuses to start
@@ -1497,9 +1496,9 @@ restoring the rest would replace the database under objects that are not there. 
 discovers a truncated dump after it has already dropped the database has turned a
 recoverable outage into an unrecoverable one.
 
-Then it stops **`cadre-relay`, `cadre-api` and `caddy`** - both Go services write to Postgres,
-so leaving either up while the database is dropped is what mixes post-backup rows into a
-point-in-time recovery. The service names are read back from `docker compose config
+Then it stops **`cadre-relay`, `cadre-api`, `caddy` and `cadre-registry` when configured**.
+Stopping every PostgreSQL writer prevents it from mixing post-backup rows into a point-in-time
+recovery. The service names are read back from `docker compose config
 --services`, so a rename in `docker-compose.yml` aborts the restore loudly rather than
 silently restoring under a service that is still connected. Before #744 it stopped a service
 named `relay`, which had not existed since the Go port, swallowed the failure, and asked
@@ -1714,8 +1713,9 @@ scripts could.
 ### What a restore does not recover
 
 - **Anything written since the backup.** RPO is the backup interval, full stop.
-- **Redis.** No volume, not restored: presence, room state, the org projection bus and
-  rate-limit counters start empty. Users show offline until their clients reconnect.
+- **Redis live state** is outside the backup. Redis has no persistent volume, so a Redis
+  restart resets shared presence and rate-limit counters. Relay WebSocket rooms are rebuilt as
+  clients reconnect.
 - **Live state.** Sessions, WebRTC data channels and device-flow codes in progress are
   gone; clients re-establish.
 - **Chunks uploaded but not confirmed** when the dump was taken. Their rows come back

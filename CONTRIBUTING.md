@@ -56,10 +56,12 @@ schema source of truth. The top-level directory names the language of what ships
 
 | Directory | Language | What it is |
 | --- | --- | --- |
-| `crates/` | Rust | A seventeen-crate Cargo workspace: the engine (`cadred`, `cadre-daemon`), the CLI (`cadre-cli`), the vendor drivers (`cadre-adapter`, `cadre-acp`), the wire (`cadre-protocol`, `cadre-transport`, `cadre-relay-client`, `cadre-forwarder`, `cadre-webrtc`, `cadre-crypto`) and the shell/fs/vcs/archive/plugin subsystems. **This is what ships**: the desktop app bundles the `cadre` binary as a sidecar. |
-| `services/api/` | Go | Both server binaries, `cadre-api` (identity, accounts, the org model) and `cadre-relay` (the machine plane, presence, forwarding). The self-host stack that runs them is `deploy/`. It still carries a `package.json`, so `pnpm build`/`test`/`typecheck` reach it. |
-| `packages/client/` | TypeScript | The desktop GUI: React in a Tauri 2 shell. `packages/client/src-tauri` is the Rust shell, a standalone crate outside the `crates/` workspace. |
+| `crates/` | Rust | A 21-crate Cargo workspace with the engine, CLI, vendor drivers, transport and machine subsystems. The desktop app bundles the `cadre` binary as a sidecar. |
+| `services/api/` | Go | `cadre-api` (identity, accounts, orgs), `cadre-relay` (machine plane, presence, forwarding) and `cadre-registry` (plugin catalog and publishing). The module also contains `cadre-loadgen` for relay load tests. `deploy/` runs the services, and the module’s `package.json` exposes its build, test and vet commands through pnpm. |
+| `packages/client/` | TypeScript | The React client. Its Tauri 2 shell is a separate Rust crate at `packages/client/src-tauri` with its own lockfile and path dependencies on `cadre-protocol` and `cadre-transport`. |
 | `packages/web/` | TypeScript | The browser sign-in pages the relay serves: `/login`, `/register`, `/verify`, `/device`. |
+| `packages/assistant-ui-base/` | TypeScript | Base UI rendering integration for the client’s assistant-ui runtime. |
+| `packages/claude-host/` | Node.js | Supervised Claude Agent SDK host for managed Claude Code sessions. |
 | `packages/protocol/` | TypeScript | **The schema source of truth**, authored in Zod. It emits JSON Schema, and the Go and Rust types are generated from that. Never hand-edit `crates/cadre-protocol/src/generated.rs`: regenerate it. `packages/protocol/go` is the Go conformance runner for the emitted schema. |
 | `packages/transport/`, `packages/crypto/` | TypeScript | The client half of the wire and of the end-to-end crypto. |
 | `packages/adapter/` | TypeScript | Only the transcript normalizers a browser runs to render an archived session in the page (`normalizeClaudeTranscript`, `normalizeCodexRollout`). The drivers that launch Claude and Codex are in `crates/cadre-adapter`. |
@@ -86,8 +88,8 @@ Three toolchains, because the repo is three languages:
 
 - **Node ≥ 22** and **pnpm 11.5.2** (pinned via `packageManager`) — the front end, the schema,
   and the build scripts.
-- **Go**, at the version `services/api/go.mod` declares, for `services/api` — the two server
-  binaries. `pnpm build`, `pnpm test` and `pnpm typecheck` all run into that package, so this is
+- **Go**, at the version `services/api/go.mod` declares, for the server and load-test commands.
+  `pnpm build`, `pnpm test` and `pnpm typecheck` all run into that package, so this is
   not optional. Moving that version is a maintainer task: see
   [The Go toolchain pin](#the-go-toolchain-pin).
 - **A Rust toolchain** for `crates/` (the engine and the CLI, which is what ships) and
@@ -190,9 +192,8 @@ GO_RELAY_CONFORMANCE=1 CADRE_GO_RELAY_BIN=/path/to/cadre-relay \
   pnpm --filter @cadre/transport exec vitest run src/relay-ws-socket.go.test.ts
 ```
 
-CI runs it in the `relay wire conformance (ts client vs go relay)` job, which is new: for
-months nothing set that variable, so all eleven tests skipped everywhere while the job stayed
-green (#245). `pnpm check:env-gates` is what stops that recurring — it fails if a test file
+The `node` job in `ci.yml` runs it in the **Relay wire conformance (TS client vs Go relay)**
+step. `pnpm check:env-gates` fails if a test file
 reads an environment variable that
 [`scripts/check-test-env-gates.mjs`](./scripts/check-test-env-gates.mjs) does not declare, or if
 a variable declared as a *gate* is never assigned its enabling value by a workflow. **A comment
@@ -486,10 +487,9 @@ is safe only because it never checks out or runs PR code and reads the PR only a
 
 ### The Go toolchain pin
 
-There is one declaration of the Go version — the `toolchain` line in `services/api/go.mod`, which
-every `actions/setup-go` in `.github/workflows/ci.yml` reads — and two places that cannot read it
-and so repeat it by hand: the `golang:` base image in `deploy/cadre-api.Dockerfile` and
-`deploy/cadre-relay.Dockerfile`. A patch bump is therefore one edit; a minor bump is three.
+The `toolchain` line in `services/api/go.mod` pins Go for CI. When it changes, including a
+patch bump, update the matching `golang:` build image in `deploy/cadre-api.Dockerfile`,
+`deploy/cadre-relay.Dockerfile` and `deploy/cadre-registry.Dockerfile`.
 
 ### Versions
 
@@ -518,12 +518,9 @@ The web build and the scenario harness get it from `vite.config.ts`, which
 *reads* `tauri.conf.json` rather than restating it — so there is nothing extra
 to bump there.
 
-**The nine `package.json` files stay at `0.0.0`, deliberately.** All are
-`private`, none is published, every cross-reference is `workspace:*`, and no
-code reads their version — so bumping them changes nothing a user can observe
-while adding nine more files that can silently fall out of step. If you find
-yourself wanting one of them to carry the version, that means something started
-reading it: wire it to `CADRE_VERSION` instead.
+The ten private first-party `package.json` files at the root, in top-level `packages/*`,
+and in `services/api` stay at `0.0.0`. Shipped product version reporting uses
+`CADRE_VERSION`. Use it for new code that displays the product version.
 
 **`crates/` needs no per-crate bump**: the workspace pins the version once in
 `[workspace.package]` and every crate inherits it with `version.workspace = true`, which is why
@@ -587,9 +584,10 @@ is compiled into clients that have already shipped.
   [docs/install.md](./docs/install.md#2-check-the-sha-256-checksum) explains how.
 - **The updater is switched off in every other build.** A build made without
   `CADRE_UPDATE_FEED_URL` and `CADRE_UPDATE_PUBKEY`, which means any local build, contacts nothing.
-- **`.github/workflows/installer.yml`** in this repo is a manual-only Windows build that also runs
-  `pnpm --filter @cadre/client test:packaged` against the installed app. Run it from the Actions
-  tab before cutting a release.
+- **`.github/workflows/installer.yml`** is a manual Windows workflow. It builds and installs the
+  NSIS package, measures it, and verifies the installed CLI’s version and JSON daemon status.
+  Run it from the Actions tab before cutting a release. The packaged GUI suite is a separate
+  local command, `pnpm --filter @cadre/client test:packaged`.
 
 **Every release needs a [CHANGELOG.md](./CHANGELOG.md) entry first**, headed exactly
 `## [x.y.z] — YYYY-MM-DD`. The release workflow refuses to publish a version without one, and fills

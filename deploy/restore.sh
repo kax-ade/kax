@@ -222,11 +222,8 @@ fi
 # cannot take an unrelated container with it. caddy goes too so a service is not restarted
 # by a health-driven request while the database is missing.
 #
-# **Two services write to Postgres and both have to go**: `cadre-relay` (archives, shares)
-# and `cadre-api` (users, devices, workspaces, machines; it also owns the schema). Stopping
-# one and not the other is the same defect as stopping neither. If either is still connected
-# when the database is dropped it will reconnect and write into the restored one, quietly
-# mixing post-backup rows into what is supposed to be a point-in-time recovery.
+# Stop the API, relay and optional plugin registry before replacing the database.
+# A live writer could reconnect and mix post-backup rows into the restored database.
 #
 # Which ones they are was settled before the prompt, against the compose file (see
 # "Which services write to Postgres" above), so a name here cannot be one that does not exist.
@@ -385,5 +382,6 @@ log "starting the stack"
 compose up -d
 log "done - restored from $src"
 echo
-echo "restore: Redis was not restored and has no volume: presence, socket.io room state and"
-echo "restore: rate-limit counters start empty by design. Users show offline until they reconnect."
+echo "restore: Redis has no persistent volume and is outside the backup."
+echo "restore: A Redis restart resets shared presence and rate-limit counters."
+echo "restore: Relay WebSocket rooms are rebuilt as clients reconnect."
