@@ -406,6 +406,10 @@ func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, pr
 	}
 
 	row, err := a.deps.Archives.CreateSessionArchive(ctx, input)
+	if errors.Is(err, ErrNotFound) {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return
+	}
 	if err != nil {
 		a.storeFailure(w, err, "create an archive")
 		return

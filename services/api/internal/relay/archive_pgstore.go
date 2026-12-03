@@ -116,6 +116,10 @@ const archiveColumns = `"id", "sessionId", "workspaceId", "ownerUserId", "machin
 // CreateSessionArchive creates an archive, or hands back the one that already exists for this
 // session.
 //
+// A new machine-backed archive must use the machine's current workspace. The insert locks the
+// matching machine row through the end of the statement so it cannot move between the check and
+// the write. If the move gets the row first, PostgreSQL rechecks the workspace after waiting.
+//
 // # Idempotent, because a lost response is the ordinary case
 //
 // `ON CONFLICT ("sessionId") DO NOTHING` then a read, which is `store-prisma.ts`'s catch-P2002-and-
@@ -148,7 +152,12 @@ func (s *PostgresArchiveStore) CreateSessionArchive(ctx context.Context, input C
 		`INSERT INTO public."SessionArchive"
 		   ("id", "sessionId", "workspaceId", "ownerUserId", "machineId", "vendor", "status",
 		    "currentKeyId", "chunkCount", "totalBytes", "parentSessionId", "createdAt", "updatedAt")
-		 VALUES ($1, $2, $3, $4, $5, $6, 'active', 0, 0, 0, $7, $8, $8)
+		 SELECT $1, $2, $3, $4, $5, $6, 'active', 0, 0, 0, $7, $8, $8
+		 WHERE $5::text IS NULL OR EXISTS (
+		     SELECT 1 FROM public."Machine"
+		     WHERE "id" = $5 AND "workspaceId" = $3
+		     FOR SHARE
+		 )
 		 ON CONFLICT ("sessionId") DO NOTHING
 		 RETURNING `+archiveColumns,
 		id, input.SessionID, input.WorkspaceID, input.OwnerUserID, nullString(input.MachineID),
