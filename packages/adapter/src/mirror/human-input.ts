@@ -130,8 +130,14 @@ const CODEX_RULES: readonly Rule[] = [{ kind: "agents_instructions", re: wrapped
  * would rewrite a person quoting the markup in a message of their own and drop the prose around
  * it, since the rewrite keeps only the name and the args.
  */
-const COMMAND_MARKUP =
-  /^\s*<command-name>([\s\S]*?)<\/command-name>(?:\s*<command-message>[\s\S]*?<\/command-message>)?(?:\s*<command-args>([\s\S]*?)<\/command-args>)?\s*$/;
+function readCommandBlock(text: string, tag: "command-name" | "command-message") {
+  const open = `<${tag}>`;
+  const close = `</${tag}>`;
+  if (!text.startsWith(open)) return;
+  const end = text.indexOf(close, open.length);
+  if (end < 0) return;
+  return { body: text.slice(open.length, end), rest: text.slice(end + close.length).trimStart() };
+}
 
 /**
  * Splits a Claude user-turn payload into what the human typed and what was injected around it.
@@ -153,10 +159,20 @@ export function extractCodexHumanInput(full: string): HumanInput {
 }
 
 function rewriteCommandMarkup(full: string): string {
-  if (!full.includes("<command-name>")) return full;
-  const rewritten = full.replace(COMMAND_MARKUP, (_match, name: string, args: string | undefined) =>
-    [name.trim(), (args ?? "").trim()].filter((part) => part.length > 0).join(" "),
-  );
+  const name = readCommandBlock(full.trim(), "command-name");
+  if (!name) return full;
+
+  const message = readCommandBlock(name.rest, "command-message");
+  const rest = message?.rest ?? name.rest;
+  let args = "";
+  if (rest) {
+    const open = "<command-args>";
+    const close = "</command-args>";
+    if (!rest.startsWith(open) || !rest.endsWith(close)) return full;
+    args = rest.slice(open.length, -close.length).trim();
+  }
+
+  const rewritten = [name.body.trim(), args].filter((part) => part.length > 0).join(" ");
   // An empty `<command-name></command-name>` names no command. Rewriting it to "" would leave a
   // turn with no text and nothing classified as injected, which is the one shape that could strand
   // a payload with nowhere to go.
@@ -182,7 +198,7 @@ function extract(full: string, rules: readonly Rule[]): HumanInput {
   kept.push(full.slice(cursor));
 
   return {
-    text: kept.reduce(joinAcrossSeam).trim(),
+    text: joinKeptSegments(kept),
     injected: matches.map(({ kind, chars }) => ({ kind, chars })),
   };
 }
@@ -197,11 +213,22 @@ function extract(full: string, rules: readonly Rule[]): HumanInput {
  * put whitespace into the human's sentence that they never typed. Text away from a seam is never
  * touched, so their own spacing survives.
  */
-function joinAcrossSeam(left: string, right: string): string {
-  const tail = /\s*$/.exec(left)?.[0] ?? "";
-  const head = /^\s*/.exec(right)?.[0] ?? "";
-  if (!tail.includes("\n") && !head.includes("\n")) return left + right;
-  return `${left.slice(0, left.length - tail.length)}\n\n${right.slice(head.length)}`;
+function joinKeptSegments(kept: readonly string[]): string {
+  const parts: string[] = [];
+  let gap: string[] = [];
+  for (const segment of kept) {
+    const start = segment.trimStart();
+    gap.push(segment.slice(0, segment.length - start.length));
+    if (!start) continue;
+
+    const body = start.trimEnd();
+    if (parts.length > 0) {
+      parts.push(gap.some((space) => space.includes("\n")) ? "\n\n" : gap.join(""));
+    }
+    parts.push(body);
+    gap = [start.slice(body.length)];
+  }
+  return parts.join("");
 }
 
 function collect(full: string, rules: readonly Rule[]): Match[] {

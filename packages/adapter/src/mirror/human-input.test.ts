@@ -86,6 +86,20 @@ describe("extractClaudeHumanInput", () => {
     expect(extractClaudeHumanInput(full)).toEqual({ text: full, injected: [] });
   });
 
+  it("preserves multiline arguments containing command markup as text", () => {
+    const full = "\n<command-name>/prompt</command-name>\n" +
+      "<command-args> first line\nexplain </command-args> here </command-args>\n";
+    expect(extractClaudeHumanInput(full)).toEqual({
+      text: "/prompt first line\nexplain </command-args> here",
+      injected: [],
+    });
+  });
+
+  it("keeps the original when another block follows a complete command", () => {
+    const full = "<command-name>/plugin</command-name>\n<command-name>/model</command-name>";
+    expect(extractClaudeHumanInput(full)).toEqual({ text: full, injected: [] });
+  });
+
   it("leaves an empty command name alone rather than rewriting the turn to nothing", () => {
     // `<command-name></command-name>` names no command; rewriting it to "" would leave a turn with
     // no text and nothing classified as injected - the one shape that could strand a payload.
@@ -175,6 +189,14 @@ describe("extractClaudeHumanInput", () => {
   it("closes a mid-line seam exactly rather than inserting a paragraph break", () => {
     const result = extractClaudeHumanInput("foo<system-reminder>x</system-reminder>bar");
     expect(result.text).toBe("foobar");
+  });
+
+  it("joins whitespace across consecutive removals and preserves spacing inside a segment", () => {
+    const reminder = "<system-reminder>x</system-reminder>";
+    expect(extractClaudeHumanInput(`foo ${reminder}\t${reminder}bar\n\n\nbaz`).text)
+      .toBe("foo \tbar\n\n\nbaz");
+    expect(extractClaudeHumanInput(`foo ${reminder}\n\t${reminder} bar\n\n\nbaz`).text)
+      .toBe("foo\n\nbar\n\n\nbaz");
   });
 
   it("removes the tail of a block that interleaves with an earlier one", () => {
