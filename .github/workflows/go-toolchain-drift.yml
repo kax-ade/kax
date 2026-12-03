@@ -125,8 +125,15 @@ jobs:
             "This blocks no merge.")
           auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json")
           # Exact title match, so a comment quoting the title elsewhere is not mistaken for it.
-          existing=$(curl -fsS "${auth[@]}" "$API/issues?state=open&per_page=100" \
-            | jq -r --arg t "$title" '[.[] | select(.pull_request == null and .title == $t) | .number] | first // empty')
+          existing=
+          page=1
+          while :; do
+            issues=$(curl -fsS "${auth[@]}" "$API/issues?state=open&per_page=100&page=$page")
+            existing=$(jq -r --arg t "$title" '[.[] | select(.pull_request == null and .title == $t) | .number] | first // empty' <<<"$issues")
+            [ -n "$existing" ] && break
+            [ "$(jq 'length' <<<"$issues")" -lt 100 ] && break
+            page=$((page + 1))
+          done
           if [ -n "$existing" ]; then
             jq -n --arg b "$body" '{body: $b}' \
               | curl -fsS "${auth[@]}" -X POST "$API/issues/$existing/comments" -d @- > /dev/null

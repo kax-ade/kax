@@ -704,6 +704,6 @@
     "plugins/3d-previewer/blender-tools.py": "9cc9c1d5c0f6527ed65f2d50813dc9f578f10bb23d8528309acb1759a5e10eeb",
     "plugins/3d-previewer/scene-assets.gd": "c8bf6a23590ee93cb8c59bbba4d616115360c07ac1d024006b54c3c359cb357c"
   },
-  "root": "/Users/liu/gear/wt/zero-blender-discovery",
+  "root": "/Users/you/gear/wt/zero-blender-discovery",
   "scope": "Tracked crates and Tauri sources/configuration plus externally included provider JSON, Godot and Blender helpers and shared test vectors/fixtures. Production external includes verified byte-for-byte inside immutable CLI."
 }

@@ -25,7 +25,7 @@
  * Usage: `node scripts/check-official-relay-url.mjs` from the repository root. Exit 1 on any
  * finding. Tests: scripts/check-official-relay-url.test.mjs.
  */
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -113,7 +113,8 @@ export function check(root) {
   return findings;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && existsSync(process.argv[1]) &&
+    realpathSync.native(process.argv[1]) === realpathSync.native(fileURLToPath(import.meta.url))) {
   const findings = check(process.cwd());
   if (findings.length) {
     for (const finding of findings) console.error(`check-official-relay-url: ${finding}`);
