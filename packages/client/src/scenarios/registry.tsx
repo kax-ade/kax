@@ -2,6 +2,8 @@ import { installBlenderSaveCardsFixture } from "./blenderSaveCardsFixture.js";
 import { installGameAssetsFixture } from "./gameAssetsFixture.js";
 import { installToolboxFixture } from "./toolboxFixture.js";
 import { installTripoFixture } from "./tripoFixture.js";
+import { installGamePreviewFixture } from "./gamePreviewFixture.js";
+import { installPhoneCheckFixture } from "./phoneCheckFixture.js";
 import { installGameDesignFixture } from "./gameDesignFixture.js";
 import { requirePluginHostRuntime, setPluginHostRuntime } from "../plugins/hostRuntime.js";
 import { pluginAnchorState } from "../plugins/hostInstall.js";
@@ -3466,6 +3468,14 @@ function WorkbenchBoot({
             { machineId: WORKBENCH_PROJECT.machineId, sessionId: "session-editor" },
             { contextId: store.getState().active.contextId });
           if (outcome !== "opened") throw new Error(`Tripo Membership did not open: ${JSON.stringify(outcome)}`);
+        } else if (openPlugin === "cadre.phone-check" || openPlugin === "cadre.game-preview") {
+          const { openPlugin: openPreview } = await import("../components/openPlugin.js");
+          const scope = store.getState().sessions.has("session-editor")
+            ? { sessionId: "session-editor" }
+            : { workspacePath: WORKBENCH_PROJECT.path };
+          const outcome = await openPreview({ store }, { pluginId: openPlugin, contributionId: `${openPlugin}.editor`, title: target.title },
+            { machineId: WORKBENCH_PROJECT.machineId, ...scope }, { contextId: store.getState().active.contextId });
+          if (outcome !== "opened") throw new Error(`${target.title} did not open: ${JSON.stringify(outcome)}`);
         } else if (openPlugin === "cadre.gear-zero-assets") {
           const { openPlugin: openAssets } = await import("../components/openPlugin.js");
           await openAssets({ store }, { pluginId: "cadre.gear-zero-assets", contributionId: "cadre.gear-zero-assets.editor", title: target.title },
@@ -4150,6 +4160,9 @@ function workbenchScenario(
     toolboxEnabled?: boolean;
     tripoEnabled?: boolean;
     tripoUncertain?: boolean;
+    gamePreviewEnabled?: boolean;
+    gamePreviewUnsupported?: boolean;
+    phoneCheckEnabled?: boolean;
     godotPlayUnsupported?: boolean;
     /**
      * With `pluginEnabled`, turn the Zero theme plugin on too. Pair it with `themeId:
@@ -4245,6 +4258,8 @@ function workbenchScenario(
         || (options.godotPlayEnabled === true && plugin.manifest.id === "cadre.godot-play")
         || (options.gameExportEnabled === true && plugin.manifest.id === "cadre.game-export")
         || (options.tripoEnabled === true && plugin.manifest.id === "cadre.tripo")
+        || (options.gamePreviewEnabled === true && plugin.manifest.id === "cadre.game-preview")
+        || (options.phoneCheckEnabled === true && plugin.manifest.id === "cadre.phone-check")
         || (options.gearZeroSyncEnabled === true && plugin.manifest.id === "cadre.gear-zero-sync")
         || (options.gearZeroHelpEnabled === true && plugin.manifest.id === "cadre.gear-zero-help")
         || ((options.gameDesignEnabled === true || options.gameAssetsEnabled === true || options.toolboxEnabled === true)
@@ -4283,6 +4298,8 @@ function workbenchScenario(
     if (options.gameAssetsEnabled) installGameAssetsFixture(store, controller);
     if (options.toolboxEnabled) installToolboxFixture(store, controller);
     if (options.tripoEnabled) installTripoFixture(options.tripoUncertain);
+    if (options.gamePreviewEnabled) installGamePreviewFixture(options.gamePreviewUnsupported);
+    if (options.phoneCheckEnabled) installPhoneCheckFixture();
     if (options.gameLibraryEnabled) installGameLibraryFixture(store);
     if (options.gameIdeasEnabled) installGameIdeasFixture(store);
     if (options.perforceEnabled === true) {
@@ -5704,6 +5721,8 @@ const PLUGIN_OPEN_TARGETS = {
   "cadre.game-design.assets": { action: "cadre.game-design:cadre.game-design.assets", title: "Game Assets", openTitle: "Game Assets" },
   "cadre.game-design.toolbox": { action: "cadre.game-design:cadre.game-design.toolbox", title: "Toolbox" },
   "cadre.tripo": { action: "cadre.tripo:cadre.tripo.editor", title: "Tripo Membership" },
+  "cadre.game-preview": { action: "cadre.game-preview:cadre.game-preview.editor", title: "Game Preview" },
+  "cadre.phone-check": { action: "cadre.phone-check:cadre.phone-check.editor", title: "Phone Check" },
   "cadre.game-design": { action: "cadre.game-design:cadre.game-design.editor", title: "Game Design", openTitle: "Game Design" },
   "cadre.game-library": { action: "cadre.game-library:cadre.game-library.editor", title: "Game Library", openTitle: "Game Library" },
   "cadre.game-ideas": { action: "cadre.game-ideas:cadre.game-ideas.editor", title: "Game Ideas", openTitle: "Game Ideas" },
@@ -17919,6 +17938,24 @@ export const SCENARIOS: Scenario[] = [
     id: "buddy-gear-zero-delivery", title: "Gear Zero 接单交付", description: "Independent delivery frame with explicit daemon double.",
     render() { return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true, gearZeroHelpEnabled: true, noSession: true, openPlugin: "gear-zero-delivery" }); },
   },
+  ...([false, true] as const).map(unsupported => ({
+    id: unsupported ? "buddy-game-preview-unsupported" : "buddy-game-preview",
+    title: unsupported ? "Game Preview unavailable" : "Game Preview",
+    description: "The packaged Game Preview frame with a native fixture.",
+    render() {
+      return workbenchScenario({ themeMode: unsupported ? "light" : "dark", layoutMode: "buddy", pluginEnabled: true,
+        noSession: true, gamePreviewEnabled: true, gamePreviewUnsupported: unsupported, openPlugin: "cadre.game-preview" });
+    },
+  })),
+  ...([false, true] as const).map(project => ({
+    id: project ? "buddy-phone-check-report" : "buddy-phone-check",
+    title: project ? "Phone Check project report" : "Phone Check",
+    description: "The packaged Phone Check frame with a fixture report.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
+        noSession: project, phoneCheckEnabled: true, openPlugin: "cadre.phone-check" });
+    },
+  })),
   {
     id: "buddy-game-export", title: "Game Export review", description: "Product frame and bridge with explicit daemon fixture; local static ZIP review only.",
     render() { return workbenchScenario({ themeMode: new URLSearchParams(location.search).get("theme") === "light" ? "light" : "dark", layoutMode: "buddy", pluginEnabled: true, gameExportEnabled: true, noSession: true, openPlugin: "cadre.game-export" }); },

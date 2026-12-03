@@ -1,4 +1,5 @@
 import { tauriGodotNative } from "./godotPlayNative.js";
+import { GAME_PREVIEW_EDITOR, GAME_PREVIEW_ID, gamePreviewNative } from "./gamePreviewNative.js";
 import { pluginAgentTarget } from "./agentTarget.js";
 import { hasStandingConsent, pluginConfirmPending, resetPluginConfirm } from "./pluginConfirm.js";
 /**
@@ -926,6 +927,49 @@ describe("installPluginHost", () => {
       for (const method of ["blender.program.discover", "host.blenderProgramPicker", "host.cancelBlenderInstall", "model.read"]) {
         expect(messageOf(await call(method))).toBe(`no handler registered for "${method}"`);
       }
+    } finally {
+      session.dispose();
+      host.dispose();
+      resetPluginRegistry();
+    }
+  });
+
+  it("offers preview evidence and phone methods only on the original local connection", async () => {
+    vi.spyOn(gamePreviewNative, "supported").mockReturnValue(true);
+    const state = writeState({});
+    const machine = { machineId: MACHINE, name: "Mac", online: true, capabilities: [], lastSeenAt: "" };
+    state.machines = new Map([[MACHINE, machine]]);
+    state.contexts.get("local")!.machines.set(MACHINE, machine);
+    state.installedPlugins = [GAME_PREVIEW_ID];
+    setMachinePlugins(MACHINE, [{
+      enabled: true,
+      manifest: {
+        id: GAME_PREVIEW_ID, name: "Game Preview", version: "1.0.0", engines: { cadre: "*" },
+        permissions: [], contributions: [{
+          kind: "editor", id: GAME_PREVIEW_EDITOR, title: "Game Preview", entry: "editor.html",
+          scope: { min: "project", max: "session" },
+        }],
+      },
+    }]);
+    const { host } = install(state);
+    const identity = { ...IDENTITY, pluginId: GAME_PREVIEW_ID, contributionId: GAME_PREVIEW_EDITOR,
+      instanceId: INSTANCE, contextId: "local" };
+    const session = new PluginBridgeSession(identity, () => true);
+    const call = (method: string) => session.handle({ ...bridgeRequest(method, {}), ...identity });
+    try {
+      expect(await call("host.capabilities")).toMatchObject({ result: { native: true, evidence: true, phone: true } });
+      expect(messageOf(await call("phone.last"))).toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
+      expect(await call("evidence.capture")).toMatchObject({ result: { ok: false, error: { code: "revoked" } } });
+
+      state.active = { contextId: RELAY_CONTEXT };
+      expect(await call("host.capabilities")).toMatchObject({ result: { native: false, evidence: false, phone: false } });
+      expect(messageOf(await call("phone.last"))).toBe(PLUGIN_BRIDGE_GENERIC_FAILURE);
+      expect(await call("evidence.capture")).toMatchObject({ result: { ok: false, error: { code: "revoked" } } });
+
+      state.active = { contextId: "local" };
+      host.dispose();
+      expect(messageOf(await call("phone.last"))).toBe('no handler registered for "phone.last"');
+      expect(messageOf(await call("evidence.capture"))).toBe('no handler registered for "evidence.capture"');
     } finally {
       session.dispose();
       host.dispose();
