@@ -111,9 +111,12 @@ describe("relay snapshot store", () => {
 
   it("tolerates a snapshot missing its optional collections", async () => {
     const config = fakeConfig();
-    await config.write("snapshots/srv1", JSON.stringify({ version: SNAPSHOT_VERSION, takenAt: 5, machines: [] }));
+    const store = createRelaySnapshotStore(config);
+    await store.save("srv1", { version: SNAPSHOT_VERSION, takenAt: 5, machines: [], sessions: {}, projects: {} });
+    const [name] = [...config.docs.keys()];
+    await config.write(name!, JSON.stringify({ version: SNAPSHOT_VERSION, serverId: "srv1", takenAt: 5, machines: [] }));
     // A malformed field costs a stale row, not a boot failure — see the module header.
-    expect(await createRelaySnapshotStore(config).load("srv1")).toEqual({
+    expect(await store.load("srv1")).toEqual({
       version: SNAPSHOT_VERSION, takenAt: 5, machines: [], sessions: {}, projects: {}, org: undefined,
     });
   });

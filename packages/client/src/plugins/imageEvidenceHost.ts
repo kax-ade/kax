@@ -45,30 +45,35 @@ export function registerImageEvidenceHost(deps: StaticEvidenceHostDeps): () => v
     });
     let style: HTMLStyleElement | undefined;
     let view: SpotEvidenceView | undefined;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const status = host.ownerDocument.createElement("p");
+    status.textContent = "Preparing image evidence...";
+    host.append(status);
     void import("@cadre/game-preview-plugin/evidence.css?inline").then(({ default: evidenceStyle }) => {
-      if (disposed) return;
+      if (!current()) { status.remove(); return; }
+      status.remove();
       style = host.ownerDocument.createElement("style"); style.textContent = evidenceStyle; host.append(style);
+      const evidenceView = new SpotEvidenceView(host, { async call(method, params) {
+        if (!current()) throw new EvidenceError("revoked", "Image evidence authorization changed");
+        if (method === "evidence.capture" || method === "evidence.comment") {
+          evidenceSchemas[method].parse(params); const sealed = await surface.capture();
+          return { receipt: sealed.receipt, bytes: sealed.copyBytes().buffer, stopped: true };
+        }
+        if (!commonEvidenceMethods.includes(method as keyof typeof evidenceSchemas)) throw new EvidenceError("invalid", "Unsupported image evidence action");
+        const name = method as keyof typeof evidenceSchemas;
+        const result = await handleEvidenceMethod(name, evidenceSchemas[name].parse(params), identity, { surface, current, scope, repository, prepare: deps.prepare });
+        // This view lives in the host page, so it bypasses the frame bridge's binary conversion.
+        return isPluginBridgeBinaryResult(result) ? { ...result.metadata, bytes: result.bytes.buffer } : result;
+      } }, "image");
+      view = evidenceView;
+      evidenceView.setAvailable(true, true);
+      timer = setInterval(() => { if (!current()) { surface.clear(); evidenceView.setAvailable(false, false, "Image evidence access is unavailable."); } }, 250);
     }).catch(error => {
       if (disposed) return;
       console.error("[cadre] could not load image evidence styles", error);
-      view?.setAvailable(false, false, "Image evidence styles could not be loaded.");
+      status.textContent = "Image evidence styles could not load.";
     });
-    const evidenceView = new SpotEvidenceView(host, { async call(method, params) {
-      if (!current()) throw new EvidenceError("revoked", "Image evidence authorization changed");
-      if (method === "evidence.capture" || method === "evidence.comment") {
-        evidenceSchemas[method].parse(params); const sealed = await surface.capture();
-        return { receipt: sealed.receipt, bytes: sealed.copyBytes().buffer, stopped: true };
-      }
-      if (!commonEvidenceMethods.includes(method as keyof typeof evidenceSchemas)) throw new EvidenceError("invalid", "Unsupported image evidence action");
-      const name = method as keyof typeof evidenceSchemas;
-      const result = await handleEvidenceMethod(name, evidenceSchemas[name].parse(params), identity, { surface, current, scope, repository, prepare: deps.prepare });
-      // This view lives in the host page, so it bypasses the frame bridge's binary conversion.
-      return isPluginBridgeBinaryResult(result) ? { ...result.metadata, bytes: result.bytes.buffer } : result;
-    } }, "image");
-    view = evidenceView;
-    evidenceView.setAvailable(true, true);
-    const timer = setInterval(() => { if (!current()) { surface.clear(); evidenceView.setAvailable(false, false, "Image evidence access is unavailable."); } }, 250);
-    const dispose = () => { if (disposed) return; disposed = true; clearInterval(timer); evidenceView.dispose(); evidenceView.root.remove(); style?.remove(); surface.clear(); cleanups.delete(dispose); };
+    const dispose = () => { if (disposed) return; disposed = true; if (timer !== undefined) clearInterval(timer); status.remove(); view?.dispose(); view?.root.remove(); style?.remove(); surface.clear(); cleanups.delete(dispose); };
     cleanups.add(dispose); return dispose;
   });
   return () => { uninstall(); for (const dispose of cleanups) dispose(); void repository.close(); };

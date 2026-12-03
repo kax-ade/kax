@@ -1144,7 +1144,7 @@ export class PluginBridgeSession {
       and a collaborator is served even if this tab was restored from a layout written before any
       role was known.
     */
-    const canWrite = !this.reloading && this.canWrite();
+    let canWrite = !this.reloading && this.canWrite();
     if (registration.requiresWrite && !canWrite) return this.reject(request, "this machine is read-only for you");
     /*
       The delegation rule's gate (D4), and it sits here for the same reason `canWrite` does: it is
@@ -1200,7 +1200,8 @@ export class PluginBridgeSession {
           machine's role changes underneath it, and the earlier read is exactly the one that goes
           stale -- the same argument `canWrite`'s own doc comment makes for reading live.
         */
-        if (registration.requiresWrite && !this.canWrite()) return this.reject(request, "this machine is read-only for you");
+        canWrite = !this.reloading && this.canWrite();
+        if (registration.requiresWrite && !canWrite) return this.reject(request, "this machine is read-only for you");
       }
       /*
         **The gap between the answer and the handler, closed.** `confirmCall` deletes its abort
@@ -1215,7 +1216,7 @@ export class PluginBridgeSession {
       let result: unknown;
       try {
         result = await registration.handler(params, this.identity, {
-          canWrite: !this.reloading && this.canWrite(),
+          canWrite,
           bytes: request.bytes === undefined ? undefined : new Uint8Array(request.bytes),
           takeBlob: (blobId) => this.takeBlob(blobId),
           registerCleanup: (cleanup) => this.registerCleanup(cleanup),

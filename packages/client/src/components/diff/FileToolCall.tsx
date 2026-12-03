@@ -49,7 +49,7 @@ function FileRow({ edit, call, cwd, sessionId, extras }: { edit: ToolFileEdit; c
             <span data-tool-target className="truncate">{splitDisplayPath(edit.path).name}</span>
           </FilePathTooltip>
           {call.failed && <span data-tool-failed className="shrink-0 text-destructive opacity-0 group-hover/tool-toggle:opacity-100">{t("session.tool.failed")}</span>}
-          <ChevronDown role="presentation" data-tool-chevron className={cn("h-3.5 w-3.5 shrink-0 opacity-0 group-hover/tool-toggle:opacity-60", !open && "-rotate-90")} />
+          <ChevronDown role="presentation" data-tool-chevron className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground/70 opacity-0 group-hover/tool-toggle:opacity-100", !open && "-rotate-90")} />
         </button>
         <div data-tool-header-actions className="flex shrink-0 items-center gap-0.5">
         {!open && edit.status === "applied" && !call.sharedOutput && <DiffCounts added={edit.stats.added} removed={edit.stats.removed} className="shrink-0 text-2xs" />}
