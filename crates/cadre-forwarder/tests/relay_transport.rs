@@ -2813,6 +2813,31 @@ async fn a_relay_sealed_grant_is_never_pinned_on_first_use() {
     );
 }
 
+#[tokio::test]
+async fn an_unconfigured_relay_key_is_not_used_as_a_machine_pin() {
+    let pins = Arc::new(MemoryPins::default());
+    let store = Arc::clone(&pins);
+    let relay = generate_signing_key_pair();
+    let harness = built(move |options| {
+        options.machine_key_pins = Some(store as Arc<dyn cadre_forwarder::MachineKeyPinStore>);
+    })
+    .await;
+    *harness.rest.relay_key.lock().expect("relay key") = Some(relay.public_key.clone());
+    harness.rest.grants.lock().expect("grants").clear();
+    harness.rest.grant(&harness.grant_from(
+        &relay,
+        FrameScope::Machine,
+        &harness.machine_key,
+        None,
+    ));
+    harness.client.connect().await.expect("the client connects");
+    harness.client.send(&session_list());
+    settle().await;
+
+    assert!(pins.0.lock().expect("pins").get(MACHINE_ID).is_none());
+    assert!(harness.frames().is_empty());
+}
+
 /// Codex review of #980 PR 2, finding 1: with nothing pinned and `/relay-key` failing, a
 /// relay-sealed grant is not pinned as the machine key.
 #[tokio::test]

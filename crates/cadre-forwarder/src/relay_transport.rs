@@ -1617,16 +1617,22 @@ impl RelayTransportClient {
         // A relay-sealed key is accepted only after an explicit out-of-band trust decision. The
         // `/relay-key` response itself is relay-controlled metadata and cannot override a machine
         // pin or TOFU state.
-        let relay_sealed = matches!(
-            relay_key,
+        let relay_sealed = match relay_key {
             crate::rest::RelayKeyAnswer::Held {
                 public_key,
                 workspace_id,
                 ..
-            } if *public_key == grant.sender_public_key
-                && self.inner.trusted_relay_workspace_id.as_deref() == Some(workspace_id)
-                && self.inner.trusted_relay_public_key.as_deref() == Some(public_key)
-        );
+            } if *public_key == grant.sender_public_key => {
+                if self.inner.trusted_relay_workspace_id.as_deref() != Some(workspace_id)
+                    || self.inner.trusted_relay_public_key.as_deref() != Some(public_key)
+                {
+                    // A known relay key cannot be enrolled as the machine key on first use.
+                    return false;
+                }
+                true
+            }
+            _ => false,
+        };
         if let Some(pinned) = pinned.as_ref().filter(|_| !relay_sealed) {
             if grant.sender_public_key != *pinned {
                 // A row that does not open was never addressed to this identity -- a fork's own
