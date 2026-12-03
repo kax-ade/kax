@@ -86,7 +86,9 @@ row, for the machine picked in the switcher).
 Windows sandbox controls are in **Machine settings → Sandbox**:
 **Enable sandbox** provisions it through UAC; **Uninstall sandbox** confirms removal of the
 shared runtime setup, which also affects Gear Zero. Agents require setup again after removal.
-Sandboxed Windows agents use SDK or ACP mode; the runtime does not support PTY terminal handles.`r`n## Documentation
+Sandboxed Windows agents use SDK or ACP mode; the runtime does not support PTY terminal handles.
+
+## Documentation
 
 | | |
 | --- | --- |
