@@ -151,4 +151,12 @@ describe("relay avatar reads", () => {
     expect(failing).toHaveBeenCalledTimes(2);
     expect(created).toEqual([]);
   });
+
+  it("resolves concurrent requests for the same failed avatar to initials", async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new Error("offline"));
+    const read = () => fetchAvatarBlobUrl("https://relay.test", "tok", "u-1", "v1", fetchImpl);
+
+    await expect(Promise.all([read(), read()])).resolves.toEqual([undefined, undefined]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
 });
