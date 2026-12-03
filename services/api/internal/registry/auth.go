@@ -60,40 +60,46 @@ func (a authority) mayPublish(ctx context.Context, userID, pluginID string) (boo
 	if err != nil {
 		return false, err
 	}
-	return publisher.OwnerUserID == userID, nil
+	if publisher.OwnerUserID != userID {
+		return false, nil
+	}
+	return accountExists(ctx, a.store.reader, userID)
 }
 
-// mayPublishFromWorkflow is mayPublish for a verified GitHub workflow: the id's publisher must
-// exist -- claimed by a person, who remains its owner and the one who can yank -- and a
+// workflowPublisherOwner resolves the live owner for a verified GitHub workflow. The publisher
+// must be claimed by a person who can still act as its owner, and a
 // CADRE_REGISTRY_TRUSTED_PUBLISHERS entry must grant it to this repository, ref and workflow.
 //
 // Requiring the claim is what keeps the mapping from creating a namespace nobody owns. Without it,
 // a workflow could publish `cadre.x` into an unclaimed `cadre`, and whoever claimed `cadre` next
 // would own -- and could yank -- everything CI had published. One answer for "no such publisher"
 // and "not granted", as for mayPublish.
-func (a authority) mayPublishFromWorkflow(ctx context.Context, trusted *TrustedPublishing, id TrustedIdentity, pluginID string) (bool, error) {
+func (a authority) workflowPublisherOwner(ctx context.Context, trusted *TrustedPublishing, id TrustedIdentity, pluginID string) (string, error) {
 	if trusted == nil {
-		return false, nil
+		return "", nil
 	}
 	name, ok := publisherOf(pluginID)
 	if !ok || !trusted.Authorizes(id, name) {
-		return false, nil
+		return "", nil
 	}
-	_, err := a.store.FindPublisher(ctx, name)
+	publisher, err := a.store.FindPublisher(ctx, name)
 	if notFound(err) {
-		return false, nil
+		return "", nil
 	}
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return true, nil
+	exists, err := accountExists(ctx, a.store.reader, publisher.OwnerUserID)
+	if err != nil || !exists {
+		return "", err
+	}
+	return publisher.OwnerUserID, nil
 }
 
 // mayAdminister reports whether userID may yank or unpublish under pluginID: its publisher's owner,
 // or an administrator.
 //
-// The owner is checked first, so the common case costs one query and the `public."User"` read
-// happens only for a caller who is not the owner. A user with no row is not an admin -- `IsAdmin`
+// The owner is checked first. A user with no row is not an admin -- `IsAdmin`
 // fails closed, which is the answer for an account deleted between the token being minted and this
 // read.
 func (a authority) mayAdminister(ctx context.Context, userID, pluginID string) (bool, error) {

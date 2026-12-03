@@ -131,6 +131,9 @@ func (s *Session) DeleteAccount(ctx context.Context, store *lifecycle.Store, use
 	if store == nil {
 		return report, errors.New("org: DeleteAccount needs the lifecycle store to revoke the account's tokens")
 	}
+	if err := lifecycle.LockPublishingOwner(ctx, s.tx, userID, true); err != nil {
+		return report, err
+	}
 
 	// The user row first, then its machines, then its workspaces, each in id order: one lock
 	// order for every deletion, so two of them cannot deadlock on each other's rows.

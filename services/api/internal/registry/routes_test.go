@@ -214,7 +214,7 @@ func (f *routesFixture) seed(t *testing.T, id, version, name, description, platf
 	archive := tarGz(t, entries)
 	result, err := f.publications.Publish(f.ctx, PublishRequest{
 		PluginID: id, Version: version, Platform: platform, PublishedBy: user,
-		Archive: bytes.NewReader(archive),
+		Archive: bytes.NewReader(archive), ownerUserID: user,
 	})
 	if err != nil {
 		t.Fatalf("seeding %s@%s: %v", id, version, err)
@@ -226,6 +226,10 @@ func (f *routesFixture) seed(t *testing.T, id, version, name, description, platf
 // claim gives a user a publisher namespace directly, which is what the route does.
 func (f *routesFixture) claim(t *testing.T, name, user string) {
 	t.Helper()
+	if _, err := f.database.Writer.ExecContext(f.ctx, `INSERT INTO public."User" ("id", "displayName")
+		VALUES ($1, $1) ON CONFLICT DO NOTHING`, user); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.store.ClaimPublisher(f.ctx, name, user); err != nil {
 		t.Fatalf("ClaimPublisher(%q, %q): %v", name, user, err)
 	}

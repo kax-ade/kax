@@ -2742,6 +2742,10 @@ your AlayaLab/Clerk account. Deleting removes, on that relay:
 - your session archives, and any workspace only you use;
 - your membership of workspaces you share with other people.
 
+Existing plugin releases stay available under their original publisher namespace. The namespace
+stays reserved, and neither the erased account nor a trusted workflow can publish new releases
+under it.
+
 It is refused, and nothing is deleted, if it would orphan or destroy something of other people's
 (the refusal names the workspace and why): you are the only owner of a workspace other people use,
 or the last member of one that still holds another person's machine or archive. Remove the other

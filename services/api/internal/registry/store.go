@@ -46,6 +46,7 @@ import (
 	"unicode"
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/db"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/lifecycle"
 )
 
 // The errors a caller branches on.
@@ -301,6 +302,45 @@ func (s *Store) FindPublisher(ctx context.Context, name string) (Publisher, erro
 	return publisher, nil
 }
 
+func accountExists(ctx context.Context, queryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, userID string) (bool, error) {
+	var exists bool
+	err := queryer.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM public."User" WHERE "id" = $1)`, userID).Scan(&exists)
+	if err != nil {
+		return false, fmt.Errorf("registry: checking publisher owner: %w", err)
+	}
+	return exists, nil
+}
+
+// beginPublication checks the owner while holding the same lock and connection used to commit
+// the release. A disconnected transaction loses both the lock and the ability to publish.
+func (s *Store) beginPublication(ctx context.Context, userID string) (*sql.Tx, error) {
+	tx, err := s.writer.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	err = lifecycle.LockPublishingOwner(ctx, tx, userID, false)
+	if err == nil {
+		var exists bool
+		exists, err = accountExists(ctx, tx, userID)
+		if err == nil && exists {
+			return tx, nil
+		}
+		if err == nil {
+			err = errPublisherErased
+		}
+	}
+	_ = tx.Rollback()
+	return nil, err
+}
+
+type registryQueries interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Plugins
 // ---------------------------------------------------------------------------------------------
@@ -324,12 +364,16 @@ func (s *Store) FindPublisher(ctx context.Context, name string) (Publisher, erro
 // plugin is back; nothing else clears it. Asserted in store_test.go, because it is the one part of
 // this method that is a decision rather than a mechanic.
 func (s *Store) UpsertPlugin(ctx context.Context, in NewPlugin) (Plugin, error) {
+	return upsertPlugin(ctx, s.writer, in)
+}
+
+func upsertPlugin(ctx context.Context, queries registryQueries, in NewPlugin) (Plugin, error) {
 	var (
 		plugin        Plugin
 		description   sql.NullString
 		unpublishedAt sql.NullTime
 	)
-	err := s.writer.QueryRowContext(ctx,
+	err := queries.QueryRowContext(ctx,
 		`INSERT INTO plugin (id, publisher_name, display_name, description)
 		 VALUES ($1, $2, $3, $4)
 		 ON CONFLICT (id) DO UPDATE SET
@@ -409,6 +453,24 @@ func (s *Store) FindPlugin(ctx context.Context, id string) (Plugin, error) {
 // with another's bytes. Nothing is silently *overwritten* here either way, which is the property
 // this layer is responsible for.
 func (s *Store) InsertVersion(ctx context.Context, in NewVersion) (Version, error) {
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return Version{}, fmt.Errorf("registry: publishing %s@%s: %w", in.PluginID, in.Version, err)
+	}
+	// Rollback after a successful Commit is a no-op that returns sql.ErrTxDone, so this is the
+	// whole error path in one line rather than one at each return.
+	defer func() { _ = tx.Rollback() }()
+	version, err := insertVersion(ctx, tx, in)
+	if err != nil {
+		return Version{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Version{}, fmt.Errorf("registry: publishing %s@%s: %w", in.PluginID, in.Version, err)
+	}
+	return version, nil
+}
+
+func insertVersion(ctx context.Context, tx *sql.Tx, in NewVersion) (Version, error) {
 	sortKey, err := versionSort(in.Version)
 	if err != nil {
 		return Version{}, fmt.Errorf("registry: publishing %s@%s: %w", in.PluginID, in.Version, err)
@@ -417,15 +479,6 @@ func (s *Store) InsertVersion(ctx context.Context, in NewVersion) (Version, erro
 		return Version{}, fmt.Errorf("registry: publishing %s@%s: a manifest is required",
 			in.PluginID, in.Version)
 	}
-
-	tx, err := s.writer.BeginTx(ctx, nil)
-	if err != nil {
-		return Version{}, fmt.Errorf("registry: publishing %s@%s: %w", in.PluginID, in.Version, err)
-	}
-	// Rollback after a successful Commit is a no-op that returns sql.ErrTxDone, so this is the
-	// whole error path in one line rather than one at each return.
-	defer func() { _ = tx.Rollback() }()
-
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO plugin_version
 		   (plugin_id, version, version_sort, manifest, engines_cadre, published_by,
@@ -464,9 +517,6 @@ func (s *Store) InsertVersion(ctx context.Context, in NewVersion) (Version, erro
 			in.Version, in.Asset.Platform, err)
 	}
 
-	if err := tx.Commit(); err != nil {
-		return Version{}, fmt.Errorf("registry: publishing %s@%s: %w", in.PluginID, in.Version, err)
-	}
 	return version, nil
 }
 
@@ -626,7 +676,11 @@ func (s *Store) VersionsOf(ctx context.Context, pluginID string, includeYanked b
 // Yanked ones included on purpose: §4.3's download route answers a yanked version by exact version
 // so existing installs keep working, and this is the read it answers from.
 func (s *Store) FindVersion(ctx context.Context, pluginID, version string) (Version, error) {
-	found, err := scanVersion(s.writer.QueryRowContext(ctx,
+	return findVersion(ctx, s.writer, pluginID, version)
+}
+
+func findVersion(ctx context.Context, queries registryQueries, pluginID, version string) (Version, error) {
+	found, err := scanVersion(queries.QueryRowContext(ctx,
 		versionSelect+` WHERE plugin_id = $1 AND version = $2`, pluginID, version))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Version{}, fmt.Errorf("%w: %s@%s", ErrNotFound, pluginID, version)
@@ -639,7 +693,11 @@ func (s *Store) FindVersion(ctx context.Context, pluginID, version string) (Vers
 
 // AssetsOf lists the archives of one version, in platform order.
 func (s *Store) AssetsOf(ctx context.Context, pluginID, version string) ([]Asset, error) {
-	rows, err := s.writer.QueryContext(ctx,
+	return assetsOf(ctx, s.writer, pluginID, version)
+}
+
+func assetsOf(ctx context.Context, queries registryQueries, pluginID, version string) ([]Asset, error) {
+	rows, err := queries.QueryContext(ctx,
 		`SELECT plugin_id, version, platform, object_key, sha256, size_bytes
 		   FROM plugin_asset WHERE plugin_id = $1 AND version = $2 ORDER BY platform`,
 		pluginID, version)
