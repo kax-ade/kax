@@ -400,8 +400,8 @@ func (p *PresenceTracker) RemoveOnline(userID string) bool {
 	return len(fields) == 0
 }
 
-// sharedState is everything this node believes it holds in the shared hashes, as the fields it
-// would write to assert it.
+// sharedState enumerates the subjects this node holds and how to read their current fields.
+// The heartbeat invokes each reader under the subject lock that orders local transitions.
 //
 // # A statement of truth, not a renewal
 //
@@ -419,43 +419,51 @@ func (p *PresenceTracker) RemoveOnline(userID string) bool {
 // Derived from the same maps the transitions are decided from, so a subject this node holds cannot
 // be missing from it -- a second index would be a second place for the same fact to be wrong, which
 // is the argument Hub.connectionsByUser makes for deriving from the rooms.
-func (p *PresenceTracker) sharedState() map[string]map[string]string {
+func (p *PresenceTracker) sharedState() map[string]func() map[string]string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	node := p.node()
-	state := make(map[string]map[string]string, len(p.online)+len(p.relayViewers)+len(p.localViewers))
+	state := make(map[string]func() map[string]string, len(p.online)+len(p.relayViewers)+len(p.localViewers))
 	for userID := range p.online {
-		state[onlineKey(userID)] = map[string]string{nodeField(node): ""}
-	}
-	for sessionID, viewers := range p.relayViewers {
-		fields := make(map[string]string, len(viewers))
-		for userID, entry := range viewers {
-			fields[relayViewerField(node, userID)] = entry.name
-			// The avatar field belongs in "the full truth" as much as the name does, and leaving it
-			// out was not merely incomplete -- the fields carry their own deadlines and this pass is
-			// what renews them, so a token written once by AddRelayViewer would expire on the first
-			// beat after it and every other node would silently fall back to that person's initials
-			// while they were still watching. Omitted only for somebody with no picture, which is
-			// the absence the reader is meant to see.
-			if entry.avatar != "" {
-				fields[relayViewerAvatarField(node, userID)] = entry.avatar
+		state[onlineKey(userID)] = func() map[string]string {
+			if !p.mu.TryLock() {
+				return nil
 			}
+			defer p.mu.Unlock()
+			if p.online[userID] == 0 {
+				return nil
+			}
+			return map[string]string{nodeField(p.node()): ""}
 		}
-		state[sessionKey(sessionID)] = fields
 	}
-	for sessionID, snapshot := range p.localViewers {
-		encoded, err := json.Marshal(snapshot)
-		if err != nil {
-			continue
-		}
-		fields, ok := state[sessionKey(sessionID)]
-		if !ok {
-			fields = make(map[string]string, 1)
-			state[sessionKey(sessionID)] = fields
-		}
-		fields[localViewerField(node)] = string(encoded)
+	for sessionID := range p.relayViewers {
+		state[sessionKey(sessionID)] = func() map[string]string { return p.sharedSessionFields(sessionID) }
+	}
+	for sessionID := range p.localViewers {
+		state[sessionKey(sessionID)] = func() map[string]string { return p.sharedSessionFields(sessionID) }
 	}
 	return state
+}
+
+func (p *PresenceTracker) sharedSessionFields(sessionID string) map[string]string {
+	if !p.mu.TryLock() {
+		return nil
+	}
+	defer p.mu.Unlock()
+	node := p.node()
+	viewers := p.relayViewers[sessionID]
+	fields := make(map[string]string, len(viewers))
+	for userID, entry := range viewers {
+		fields[relayViewerField(node, userID)] = entry.name
+		if entry.avatar != "" {
+			fields[relayViewerAvatarField(node, userID)] = entry.avatar
+		}
+	}
+	if snapshot, ok := p.localViewers[sessionID]; ok {
+		if encoded, err := json.Marshal(snapshot); err == nil {
+			fields[localViewerField(node)] = string(encoded)
+		}
+	}
+	return fields
 }
 
 // sortViewers orders a merged list by user id.

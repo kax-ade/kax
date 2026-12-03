@@ -158,6 +158,22 @@ func TestTheHeartbeatRestoresADaemonSnapshot(t *testing.T) {
 	}
 }
 
+func TestHeartbeatUsesCurrentPresenceWhenApplying(t *testing.T) {
+	shared := newFlakySharedHash()
+	cluster := NewCluster(ClusterConfig{NodeID: "node-a", Shared: shared})
+	tracker := NewPresenceTracker()
+	tracker.shareVia(cluster)
+	tracker.AddOnline("u-1")
+
+	subjects := tracker.sharedState()
+	tracker.RemoveOnline("u-1")
+	cluster.assert(context.Background(), subjects)
+
+	if shared.holds(onlineKey("u-1"), nodeField("node-a")) {
+		t.Fatal("the heartbeat asserted a user who had already disconnected")
+	}
+}
+
 // One subject's local transition and its shared write happen in one order or the other, never
 // interleaved.
 //

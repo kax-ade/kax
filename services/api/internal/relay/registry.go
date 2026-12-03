@@ -140,13 +140,22 @@ func (m *machineRegistry) disconnect(machineID string) (last bool, sessions []st
 
 // sharedState is the machine memberships this node holds, as the fields it would write to assert
 // them. See PresenceTracker.sharedState for why the heartbeat re-writes rather than refreshes.
-func (m *machineRegistry) sharedState() map[string]map[string]string {
+func (m *machineRegistry) sharedState() map[string]func() map[string]string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	node := m.cluster.NodeID()
-	state := make(map[string]map[string]string, len(m.uplinks))
+	state := make(map[string]func() map[string]string, len(m.uplinks))
 	for machineID := range m.uplinks {
-		state[machineKey(machineID)] = map[string]string{nodeField(node): ""}
+		state[machineKey(machineID)] = func() map[string]string {
+			if !m.mu.TryLock() {
+				return nil
+			}
+			defer m.mu.Unlock()
+			if m.uplinks[machineID] == 0 {
+				return nil
+			}
+			return map[string]string{nodeField(node): ""}
+		}
 	}
 	return state
 }
