@@ -20,6 +20,10 @@ import { readPluginAssetText } from "../../workbench/pluginAssets.js";
 import { registerGameIdeasBridge } from "../gameIdeasBridge.js";
 import { registerGameLibraryBridge } from "../gameLibraryBridge.js";
 import { registerGameExportBridge } from "../gameExportBridge.js";
+import { registerBlenderInstaller } from "../blenderInstaller.js";
+import { registerBlenderProgramPicker } from "../blenderProgramPicker.js";
+import { registerBlenderToolsBridge } from "../blenderToolsBridge.js";
+import { registerGameModelBridge } from "../gameModelBridge.js";
 import { CATALOGUE_TARGETS, registerGameCatalogueBridge } from "../gameCatalogueBridge.js";
 import { isPluginInstalled } from "../../workbench/pluginScope.js";
 import { machinePlugins, onMachinePluginsChanged, pluginContributionStatus } from "../../workbench/pluginRegistry.js";
@@ -54,6 +58,19 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
   const unregisterGameExport = registerGameExportBridge({
     isLocal: identity => isLocalPlugin(identity) && pluginWorkspace(store.getState(), identity) !== undefined,
   });
+  const blenderAuthority = {
+    isLocal: (identity: PluginMachineBridgeIdentity) =>
+      isLocalPlugin(identity) && pluginWorkspace(store.getState(), identity) !== undefined,
+    subscribe(listener: () => void) {
+      const offState = store.subscribe?.(listener);
+      const offPlugins = onMachinePluginsChanged(listener);
+      return () => { offState?.(); offPlugins(); };
+    },
+  };
+  const unregisterBlenderInstaller = registerBlenderInstaller(blenderAuthority);
+  const unregisterBlenderPicker = registerBlenderProgramPicker(blenderAuthority);
+  const unregisterBlenderTools = registerBlenderToolsBridge();
+  const unregisterGameModel = registerGameModelBridge();
   const unregisterCoordinator = registerProjectCoordinatorBridge();
   const unregisterProof = registerGameBuildProofBridge();
   const unregisterExecution = registerGameBuildExecutionBridge();
@@ -80,6 +97,10 @@ export const registerBundledBridges: BundledPluginHost["registerBundledBridges"]
     unregisterGamePreview();
     unregisterGameExport();
     unregisterTripo();
+    unregisterGameModel();
+    unregisterBlenderTools();
+    unregisterBlenderPicker();
+    unregisterBlenderInstaller();
     unregisterCoordinator();
     unregisterExecution();
     unregisterProof();
