@@ -293,7 +293,7 @@ const TERMINAL_EVENTS = new Set(["revoked", "fenced"]);
 class RelayWsSocket implements RelaySocket {
   private ws?: RelayWebSocketLike;
   private readonly listeners = new Map<string, Set<Handler>>();
-  private readonly onceHandlers = new Map<Handler, Handler>();
+  private readonly onceHandlers = new Map<string, Map<Handler, Handler>>();
   /**
    * Outstanding acks, keyed by the correlation id that will resolve them.
    *
@@ -342,23 +342,33 @@ class RelayWsSocket implements RelaySocket {
   }
 
   once(event: string, handler: Handler): void {
+    let wrappers = this.onceHandlers.get(event);
+    if (!wrappers) {
+      wrappers = new Map();
+      this.onceHandlers.set(event, wrappers);
+    }
+    if (wrappers.has(handler)) return;
     const wrapper = ((...args: never[]) => {
-      this.off(event, handler);
+      if (this.onceHandlers.get(event)?.get(handler) !== wrapper) return;
+      this.removeOnceHandler(event, handler);
       handler(...args);
     }) as Handler;
-    this.onceHandlers.set(handler, wrapper);
+    wrappers.set(handler, wrapper);
     this.on(event, wrapper);
   }
 
   off(event: string, handler: Handler): void {
-    const set = this.listeners.get(event);
-    if (!set) return;
-    set.delete(handler);
-    const wrapper = this.onceHandlers.get(handler);
-    if (wrapper) {
-      set.delete(wrapper);
-      this.onceHandlers.delete(handler);
-    }
+    this.listeners.get(event)?.delete(handler);
+    this.removeOnceHandler(event, handler);
+  }
+
+  private removeOnceHandler(event: string, handler: Handler): void {
+    const wrappers = this.onceHandlers.get(event);
+    const wrapper = wrappers?.get(handler);
+    if (!wrappers || !wrapper) return;
+    this.listeners.get(event)?.delete(wrapper);
+    wrappers.delete(handler);
+    if (wrappers.size === 0) this.onceHandlers.delete(event);
   }
 
   /**
@@ -891,9 +901,7 @@ class RelayWsSocket implements RelaySocket {
   private stopHeartbeat(): void {
     if (this.heartbeatTimer !== undefined) clearInterval(this.heartbeatTimer);
     this.heartbeatTimer = undefined;
-    if (this.heartbeatDeadline !== undefined) clearTimeout(this.heartbeatDeadline);
-    this.heartbeatDeadline = undefined;
-    this.heartbeatProbeId = undefined;
+    this.retractProbe();
   }
 
   // --- plumbing -------------------------------------------------------------
@@ -989,17 +997,26 @@ class RelayWsSocket implements RelaySocket {
   private flushQueue(): void {
     const socket = this.ws;
     if (!socket) return;
-    const pending = this.queueHead === 0 ? this.queue : this.queue.slice(this.queueHead);
-    this.queue = [];
-    this.queueHead = 0;
-    this.queuedBytes = 0;
-    for (const item of pending) {
-      if (item === undefined) continue;
-      try {
-        socket.send(item.text);
-      } catch {
-        // Put the remainder back rather than losing it: the connection died mid-flush.
-        this.enqueue(item.text, item.bytes);
+    const generation = this.generation;
+    while (this.ready && this.ws === socket && this.generation === generation) {
+      const item = this.queue[this.queueHead];
+      if (!item) {
+        this.queue = [];
+        this.queueHead = 0;
+        return;
+      }
+      if (!this.trySend(item.text)) {
+        // Keep the failed write and its suffix for the next connection.
+        if (this.ws === socket && this.generation === generation) {
+          this.closeSocket(socket);
+          this.onSocketClosed(generation, 1006, "queue write failed");
+        }
+        return;
+      }
+      if (this.queue[this.queueHead] === item) {
+        this.queue[this.queueHead] = undefined;
+        this.queueHead += 1;
+        this.queuedBytes -= item.bytes;
       }
     }
   }
