@@ -6,15 +6,14 @@ groups:
     rules:
       # A service stopped answering scrapes: crashed, restarting, or its metrics listener is off.
       - alert: CadreServiceDown
-        expr: up{job=~"cadre-api|cadre-relay"} == 0
+        expr: up{job=~"cadre-api|cadre-relay|cadre-registry"} == 0
         for: 2m
         labels: { severity: page }
         annotations:
           summary: "{{ $labels.job }} is not answering Prometheus"
           runbook: docs/runbooks/incident.md#1-first-five-minutes
 
-      # Postgres or Redis down, as seen from inside the service: the same Postgres ping and
-      # Redis PING that decide /ready, so the external uptime check and this alert agree.
+      # A dependency stopped answering its probe from inside the service.
       - alert: CadreDependencyDown
         expr: cadre_dependency_up == 0
         for: 1m

@@ -20,3 +20,6 @@ scrape_configs:
   - job_name: cadre-relay
     static_configs:
       - targets: ["cadre-relay:9464"]
+  - job_name: cadre-registry
+    file_sd_configs:
+      - files: ["/etc/prometheus/registry-targets.yml"]

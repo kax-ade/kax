@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// The metrics both binaries export. Declared here rather than in each binary so the names are one
-// vocabulary: a dashboard written against cadre-api reads cadre-relay's series the same way, and the
+// The metrics the services export. Declared here rather than in each binary so the names are one
+// vocabulary: a dashboard reads each service's series the same way, and the
 // `job` label Prometheus adds is what tells them apart.
 var (
 	// HTTPRequests counts completed requests by route pattern, method and status code.

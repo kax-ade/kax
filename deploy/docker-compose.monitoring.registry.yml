@@ -1,0 +1,5 @@
+# Add alongside docker-compose.monitoring.yml when the registry profile is enabled.
+services:
+  prometheus:
+    volumes:
+      - ./monitoring/registry-targets.yml:/etc/prometheus/registry-targets.yml:ro
