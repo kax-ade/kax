@@ -41,6 +41,7 @@ export function mergeRoundReviewEvents(previous: readonly SessionEventMsg[], inc
 
 /** Indexed seqs are byte offsets; live seqs are a different namespace. Match replay by content. */
 export function joinRoundReviewEvents(history: readonly SessionEventMsg[], live: readonly SessionEventMsg[]): readonly SessionEventMsg[] {
+  if (live.length === 0) return history;
   // Codex gives each nested file-change item an execution UUID. The live call is stamped on
   // start, while the rollout stamps both records on completion. Match this identity before
   // timestamp-based joining; consume just one replay of each kind, even if completions interleave.
@@ -96,7 +97,7 @@ export function joinRoundReviewEvents(history: readonly SessionEventMsg[], live:
       calls.set(wire, queue);
     }
     if (position >= 0) {
-      merged.push(...history.slice(cursor, position + 1));
+      for (let i = cursor; i <= position; i++) merged.push(history[i]!);
       cursor = position + 1;
       anchored = true;
     } else {
@@ -105,6 +106,6 @@ export function joinRoundReviewEvents(history: readonly SessionEventMsg[], live:
       anchored = true;
     }
   }
-  merged.push(...history.slice(cursor));
+  for (let i = cursor; i < history.length; i++) merged.push(history[i]!);
   return merged;
 }

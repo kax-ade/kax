@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { sessionEdits } from "../../diff/fileEdits.js";
 import { joinRoundReviewEvents, mergeRoundReviewEvents } from "./roundReview.js";
-import { editsOfRoundEvents } from "../diff/useSessionEdits.js";
+import { editsOfEvents, editsOfIndexedReviewEvents, editsOfRoundEvents } from "../diff/useSessionEdits.js";
 
 const ts = "2026-10-01T10:00:00.000Z";
 function event(seq: number, kind: SessionEventMsg["event"]["kind"], data: Record<string, unknown>): SessionEventMsg {
@@ -13,6 +13,79 @@ function edit(seq: number, id: string) {
     event(seq + 1, "tool_result", { toolCallId: id, output: "done", isError: false })];
 }
 describe("indexed Review history", () => {
+  it("shares the turn-card diff for one snapshot but invalidates either changed input", () => {
+    const history = [event(0, "user_message", { text: "first" }), ...edit(1, "a")];
+    const live: SessionEventMsg[] = [];
+    const first = editsOfRoundEvents(history, live);
+    expect(editsOfRoundEvents(history, live)).toBe(first);
+    const appended = [event(100, "user_message", { text: "second" }), ...edit(101, "b")];
+    expect(editsOfRoundEvents(history, appended).turns.map((turn) => turn.files[0]?.path)).toEqual(["/a/a", "/a/b"]);
+    expect(editsOfRoundEvents(history.slice(0, 1), live).turns).toEqual([]);
+    expect(editsOfRoundEvents(history, live)).toBe(first);
+  });
+
+  it("reuses cached edits across streaming non-edit live appends and invalidates on new edits", () => {
+    const history = [
+      event(0, "user_message", { text: "first" }),
+      event(1, "tool_call", { toolCallId: "sub-1", name: "Edit", subagentId: "child", input: { file_path: "/sub", old_string: "a", new_string: "b" } }),
+      ...edit(2, "a"),
+    ];
+    const base = editsOfRoundEvents(history, []);
+    // Subagent events are excluded from visible prompt indices even on the empty-live fast path.
+    expect(base.turnByPromptIndex.get(0)?.files[0]?.path).toBe("/a/a");
+
+    const streamingOnly = [event(100, "assistant_text", { text: "Thinking..." })];
+    const streamingMore = [...streamingOnly, event(101, "assistant_text", { text: "Done." }), event(102, "status", { phase: "running" })];
+    expect(editsOfRoundEvents(history, streamingOnly)).toBe(base);
+    expect(editsOfRoundEvents(history, streamingMore)).toBe(base);
+
+    const liveEdit = [...streamingMore, event(103, "user_message", { text: "second" }), ...edit(104, "b")];
+    const afterLiveEdit = editsOfRoundEvents(history, liveEdit);
+    expect(afterLiveEdit).not.toBe(base);
+    expect(afterLiveEdit.turns.map((turn) => turn.files[0]?.path)).toEqual(["/a/a", "/a/b"]);
+
+    // Trailing streaming deltas after a live edit also reuse the cached result.
+    const liveEditThenText = [...liveEdit, event(106, "assistant_text", { text: "Updated b." })];
+    expect(editsOfRoundEvents(history, liveEditThenText)).toBe(afterLiveEdit);
+
+    // Changing an earlier structural event invalidates the prefix match.
+    const alteredPrefix = [
+      ...streamingMore,
+      event(103, "user_message", { text: "second" }),
+      ...edit(104, "c"),
+      event(106, "assistant_text", { text: "Updated c." }),
+    ];
+    expect(editsOfRoundEvents(history, alteredPrefix).turns.map((turn) => turn.files[0]?.path)).toEqual(["/a/a", "/a/c"]);
+  });
+
+  it("caches indexed review edits and avoids thrashing editsOfEvents on shared empty live arrays", () => {
+    const indexedA = [event(0, "user_message", { text: "first" }), ...edit(1, "a")];
+    const indexedB = [event(0, "user_message", { text: "other" }), ...edit(1, "b")];
+    const empty: SessionEventMsg[] = [];
+
+    const reviewA = editsOfIndexedReviewEvents(indexedA, empty);
+    expect(editsOfIndexedReviewEvents(indexedA, [event(50, "assistant_text", { text: "hi" })])).toBe(reviewA);
+    // Subagent edits are excluded by `sessionEdits` (#1033) and must not invalidate the cached review edits.
+    expect(
+      editsOfIndexedReviewEvents(indexedA, [
+        event(50, "tool_call", { toolCallId: "sub-edit", name: "Edit", subagentId: "child", input: { file_path: "/sub", old_string: "a", new_string: "b" } }),
+        event(51, "tool_result", { toolCallId: "sub-edit", subagentId: "child", output: "done", isError: false }),
+      ]),
+    ).toBe(reviewA);
+    expect(editsOfIndexedReviewEvents(indexedA, [event(51, "user_message", { text: "next" }), ...edit(52, "c")]).turns).toHaveLength(2);
+    expect(editsOfIndexedReviewEvents(indexedA, empty)).toBe(reviewA);
+
+    const legacyA = editsOfEvents(indexedA, empty);
+    const legacyB = editsOfEvents(indexedB, empty);
+    expect(legacyA.turns[0]?.files[0]?.path).toBe("/a/a");
+    expect(legacyB.turns[0]?.files[0]?.path).toBe("/a/b");
+    expect(editsOfEvents(indexedA, empty)).toBe(legacyA);
+    expect(editsOfEvents(indexedB, empty)).toBe(legacyB);
+
+    // Fast path returns the original history array without copying when live is empty.
+    expect(joinRoundReviewEvents(indexedA, empty)).toBe(indexedA);
+  });
+
   it("uses one complete Codex edit when live start and persisted completion differ", () => {
     const id = "exec-52b8dced-20f5-46ab-b3ce-959531ff4a56";
     const changes = [{ path: "/repo/a.ts", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-before\n+after\n" }];
