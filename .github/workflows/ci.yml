@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
   workflow_dispatch:
 
 concurrency:
@@ -19,6 +20,7 @@ env:
 jobs:
   daemon-binary:
     name: cadre binary (linux)
+    if: github.event.action != 'closed'
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 30
     env:
@@ -141,6 +143,7 @@ jobs:
 
   go-db:
     name: go (database-backed)
+    if: github.event.action != 'closed'
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 30
     services:
@@ -196,6 +199,7 @@ jobs:
 
   crates-linux:
     name: rust (linux)
+    if: github.event.action != 'closed'
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 45
     defaults:
@@ -261,6 +265,7 @@ jobs:
 
   crates-macos:
     name: rust (macos arm64)
+    if: github.event.action != 'closed'
     runs-on: [self-hosted, macOS, ARM64, build]
     timeout-minutes: 60
     defaults:
@@ -324,7 +329,7 @@ jobs:
 
   crates-windows:
     name: rust (windows x64)
-    if: vars.SELF_HOSTED_WINDOWS == 'true'
+    if: github.event.action != 'closed' && vars.SELF_HOSTED_WINDOWS == 'true'
     runs-on: [self-hosted, Windows, X64, build]
     timeout-minutes: 45
     defaults:

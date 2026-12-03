@@ -627,15 +627,24 @@ mod tests {
     }
     #[tokio::test]
     async fn process_output_and_cancellation_are_bounded() {
-        let root = tempfile::tempdir().unwrap();
         let scratch = tempfile::tempdir().unwrap();
-        let engine = fake(root.path(), "print('x'*70000)");
-        assert!(process(&engine, scratch.path(), &[], 2, &|| Ok(()))
-            .await
-            .unwrap_err()
-            .message
-            .contains("output limit"));
-        let engine = fake(root.path(), "import time\ntime.sleep(10)");
+        // Run /usr/bin/python3 directly instead of a freshly written executable script to avoid
+        // concurrent-fork ETXTBSY races on Linux while sibling test threads spawn processes.
+        let python = Path::new("/usr/bin/python3");
+        let output_err = process(
+            python,
+            scratch.path(),
+            &["-c", "print('x'*70000)"],
+            10,
+            &|| Ok(()),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            output_err.message.contains("output limit"),
+            "unexpected error: {}",
+            output_err.message
+        );
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let check = || {
             if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 2 {
@@ -645,11 +654,20 @@ mod tests {
             }
         };
         let start = Instant::now();
-        assert!(process(&engine, scratch.path(), &[], 2, &check)
-            .await
-            .unwrap_err()
-            .message
-            .contains("cancelled"));
+        let cancel_err = process(
+            python,
+            scratch.path(),
+            &["-c", "import time; time.sleep(10)"],
+            10,
+            &check,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            cancel_err.message.contains("cancelled"),
+            "unexpected error: {}",
+            cancel_err.message
+        );
         assert!(start.elapsed() < Duration::from_secs(2));
     }
 }
