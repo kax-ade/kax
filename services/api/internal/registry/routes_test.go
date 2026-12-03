@@ -731,6 +731,50 @@ func TestRoutesPublishStoresTheArchiveForItsOwner(t *testing.T) {
 	}
 }
 
+type slowPublishBody struct {
+	reader *bytes.Reader
+	delay  time.Duration
+}
+
+func (r *slowPublishBody) Read(p []byte) (int, error) {
+	time.Sleep(r.delay)
+	r.delay = 0
+	return r.reader.Read(p)
+}
+
+func TestRoutesPublishCanRespondAfterTheDefaultWriteDeadline(t *testing.T) {
+	f := openRoutes(t, "registry_routes_publish_slow")
+	f.claim(t, "acme", "user_acme")
+	raw := manifestJSON(t, manifestFor("acme.widgets", "1.0.0", "Widgets", "A box", true))
+	archive := tarGz(t, packageFiles(t, raw))
+	const writeTimeout = 250 * time.Millisecond
+	server := httptest.NewUnstartedServer(Routes(RoutesConfig{
+		Store: f.store, Publications: f.publications, Verifier: tokenTextVerifier{},
+	}))
+	server.Config.WriteTimeout = writeTimeout
+	server.Config.ReadTimeout = 5 * time.Second
+	server.Start()
+	t.Cleanup(server.Close)
+
+	body := &slowPublishBody{reader: bytes.NewReader(archive), delay: 2 * writeTimeout}
+	req, err := http.NewRequestWithContext(f.ctx, http.MethodPut,
+		server.URL+RoutePrefix+"/plugins/acme.widgets/versions/1.0.0", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer user:user_acme")
+	req.Header.Set("Content-Type", "application/gzip")
+	req.ContentLength = int64(len(archive))
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("slow authorized publish answered %d, want 201", resp.StatusCode)
+	}
+}
+
 func TestRoutesPublishRefusesAnOversizeArchive(t *testing.T) {
 	f := openRoutes(t, "registry_routes_publish_large")
 	f.claim(t, "acme", "user_acme")
