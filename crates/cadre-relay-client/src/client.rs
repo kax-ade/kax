@@ -94,7 +94,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::envelope::{
-    close_code, decode_envelope, encode_envelope, event, Envelope, MAX_FRAME_BYTES, PATH,
+    close_code, decode_envelope, decode_inbound, encode_envelope, encode_fire_direct, event,
+    Envelope, InboundEnvelope, MAX_FRAME_BYTES, PATH,
 };
 use crate::messages::{Ack, Challenge, Hello, Principal, Proof, Ready};
 
@@ -635,12 +636,12 @@ impl RelayClient {
     ///
     /// [`RelayError::Oversized`] or [`RelayError::Closed`].
     pub fn send_frame(&self, frame: &RelayFrame) -> Result<(), RelayError> {
-        let payload = serde_json::to_value(frame).expect("a RelayFrame always serializes");
-        let bytes = payload.to_string().len();
+        let hint = frame.ciphertext.len() + frame.nonce.len() + frame.machine_id.len() + 128;
+        let (wire, bytes) = encode_fire_direct(event::FRAME, frame, hint);
         if bytes > MAX_FRAME_BYTES {
             return Err(RelayError::Oversized { bytes });
         }
-        self.fire(Envelope::new(event::FRAME, payload))
+        self.send_raw_text(wire)
     }
 
     /// Send a `signal` (§4.1). Fire and forget.
@@ -649,8 +650,8 @@ impl RelayClient {
     ///
     /// [`RelayError::Closed`].
     pub fn send_signal(&self, signal: &SignalMessage) -> Result<(), RelayError> {
-        let payload = serde_json::to_value(signal).expect("a SignalMessage always serializes");
-        self.fire(Envelope::new(event::SIGNAL, payload))
+        let (wire, _) = encode_fire_direct(event::SIGNAL, signal, 512);
+        self.send_raw_text(wire)
     }
 
     /// Send an arbitrary envelope with no correlation id.
@@ -1075,11 +1076,12 @@ impl<T: TokenSource> Driver<T> {
             .collect();
         let mut rejoined = Vec::new();
         let mut denied = Vec::new();
-        for request in rooms {
-            let room = room_name(&request);
-            match self.request_room(connection, &request).await {
-                Ok(true) => rejoined.push(room),
-                Ok(false) => denied.push(room),
+        if !rooms.is_empty() {
+            match self.replay_rooms(connection, &rooms).await {
+                Ok((ok_rooms, denied_rooms)) => {
+                    rejoined = ok_rooms;
+                    denied = denied_rooms;
+                }
                 Err(end) => return end,
             }
         }
@@ -1116,25 +1118,35 @@ impl<T: TokenSource> Driver<T> {
                             cause: CloseCause::Transport("the relay hung up".into()),
                         },
                         Some(Ok(Message::Text(text))) => {
-                            let Ok(envelope) = decode_envelope(&text) else { continue };
-                            if envelope.name == event::ACK {
-                                self.settle_ack(&mut pending, &envelope);
-                                continue;
-                            }
-                            let terminal = matches!(
-                                envelope.name.as_str(),
-                                event::FENCED | event::REVOKED
-                            );
-                            let name = envelope.name.clone();
-                            self.dispatch(envelope);
-                            if terminal {
-                                // §4.3: the relay writes the event and closes next. Recognised by
-                                // the event, because the close code it follows with (1000) says
-                                // nothing.
-                                break SessionEnd::Lost {
-                                    code: None,
-                                    cause: classify(None, "", Some(&name)),
-                                };
+                            let Ok(inbound) = decode_inbound(&text) else { continue };
+                            match inbound {
+                                InboundEnvelope::Frame(frame) => match frame {
+                                    Some(frame) => self.emit(RelayEvent::Frame(frame)),
+                                    None => self.emit(RelayEvent::Malformed {
+                                        name: event::FRAME.to_owned(),
+                                    }),
+                                },
+                                InboundEnvelope::Generic(envelope) => {
+                                    if envelope.name == event::ACK {
+                                        self.settle_ack(&mut pending, &envelope);
+                                        continue;
+                                    }
+                                    let terminal = matches!(
+                                        envelope.name.as_str(),
+                                        event::FENCED | event::REVOKED
+                                    );
+                                    let name = envelope.name.clone();
+                                    self.dispatch(envelope);
+                                    if terminal {
+                                        // §4.3: the relay writes the event and closes next. Recognised by
+                                        // the event, because the close code it follows with (1000) says
+                                        // nothing.
+                                        break SessionEnd::Lost {
+                                            code: None,
+                                            cause: classify(None, "", Some(&name)),
+                                        };
+                                    }
+                                }
                             }
                         }
                         Some(Ok(Message::Close(frame))) => {
@@ -1284,88 +1296,123 @@ impl<T: TokenSource> Driver<T> {
         }
     }
 
-    /// One room request, sent and awaited inline. Used only by the membership replay, which must
-    /// finish before any frame is served — the same "join first, then traffic" ordering a caller
-    /// gets from `join_session`.
-    async fn request_room(
+    /// Pipeline room re-join requests in bounded batches (up to 32 in flight at once) and collect
+    /// every ack before serving frames, avoiding both N sequential WAN RTTs and unbounded
+    /// bidirectional backpressure stalls while preserving deterministic room order.
+    async fn replay_rooms(
         &mut self,
         connection: &mut Connection,
-        request: &RoomRequest,
-    ) -> Result<bool, SessionEnd> {
-        let id = self.correlate();
-        let payload = serde_json::to_value(request).expect("a RoomRequest serializes");
-        let envelope = Envelope::correlated(event::ROOM, &id, payload);
-        if let Err(err) = connection
-            .write
-            .send(Message::Text(encode_envelope(&envelope).into()))
-            .await
-        {
-            return Err(SessionEnd::Lost {
-                code: None,
-                cause: CloseCause::Transport(err.to_string()),
-            });
-        }
-
-        let deadline = tokio::time::sleep(self.options.ack_timeout);
-        tokio::pin!(deadline);
-        loop {
-            tokio::select! {
-                () = &mut deadline => {
-                    // A relay that answers nothing is not one this connection can trust to have
-                    // applied the join, and serving frames as if it had is the silent-drop
-                    // failure this whole module exists to avoid.
+        requests: &[RoomRequest],
+    ) -> Result<(Vec<String>, Vec<String>), SessionEnd> {
+        const REPLAY_BATCH_SIZE: usize = 32;
+        let mut results: Vec<Option<bool>> = vec![None; requests.len()];
+        for (chunk_idx, chunk) in requests.chunks(REPLAY_BATCH_SIZE).enumerate() {
+            let base = chunk_idx * REPLAY_BATCH_SIZE;
+            let mut inflight: HashMap<String, usize> = HashMap::with_capacity(chunk.len());
+            for (offset, request) in chunk.iter().enumerate() {
+                let id = self.correlate();
+                let payload = serde_json::to_value(request).expect("a RoomRequest serializes");
+                let envelope = Envelope::correlated(event::ROOM, &id, payload);
+                if let Err(err) = connection
+                    .write
+                    .feed(Message::Text(encode_envelope(&envelope).into()))
+                    .await
+                {
                     return Err(SessionEnd::Lost {
                         code: None,
-                        cause: CloseCause::Transport("the relay did not ack a re-join".into()),
+                        cause: CloseCause::Transport(err.to_string()),
                     });
                 }
-                incoming = connection.read.next() => {
-                    match incoming {
-                        None => return Err(SessionEnd::Lost {
+                inflight.insert(id, base + offset);
+            }
+            if let Err(err) = connection.write.flush().await {
+                return Err(SessionEnd::Lost {
+                    code: None,
+                    cause: CloseCause::Transport(err.to_string()),
+                });
+            }
+
+            let deadline = tokio::time::sleep(self.options.ack_timeout);
+            tokio::pin!(deadline);
+            while !inflight.is_empty() {
+                tokio::select! {
+                    () = &mut deadline => {
+                        return Err(SessionEnd::Lost {
                             code: None,
-                            cause: CloseCause::Transport("the relay hung up".into()),
-                        }),
-                        Some(Ok(Message::Text(text))) => {
-                            let Ok(envelope) = decode_envelope(&text) else { continue };
-                            if envelope.name == event::ACK && envelope.id.as_deref() == Some(id.as_str()) {
-                                return Ok(envelope
-                                    .data
-                                    .and_then(|data| serde_json::from_value::<Ack>(data).ok())
-                                    .is_some_and(|ack| ack.ok));
+                            cause: CloseCause::Transport("the relay did not ack a re-join".into()),
+                        });
+                    }
+                    incoming = connection.read.next() => {
+                        match incoming {
+                            None => return Err(SessionEnd::Lost {
+                                code: None,
+                                cause: CloseCause::Transport("the relay hung up".into()),
+                            }),
+                            Some(Ok(Message::Text(text))) => {
+                                let Ok(inbound) = decode_inbound(&text) else { continue };
+                                match inbound {
+                                    InboundEnvelope::Frame(frame) => match frame {
+                                        Some(frame) => self.emit(RelayEvent::Frame(frame)),
+                                        None => self.emit(RelayEvent::Malformed {
+                                            name: event::FRAME.to_owned(),
+                                        }),
+                                    },
+                                    InboundEnvelope::Generic(envelope) => {
+                                        if envelope.name == event::ACK {
+                                            if let Some(idx) = envelope
+                                                .id
+                                                .as_deref()
+                                                .and_then(|id| inflight.remove(id))
+                                            {
+                                                let ok = envelope
+                                                    .data
+                                                    .and_then(|data| serde_json::from_value::<Ack>(data).ok())
+                                                    .is_some_and(|ack| ack.ok);
+                                                results[idx] = Some(ok);
+                                            }
+                                            continue;
+                                        }
+                                        let terminal = matches!(
+                                            envelope.name.as_str(),
+                                            event::FENCED | event::REVOKED
+                                        );
+                                        let name = envelope.name.clone();
+                                        self.dispatch(envelope);
+                                        if terminal {
+                                            return Err(SessionEnd::Lost {
+                                                code: None,
+                                                cause: classify(None, "", Some(&name)),
+                                            });
+                                        }
+                                    }
+                                }
                             }
-                            // A terminal event can arrive mid-replay — a revocation does not wait
-                            // for a re-join to finish — and it has to end the connection here
-                            // rather than be dispatched and then waited past. Without this the
-                            // ack never comes, the deadline below fires, and the cause is
-                            // reported as a relay that "did not ack", which is a retryable
-                            // transport fault: the client would redial a revoked token instead of
-                            // stopping.
-                            let terminal = matches!(
-                                envelope.name.as_str(),
-                                event::FENCED | event::REVOKED
-                            );
-                            let name = envelope.name.clone();
-                            self.dispatch(envelope);
-                            if terminal {
-                                return Err(SessionEnd::Lost {
-                                    code: None,
-                                    cause: classify(None, "", Some(&name)),
-                                });
+                            Some(Ok(Message::Close(frame))) => {
+                                let (code, reason) = close_parts(frame.as_ref());
+                                return Err(SessionEnd::Lost { code, cause: classify(code, &reason, None) });
                             }
+                            Some(Ok(_)) => {}
+                            Some(Err(err)) => return Err(SessionEnd::Lost {
+                                code: None,
+                                cause: CloseCause::Transport(err.to_string()),
+                            }),
                         }
-                        Some(Ok(Message::Close(frame))) => {
-                            let (code, reason) = close_parts(frame.as_ref());
-                            return Err(SessionEnd::Lost { code, cause: classify(code, &reason, None) });
-                        }
-                        Some(Ok(_)) => {}
-                        Some(Err(err)) => return Err(SessionEnd::Lost {
-                            code: None,
-                            cause: CloseCause::Transport(err.to_string()),
-                        }),
                     }
                 }
             }
         }
+
+        let mut rejoined = Vec::with_capacity(requests.len());
+        let mut denied = Vec::new();
+        for (request, ok) in requests.iter().zip(results) {
+            let room = room_name(request);
+            if ok == Some(true) {
+                rejoined.push(room);
+            } else {
+                denied.push(room);
+            }
+        }
+        Ok((rejoined, denied))
     }
 
     /// Answer the caller and update the membership set (§5).
@@ -1649,7 +1696,7 @@ mod tests {
         client
             .send_frame(&at_budget)
             .expect("a frame at the budget is sent");
-        assert!(matches!(queued.try_recv(), Ok(Command::Fire(_))));
+        assert!(matches!(queued.try_recv(), Ok(Command::RawText(_))));
 
         let over = frame("x".repeat(MAX_FRAME_BYTES - overhead + 1));
         assert_eq!(

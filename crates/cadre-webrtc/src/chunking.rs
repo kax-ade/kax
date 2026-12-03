@@ -190,6 +190,9 @@ pub fn utf8_byte_length(value: &str) -> usize {
 /// still-safe bound that answers `true` where the TypeScript answers `false`. Fenced by the
 /// `routing_multibyte` vector, which mixes both.
 fn utf16_len(value: &str) -> usize {
+    if value.is_ascii() {
+        return value.len();
+    }
     value.chars().map(char::len_utf16).sum()
 }
 
