@@ -29,7 +29,7 @@ type FixtureRegistryStore struct {
 	// machines is the set of machine ids the document declares, because "no such machine" is an
 	// outcome of a claim (nil, nil) and not an error, and a fixture that answered every claim would
 	// hide the case where a daemon presents a lease for an identity nobody enrolled.
-	machines map[string]struct{}
+	machines map[string]string
 	// names is the mutable half of `public."Machine"`: the two name columns, seeded from the
 	// document and thereafter written by the uplink and the rename route.
 	//
@@ -77,6 +77,13 @@ type FixtureRegistryStore struct {
 // forbids.
 type machineNames struct{ name, override string }
 
+func (s *FixtureRegistryStore) WithMachineWorkspace(_ context.Context, machineID, workspaceID string, enqueue func()) error {
+	if current, found := s.machines[machineID]; found && current == workspaceID {
+		enqueue()
+	}
+	return nil
+}
+
 // mentionKey is `Mention`'s primary key minus the user, which is the map's own key.
 type mentionKey struct{ machineID, sessionID string }
 
@@ -103,13 +110,13 @@ func newFixtureRegistryStore(fixture Fixture) *FixtureRegistryStore {
 	store := &FixtureRegistryStore{
 		sessions: make(map[string]RegistrySession, len(fixture.Sessions)),
 		fences:   make(map[string]MachineFence),
-		machines: make(map[string]struct{}, len(fixture.Machines)),
+		machines: make(map[string]string, len(fixture.Machines)),
 		names:    make(map[string]machineNames, len(fixture.Machines)),
 		grants:   make(map[keyGrantKey]KeyGrant),
 		shares:   make(map[shareKey]ShareRole, len(fixture.Shares)),
 	}
 	for _, machine := range fixture.Machines {
-		store.machines[machine.ID] = struct{}{}
+		store.machines[machine.ID] = machine.WorkspaceID
 		// The document carries only `name`, which is the enrolment state: a default, no override.
 		// A fixture that could declare an override would be describing a rename nothing performed.
 		store.names[machine.ID] = machineNames{name: machine.Name}

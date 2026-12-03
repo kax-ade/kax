@@ -409,6 +409,9 @@ type UserIdentity struct {
 }
 
 type RegistryStore interface {
+	// WithMachineWorkspace runs enqueue while the machine is in the named workspace.
+	// The callback must only queue local delivery and must return without waiting for I/O.
+	WithMachineWorkspace(ctx context.Context, machineID, workspaceID string, enqueue func()) error
 	// UpsertSession writes one session row, and reports whether it wrote.
 	//
 	// It refuses -- false, nil -- when a row with that id already exists on a **different**

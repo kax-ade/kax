@@ -96,6 +96,7 @@ type Server struct {
 	presence         *PresenceTracker
 	machines         *machineRegistry
 	cluster          *Cluster
+	archiveEvents    chan archiveDelivery
 	verifier         Verifier
 	log              *slog.Logger
 	hub              *Hub
@@ -190,6 +191,7 @@ func NewServer(config Config) (*Server, error) {
 		presence:         presence,
 		machines:         newMachineRegistry(config.Cluster),
 		cluster:          config.Cluster,
+		archiveEvents:    make(chan archiveDelivery, 128),
 		verifier:         config.Verifier,
 		log:              logger,
 		hub:              NewHub(),
@@ -352,6 +354,9 @@ func (s *Server) deliverFanout(message FanoutMessage) {
 	s.cluster.received.Add(1)
 	for _, room := range message.Rooms {
 		switch {
+		case strings.HasPrefix(room, archiveUplinkPrefix):
+			s.queueArchiveEvent(room, message.Payload)
+			continue
 		case strings.HasPrefix(room, "session:"):
 			machineID := message.Machine
 			if machineID == "" {
@@ -423,6 +428,7 @@ func (s *Server) RunCluster(ctx context.Context) {
 		return
 	}
 	go s.runHeartbeat(ctx)
+	go s.runArchiveDeliveries(ctx)
 	s.cluster.Run(ctx, s.deliverFanout)
 }
 

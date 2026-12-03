@@ -31,6 +31,33 @@ func newPostgresRegistryStore(writer RegistryWriter) *PostgresRegistryStore {
 	return &PostgresRegistryStore{writer: writer}
 }
 
+func (s *PostgresRegistryStore) WithMachineWorkspace(ctx context.Context, machineID, workspaceID string, enqueue func()) error {
+	// Once the row is locked, hold it through enqueue even if the query deadline fires.
+	txCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	tx, err := s.writer.begin(txCtx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var match int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM public."Machine"
+	    WHERE "id" = $1 AND "workspaceId" = $2 FOR SHARE`, machineID, workspaceID).Scan(&match)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !stop() {
+		return ctx.Err()
+	}
+	enqueue()
+	return nil
+}
+
 // UpsertSession writes one session row, refusing to move one that belongs to another machine.
 //
 // # The rule, for whoever refactors this next
