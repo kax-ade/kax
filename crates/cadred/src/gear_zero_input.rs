@@ -205,6 +205,7 @@ impl Store {
                 .and_then(|()| tmp.as_file().sync_all())
                 .map_err(|_| storage())?;
             tmp.persist(path).map_err(|_| storage())?;
+            #[cfg(unix)]
             File::open(&self.directory)
                 .and_then(|file| file.sync_all())
                 .map_err(|_| storage())?;

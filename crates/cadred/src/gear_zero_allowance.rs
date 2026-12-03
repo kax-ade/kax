@@ -352,6 +352,7 @@ impl Journal {
         }
         match builder.create(&self.directory) {
             Ok(()) => {
+                #[cfg(unix)]
                 File::open(self.directory.parent().ok_or_else(storage)?)
                     .and_then(|f| f.sync_all())
                     .map_err(|_| storage())?;
@@ -434,6 +435,7 @@ impl Journal {
             match marker_options.open(&marker) {
                 Ok(file) => {
                     file.sync_all().map_err(|_| storage())?;
+                    #[cfg(unix)]
                     File::open(&self.directory)
                         .and_then(|f| f.sync_all())
                         .map_err(|_| storage())?;
@@ -454,6 +456,7 @@ impl Journal {
                 .and_then(|()| temporary.as_file().sync_all())
                 .map_err(|_| storage())?;
             temporary.persist(&path).map_err(|_| storage())?;
+            #[cfg(unix)]
             File::open(&self.directory)
                 .and_then(|f| f.sync_all())
                 .map_err(|_| storage())?;
