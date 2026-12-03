@@ -633,6 +633,7 @@ function EnabledProvidersSection({
       moment a read is answered.
     */
     let attempts = 0;
+    let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const attempt = (): void => {
       attempts += 1;
@@ -640,16 +641,15 @@ function EnabledProvidersSection({
       void controller
         .readMachineProviders(machineId)
         .then((snapshot) => {
-          if (generation.current === mine) setLoaded({ snapshot });
+          if (!cancelled && generation.current === mine) setLoaded({ snapshot });
         })
         .catch((err: unknown) => {
+          if (cancelled || generation.current !== mine) return;
           if (attempts >= RESTART_READ_ATTEMPTS) {
-            if (generation.current === mine) {
-              setLoaded({
-                snapshot: undefined,
-                error: err instanceof Error ? err.message : String(err),
-              });
-            }
+            setLoaded({
+              snapshot: undefined,
+              error: err instanceof Error ? err.message : String(err),
+            });
             return;
           }
           timer = setTimeout(attempt, RESTART_READ_INTERVAL_MS);
@@ -657,6 +657,7 @@ function EnabledProvidersSection({
     };
     timer = setTimeout(attempt, RESTART_READ_INTERVAL_MS);
     return () => {
+      cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
     };
   }, [boot, controller, machineId]);
