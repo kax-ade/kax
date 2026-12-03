@@ -79,7 +79,7 @@ export async function deleteAvatar(
  * relays are different people who may share an id - and because the version is what makes an entry
  * safe to keep forever.
  */
-const cache = new Map<string, Promise<string>>();
+const cache = new Map<string, Promise<string | undefined>>();
 
 function cacheKey(base: string, userId: string, version: string): string {
   return `${avatarBase(base)}|${userId}|${version}`;
@@ -170,14 +170,12 @@ export async function fetchAvatarBlobUrl(
   // deferred to whenever the old promise settles.
   dropAvatars(cacheKey(base, userId, ""));
 
-  const pending = loadBlobUrl(base, token, userId, version, fetchImpl);
-  cache.set(key, pending);
-  try {
-    return await pending;
-  } catch {
-    cache.delete(key);
+  const pending: Promise<string | undefined> = loadBlobUrl(base, token, userId, version, fetchImpl).catch(() => {
+    if (cache.get(key) === pending) cache.delete(key);
     return undefined;
-  }
+  });
+  cache.set(key, pending);
+  return pending;
 }
 
 /**
@@ -206,12 +204,16 @@ function dropAvatars(prefix: string): void {
     cache.delete(key);
     // Revoked once it settles rather than immediately: a fetch still in flight has no URL to revoke
     // yet, and revoking one an `<img>` is mid-load on would blank it.
-    void pending.then((url) => URL.revokeObjectURL(url), () => {});
+    revokeOnceLoaded(pending);
   }
+}
+
+function revokeOnceLoaded(pending: Promise<string | undefined>): void {
+  void pending.then((url) => { if (url !== undefined) URL.revokeObjectURL(url); });
 }
 
 /** Test seam: drop every cached picture, so one case cannot serve another's blob URL. */
 export function clearAvatarCache(): void {
-  for (const pending of cache.values()) void pending.then((url) => URL.revokeObjectURL(url), () => {});
+  for (const pending of cache.values()) revokeOnceLoaded(pending);
   cache.clear();
 }

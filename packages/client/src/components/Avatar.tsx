@@ -83,23 +83,22 @@ function useAvatarUrl(userId: string, version: string | undefined, fetchImpl?: t
   const server = useSessionState((s) => selectActiveServer(s));
   const token = useSessionState((s) => s.contexts.get(s.active.contextId)?.identity?.accessToken);
   const relayUrl = server?.relayUrl;
-  const [url, setUrl] = useState<string>();
+  const contextId = server?.serverId;
+  const key = version === undefined || relayUrl === undefined || token === undefined
+    ? undefined
+    : JSON.stringify([contextId, relayUrl, userId, version]);
+  const [image, setImage] = useState<{ key: string; url: string }>();
 
   useEffect(() => {
-    // Cleared rather than left in place when the inputs go away: keeping the last URL would show a
-    // stale face for the person whose row this element was recycled into.
-    if (version === undefined || relayUrl === undefined || token === undefined) {
-      setUrl(undefined);
-      return undefined;
-    }
+    if (key === undefined || version === undefined || relayUrl === undefined || token === undefined) return;
     let cancelled = false;
     void fetchAvatarBlobUrl(relayUrl, token, userId, version, fetchImpl).then((next) => {
-      if (!cancelled) setUrl(next);
+      if (!cancelled) setImage(next === undefined ? undefined : { key, url: next });
     });
     return () => { cancelled = true; };
-  }, [userId, version, relayUrl, token, fetchImpl]);
+  }, [key, userId, version, relayUrl, token, fetchImpl]);
 
-  return url;
+  return image?.key === key ? image?.url : undefined;
 }
 
 export function Avatar({
