@@ -1079,14 +1079,44 @@ mod tests {
 
     #[test]
     fn a_managed_host_script_is_readable_without_granting_its_state_directory() {
-        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
+        const CHILD: &str = "CADRE_MANAGED_HOST_TEST_CHILD";
+        const CHECKED: &str = "managed host policy assertions completed";
+        let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        if std::env::var_os(CHILD).is_none() {
+            let fixture = tempfile::tempdir().unwrap();
+            let home = fixture.path().join("home");
+            std::fs::create_dir_all(home.join(".cadre")).unwrap();
+            // Exercise canonicalization without changing the test runner's shared environment.
+            let output = cadre_process::command(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "claude_host::adapter::tests::a_managed_host_script_is_readable_without_granting_its_state_directory",
+                    "--nocapture",
+                ])
+                .env(home_var, home.join("..").join("home"))
+                .env_remove("CADRE_CONFIG_DIR")
+                .env(CHILD, "1")
+                .output()
+                .expect("managed host policy test subprocess");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains(CHECKED),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let home = std::env::var_os(home_var).unwrap();
         let state = PathBuf::from(home).join(".cadre");
         let host = state.join("managed/claude-host/host.mjs");
         let adapter = ClaudeHostAdapter::new(&host, Arc::new(|| Err("unused".into())));
         let policy = adapter.sandbox_policy(&SpawnOptions::new("."));
+        let state = state.canonicalize().expect("state fixture");
+        let matches_state = |path: &PathBuf| path.canonicalize().is_ok_and(|path| path == state);
         assert!(policy.allow_read.contains(&host));
-        assert!(!policy.allow_read.contains(&state));
-        assert!(policy.deny_read.contains(&state));
+        assert!(!policy.allow_read.iter().any(matches_state));
+        assert!(policy.deny_read.iter().any(matches_state));
+        println!("{CHECKED}");
     }
 
     #[cfg(unix)]
