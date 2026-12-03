@@ -1,19 +1,24 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { ToolboxExecutionActions } from './toolboxExecutionBridge.js';
+import { TRIPO_AUTHORIZE, TRIPO_COIN_CONFIRM, TRIPO_COIN_REVIEW, TRIPO_REVIEW } from './tripoBridge.js';
 import type { ToolboxExecution, ToolboxExecutionRepository } from './toolboxExecutions.js';
 import type { GameCatalogueSupport } from './bundled/api.js';
 import type { PluginMachineBridgeIdentity } from '../workbench/pluginBridge.js';
 const { call, download, confirm } = vi.hoisted(() => ({ call: vi.fn(), download: vi.fn(), confirm: vi.fn() }));
 vi.mock('./hostRuntime.js', () => ({ requirePluginHostRuntime: () => ({ call, download, canWrite: () => true }) }));
-vi.mock('./pluginConfirm.js', () => ({ confirmPluginAction: confirm }));
+vi.mock('./pluginConfirm.js', async original => ({
+    ...await original<typeof import('./pluginConfirm.js')>(),
+    confirmPluginAction: confirm,
+}));
 const id = '11111111-1111-4111-8111-111111111111', job = '22222222-2222-4222-8222-222222222222';
 const identity: PluginMachineBridgeIdentity = { pluginId: 'cadre.game-design', contributionId: 'cadre.game-design.toolbox', instanceId: 'toolbox', machineId: 'machine', workspacePath: '/game', sessionId: 'chat', contextId: 'local' };
 const custody = { game: '', workspace: '/game', workspaceIdentity: { dev: '1', ino: '2' }, gameIdentity: { dev: '1', ino: '2' }, manifestSha256: 'a'.repeat(64) };
 const signal = new AbortController().signal;
 const scope = { game: '', expectedGameId: 'garden' };
 function fixture() {
-    let current = true, bound = 'owner';
+    let current = true, bound = 'owner', tripoReady = false;
+    let tripoDispatchId: string, coinReview: Record<string, unknown>;
     const request = { id, operation: 'image-generate', prompt: 'A gardener', input: '', inputVersion: null, placement: 'reference', thingId: '', parameters: {} };
     const rows: ToolboxExecution[] = [];
     const repository: ToolboxExecutionRepository = { list: vi.fn(async (key) => structuredClone(rows.filter(r => r.key === key))), begin: vi.fn(async (receipt) => { if (rows.some(r => r.key === receipt.key && r.requestId === receipt.requestId))
@@ -41,6 +46,23 @@ function fixture() {
         }
         else if (method === 'nativeImages.get')
             value = { id: job, status: 'completed', result: { bytes: 3, sha256: 'a'.repeat(64) } };
+        else if (method === 'readiness' && who.pluginId === 'cadre.tripo')
+            value = { ready: tripoReady, connected: tripoReady, accountId: 'tripo-account' };
+        else if (method === TRIPO_REVIEW) {
+            tripoDispatchId = params.id;
+            value = { token: 'a'.repeat(32), prompt: request.prompt.trim(), faces: params.faces, public: true,
+                root: '/game', sessionId: 'chat', account: { accountId: 'tripo-account', email: 'owner@example.test' } };
+        }
+        else if (method === TRIPO_AUTHORIZE)
+            value = { id: tripoDispatchId, accountId: 'tripo-account' };
+        else if (method === TRIPO_COIN_REVIEW) {
+            coinReview = params;
+            value = { ...params, token: 'b'.repeat(32), tripoAccountId: 'tripo-account', zeroAccountId: 'account', server: 'local' };
+        }
+        else if (method === TRIPO_COIN_CONFIRM) {
+            expect(coinReview).toMatchObject({ request: { operation: 'tripo.text', expectedCoinCost: 10, expectedToolboxCustody: custody } });
+            value = { tripoException: job };
+        }
         else if (method === 'readiness')
             value = { ready: true, model: 'image', providerRevision: 'revision' };
         else if (method === 'estimate')
@@ -61,6 +83,10 @@ function fixture() {
             value = { cost: 10, server: 'local', accountId: 'account', coins: 100 };
         else if (method === 'generation.allowance')
             value = { server: 'local', accountId: 'account', authorizationCurrent: true, allowance: { active: true, remaining: 30 } };
+        else if (method === 'generation.submit' && who.pluginId === 'cadre.tripo') {
+            expect(rows[0]).toMatchObject({ id: params.id, route: 'tripo', phase: 'dispatching' });
+            value = { id: params.id, accountId: 'tripo-account', status: 'working' };
+        }
         else if (method === 'generation.submit') {
             expect(rows).toHaveLength(1);
             value = { request: { jobId: 'genjob_actual', status: 'queued' }, job: { assets: [] } };
@@ -71,10 +97,121 @@ function fixture() {
             throw new Error(`Unexpected method ${method}`);
         return { ok: true, value };
     });
-    return { actions, request, rows, repository, seen, support, set current(value: boolean) { current = value; }, set bound(value: string) { bound = value; } };
+    return { actions, request, rows, repository, seen, support, set current(value: boolean) { current = value; },
+        set bound(value: string) { bound = value; }, set tripoReady(value: boolean) { tripoReady = value; } };
 }
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); confirm.mockResolvedValue(true); });
 afterEach(() => { vi.clearAllMocks(); vi.unstubAllGlobals(); });
+it('automatically reviews and sends a text model through the ready Tripo account', async () => {
+    const f = fixture();
+    f.tripoReady = true;
+    f.request.operation = 'tripo.text';
+    f.request.prompt = '\u0085A gardener\u0085';
+    f.request.parameters = { faces: 10000 };
+    const impl = call.getMockImplementation()!;
+    call.mockImplementation(async (who, method, params) => {
+        const answer = await impl(who, method, params);
+        if (method === TRIPO_REVIEW) answer.value.prompt = 'A gardener';
+        return answer;
+    });
+    await expect(f.actions.start({ ...scope, id, route: 'auto' }, identity, signal))
+        .resolves.toMatchObject({ route: 'tripo', accountId: 'tripo-account', phase: 'tracked', status: 'working' });
+    expect(confirm.mock.calls[0]?.[0].params.text).toContain('PUBLIC');
+    expect(f.seen).not.toContain('view.open');
+});
+
+it.each([
+    { account: { accountId: '', email: 'owner@example.test' } },
+    { account: { email: 'owner@example.test' } },
+    { token: '' },
+    { prompt: 'Different prompt' },
+    { faces: 9000 },
+    { sessionId: 'other-chat' },
+    { root: '/other-workspace' },
+])('rejects a mismatched Tripo review before presenting consent (%j)', async review => {
+    const f = fixture(), impl = call.getMockImplementation()!;
+    f.request.operation = 'tripo.text';
+    call.mockImplementation(async (who, method, params) => {
+        const answer = await impl(who, method, params);
+        return method === TRIPO_REVIEW ? { ...answer, value: { ...answer.value, ...review } } : answer;
+    });
+    await expect(f.actions.start({ ...scope, id, route: 'tripo' }, identity, signal)).rejects.toThrow('Invalid native Tripo review');
+    expect(confirm).not.toHaveBeenCalled();
+    expect(f.rows).toEqual([]);
+    expect(f.seen).not.toContain(TRIPO_AUTHORIZE);
+});
+
+it.each(['expiry', 'account', 'job'])('keeps the draft reusable when Tripo approval fails (%s)', async failure => {
+    const f = fixture(), impl = call.getMockImplementation()!;
+    f.request.operation = 'tripo.text';
+    call.mockImplementation(async (who, method, params) => {
+        const answer = await impl(who, method, params);
+        if (method !== TRIPO_AUTHORIZE) return answer;
+        if (failure === 'expiry') return { ok: false, error: { message: 'Tripo approval expired' } };
+        const field = failure === 'account' ? 'accountId' : 'id';
+        return { ...answer, value: { ...answer.value, [field]: 'different' } };
+    });
+    await expect(f.actions.start({ ...scope, id, route: 'tripo' }, identity, signal)).rejects.toThrow(/Tripo approval/);
+    expect(f.rows).toEqual([]);
+    expect(f.seen).not.toContain('generation.submit');
+    call.mockImplementation(impl);
+    await expect(f.actions.start({ ...scope, id, route: 'tripo' }, identity, signal)).resolves.toMatchObject({ route: 'tripo', phase: 'tracked' });
+});
+
+it.each([
+    { input: 'source.png' },
+    { inputAssetId: 'genasset_example' },
+    { references: [{ inputAssetId: 'genasset_example' }] },
+    { parameters: { other: true } },
+    { parameters: { keepPrivate: 'true' } },
+    { parameters: { faces: 10 } },
+])('offers the reviewed coin route when automatic Tripo cannot use the saved inputs (%j)', async fields => {
+    const f = fixture();
+    f.tripoReady = true;
+    Object.assign(f.request, { operation: 'tripo.text', ...fields });
+    await expect(f.actions.start({ ...scope, id, route: 'tripo' }, identity, signal)).rejects.toThrow('supported text-model options');
+    await expect(f.actions.start({ ...scope, id, route: 'auto' }, identity, signal))
+        .resolves.toMatchObject({ route: 'gear-zero', phase: 'tracked', tripoException: job });
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(confirm.mock.calls[1]?.[0].params.text).toContain('inputs or options that Tripo Membership does not support');
+    expect(f.seen).not.toContain(TRIPO_REVIEW);
+});
+
+it.each(['source', 'custody', 'price', 'account'])('rechecks %s after the coin-route exception confirmation', async changed => {
+    const f = fixture(), impl = call.getMockImplementation()!;
+    f.tripoReady = true;
+    f.request.operation = 'tripo.text';
+    confirm.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+        if (changed === 'source') f.request.prompt = 'Changed draft';
+        call.mockImplementation(async (who, method, params) => {
+            if (changed === 'custody' && method === 'toolbox.request')
+                return { ok: true, value: { gameId: 'garden', root: '/game', custody: { ...custody, manifestSha256: 'b'.repeat(64) }, request: f.request } };
+            if (method === 'generation.capabilities' && ['price', 'account'].includes(changed))
+                return { ok: true, value: { cost: changed === 'price' ? 11 : 10, server: 'local', accountId: changed === 'account' ? 'different' : 'account', coins: 100 } };
+            return impl(who, method, params);
+        });
+        return true;
+    });
+    await expect(f.actions.start({ ...scope, id, route: 'gear-zero' }, identity, signal)).rejects.toThrow('changed');
+    expect(f.rows).toEqual([]);
+    expect(f.seen).not.toContain('generation.submit');
+});
+
+it('requires the exact Gear Zero exception and leaves a declined request reusable', async () => {
+    const f = fixture();
+    f.tripoReady = true;
+    f.request.operation = 'tripo.text';
+    confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(f.actions.start({ ...scope, id, route: 'gear-zero' }, identity, signal))
+        .resolves.toEqual({ cancelled: true });
+    expect(f.rows).toEqual([]);
+    expect(f.seen).not.toContain('generation.submit');
+    await expect(f.actions.start({ ...scope, id, route: 'gear-zero' }, identity, signal))
+        .resolves.toMatchObject({ route: 'gear-zero', tripoException: job, phase: 'tracked' });
+    const submissions = call.mock.calls.filter(([, method]) => method === 'generation.submit');
+    expect(submissions).toHaveLength(1);
+    expect(submissions[0]?.[2]).toMatchObject({ tripoException: job, expectedCoinCost: 10 });
+});
 it('persists intent before native dispatch, tracks real callbacks and refuses duplicate admitted requests', async () => {
     const f = fixture();
     const result = await f.actions.start({ ...scope, id, route: 'native', jobId: 'forged', status: 'completed' }, identity, signal);

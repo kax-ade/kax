@@ -1,5 +1,5 @@
 /** Host-owned dispatch receipts. Provider status is always read from its real service. */
-export type ToolboxRoute = 'api' | 'native' | 'gear-zero';
+export type ToolboxRoute = 'api' | 'native' | 'gear-zero' | 'tripo';
 export type ToolboxExecution = {
     id: string;
     key: string;
@@ -17,6 +17,7 @@ export type ToolboxExecution = {
     server?: string;
     accountId?: string;
     funding?: { automaticId?: string; messageId?: string; originalFinite?: true };
+    tripoException?: string;
     error?: string;
     copies?: {
         source: string;
@@ -37,9 +38,9 @@ function validFunding(value: unknown): boolean {
     return key === 'originalFinite' ? id === true : ['automaticId', 'messageId'].includes(key) && typeof id === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id);
 }
 function valid(row: ToolboxExecution): void {
-    if (!row || typeof row.key !== 'string' || row.key.length > 16000 || !['api', 'native', 'gear-zero'].includes(row.route) || !['dispatching', 'tracked', 'uncertain'].includes(row.phase) || !Number.isSafeInteger(row.createdAt)
+    if (!row || typeof row.key !== 'string' || row.key.length > 16000 || !['api', 'native', 'gear-zero', 'tripo'].includes(row.route) || !['dispatching', 'tracked', 'uncertain'].includes(row.phase) || !Number.isSafeInteger(row.createdAt)
         || ![row.id, row.requestId, row.fingerprint, row.operation, row.status].every(s => typeof s === 'string' && s.length > 0 && s.length <= 256)
-        || [row.projectId, row.jobId, row.resultVersionId, row.server, row.accountId, row.error].some(s => s !== undefined && (typeof s !== 'string' || s.length > 512)) || row.copies !== undefined && (!Array.isArray(row.copies) || row.copies.length > 16 || row.copies.some(c => !c || ![c.source, c.path].every(s => typeof s === 'string' && s.length > 0 && s.length <= 512) || c.snapshotId !== undefined && !/^[a-f0-9-]{36}$/.test(c.snapshotId)))
+        || [row.projectId, row.jobId, row.resultVersionId, row.server, row.accountId, row.tripoException, row.error].some(s => s !== undefined && (typeof s !== 'string' || s.length > 512)) || row.copies !== undefined && (!Array.isArray(row.copies) || row.copies.length > 16 || row.copies.some(c => !c || ![c.source, c.path].every(s => typeof s === 'string' && s.length > 0 && s.length <= 512) || c.snapshotId !== undefined && !/^[a-f0-9-]{36}$/.test(c.snapshotId)))
         || row.funding !== undefined && !validFunding(row.funding)
         || row.assets !== undefined && (!Array.isArray(row.assets) || row.assets.length > 16 || row.assets.some(id => !/^genasset_[A-Za-z0-9_-]{1,119}$/.test(id))))
         throw new Error('Toolbox execution storage is invalid. Retained provider jobs were preserved.');
