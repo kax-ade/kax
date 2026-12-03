@@ -44,6 +44,7 @@ tokio = { workspace = true }
 # is what parses `golden-vectors.ts`; it is a dev-dependency here because production code must
 # not carry the fixture.
 cadre-crypto = { path = "../cadre-crypto", features = ["vectors"] }
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 
 [[bin]]
