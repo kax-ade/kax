@@ -50,7 +50,7 @@ test("provider details precede choices, preserve row sizes and keep install acti
   await expect(methods.locator('[data-configuration-choice="auto"]')).toContainText("0.147.0");
   await expect(methods.locator('[data-configuration-choice="auto"]')).toContainText("/usr/local/bin/codex");
   await expect(provider.getByRole("button", { name: "Update Codex", exact: true })).toBeVisible();
-  await expect(provider.getByText(/older than the recommended 0.164.0/)).toBeVisible();
+  await expect(provider.getByText("older than the recommended 0.173.0")).toBeVisible();
   const details = provider.getByTestId("provider-executable-status");
   const positionBefore = await details.evaluate((node) => node.getBoundingClientRect().top - node.closest('[data-testid="provider-settings"]')!.getBoundingClientRect().top);
   await expect(provider.getByLabel("path to the Codex executable")).toHaveCount(0);
