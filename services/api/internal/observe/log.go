@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// Settings is the observability configuration both binaries read from the environment.
+// Settings is the observability configuration the services read from the environment.
 type Settings struct {
 	// Level is the minimum level logged. CADRE_LOG_LEVEL: debug, info (default), warn, error.
 	Level slog.Level
