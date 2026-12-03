@@ -60,7 +60,10 @@ describe("RelayTransportClient", () => {
 
   const fetchImpl = vi.fn(async (url: string) => {
     if (url.endsWith("/auth/challenge")) return { ok: true, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
-    if (url.endsWith("/auth/verify")) return { ok: true, json: async () => ({ token: "tok", principal: { kind: "user", id: "u-1" } }) };
+    if (url.endsWith("/auth/verify")) {
+      const expires = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 300 }));
+      return { ok: true, json: async () => ({ token: `header.${expires}.signature`, principal: { kind: "user", id: "u-1" } }) };
+    }
     if (url.endsWith(`/machines/${MACHINE_ID}/keys`)) {
       keysFetches += 1;
       // `keysStatus` is what the relay answers with; the default 200 leaves every other test alone.
@@ -226,6 +229,38 @@ describe("RelayTransportClient", () => {
     credentials.invalidate(first);
     expect(await credentials.get()).toBe(replacement);
     expect(mint).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(["jwt", "opaque"])("uses current shared credentials for grants after a %s credential dial", async (format) => {
+    const expires = btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 300 }));
+    const first = format === "jwt" ? `header.${expires}.first` : "opaque-first";
+    const replacement = format === "jwt" ? `header.${expires}.replacement` : "opaque-replacement";
+    const mint = vi.fn().mockResolvedValueOnce(first).mockResolvedValue(replacement);
+    const credentials = new RelayCredentials(mint);
+    const grantTokens: (string | null)[] = [];
+    relay.on("connection", (socket) => {
+      socket.on("room", (_, ack) => {
+        credentials.invalidate(first);
+        ack({ ok: true });
+      });
+    });
+    client = new RelayTransportClient({
+      relayUrl: `http://127.0.0.1:${port}`,
+      machineId: MACHINE_ID,
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      credentials,
+      fetchImpl: async (url, init) => {
+        if (!String(url).endsWith("/keys")) return new Response(null, { status: 404 });
+        grantTokens.push(new Headers(init?.headers).get("authorization"));
+        return Response.json(grants);
+      },
+    });
+
+    await client.connect();
+
+    expect(serverSockets[0]?.token).toBe(first);
+    expect(grantTokens).toEqual([`Bearer ${replacement}`]);
+    expect(mint).toHaveBeenCalledTimes(format === "jwt" ? 2 : 3);
   });
 
   it("serves the first command over the relay while ICE is stalled, and ignores ICE after close", async () => {

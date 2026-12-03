@@ -328,7 +328,6 @@ export class RelayCredentials {
 
 export class RelayTransportClient implements SessionTransport {
   private socket?: RelaySocket;
-  private token = "";
   private readonly credentials: RelayCredentials;
   /**
    * What `GET /machines/{id}/relay-key` last said (issue #980), from the **newest** grant fetch only:
@@ -476,25 +475,23 @@ export class RelayTransportClient implements SessionTransport {
 
   async connect(): Promise<void> {
     const { relayUrl, machineId } = this.options;
-    this.token = await this.credentials.get();
+    let minted: string | undefined = await this.credentials.get();
     if (this.dataPathClosed) throw new Error("connection closed during relay authentication");
     // The token just minted is spent on the first attempt rather than thrown away: authenticating
     // twice in a row to open one connection is two extra round trips on every client start.
-    let minted: string | undefined = this.token;
     const getToken = async (): Promise<string> => {
       if (minted !== undefined) {
         const token = minted;
         minted = undefined;
         return token;
       }
-      this.token = await this.credentials.get();
-      return this.token;
+      return this.credentials.get();
     };
 
     const factory = this.options.socketFactory
       ?? ((url, token) => createRelayWsSocket({
         relayUrl: url, getToken: token,
-        onUnauthorized: (rejected) => this.rejectCredential(rejected),
+        onUnauthorized: (rejected) => this.credentials.invalidate(rejected),
         ...(this.options.log ? { log: this.options.log } : {}),
       }));
     const socket = factory(relayUrl, getToken);
@@ -1118,17 +1115,17 @@ export class RelayTransportClient implements SessionTransport {
       const readIce = (token: string) => fetchImpl(`${this.options.relayUrl}/ice-servers`, {
         headers: { authorization: `Bearer ${token}` },
       });
-      const token = await this.tokenForRest();
+      const token = await this.credentials.get();
       if (!isCurrent()) return;
       let res = await readIce(token);
       // This route admits any verified principal. Unlike /keys, a 401 here cannot be a machine
       // permission denial, so re-authenticating once is meaningful.
       if (res.status === 401 && isCurrent()) {
-        this.rejectCredential(token);
-        const replacement = await this.tokenForRest();
+        this.credentials.invalidate(token);
+        const replacement = await this.credentials.get();
         if (!isCurrent()) return;
         res = await readIce(replacement);
-        if (res.status === 401 && isCurrent()) this.rejectCredential(replacement);
+        if (res.status === 401 && isCurrent()) this.credentials.invalidate(replacement);
       }
       if (res.ok) iceServers = ((await res.json()) as IceServersResponse).iceServers;
     } catch { /* no ICE servers: host candidates only (LAN/loopback still works) */ }
@@ -1369,7 +1366,7 @@ export class RelayTransportClient implements SessionTransport {
     const fetchImpl = this.options.fetchImpl ?? fetch;
     try {
       const res = await fetchImpl(`${this.options.relayUrl}/machines/${encodeURIComponent(this.options.machineId)}/relay-key`, {
-        headers: { authorization: `Bearer ${await this.tokenForRest()}` },
+        headers: { authorization: `Bearer ${await this.credentials.get()}` },
       });
       if (res.status === 404) return { state: "absent" };
       if (!res.ok) return { state: "unknown" };
@@ -1382,19 +1379,6 @@ export class RelayTransportClient implements SessionTransport {
     } catch {
       return { state: "unknown" };
     }
-  }
-
-  private async tokenForRest(): Promise<string> {
-    const expiresAt = tokenExpiry(this.token);
-    if (!this.token || (expiresAt !== undefined && expiresAt <= Date.now() + TOKEN_REFRESH_MARGIN_MS)) {
-      this.token = await this.credentials.get();
-    }
-    return this.token;
-  }
-
-  private rejectCredential(token: string): void {
-    this.credentials.invalidate(token);
-    if (this.token === token) this.token = "";
   }
 
   /** A grant from a key other than the pinned one: logged every time, announced once per key. */
@@ -1477,7 +1461,7 @@ export class RelayTransportClient implements SessionTransport {
     let res: Awaited<ReturnType<typeof fetchImpl>>;
     try {
       res = await fetchImpl(`${this.options.relayUrl}/machines/${encodeURIComponent(machineId)}/keys`, {
-        headers: { authorization: `Bearer ${await this.tokenForRest()}` },
+        headers: { authorization: `Bearer ${await this.credentials.get()}` },
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
