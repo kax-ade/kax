@@ -62,6 +62,11 @@ Choose **OAuth / setup token login** to use the vendor CLI's existing login, or 
 API key** to use credentials saved in CADRE's configuration on that machine. Stored keys are
 never sent back to clients. The connection settings also keep the endpoint's model list.
 
+The Gemini provider runs through Antigravity CLI. Its saved base URL applies when Antigravity is
+already using Gemini API-key authentication. CADRE passes the saved URL and key to `agy acp`.
+Antigravity keeps its selected authentication method, so a session using Google sign-in can still
+contact Google's service.
+
 In a chat, selecting another connection of the same base provider restarts the agent and resumes
 the same conversation. Switching to a different base provider still opens a fork.
 

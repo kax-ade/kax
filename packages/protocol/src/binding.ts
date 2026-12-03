@@ -2054,13 +2054,8 @@ function sortKeys(value: unknown): unknown {
  * Codex reads `OPENAI_BASE_URL` — so `endpoint` is a first-class binding field that materialises
  * into `env` at spawn time rather than something callers are expected to spell per vendor.
  *
- * **`gemini`'s variable is the weakest of the three, and it is named here with that caveat.**
- * `GOOGLE_GEMINI_BASE_URL` is read by the `@google/genai` SDK that Gemini CLI embeds rather than
- * by the CLI itself, and it is honoured only under API-key auth — a cached OAuth session makes the
- * CLI reach Google's own endpoint regardless. So setting a `gemini` endpoint is best-effort: CADRE
- * puts the variable in the child's environment and cannot verify that the child obeyed it. Named
- * anyway rather than dropped, because dropping it silently would be the worse failure — a binding
- * that records an endpoint nothing was ever asked to use.
+ * Antigravity CLI 1.5.22 uses `GOOGLE_GEMINI_BASE_URL` with its Gemini API-key auth method.
+ * Supplying the URL and `GEMINI_API_KEY` does not change Antigravity's selected auth method.
  */
 export function endpointEnv(vendor: Vendor, endpoint: string): Record<string, string> {
   // The variable is the provider descriptor's `endpointEnv` (`providers.ts`).
