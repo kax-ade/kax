@@ -457,14 +457,14 @@ async fn add_worktree_creates_a_task_stream_then_a_client_then_syncs() {
             project_path: ws(),
             git_ref: "//depot/task/foo".to_string(),
             base: Some("//depot/dev".to_string()),
-            dest: PathBuf::from("/tmp/wt"),
+            dest: PathBuf::from("/tmp/team workspace"),
             config: None,
         })
         .await
         .expect("addWorktree");
 
     assert_eq!(worktree.git_ref, "//depot/task/foo");
-    assert_eq!(worktree.path, PathBuf::from("/tmp/wt"));
+    assert_eq!(worktree.path, PathBuf::from("/tmp/team workspace"));
     assert_eq!(
         runner.argv(),
         vec![
@@ -485,9 +485,25 @@ async fn add_worktree_creates_a_task_stream_then_a_client_then_syncs() {
     let spec = runner
         .input_for(&["client", "-i"])
         .expect("the spec is piped in");
-    assert!(spec.contains("Root: /tmp/wt"), "{spec:?}");
+    assert!(spec.contains("Root: /tmp/team workspace\n"), "{spec:?}");
     assert!(spec.contains("Client: cadre-depot-task-foo"), "{spec:?}");
     assert!(spec.contains("Stream: //depot/task/foo"), "{spec:?}");
+}
+
+#[tokio::test]
+async fn add_worktree_rejects_a_non_perforce_stream_without_running_p4() {
+    let runner = ScriptedP4::new(|_, _| panic!("invalid stream reached p4"));
+    let result = provider(&runner)
+        .add_worktree(&CreateWorktreeParams {
+            project_path: ws(),
+            git_ref: "feature/ordinary".to_string(),
+            base: None,
+            dest: PathBuf::from("/tmp/wt"),
+            config: None,
+        })
+        .await;
+    assert!(result.is_err());
+    assert!(runner.argv().is_empty());
 }
 
 #[tokio::test]
