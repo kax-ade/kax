@@ -1930,7 +1930,7 @@ function AuthGroup({
         className="gap-1"
       >
         {offered.map((candidate) => {
-          const keys = MODE_KEYS[candidate];
+          const keys = Object.hasOwn(MODE_KEYS, candidate) ? MODE_KEYS[candidate] : undefined;
           const name =
             keys === undefined ? t("machine.providers.auth.modeUnknown", { mode: candidate }) : t(keys.label);
           /*
@@ -2500,7 +2500,7 @@ function ProviderReferenceCard({ vendor, provider }: { vendor: Vendor; provider:
     <>
       <dl className="flex flex-col gap-0.5 text-xs">
         {reference.entries.map((entry) => {
-          const key = REFERENCE_KEYS[entry.key];
+          const key = Object.hasOwn(REFERENCE_KEYS, entry.key) ? REFERENCE_KEYS[entry.key] : undefined;
           // An unrecognised key is shown verbatim rather than dropped: a newer daemon may report
           // one, and hiding it would lose a fact this page exists to show.
           return <AuthFact key={entry.key} term={key === undefined ? entry.key : t(key)} value={entry.value} />;

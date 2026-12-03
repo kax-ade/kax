@@ -16,8 +16,7 @@ import { storeZip, type ZipEntry } from "../lib/zip.js";
 /** Where an asset of this type goes, and its extension: the four ATIF image types under `images/`. */
 function placeOf(mediaType: string): { dir: string; ext: string } {
   const images: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
-  const image = images[mediaType];
-  if (image !== undefined) return { dir: "images", ext: image };
+  if (Object.hasOwn(images, mediaType)) return { dir: "images", ext: images[mediaType]! };
   const files: Record<string, string> = {
     "application/pdf": "pdf",
     "text/plain": "txt",
@@ -27,7 +26,7 @@ function placeOf(mediaType: string): { dir: string; ext: string } {
     "image/bmp": "bmp",
     "image/svg+xml": "svg",
   };
-  return { dir: "files", ext: files[mediaType] ?? "bin" };
+  return { dir: "files", ext: Object.hasOwn(files, mediaType) ? files[mediaType]! : "bin" };
 }
 
 /** The files of the bundle: `trajectory.json` first, then each blob. */

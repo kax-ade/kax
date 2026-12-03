@@ -44,6 +44,13 @@ describe("the ATIF bundle export", () => {
     }
   });
 
+  it("stores an unrecognized media type as an opaque file", () => {
+    const sha = "b".repeat(64);
+    const doc = { extra: { cadre: { assets: { [sha]: { mediaType: "toString", data: "AA==" } } } } };
+    expect(atifBundleEntries(JSON.stringify(doc)).map(({ path }) => path))
+      .toEqual(["trajectory.json", `files/${sha}.bin`]);
+  });
+
   it("writes one file per path when a subagent stores the same bytes under another type", () => {
     // The same bytes, an opaque file in the parent and a PNG in its subagent: two paths, both
     // written, and each trajectory's `assetFiles` naming its own.
