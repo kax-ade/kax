@@ -55,23 +55,6 @@ An unresolved folder notice can be explicitly dismissed with **Dismiss notice an
 This forgets its recovery notice only; it never deletes, repairs or changes the folder. Copy
 the shown path before dismissing it if you want to inspect the retained files later.
 
-## Game Build
-
-[Game Build](./user-guide.md#game-build-flows-skills-and-recipes) libraries live in this client's
-IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
-switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
-chat startup, not existing sessions; older daemons do not advertise those controls. Snapshots are
-prepared instructions, not an execution engine or a promise that checks have run. Recipes need an
-explicit reported failure. Automatic learning and outcome statistics are disabled.
-Builds reads actual project sessions/children, held turns and selected-chat repository commits.
-G14 coordinated execution/judge/evidence readers and native playable-version handoff remain
-unavailable, so G16 acceptance is partial. Supplemental imported score/result/merge/capture claims
-are always unverified; hashes check bytes, not capture custody. No live worker screens, automatic
-judging, play launch, phone verification or current preview identity is inferred. See the
-[Builds guide](./user-guide.md#builds-board-and-external-reports).
-Changing account, machine or plugin state stops subsequent draft writes. A skill preference or
-project registration already sent while authorized may still finish; it is not rolled back.
-
 ## Game Design
 
 [Game Design](./user-guide.md#game-design-in-project-files) edits game files, rather than syncing separate browser metadata. Local drafts last while the frame remains open; save before closing. A valid game manifest and a relative `NOTES.md` are required. Legacy Ideas references can be read up to 4 MiB. New images are static PNG/JPEG/WebP, up to 512 KiB and 16 million pixels; 24 linked references, 96 retained upload files and 32 MiB retained images are allowed. Files are never deleted automatically; manage retained files outside the editor when full. Language/leaderboard settings are design plans, not translations, published score services or a runtime settings contract.
@@ -79,7 +62,9 @@ project registration already sent while authorized may still finish; it is not r
 The service refuses linked paths, special files and hardlinked write targets, bounds reads, and rechecks fingerprints/file identity before atomic replacement. Portable Node paths cannot prevent a malicious concurrent process swapping directory components during reads/opens/replacements or writing after the final check; this is not a transactional sandbox. Reads are per file, not a cross-file snapshot. A dispatched write can finish after the tab closes. Chapters use unique title and exact body identity: moving unchanged text is allowed, and delete/recreate with identical text is indistinguishable.
 
 A stopped writer can leave `.cadre-design.lock`. An error offers **Recover stopped owner lock**, which only removes a verified stopped local host/PID after rechecking the lock. Unknown, remote or live owners remain for manual inspection; PID reuse safely refuses recovery. Refresh and retry explicitly after recovery.
+
 ## Game Build
+
 [Game Build](./user-guide.md#game-build-flows-skills-and-recipes) libraries live in this client's
 IndexedDB and do not sync across clients. Export a backup before clearing site data. User skill
 switches affect only prompts prepared in this plugin. Packaged skill switches affect future native
@@ -985,19 +970,19 @@ so a busy renderer can still be diagnosed safely. This is host pressure admissio
 memory accounting. Per-view CPU, JavaScript heap and renderer PID containment,
 audio limits and JavaScript instruction quotas remain unimplemented. The telemetry response keeps
 those renderer fields explicitly null because public WKWebView APIs do not provide a stable
-per-view renderer identity; the desktop never guesses a PID or kills a shared process. A busy WebKit renderer
-can consume CPU or memory before a timeout or close takes effect; shared renderer processes
-are never guessed or killed. WebKit permissions, navigation,
+per-view renderer identity. A busy WebKit renderer can consume CPU or memory before a timeout
+or close takes effect. The desktop never guesses a renderer PID or kills a shared process.
+
 The optional input tape records only trusted keyboard and pointer events, capped
-at 256 events and 10 seconds. Replay dispatches synthetic events in order; it
-does not preserve wall-clock timing and is not a deterministic replay, score,
-or trusted-state mechanism. Tapes are local to one attached run and are dropped
-when that run stops or the tab is hidden.
-Requests time out and tear down a stalled surface, but CPU, memory, audio and
-JavaScript instruction quotas are not implemented. WebKit permissions, navigation,
-temporary storage, CSP and the initialization guard are browser boundaries;
-Game Preview is not an OS network sandbox. An engine/browser exploit is outside
-those guarantees. Keep secrets out of any public build folder.
+at 256 events and 10 seconds. Replay dispatches synthetic events in order without
+preserving wall-clock timing. The tape gives no guarantee of determinism, scores
+or game state. Tapes are local to one attached run and are dropped when that run
+stops or the tab is hidden. Full gameplay recording is unavailable.
+
+WebKit permissions, navigation, temporary storage, CSP and the initialization
+guard apply inside the browser. Game Preview has no OS network sandbox. An
+engine or browser exploit is outside these guarantees. Keep secrets out of any
+public build folder.
 
 Spot evidence currently uses local profile custody, not relay-verified identity or
 machine public-key pins. Relay accounts and shared-machine viewers cannot capture
@@ -1015,10 +1000,8 @@ thumbnails, not a video recording or a paused game state. The adaptive cadence
 can leave gaps; the 150-frame / shared 48 MiB cap can evict frames before you
 comment. Contact sheets contain up to eight retained frames, labelled by offsets
 from the selected moment. Cooperative game clocks are untrusted; other games use
-host elapsed time. Actual play recording, event tapes and replay are unavailable.
-Browser scenarios use
-explicit daemon/native doubles; they do not establish real macOS native capture
-or WebKit persistence behavior.
+host elapsed time. Browser scenarios use daemon and native test doubles.
+Verifying native capture and WebKit persistence requires a run on macOS.
 
 Live controls require explicit game integration. Pause and 1×/2×/4× apply to the
 bundled cooperative fixed-step simulation, not arbitrary timers, audio, network,
