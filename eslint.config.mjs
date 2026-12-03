@@ -42,6 +42,7 @@ export default defineConfig(
       'packages/client/android/**',
       // Other sessions' checkouts; `eslint .` from the primary checkout would otherwise lint them.
       '.claude/**',
+      '**/.worktrees/**',
     ],
   },
   {
@@ -57,6 +58,7 @@ export default defineConfig(
       // Browser and Node together: packages mix webview code, Node scripts and tests that run in
       // both, and `no-undef` is off for TypeScript (the compiler owns undefined names there).
       globals: { ...globals.browser, ...globals.node },
+      parserOptions: { tsconfigRootDir: import.meta.dirname },
     },
     rules: {
       // An `any` switches the compiler off for everything it touches, so non-test code takes a
