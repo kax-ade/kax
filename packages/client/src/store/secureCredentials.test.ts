@@ -64,6 +64,19 @@ describe("createSecureCredentialStore", () => {
     expect(await again.load()).toHaveLength(1);
   });
 
+  it("retries the install check after the keychain becomes available", async () => {
+    const kv = fakeKeychain({ "account:old": JSON.stringify({ server: ADA, signedOut: false }) });
+    const { state, marker: m } = marker(false);
+    vi.spyOn(kv, "keys").mockRejectedValueOnce(new Error("keychain locked"));
+    const store = createSecureCredentialStore(kv, m, async () => undefined);
+
+    await expect(store.load()).rejects.toThrow("keychain locked");
+    expect(state.present).toBe(false);
+    await store.upsert(ADA);
+    expect(state.present).toBe(true);
+    expect(await store.load()).toEqual([{ server: ADA, signedOut: false }]);
+  });
+
   it("signs out the way the desktop does: token revoked and dropped, keys kept", async () => {
     const kv = fakeKeychain();
     const revoke = vi.fn(async () => undefined);
