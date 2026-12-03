@@ -11,7 +11,7 @@
  * saying so", so it is decided by a function with tests rather than by a component's judgement.
  */
 
-import { usesWindowsPaths, type PathStyle } from "@cadre/protocol";
+import { normalizePath, usesWindowsPaths, type PathStyle } from "@cadre/protocol";
 import { isUnderRoot, normalize } from "../../fs/sandbox.js";
 import type { FileRef } from "./filePaths.js";
 
@@ -60,9 +60,11 @@ export interface ScopeContext {
 /** Two leading separators: a UNC share, or POSIX's implementation-defined `//`. */
 const UNC = /^[/\\]{2}/u;
 
-/** Absolute already? POSIX root or a drive letter — the two shapes `normalize` preserves. */
+/** A rooted path, with an optional drive letter and one or more separators. */
+const ABSOLUTE_PREFIX = /^([A-Za-z]:)?[/\\]+/u;
+
 function isAbsolute(path: string): boolean {
-  return /^(?:[A-Za-z]:)?[/\\]/u.test(path);
+  return ABSOLUTE_PREFIX.test(path);
 }
 
 /**
@@ -78,30 +80,22 @@ export function resolveFilePath(ref: FileRef, context: ScopeContext): string | u
   return join(ref.path, context.cwd);
 }
 
-/**
- * Join one spelling to one base, or `undefined` when it cannot be done honestly.
- *
- * A `..` that climbs past the base is **refused**, and the check is for a surviving `..` segment
- * rather than for the shape of the result. `normalize` keeps such a climb rather than dropping it —
- * deliberately, so that "an escape" stays distinguishable from "an innocuous path" — but it keeps
- * it *after* the leading slash, so `/work` + `../../../../etc/hosts` normalizes to
- * `/../../../etc/hosts`, which is still absolute-shaped and would otherwise have been handed to the
- * daemon as if it were a resolved path.
- */
+/** Join one spelling to one base and refuse climbs above the filesystem root. */
 function join(raw: string, base: string): string | undefined {
-  if (raw.length === 0) return undefined;
-  // A UNC path (`\\server\share\x`, `//server/share/x`) is refused, not resolved: `normalize`
-  // collapses the leading pair into one separator, and `/server/share/x` is a *different* file - on
-  // Windows, a folder at the root of the current drive. The workbench's `cadre://` provider refuses
-  // UNC for the same reason (`toUriPath`), so such a path could not be opened anyway.
-  if (UNC.test(raw) || (!isAbsolute(raw) && UNC.test(base))) return undefined;
-  const joined = isAbsolute(raw)
-    ? normalize(raw)
-    : base.length === 0
-      ? undefined
-      : normalize(`${base}/${raw}`);
-  if (joined === undefined || !isAbsolute(joined)) return undefined;
-  return joined.split("/").includes("..") ? undefined : joined;
+  const absolute = isAbsolute(raw);
+  // The workbench's cadre:// provider cannot open UNC paths.
+  if (raw.length === 0 || UNC.test(raw) || (!absolute && (base.length === 0 || UNC.test(base)))) {
+    return undefined;
+  }
+  const candidate = absolute ? raw : `${base}/${raw}`;
+  const prefix = ABSOLUTE_PREFIX.exec(candidate);
+  if (prefix === null) return undefined;
+
+  // Relative normalization retains excess parent segments. POSIX style keeps drive-shaped
+  // directory names in the body as ordinary segments.
+  const body = normalizePath(candidate.slice(prefix[0].length), "posix");
+  if (body === ".." || body.startsWith("../")) return undefined;
+  return `${prefix[1] ?? ""}/${body}`;
 }
 
 /**
@@ -121,11 +115,8 @@ function join(raw: string, base: string): string | undefined {
  *    corpus of transcripts;
  * 3. **relative** — against the session cwd, then against each project/worktree root.
  *
- * Two things this deliberately does **not** do. It never returns a candidate whose base is unknown,
- * because a guessed base is what `cadre-fs` refuses and the refusal would read to the reader as a
- * missing file. And a candidate that climbs past its base is dropped *per base* rather than for the
- * whole reference: `../shared/x.ts` from `/work/cadre/src` is `/work/cadre/shared/x.ts` and is a
- * perfectly good answer, while the same reference from `/work/cadre` resolves to nothing at all.
+ * Each relative candidate needs a known base. `../../shared/x.ts` resolves to `/shared/x.ts`
+ * from `/work/cadre`, while the same reference from `/work` climbs above `/` and is skipped.
  *
  * Deduplicated, because the cwd is usually also a root and `fs.stat` should not be asked twice.
  */
