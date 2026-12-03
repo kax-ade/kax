@@ -1568,8 +1568,9 @@ character or Chinese punctuation mark, or `*`, so `**http://127.0.0.1:56885/**�
 `<https://…>` or `[label](https://…)`.
 
 A file path in a reply is underlined once the session's machine confirms the file exists. A
-relative path is looked up first in the chat's working folder, then in the project's folders. Paths
-written right against Chinese text, such as `见games/a.gif里`, are found too. Windows paths work
+relative path is looked up first in the chat's working folder, then in the project's folders. A
+candidate that climbs above the filesystem root is skipped. Paths written right against Chinese
+text, such as `见games/a.gif里`, are found too. Windows paths work
 with either slash (`C:\Users\me\.tools\a.png` or `C:/Users/me/.tools/a.png`), and the backslashes
 are kept, so a folder like `\.tools` stays `.tools`. Click a path to open it: an image opens in a
 Cadre tab, and any other file opens in Cadre's editor.
