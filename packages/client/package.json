@@ -6,9 +6,9 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "predev": "pnpm --filter @cadre/protocol --filter @cadre/transport --filter @cadre/crypto build",
+    "predev": "pnpm --filter @cadre/protocol --filter @cadre/transport --filter @cadre/crypto --filter @cadre/adapter build",
     "dev": "vite",
-    "prescenarios": "pnpm --filter @cadre/protocol --filter @cadre/transport --filter @cadre/crypto build",
+    "prescenarios": "pnpm --filter @cadre/protocol --filter @cadre/transport --filter @cadre/crypto --filter @cadre/adapter build",
     "build": "node scripts/tsc.mjs -b && node scripts/build-plugin-packages.mjs && vite build",
     "build:web": "node scripts/tsc.mjs -b && node scripts/build-plugin-packages.mjs && vite build --mode web",
     "build:mobile": "node scripts/build-mobile.mjs",
@@ -32,6 +32,7 @@
     "@aparajita/capacitor-secure-storage": "^8.0.1",
     "@base-ui/react": "^1.9.0",
     "@cadre/3d-previewer-plugin": "workspace:*",
+    "@cadre/adapter": "workspace:*",
     "@cadre/asset-studio-plugin": "workspace:*",
     "@cadre/assistant-ui-base": "workspace:*",
     "@cadre/core-plugin": "workspace:*",
@@ -126,7 +127,6 @@
     "@cadre/project-coordinator-plugin": "workspace:*"
   },
   "devDependencies": {
-    "@cadre/adapter": "workspace:*",
     "@capacitor/android": "^8.6.2",
     "@capacitor/cli": "^8.6.2",
     "@capacitor/ios": "^8.6.2",
