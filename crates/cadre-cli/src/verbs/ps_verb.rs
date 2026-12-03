@@ -104,9 +104,10 @@ async fn ps(
     let factory_identity = identity.clone();
     let factory_http = http.clone();
     let factory_pins = super::machine_key_pins(&relay_url);
+    let relay_grant_pin = super::relay_trust::RelayGrantPin::load(&relay_url);
     let pool = MultiMachineTransport::new(MultiMachineTransportOptions {
         client_factory: Arc::new(move |machine_id: &str| {
-            RelayTransportClient::new(RelayTransportClientOptions {
+            let options = RelayTransportClientOptions {
                 machine_key_pins: Some(Arc::clone(&factory_pins)),
                 ..RelayTransportClientOptions::new(
                     factory_relay.clone(),
@@ -114,7 +115,11 @@ async fn ps(
                     factory_identity.clone(),
                     factory_http.clone(),
                 )
-            }) as Arc<dyn SessionTransport>
+            };
+            RelayTransportClient::new(super::relay_trust::RelayGrantPin::apply(
+                relay_grant_pin.as_ref(),
+                options,
+            )) as Arc<dyn SessionTransport>
         }),
         client_hello: Some(ClientHello {
             r#type: ClientHello::TYPE.to_string(),

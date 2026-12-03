@@ -111,7 +111,7 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
         Err(message) => return report_error(&message),
     };
 
-    let client = RelayTransportClient::new(RelayTransportClientOptions {
+    let options = RelayTransportClientOptions {
         relay_only: args.relay_only,
         machine_key_pins: Some(super::machine_key_pins(&relay_url)),
         ..RelayTransportClientOptions::new(
@@ -124,7 +124,8 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
             },
             http.clone(),
         )
-    });
+    };
+    let client = RelayTransportClient::new(super::relay_trust::RelayGrantPin::configure(options));
 
     let identity = super::default_identity();
     let result = run_session(RunSessionOptions {

@@ -133,7 +133,7 @@ pub async fn run_spawn(args: &SpawnArgs) -> u8 {
             // The relay recorded on the account, never `--url`: `--url` is the *daemon* socket and
             // a `--machine` spawn does not dial one. `cli.ts:1319` reads `user.relayUrl` for the
             // same reason.
-            RelayTransportClient::new(RelayTransportClientOptions {
+            let options = RelayTransportClientOptions {
                 relay_only: args.relay_only,
                 machine_key_pins: Some(super::machine_key_pins(&user.relay_url)),
                 ..RelayTransportClientOptions::new(
@@ -146,7 +146,9 @@ pub async fn run_spawn(args: &SpawnArgs) -> u8 {
                     },
                     http,
                 )
-            }) as Arc<dyn SessionTransport>
+            };
+            RelayTransportClient::new(super::relay_trust::RelayGrantPin::configure(options))
+                as Arc<dyn SessionTransport>
         }
         None => Arc::new(TransportClient::new(
             args.url.as_deref().unwrap_or(DEFAULT_DAEMON_URL),

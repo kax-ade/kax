@@ -42,6 +42,7 @@ pub mod ps;
 pub mod ps_verb;
 pub mod recovery_key_verb;
 pub mod relay_rest;
+mod relay_trust;
 pub mod run_verb;
 pub mod run_wrapper;
 pub mod session_client;
