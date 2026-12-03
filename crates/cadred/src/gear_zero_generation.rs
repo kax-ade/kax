@@ -989,6 +989,20 @@ impl Router {
                 {
                     return Err(fail("ALLOWANCE_REQUIRED", "Review a finite allowance for this budget and current account login before generating."));
                 }
+                let tripo_gate = match self.0.tripo.as_ref().filter(|_| operation == "tripo.text") {
+                    Some(tripo) => Some(
+                        tripo
+                            .coin_gate(
+                                invocation.call,
+                                invocation.ctx,
+                                params,
+                                invocation.server,
+                                account_id,
+                            )
+                            .await?,
+                    ),
+                    None => None,
+                };
                 let (wallet, price) = self
                     .generation_price(invocation.server, &operation, &body["parameters"])
                     .await?;
@@ -1018,6 +1032,9 @@ impl Router {
                     None
                 };
                 let pending = {
+                    if let Some(gate) = &tripo_gate {
+                        gate.check(invocation.ctx)?;
+                    }
                     let _standing_guard = scope
                         .standing
                         .as_ref()
@@ -1142,6 +1159,9 @@ impl Router {
                     .map(|funding| funding.dispatch_guard());
                 let dispatch = (|| {
                     invocation.check(self, &scope)?;
+                    if let Some(gate) = &tripo_gate {
+                        gate.check(invocation.ctx)?;
+                    }
                     let standing_guard = scope
                         .standing
                         .as_ref()
@@ -1164,6 +1184,9 @@ impl Router {
                                 guard.check()?;
                             }
                             invocation.check_without_manager(self, &scope)?;
+                            if let Some(gate) = &tripo_gate {
+                                gate.check_without_manager(invocation.ctx)?;
+                            }
                             crate::toolbox_custody::check(Path::new(&scope.cwd), params)
                         },
                     )
