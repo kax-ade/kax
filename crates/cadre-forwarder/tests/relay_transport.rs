@@ -49,6 +49,7 @@ use cadre_protocol::generated::{
     BinaryFrameHeader, ClientCommand, DaemonEvent, FrameScope, KeyGrant, RelayFrame, SessionAttach,
     SessionDetach, SessionInput, SessionList,
 };
+use cadre_relay_client::RelayClientOptions;
 use cadre_transport::binary_frame::{from_binary_envelope, BinaryFrame};
 use cadre_transport::host::Subscription;
 use cadre_transport::session_transport::{SessionTransport, TransportCloseInfo, TransportMode};
@@ -330,6 +331,33 @@ async fn a_denied_machine_join_fails_the_connect() {
         .await
         .expect_err("the join is denied");
     assert!(format!("{err}").contains("machine.join denied"), "{err}");
+    harness.relay.wait_hung_up("the denied connection").await;
+}
+
+#[tokio::test]
+async fn a_machine_join_timeout_closes_the_socket_before_a_retry() {
+    let harness = built(|options| {
+        let websocket_url = options.relay_url.replacen("http://", "ws://", 1);
+        let mut relay_client = RelayClientOptions::new(websocket_url);
+        relay_client.ack_timeout = Duration::from_millis(200);
+        options.relay_client = Some(relay_client);
+    })
+    .await;
+    harness.relay.pause_machine_acks(true);
+
+    let err = harness
+        .client
+        .connect()
+        .await
+        .expect_err("the first join times out");
+    assert!(err.to_string().contains("ack timeout"), "{err}");
+    harness.relay.wait_hung_up("the timed-out connection").await;
+
+    harness.relay.pause_machine_acks(false);
+    harness.client.connect().await.expect("the retry connects");
+    harness.client.send(&session_list());
+    harness.wait_for_frames(1).await;
+    harness.client.close().await;
 }
 
 /// "re-joins rooms, re-fetches grants … after a relay drop", minus the data path.
