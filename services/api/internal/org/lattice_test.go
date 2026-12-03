@@ -153,20 +153,15 @@ func TestAnUnrecognisedShareRoleReadsAsViewer(t *testing.T) {
 	assertRoleBothWays(t, f, "u_stranger", RoleScope{MachineID: "m1"}, RoleViewer)
 }
 
-// TestAnExplicitWorkspaceWinsOverTheMachines is layer-2's widening rule.
-//
-// The machine layer injects its own workspace **only when the scope named none**, so a caller
-// asking "what is this user's role on this machine as part of that workspace" gets that question
-// answered rather than a different one.
-func TestAnExplicitWorkspaceWinsOverTheMachines(t *testing.T) {
+func TestAnExplicitWorkspaceMustMatchTheMachine(t *testing.T) {
 	f := newFixture(t, "org_lattice_scope_widening")
 	latticeWorld(t, f)
 	dbtest.SeedWorkspace(t, f.dsn, "w2", "Workspace Two")
 	dbtest.SeedWorkspaceMember(t, f.dsn, "w2", "u_stranger", "admin")
 
-	// m1 is in w1, where u_stranger has nothing. Naming w2 explicitly must not be overwritten by
-	// the machine's own workspace.
-	assertRoleBothWays(t, f, "u_stranger", RoleScope{MachineID: "m1", WorkspaceID: "w2"}, RoleAdmin)
+	assertRoleBothWays(t, f, "u_stranger", RoleScope{MachineID: "m1", WorkspaceID: "w2"}, RoleNone)
+	assertRoleBothWays(t, f, "u_owner", RoleScope{MachineID: "m1", WorkspaceID: "w2"}, RoleNone)
+	assertRoleBothWays(t, f, "u_admin", RoleScope{MachineID: "m1", WorkspaceID: "w1"}, RoleAdmin)
 }
 
 func TestCapabilityPredicates(t *testing.T) {

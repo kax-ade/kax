@@ -148,7 +148,7 @@ func TestBothEffectiveRolesAgreeOverOneDatabase(t *testing.T) {
 		{"a share shadowing the machine owner", "u_owner", RoleScope{MachineID: "m_ownshare"}},
 		{"a share role outside the vocabulary", "u_stranger", RoleScope{MachineID: "m_odd"}},
 		{"a share role that is the empty string", "u_viewer", RoleScope{MachineID: "m_empty"}},
-		{"an explicit workspace beating the machine's own", "u_stranger",
+		{"an explicit workspace differing from the machine's own", "u_stranger",
 			RoleScope{MachineID: "m_ws", WorkspaceID: "w2"}},
 		{"an explicit workspace the caller has nothing in", "u_member",
 			RoleScope{MachineID: "m_ws", WorkspaceID: "w2"}},
