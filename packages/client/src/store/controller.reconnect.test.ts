@@ -177,6 +177,62 @@ function seedTranscript(store: ReturnType<typeof createSessionStore>, sessionId:
 }
 
 describe("controller reconnect", () => {
+  it("settles all pending requests on disposal while keeping writes pending through a connection drop", async () => {
+    const { engine, controller } = setup({ enabled: false });
+    await controller.connect();
+    vi.useFakeTimers();
+    try {
+      const read = controller.readVcsStatus("local", "/work").catch((error: Error) => error.message);
+      const write = vi.fn();
+      void controller.writeMachineName("local", "New name").then(write, write);
+      expect(engine.sent.some((event) => event.type === "machine.name.write")).toBe(true);
+
+      engine.die();
+      await expect(read).resolves.toContain("connection went away");
+      expect(write).not.toHaveBeenCalled();
+
+      controller.dispose?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(write).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("controller disposed") }));
+    } finally {
+      controller.dispose?.();
+      vi.useRealTimers();
+    }
+  });
+
+  it("removes its event and terminal subscriptions when disposed", async () => {
+    const { store, engine, controller } = setup({ enabled: false });
+    await controller.connect();
+    const terminal = vi.fn();
+    const detach = controller.ptyAttach("s-1", terminal);
+    controller.dispose?.();
+
+    engine.fire(listResult("late-session"));
+    engine.fire({ type: "pty.output", sessionId: "s-1", seq: 1, dataB64: "aGk=" });
+    expect(store.getState().sessions.has("late-session")).toBe(false);
+    expect(terminal).not.toHaveBeenCalled();
+    const beforeDetach = engine.sent.length;
+    detach();
+    expect(engine.sent).toHaveLength(beforeDetach);
+  });
+
+  it("refuses stale controller requests before sending them or starting timers", async () => {
+    const { engine, controller } = setup({ enabled: false });
+    await controller.connect();
+    controller.dispose?.();
+    const commands = engine.sent.length;
+    vi.useFakeTimers();
+    try {
+      await expect(controller.readVcsStatus("local", "/work")).rejects.toThrow("controller disposed");
+      await expect(controller.writeMachineName("local", "New name")).rejects.toThrow("controller disposed");
+      await expect(controller.removeDaemonProject("project")).rejects.toThrow("controller disposed");
+      expect(engine.sent).toHaveLength(commands);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports the drop where the dot is drawn from, names the reason, and dials again", async () => {
     const { store, engine, controller, states } = setup();
     await controller.connect();
