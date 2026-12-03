@@ -26,8 +26,8 @@ use serde_json::{json, Value};
 use crate::adapter::{AgentAdapter, AgentError, SpawnOptions, StartedAgent};
 use crate::manager::{ReplyContext, SessionManager};
 use crate::state::{
-    apply_binding, basename, discovered_summary, identity_of, redact_binding, spawned_summary,
-    AnswerItem, Connection, DeferredMirror, LiveConversation, LiveMirror, MirrorFactory, Origin,
+    apply_binding, basename, identity_of, redact_binding, spawned_summary, AnswerItem, Connection,
+    DeferredMirror, LiveConversation, LiveMirror, MirrorFactory, Origin,
 };
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1359,7 +1359,8 @@ impl SessionManager {
                 .insert(session_id.to_string(), Origin::Discovered);
             // `Running`, and unlike the discovery path this one is not a guess: `adopt` is handed
             // a live `StartedAgent`, so something is executing this transcript by construction.
-            let mut summary = discovered_summary(
+            let resolved_repo_root = state.cached_repo_root(cwd);
+            let mut summary = crate::state::discovered_summary_with_repo_root(
                 session_id,
                 machine_id,
                 vendor,
@@ -1368,6 +1369,7 @@ impl SessionManager {
                 None,
                 now,
                 SessionStatus::Running,
+                resolved_repo_root,
             );
             state.apply_session_meta(&mut summary);
             state.register(session_id, summary, started, binding_id, None);
@@ -1456,7 +1458,8 @@ impl SessionManager {
             state
                 .origins
                 .insert(session_id.to_string(), Origin::Discovered);
-            let mut summary = discovered_summary(
+            let resolved_repo_root = state.cached_repo_root(cwd);
+            let mut summary = crate::state::discovered_summary_with_repo_root(
                 session_id,
                 machine_id,
                 vendor,
@@ -1465,6 +1468,7 @@ impl SessionManager {
                 started_at,
                 now,
                 status,
+                resolved_repo_root,
             );
             if let Some(parent) = &parent {
                 // The native id, as the transcript named it. `publishable` resolves it to a session

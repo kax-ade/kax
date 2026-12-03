@@ -183,14 +183,17 @@ export function foldersForEntry(entry: ProjectEntry, machineId: string): Sidebar
   return folders;
 }
 
+const baseCollator = new Intl.Collator(undefined, { sensitivity: "base" });
+const keyCollator = new Intl.Collator();
+
 /** Sessions of this machine whose pin is set, most recently active first. */
 function pinnedFor(input: SidebarTreeInput, sessions: SessionSummary[]): SessionSummary[] {
   const pins = input.pinnedSessions ?? {};
-  return sessions
-    .filter((session) => pins[sessionPinKey(session.machineId, session.sessionId)] === true)
-    .sort((a, b) =>
-      time(lastActivityAt(b, input.transcripts, input.liveEventAt))
-      - time(lastActivityAt(a, input.transcripts, input.liveEventAt)));
+  const pinned = sessions.filter((session) => pins[sessionPinKey(session.machineId, session.sessionId)] === true);
+  if (pinned.length <= 1) return pinned;
+  const atMs = new Map<string, number>();
+  for (const s of pinned) atMs.set(s.sessionId, time(lastActivityAt(s, input.transcripts, input.liveEventAt)));
+  return pinned.sort((a, b) => (atMs.get(b.sessionId) ?? 0) - (atMs.get(a.sessionId) ?? 0));
 }
 
 /**
@@ -210,7 +213,7 @@ function orderGroups(groups: SidebarGroup[], input: SidebarTreeInput, activityOf
     if (pinRank !== 0) return pinRank;
     const byActivity = (activityOf.get(b.key) ?? 0) - (activityOf.get(a.key) ?? 0);
     if (byActivity !== 0) return byActivity;
-    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.key.localeCompare(b.key);
+    return baseCollator.compare(a.name, b.name) || keyCollator.compare(a.key, b.key);
   });
 }
 
@@ -366,6 +369,8 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
      * it has subdirectories somebody has ever `cd`-ed into.
      */
     const rootsByEntry = new Map<string, SidebarFolder[]>();
+    const normalizedRootsByEntry = new Map<string, { root: string; value: SidebarFolder }[]>();
+    const worktreeRootsByEntry = new Map<string, { root: string; value: SidebarFolder }[]>();
     const rootsFor = (entryKey: string): SidebarFolder[] => {
       const held = rootsByEntry.get(entryKey);
       if (held) return held;
@@ -374,30 +379,46 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
       rootsByEntry.set(entryKey, roots);
       return roots;
     };
+    const normalizedRootsFor = (entryKey: string): { root: string; value: SidebarFolder }[] => {
+      const held = normalizedRootsByEntry.get(entryKey);
+      if (held) return held;
+      const out = rootsFor(entryKey)
+        .map((folder) => ({ root: normalizePath(folder.path), value: folder }))
+        .filter((item) => item.root.length > 0);
+      normalizedRootsByEntry.set(entryKey, out);
+      return out;
+    };
     /**
      * Each worktree path of an entry -> the folder it was cut from, for daemons that predate
      * `SessionSummary.repoRoot`: the worktree listing is the only other thing that can place a
      * worktree outside the repository directory.
      */
-    const worktreeRoots = (entryKey: string): { path: string; folder: SidebarFolder }[] => {
+    const normalizedWorktreeRootsFor = (entryKey: string): { root: string; value: SidebarFolder }[] => {
+      const held = worktreeRootsByEntry.get(entryKey);
+      if (held) return held;
       const entry = entries.get(entryKey);
-      const out: { path: string; folder: SidebarFolder }[] = [];
-      for (const held of entry?.checkouts ?? []) {
-        if (held.project.machineId !== machineId) continue;
-        const own = normalizePath(held.checkout?.path ?? held.project.path);
-        const folder = rootsFor(entryKey).find((candidate) => normalizePath(candidate.path) === own);
+      const out: { root: string; value: SidebarFolder }[] = [];
+      const entryRoots = normalizedRootsFor(entryKey);
+      for (const heldCheckout of entry?.checkouts ?? []) {
+        if (heldCheckout.project.machineId !== machineId) continue;
+        const own = normalizePath(heldCheckout.checkout?.path ?? heldCheckout.project.path);
+        const folder = entryRoots.find((candidate) => candidate.root === own)?.value;
         if (folder === undefined) continue;
-        for (const worktree of worktrees.get(held.project.projectId) ?? []) out.push({ path: worktree.path, folder });
+        for (const worktree of worktrees.get(heldCheckout.project.projectId) ?? []) {
+          const root = normalizePath(worktree.path);
+          if (root.length > 0) out.push({ root, value: folder });
+        }
       }
+      worktreeRootsByEntry.set(entryKey, out);
       return out;
     };
-    /** The innermost of `roots` containing `path`, by the boundary rule `projectIdForCwd` uses. */
-    const innermost = <T>(path: string, roots: { path: string; value: T }[]): T | undefined => {
+    /** The innermost of pre-normalized `roots` containing `path`, by the boundary rule `projectIdForCwd` uses. */
+    const innermost = <T>(path: string, roots: { root: string; value: T }[]): T | undefined => {
+      if (roots.length === 0) return undefined;
       const target = normalizePath(path);
       let best: { value: T; length: number } | undefined;
-      for (const { path: rootPath, value } of roots) {
-        const root = normalizePath(rootPath);
-        if (!root || (target !== root && !target.startsWith(`${root}/`))) continue;
+      for (const { root, value } of roots) {
+        if (target !== root && !target.startsWith(`${root}/`)) continue;
         if (!best || root.length > best.length) best = { value, length: root.length };
       }
       return best?.value;
@@ -408,10 +429,10 @@ export function buildSidebarTree(input: SidebarTreeInput): SidebarTree {
      * the repository, #914), else the one a listed worktree was cut from, else its own folder.
      */
     const folderFor = (entryKey: string, session: SessionSummary): SidebarFolder => {
-      const roots = rootsFor(entryKey).map((folder) => ({ path: folder.path, value: folder }));
+      const roots = normalizedRootsFor(entryKey);
       return innermost(session.cwd, roots)
         ?? (session.repoRoot === undefined ? undefined : innermost(session.repoRoot, roots))
-        ?? innermost(session.cwd, worktreeRoots(entryKey).map(({ path, folder }) => ({ path, value: folder })))
+        ?? innermost(session.cwd, normalizedWorktreeRootsFor(entryKey))
         ?? toFolder(sessionFolder(session));
     };
     /*

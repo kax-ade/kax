@@ -203,13 +203,72 @@ pub type BindingAccounts = Arc<dyn Fn() -> Vec<(String, String)> + Send + Sync>;
 /// **From disk, not from the live uplink map**, because mirror discovery's boot sweep runs before
 /// the uplinks reconcile: asking the map then would see no bindings and leave every conversation
 /// the sweep adopts unpublished for the life of the daemon -- discovery decides a binding once.
+///
+/// Memoized against the exact `(filename, len, modified)` fingerprint of `bindings/*.json` so a
+/// mirror sweep adopting hundreds of transcripts does not open and JSON-parse every binding file
+/// per session, while any create, delete, or edit invalidates immediately.
 #[must_use]
 pub fn bindings_on_disk(config_dir: PathBuf) -> BindingAccounts {
+    type BindingsStamp = Vec<(
+        std::ffi::OsString,
+        Option<(u64, Option<std::time::SystemTime>)>,
+    )>;
+    struct CachedBindings {
+        stamp: BindingsStamp,
+        accounts: Vec<(String, String)>,
+    }
+
+    let cache = std::sync::Mutex::new(None::<CachedBindings>);
     Arc::new(move || {
-        crate::paths::read_bindings(&config_dir)
+        // Racy-mtime guard (the same rule git uses for its index): only trust a metadata stamp
+        // when every binding file's mtime is strictly older than 2s, so a rapid same-size rewrite
+        // within a coarse filesystem timestamp quantum never reuses a stale cache entry.
+        const RACY_MTIME_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+        let now = std::time::SystemTime::now();
+        let bindings_dir = config_dir.join("bindings");
+        let mut stamp: BindingsStamp = Vec::new();
+        let mut cacheable = true;
+        if let Ok(entries) = std::fs::read_dir(&bindings_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_none_or(|ext| ext != "json") {
+                    continue;
+                }
+                let meta = entry.metadata().ok().map(|m| (m.len(), m.modified().ok()));
+                match meta {
+                    Some((_, Some(modified))) => {
+                        if now
+                            .duration_since(modified)
+                            .is_ok_and(|age| age < RACY_MTIME_WINDOW)
+                            || now.duration_since(modified).is_err()
+                        {
+                            cacheable = false;
+                        }
+                    }
+                    _ => cacheable = false,
+                }
+                stamp.push((entry.file_name(), meta));
+            }
+            stamp.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        if cacheable {
+            if let Ok(guard) = cache.lock() {
+                if let Some(hit) = guard.as_ref().filter(|c| c.stamp == stamp) {
+                    return hit.accounts.clone();
+                }
+            }
+        }
+        let accounts: Vec<(String, String)> = crate::paths::read_bindings(&config_dir)
             .into_iter()
             .map(|binding| (binding.binding_id, binding.account_id))
-            .collect()
+            .collect();
+        if let Ok(mut guard) = cache.lock() {
+            *guard = cacheable.then(|| CachedBindings {
+                stamp,
+                accounts: accounts.clone(),
+            });
+        }
+        accounts
     })
 }
 
@@ -561,5 +620,45 @@ mod tests {
         owners.forget("C:/work/repo/");
         assert_eq!(owners.owner_of("C:/work/repo"), None);
         assert_eq!(ProjectOwners::load(&dir).owner_of("C:/work/repo"), None);
+    }
+
+    #[test]
+    fn bindings_on_disk_invalidates_cache_when_binding_files_change() {
+        let dir = temp_dir("bindings-cache");
+        let bindings_dir = dir.join("bindings");
+        std::fs::create_dir_all(&bindings_dir).unwrap();
+        let reader = bindings_on_disk(dir.clone());
+        assert!(reader().is_empty());
+
+        let file = bindings_dir.join("b-one.json");
+        let sample = |account_id: &str| {
+            serde_json::json!({
+                "bindingId": "b-one",
+                "relayUrl": "https://relay.example",
+                "machineId": "m-1",
+                "accountId": account_id,
+                "publicKey": "pk",
+                "secretKey": "sk"
+            })
+            .to_string()
+        };
+        std::fs::write(&file, sample("acc-1")).unwrap();
+        assert_eq!(reader(), vec![("b-one".to_string(), "acc-1".to_string())]);
+        // Second call hits cache and still returns the same answer.
+        assert_eq!(reader(), vec![("b-one".to_string(), "acc-1".to_string())]);
+
+        // Same-size rapid rewrite within the racy-mtime window must still be observed immediately.
+        std::fs::write(&file, sample("acc-2")).unwrap();
+        assert_eq!(reader(), vec![("b-one".to_string(), "acc-2".to_string())]);
+
+        // Longer payload also invalidates immediately.
+        std::fs::write(&file, sample("acc-updated-longer")).unwrap();
+        assert_eq!(
+            reader(),
+            vec![("b-one".to_string(), "acc-updated-longer".to_string())]
+        );
+
+        std::fs::remove_file(&file).unwrap();
+        assert!(reader().is_empty());
     }
 }

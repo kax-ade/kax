@@ -297,3 +297,183 @@ describe("background history reader", () => {
     expect(store.getState().historyReading.size).toBe(0);
   });
 });
+
+describe("cold-open round prefetch and history coordination", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const roundCommands = (engine: ReturnType<typeof makeEngine>) =>
+    engine.send.mock.calls.map((call) => call[0]).filter((frame) => frame?.type === "session.rounds");
+
+  const canonicalSummary = (id: string) => ({
+    id,
+    revision: "rev-1",
+    head: { seq: 0, ts: "2026-10-20T10:00:00.000Z", event: { kind: "user_message", data: { text: "hi" } } },
+    tail: { seq: 1, ts: "2026-10-20T10:00:01.000Z", event: { kind: "assistant_text", data: { text: "hello" } } },
+    prompt: { seq: 0, ts: "2026-10-20T10:00:00.000Z", event: { kind: "user_message", data: { text: "hi" } } },
+    response: { seq: 1, ts: "2026-10-20T10:00:01.000Z", event: { kind: "assistant_text", data: { text: "hello" } } },
+    startedAt: "2026-10-20T10:00:00.000Z",
+    endedAt: "2026-10-20T10:00:01.000Z",
+    complete: true,
+    toolCalls: 0,
+    truncated: false,
+    outcome: "done" as const,
+  });
+
+  it("prefetches recent:opening on openSession, exposes peekSessionRounds, and skips duplicate recent: on canonical replies", async () => {
+    const { engine, store, controller } = harness();
+    store.getState().setConnection("connected");
+    engine.emit(roster("s-1"));
+
+    controller.openSession("s-1");
+    expect(roundCommands(engine)).toHaveLength(1);
+    expect(roundCommands(engine)[0].cursor).toBe("recent:opening");
+
+    // Daemon answers with a canonical reply (no opening: prefix, has revision).
+    const cmd = roundCommands(engine)[0];
+    engine.emit({
+      type: "session.rounds.result",
+      requestId: cmd.requestId,
+      machineId: "m-1",
+      sessionId: "s-1",
+      count: 1,
+      rounds: [canonicalSummary("0:s-1")],
+      events: [],
+      hasMore: false,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Peek returns the resolved opening page synchronously before consumption.
+    expect(controller.peekSessionRounds?.("s-1", "recent:opening")?.rounds).toHaveLength(1);
+
+    // Advancing past the 100ms head-start must NOT fire a duplicate canonical recent: RPC.
+    await vi.advanceTimersByTimeAsync(150);
+    expect(roundCommands(engine)).toHaveLength(1);
+
+    // Consuming readOpeningRounds reuses the prefetched promise instead of sending another wire RPC.
+    const reply = await controller.readOpeningRounds!("s-1");
+    expect(reply.rounds).toHaveLength(1);
+    expect(roundCommands(engine)).toHaveLength(1);
+    controller.dispose?.();
+  });
+
+  it("cancels the canonical prefetch timer when SessionPanel calls readSessionRounds(recent:) directly", async () => {
+    const { engine, store, controller } = harness();
+    store.getState().setConnection("connected");
+    engine.emit(roster("s-1"));
+
+    controller.openSession("s-1");
+    expect(roundCommands(engine).map((c) => c.cursor)).toEqual(["recent:opening"]);
+
+    // Simulate a mounted panel calling readSessionRounds("recent:") before recent:opening returns.
+    const canonicalPromise = controller.readSessionRounds!("s-1", undefined, "recent:", true);
+    expect(roundCommands(engine).map((c) => c.cursor)).toEqual(["recent:opening", "recent:"]);
+
+    // Provisional recent:opening reply arrives; it must NOT trigger a second recent: RPC.
+    const openingCmd = roundCommands(engine)[0];
+    engine.emit({
+      type: "session.rounds.result",
+      requestId: openingCmd.requestId,
+      machineId: "m-1",
+      sessionId: "s-1",
+      count: 1,
+      rounds: [{ ...canonicalSummary("opening:0:s-1"), id: "opening:0:s-1" }],
+      events: [],
+      hasMore: false,
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(roundCommands(engine).map((c) => c.cursor)).toEqual(["recent:opening", "recent:"]);
+
+    const canonicalCmd = roundCommands(engine)[1];
+    engine.emit({
+      type: "session.rounds.result",
+      requestId: canonicalCmd.requestId,
+      machineId: "m-1",
+      sessionId: "s-1",
+      count: 1,
+      rounds: [canonicalSummary("0:s-1")],
+      events: [],
+      hasMore: false,
+    });
+    expect((await canonicalPromise).rounds).toHaveLength(1);
+    controller.dispose?.();
+  });
+
+  it("defers background session.history prefetch while round reads are in flight and resumes once settled", async () => {
+    const { engine, store, controller, historyCommands } = harness();
+    store.getState().setConnection("connected");
+    engine.emit(roster("s-1"));
+    controller.attach("s-1");
+
+    const roundsRead = controller.readSessionRounds!("s-1", undefined, "recent:", true);
+    await tick();
+    expect(historyCommands()).toHaveLength(0);
+
+    const cmd = roundCommands(engine)[0];
+    engine.emit({
+      type: "session.rounds.result",
+      requestId: cmd.requestId,
+      machineId: "m-1",
+      sessionId: "s-1",
+      count: 1,
+      rounds: [canonicalSummary("0:s-1")],
+      events: [],
+      hasMore: false,
+    });
+    await roundsRead;
+    await tick();
+    expect(historyCommands()).toHaveLength(1);
+    controller.dispose?.();
+  });
+
+  it("ignores late opening replies from a closed attempt after a fast detach and reopen", async () => {
+    const { engine, store, controller } = harness();
+    store.getState().setConnection("connected");
+    engine.emit(roster("s-1"));
+
+    controller.openSession("s-1");
+    const firstOpening = roundCommands(engine)[0];
+    expect(firstOpening.cursor).toBe("recent:opening");
+
+    // Fast close + reopen before the first opening reply arrives.
+    controller.attach("s-1");
+    controller.detach("s-1");
+    controller.openSession("s-1");
+    expect(roundCommands(engine)).toHaveLength(2);
+
+    // Late canonical reply for the old attempt must NOT cancel the new attempt's 100ms timer.
+    engine.emit({
+      type: "session.rounds.result",
+      requestId: firstOpening.requestId,
+      machineId: "m-1",
+      sessionId: "s-1",
+      count: 1,
+      rounds: [canonicalSummary("0:s-1")],
+      events: [],
+      hasMore: false,
+    });
+    await vi.advanceTimersByTimeAsync(110);
+    expect(roundCommands(engine).map((c) => c.cursor)).toEqual(["recent:opening", "recent:opening", "recent:"]);
+    controller.dispose?.();
+  });
+
+  it("bounds history yield so an unrelated machine or long round read cannot starve pumpHistory", async () => {
+    const { engine, store, controller, historyCommands } = harness();
+    store.getState().setConnection("connected");
+    engine.emit({
+      type: "session.list.result",
+      sessions: [
+        { ...roster("s-1").sessions[0], sessionId: "s-1", machineId: "m-1" },
+        { ...roster("s-2").sessions[0], sessionId: "s-2", machineId: "m-2" },
+      ],
+    });
+
+    // Pending round read on m-2 must NOT block background history on m-1.
+    void controller.readSessionRounds!("s-2", undefined, "recent:", true).catch(() => {});
+    controller.attach("s-1");
+    await tick();
+    expect(historyCommands().map((c) => c.sessionId)).toEqual(["s-1"]);
+    controller.dispose?.();
+  });
+});

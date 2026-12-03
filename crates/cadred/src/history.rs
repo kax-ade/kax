@@ -75,9 +75,20 @@ use crate::task_output;
 /// Holds no machine id, exactly as [`crate::search::SearchService`] holds none: the reply echoes
 /// `cmd.machine_id`, which is what lets one instance serve every relay binding and the local socket
 /// at once.
+type RoundIndexBuildOutcome = Result<Arc<Vec<crate::round_history::IndexedRound>>, String>;
+type RoundIndexInflightMap = Arc<
+    std::sync::Mutex<
+        std::collections::HashMap<
+            RoundIndexBuildKey,
+            tokio::sync::watch::Receiver<Option<RoundIndexBuildOutcome>>,
+        >,
+    >,
+>;
+
 pub struct HistoryService {
     rewind_media_authorizer: std::sync::RwLock<Option<Arc<cadre_fs::FsAuthorizer>>>,
     round_indexes: Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, RoundIndexCache>>>,
+    round_index_inflight: RoundIndexInflightMap,
     manager: SessionManager,
     locate: Arc<dyn LocateTranscript>,
     index: Arc<MirrorIndex>,
@@ -90,6 +101,16 @@ pub struct HistoryService {
     /// The reader behind `vcs.status`, set late by the composition root once the project manager and
     /// the plugin host exist. Unset answers "unavailable", never a guess. See [`crate::vcs_status`].
     vcs_status: std::sync::OnceLock<Arc<crate::vcs_status::VcsStatusReader>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct RoundIndexBuildKey {
+    path: PathBuf,
+    session: String,
+    vendor: Vendor,
+    size: u64,
+    modified: Option<std::time::SystemTime>,
+    attributions: (usize, Option<(String, String, String)>),
 }
 
 struct RoundIndexCache {
@@ -208,6 +229,7 @@ impl HistoryService {
         Arc::new(Self {
             rewind_media_authorizer: std::sync::RwLock::new(None),
             round_indexes: Arc::default(),
+            round_index_inflight: Arc::default(),
             git: GitView::new(),
             index,
             locate,
@@ -282,6 +304,7 @@ impl HistoryService {
         Arc::new(Self {
             rewind_media_authorizer: std::sync::RwLock::new(None),
             round_indexes: Arc::default(),
+            round_index_inflight: Arc::default(),
             git,
             index,
             locate,
@@ -446,111 +469,214 @@ impl HistoryService {
                 "no transcript on this machine for that session",
             );
         };
-        let caches = Arc::clone(&self.round_indexes);
-        let request = cmd.clone();
         let attributions = self.manager.turn_attributions_for(&cmd.session_id, vendor);
-        let outcome = tokio::task::spawn_blocking(move || {
-            if request.round_id.is_none()
-                && request.cursor.as_deref() == Some(crate::round_history::OPENING_PREVIEW_CURSOR)
-            {
-                return crate::round_history::opening_preview(
-                    &request,
-                    &path,
-                    vendor,
-                    &attributions,
-                );
-            }
-            let metadata = match std::fs::metadata(&path) {
-                Ok(metadata) => metadata,
-                Err(error) => return crate::round_history::failure(&request, &error.to_string()),
-            };
-            let mut cache = caches
+        let is_opening = cmd.round_id.is_none()
+            && cmd.cursor.as_deref() == Some(crate::round_history::OPENING_PREVIEW_CURSOR);
+        let metadata = match tokio::fs::metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(error) => return crate::round_history::failure(cmd, &error.to_string()),
+        };
+        let size = metadata.len();
+        let modified = metadata.modified().ok();
+        let attr_rev = attributions.revision();
+        let build_key = RoundIndexBuildKey {
+            path: path.clone(),
+            session: cmd.session_id.clone(),
+            vendor,
+            size,
+            modified,
+            attributions: attr_rev.clone(),
+        };
+
+        // Single lock discipline (`round_index_inflight` -> `round_indexes`) eliminates the window
+        // between missing the cache and joining an in-flight build. The producer owns both the
+        // `InflightGuard` and `watch::Sender` inside `spawn_blocking`, so cancelling a lead caller
+        // never strands waiters or allows duplicate scans while the blocking read is still running.
+        const OPENING_CANONICAL_MAX_BYTES: u64 = 512 * 1024;
+        enum Dispatch {
+            Cached(Arc<Vec<crate::round_history::IndexedRound>>),
+            OpeningPreview,
+            Wait(tokio::sync::watch::Receiver<Option<RoundIndexBuildOutcome>>),
+        }
+        let dispatch = {
+            let mut inflight = self
+                .round_index_inflight
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Stamp **after** validation, not before: a lookup that misses on size or mtime is
-            // about to throw this entry away, and heating it up first would protect an entry that
-            // no longer describes any file while eviction reached for a live one instead. Only a
-            // hit — an entry this request can actually be answered from — counts as a use.
-            let previous = cache
-                .get(&path)
-                .filter(|entry| entry.session == request.session_id && entry.vendor == vendor);
-            // The remembered attributions are part of what the previews were built from: a turn
-            // delivered after the index was cut must not keep its unattributed prompt (#1133).
-            let current = previous.filter(|entry| {
-                entry.size == metadata.len()
-                    && entry.attributions == attributions.revision()
-                    && entry.modified == metadata.modified().ok()
-                    && entry.session == request.session_id
-                    && entry.vendor == vendor
-            });
-            let current = current.map(|entry| Arc::clone(&entry.rounds));
-            let previous = previous.map(|entry| Arc::clone(&entry.rounds));
-            if current.is_some() {
-                let stamp = next_stamp(&cache);
-                if let Some(entry) = cache.get_mut(&path) {
-                    entry.used = stamp;
+            let (cached, previous) = {
+                let mut cache = self
+                    .round_indexes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // Stamp **after** validation, not before: a lookup that misses on size or mtime is
+                // about to throw this entry away, and heating it up first would protect an entry that
+                // no longer describes any file while eviction reached for a live one instead. Only a
+                // hit — an entry this request can actually be answered from — counts as a use.
+                let previous = cache
+                    .get(&path)
+                    .filter(|entry| entry.session == cmd.session_id && entry.vendor == vendor);
+                // The remembered attributions are part of what the previews were built from: a turn
+                // delivered after the index was cut must not keep its unattributed prompt (#1133).
+                let current = previous
+                    .filter(|entry| {
+                        entry.size == size
+                            && entry.attributions == attr_rev
+                            && entry.modified == modified
+                            && entry.session == cmd.session_id
+                            && entry.vendor == vendor
+                    })
+                    .map(|entry| Arc::clone(&entry.rounds));
+                let previous = previous.map(|entry| Arc::clone(&entry.rounds));
+                if current.is_some() {
+                    let stamp = next_stamp(&cache);
+                    if let Some(entry) = cache.get_mut(&path) {
+                        entry.used = stamp;
+                    }
                 }
-            }
-            drop(cache);
-            let rounds = match current {
-                Some(rounds) => rounds,
-                None => {
-                    let rounds = match crate::round_history::build_index_attributed(
-                        &path,
-                        vendor,
-                        &request.session_id,
-                        &attributions,
-                    ) {
-                        Ok(mut rounds) => {
-                            if let Some(previous) = &previous {
-                                crate::round_history::carry_forward_revisions(
-                                    previous,
-                                    &mut rounds,
+                (current, previous)
+            };
+            if let Some(rounds) = cached {
+                Dispatch::Cached(rounds)
+            } else if is_opening && size > OPENING_CANONICAL_MAX_BYTES {
+                // For short transcripts (<= 512 KiB) or already-cached indexes, answer
+                // `recent:opening` directly with the canonical newest page (`recent:`). Large cold
+                // transcripts stay bounded to the O(1) tail preview (`opening_preview`).
+                Dispatch::OpeningPreview
+            } else if let Some(rx) = inflight.get(&build_key) {
+                Dispatch::Wait(rx.clone())
+            } else {
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                inflight.insert(build_key.clone(), rx.clone());
+                struct InflightGuard {
+                    map: RoundIndexInflightMap,
+                    key: RoundIndexBuildKey,
+                }
+                impl Drop for InflightGuard {
+                    fn drop(&mut self) {
+                        let mut inflight = self
+                            .map
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        inflight.remove(&self.key);
+                    }
+                }
+                let guard = InflightGuard {
+                    map: Arc::clone(&self.round_index_inflight),
+                    key: build_key.clone(),
+                };
+                let caches = Arc::clone(&self.round_indexes);
+                let path_for_build = path.clone();
+                let session_for_build = cmd.session_id.clone();
+                let attributions_for_build = attributions.clone();
+                let attr_rev_for_build = attr_rev.clone();
+                tokio::task::spawn_blocking(move || {
+                    let _guard = guard;
+                    let built = (|| {
+                        let rounds = match crate::round_history::build_index_attributed(
+                            &path_for_build,
+                            vendor,
+                            &session_for_build,
+                            &attributions_for_build,
+                        ) {
+                            Ok(mut rounds) => {
+                                if let Some(previous) = &previous {
+                                    crate::round_history::carry_forward_revisions(
+                                        previous,
+                                        &mut rounds,
+                                    );
+                                }
+                                Arc::new(rounds)
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        let bytes: usize = rounds
+                            .iter()
+                            .map(|round| {
+                                serde_json::to_vec(&round.summary).map_or(0, |value| value.len())
+                                    + round.event_seqs.capacity() * 24
+                                    + serde_json::to_vec(&round.thread_markers)
+                                        .map_or(0, |value| value.len())
+                            })
+                            .sum();
+                        const CACHE_MAX_BYTES: usize = ROUND_INDEX_CACHE_MAX_BYTES;
+                        if bytes > CACHE_MAX_BYTES {
+                            return Err("round index exceeds the 128 MiB index limit".to_owned());
+                        }
+                        {
+                            let mut cache = caches
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            // Guard against an older build overwriting a newer snapshot that
+                            // finished first for the same file path.
+                            let superseded = cache
+                                .get(&path_for_build)
+                                .filter(|entry| {
+                                    entry.session == session_for_build && entry.vendor == vendor
+                                })
+                                .is_some_and(|entry| {
+                                    entry.size > size
+                                        || (entry.size == size && entry.modified > modified)
+                                        || (entry.size == size
+                                            && entry.modified == modified
+                                            && entry.attributions.0 > attr_rev_for_build.0)
+                                });
+                            if !superseded {
+                                // Evict one entry, not all of them, and never the one being replaced:
+                                // see [`admit_round_index`].
+                                admit_round_index(
+                                    &mut cache,
+                                    path_for_build,
+                                    RoundIndexCache {
+                                        bytes,
+                                        session: session_for_build,
+                                        vendor,
+                                        size,
+                                        modified,
+                                        attributions: attr_rev_for_build,
+                                        used: 0,
+                                        rounds: Arc::clone(&rounds),
+                                    },
                                 );
                             }
-                            Arc::new(rounds)
                         }
-                        Err(error) => return crate::round_history::failure(&request, &error),
-                    };
-                    let bytes: usize = rounds
-                        .iter()
-                        .map(|round| {
-                            serde_json::to_vec(&round.summary).map_or(0, |value| value.len())
-                                + round.event_seqs.capacity() * 24
-                                + serde_json::to_vec(&round.thread_markers)
-                                    .map_or(0, |value| value.len())
-                        })
-                        .sum();
-                    const CACHE_MAX_BYTES: usize = ROUND_INDEX_CACHE_MAX_BYTES;
-                    if bytes > CACHE_MAX_BYTES {
-                        return crate::round_history::failure(
-                            &request,
-                            "round index exceeds the 128 MiB index limit",
-                        );
+                        Ok(rounds)
+                    })();
+                    let _ = tx.send(Some(built));
+                });
+                Dispatch::Wait(rx)
+            }
+        };
+
+        let rounds = match dispatch {
+            Dispatch::Cached(rounds) => rounds,
+            Dispatch::OpeningPreview => {
+                let request = cmd.clone();
+                let outcome = tokio::task::spawn_blocking(move || {
+                    crate::round_history::opening_preview(&request, &path, vendor, &attributions)
+                })
+                .await;
+                return outcome.unwrap_or_else(|error| {
+                    crate::round_history::failure(cmd, &error.to_string())
+                });
+            }
+            Dispatch::Wait(mut rx) => loop {
+                if let Some(done) = rx.borrow().clone() {
+                    match done {
+                        Ok(rounds) => break rounds,
+                        Err(error) => return crate::round_history::failure(cmd, &error),
                     }
-                    let mut cache = caches
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    // Evict one entry, not all of them, and never the one being replaced: see
-                    // [`admit_round_index`]. This used to `clear()` the whole map the moment it held
-                    // eight entries, so opening a ninth conversation threw away eight good indexes.
-                    admit_round_index(
-                        &mut cache,
-                        path.clone(),
-                        RoundIndexCache {
-                            bytes,
-                            session: request.session_id.clone(),
-                            vendor,
-                            size: metadata.len(),
-                            modified: metadata.modified().ok(),
-                            attributions: attributions.revision(),
-                            used: 0,
-                            rounds: Arc::clone(&rounds),
-                        },
-                    );
-                    rounds
                 }
-            };
+                if rx.changed().await.is_err() {
+                    return crate::round_history::failure(cmd, "round index build cancelled");
+                }
+            },
+        };
+
+        let mut request = cmd.clone();
+        if is_opening {
+            request.cursor = Some(cadre_protocol::RECENT_ROUND_INDEX_CURSOR.to_owned());
+        }
+        let outcome = tokio::task::spawn_blocking(move || {
             let before = mtime_stamp(&path);
             let mut reply = crate::round_history::reply(&request, &path, vendor, &rounds);
             let undated: Vec<String> = before.into_iter().chain(mtime_stamp(&path)).collect();
@@ -986,10 +1112,16 @@ pub fn task_output_refusal(cmd: &SessionTaskOutputCmd) -> SessionTaskOutputResul
 
 /// `session.history` over a relay binding: a [`ForwarderHost`] decorator, the shape
 /// [`crate::search::RelaySearchHost`] and [`crate::fs::RelayFsHost`] both take.
+/// Maximum concurrent read-only tasks spawned per [`RelayHistoryHost`] binding so a flood of
+/// history/rounds/git queries cannot starve the runtime without head-of-line blocking the loop.
+const RELAY_READ_CONCURRENCY: usize = 32;
+const RELAY_READ_BUSY_ERROR: &str = "too many concurrent read requests";
+
 pub struct RelayHistoryHost {
     inner: Arc<dyn ForwarderHost>,
     history: Arc<HistoryService>,
     role_for: ProjectRoleResolver,
+    read_permits: Arc<tokio::sync::Semaphore>,
 }
 
 impl std::fmt::Debug for RelayHistoryHost {
@@ -1023,6 +1155,7 @@ impl RelayHistoryHost {
             inner,
             history,
             role_for,
+            read_permits: Arc::new(tokio::sync::Semaphore::new(RELAY_READ_CONCURRENCY)),
         }
     }
 }
@@ -1101,13 +1234,34 @@ impl ForwarderHost for RelayHistoryHost {
 
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            // Read-only disk/git queries are authorized synchronously and then **spawned** rather
+            // than awaited inline — matching `DaemonHost::handle` and `RelaySearchHost::handle`.
+            // `RelayForwarder` awaits `ForwarderHost::handle` sequentially on its single frame loop
+            // (and per-user channel/loopback loops), so awaiting a multi-second round-index scan,
+            // history read, or `git` subprocess here head-of-line blocks `session.attach`,
+            // `recent:opening`, and every subsequent frame on the connection. Mutating commands
+            // still fall through to `self.inner.handle` awaited in arrival order.
             if let ClientCommand::SessionRoundsCmd(cmd) = &command {
-                let result = if !self.admits(caller, &cmd.session_id) {
-                    crate::round_history::failure(cmd, "this machine is not shared with you")
-                } else {
-                    self.history.rounds(cmd).await
+                if !self.admits(caller, &cmd.session_id) {
+                    caller.reply(DaemonEvent::SessionRoundsResult(
+                        crate::round_history::failure(cmd, "this machine is not shared with you"),
+                    ));
+                    return;
+                }
+                let Ok(permit) = Arc::clone(&self.read_permits).try_acquire_owned() else {
+                    caller.reply(DaemonEvent::SessionRoundsResult(
+                        crate::round_history::failure(cmd, RELAY_READ_BUSY_ERROR),
+                    ));
+                    return;
                 };
-                caller.reply(DaemonEvent::SessionRoundsResult(result));
+                let cmd = cmd.clone();
+                let history = Arc::clone(&self.history);
+                let caller = caller.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let result = history.rounds(&cmd).await;
+                    caller.reply(DaemonEvent::SessionRoundsResult(result));
+                });
                 return;
             }
             // The three `vcs.*` reads ride this decorator too, and go through the **same gate**, in
@@ -1126,8 +1280,20 @@ impl ForwarderHost for RelayHistoryHost {
                     ));
                     return;
                 }
-                let result = self.history.vcs_summary(cmd).await;
-                caller.reply(DaemonEvent::VcsSummaryResult(result));
+                let Ok(permit) = Arc::clone(&self.read_permits).try_acquire_owned() else {
+                    let mut reply = crate::git_view::summary_refusal(cmd);
+                    reply.error = Some(RELAY_READ_BUSY_ERROR.to_owned());
+                    caller.reply(DaemonEvent::VcsSummaryResult(reply));
+                    return;
+                };
+                let cmd = cmd.clone();
+                let history = Arc::clone(&self.history);
+                let caller = caller.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let result = history.vcs_summary(&cmd).await;
+                    caller.reply(DaemonEvent::VcsSummaryResult(result));
+                });
                 return;
             }
             if let Some(cmd) = vcs_diff_command(&command) {
@@ -1137,8 +1303,20 @@ impl ForwarderHost for RelayHistoryHost {
                     )));
                     return;
                 }
-                let result = self.history.vcs_diff(cmd).await;
-                caller.reply(DaemonEvent::VcsDiffResult(result));
+                let Ok(permit) = Arc::clone(&self.read_permits).try_acquire_owned() else {
+                    let mut reply = crate::git_view::diff_refusal(cmd);
+                    reply.error = Some(RELAY_READ_BUSY_ERROR.to_owned());
+                    caller.reply(DaemonEvent::VcsDiffResult(reply));
+                    return;
+                };
+                let cmd = cmd.clone();
+                let history = Arc::clone(&self.history);
+                let caller = caller.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let result = history.vcs_diff(&cmd).await;
+                    caller.reply(DaemonEvent::VcsDiffResult(result));
+                });
                 return;
             }
             if let Some(cmd) = vcs_remote_command(&command) {
@@ -1166,36 +1344,65 @@ impl ForwarderHost for RelayHistoryHost {
                     }
                     Some(_) => {}
                 }
-                let result = self.history.vcs_remote(cmd).await;
-                caller.reply(DaemonEvent::VcsRemoteResult(result));
+                let Ok(permit) = Arc::clone(&self.read_permits).try_acquire_owned() else {
+                    let mut reply = crate::git_view::remote_refusal(cmd);
+                    reply.error = Some(RELAY_READ_BUSY_ERROR.to_owned());
+                    caller.reply(DaemonEvent::VcsRemoteResult(reply));
+                    return;
+                };
+                let cmd = cmd.clone();
+                let history = Arc::clone(&self.history);
+                let caller = caller.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let result = history.vcs_remote(&cmd).await;
+                    caller.reply(DaemonEvent::VcsRemoteResult(result));
+                });
                 return;
             }
             // `vcs.status` (owner, 2026-10-21): any machine role, and for **every** relay caller --
             // the owner on another device too, as `fs` contains it -- only a root inside a project,
             // a worktree or a live session's folder, checked and then read canonically.
             if let Some(request) = crate::vcs_status::command(&command) {
-                let reply = if (self.role_for)(caller).is_none() {
-                    crate::vcs_status::VcsStatusReader::refusal(
-                        request,
-                        "You have no access to this machine.",
-                    )
-                } else if let Some(root) = self
+                if (self.role_for)(caller).is_none() {
+                    caller.reply(DaemonEvent::VcsStatusResult(
+                        crate::vcs_status::VcsStatusReader::refusal(
+                            request,
+                            "You have no access to this machine.",
+                        ),
+                    ));
+                    return;
+                }
+                let Some(root) = self
                     .history
                     .vcs_status_contained_within(&request.root, self.scope(caller).as_ref())
-                {
-                    let mut contained = request.clone();
-                    contained.root = root;
-                    let mut result = self.history.vcs_status(&contained).await;
-                    // Answered under the root the caller named, so it can match the reply.
-                    result.root.clone_from(&request.root);
-                    result
-                } else {
-                    crate::vcs_status::VcsStatusReader::refusal(
-                        request,
-                        "Only a project, a worktree or a chat's folder on this machine can be asked about.",
-                    )
+                else {
+                    caller.reply(DaemonEvent::VcsStatusResult(
+                        crate::vcs_status::VcsStatusReader::refusal(
+                            request,
+                            "Only a project, a worktree or a chat's folder on this machine can be asked about.",
+                        ),
+                    ));
+                    return;
                 };
-                caller.reply(DaemonEvent::VcsStatusResult(reply));
+                let Ok(permit) = Arc::clone(&self.read_permits).try_acquire_owned() else {
+                    caller.reply(DaemonEvent::VcsStatusResult(
+                        crate::vcs_status::VcsStatusReader::refusal(request, RELAY_READ_BUSY_ERROR),
+                    ));
+                    return;
+                };
+                let original_root = request.root.clone();
+                let mut contained = request.clone();
+                contained.root = root;
+                let history = Arc::clone(&self.history);
+                let caller = caller.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let mut result = history.vcs_status(&contained).await;
+                    // Answered under the root the caller named, so it can match the reply.
+                    result.root = original_root;
+                    caller.reply(DaemonEvent::VcsStatusResult(result));
+                });
                 return;
             }
             // `session.taskOutput` rides the same decorator: same transcript, same gate.
@@ -1206,8 +1413,21 @@ impl ForwarderHost for RelayHistoryHost {
                     )));
                     return;
                 }
-                let result = self.history.task_output(cmd).await;
-                caller.reply(DaemonEvent::SessionTaskOutputResult(result));
+                let Ok(permit) = Arc::clone(&self.read_permits).try_acquire_owned() else {
+                    caller.reply(DaemonEvent::SessionTaskOutputResult(task_output_failed(
+                        cmd,
+                        RELAY_READ_BUSY_ERROR,
+                    )));
+                    return;
+                };
+                let cmd = cmd.clone();
+                let history = Arc::clone(&self.history);
+                let caller = caller.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let result = history.task_output(&cmd).await;
+                    caller.reply(DaemonEvent::SessionTaskOutputResult(result));
+                });
                 return;
             }
             let Some(cmd) = history_command(&command) else {
@@ -1218,8 +1438,21 @@ impl ForwarderHost for RelayHistoryHost {
                 caller.reply(DaemonEvent::SessionHistoryResult(history_refusal(cmd)));
                 return;
             }
-            let result = self.history.history(cmd).await;
-            caller.reply(DaemonEvent::SessionHistoryResult(result));
+            let Ok(permit) = Arc::clone(&self.read_permits).try_acquire_owned() else {
+                caller.reply(DaemonEvent::SessionHistoryResult(failed(
+                    cmd,
+                    RELAY_READ_BUSY_ERROR,
+                )));
+                return;
+            };
+            let cmd = cmd.clone();
+            let history = Arc::clone(&self.history);
+            let caller = caller.clone();
+            tokio::spawn(async move {
+                let _permit = permit;
+                let result = history.history(&cmd).await;
+                caller.reply(DaemonEvent::SessionHistoryResult(result));
+            });
         })
     }
 
@@ -2043,9 +2276,29 @@ mod tests {
     #[derive(Default)]
     struct Wire {
         events: Mutex<Vec<DaemonEvent>>,
+        notify: tokio::sync::Notify,
     }
 
     impl Wire {
+        fn push(&self, event: DaemonEvent) {
+            self.events.lock().unwrap().push(event);
+            self.notify.notify_waiters();
+        }
+
+        async fn wait_events(&self, min_count: usize) {
+            let deadline = std::time::Duration::from_secs(30);
+            let wait = async {
+                loop {
+                    let notified = self.notify.notified();
+                    if self.events.lock().unwrap().len() >= min_count {
+                        return;
+                    }
+                    notified.await;
+                }
+            };
+            let _ = tokio::time::timeout(deadline, wait).await;
+        }
+
         fn relay_caller(self: &Arc<Self>, user_id: &str) -> Caller {
             let wire = Arc::clone(self);
             Caller::new(
@@ -2058,7 +2311,7 @@ mod tests {
                         user_id: user_id.to_owned(),
                         avatar: None,
                     }),
-                    reply: Arc::new(move |event| wire.events.lock().unwrap().push(event)),
+                    reply: Arc::new(move |event| wire.push(event)),
                 },
                 Arc::new(|_: &BinaryFrameHeader, _: &[u8]| unreachable!("no bulk payload here")),
             )
@@ -2072,7 +2325,7 @@ mod tests {
                     local: true,
                     connection_id: "local-1".to_owned(),
                     identity: None,
-                    reply: Arc::new(move |event| wire.events.lock().unwrap().push(event)),
+                    reply: Arc::new(move |event| wire.push(event)),
                 },
                 Arc::new(|_: &BinaryFrameHeader, _: &[u8]| unreachable!("no bulk payload here")),
             )
@@ -2156,6 +2409,7 @@ mod tests {
             &wire.relay_caller("guest"),
         )
         .await;
+        wire.wait_events(2).await;
         let replies: Vec<_> = wire
             .events
             .lock()
@@ -2179,6 +2433,7 @@ mod tests {
             &wire.relay_caller("guest"),
         )
         .await;
+        wire.wait_events(3).await;
         let events = wire.events.lock().unwrap();
         let Some(DaemonEvent::SessionRoundsResult(result)) = events.last() else {
             panic!("targeted details reply")
@@ -2213,6 +2468,7 @@ mod tests {
             &wire.relay_caller("guest"),
         )
         .await;
+        wire.wait_events(2).await;
 
         let results: Vec<SessionTaskOutputResult> = wire
             .events
@@ -2609,6 +2865,7 @@ mod tests {
         )
         .await;
 
+        wire.wait_events(1).await;
         let summaries: Vec<VcsSummaryResult> = wire
             .events
             .lock()
@@ -2690,6 +2947,7 @@ mod tests {
             &wire.local_caller(),
         )
         .await;
+        wire.wait_events(1).await;
 
         let summaries: Vec<VcsSummaryResult> = wire
             .events
@@ -2737,6 +2995,7 @@ mod tests {
             )
             .await;
         }
+        wire.wait_events(3).await;
 
         let diffs: Vec<VcsDiffResult> = wire
             .events
@@ -2784,6 +3043,7 @@ mod tests {
             &wire.relay_caller("guest"),
         )
         .await;
+        wire.wait_events(2).await;
 
         let results = wire.results();
         assert_eq!(results.len(), 2, "{results:?}");
@@ -2820,6 +3080,7 @@ mod tests {
                 &wire.local_caller(),
             )
             .await;
+            wire.wait_events(2).await;
             let results = wire.results();
             assert_eq!(results.len(), 2, "{label}: {results:?}");
             assert_eq!(
@@ -2973,6 +3234,7 @@ mod tests {
                 &wire.relay_caller("guest"),
             )
             .await;
+            wire.wait_events(1).await;
             let results: Vec<SessionTaskOutputResult> = wire
                 .events
                 .lock()
@@ -3488,5 +3750,200 @@ mod tests {
             cache[&rebuilt].used, ROUND_INDEX_CACHE_MAX_ENTRIES as u64,
             "and the rebuilt entry is the warmest"
         );
+    }
+
+    #[tokio::test]
+    async fn rounds_returns_canonical_page_for_opening_cursor_on_short_or_cached_transcripts() {
+        let dir = tempdir("opening-canonical-fast-path");
+        let short_path = claude_transcript(&dir, 4);
+        let manager = manager();
+        let short_service = service(&manager, short_path);
+        let opening_cmd = cadre_protocol::generated::SessionRoundsCmd {
+            r#type: cadre_protocol::generated::SessionRoundsCmd::TYPE.into(),
+            machine_id: "m1".into(),
+            request_id: "r-short".into(),
+            session_id: "s-mirrored".into(),
+            round_id: None,
+            cursor: Some(crate::round_history::OPENING_PREVIEW_CURSOR.into()),
+        };
+        let short_reply = short_service.rounds(&opening_cmd).await;
+        assert_eq!(short_reply.error, None);
+        assert_eq!(short_reply.rounds.len(), 4);
+        assert!(
+            short_reply
+                .rounds
+                .iter()
+                .all(|round| !round.id.starts_with("opening:") && round.revision.is_some()),
+            "short transcripts answer recent:opening with canonical rounds directly: {:?}",
+            short_reply.rounds
+        );
+
+        // A large (> 512 KiB) cold transcript stays on the bounded provisional opening preview,
+        // and upgrades to canonical rounds once the round index cache is warm.
+        let large_path = dir.join("large-codex.jsonl");
+        let mut content = String::new();
+        content.push_str(
+            "{\"timestamp\":\"2026-10-01T10:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"s-mirrored\"}}\n",
+        );
+        let pad = "x".repeat(32 * 1024);
+        for turn in 0..24 {
+            content.push_str(&format!(
+                "{{\"timestamp\":\"2026-10-01T10:{turn:02}:00.000Z\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"user_message\",\"message\":\"prompt {turn}\"}}}}\n"
+            ));
+            content.push_str(&format!(
+                "{{\"timestamp\":\"2026-10-01T10:{turn:02}:01.000Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"function_call\",\"call_id\":\"c{turn}\",\"name\":\"exec_command\",\"arguments\":\"{{}}\"}}}}\n"
+            ));
+            content.push_str(&format!(
+                "{{\"timestamp\":\"2026-10-01T10:{turn:02}:02.000Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"function_call_output\",\"call_id\":\"c{turn}\",\"output\":\"{pad}\"}}}}\n"
+            ));
+            content.push_str(&format!(
+                "{{\"timestamp\":\"2026-10-01T10:{turn:02}:03.000Z\",\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{{\"type\":\"output_text\",\"text\":\"answer {turn}\"}}]}}}}\n"
+            ));
+        }
+        std::fs::write(&large_path, content).expect("write large transcript");
+        assert!(std::fs::metadata(&large_path).unwrap().len() > 512 * 1024);
+
+        let index = MirrorIndex::new();
+        let tracked_path = large_path.clone();
+        index.set(Arc::new(move || {
+            vec![TrackedTranscript {
+                listed: true,
+                modified_ms: 0,
+                path: tracked_path.clone(),
+                session_id: "s-mirrored".into(),
+                vendor: Vendor::Codex,
+            }]
+        }));
+        let large_service = HistoryService::new(
+            manager.clone(),
+            Arc::new(crate::transcripts::VendorTranscripts::default()),
+            index,
+        );
+        let cold_opening = large_service.rounds(&opening_cmd).await;
+        assert_eq!(cold_opening.error, None);
+        assert_eq!(cold_opening.rounds.len(), 1);
+        assert!(cold_opening.rounds[0].id.starts_with("opening:"));
+
+        let canonical = large_service
+            .rounds(&cadre_protocol::generated::SessionRoundsCmd {
+                cursor: Some(cadre_protocol::RECENT_ROUND_INDEX_CURSOR.into()),
+                ..opening_cmd.clone()
+            })
+            .await;
+        assert_eq!(canonical.error, None);
+        assert_eq!(canonical.count, 24);
+
+        let warm_opening = large_service.rounds(&opening_cmd).await;
+        assert_eq!(warm_opening.error, None);
+        assert_eq!(warm_opening.count, 24);
+        assert_eq!(warm_opening.rounds.len(), 12);
+        assert!(warm_opening
+            .rounds
+            .iter()
+            .all(|round| !round.id.starts_with("opening:") && round.revision.is_some()));
+    }
+
+    #[tokio::test]
+    async fn rounds_singleflights_concurrent_index_builds_and_relay_host_spawns_without_blocking() {
+        let dir = tempdir("singleflight-and-relay-spawn");
+        let path = claude_transcript(&dir, 8);
+        let manager = manager();
+        manager.set_default_role("guest", Role::Observer);
+        register(&manager, "s-mirrored", Some("b1"));
+        let svc = service(&manager, path);
+        let recent_cmd = cadre_protocol::generated::SessionRoundsCmd {
+            r#type: cadre_protocol::generated::SessionRoundsCmd::TYPE.into(),
+            machine_id: "m1".into(),
+            request_id: "r-sf".into(),
+            session_id: "s-mirrored".into(),
+            round_id: None,
+            cursor: Some(cadre_protocol::RECENT_ROUND_INDEX_CURSOR.into()),
+        };
+        let (a, b, c, d) = tokio::join!(
+            svc.rounds(&recent_cmd),
+            svc.rounds(&recent_cmd),
+            svc.rounds(&recent_cmd),
+            svc.rounds(&recent_cmd),
+        );
+        for reply in [&a, &b, &c, &d] {
+            assert_eq!(reply.error, None);
+            assert_eq!(reply.count, 8);
+            assert_eq!(reply.rounds.len(), 8);
+        }
+        assert_eq!(svc.round_indexes.lock().unwrap().len(), 1);
+        assert!(svc.round_index_inflight.lock().unwrap().is_empty());
+
+        // RelayHistoryHost dispatches admitted read-only commands asynchronously so subsequent
+        // frames on the forwarder loop are not head-of-line blocked.
+        let host = RelayHistoryHost::new(
+            Arc::new(cadre_forwarder::ManagerHost::new(manager.clone(), "b1")),
+            svc,
+            &manager,
+        );
+        let wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::SessionRoundsCmd(cadre_protocol::generated::SessionRoundsCmd {
+                request_id: "r-1".into(),
+                ..recent_cmd.clone()
+            }),
+            &wire.relay_caller("guest"),
+        )
+        .await;
+        host.handle(
+            ClientCommand::SessionRoundsCmd(cadre_protocol::generated::SessionRoundsCmd {
+                request_id: "r-2".into(),
+                cursor: Some(crate::round_history::OPENING_PREVIEW_CURSOR.into()),
+                ..recent_cmd
+            }),
+            &wire.relay_caller("guest"),
+        )
+        .await;
+        wire.wait_events(2).await;
+        let ids: std::collections::HashSet<String> = wire
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| match event {
+                DaemonEvent::SessionRoundsResult(r) => Some(r.request_id.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            std::collections::HashSet::from(["r-1".to_owned(), "r-2".to_owned()])
+        );
+
+        // Exhausting the bounded read semaphore returns an immediate error reply without blocking.
+        let held = host
+            .read_permits
+            .clone()
+            .acquire_many_owned(RELAY_READ_CONCURRENCY as u32)
+            .await
+            .expect("acquire all permits");
+        let busy_wire = Arc::new(Wire::default());
+        host.handle(
+            ClientCommand::SessionRoundsCmd(cadre_protocol::generated::SessionRoundsCmd {
+                r#type: cadre_protocol::generated::SessionRoundsCmd::TYPE.into(),
+                machine_id: "m1".into(),
+                request_id: "r-busy".into(),
+                session_id: "s-mirrored".into(),
+                round_id: None,
+                cursor: Some(cadre_protocol::RECENT_ROUND_INDEX_CURSOR.into()),
+            }),
+            &busy_wire.relay_caller("guest"),
+        )
+        .await;
+        drop(held);
+        let busy_events = busy_wire.events.lock().unwrap();
+        assert_eq!(busy_events.len(), 1);
+        let DaemonEvent::SessionRoundsResult(busy_reply) = &busy_events[0] else {
+            panic!(
+                "expected busy SessionRoundsResult, got {:?}",
+                busy_events[0]
+            );
+        };
+        assert_eq!(busy_reply.request_id, "r-busy");
+        assert_eq!(busy_reply.error.as_deref(), Some(RELAY_READ_BUSY_ERROR));
     }
 }

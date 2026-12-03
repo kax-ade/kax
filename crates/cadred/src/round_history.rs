@@ -406,13 +406,20 @@ pub(crate) fn opening_preview(
 ) -> SessionRoundsResult {
     let mut result = failure(cmd, "");
     result.error = None;
-    if vendor != Vendor::Codex {
+    if !matches!(vendor, Vendor::Codex | Vendor::Claude) {
         return result;
     }
     let mut rounds = Vec::new();
-    for max_bytes in [1024 * 1024, 4 * 1024 * 1024] {
+    // Widen `max_lines` alongside `max_bytes`: keeping the default 500-line cap made the 4 MiB
+    // pass re-read the exact same 500 tool-burst lines and return empty on busy rollouts.
+    for (max_bytes, max_lines) in [
+        (1024 * 1024, 2_000),
+        (4 * 1024 * 1024, 8_000),
+        (HISTORY_MAX_BYTES_MAX, HISTORY_MAX_LINES_MAX),
+    ] {
         let request = HistoryRequest {
             max_bytes,
+            max_lines,
             ..HistoryRequest::default()
         };
         let Ok(window) = read_window(path, vendor, &request) else {
@@ -432,28 +439,43 @@ pub(crate) fn opening_preview(
             .collect();
         rounds = build_index_from_events(events, vendor, &cmd.session_id, attributions);
         let has_answer = rounds
-            .last()
-            .is_some_and(|round| round.summary.response.is_some());
+            .iter()
+            .rev()
+            .any(|round| round.summary.response.is_some());
         if has_answer || !more {
             break;
         }
     }
-    // Only the last substantive round, without detail notices or embedded attachments.
-    if let Some(round) = rounds
+    // Keep the newest substantive round; if it is an in-progress prompt/tool burst with no
+    // response yet, also include the immediately preceding answered round so the viewport has a
+    // readable answer immediately while the full index loads.
+    let substantive: Vec<_> = rounds
         .into_iter()
-        .rev()
-        .find(|round| round.summary.prompt.is_some() || round.summary.response.is_some())
-    {
-        let mut summary = round.summary;
+        .filter(|round| round.summary.prompt.is_some() || round.summary.response.is_some())
+        .collect();
+    let mut selected = Vec::new();
+    if let Some(last) = substantive.last() {
+        if last.summary.response.is_none() {
+            if let Some(prev_answered) = substantive[..substantive.len() - 1]
+                .iter()
+                .rev()
+                .find(|round| round.summary.response.is_some())
+            {
+                selected.push(prev_answered.summary.clone());
+            }
+        }
+        selected.push(last.summary.clone());
+    }
+    let text_only = |event: &mut SessionHistoryEvent| {
+        if let Some(data) = event.event.data.as_mut().and_then(Value::as_object_mut) {
+            data.retain(|key, _| matches!(key.as_str(), "text" | "_historyUndated"));
+        }
+    };
+    for mut summary in selected {
         // Suffix records don't have canonical boundaries. Never let a preview ID match a
         // detail lookup, even if a client sends one despite the presentation-only contract.
         summary.id = format!("opening:{}", summary.id);
         summary.notices = None;
-        let text_only = |event: &mut SessionHistoryEvent| {
-            if let Some(data) = event.event.data.as_mut().and_then(Value::as_object_mut) {
-                data.retain(|key, _| matches!(key.as_str(), "text" | "_historyUndated"));
-            }
-        };
         for event in [&mut summary.head, &mut summary.tail]
             .into_iter()
             .chain(summary.prompt.iter_mut())
@@ -463,8 +485,8 @@ pub(crate) fn opening_preview(
             text_only(event);
         }
         result.rounds.push(summary);
-        result.count = 1;
     }
+    result.count = result.rounds.len() as i64;
     result
 }
 
@@ -951,6 +973,124 @@ mod tests {
             "answer 2"
         );
         assert!(opening.rounds[0].notices.is_none());
+    }
+
+    #[test]
+    fn opening_preview_survives_tool_heavy_codex_tail_and_keeps_preceding_answer() {
+        let mut records = vec![
+            codex("session_meta", json!({ "id": "s" })),
+            codex(
+                "event_msg",
+                json!({ "type": "user_message", "message": "older prompt" }),
+            ),
+            codex(
+                "response_item",
+                json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "older final answer" }] }),
+            ),
+            codex(
+                "event_msg",
+                json!({ "type": "task_complete", "duration_ms": 500 }),
+            ),
+            // In-progress trailing prompt followed by >500 lines of tool traffic (> old 500-line cap).
+            codex(
+                "event_msg",
+                json!({ "type": "user_message", "message": "busy prompt" }),
+            ),
+        ];
+        for call in 0..320 {
+            records.push(codex("response_item", json!({ "type": "function_call", "call_id": format!("t{call}"), "name": "exec_command", "arguments": "{\"cmd\":\"ls\"}" })));
+            records.push(codex("response_item", json!({ "type": "function_call_output", "call_id": format!("t{call}"), "output": "ok" })));
+        }
+        let (_dir, path) = fixture(records);
+        let opening = opening_preview(
+            &cmd(None, Some(OPENING_PREVIEW_CURSOR.into())),
+            &path,
+            Vendor::Codex,
+            &SessionAttributions::default(),
+        );
+        assert!(opening.error.is_none());
+        assert_eq!(
+            opening.rounds.len(),
+            2,
+            "expected preceding answered round + in-progress round"
+        );
+        assert!(opening.rounds.iter().all(|r| r.id.starts_with("opening:")));
+        assert!(opening.rounds.iter().all(|r| r.notices.is_none()));
+        assert_eq!(
+            text(
+                opening.rounds[0]
+                    .response
+                    .as_ref()
+                    .expect("preceding answer")
+            ),
+            "older final answer"
+        );
+        assert_eq!(
+            text(
+                opening.rounds[1]
+                    .prompt
+                    .as_ref()
+                    .expect("in-progress prompt")
+            ),
+            "busy prompt"
+        );
+        assert!(opening.rounds[1].response.is_none());
+    }
+
+    #[test]
+    fn opening_preview_supports_claude_transcripts() {
+        let (_dir, path) = fixture(vec![
+            json!({ "type":"user", "uuid":"u1", "parentUuid":null, "timestamp":"2026-10-01T10:00:00.000Z", "message":{"role":"user","content":"first claude prompt"} }),
+            json!({ "type":"assistant", "uuid":"a1", "parentUuid":"u1", "timestamp":"2026-10-01T10:00:05.000Z", "message":{"role":"assistant","model":"claude","stop_reason":"end_turn","content":[{"type":"text","text":"first claude answer"}]} }),
+            json!({ "type":"user", "uuid":"u2", "parentUuid":"a1", "timestamp":"2026-10-01T10:01:00.000Z", "message":{"role":"user","content":"latest claude prompt"} }),
+            json!({ "type":"assistant", "uuid":"a2", "parentUuid":"u2", "timestamp":"2026-10-01T10:01:05.000Z", "message":{"role":"assistant","model":"claude","stop_reason":"end_turn","content":[{"type":"text","text":"latest claude answer"}]} }),
+        ]);
+        let opening = opening_preview(
+            &cmd(None, Some(OPENING_PREVIEW_CURSOR.into())),
+            &path,
+            Vendor::Claude,
+            &SessionAttributions::default(),
+        );
+        assert!(opening.error.is_none());
+        assert_eq!(opening.rounds.len(), 1);
+        assert!(opening.rounds[0].id.starts_with("opening:"));
+        assert!(opening.rounds[0].notices.is_none());
+        assert_eq!(
+            text(
+                opening.rounds[0]
+                    .response
+                    .as_ref()
+                    .expect("claude preview answer")
+            ),
+            "latest claude answer"
+        );
+    }
+
+    #[test]
+    fn a_huge_round_detail_pages_match_full_transcript() {
+        // Split out from the opening_preview assertions above so the existing huge-round check stays intact.
+        let mut records = vec![codex("session_meta", json!({ "id": "s" }))];
+        for turn in 0..3 {
+            records.push(codex(
+                "event_msg",
+                json!({ "type": "user_message", "message": format!("prompt {turn}") }),
+            ));
+            if turn == 1 {
+                for call in 0..1200 {
+                    records.push(codex("response_item", json!({ "type": "function_call", "call_id": format!("t{call}"), "name": "exec_command", "arguments": "{\"cmd\":\"echo hello\"}" })));
+                    records.push(codex("response_item", json!({ "type": "function_call_output", "call_id": format!("t{call}"), "output": "x".repeat(4096) })));
+                }
+            }
+            records.push(codex("response_item", json!({ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": format!("answer {turn}") }] })));
+            records.push(codex(
+                "event_msg",
+                json!({ "type": "task_complete", "duration_ms": 82_777 + turn }),
+            ));
+            records.push(codex("event_msg", json!({ "type": "task_complete" })));
+        }
+        let (_dir, path) = fixture(records);
+        let index = build_index(&path, Vendor::Codex, "s").unwrap();
+        assert_eq!(index.len(), 3);
 
         let full = cadre_adapter::history::read_full(&path, Vendor::Codex).unwrap();
         let expected: Vec<_> = full
