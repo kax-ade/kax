@@ -497,9 +497,11 @@ func (r *routes) publish(w http.ResponseWriter, request *http.Request) {
 	// gets to hand this process 256 MiB.
 	var allowed bool
 	var err error
+	ownerUserID := principal.ID
 	publishedBy := principal.ID
 	if isWorkflow {
-		allowed, err = r.authority.mayPublishFromWorkflow(request.Context(), r.trusted, workflow, id)
+		ownerUserID, err = r.authority.workflowPublisherOwner(request.Context(), r.trusted, workflow, id)
+		allowed = ownerUserID != ""
 		publishedBy = workflow.Actor()
 	} else {
 		allowed, err = r.authority.mayPublish(request.Context(), principal.ID, id)
@@ -515,7 +517,8 @@ func (r *routes) publish(w http.ResponseWriter, request *http.Request) {
 
 	// net/http starts the server's write deadline at the headers. An authorized upload needs
 	// time to read its body, store the package, and respond.
-	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(publishWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+	deadline := time.Now().Add(publishWriteTimeout)
+	if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		r.fail(w, "setting the publish write deadline", err)
 		return
 	}
@@ -526,15 +529,21 @@ func (r *routes) publish(w http.ResponseWriter, request *http.Request) {
 	// yields the one byte past the cap that lets Publish report ErrArchiveTooLarge itself, instead of
 	// a truncated read that would look like a corrupt archive.
 	body := http.MaxBytesReader(w, request.Body, r.publications.MaxArchiveBytes+1)
-	result, err := r.publications.Publish(request.Context(), PublishRequest{
+	ctx, cancel := context.WithDeadline(request.Context(), deadline)
+	defer cancel()
+	result, err := r.publications.Publish(ctx, PublishRequest{
 		PluginID:    id,
 		Version:     version,
 		Platform:    platform,
 		PublishedBy: publishedBy,
 		Archive:     body,
+		ownerUserID: ownerUserID,
 	})
 	switch {
 	case err == nil:
+	case errors.Is(err, errPublisherErased):
+		r.writeRefusal(w)
+		return
 	case errors.Is(err, ErrArchiveTooLarge):
 		r.writeError(w, http.StatusRequestEntityTooLarge, err.Error())
 		return

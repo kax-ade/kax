@@ -8,7 +8,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -452,6 +454,8 @@ func TestRoutesAMappedWorkflowPublishesAndIsRecordedAsItself(t *testing.T) {
 	issuer := newFakeIssuer(t)
 	f := openRoutesWithTrusted(t, "registry_trusted_publish",
 		issuer.trusted(t, "cadre="+testRepo+"/"+testWorkflow+"@refs/heads/main"))
+	f.database.Writer.SetMaxOpenConns(1)
+	f.database.Reader.SetMaxOpenConns(1)
 	f.claim(t, "cadre", "user_admin")
 	key, _ := oidcKeys(t)
 
@@ -470,6 +474,85 @@ func TestRoutesAMappedWorkflowPublishesAndIsRecordedAsItself(t *testing.T) {
 		"user:user_acme", cadreArchive(t, "acme.widgets", "1.0.0"), "application/gzip")
 	if person.status != http.StatusCreated {
 		t.Errorf("a person's publish answered %d beside trusted publishing: %s", person.status, person.text())
+	}
+}
+
+func TestRoutesErasedPublisherCannotPublishAndRetainsReleases(t *testing.T) {
+	issuer := newFakeIssuer(t)
+	f := openRoutesWithTrusted(t, "registry_erased_publisher",
+		issuer.trusted(t, "cadre="+testRepo+"@refs/heads/main"))
+	const owner = "user_owner"
+	f.claim(t, "cadre", owner)
+	f.seed(t, "cadre.widgets", "1.0.0", "Widgets", "A box", "any", owner, false)
+	key, _ := oidcKeys(t)
+	if _, err := f.database.Writer.ExecContext(f.ctx, `DELETE FROM public."User" WHERE "id" = $1`, owner); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, candidate := range []struct{ name, token, version string }{
+		{"workflow", mint(t, key, nil, issuer.claims()), "2.0.0"},
+		{"person", "user:" + owner, "3.0.0"},
+	} {
+		t.Run(candidate.name, func(t *testing.T) {
+			got := f.do(t, http.MethodPut, RoutePrefix+"/plugins/cadre.widgets/versions/"+candidate.version,
+				candidate.token, cadreArchive(t, "cadre.widgets", candidate.version), "application/gzip")
+			if got.status != http.StatusNotFound {
+				t.Errorf("publish after erasure answered %d, want 404: %s", got.status, got.text())
+			}
+		})
+	}
+	if rows := f.count(t, "plugin_version", ""); rows != 1 {
+		t.Errorf("got %d releases, want only the original", rows)
+	}
+	if got := f.get(t, downloadURL("cadre.widgets", "1.0.0", "any")); got.status != http.StatusFound {
+		t.Errorf("exact-version download answered %d, want 302: %s", got.status, got.text())
+	}
+	if _, err := f.store.ClaimPublisher(f.ctx, "cadre", "user_other"); !errors.Is(err, ErrPublisherTaken) {
+		t.Errorf("claiming the erased user's namespace gave %v, want ErrPublisherTaken", err)
+	}
+}
+
+type firstRead struct {
+	io.Reader
+	onRead func()
+}
+
+func (r *firstRead) Read(p []byte) (int, error) {
+	if r.onRead != nil {
+		action := r.onRead
+		r.onRead = nil
+		action()
+	}
+	return r.Reader.Read(p)
+}
+
+func TestRoutesPublishRechecksOwnerAfterUploadAdmission(t *testing.T) {
+	issuer := newFakeIssuer(t)
+	f := openRoutesWithTrusted(t, "registry_publisher_erased_during_upload",
+		issuer.trusted(t, "cadre="+testRepo+"@refs/heads/main"))
+	const owner = "user_owner"
+	f.claim(t, "cadre", owner)
+	key, _ := oidcKeys(t)
+	erased := false
+	body := &firstRead{
+		Reader: bytes.NewReader(cadreArchive(t, "cadre.widgets", "1.0.0")),
+		onRead: func() {
+			if _, err := f.database.Writer.ExecContext(f.ctx, `DELETE FROM public."User" WHERE "id" = $1`, owner); err != nil {
+				t.Fatal(err)
+			}
+			erased = true
+		},
+	}
+	request := httptest.NewRequest(http.MethodPut, RoutePrefix+"/plugins/cadre.widgets/versions/1.0.0", body)
+	request.Header.Set("Authorization", "Bearer "+mint(t, key, nil, issuer.claims()))
+	request.Header.Set("Content-Type", "application/gzip")
+	response := httptest.NewRecorder()
+	f.server.Config.Handler.ServeHTTP(response, request)
+	if !erased || response.Code != http.StatusNotFound {
+		t.Fatalf("erased during upload = %v, status = %d, body = %s", erased, response.Code, response.Body)
+	}
+	if f.count(t, "plugin", "") != 0 || f.count(t, "plugin_version", "") != 0 || len(f.objects.keys()) != 0 {
+		t.Error("an upload whose owner was erased left registry rows or objects")
 	}
 }
 
