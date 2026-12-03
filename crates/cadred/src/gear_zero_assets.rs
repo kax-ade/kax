@@ -129,7 +129,6 @@ struct Inner {
     input_manager: Option<cadre_daemon::SessionManager>,
     input_reviews: Mutex<HashMap<String, input_routes::Review>>,
     auto_reviews: Mutex<HashMap<String, auto_routes::Review>>,
-    #[allow(dead_code)] // attached by with_tripo in tests pending live daemon wiring
     tripo: Option<crate::tripo::Router>,
     #[cfg(unix)]
     builds: Option<crate::build_execution::router::Router>,
@@ -162,7 +161,6 @@ impl Router {
             purchases: purchases::Purchases::default(),
         }))
     }
-    #[allow(dead_code)] // exercised by gear_zero_input_runtime_tests pending live daemon wiring
     pub(crate) fn with_inputs(
         mut self,
         inputs: Arc<crate::gear_zero_input::Controller>,
@@ -185,7 +183,6 @@ impl Router {
         }));
         self
     }
-    #[allow(dead_code)] // exercised by tripo tests pending live daemon wiring
     pub(crate) fn with_tripo(mut self, tripo: crate::tripo::Router) -> Self {
         Arc::get_mut(&mut self.0)
             .expect("attach Tripo gate before sharing assets")
@@ -193,7 +190,6 @@ impl Router {
         self
     }
     #[cfg(unix)]
-    #[allow(dead_code)] // exercised by gear_zero generation/input tests pending live daemon wiring
     pub(crate) fn with_builds(mut self, builds: crate::build_execution::router::Router) -> Self {
         Arc::get_mut(&mut self.0)
             .expect("attach build funding before sharing assets")

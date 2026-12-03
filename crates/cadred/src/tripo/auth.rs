@@ -70,7 +70,6 @@ impl Auth {
     pub fn invalidate(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }
-    #[allow(dead_code)] // read by tripo::coins::CoinGate (exercised in tripo::tests)
     pub fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::SeqCst)
     }
