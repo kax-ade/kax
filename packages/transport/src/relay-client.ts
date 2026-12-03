@@ -290,13 +290,16 @@ export async function relayAuthenticate(
 }
 
 const TOKEN_REFRESH_MARGIN_MS = 30_000;
+const JWT_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 function tokenExpiry(token: string): number | undefined {
   // Unverified JWT claims are a cache hint only; the relay still validates every credential.
   const payload = token.split(".")[1];
   if (!payload) return undefined;
   try {
-    const claims: unknown = JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
+    const base64 = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const claims: unknown = JSON.parse(JWT_DECODER.decode(b64decode(padded)));
     const exp = (claims as { exp?: unknown } | null)?.exp;
     if (typeof exp === "number" && Number.isSafeInteger(exp)) return exp * 1_000;
   } catch { /* Opaque or malformed token: do not cache it across dials. */ }
@@ -329,6 +332,8 @@ export class RelayCredentials {
 
 export class RelayTransportClient implements SessionTransport {
   private socket?: RelaySocket;
+  private connecting?: Promise<void>;
+  private cancelSetup?: () => void;
   private readonly credentials: RelayCredentials;
   /**
    * What `GET /machines/{id}/relay-key` last said (issue #980), from the **newest** grant fetch only:
@@ -482,30 +487,39 @@ export class RelayTransportClient implements SessionTransport {
     };
   }
 
-  async connect(): Promise<void> {
-    const { relayUrl, machineId } = this.options;
-    let minted: string | undefined = await this.credentials.get();
-    if (this.dataPathClosed) throw new Error("connection closed during relay authentication");
-    // The token just minted is spent on the first attempt rather than thrown away: authenticating
-    // twice in a row to open one connection is two extra round trips on every client start.
-    const getToken = async (): Promise<string> => {
-      if (minted !== undefined) {
-        const token = minted;
-        minted = undefined;
-        return token;
-      }
-      return this.credentials.get();
-    };
+  connect(): Promise<void> {
+    if (this.dataPathClosed) return Promise.reject(new Error("relay connection is closed"));
+    if (this.connecting) return this.connecting;
+    if (this.socket) return Promise.resolve();
+    this.connecting = this.openConnection().finally(() => { this.connecting = undefined; });
+    return this.connecting;
+  }
 
+  private async openConnection(): Promise<void> {
+    const { relayUrl, machineId } = this.options;
     const factory = this.options.socketFactory
       ?? ((url, token) => createRelayWsSocket({
         relayUrl: url, getToken: token,
         onUnauthorized: (rejected) => this.credentials.invalidate(rejected),
         ...(this.options.log ? { log: this.options.log } : {}),
       }));
-    const socket = factory(relayUrl, getToken);
+    const socket = factory(relayUrl, () => this.credentials.get());
     this.socket = socket;
     this.closeAnnounced = false;
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      this.cancelSetup = () => reject(new Error("relay connection closed during setup"));
+    });
+    try {
+      await this.finishConnection(socket, machineId, cancelled);
+    } catch (error) {
+      if (this.socket === socket) this.releaseConnection();
+      throw error;
+    } finally {
+      this.cancelSetup = undefined;
+    }
+  }
+
+  private async finishConnection(socket: RelaySocket, machineId: string, cancelled: Promise<never>): Promise<void> {
     /**
      * Which disconnects are *news*, and which are the socket's own business.
      *
@@ -550,16 +564,30 @@ export class RelayTransportClient implements SessionTransport {
       for (const handler of this.handlers) handler(parsed.data as unknown as DaemonEventMsg);
     });
 
-    await new Promise<void>((resolve, reject) => {
-      socket.once("connect", () => resolve());
-      // A refusal keeps its type, so a caller can say "revoked" rather than "connect failed".
-      socket.once("connect_error", (err: Error) =>
-        reject(err instanceof RelayCredentialRefusedError ? err : new Error(`relay connect failed: ${err.message}`)));
+    let ready!: () => void;
+    let failed!: (error: Error) => void;
+    const waitingForReady = new Promise<void>((resolve, reject) => {
+      ready = resolve;
+      // A refusal keeps its type so the caller can report revocation.
+      failed = (err) => reject(
+        err instanceof RelayCredentialRefusedError ? err : new Error(`relay connect failed: ${err.message}`),
+      );
+      socket.once("connect", ready);
+      socket.once("connect_error", failed);
     });
+    try {
+      await Promise.race([waitingForReady, cancelled]);
+    } finally {
+      socket.off("connect", ready);
+      socket.off("connect_error", failed);
+    }
 
-    const joined = await new Promise<{ ok: boolean }>((resolve) =>
+    if (this.socket !== socket) throw new Error("relay connection closed during setup");
+    const joining = new Promise<{ ok: boolean }>((resolve) =>
       socket.emit("room", { type: "machine.join", machineId }, resolve),
     );
+    const joined = await Promise.race([joining, cancelled]);
+    if (this.socket !== socket) throw new Error("relay connection closed during setup");
     if (!joined.ok) throw new Error("machine.join denied");
 
     socket.on("frame", (raw: unknown) => this.onFrame(raw));
@@ -575,7 +603,8 @@ export class RelayTransportClient implements SessionTransport {
     // ICE is optional. Start it beside the grants so a slow ICE server does not keep the
     // encrypted socket from serving the roster or first history request.
     if (this.options.peerFactory && !this.options.scopedLoopback) void this.startDataPath(socket);
-    await this.fetchGrants();
+    await Promise.race([this.fetchGrants(), cancelled]);
+    if (this.socket !== socket) throw new Error("relay connection closed during setup");
     if (this.options.scopedLoopback) void this.startPreferredPath(socket);
 
     // Relay restart resilience (spec §9): the socket auto-reconnects, but room membership
@@ -788,8 +817,16 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   async close(): Promise<void> {
-    this.closeAnnounced = true; // from here on a disconnect is the answer to this call, not news
     this.dataPathClosed = true;
+    this.releaseConnection();
+  }
+
+  private releaseConnection(): void {
+    this.closeAnnounced = true;
+    const socket = this.socket;
+    this.socket = undefined;
+    this.cancelSetup?.();
+    this.keyFetchGeneration += 1;
     this.dataPathGeneration += 1;
     this.loopbackReady = false;
     this.loopback?.close();
@@ -808,8 +845,7 @@ export class RelayTransportClient implements SessionTransport {
         "never sent. Whatever was typed has to be sent again.",
       );
     }
-    this.socket?.disconnect();
-    this.socket = undefined;
+    socket?.disconnect();
     this.joiningSessions.clear();
     this.joinedSessions.clear();
   }
@@ -1483,17 +1519,21 @@ export class RelayTransportClient implements SessionTransport {
    * a loop.
    */
   private async fetchGrants(): Promise<boolean> {
+    const socket = this.socket;
     const started = this.grantClock + 1;
     try {
       return await this.fetchGrantsOnce();
     } finally {
-      this.releaseAwaiting(started);
-      // A connect or reconnect fetch has no loop of its own to honour that; a re-fetch does.
-      if (this.refetchOwed && this.refetching === undefined) void this.refetchOnce();
+      if (this.socket === socket) {
+        this.releaseAwaiting(started);
+        // A connect or reconnect fetch has no loop of its own to honour that; a re-fetch does.
+        if (this.refetchOwed && this.refetching === undefined) void this.refetchOnce();
+      }
     }
   }
 
   private async fetchGrantsOnce(): Promise<boolean> {
+    const socket = this.socket;
     const fetchImpl = this.options.fetchImpl ?? fetch;
     const machineId = this.options.machineId;
     // Claimed on entry, so every later `reportKeyAccessFailure` from this call can be recognised as
@@ -1572,6 +1612,7 @@ export class RelayTransportClient implements SessionTransport {
     // Learned before the grants are applied, and this batch is judged against *this* answer. The
     // shared field takes it only while this is still the newest fetch.
     const relayKey = await relayKeyPromise;
+    if (this.socket !== socket) return false;
     if (generation === this.keyFetchGeneration) this.relayKey = relayKey;
     for (const raw of grants) {
       const parsed = KeyGrant.safeParse(raw);
