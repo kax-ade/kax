@@ -1968,6 +1968,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * the reason the other one is - two terminal panes on one session are legitimate.
    */
   const ptyAttachCounts = new Map<string, number>();
+  const ptySubscriptions = new Set<() => void>();
   /**
    * Terminals waiting to be re-subscribed after a drop.
    *
@@ -3779,7 +3780,16 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     /** The machine this request was addressed to. */
     machineId: string;
   }
-  const pendingAdd = new Map<string, Pending<ProjectInfo>>();
+  type PendingRequest = Omit<Pending<never>, "resolve">;
+  const pendingRequests = new Set<Map<string, PendingRequest>>();
+
+  function createPendingMap<Entry extends PendingRequest>(): Map<string, Entry> {
+    const map = new Map<string, Entry>();
+    pendingRequests.add(map);
+    return map;
+  }
+
+  const pendingAdd = createPendingMap<Pending<ProjectInfo>>();
   let reqCounter = 0;
   /**
    * The tag is per-controller and random, so no two clients mint the same id.
@@ -3790,7 +3800,14 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * clocks disagreeing. (Raised by an independent review.)
    */
   const reqTag = Math.random().toString(36).slice(2, 8);
-  const nextRequestId = () => `cli-${reqTag}-${Date.now().toString(36)}-${(++reqCounter).toString(36)}`;
+  const disposedRequestError = () => new Error("controller disposed before the daemon answered");
+  function ensureControllerOpen(): void {
+    if (disposed) throw disposedRequestError();
+  }
+  const nextRequestId = () => {
+    ensureControllerOpen();
+    return `cli-${reqTag}-${Date.now().toString(36)}-${(++reqCounter).toString(36)}`;
+  };
 
   function settleAdd(requestId: string, payload: ProjectInfo) {
     const entry = pendingAdd.get(requestId);
@@ -3837,13 +3854,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * the same instant. Both halves of this map are correlated by the daemon, so that fallback would
    * have nothing to add anyway.
    */
-  const pendingWorktree = new Map<string, Pending<WorktreeInfo>>();
+  const pendingWorktree = createPendingMap<Pending<WorktreeInfo>>();
 
   /**
    * The awaited `project.remove`s in flight, **by project id** -- the one handle the answer carries.
    * See {@link Controller.removeDaemonProject}.
    */
-  const pendingRemove = new Map<string, Pending<void>>();
+  const pendingRemove = createPendingMap<Pending<void>>();
   /** The one promise every caller waiting on a project's removal shares. See `removeDaemonProject`. */
   const removeWaits = new Map<string, Promise<void>>();
   /**
@@ -3960,7 +3977,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   // `machineId` comes off {@link Pending} - the result does not carry one (`machine.models.result`
   // is `{requestId, models}`), so the request this client made is the only record of which machine
   // answered.
-  const pendingModels = new Map<string, Pending<MachineModelsSnapshot> & { seq: number }>();
+  const pendingModels = createPendingMap<Pending<MachineModelsSnapshot> & { seq: number }>();
 
   /**
    * Issue order for `machine.models` commands, and the newest order already written to the roster.
@@ -4060,18 +4077,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * page whose machine has left the pool, rather than resolving it into a store that has already
    * forgotten the session. This map had no machine at all until then, and that was the bug.
    */
-  const pendingHistory = new Map<string, Pending<SessionHistoryResultMsg>>();
-  const pendingRounds = new Map<string, Pending<SessionRoundsResultMsg>>();
+  const pendingHistory = createPendingMap<Pending<SessionHistoryResultMsg>>();
+  const pendingRounds = createPendingMap<Pending<SessionRoundsResultMsg>>();
 
   /** `session.branchExport` replies in flight (#1027), correlated strictly like history pages. */
-  const pendingBranchExport = new Map<string, Pending<SessionBranchExportResultMsg>>();
-  const pendingRewinds = new Map<string, Pending<SessionRewindResultMsg> & { sessionId: string; action: SessionRewindMsg["action"]; contextId: string }>();
+  const pendingBranchExport = createPendingMap<Pending<SessionBranchExportResultMsg>>();
+  const pendingRewinds = createPendingMap<Pending<SessionRewindResultMsg> & { sessionId: string; action: SessionRewindMsg["action"]; contextId: string }>();
   /**
    * `session.branch` requests in flight, by the `requestId` their `created` (or refusal) will carry.
    * Resolved with the new session's id. The spawn bookkeeping runs beside it — the same request id
    * is in `pendingSpawnRequests` — so focus and the refusal gate behave exactly as for a spawn.
    */
-  const pendingBranches = new Map<string, Pending<string> & { focus?: boolean }>();
+  const pendingBranches = createPendingMap<Pending<string> & { focus?: boolean }>();
 
   /**
    * Forget a branch request everywhere it was recorded: its pending entry, its timer, and its id in
@@ -4114,7 +4131,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /** `session.taskOutput`, parked the way history pages are and swept by the same departure. */
-  const pendingTaskOutput = new Map<string, Pending<SessionTaskOutputResultMsg>>();
+  const pendingTaskOutput = createPendingMap<Pending<SessionTaskOutputResultMsg>>();
 
   function settleTaskOutput(result: SessionTaskOutputResultMsg): void {
     const entry = pendingTaskOutput.get(result.requestId);
@@ -4130,10 +4147,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * other read here. The git sections are a read of the session's checkout on its own machine, so
    * they take the same deadline, the same departure sweep and the same carried-`error` rejection.
    */
-  const pendingVcsSummary = new Map<string, Pending<VcsSummaryResultMsg>>();
-  const pendingVcsDiff = new Map<string, Pending<VcsDiffResultMsg>>();
-  const pendingVcsRemote = new Map<string, Pending<VcsRemoteResultMsg>>();
-  const pendingVcsStatus = new Map<string, Pending<VcsStatusResult>>();
+  const pendingVcsSummary = createPendingMap<Pending<VcsSummaryResultMsg>>();
+  const pendingVcsDiff = createPendingMap<Pending<VcsDiffResultMsg>>();
+  const pendingVcsRemote = createPendingMap<Pending<VcsRemoteResultMsg>>();
+  const pendingVcsStatus = createPendingMap<Pending<VcsStatusResult>>();
 
   function settleVcs<T extends { requestId: string; error?: string | undefined }>(
     map: Map<string, Pending<T>>,
@@ -4213,7 +4230,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * both families carry a model list onto the roster, so a providers read that started before a
    * models write must not be allowed to put the pre-write list back merely because it landed second.
    */
-  const pendingProviderAccounts = new Map<string, Pending<MachineProviderAccountsResultMsg>>();
+  const pendingProviderAccounts = createPendingMap<Pending<MachineProviderAccountsResultMsg>>();
   function askProviderAccounts(machineId: string, command: (requestId: string) => ClientCommandMsg) {
     return new Promise<MachineProviderAccountsResultMsg>((resolve, reject) => {
       const requestId = nextRequestId();
@@ -4238,7 +4255,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     return true;
   }
 
-  const pendingProviders = new Map<string, Pending<MachineProvidersSnapshot> & { seq: number }>();
+  const pendingProviders = createPendingMap<Pending<MachineProvidersSnapshot> & { seq: number }>();
 
   /** Correlated strictly, with no positional fallback — see {@link settleModels}. */
   function settleProviders(requestId: string | undefined, snapshot: MachineProvidersSnapshot) {
@@ -4266,7 +4283,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * serves, not what this machine advertises, so putting it on the roster would make a composer
    * offer ids the machine has never been configured with.
    */
-  const pendingDiscovery = new Map<string, Pending<DiscoveredProviderModels>>();
+  const pendingDiscovery = createPendingMap<Pending<DiscoveredProviderModels>>();
 
   function settleDiscovery(requestId: string | undefined, found: DiscoveredProviderModels) {
     if (requestId === undefined) return;
@@ -4303,7 +4320,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * Its own map for the reason {@link pendingProviders} is: it settles on a different type, and one
    * map holding two would need a discriminant nothing on the wire supplies.
    */
-  const pendingName = new Map<string, Pending<MachineNameSnapshot>>();
+  const pendingName = createPendingMap<Pending<MachineNameSnapshot>>();
 
   /** Correlated strictly, with no positional fallback -- see {@link settleModels}. */
   function settleName(requestId: string | undefined, snapshot: MachineNameSnapshot) {
@@ -4353,9 +4370,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /** The `project.vetFolders` questions in flight, by `requestId` (#1382). Its own map, as {@link pendingName}. */
-  const pendingProjectInspect = new Map<string, Pending<ProjectInspectResultMsg>>();
+  const pendingProjectInspect = createPendingMap<Pending<ProjectInspectResultMsg>>();
 
-  const pendingVet = new Map<string, Pending<FolderVerdictMsg[]>>();
+  const pendingVet = createPendingMap<Pending<FolderVerdictMsg[]>>();
 
   function settleVet(requestId: string, folders: FolderVerdictMsg[]): void {
     const entry = pendingVet.get(requestId);
@@ -4379,7 +4396,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * The `machine.environment.*` commands in flight (#1380), by `requestId`. One map for the three:
    * each settles on its own result type, and a refusal is claimed by id whichever it was.
    */
-  const pendingEnvironment = new Map<string, Pending<unknown>>();
+  const pendingEnvironment = createPendingMap<Pending<unknown>>();
 
   function settleEnvironment(requestId: string, value: unknown): void {
     const entry = pendingEnvironment.get(requestId);
@@ -4416,10 +4433,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /** The `machine.node` reads, writes and installs in flight, by `requestId`. Its own map, as {@link pendingName}. */
-  const pendingNode = new Map<string, Pending<MachineNodeSnapshot>>();
-  const pendingCodexDaemon = new Map<string, Pending<void>>();
-  const pendingCliPlan = new Map<string, Pending<MachineProviderCliPlanMsg>>();
-  const pendingCliUpdate = new Map<string, Pending<MachineProviderCliUpdatedMsg>>();
+  const pendingNode = createPendingMap<Pending<MachineNodeSnapshot>>();
+  const pendingCodexDaemon = createPendingMap<Pending<void>>();
+  const pendingCliPlan = createPendingMap<Pending<MachineProviderCliPlanMsg>>();
+  const pendingCliUpdate = createPendingMap<Pending<MachineProviderCliUpdatedMsg>>();
   /** Where an in-flight update's streamed output goes, by request; dropped when the update settles. */
   const cliOutputSinks = new Map<string, (text: string) => void>();
   function failCli(requestId: string, reason: string): boolean {
@@ -4490,7 +4507,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /** The `machine.computerUse` commands in flight, by `requestId`. Its own map, as {@link pendingNode}. */
-  const pendingComputerUse = new Map<string, Pending<MachineComputerUseSnapshot>>();
+  const pendingComputerUse = createPendingMap<Pending<MachineComputerUseSnapshot>>();
   /**
    * The order this window asked in, and the newest ask whose answer is on each machine's row. The
    * daemon answers each command on its own task, so a slow read can land after a write sent later;
@@ -4556,9 +4573,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /** The `machine.promptEnhancement` reads and writes in flight, by `requestId`. */
-  const pendingPromptSettings = new Map<string, Pending<PromptEnhancementSnapshot>>();
+  const pendingPromptSettings = createPendingMap<Pending<PromptEnhancementSnapshot>>();
   /** The `prompt.enhance` requests in flight, by `requestId`. */
-  const pendingEnhance = new Map<string, Pending<PromptEnhanceResultMsg>>();
+  const pendingEnhance = createPendingMap<Pending<PromptEnhanceResultMsg>>();
 
   /**
    * Every `machine.promptEnhancement.result`, correlated or not, updates the machine row the
@@ -4652,7 +4669,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * the counter would let a `machine.plugins` write silently supersede a `machine.models` read that
    * is still in flight, which is not a race these two ever have.
    */
-  const pendingPlugins = new Map<string, Pending<MachinePluginsSnapshot> & { seq: number }>();
+  const pendingPlugins = createPendingMap<Pending<MachinePluginsSnapshot> & { seq: number }>();
   let pluginsIssued = 0;
   const pluginsApplied = new Map<string, number>();
   const pluginRevisions = new Map<string, number>();
@@ -4720,7 +4737,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     entry.resolve(snapshot);
   }
 
-  const pendingPluginConfig = new Map<string, Pending<PluginConfigSnapshot> & { pluginId: string }>();
+  const pendingPluginConfig = createPendingMap<Pending<PluginConfigSnapshot> & { pluginId: string }>();
 
   function askPluginConfig(
     machineId: string,
@@ -4762,7 +4779,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     });
   }
 
-  const pendingContext = new Map<string, Pending<SessionContextResultMsg> & { sessionId: string }>();
+  const pendingContext = createPendingMap<Pending<SessionContextResultMsg> & { sessionId: string }>();
   function askContext(sessionId: string, action: SessionContextMsg["action"]): Promise<SessionContextResultMsg> {
     return new Promise((resolve, reject) => {
       const requestId = nextRequestId();
@@ -4786,7 +4803,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * Its own map for the reason {@link pendingPlugins} has one: the answer is a command list, and a
    * shared map would need a discriminant at every use to recover what the caller already knew.
    */
-  const pendingCommandLists = new Map<string, Pending<SlashCommand[]> & { vendor: Vendor; cwd: string }>();
+  const pendingCommandLists = createPendingMap<Pending<SlashCommand[]> & { vendor: Vendor; cwd: string }>();
 
   function askCommands(machineId: string, vendor: Vendor, cwd: string): Promise<SlashCommand[]> {
     const what = `commands.list ${machineId}`;
@@ -5533,7 +5550,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
   }
 
-  engine.onEvent((incoming) => {
+  const unsubscribeEvents = engine.onEvent((incoming) => {
+    if (disposed) return;
     const event = singleMachineDial === undefined ? incoming : attributeMachineRecords(singleMachineDial, incoming);
     /*
      * Deferred only when the rest of this handler has nothing to say about the frame. Everything
@@ -7250,6 +7268,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     connect: connectLocal,
     exportBranch,
     rewindSession(request) {
+      if (disposed) return Promise.reject(disposedRequestError());
       const state = store.getState();
       const source = state.sessions.get(request.sessionId);
       const machineId = source?.machineId ?? request.machineId;
@@ -7339,10 +7358,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     openSession,
     resumeSession(sessionId) {
+      if (disposed) return;
       send({ type: "session.resume", sessionId, clientMsgId: nextRequestId() },
         { sessionId, failure: () => ({ sessionId, what: translate("session.providerFork.resume") }) });
     },
     async branchSession(request) {
+      ensureControllerOpen();
       const contextAtEntry = store.getState().active.contextId;
       const source = store.getState().sessions.get(request.sourceSessionId);
       if (source === undefined && request.seed === undefined && request.rewindRequestId === undefined) throw new Error(translate("session.branch.errorUnknownSource"));
@@ -7398,6 +7419,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
     },
     renameSession(sessionId, name) {
+      if (disposed) return;
       send(
         // Minted the same way every other correlated command's is (`nextRequestId`), and sent even
         // though nothing awaits it here: the id is what lets the daemon's refusal name *this*
@@ -7497,23 +7519,24 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     steerQueued,
     deferQueued,
     ptyAttach(sessionId, listener) {
+      if (disposed) return () => {};
       // Its own engine subscription rather than a shared registry: `engine.onEvent` already
       // multicasts and survives a transport swap, so a per-view handler is the whole mechanism.
       const unsubscribe = engine.onEvent((event) => {
+        if (disposed) return;
         if (event.type !== "pty.snapshot" && event.type !== "pty.output") return;
         if (event.sessionId !== sessionId) return;
         listener(event);
       });
+      ptySubscriptions.add(unsubscribe);
       ptyAttachCounts.set(sessionId, (ptyAttachCounts.get(sessionId) ?? 0) + 1);
       // A subscribe that could not be delivered is one the next live connection owes us. Attaching
       // while the socket is down is normal: a restored terminal tab mounts before boot connects.
       if (!engine.send({ type: "pty.attach", sessionId })) pendingPtyResume.add(sessionId);
-      let released = false;
       return () => {
         // Idempotent: React calls an effect's cleanup twice under StrictMode, and a second
         // decrement would take the count below the panes that are still open.
-        if (released) return;
-        released = true;
+        if (!ptySubscriptions.delete(unsubscribe)) return;
         unsubscribe();
         const remaining = (ptyAttachCounts.get(sessionId) ?? 0) - 1;
         if (remaining > 0) {
@@ -7752,6 +7775,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       sendProjectCommand({ type: "project.remove", projectId }, "The project was not removed");
     },
     removeDaemonProject(projectId) {
+      if (disposed) return Promise.reject(disposedRequestError());
       /*
         Already asked: wait on the same answer rather than send a second remove the daemon would
         refuse as an unknown project once the first lands. One shared promise, so every way the
@@ -8713,13 +8737,18 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     },
     relayCredentialsFor,
     dispose() {
-      sharedRelayCreds.clear();
-      replyCommands.dispose();
       // `disposed` first: an in-flight dial can still resolve after this returns, and without the
       // flag its `connectSucceeded` would repopulate `lastConnect` and start the redial loop again
       // on a controller nobody is using.
+      if (disposed) return;
       disposed = true;
       connectionExpected = false;
+      unsubscribeEvents();
+      for (const unsubscribe of ptySubscriptions) unsubscribe();
+      ptySubscriptions.clear();
+      ptyAttachCounts.clear();
+      sharedRelayCreds.clear();
+      replyCommands.dispose();
       // Land what arrived before the teardown rather than dropping it. These frames were received
       // on a live connection and are already accounted for by `resumeSeq`, so a batch abandoned in
       // the buffer would leave a gap that the next attach - which asks from the highest seq *held* -
@@ -8735,11 +8764,24 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       lastConnect = undefined;
       pendingResume.clear();
       pendingPtyResume.clear();
-      for (const entry of pendingRounds.values()) {
-        clearTimeout(entry.timer);
-        entry.reject(new Error("round history controller disposed"));
+      for (const [requestId, entry] of pendingBranches) {
+        retireBranch(requestId);
+        entry.reject(new BranchPendingError("controller disposed before the daemon confirmed the branch"));
       }
-      pendingRounds.clear();
+      for (const map of pendingRequests) {
+        for (const entry of map.values()) {
+          clearTimeout(entry.timer);
+          entry.reject(disposedRequestError());
+        }
+        map.clear();
+      }
+      cliOutputSinks.clear();
+      for (const [sessionId, timer] of takeoverStopTimers) {
+        clearTimeout(timer);
+        const stop = store.getState().takeoverStops.get(sessionId);
+        if (stop?.pending) store.getState().setTakeoverStop(sessionId, { ...stop, pending: undefined });
+      }
+      takeoverStopTimers.clear();
       clearAllPrefetchedRounds();
       disposeFanoutReconciler();
       // The cache writers are the last timers left. Cleared rather than left to fire: they read the
