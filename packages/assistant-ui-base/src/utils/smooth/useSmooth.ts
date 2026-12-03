@@ -190,11 +190,11 @@ export const useSmooth = (
   }
 
   const smoothStatusStore = useSmoothStatusStore({ optional: true });
-  const setText = useCallbackRef((text: string) => {
-    setDisplayedText(text);
+  const setText = useCallbackRef((revealed: string) => {
+    setDisplayedText(revealed);
     if (smoothStatusStore) {
       const target =
-        displayedText !== text || state.status.type === "running"
+        revealed !== text || state.status.type === "running"
           ? SMOOTH_STATUS
           : state.status;
       writableStore(smoothStatusStore).setState(target, true);
