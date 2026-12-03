@@ -210,6 +210,9 @@ export interface BuiltinProviderDescriptor extends ProviderDescriptor {
   models: Required<ProviderModelCatalog>;
 }
 
+/** The Codex CLI version recorded by the daemon's app-server contract. */
+export const CODEX_CLI_MINIMUM = "0.173.0";
+
 /**
  * The three bundled providers. **The source of truth** for every per-vendor fact listed in
  * {@link ProviderDescriptor}; see the comments in `binding.ts` (on `vendorCanRunMode`,
@@ -283,7 +286,7 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
       promptEnhancement: true,
     },
     models: { aliases: {}, longContext: [] },
-    cliVersion: { minimum: "0.164.0" },
+    cliVersion: { minimum: CODEX_CLI_MINIMUM },
     cliUpdate: ["update"],
   },
   gemini: {
