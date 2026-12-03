@@ -11,7 +11,7 @@ import {
 import { fromBinaryEnvelope } from "./binary-frame.js";
 import { RelayCredentialRefusedError, RelayCredentials, RelayTransportClient, relayAuthenticate } from "./relay-client.js";
 import { MultiMachineTransport } from "./multi-machine.js";
-import type { RelaySocket } from "./relay-ws-socket.js";
+import { createRelayWsSocket, type RelaySocket } from "./relay-ws-socket.js";
 import { attachFakeRelay, type FakeRelay, type FakeRelayConnection } from "./testing/fake-relay-ws.js";
 import {
   BinaryChunkReassembler, TRANSPORT_CHUNK, chunkBinaryFrame, chunkTextFrame, exceedsMessageLimit,
@@ -625,6 +625,53 @@ describe("RelayTransportClient", () => {
     await client.connect();
     client.send({ type: "session.detach", sessionId: "s-1" });
     await vi.waitFor(() => expect(uplink.joins).toContainEqual({ type: "session.leave", sessionId: "s-1" }));
+  });
+
+  it("keeps the session attached when it is closed and reopened during a relay outage", async () => {
+    const delivered: unknown[] = [];
+    relay.removeAllListeners("connection");
+    relay.on("connection", (socket) => {
+      const joined = new Set<string>();
+      socket.on("room", (raw, ack) => {
+        const room = raw as { type: string; sessionId?: string };
+        if (room.type === "session.join") joined.add(room.sessionId!);
+        if (room.type === "session.leave") joined.delete(room.sessionId!);
+        ack({ ok: true });
+      });
+      socket.on("frame", (raw) => {
+        const frame = raw as { sessionId: string; nonce: string; ciphertext: string };
+        if (joined.has(frame.sessionId)) delivered.push(JSON.parse(secretboxOpen(frame, sessionKey)!));
+      });
+    });
+    const disconnected = new Promise<void>((resolve) => {
+      client = new RelayTransportClient({
+        relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
+        identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        socketFactory: (relayUrl, getToken) => {
+          const socket = createRelayWsSocket({ relayUrl, getToken, retry: { baseMs: 10, maxMs: 20 } });
+          socket.once("disconnect", () => resolve());
+          return socket;
+        },
+      });
+    });
+    const attach = (fromSeq: number): ClientCommandMsg => ({ type: "session.attach", sessionId: "s-1", fromSeq });
+    await client.connect();
+    client.send(attach(0));
+    await vi.waitFor(() => expect(delivered).toContainEqual(attach(0)));
+
+    serverSockets[0]!.drop();
+    await disconnected;
+    client.send({ type: "session.detach", sessionId: "s-1" });
+    client.send(attach(42));
+    await vi.waitFor(() => expect(delivered).toContainEqual(attach(42)));
+
+    const input: ClientCommandMsg = {
+      type: "session.input", sessionId: "s-1", text: "current", userId: "u-1", clientMsgId: "current",
+      mentions: [], queueWhenBusy: false, steer: false,
+    };
+    client.send(input);
+    await vi.waitFor(() => expect(delivered).toContainEqual(input));
   });
 
   it.each(["detach", "reattach", "denied"] as const)("handles %s before the pending join acknowledgement", async (action) => {
