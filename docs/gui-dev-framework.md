@@ -137,3 +137,25 @@ It is automatically picked up by `screenshots` (a new PNG) and available at
   on stderr and in a `browser-crashes` attachment under `test-results/`, which CI uploads.
   `e2e/crash-report.spec.ts` keeps the reporter honest by killing a renderer on purpose. See
   issue #66 for the flake it exists to make legible.
+
+## Plugin frames
+
+Build the packages before testing a plugin in a checkout. The builder creates each contribution's
+self-contained HTML under `plugins/<dir>/dist/frame/`. The host passes that HTML to the sandboxed
+frame loader, which runs its module scripts through `blob:` imports. The desktop CSP hashes the
+loader's script. See [the package build steps](../CONTRIBUTING.md#rebuild-plugin-packages-for-the-dev-daemon)
+and [the loader CSP test](../packages/client/e2e/csp.spec.ts).
+
+When upgrading an upstream client used by Asset Studio or UI Studio, check its dialogs. Plugin
+frames omit `allow-modals` and `allow-forms`, so the adapters use in-frame dialogs and explicit button
+handlers. The build counts the upstream `prompt` and `confirm` sites it rewrites, and an unexpected
+count means the new release needs review. See [the upstream patch table](../packages/client/scripts/plugin-frame-upstream.mjs).
+
+Asset Studio stages uploads in `.cadre/asset-studio/.import-tmp/` inside the workspace. The client
+creates the staging directory before its first write. Test an upload with a fresh workspace when
+changing this code. The daemon-backed [Asset Studio test](../packages/client/e2e/plugin-real-daemon.spec.ts)
+and [UI Studio test](../packages/client/e2e/plugin-ui-studio-real-daemon.spec.ts) exercise the
+service as well as the frame.
+
+The original package and loader decisions are recorded in the
+[September 2026 plugin packages design](superpowers/specs/2026-09-08-plugin-packages-design.md).

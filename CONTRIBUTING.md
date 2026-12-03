@@ -460,6 +460,23 @@ with any live — or if the check fails or the count cannot be read — ask firs
 `crates/target/debug/cadre` (`cargo build -p cadre-cli` in its `crates/`), because the dev client
 runs the engine from its own checkout.
 
+### Rebuild plugin packages for the dev daemon
+
+In a fresh worktree, or after editing plugin sources, run the package builder from the repo root
+after initializing the submodule and installing workspace dependencies.
+
+```sh
+git submodule update --init plugins
+pnpm install --frozen-lockfile
+node packages/client/scripts/build-plugin-packages.mjs
+```
+
+The dev daemon reads each plugin's `plugins/<dir>/dist/` package. If the Plugin Store lists it
+under **Not loaded**, check that this worktree has the built manifest and the files it declares.
+`pnpm --filter @cadre/client tauri dev` runs the package builder for you. A packaged desktop app
+sets `CADRE_PLUGIN_ROOT` to its bundled resources. See the
+[plugin frame build and test guidance](docs/gui-dev-framework.md#plugin-frames).
+
 ### The CI fleet
 
 **This repository uses one GitHub-hosted job, and only one.** Every other job runs on the
