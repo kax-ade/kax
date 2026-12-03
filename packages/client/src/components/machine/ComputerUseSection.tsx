@@ -54,6 +54,7 @@ export function ComputerUseSection({ machineId }: { machineId: string; machineNa
   const [readNonce, setReadNonce] = useState(0);
   /** Which read or mutation is the live one; a superseded answer is dropped. */
   const generation = useRef(0);
+  const writeInFlight = useRef(false);
   /*
     What the machine last said, from any window: the controller files every result on the machine's
     row, broadcasts included, so another window's switch or install shows here too.
@@ -84,6 +85,8 @@ export function ComputerUseSection({ machineId }: { machineId: string; machineNa
 
   const run = useCallback(
     async (kind: "switch" | "install" | "grant", ask: () => Promise<MachineComputerUseSnapshot>) => {
+      if (writeInFlight.current) return;
+      writeInFlight.current = true;
       const mine = ++generation.current;
       setBusy(kind);
       setError(undefined);
@@ -93,7 +96,8 @@ export function ComputerUseSection({ machineId }: { machineId: string; machineNa
       } catch (err: unknown) {
         if (generation.current === mine) setError(err instanceof Error ? err.message : String(err));
       } finally {
-        if (generation.current === mine) setBusy(undefined);
+        writeInFlight.current = false;
+        setBusy(undefined);
       }
     },
     [],

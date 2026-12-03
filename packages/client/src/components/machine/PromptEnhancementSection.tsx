@@ -111,6 +111,7 @@ export function PromptEnhancementSection({ machineId }: { machineId: string; mac
   const [baseVersion, setBaseVersion] = useState<string | undefined>(undefined);
   const [readNonce, setReadNonce] = useState(0);
   const generation = useRef(0);
+  const writeInFlight = useRef(false);
 
   // Read on mount, so the page shows the machine's own answer rather than whatever a composer last
   // cached -- and learns when the machine cannot answer at all.
@@ -145,7 +146,8 @@ export function PromptEnhancementSection({ machineId }: { machineId: string; mac
   };
 
   const save = async () => {
-    if (form === undefined || snapshot === undefined) return;
+    if (writeInFlight.current || form === undefined || snapshot === undefined) return;
+    writeInFlight.current = true;
     const mine = ++generation.current;
     setBusy(true);
     setError(undefined);
@@ -185,7 +187,8 @@ export function PromptEnhancementSection({ machineId }: { machineId: string; mac
         }
       }
     } finally {
-      if (generation.current === mine) setBusy(false);
+      writeInFlight.current = false;
+      setBusy(false);
     }
   };
 
