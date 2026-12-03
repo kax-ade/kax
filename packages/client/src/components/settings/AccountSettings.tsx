@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { signingKeyMatchesPublicKey } from "@cadre/crypto";
 import { useT } from "../../i18n/index.js";
 import { useSessionState } from "../../react/context.js";
@@ -387,52 +387,45 @@ function AvatarControl({ server, injected }: { server: JoinedServer; injected: A
   const [error, setError] = useState<string>();
   const picker = useRef<HTMLInputElement>(null);
 
-  /*
-    Every URL this row has ever shown, so each one is revoked exactly once.
+  const lifetime = useRef<{ read: number; reload: (() => Promise<void>) | undefined } | undefined>(undefined);
+  // ServerRow is keyed by membership. A pending write stays with it through token rotation.
+  const writing = useRef(false);
+  const owned = useRef<string | undefined>(undefined);
 
-    `fetchCurrentAvatarUrl` is uncached by design, so each read mints a *new* `blob:` URL and this is
-    the only thing that owns it - unlike the roster path, where the module cache does the owning.
-    Without this, opening settings and pressing Replace three times left four decoded images alive
-    for the life of the tab, and closing the dialog leaked the last one. A ref rather than state
-    because it is bookkeeping: revoking must not schedule a render, and the cleanup below runs after
-    the last one.
-  */
-  const owned = useRef<string[]>([]);
-  useEffect(() => () => {
-    for (const held of owned.current) URL.revokeObjectURL(held);
-    owned.current = [];
-  }, []);
-
-  /** Adopt a freshly minted URL, dropping whatever this row was showing before it. */
-  const adopt = useCallback((next: string | undefined) => {
-    for (const held of owned.current) URL.revokeObjectURL(held);
-    owned.current = next === undefined ? [] : [next];
-    setUrl(next);
-  }, []);
-
-  useEffect(() => {
-    if (token === undefined) {
-      adopt(undefined);
-      return undefined;
+  const refresh = useCallback(async (bearer: string) => {
+    const current = lifetime.current;
+    if (current === undefined) return;
+    const read = ++current.read;
+    const next = await fetchCurrentAvatarUrl(server.relayUrl, bearer, server.userId, fetchImpl);
+    // Each uncached read owns its new URL until the row adopts or releases it.
+    if (lifetime.current !== current || current.read !== read) {
+      if (next !== undefined) URL.revokeObjectURL(next);
+      return;
     }
-    let cancelled = false;
-    void fetchCurrentAvatarUrl(server.relayUrl, token, server.userId, fetchImpl).then((next) => {
-      // A cancelled read still minted a URL, and nothing else will ever hold it - so it is revoked
-      // here rather than dropped. This is the case a bare `if (!cancelled)` guard leaks.
-      if (cancelled) {
-        if (next !== undefined) URL.revokeObjectURL(next);
-        return;
-      }
-      adopt(next);
-    });
-    return () => { cancelled = true; };
-  }, [server.relayUrl, server.userId, token, fetchImpl, adopt]);
+    if (owned.current !== undefined) URL.revokeObjectURL(owned.current);
+    owned.current = next;
+    setUrl(next);
+  }, [server.relayUrl, server.userId, fetchImpl]);
+
+  useLayoutEffect(() => {
+    const reload = token === undefined ? undefined : () => refresh(token);
+    lifetime.current = { read: 0, reload };
+    setUrl(undefined);
+    setError(undefined);
+    void reload?.();
+    return () => {
+      lifetime.current = undefined;
+      if (owned.current !== undefined) URL.revokeObjectURL(owned.current);
+      owned.current = undefined;
+    };
+  }, [token, refresh]);
 
   // Both buttons do the same three things around a different call, so the write is one function:
   // clear the last error, run it, and re-read what the server now holds. Re-reading rather than
   // trusting the returned version is what keeps the preview honest about a write that half-applied.
   async function run(write: (bearer: string) => Promise<void>): Promise<void> {
-    if (token === undefined) return;
+    if (token === undefined || lifetime.current === undefined || writing.current) return;
+    writing.current = true;
     setBusy(true);
     setError(undefined);
     try {
@@ -441,11 +434,12 @@ function AvatarControl({ server, injected }: { server: JoinedServer; injected: A
       // re-read so the roster picks the new picture up too, rather than serving the old bytes from
       // a key nothing has invalidated.
       forgetAvatars(server.relayUrl, server.userId);
-      adopt(await fetchCurrentAvatarUrl(server.relayUrl, token, server.userId, fetchImpl));
+      await lifetime.current?.reload?.();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (lifetime.current !== undefined) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      writing.current = false;
+      if (lifetime.current !== undefined) setBusy(false);
     }
   }
 
