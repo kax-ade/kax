@@ -96,6 +96,27 @@ describe("round history loading", () => {
     expect(hook.current?.rounds).toHaveLength(25);
   });
 
+  it("restarts an invalidated backfill once before backing off without hiding the newest rounds", async () => {
+    const { controller, rounds, read } = harness(24);
+    const recent = rounds.slice(-ROUND_PREVIEW_WINDOW);
+    const opening = { ...result(recent), hasMore: true, cursor: "recent:12:s" };
+    const changed = "round index changed; reload the index";
+    let finishRestart!: (page: SessionRoundsResultMsg) => void;
+    read.mockResolvedValueOnce(opening);
+    read.mockRejectedValueOnce(new Error(`session.rounds s: ${changed} (older page)`));
+    read.mockImplementationOnce(() => new Promise((resolve) => { finishRestart = resolve; }));
+    read.mockResolvedValueOnce({ ...result([]), error: changed });
+    const { result: hook } = renderHook(() => useRoundHistory("s", controller, []));
+    await act(async () => {});
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(hook.current?.rounds.map(({ key }) => key)).toEqual(recent.map(({ id }) => id));
+    await act(async () => finishRestart(opening));
+    expect(read.mock.calls.map((call) => call[2])).toEqual(["recent:", "recent:12:s", "recent:", "recent:12:s"]);
+    expect(hook.current?.rounds.map(({ key }) => key)).toEqual(recent.map(({ id }) => id));
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(24), { timeout: 2_500 });
+    expect(read).toHaveBeenCalledTimes(5);
+  });
+
   it("preserves messages received before a delayed cache read completes", () => {
     const { controller, rounds, read } = harness(1);
     read.mockImplementation(() => new Promise(() => {}));
@@ -338,6 +359,35 @@ describe("round history loading", () => {
     expect(hook.current?.loaded.has("round-0")).toBe(true);
     expect(hook.current?.events.some((entry) => entry.seq === 80)).toBe(true);
     await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+  });
+
+  it.each([false, true])("reuses a completed refresh only for its requested revision (superseded: %s)", async (superseded) => {
+    const { controller, read } = harness(1);
+    const { result: hook, rerender } = renderHook(({ live }) => useRoundHistory("s", controller, live), {
+      initialProps: { live: [] as SessionEventMsg[] },
+    });
+    await waitFor(() => expect(hook.current?.rounds).toHaveLength(1));
+    let finishIndex!: (page: SessionRoundsResultMsg) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => { finishIndex = resolve; }));
+    rerender({ live: [event(1, "assistant_text", "streaming")] });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+
+    let finishDetail!: (page: SessionRoundsResultMsg) => void;
+    read.mockImplementationOnce(() => new Promise((resolve) => { finishDetail = resolve; }));
+    act(() => hook.current?.expand("round-0"));
+    const refreshed = result([summary(9)]);
+    await act(async () => finishIndex(refreshed));
+    expect(hook.current?.rounds.map(({ key }) => key)).toContain("round-0");
+    expect(hook.current?.rounds.map(({ key }) => key)).not.toContain("round-9");
+
+    if (superseded) {
+      read.mockResolvedValueOnce(result([summary(10)]));
+      rerender({ live: [event(2, "assistant_text", "later")] });
+    }
+    await act(async () => finishDetail(result([], "round-0")));
+    await waitFor(() => expect(hook.current?.rounds.map(({ key }) => key)).toContain(superseded ? "round-10" : "round-9"));
+    expect(hook.current?.rounds.map(({ key }) => key)).not.toContain("round-0");
+    expect(read).toHaveBeenCalledTimes(superseded ? 4 : 3);
   });
 
   it("does not replay the second of two identical indexed reply blocks", async () => {
