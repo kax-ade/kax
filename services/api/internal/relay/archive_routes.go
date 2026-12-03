@@ -730,22 +730,39 @@ func (a *ArchiveRoutes) rotateKey(w http.ResponseWriter, r *http.Request, princi
 		return
 	}
 
-	if a.deps.Emitter != nil {
-		machineID := ""
-		if archive.MachineID != nil {
-			machineID = *archive.MachineID
-		} else if session, err := a.deps.Store.FindSession(ctx, sessionID); err == nil {
-			machineID = session.MachineID
-		}
-		if machineID != "" {
-			a.deps.Emitter.emitToUplink(machineID, "session.rotate-key", sessionRotateKeyEvent{
-				Type: "session.rotate-key", SessionID: sessionID, ArchiveID: archive.ID, NewKeyID: newKeyID,
-			})
-		}
-	}
+	a.notifyArchiveWriter(ctx, archive, newKeyID)
 	writeArchiveJSON(w, http.StatusOK, struct {
 		NewKeyID int `json:"newKeyId"`
 	}{NewKeyID: newKeyID})
+}
+
+func (a *ArchiveRoutes) notifyArchiveWriter(ctx context.Context, archive SessionArchive, newKeyID int) {
+	if a.deps.Emitter == nil {
+		return
+	}
+	machineID, err := a.producingMachine(ctx, archive.MachineID, archive.SessionID)
+	if err != nil {
+		a.deps.log().Warn("relay: could not locate the archive writer after rotation", "archive", archive.ID, "error", err)
+		return
+	}
+	if machineID == "" {
+		return
+	}
+	machine, err := a.deps.Store.FindMachine(ctx, machineID)
+	if errors.Is(err, ErrNotFound) {
+		return
+	}
+	if err != nil {
+		a.deps.log().Warn("relay: could not read the archive writer's workspace after rotation", "archive", archive.ID, "error", err)
+		return
+	}
+	// Retained archives still belong to their original workspace after a machine moves.
+	if machine.WorkspaceID != archive.WorkspaceID {
+		return
+	}
+	a.deps.Emitter.emitToUplink(machineID, "session.rotate-key", sessionRotateKeyEvent{
+		Type: "session.rotate-key", SessionID: archive.SessionID, ArchiveID: archive.ID, NewKeyID: newKeyID,
+	})
 }
 
 // ---- POST /archives/{sessionId}/chunks ----

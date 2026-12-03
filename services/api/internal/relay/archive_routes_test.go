@@ -868,6 +868,42 @@ func TestContentsHandBackOneUnwrapPerEpochTheChunksSpan(t *testing.T) {
 	}
 }
 
+func TestRotationAfterWorkspaceMoveStaysWithTheArchive(t *testing.T) {
+	for _, source := range []string{"recorded machine", "legacy session lookup"} {
+		t.Run(source, func(t *testing.T) {
+			harness := newArchiveHarness(t, true)
+			harness.createArchive(t, pointer(testMachine))
+			if source == "legacy session lookup" {
+				harness.archives.mu.Lock()
+				archive := harness.archives.archives[testSession]
+				archive.MachineID = nil
+				harness.archives.archives[testSession] = archive
+				harness.archives.mu.Unlock()
+			}
+
+			fixture := harness.store.fixture
+			fixture.Machines = []FixtureMachine{fixture.Machines[0]}
+			fixture.Machines[0].WorkspaceID = "ws-moved"
+			harness.replaceStore(t, NewFixtureStore(fixture))
+
+			path := "/archives/" + testSession
+			status, body := harness.call(t, http.MethodGet, path, testAdmin, nil)
+			if status != http.StatusOK || body["workspaceId"] != testWorkspace {
+				t.Fatalf("read retained archive = %d %v", status, body)
+			}
+
+			status, body = harness.call(t, http.MethodPost, path+"/rotate-key", testAdmin,
+				map[string]any{"operationId": "archive-rotation"})
+			if status != http.StatusOK || body["newKeyId"] != float64(1) {
+				t.Fatalf("rotate retained archive = %d %v", status, body)
+			}
+			if rotations := harness.emitter.seen("session.rotate-key"); len(rotations) != 0 {
+				t.Fatalf("retained archive rotation reached a moved machine: %+v", rotations)
+			}
+		})
+	}
+}
+
 // The two REST-side bridges reach the target machine's uplink and nothing else.
 func TestForkAndRotateReachTheMachinesUplink(t *testing.T) {
 	harness := newArchiveHarness(t, true)
