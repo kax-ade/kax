@@ -79,7 +79,7 @@ export function AwaitApproval({
 
     async function look(): Promise<void> {
       try {
-        const impl = claim.current ?? defaultDeps(fetchImpl).claimApproval;
+        const impl = claim.current ?? defaultDeps().claimApproval;
         const approved = await impl(server, fetchImpl ?? fetch);
         if (cancelled) return;
         if (approved) {

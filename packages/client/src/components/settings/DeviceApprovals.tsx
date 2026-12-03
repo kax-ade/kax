@@ -153,7 +153,7 @@ export function DeviceApprovals({
     setBusy(device.deviceId);
     setProblem("");
     try {
-      await approveImpl(server, device, defaultDeps(fetchImpl), fetchImpl);
+      await approveImpl(server, device, defaultDeps(), fetchImpl);
       if (!live.current) return;
       setApproved((ids) => [...ids, device.deviceId]);
     } catch (err) {

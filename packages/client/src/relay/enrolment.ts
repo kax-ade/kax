@@ -109,7 +109,6 @@ export interface EnrolmentDeps {
     relayUrl: string, token: string, keys: { publicKey: string; secretKey: string }, fetchImpl: typeof fetch,
     kind?: DeviceKind,
   ) => Promise<DeviceInfoResponse>;
-  fetchDevices: (relayUrl: string, token: string, fetchImpl: typeof fetch) => Promise<DeviceInfoResponse[]>;
   getRecoveryStatus: typeof realGetRecoveryStatus;
   buildProvisioning: typeof realBuildProvisioning;
   provisionRecovery: typeof realProvisionRecovery;
@@ -167,7 +166,7 @@ async function readError(response: Response, fallback: string): Promise<string> 
   return body.error ?? fallback;
 }
 
-export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
+export function defaultDeps(): EnrolmentDeps {
   return {
     registerDevice: async (relayUrl, token, keys, fetchImpl, kind = "desktop") => {
       // #995 §2: the proof is over the `device-register` transcript, with one bare-nonce retry for
@@ -185,11 +184,6 @@ export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
         throw new Error(await readError(res, t("connection.enrolment.deviceRegistrationFailed", { status: res.status })));
       }
       return (await res.json()) as DeviceInfoResponse;
-    },
-    fetchDevices: async (relayUrl, token) => {
-      const res = await fetchImpl(`${relayUrl}/auth/devices`, { headers: { authorization: `Bearer ${token}` } });
-      if (!res.ok) throw new Error(await readError(res, t("connection.enrolment.fetchDevicesFailed", { status: res.status })));
-      return (await res.json()) as DeviceInfoResponse[];
     },
     getRecoveryStatus: realGetRecoveryStatus,
     buildProvisioning: realBuildProvisioning,
