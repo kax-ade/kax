@@ -17,7 +17,7 @@ import type { Controller } from "../../store/controller.js";
 import type { SessionState } from "../../store/store.js";
 import type { PluginBridgeIdentity, PluginMachineBridgeIdentity } from "../../workbench/pluginBridge.js";
 import type { PromptEnhancementSnapshot } from "../../store/context.js";
-import type { PluginHostDeps, PluginWorkspaceOf, PluginWriteState } from "../hostInstall.js";
+import type { PluginHostDeps, PluginWorkspaceOf } from "../hostInstall.js";
 
 /** `#bundled-plugins/manifests`: the manifests this build ships packages for. */
 export type BundledManifests = readonly PluginManifestMsg[];
@@ -33,7 +33,7 @@ export type RegisterBundledNativeFrame = (iframe: HTMLIFrameElement, pane: HTMLE
 
 /** What the bundled plugins' bridges are registered with. */
 export interface BundledBridgeDeps {
-  store: { getState(): PluginWriteState };
+  store: PluginHostDeps["store"];
   fileSystemFor: PluginHostDeps["fileSystemFor"];
   pluginWorkspace: PluginWorkspaceOf;
   makeDir?: PluginHostDeps["makeDir"];
