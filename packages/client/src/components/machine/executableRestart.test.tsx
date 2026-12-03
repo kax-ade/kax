@@ -1,5 +1,5 @@
 import type { MachineProvider, ProviderExecutable } from "@cadre/protocol";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { LocalDaemonContext } from "../../daemon/context.js";
@@ -91,7 +91,7 @@ function mount(controller: Controller, daemon: LocalDaemonControls, machineId = 
     </AppProvider>
   );
   const view = render(tree(daemon));
-  return { rerender: (controls: LocalDaemonControls) => view.rerender(tree(controls)) };
+  return { rerender: (controls: LocalDaemonControls) => view.rerender(tree(controls)), unmount: view.unmount };
 }
 
 describe("ProvidersSection - restarting the daemon from the variable method", () => {
@@ -220,6 +220,30 @@ describe("ProvidersSection - restarting the daemon from the variable method", ()
     view.rerender(daemonControls({ status: running("boot-2", 0) }));
     await new Promise((resolve) => setTimeout(resolve, 700));
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry a restart read that rejects after unmount", async () => {
+    let rejectRead!: (error: Error) => void;
+    const pendingRead = new Promise<MachineProvidersSnapshot>((_, reject) => { rejectRead = reject; });
+    const read = vi.fn(async () => snapshot(UNSET)).mockImplementationOnce(async () => snapshot(UNSET))
+      .mockImplementationOnce(() => pendingRead);
+    const view = mount(controllerFor(read), daemonControls());
+    await screen.findByText("CADRE_CLAUDE_PATH is not set for the daemon.");
+
+    vi.useFakeTimers();
+    try {
+      view.rerender(daemonControls({ status: running("boot-2", 0) }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(read).toHaveBeenCalledTimes(2);
+      view.unmount();
+      await act(async () => {
+        rejectRead(new Error("daemon still reconnecting"));
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("re-reads the page when the daemon comes back as a new boot", async () => {
