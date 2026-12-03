@@ -726,6 +726,7 @@ export function AppShell() {
     const registry = createRelayRegistry({
       relayUrl: server.relayUrl,
       identity: { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
+      credentials: controller.relayCredentialsFor?.(server),
       // The relay is what the registry *connects* to; the server is what its answers belong to.
       // Both of these take a context id, and a context is keyed by the server since #194 - passing
       // the relay url leaves `patchContext` with nothing to patch, so the machine roster is dropped

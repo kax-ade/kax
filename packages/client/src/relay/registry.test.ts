@@ -571,4 +571,62 @@ describe("relay registry client", () => {
       expect(h.reachability).toHaveLength(before);
     });
   });
+
+  describe("shared RelayCredentials", () => {
+    it("reuses one bearer token across registry start and org tree fetch, and invalidates on 401", async () => {
+      const { RelayCredentials } = await import("@cadre/transport/client");
+      const { fetchOrgTree } = await import("./org.js");
+      let mints = 0;
+      const exp = Math.floor(Date.now() / 1000) + 3600;
+      const makeJwt = (seq: number) =>
+        `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify({ exp, seq })).toString("base64url")}.sig`;
+      const creds = new RelayCredentials(async () => makeJwt(++mints));
+
+      let orgCalls = 0;
+      const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+        const auth = new Headers(init?.headers).get("authorization");
+        if (url.endsWith("/machines")) {
+          return { ok: true, status: 200, json: async () => [machineRow] };
+        }
+        if (url.endsWith("/org")) {
+          orgCalls += 1;
+          // First org call rejects with 401 to verify invalidation + single retry.
+          if (orgCalls === 1 && auth === `Bearer ${makeJwt(1)}`) {
+            return { ok: false, status: 401, json: async () => ({ error: "expired" }) };
+          }
+          return { ok: true, status: 200, json: async () => ({ workspaces: [] }) };
+        }
+        throw new Error(`unexpected ${url}`);
+      });
+
+      const socket = Object.assign(new EventEmitter(), { disconnect: vi.fn() });
+      const batches: MachineInfo[][] = [];
+      const registry = createRelayRegistry({
+        relayUrl: "http://relay.shared.test",
+        identity,
+        credentials: creds,
+        onMachines: (m) => batches.push(m),
+        onRegistryEvent: () => undefined,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        socketFactory: (() => socket) as unknown as RelayRegistryOptions["socketFactory"],
+      });
+
+      await registry.start();
+      expect(mints).toBe(1);
+      expect(batches).toHaveLength(1);
+
+      const server = {
+        relayUrl: "http://relay.shared.test",
+        userId: identity.userId,
+        displayName: "User",
+        publicKey: identity.publicKey,
+        secretKey: identity.secretKey,
+      };
+      const tree = await fetchOrgTree(server, fetchImpl as unknown as typeof fetch, creds);
+      expect(tree).toEqual({ workspaces: [] });
+      expect(mints).toBe(2);
+      expect(orgCalls).toBe(2);
+      registry.stop();
+    });
+  });
 });

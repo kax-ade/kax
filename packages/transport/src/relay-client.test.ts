@@ -2279,3 +2279,84 @@ describe("relayAuthenticate refusals", () => {
     expect((failure as Error).message).toBe(`relay auth failed: ${status}`);
   });
 });
+
+describe("RelayTransportClient parallel grant and relay-key fetch", () => {
+  it("dispatches /relay-key in parallel before /keys resolves", async () => {
+    const userKp = generateSigningKeyPair();
+    const machineKp = generateSigningKeyPair();
+    const machineKey = generateSymmetricKey();
+    const sealed = boxSeal(machineKey, convertPublicKey(userKp.publicKey)!, convertSecretKey(machineKp.secretKey));
+    const machineGrant = {
+      scope: "machine" as const,
+      machineId: "m-parallel",
+      granteeUserId: "u-1",
+      boxedKey: sealed.ciphertext,
+      nonce: sealed.nonce,
+      senderPublicKey: machineKp.publicKey,
+    };
+    const seenUrls: string[] = [];
+    let releaseKeys!: (res: Response) => void;
+    const makeFakeSocket = () => {
+      const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+      const emitLocal = (ev: string, ...args: unknown[]) => {
+        for (const fn of [...(listeners.get(ev) ?? [])]) fn(...args);
+      };
+      return {
+        on(ev: string, fn: (...args: unknown[]) => void) {
+          let set = listeners.get(ev);
+          if (!set) { set = new Set(); listeners.set(ev, set); }
+          set.add(fn);
+        },
+        once(ev: string, fn: (...args: unknown[]) => void) {
+          const wrapped = (...args: unknown[]) => {
+            listeners.get(ev)?.delete(wrapped);
+            fn(...args);
+          };
+          this.on(ev, wrapped);
+        },
+        emit(ev: string, _payload: unknown, ack?: (reply: { ok: boolean }) => void) {
+          if (ev === "room" && ack) ack({ ok: true });
+        },
+        disconnect() { /* noop */ },
+        triggerConnect() { emitLocal("connect"); },
+      };
+    };
+
+    const exp = Math.floor(Date.now() / 1000) + 300;
+    const jwt = `header.${btoa(JSON.stringify({ exp }))}.sig`;
+    const fakeSocket = makeFakeSocket();
+    const client = new RelayTransportClient({
+      relayUrl: "https://relay.parallel.test",
+      machineId: "m-parallel",
+      identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
+      socketFactory: () => {
+        queueMicrotask(() => fakeSocket.triggerConnect());
+        return fakeSocket as unknown as RelaySocket;
+      },
+      fetchImpl: (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        seenUrls.push(url);
+        if (url.endsWith("/auth/challenge")) return Response.json({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) });
+        if (url.endsWith("/auth/verify")) return Response.json({ token: jwt, principal: { kind: "user", id: "u-1" } });
+        if (url.endsWith("/machines/m-parallel/keys")) {
+          return new Promise<Response>((resolve) => { releaseKeys = resolve; });
+        }
+        if (url.endsWith("/machines/m-parallel/relay-key")) return Response.json({ held: false });
+        return new Response("not found", { status: 404 });
+      }) as typeof fetch,
+    });
+
+    const connecting = client.connect();
+    await vi.waitFor(() => {
+      expect(seenUrls).toContain("https://relay.parallel.test/machines/m-parallel/keys");
+      expect(seenUrls).toContain("https://relay.parallel.test/machines/m-parallel/relay-key");
+    });
+    // `/relay-key` was already dispatched while `/keys` was still unresolved.
+    expect(seenUrls.indexOf("https://relay.parallel.test/machines/m-parallel/keys"))
+      .toBeLessThan(seenUrls.indexOf("https://relay.parallel.test/machines/m-parallel/relay-key"));
+    releaseKeys(Response.json([machineGrant]));
+    await connecting;
+    expect(client.send({ type: "project.list" })).toBe(true);
+    await client.close();
+  });
+});

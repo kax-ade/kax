@@ -887,6 +887,10 @@ pub(crate) struct State {
     /// registrations: a T1 mints one of each and they answer different questions.
     pub next_generation: u64,
 
+    /// Per-`cwd` cache for [`repo_root`] during mirror sweeps so hundreds of sessions in the same
+    /// project folder do not repeatedly walk parent directories for `.git` under the state mutex.
+    pub repo_root_cache: HashMap<String, (std::time::Instant, Option<String>)>,
+
     pub out: Vec<Outgoing>,
 }
 
@@ -966,12 +970,43 @@ impl State {
             vendors_updating: HashSet::new(),
             next_epoch: 0,
             next_generation: 0,
+            repo_root_cache: HashMap::new(),
             out: Vec::new(),
         }
     }
 
     pub fn now(&self) -> String {
         (self.deps.now)()
+    }
+
+    /// Resolve [`repo_root`] with a short per-state TTL cache (bounded to 1,024 entries) so
+    /// mirror sweeps registering many conversations in the same folder walk `.git` once per cwd.
+    pub(crate) fn cached_repo_root(&mut self, cwd: &str) -> Option<String> {
+        const REPO_ROOT_CACHE_TTL: Duration = Duration::from_secs(2);
+        const REPO_ROOT_CACHE_CAP: usize = 1024;
+
+        if cwd.is_empty() {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        if let Some((at, root)) = self.repo_root_cache.get(cwd) {
+            if now.duration_since(*at) <= REPO_ROOT_CACHE_TTL {
+                return root.clone();
+            }
+        }
+        let resolved = repo_root(cwd);
+        if self.repo_root_cache.len() >= REPO_ROOT_CACHE_CAP
+            && !self.repo_root_cache.contains_key(cwd)
+        {
+            self.repo_root_cache
+                .retain(|_, (at, _)| now.duration_since(*at) <= REPO_ROOT_CACHE_TTL);
+            if self.repo_root_cache.len() >= REPO_ROOT_CACHE_CAP {
+                self.repo_root_cache.clear();
+            }
+        }
+        self.repo_root_cache
+            .insert(cwd.to_string(), (now, resolved.clone()));
+        resolved
     }
 
     pub fn emit(&mut self, event: DaemonEvent) {
@@ -4061,6 +4096,7 @@ pub(crate) fn attribution_origin(
 /// It deliberately asserts no state: `state` is derived at the boundary, because whether anything is
 /// executing this transcript is a question about a process, and the answer changes without anybody
 /// registering anything.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn discovered_summary(
     session_id: &str,
@@ -4071,6 +4107,31 @@ pub(crate) fn discovered_summary(
     discovered_started_at: Option<String>,
     now: String,
     status: SessionStatus,
+) -> SessionSummary {
+    discovered_summary_with_repo_root(
+        session_id,
+        machine_id,
+        vendor,
+        cwd,
+        modified_at,
+        discovered_started_at,
+        now,
+        status,
+        repo_root(cwd),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn discovered_summary_with_repo_root(
+    session_id: &str,
+    machine_id: &str,
+    vendor: Vendor,
+    cwd: &str,
+    modified_at: Option<String>,
+    discovered_started_at: Option<String>,
+    now: String,
+    status: SessionStatus,
+    resolved_repo_root: Option<String>,
 ) -> SessionSummary {
     SessionSummary {
         session_id: session_id.to_string(),
@@ -4137,7 +4198,7 @@ pub(crate) fn discovered_summary(
         model_switch_defers: Some(true),
         endpoint: None,
         conversation_id: None,
-        repo_root: repo_root(cwd),
+        repo_root: resolved_repo_root,
         project_id: None,
         worktree_id: None,
         occupant: None,

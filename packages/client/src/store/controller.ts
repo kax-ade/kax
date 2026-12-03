@@ -100,7 +100,7 @@ function providerSwitchesChanged(
 function providerSwitchedOff(roster: readonly { manifest: { id: string }; enabled: boolean }[]): boolean {
   return roster.some((plugin) => !plugin.enabled && isBuiltinProviderPlugin(plugin.manifest.id));
 }
-import { MultiMachineTransport, RelayCredentialRefusedError, RelayTransportClient, TransportClient, attributeMachineRecords, createBrowserPeer } from "@cadre/transport/client";
+import { MultiMachineTransport, RelayCredentialRefusedError, RelayCredentials, RelayTransportClient, TransportClient, attributeMachineRecords, createBrowserPeer, relayAuthenticate } from "@cadre/transport/client";
 import {
   localHello,
   resolveLoopbackToken,
@@ -181,6 +181,7 @@ import {
 } from "../relay/org.js";
 import { withRequestTimeout } from "../relay/timeout.js";
 import { readMachineAccess, renameMachine as renameRelayMachine } from "../relay/permissions.js";
+import { reachable } from "../relay/errors.js";
 import { machineRosterIsStale } from "../relay/registry.js";
 import { effortForMessage } from "../components/effort.js";
 import type { DraftLocationReceipt } from "./draftLocations.js";
@@ -1439,6 +1440,12 @@ export interface Controller {
    * Optional for {@link dispose}'s reason, and a no-op when no cache was supplied.
    */
   forgetRelayCache?(serverId: string): Promise<void>;
+  /**
+   * Shared relay bearer-token cache for `server` so `RelayRegistry`, `fetchOrgTree`, and
+   * `MultiMachineTransport` coalesce onto one `/auth/challenge` + `/auth/verify` handshake instead
+   * of running three redundant auth sequences on cold relay load.
+   */
+  relayCredentialsFor?(server: RelayUser & { serverId: string }): RelayCredentials;
 }
 
 /**
@@ -3451,6 +3458,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   /**
+   * Per-server shared `RelayCredentials` so `RelayRegistry`, `fetchOrgTree`, and
+   * `MultiMachineTransport` share one bearer token and singleflight auth handshake.
+   * Keyed by `serverId` (never embedding `secretKey` in the map key) and replaced whenever
+   * `relayUrl` or `publicKey` changes.
+   */
+  const sharedRelayCreds = new Map<string, { relayUrl: string; publicKey: string; credentials: RelayCredentials }>();
+  function relayCredentialsFor(server: RelayUser & { serverId: string }): RelayCredentials {
+    const existing = sharedRelayCreds.get(server.serverId);
+    if (existing && existing.relayUrl === server.relayUrl && existing.publicKey === server.publicKey) {
+      return existing.credentials;
+    }
+    const credentials = new RelayCredentials(
+      () => relayAuthenticate(server.relayUrl, server.publicKey, server.secretKey, reachable(fetchImpl)),
+    );
+    sharedRelayCreds.set(server.serverId, {
+      relayUrl: server.relayUrl,
+      publicKey: server.publicKey,
+      credentials,
+    });
+    return credentials;
+  }
+
+  /**
    * The request stamp that orders `GET /org` answers per relay. See {@link refreshOrgTree}, and
    * `machineAccessSeq` for the same rule on the fetch beside it.
    */
@@ -3520,7 +3550,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // Read before the fetch lands, so what is compared below is the tree this refresh replaces
       // rather than one a concurrent refresh may have written in the meantime.
       const before = store.getState().contexts.get(server.serverId)?.org;
-      const tree = await fetchOrgTree(server, fetchImpl);
+      const tree = await fetchOrgTree(server, fetchImpl, relayCredentialsFor(server));
       // Superseded: a newer refresh of this relay is in flight or has already landed, and it owns
       // the tree, the retry and the notice. `finally` still runs, so the access badge is refreshed
       // either way - it is per-caller and has an ordering rule of its own.
@@ -6758,6 +6788,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const pool = new MultiMachineTransport({
         relayUrl: server.relayUrl,
         identity: { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
+        credentials: relayCredentialsFor(server),
         clientHello: { userId: server.userId, name: server.displayName },
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
@@ -7262,6 +7293,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     replyCommands,
     disconnect: disconnectEngine,
     async forgetRelayCache(serverId) {
+      sharedRelayCreds.delete(serverId);
       await snapshots?.clear(serverId);
     },
     switchContext,
@@ -8679,7 +8711,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       await deleteRelayCheckout(server, checkoutId, fetchImpl);
       await refreshOrgTree();
     },
+    relayCredentialsFor,
     dispose() {
+      sharedRelayCreds.clear();
       replyCommands.dispose();
       // `disposed` first: an in-flight dial can still resolve after this returns, and without the
       // flag its `connectSucceeded` would repopulate `lastConnect` and start the redial loop again

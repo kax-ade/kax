@@ -392,17 +392,69 @@ async function main(): Promise<void> {
    * publishes a fresh state object per update, which is what makes identity a
    * sound cache key.
    */
-  let scopeFor: SessionState | undefined;
+  /**
+   * Slice-memoized explorer scope.
+   *
+   * `s.transcripts` and `s.liveEventAt` are deliberately omitted from the dependency check:
+   * `explorerScope` (`workbench/roots.ts`) reads only `model.active.checkouts` and each host's
+   * `{ cwd, machineId }` set (sorted independently by `explorerRoots`), never session activity
+   * ordering or `discovered` recency. Omitting them keeps streaming transcript tokens from
+   * rebuilding `buildChatListModel` on every store tick.
+   */
+  let scopeDeps: {
+    machines: SessionState["machines"];
+    sessions: SessionState["sessions"];
+    projects: SessionState["projects"];
+    worktrees: SessionState["worktrees"];
+    activeProjectKey: SessionState["activeProjectKey"];
+    org: SessionState["org"];
+    workspaceId: SessionState["active"]["workspaceId"];
+    contextKind: "relay" | "local";
+    kept: ReturnType<typeof shownKeptFolders>;
+    automated: ReturnType<typeof automatedFilterOf>;
+    localProjectNames: SessionState["localProjectNames"];
+  } | undefined;
   let scopeCache: ExplorerScope = { projects: [], sessions: [] };
 
   function currentScope(s: SessionState): ExplorerScope {
-    if (scopeFor === s) return scopeCache;
-    scopeFor = s;
+    const contextKind = s.contexts.get(s.active.contextId)?.kind === "relay" ? "relay" : "local";
+    const kept = shownKeptFolders(s);
+    const automated = automatedFilterOf(s);
+    if (
+      scopeDeps
+      && scopeDeps.machines === s.machines
+      && scopeDeps.sessions === s.sessions
+      && scopeDeps.projects === s.projects
+      && scopeDeps.worktrees === s.worktrees
+      && scopeDeps.activeProjectKey === s.activeProjectKey
+      && scopeDeps.org === s.org
+      && scopeDeps.workspaceId === s.active.workspaceId
+      && scopeDeps.contextKind === contextKind
+      && scopeDeps.kept === kept
+      && scopeDeps.automated === automated
+      && scopeDeps.localProjectNames === s.localProjectNames
+    ) {
+      return scopeCache;
+    }
+    scopeDeps = {
+      machines: s.machines,
+      sessions: s.sessions,
+      projects: s.projects,
+      worktrees: s.worktrees,
+      activeProjectKey: s.activeProjectKey,
+      org: s.org,
+      workspaceId: s.active.workspaceId,
+      contextKind,
+      kept,
+      automated,
+      localProjectNames: s.localProjectNames,
+    };
     scopeCache = explorerScope(
       buildChatListModel({
         machines: [...s.machines.values()],
         sessions: [...s.sessions.values()],
         projects: [...s.projects.values()],
+        worktrees: s.worktrees,
         transcripts: s.transcripts,
         liveEventAt: s.liveEventAt,
         activeKey: s.activeProjectKey,
@@ -411,10 +463,10 @@ async function main(): Promise<void> {
         // Same rule as `useChatListModel`, and it has to be: the whole point of scoping the
         // workbench through this model is that the tree and the chat list agree about which project
         // the window is on, and two different entry lists is exactly that disagreement.
-        contextKind: s.contexts.get(s.active.contextId)?.kind === "relay" ? "relay" : "local",
-        inferredFolders: inferredFoldersFor(shownKeptFolders(s)),
+        contextKind,
+        inferredFolders: inferredFoldersFor(kept),
         // The sidebar's filter too (#977), for the reason `contextKind` gives above.
-        automated: automatedFilterOf(s),
+        automated,
         // And the local project names, for the same reason: the entry a scope resolves to must be the
         // one the chat list drew, name and all.
         localProjectNames: s.localProjectNames,
