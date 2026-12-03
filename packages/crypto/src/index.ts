@@ -3,23 +3,43 @@ import ed2curve from "ed2curve";
 import { argon2id } from "hash-wasm";
 import { split, combine } from "shamir-secret-sharing";
 
-// Browser-safe codecs: no Buffer, no node:crypto. btoa/atob are global in
-// browsers and Node >= 16.
+// Browser-safe fast codecs: prefer native Uint8Array base64 / globalThis.Buffer when available,
+// falling back to 32 KiB-chunked String.fromCharCode + btoa/atob (never byte-by-byte concat).
+type Uint8ArrayWithBase64 = Uint8Array & { toBase64?: () => string };
+type Uint8ArrayCtorWithBase64 = Uint8ArrayConstructor & { fromBase64?: (text: string) => Uint8Array };
+type GlobalBufferLike = { from(input: Uint8Array): { toString(enc: "base64"): string } };
+
+const HAS_NATIVE_TO_B64 = typeof (Uint8Array.prototype as Uint8ArrayWithBase64).toBase64 === "function";
+const HAS_NATIVE_FROM_B64 = typeof (Uint8Array as Uint8ArrayCtorWithBase64).fromBase64 === "function";
+const GLOBAL_BUFFER = (globalThis as { Buffer?: GlobalBufferLike }).Buffer;
+const B64_CHUNK_SIZE = 0x8000;
+
 export const b64 = (bytes: Uint8Array): string => {
-  let bin = "";
-  for (const byte of bytes) bin += String.fromCharCode(byte);
-  return btoa(bin);
+  if (HAS_NATIVE_TO_B64) return (bytes as Uint8ArrayWithBase64).toBase64!();
+  if (GLOBAL_BUFFER !== undefined) return GLOBAL_BUFFER.from(bytes).toString("base64");
+  if (bytes.length <= B64_CHUNK_SIZE) {
+    return btoa(String.fromCharCode(...bytes));
+  }
+  const chunks: string[] = [];
+  for (let i = 0; i < bytes.length; i += B64_CHUNK_SIZE) {
+    chunks.push(String.fromCharCode(...bytes.subarray(i, i + B64_CHUNK_SIZE)));
+  }
+  return btoa(chunks.join(""));
 };
 
 export const b64decode = (text: string): Uint8Array => {
+  if (HAS_NATIVE_FROM_B64) return (Uint8Array as Uint8ArrayCtorWithBase64).fromBase64!(text);
   const bin = atob(text);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
   return bytes;
 };
 
-export const utf8ToBytes = (text: string): Uint8Array => new TextEncoder().encode(text);
-export const bytesToUtf8 = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
+const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
+
+export const utf8ToBytes = (text: string): Uint8Array => TEXT_ENCODER.encode(text);
+export const bytesToUtf8 = (bytes: Uint8Array): string => TEXT_DECODER.decode(bytes);
 
 export interface Sealed {
   nonce: string;
@@ -143,13 +163,17 @@ export function signingKeyMatchesPublicKey(secretKeyB64: string, expectedPublicK
  * caller can branch on `null`, and {@link boxSeal} so a call site that never converted still
  * cannot seal to one.
  */
-function isLowOrder(curvePublicKey: Uint8Array): boolean {
+const LOW_ORDER_SCALAR = (() => {
   const scalar = new Uint8Array(32).fill(0x11);
   // Standard X25519 clamping, so the scalar is a valid multiple of 8 in the right range.
   scalar[0] &= 248;
   scalar[31] &= 127;
   scalar[31] |= 64;
-  const shared = nacl.scalarMult(scalar, curvePublicKey);
+  return scalar;
+})();
+
+function isLowOrder(curvePublicKey: Uint8Array): boolean {
+  const shared = nacl.scalarMult(LOW_ORDER_SCALAR, curvePublicKey);
   let bits = 0;
   for (const byte of shared) bits |= byte;
   return bits === 0;
@@ -241,16 +265,28 @@ export async function combineShares(shareBytesB64: string[]): Promise<string> {
   return b64(await combine(shares));
 }
 
-export function secretboxSeal(plaintextUtf8: string, keyB64: string): Sealed {
+export function secretboxSealRaw(plaintextUtf8: string, key: Uint8Array): Sealed {
   const nonce = nacl.randomBytes(nacl.secretbox.nonceLength);
-  const ciphertext = nacl.secretbox(utf8ToBytes(plaintextUtf8), nonce, b64decode(keyB64));
+  const ciphertext = nacl.secretbox(utf8ToBytes(plaintextUtf8), nonce, key);
   return { nonce: b64(nonce), ciphertext: b64(ciphertext) };
+}
+
+export function secretboxOpenRaw(sealed: Sealed, key: Uint8Array): string | null {
+  try {
+    const opened = nacl.secretbox.open(b64decode(sealed.ciphertext), b64decode(sealed.nonce), key);
+    return opened ? bytesToUtf8(opened) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function secretboxSeal(plaintextUtf8: string, keyB64: string): Sealed {
+  return secretboxSealRaw(plaintextUtf8, b64decode(keyB64));
 }
 
 export function secretboxOpen(sealed: Sealed, keyB64: string): string | null {
   try {
-    const opened = nacl.secretbox.open(b64decode(sealed.ciphertext), b64decode(sealed.nonce), b64decode(keyB64));
-    return opened ? bytesToUtf8(opened) : null;
+    return secretboxOpenRaw(sealed, b64decode(keyB64));
   } catch {
     return null;
   }
@@ -315,6 +351,41 @@ export function boxOpen(sealed: Sealed, senderCurvePublicKeyB64: string, recipie
   } catch {
     return null;
   }
+}
+
+/**
+ * Precompute the X25519 shared key (`nacl.box.before`) for repeated box open/seal operations
+ * against the same peer public key (such as opening a batch of key grants from one machine).
+ * Returns `null` when either key cannot be decoded, has the wrong length, or the peer public key
+ * is low-order.
+ */
+export function boxBefore(peerCurvePublicKeyB64: string, ownCurveSecretKeyB64: string): Uint8Array | null {
+  try {
+    const pub = b64decode(peerCurvePublicKeyB64);
+    const sec = b64decode(ownCurveSecretKeyB64);
+    if (pub.length !== 32 || sec.length !== 32) return null;
+    if (isLowOrder(pub)) return null;
+    return nacl.box.before(pub, sec);
+  } catch {
+    return null;
+  }
+}
+
+/** Open a box using a shared key precomputed by {@link boxBefore}. */
+export function boxOpenAfter(sealed: Sealed, sharedKey: Uint8Array): string | null {
+  try {
+    const opened = nacl.box.open.after(b64decode(sealed.ciphertext), b64decode(sealed.nonce), sharedKey);
+    return opened ? b64(opened) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Seal base64 message bytes using a shared key precomputed by {@link boxBefore}. */
+export function boxSealAfter(messageB64: string, sharedKey: Uint8Array): Sealed {
+  const nonce = nacl.randomBytes(nacl.box.nonceLength);
+  const ciphertext = nacl.box.after(b64decode(messageB64), nonce, sharedKey);
+  return { nonce: b64(nonce), ciphertext: b64(ciphertext) };
 }
 
 /**

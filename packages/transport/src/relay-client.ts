@@ -1,8 +1,9 @@
 import {
-  boxOpen, convertPublicKey, convertSecretKey, secretboxOpen, secretboxSeal, signDetached,
+  b64decode, boxBefore, boxOpenAfter, convertPublicKey, convertSecretKey,
+  secretboxOpen, secretboxOpenRaw, secretboxSeal, secretboxSealRaw, signDetached,
 } from "@cadre/crypto";
 import {
-  KeyGrant, MAX_RELAY_FRAME_BYTES, OrgEvent, Presence, RegistryMentionState, RelayFrame,
+  KeyGrant, MAX_RELAY_FRAME_BYTES, OrgEvent, Presence, RegistryMentionState,
   SignalMessage,
   type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type IceServer, type IceServersResponse,
   type SessionAttachMsg,
@@ -338,7 +339,9 @@ export class RelayTransportClient implements SessionTransport {
    */
   private relayKey: RelayKeyAnswer = { state: "unknown" };
   private machineKey?: string;
+  private machineKeyRaw?: Uint8Array;
   private readonly sessionKeys = new Map<string, string>();
+  private readonly sessionKeysRaw = new Map<string, Uint8Array>();
   /**
    * The key each scope held before its latest grant replaced it, kept to open inbound frames only
    * (issue #870). A revocation makes the machine rotate every scope key and re-seal it to the
@@ -347,7 +350,13 @@ export class RelayTransportClient implements SessionTransport {
    * sealed under a previous key.
    */
   private previousMachineKey?: string;
+  private previousMachineKeyRaw?: Uint8Array;
   private readonly previousSessionKeys = new Map<string, string>();
+  private readonly previousSessionKeysRaw = new Map<string, Uint8Array>();
+  /** Lazily converted curve25519 secret key for opening key grants without repeating SHA-512 per grant. */
+  private ownCurveSecret?: string;
+  /** Precomputed X25519 shared keys keyed by sender ed25519 public key (bounded to 64 senders). */
+  private readonly senderSharedKeys = new Map<string, Uint8Array | null>();
   /**
    * Scopes whose frame opened under neither the current nor the previous key and have already
    * had their one re-fetch. Cleared when a *different* key arrives for the scope, so a stream this
@@ -587,12 +596,16 @@ export class RelayTransportClient implements SessionTransport {
       this.notifyReconnect();
     });
 
-    if (this.options.peerFactory) {
+    if (this.options.peerFactory || this.options.scopedLoopback) {
       // A relay reconnect lands on a fresh connection: retry immediately if the path is
       // down. An OPEN channel is left alone — once established it does not depend on the
       // relay socket, so a relay blip must not kill a healthy P2P session.
       socket.on("connect", () => {
-        if (!this.dataPathOpen && !this.options.scopedLoopback) this.restartDataPath(socket, 0);
+        if (this.options.scopedLoopback) {
+          if (!this.loopbackReady) void this.startPreferredPath(socket);
+        } else if (!this.dataPathOpen) {
+          this.restartDataPath(socket, 0);
+        }
       });
     }
     socket.on("disconnect", () => {
@@ -688,6 +701,18 @@ export class RelayTransportClient implements SessionTransport {
    */
   sendBinary(header: BinaryFrameHeaderMsg, payload: Uint8Array): boolean {
     if (!this.socket) return false;
+    // Payloads >= 147,500 bytes are guaranteed to exceed 262,144 bytes after base64 + JSON +
+    // secretbox MAC + base64 (> 262,312 bytes even with empty header fields), so chunk directly
+    // from raw bytes to avoid one throwaway base64 + secretboxSeal + base64Decode cycle.
+    if (!isTransportChunk(header) && payload.byteLength >= 147_500) {
+      const chunks = chunkBinaryFrame(header, payload);
+      if (chunks) {
+        for (const chunk of chunks) {
+          if (!this.emitFrame(chunk)) return false;
+        }
+        return true;
+      }
+    }
     return this.emitFrame(toBinaryEnvelope(header, payload));
   }
 
@@ -810,30 +835,25 @@ export class RelayTransportClient implements SessionTransport {
     return sessionId === undefined ? { scope: "machine" } : { scope: "session", sessionId };
   }
 
-  private keyFor(command: ClientCommandMsg): string | undefined {
+  private keyRawFor(command: ClientCommandMsg): Uint8Array | undefined {
     const { scope, sessionId } = this.scopeOf(command);
-    if (scope === "machine") return this.machineKey;
-    const sessionKey = this.sessionKeys.get(sessionId ?? "");
+    if (scope === "machine") return this.machineKeyRaw;
+    const sessionKey = this.sessionKeysRaw.get(sessionId ?? "");
     if (sessionKey !== undefined) return sessionKey;
-    /**
-     * **`session.attach` falls back to the machine key, and only it.**
-     *
-     * The attach is the request that would *cause* the grant it needs, so a client that holds no
-     * session key cannot wait for one: it discards its own attach, the machine never sees it, and
-     * nothing is ever sent that would produce the key. The drop is unrecoverable even if a key
-     * lands later, because `refetchOnce` re-fetches grants without resending what it discarded.
-     * Two ways in: a session the machine no longer has (no grant can ever exist), and a plain
-     * room-join race (the grant was published before this client joined its room).
-     *
-     * A **fallback**, not a replacement - the session key is preferred whenever it is held, so the
-     * ordinary path is unchanged and a daemon that only tries the session key keeps working. And
-     * **encryption scope only**: the frame below still carries `scope: "session"` and its
-     * `sessionId`, so it routes to the session room and the relay's authorization is untouched.
-     * The daemon opens it with the machine key and then refuses anything that is not an attach
-     * (`forwarder.rs`, `MachineKeyNotAttach`), which is what keeps the widening to this one
-     * command. Kept in step with `relay_transport.rs`'s `MACHINE_KEY_FALLBACK_COMMAND`.
-     */
-    return command.type === "session.attach" ? this.machineKey : undefined;
+    return command.type === "session.attach" ? this.machineKeyRaw : undefined;
+  }
+
+  private sharedKeyForSender(senderPublicKey: string): Uint8Array | null {
+    if (this.senderSharedKeys.has(senderPublicKey)) return this.senderSharedKeys.get(senderPublicKey) ?? null;
+    const senderCurve = convertPublicKey(senderPublicKey);
+    const ownSecret = this.ownCurveSecret ?? (this.ownCurveSecret = convertSecretKey(this.options.identity.secretKey));
+    const shared = senderCurve === null ? null : boxBefore(senderCurve, ownSecret);
+    if (this.senderSharedKeys.size >= 64) {
+      const firstKey = this.senderSharedKeys.keys().next().value;
+      if (firstKey !== undefined) this.senderSharedKeys.delete(firstKey);
+    }
+    this.senderSharedKeys.set(senderPublicKey, shared);
+    return shared;
   }
 
   /**
@@ -919,7 +939,7 @@ export class RelayTransportClient implements SessionTransport {
       void this.refetchOnce();
       return true;
     }
-    const key = this.keyFor(command);
+    const key = this.keyRawFor(command);
     if (!key) {
       if (frameScope === "session" && waitingOn !== undefined && !this.keyAccessDenied) {
         this.holdForKey(waitingOn, command);
@@ -936,8 +956,9 @@ export class RelayTransportClient implements SessionTransport {
     // `JSON.stringify` over a multi-MB command would be a second full-size string, on a path that
     // is already holding the sealed copy of it.
     const body = JSON.stringify(command);
-    const sealed = secretboxSeal(body, key);
-    const { scope, sessionId } = this.scopeOf(command);
+    const sealed = secretboxSealRaw(body, key);
+    const scope = frameScope;
+    const sessionId = waitingOn;
     const frame = {
       type: "relay.frame", scope, machineId: this.options.machineId,
       ...(scope === "session" ? { sessionId } : {}),
@@ -989,7 +1010,9 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   private tryScopedLoopback(relay: RelaySocket): Promise<boolean> {
-    if (!this.machineKey || this.dataPathClosed || typeof WebSocket === "undefined") return Promise.resolve(false);
+    if (!this.machineKey || this.dataPathClosed || this.loopbackReady || this.loopbackOffer !== undefined || typeof WebSocket === "undefined") {
+      return Promise.resolve(this.loopbackReady);
+    }
     const id = globalThis.crypto.randomUUID();
     return new Promise((resolve) => {
       let ws: WebSocket | undefined;
@@ -1010,7 +1033,8 @@ export class RelayTransportClient implements SessionTransport {
             this.loopback = undefined;
             this.loopbackReady = false;
             if (phase === "ready" && !this.dataPathClosed) {
-              this.restartDataPath(relay, 0);
+              if (this.options.scopedLoopback && this.socket === relay) void this.startPreferredPath(relay);
+              else this.restartDataPath(relay, 0);
               this.notifyReconnect();
             }
           }
@@ -1203,28 +1227,43 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   private onFrame(raw: unknown): void {
-      const parsed = RelayFrame.safeParse(raw);
-    if (!parsed.success || parsed.data.machineId !== this.options.machineId) return;
-    const frame = parsed.data;
-    const key = frame.scope === "machine" ? this.machineKey : this.sessionKeys.get(frame.sessionId ?? "");
+    if (typeof raw !== "object" || raw === null) return;
+    const r = raw as Record<string, unknown>;
+    if (r["type"] !== "relay.frame" || r["machineId"] !== this.options.machineId) return;
+    const scope = r["scope"];
+    if (scope !== "machine" && scope !== "session") return;
+    const sessionId = r["sessionId"];
+    if (scope === "session") {
+      if (typeof sessionId !== "string" || sessionId.length === 0) return;
+    } else if (sessionId !== undefined && (typeof sessionId !== "string" || sessionId.length === 0)) {
+      return;
+    }
+    const nonce = r["nonce"];
+    const ciphertext = r["ciphertext"];
+    if (typeof nonce !== "string" || nonce.length === 0 || typeof ciphertext !== "string" || ciphertext.length === 0) return;
+    const senderUserId = r["senderUserId"];
+    if (senderUserId !== undefined && (typeof senderUserId !== "string" || senderUserId.length === 0)) return;
+    const targetUserId = r["targetUserId"];
+    if (targetUserId !== undefined && (typeof targetUserId !== "string" || targetUserId.length === 0)) return;
+    const key = scope === "machine" ? this.machineKeyRaw : this.sessionKeysRaw.get(sessionId as string);
     if (!key) {
       void this.refetchOnce();
       return; // dropped - the daemon's grant may still be in flight
     }
-    const sealed = { nonce: frame.nonce, ciphertext: frame.ciphertext };
-    const previous = frame.scope === "machine" ? this.previousMachineKey : this.previousSessionKeys.get(frame.sessionId ?? "");
-    const plain = secretboxOpen(sealed, key) ?? (previous === undefined ? null : secretboxOpen(sealed, previous));
+    const sealed = { nonce, ciphertext };
+    const previous = scope === "machine" ? this.previousMachineKeyRaw : this.previousSessionKeysRaw.get(sessionId as string);
+    const plain = secretboxOpenRaw(sealed, key) ?? (previous === undefined ? null : secretboxOpenRaw(sealed, previous));
     if (plain === null) {
       // A key that does not open the frame is most likely a key the machine has rotated since the
       // grant this client holds (issue #870: every revocation rotates). Re-fetched once per scope
       // per key change; this frame is lost, the next one is not.
-      const scope = `${frame.scope}:${frame.sessionId ?? ""}`;
-      if (!this.unopenableRefetched.has(scope)) {
-        this.unopenableRefetched.add(scope);
+      const scopeKey = `${scope}:${typeof sessionId === "string" ? sessionId : ""}`;
+      if (!this.unopenableRefetched.has(scopeKey)) {
+        this.unopenableRefetched.add(scopeKey);
         // A fetch that failed recovered nothing, so the scope may ask again on its next frame; one
         // that succeeded keeps the mark until a *different* key arrives (see acceptGrant).
         void this.refetchOnce().then((ok) => {
-          if (!ok) this.unopenableRefetched.delete(scope);
+          if (!ok) this.unopenableRefetched.delete(scopeKey);
         });
       }
       return;
@@ -1286,11 +1325,8 @@ export class RelayTransportClient implements SessionTransport {
     if (grant.machineId !== this.options.machineId || grant.granteeUserId !== this.options.identity.userId) return false;
     const explicit = this.options.pinnedMachinePublicKey;
     const pinned = explicit ?? this.options.machineKeyPins?.get(this.options.machineId);
-    const senderCurve = convertPublicKey(grant.senderPublicKey);
-    const key = senderCurve === null ? null : boxOpen(
-      { ciphertext: grant.boxedKey, nonce: grant.nonce },
-      senderCurve, convertSecretKey(this.options.identity.secretKey),
-    );
+    const shared = this.sharedKeyForSender(grant.senderPublicKey);
+    const key = shared === null ? null : boxOpenAfter({ ciphertext: grant.boxedKey, nonce: grant.nonce }, shared);
     // A key the relay re-sealed (issue #980): accepted when it opens, never pinned as the machine
     // key, never reported as a key change. The relay is trusted with this workspace by policy, and
     // `/relay-key` named this sender for this machine to an authenticated caller.
@@ -1321,19 +1357,31 @@ export class RelayTransportClient implements SessionTransport {
       const previous = grant.scope === "machine" ? this.previousMachineKey : this.previousSessionKeys.get(grant.sessionId ?? "");
       if (previous !== undefined && key === previous) return false;
     }
+    let keyRaw: Uint8Array;
+    try {
+      keyRaw = b64decode(key);
+    } catch {
+      return false;
+    }
+    if (keyRaw.length !== 32) return false;
     if (grant.scope === "machine") {
       if (this.machineKey !== undefined && this.machineKey !== key) {
         this.previousMachineKey = this.machineKey;
+        this.previousMachineKeyRaw = this.machineKeyRaw;
         this.unopenableRefetched.delete("machine:");
       }
       this.machineKey = key;
+      this.machineKeyRaw = keyRaw;
     } else if (grant.sessionId) {
       const held = this.sessionKeys.get(grant.sessionId);
       if (held !== undefined && held !== key) {
         this.previousSessionKeys.set(grant.sessionId, held);
+        const heldRaw = this.sessionKeysRaw.get(grant.sessionId);
+        if (heldRaw !== undefined) this.previousSessionKeysRaw.set(grant.sessionId, heldRaw);
         this.unopenableRefetched.delete(`session:${grant.sessionId}`);
       }
       this.sessionKeys.set(grant.sessionId, key);
+      this.sessionKeysRaw.set(grant.sessionId, keyRaw);
     } else return false;
     // Held a key: whatever was said about not having one is no longer true. Announced from here
     // rather than from the fetch so that a grant pushed over the socket counts too - it is the

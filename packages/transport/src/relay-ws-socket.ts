@@ -302,7 +302,8 @@ class RelayWsSocket implements RelaySocket {
    * that only shows up under concurrency.
    */
   private readonly pendingAcks = new Map<string, { resolve: (result: unknown) => void; text: string }>();
-  private readonly queue: string[] = [];
+  private queue: ({ text: string; bytes: number } | undefined)[] = [];
+  private queueHead = 0;
   private queuedBytes = 0;
   private nextId = 0;
   private ready = false;
@@ -381,7 +382,11 @@ class RelayWsSocket implements RelaySocket {
       this.log(`[cadre:relay-ws] could not serialize a ${event} message: ${String(err)}`);
       return undefined;
     }
-    const bytes = utf8ByteLength(text);
+    // Fast path: every UTF-16 code unit encodes to at most 3 UTF-8 bytes, so strings shorter than
+    // a third of the ceiling cannot exceed it and need no char-by-char UTF-8 scan while ready.
+    const bytes = text.length * 3 <= MAX_RELAY_SOCKET_MESSAGE_BYTES && this.ready
+      ? text.length
+      : utf8ByteLength(text);
     if (bytes > MAX_RELAY_SOCKET_MESSAGE_BYTES) {
       // Pre-flighted rather than suffered. §6's ceiling is answered with close 1009, which takes
       // every other session on this connection down with it and costs a full redial — a per-message
@@ -953,14 +958,21 @@ class RelayWsSocket implements RelaySocket {
   }
 
   private enqueue(text: string, bytes: number): void {
-    this.queue.push(text);
-    this.queuedBytes += bytes;
+    const exactBytes = text.length * 3 <= MAX_RELAY_SOCKET_MESSAGE_BYTES ? utf8ByteLength(text) : bytes;
+    this.queue.push({ text, bytes: exactBytes });
+    this.queuedBytes += exactBytes;
     let dropped = 0;
-    while (this.queue.length > MAX_QUEUED_MESSAGES || this.queuedBytes > MAX_QUEUED_BYTES) {
-      const oldest = this.queue.shift();
+    while ((this.queue.length - this.queueHead) > MAX_QUEUED_MESSAGES || this.queuedBytes > MAX_QUEUED_BYTES) {
+      const oldest = this.queue[this.queueHead];
       if (oldest === undefined) break;
-      this.queuedBytes -= utf8ByteLength(oldest);
+      this.queue[this.queueHead] = undefined;
+      this.queueHead += 1;
+      this.queuedBytes -= oldest.bytes;
       dropped += 1;
+    }
+    if (this.queueHead > 64 && this.queueHead * 2 >= this.queue.length) {
+      this.queue = this.queue.slice(this.queueHead);
+      this.queueHead = 0;
     }
     if (dropped > 0) {
       this.log(
@@ -973,14 +985,17 @@ class RelayWsSocket implements RelaySocket {
   private flushQueue(): void {
     const socket = this.ws;
     if (!socket) return;
-    const pending = this.queue.splice(0);
+    const pending = this.queueHead === 0 ? this.queue : this.queue.slice(this.queueHead);
+    this.queue = [];
+    this.queueHead = 0;
     this.queuedBytes = 0;
-    for (const text of pending) {
+    for (const item of pending) {
+      if (item === undefined) continue;
       try {
-        socket.send(text);
+        socket.send(item.text);
       } catch {
         // Put the remainder back rather than losing it: the connection died mid-flush.
-        this.enqueue(text, utf8ByteLength(text));
+        this.enqueue(item.text, item.bytes);
       }
     }
   }
