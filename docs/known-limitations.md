@@ -1126,6 +1126,11 @@ Finite chat and build generation allowances, message funding, and automatic spen
 trusts direct calls by the machine owner; plugin frames use host confirmation. OAuth sign-in is
 handled separately.
 
+Tripo Membership sign-in and Gear Zero generation require the local macOS desktop. When Tripo
+Membership is enabled and the connected account has credits or an unknown balance, a new Gear
+Zero text-model request needs explicit owner approval to use Gear Zero coins. Tripo credits
+and Gear Zero coins are billed separately.
+
 Current Gear Zero source-update parity is incomplete: Cadre Sync retains its existing explicit
 managed-file overwrite workflow and head/version conflict checks; it does not provide the newer
 line/value merge editor or durable mine/cloud conflict resolution. The account/asset update does
