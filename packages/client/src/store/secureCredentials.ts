@@ -66,7 +66,10 @@ export function createSecureCredentialStore(
       if (marker.present()) return;
       for (const key of await kv.keys()) await kv.remove(key);
       marker.write();
-    })();
+    })().catch((error: unknown) => {
+      installChecked = undefined;
+      throw error;
+    });
     return installChecked;
   }
 

@@ -153,6 +153,23 @@ describe("Avatar", () => {
     objectUrl.mockRestore();
   });
 
+  it("shows the next person's initial while their picture loads", async () => {
+    const store = signedInStore();
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(new Blob(["png"])))
+      .mockImplementation(() => new Promise(() => {}));
+    const { rerender } = renderAvatar(store, <Avatar userId="u-1" name="Alice" avatar="v1" fetchImpl={fetchImpl} />);
+    await screen.findByRole("presentation", { hidden: true });
+
+    rerender(
+      <AppProvider value={{ store, controller: noop() }}>
+        <Avatar userId="u-2" name="Bob" avatar="v1" fetchImpl={fetchImpl} />
+      </AppProvider>,
+    );
+    expect(screen.queryByRole("presentation", { hidden: true })).toBeNull();
+    expect(screen.getByText("B")).toBeDefined();
+  });
+
   /*
     A relay that will not serve the bytes must leave a letter, not a broken image.
 
