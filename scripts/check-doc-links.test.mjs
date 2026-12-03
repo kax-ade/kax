@@ -31,6 +31,14 @@ test("links inside code are not links", () => {
   assert.deepEqual(links.map((l) => l.target), ["real.md"]);
 });
 
+test("CRLF and LF Markdown have the same anchors and link line numbers", () => {
+  const source = "# Getting started\n\n```md\n# Example heading\n```\n\n[Guide](guide.md)\n";
+  const windows = source.replaceAll("\n", "\r\n");
+  assert.deepEqual([...anchorsOf(windows)], ["getting-started"]);
+  assert.deepEqual(anchorsOf(windows), anchorsOf(source));
+  assert.deepEqual(linksOf(windows), [{ line: 7, target: "guide.md" }]);
+});
+
 test("a missing file, a missing anchor, and a repo URL to a deleted path all fail", () => {
   const root = fixture({
     "README.md": [

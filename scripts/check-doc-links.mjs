@@ -90,7 +90,7 @@ function headingText(raw) {
  * numbers intact. Headings keep their inline code: GitHub slugs `` `crates/` `` as `crates`.
  */
 export function stripCode(source, { keepInline = false } = {}) {
-  const lines = source.split("\n");
+  const lines = source.split(/\r\n?|\n/);
   let fence = null;
   const out = lines.map((line) => {
     const m = line.match(/^\s{0,3}(`{3,}|~{3,})/);
@@ -241,13 +241,13 @@ export function checkFiles(root, files, exceptions = EXCEPTIONS, tracked = null)
   }
   const cache = new Map();
   const readAnchors = (rel) => {
-    if (!cache.has(rel)) cache.set(rel, anchorsOf(readFileSync(path.join(root, rel), "utf8").replace(/\r\n?/g, "\n")));
+    if (!cache.has(rel)) cache.set(rel, anchorsOf(readFileSync(path.join(root, rel), "utf8")));
     return cache.get(rel);
   };
   const findings = [];
   for (const file of files) {
     if (HISTORY.some((dir) => file.startsWith(dir))) continue;
-    const source = readFileSync(path.join(root, file), "utf8").replace(/\r\n?/g, "\n");
+    const source = readFileSync(path.join(root, file), "utf8");
     for (const { line, target } of linksOf(source)) {
       const reason = checkLink(root, file, target, readAnchors, exists);
       if (!reason) continue;
