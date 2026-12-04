@@ -56,6 +56,9 @@ async function widenViewer(page: Page, viewer: Locator): Promise<void> {
 }
 
 test.describe("PBR model animations", () => {
+  // On CI, four concurrent workbench boots and WebGL viewers exhausted the 30-second test budget.
+  test.describe.configure({ mode: "default" });
+
   test("autoplays the first clip and freezes the rendered pose when paused", async ({ page }) => {
     const viewer = await openViewer(page);
     await expect(viewer.getByLabel("Animation clip", { exact: true })).toHaveValue("0");
