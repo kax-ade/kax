@@ -62,13 +62,15 @@ export function ToolRun({
   children: ReactNode;
 }) {
   const tr = useT();
-  const { running, settled } = useRoundState();
+  const { running, settled, tailMessageId } = useRoundState();
   const { count, allShell, failed } = summary;
-  const inFlight = summary.inFlight && (running || settled !== true);
+  const inFlight = summary.inFlight && (running || settled === false);
   // Only the *collapsed header* is summarised; the calls under it keep their own per-call verbs.
   const grouped = count > 1;
   const commandGroup = allShell && grouped;
-  const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), inFlight || (running && latest));
+  // Auto-expand a tool group only when no latest text output follows it and the burst is active.
+  const defaultExpanded = tailMessageId === undefined && latest && (running || inFlight);
+  const { expanded, toggle } = useRoundExpansion(toolRunSlot(sessionId, toolCallId), defaultExpanded);
   // Twenty calls unfolding below this row used to shove it off the top of the pane; the header holds
   // still instead. See {@link useAnchoredToggle}.
   const anchor = useAnchoredToggle<HTMLButtonElement>();

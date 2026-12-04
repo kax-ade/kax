@@ -2294,10 +2294,12 @@ function ScenarioToolRows({
   sessionId,
   openTargets,
   width,
+  expandRound = openTargets.length > 0,
 }: {
   sessionId: string;
   openTargets: readonly string[];
   width?: number;
+  expandRound?: boolean;
 }) {
   const [ready, setReady] = useState(false);
   useEffect(() => {
@@ -2305,6 +2307,19 @@ function ScenarioToolRows({
     let cancelled = false;
     const poll = (): void => {
       if (cancelled) return;
+      if (expandRound) {
+        const folded = document.querySelector<HTMLButtonElement>('[data-round-header] button[aria-expanded="false"]');
+        if (folded) {
+          folded.click();
+          requestAnimationFrame(poll);
+          return;
+        }
+        // Wait for the round header to render and finish expanding before concluding the rows are ready.
+        if (document.querySelector("[data-round-header] button") === null) {
+          requestAnimationFrame(poll);
+          return;
+        }
+      }
       const rows = [...document.querySelectorAll<HTMLButtonElement>("[data-tool-call] button[data-tool-toggle]")];
       const wanted = rows.filter((row) => openTargets.some((fragment) => `${row.textContent} ${row.querySelector("[data-tooltip-label]")?.getAttribute("data-tooltip-label") ?? ""}`.includes(fragment)));
       if (wanted.length >= openTargets.length) {
@@ -2316,7 +2331,7 @@ function ScenarioToolRows({
     };
     requestAnimationFrame(poll);
     return () => { cancelled = true; };
-  }, [ready, openTargets]);
+  }, [ready, openTargets, expandRound]);
   const pane = <SessionPanel sessionId={sessionId} />;
   return (
     <>
@@ -13185,7 +13200,7 @@ export const SCENARIOS: Scenario[] = [
         { kind: "tool_result", data: { toolCallId: "view", output: "" } },
         { kind: "assistant_text", data: { text: "The files are updated." } },
       ], { vendor: "codex" });
-      return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} />);
+      return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} expandRound />);
     },
   },
   {
@@ -13275,7 +13290,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-tool-thinking", toolThinkingTranscript("codex"), { vendor: "codex" });
-      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+      return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} expandRound />);
     },
   },
   {
@@ -13291,7 +13306,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       const sessionId = seedActiveTranscript(store, "session-tool-summary", toolSummaryTranscript());
-      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+      return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} expandRound />);
     },
   },
   {
@@ -13301,7 +13316,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       const sessionId = seedActiveTranscript(store, "session-tool-summary", toolSummaryTranscript());
-      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+      return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} expandRound />);
     },
   },
   {
@@ -13312,7 +13327,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       const sessionId = seedActiveTranscript(store, "session-tool-thinking", toolThinkingTranscript("claude"));
-      return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+      return renderComponent(store, controller, <ScenarioToolRows sessionId={sessionId} openTargets={[]} expandRound />);
     },
   },
   {
