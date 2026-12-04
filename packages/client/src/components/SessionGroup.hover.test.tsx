@@ -92,6 +92,31 @@ describe("the project card", () => {
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
   });
 
+  it.each([
+    { direction: "straight down", x: 100, y: 50, defer: false },
+    { direction: "diagonally toward the card", x: 200, y: 80, defer: true },
+  ])("keeps the correct card when the pointer moves $direction from the heading", ({ x, y, defer }) => {
+    mount({ ...group, key: "web", entryKey: "p-2", name: "web", entry: { ...group.entry!, key: "p-2", name: "web" } });
+    const entry = { clientX: 50, clientY: 20 };
+    const from = { clientX: 100, clientY: 20 };
+    const to = { clientX: x, clientY: y };
+    const h3 = heading().closest("h3")!;
+    const next = screen.getByRole("button", { name: /^web/ });
+    fireEvent.pointerOver(heading(), entry);
+    fireEvent.pointerMove(heading(), from);
+    vi.spyOn(card()!, "getBoundingClientRect").mockReturnValue(new DOMRect(300, 0, 250, 200));
+
+    fireEvent.pointerLeave(h3, { ...to, relatedTarget: next });
+    fireEvent.pointerOver(next, to);
+
+    const openCards = () => screen.getAllByRole("dialog").map((dialog) => dialog.getAttribute("aria-label"));
+    if (defer) {
+      expect(openCards()).toEqual(["cadre project details"]);
+      advance(300);
+    }
+    expect(openCards()).toEqual(["web project details"]);
+  });
+
   /*
     **Hovering the heading's action buttons still opens and preserves the project card**
     (commit 924b739ad, mirrored by `e2e/project-card-hover.spec.ts`). The buttons omit tooltips so
