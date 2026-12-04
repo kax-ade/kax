@@ -16,6 +16,8 @@ permissions:
 
 env:
   CADRE_REQUIRE_PLUGINS: '1'
+  CARGO_NET_RETRY: '10'
+  CARGO_HTTP_TIMEOUT: '120'
 
 jobs:
   agent-context:
@@ -46,57 +48,11 @@ jobs:
             exit 1
           fi
 
-  daemon-binary:
-    name: cadre binary (linux)
+  node:
+    name: node & go unit (build, typecheck, lint, test)
     if: github.event.action != 'closed'
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 30
-    env:
-      CARGO_PROFILE_DEV_DEBUG: '0'
-      CARGO_INCREMENTAL: '0'
-      CARGO_TERM_COLOR: always
-    steps:
-      - name: Reset sparse checkout state
-        working-directory: ${{ github.workspace }}
-        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: ./.github/actions/checkout-plugins
-        with:
-          token: ${{ secrets.PLUGINS_READ_TOKEN }}
-
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: '1.96.0'
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          cache-bin: false
-          workspaces: crates
-
-      - name: Build
-        working-directory: crates
-        run: cargo build -p cadre-cli --locked
-
-      - name: Strip binary for upload
-        run: |
-          mkdir -p "$RUNNER_TEMP/cadre-upload"
-          cp crates/target/debug/cadre "$RUNNER_TEMP/cadre-upload/cadre"
-          strip "$RUNNER_TEMP/cadre-upload/cadre"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: cadre-binary-linux
-          path: ${{ runner.temp }}/cadre-upload/cadre
-          if-no-files-found: error
-          retention-days: 1
-
-  node:
-    name: node & go unit (build, typecheck, lint, test)
-    runs-on: [self-hosted, Linux, X64, build]
-    timeout-minutes: 30
-    needs: daemon-binary
     steps:
       - name: Reset sparse checkout state
         working-directory: ${{ github.workspace }}
@@ -122,13 +78,21 @@ jobs:
           go-version-file: services/api/go.mod
           cache: false
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          name: cadre-binary-linux
-          path: ${{ runner.temp }}/cadre-bin
+          toolchain: '1.96.0'
 
-      - name: Make daemon binary executable
-        run: chmod +x "$RUNNER_TEMP/cadre-bin/cadre"
+      - name: Build daemon binary
+        working-directory: crates
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+          CARGO_TERM_COLOR: always
+          CARGO_TARGET_DIR: ${{ github.workspace }}/../.cadre-cargo-target
+        run: |
+          cargo build -p cadre-cli --locked
+          mkdir -p "$RUNNER_TEMP/cadre-bin"
+          cp "$CARGO_TARGET_DIR/debug/cadre" "$RUNNER_TEMP/cadre-bin/cadre"
 
       - name: Install
         id: install
@@ -452,9 +416,9 @@ jobs:
 
   e2e:
     name: client & web e2e (playwright)
+    if: github.event.action != 'closed'
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 50
-    needs: daemon-binary
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.playwright-browsers
     services:
@@ -503,13 +467,21 @@ jobs:
           go-version-file: services/api/go.mod
           cache: false
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          name: cadre-binary-linux
-          path: ${{ runner.temp }}/cadre-bin
+          toolchain: '1.96.0'
 
-      - name: Make daemon binary executable
-        run: chmod +x "$RUNNER_TEMP/cadre-bin/cadre"
+      - name: Build daemon binary
+        working-directory: crates
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_INCREMENTAL: '0'
+          CARGO_TERM_COLOR: always
+          CARGO_TARGET_DIR: ${{ github.workspace }}/../.cadre-cargo-target
+        run: |
+          cargo build -p cadre-cli --locked
+          mkdir -p "$RUNNER_TEMP/cadre-bin"
+          cp "$CARGO_TARGET_DIR/debug/cadre" "$RUNNER_TEMP/cadre-bin/cadre"
 
       - name: Install
         run: pnpm install --frozen-lockfile
