@@ -34,6 +34,7 @@
  *  - **History.** This reads the tree as it is. Past commits are the secret scan's job (#738).
  *
  * Usage: `node scripts/check-public-scrub.mjs` from the repository root. Exit 1 on any finding.
+ * GitHub Actions logs include finding locations and reasons with matched values withheld.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
@@ -229,7 +230,13 @@ function main() {
     console.log(`check-public-scrub: ${files.length} tracked files, no undocumented addresses or home directories`);
     return;
   }
-  for (const f of findings) console.error(`${f.path}:${f.line}: ${f.value} -- ${f.reason}`);
+  for (const { path, line, value, reason } of findings) {
+    if (process.env.GITHUB_ACTIONS === "true") {
+      console.error(`${JSON.stringify(path)}:${line}: ${reason}`);
+    } else {
+      console.error(`${path}:${line}: ${value} -- ${reason}`);
+    }
+  }
   console.error(
     `\ncheck-public-scrub: ${findings.length} finding(s). Replace real values with documentation ranges`
       + " (192.0.2.0/24, example.com, C:\\Users\\<you>), or add a *value* exception with its reason"
