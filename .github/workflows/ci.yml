@@ -616,6 +616,9 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build
+        env:
+          # The client build exceeded Node's default 2 GiB heap on a Linux runner.
+          NODE_OPTIONS: --max-old-space-size=3072
         run: pnpm build
 
       - name: Install Chromium
