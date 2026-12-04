@@ -52,12 +52,18 @@ async function edgesIn(page: Page) {
   });
 }
 
+async function openTraceRound(page: Page) {
+  await gotoScenario(page, "session-log-levels-trace");
+  await page.locator("[data-round-header] button").click();
+  await expect(page.locator("[data-machinery-row]").nth(3)).toBeVisible();
+  await expect(page.locator("[data-tool-run] [data-tool-target]").first()).toBeVisible();
+}
+
 test.describe("machinery rows", () => {
   test("draws every log row in the tool column, at one indent and the column's width", async ({ page }) => {
     // `trace` so the whole ladder is on screen: a bare `[debug]` phase, a translated `[info]`
     // sentence, and two rows carrying a disclosure. All four used to sit at four different indents.
-    await gotoScenario(page, "session-log-levels-trace");
-    await page.locator("[data-round-header] button").click();
+    await openTraceRound(page);
     const edges = await edgesIn(page);
 
     // Several rows and at least one tool run, or this asserts alignment over one kind of row.
@@ -114,8 +120,7 @@ test.describe("machinery rows", () => {
   });
 
   test("uses the tool title's font and size for activity labels", async ({ page }) => {
-    await gotoScenario(page, "session-log-levels-trace");
-    await page.locator("[data-round-header] button").click();
+    await openTraceRound(page);
     const type = await page.evaluate(() => {
       const of = (el: Element) => {
         const style = getComputedStyle(el);
@@ -173,8 +178,7 @@ test.describe("machinery rows", () => {
    * errors and warnings down with them.
    */
   test("keeps machinery rows out of the tool run blocks they align with", async ({ page }) => {
-    await gotoScenario(page, "session-log-levels-trace");
-    await page.locator("[data-round-header] button").click();
+    await openTraceRound(page);
     const rows = page.locator("[data-machinery-row]");
     expect(await rows.count()).toBeGreaterThan(3);
     const nested = await page.evaluate(
