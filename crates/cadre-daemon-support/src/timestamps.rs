@@ -1,4 +1,4 @@
-//! UTC timestamp formatting and parsing shared by the daemon support and CLI.
+//! UTC timestamp formatting and parsing for the daemon and CLI.
 
 use std::borrow::Cow;
 
@@ -11,6 +11,19 @@ pub fn format_utc_millis(at: UtcDateTime) -> String {
         "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
     ))
     .expect("the timestamp format uses only UTC date and time components")
+}
+
+/// The system clock as Unix milliseconds.
+pub fn now_ms() -> i64 {
+    let at = UtcDateTime::now();
+    at.unix_timestamp() * 1_000 + i64::from(at.millisecond())
+}
+
+/// Convert epoch milliseconds within Chrono's UTC year range. Callers choose the fallback.
+pub fn from_epoch_millis(ms: i64) -> Option<UtcDateTime> {
+    UtcDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .ok()
+        .filter(|at| (-262_143..=262_142).contains(&at.year()))
 }
 
 /// Parse an RFC 3339 timestamp into Unix seconds and nanoseconds.
@@ -38,4 +51,10 @@ pub fn parse_rfc3339(stamp: &str) -> Option<(i64, u32)> {
         at.unix_timestamp(),
         at.nanosecond() + u32::from(leap) * 1_000_000_000,
     ))
+}
+
+/// Parse an RFC 3339 timestamp as epoch milliseconds using the legacy leap-second conversion.
+pub fn parse_ms(stamp: &str) -> Option<i64> {
+    let (seconds, nanos) = parse_rfc3339(stamp)?;
+    Some(seconds * 1_000 + i64::from(nanos / 1_000_000))
 }

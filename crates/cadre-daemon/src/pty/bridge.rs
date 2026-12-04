@@ -271,7 +271,7 @@ impl PtyBridgeOptions {
             max_pause_ms: DEFAULT_PTY_MAX_PAUSE_MS,
             timers,
             now: Arc::new(|| {
-                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                cadre_daemon_support::timestamps::format_utc_millis(time::UtcDateTime::now())
             }),
             on_activity: None,
         }

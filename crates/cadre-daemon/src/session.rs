@@ -18,6 +18,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
+pub(crate) use cadre_daemon_support::timestamps::parse_ms;
 use cadre_protocol::generated::{
     ApprovalResolvedData, EventKind, InjectedSpanKind, PermissionWithdrawnData, SessionEvent,
     SessionEventEvent,
@@ -1049,13 +1050,6 @@ fn withdrawal_only(data: &Value) -> Value {
         }
     }
     Value::Object(out)
-}
-
-/// Parse an ISO-8601 stamp to epoch milliseconds, or `None` for a clock a test made up.
-pub(crate) fn parse_ms(stamp: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(stamp)
-        .ok()
-        .map(|dt| dt.timestamp_millis())
 }
 
 pub(crate) fn approval_resolved_json(data: &ApprovalResolvedData) -> Value {

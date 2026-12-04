@@ -309,9 +309,7 @@ fn restarted(store: &Arc<SqliteConversationStore>) -> SessionManager {
 }
 
 fn ms(stamp: &str) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(stamp)
-        .unwrap()
-        .timestamp_millis()
+    cadre_daemon_support::timestamps::parse_ms(stamp).expect("fixed stamp parses")
 }
 
 fn found<'a>(native: &'a str, cwd: &'a str, created: &str) -> FoundTranscript<'a> {

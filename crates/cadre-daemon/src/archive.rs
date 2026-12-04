@@ -475,7 +475,7 @@ impl SessionManager {
                 session_key_store: Some(Arc::clone(&key_store)),
                 on_session_key_rotated: self.inner.deps.on_session_key_rotated.clone(),
                 transcript: Arc::new(FsTranscriptSource),
-                now: Arc::new(|| chrono::Utc::now().timestamp_millis()),
+                now: Arc::new(cadre_daemon_support::timestamps::now_ms),
                 trusted_recovery_keys,
                 projection: self.inner.deps.portable_history.clone(),
                 relay_grantee: env.relay_grantee_for(&summary.machine_id, binding_id.as_deref()),
