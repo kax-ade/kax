@@ -151,7 +151,7 @@ impl Default for PtyRingOptions {
         Self {
             limit_bytes: DEFAULT_PTY_RING_BYTES,
             max_age_ms: None,
-            now: Arc::new(|| chrono::Utc::now().timestamp_millis()),
+            now: Arc::new(cadre_daemon_support::timestamps::now_ms),
         }
     }
 }

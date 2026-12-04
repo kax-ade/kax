@@ -8,6 +8,19 @@ use super::*;
 use crate::adapter::{AgentError, ApprovalScope, Decision};
 use cadre_protocol::generated::EventKind;
 
+#[test]
+fn persisted_session_stamps_keep_legacy_epoch_milliseconds() {
+    for (stamp, expected) in [
+        ("1969-12-31T23:59:59.999999999Z", Some(-1)),
+        ("1970-01-01 00:00:00.123456789123z", Some(123)),
+        ("1970-01-01T00:00:00\u{2212}00:01", Some(60_000)),
+        ("2016-12-31T23:59:60.987Z", Some(1_483_228_800_987)),
+        ("1970-01-01x00:00:00Z", None),
+    ] {
+        assert_eq!(parse_ms(stamp), expected);
+    }
+}
+
 /// A session needs an agent handle even for tests that never call one.
 struct Inert;
 
