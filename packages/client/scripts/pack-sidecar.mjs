@@ -51,6 +51,28 @@ const CRATES_MANIFEST = join(REPO_ROOT, "crates", "Cargo.toml");
 /** The cargo package that owns the `cadre` binary (`[[bin]] name = "cadre"`). */
 const CLI_PACKAGE = "cadre-cli";
 
+/** The first-party native Rust agent-provider plugins bundled beside `cadre`. */
+const NATIVE_PROVIDER_PLUGINS = [
+  {
+    id: "cadre.claude",
+    vendor: "claude",
+    cargoPackage: "cadre-provider-claude",
+    bin: "cadre-provider-claude",
+  },
+  {
+    id: "cadre.codex",
+    vendor: "codex",
+    cargoPackage: "cadre-provider-codex",
+    bin: "cadre-provider-codex",
+  },
+  {
+    id: "cadre.gemini",
+    vendor: "gemini",
+    cargoPackage: "cadre-acp",
+    bin: "cadre-provider-gemini",
+  },
+];
+
 const args = process.argv.slice(2);
 function flagValue(name) {
   const index = args.indexOf(name);
@@ -106,7 +128,14 @@ async function sidecarStem() {
 }
 
 function cargoBuild(triple, cross) {
-  const argv = ["build", "--manifest-path", CRATES_MANIFEST, "-p", CLI_PACKAGE];
+  const argv = [
+    "build",
+    "--manifest-path",
+    CRATES_MANIFEST,
+    "-p",
+    CLI_PACKAGE,
+    ...NATIVE_PROVIDER_PLUGINS.flatMap((p) => ["-p", p.cargoPackage]),
+  ];
   if (profile === "release") argv.push("--release");
   if (cross) argv.push("--target", triple);
   process.stdout.write(`cargo ${argv.join(" ")}\n`);
@@ -143,13 +172,17 @@ function targetDirectory() {
 }
 
 /**
- * Where cargo left the binary. `--target` moves the output under a per-triple directory, so a
- * host build is read from `target/<profile>` and a cross build from `target/<triple>/<profile>`.
+ * Where cargo left a workspace binary. `--target` moves the output under a per-triple directory,
+ * so a host build is read from `target/<profile>` and a cross build from `target/<triple>/<profile>`.
  */
-function builtBinary(triple, cross) {
+function builtWorkspaceBinary(name, triple, cross) {
   const suffix = triple.includes("windows") ? ".exe" : "";
   const root = targetDirectory();
-  return join(cross ? join(root, triple, profile) : join(root, profile), `cadre${suffix}`);
+  return join(cross ? join(root, triple, profile) : join(root, profile), `${name}${suffix}`);
+}
+
+function builtBinary(triple, cross) {
+  return builtWorkspaceBinary("cadre", triple, cross);
 }
 
 // Packaging always requires the core set, even for a local, non-official installer. Development
@@ -225,6 +258,30 @@ async function packPlugins(tripleName) {
     const bundleDir = join(PLUGIN_BUNDLES_DIR, id);
     await cp(dist, bundleDir, { recursive: true });
     process.stdout.write(`plugin packaged: ${id}\n  to   ${bundleDir}\n`);
+  }
+  const providerManifestsDir = join(REPO_ROOT, "packages", "protocol", "schema", "generated", "provider-plugins");
+  for (const provider of NATIVE_PROVIDER_PLUGINS) {
+    const binSource = builtWorkspaceBinary(provider.bin, tripleName, cross);
+    if (!existsSync(binSource)) {
+      throw new Error(
+        `no native provider worker at ${binSource}. Run \`cargo build -p ${provider.cargoPackage}${
+          profile === "release" ? " --release" : ""
+        }${cross ? ` --target ${tripleName}` : ""}\` in ${dirname(CRATES_MANIFEST)} first.`,
+      );
+    }
+    const bundleDir = join(PLUGIN_BUNDLES_DIR, provider.id);
+    const binDir = join(bundleDir, "bin");
+    const binSuffix = tripleName.includes("windows") ? ".exe" : "";
+    const binDest = join(binDir, `${provider.bin}${binSuffix}`);
+    await mkdir(binDir, { recursive: true });
+    await copyFile(join(providerManifestsDir, `${provider.vendor}.json`), join(bundleDir, "manifest.json"));
+    await copyFile(binSource, binDest);
+    const { size: binSize } = await stat(binDest);
+    process.stdout.write(
+      `native provider plugin packaged: ${provider.id} (${(binSize / 1024 / 1024).toFixed(1)} MiB)\n`
+        + `  from ${binSource}\n`
+        + `  to   ${bundleDir}\n`,
+    );
   }
 }
 

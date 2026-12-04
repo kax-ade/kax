@@ -3,13 +3,13 @@
 use tokio::sync::watch;
 
 #[derive(Debug)]
-pub(crate) struct ChildLifetime {
+pub struct ChildLifetime {
     kill: watch::Sender<bool>,
     exit: watch::Receiver<Option<Result<(), String>>>,
 }
 
 impl ChildLifetime {
-    pub(crate) fn new(mut child: tokio::process::Child) -> Self {
+    pub fn new(mut child: tokio::process::Child) -> Self {
         let (kill, mut killed) = watch::channel(false);
         let (status, exit) = watch::channel(None);
         tokio::spawn(async move {
@@ -29,11 +29,11 @@ impl ChildLifetime {
         Self { kill, exit }
     }
 
-    pub(crate) fn close(&self) {
+    pub fn close(&self) {
         self.kill.send_replace(true);
     }
 
-    pub(crate) async fn wait(&self) -> Result<(), String> {
+    pub async fn wait(&self) -> Result<(), String> {
         let mut exit = self.exit.clone();
         loop {
             if let Some(result) = exit.borrow().clone() {

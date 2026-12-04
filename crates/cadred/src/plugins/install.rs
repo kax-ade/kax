@@ -444,12 +444,15 @@ impl PluginsShared {
             }
         }
 
-        // A built-in provider is the package that names drivers compiled into this daemon, and it is
-        // updated with CADRE. An installed copy would shadow it while describing drivers it cannot
-        // change -- the same reason a `daemon` service without a router is refused just below.
-        if super::builtin_providers::is_builtin_provider_plugin(&plugin_id) {
+        // Built-in providers (`cadre.claude`, `cadre.codex`, `cadre.gemini`) can be installed or
+        // updated when the incoming package ships the canonical native session driver binary
+        // (`bin/...`, verified above by `packages::validate_package`). A manifest-only copy or one
+        // with mismatched driver IDs cannot replace a built-in provider.
+        if super::builtin_providers::is_builtin_provider_plugin(&plugin_id)
+            && !packages::satisfies_builtin_native_provider(&manifest)
+        {
             return Err(format!(
-                "{plugin_id} is built into CADRE and is updated with it, so it cannot be installed"
+                "{plugin_id} requires the canonical native session driver binary under bin/ to install over the built-in provider"
             ));
         }
 
@@ -2516,31 +2519,56 @@ pub(crate) mod tests {
         }
     }
 
-    /// A shared half over a fresh fixture: the seven bundled manifests and an empty state dir.
-    /// A built-in provider cannot be installed over: it names drivers compiled into this daemon and
-    /// updates with CADRE. Refused by name, before anything is staged or recorded.
+    /// A manifest-only copy of a built-in provider cannot be installed over it, while a native
+    /// package carrying its `bin/cadre-provider-claude` binary installs and shadows the bundled copy.
     #[tokio::test]
-    async fn a_built_in_provider_cannot_be_installed() {
+    async fn a_built_in_provider_requires_a_native_binary_to_install() {
         let Some((state, shared)) = shared_for("install-builtin-provider") else {
             return;
         };
-        let source = tempfile::tempdir().expect("tempdir");
-        std::fs::write(
-            source.path().join("manifest.json"),
-            crate::plugins::builtin_providers::MANIFESTS[0].1,
-        )
-        .expect("manifest");
         let deps = install_deps(FakeDownloader::new(Vec::new()), &state, MAX_ARCHIVE_BYTES);
+
+        // Legacy manifest-only (daemon runtime) is refused before staging.
+        let legacy_src = tempfile::tempdir().expect("tempdir");
+        let mut legacy: serde_json::Value =
+            serde_json::from_str(crate::plugins::builtin_providers::MANIFESTS[0].1)
+                .expect("manifest");
+        legacy["contributions"][0]["provider"]["drivers"][0]["runtime"] = "daemon".into();
+        legacy["contributions"][0]["provider"]["drivers"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("entry");
+        std::fs::write(legacy_src.path().join("manifest.json"), legacy.to_string())
+            .expect("manifest");
         let before = world(&state, &shared);
         let refused = shared
-            .install(InstallSource::Path(source.path().to_path_buf()), &deps)
+            .install(InstallSource::Path(legacy_src.path().to_path_buf()), &deps)
             .await
-            .expect_err("a built-in provider");
-        assert_eq!(
-            refused,
-            "cadre.claude is built into CADRE and is updated with it, so it cannot be installed"
+            .expect_err("a manifest-only built-in provider");
+        assert!(
+            refused.contains("canonical native session driver binary under bin/"),
+            "{refused}"
         );
         assert_eq!(world(&state, &shared), before);
+
+        // Native package with its worker binary under `bin/` installs cleanly and shadows bundled.
+        let native_src = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(native_src.path().join("bin")).expect("bin dir");
+        let native_manifest = crate::plugins::builtin_providers::MANIFESTS[0]
+            .1
+            .replace("\"1.0.0\",\n  \"engines\"", "\"2.0.0\",\n  \"engines\"");
+        std::fs::write(native_src.path().join("manifest.json"), native_manifest).expect("manifest");
+        let bin = crate::plugins::packages::native_driver_path(
+            native_src.path(),
+            "bin/cadre-provider-claude",
+        );
+        std::fs::write(bin, b"native-worker-2.0.0").expect("bin");
+        let outcome = shared
+            .install(InstallSource::Path(native_src.path().to_path_buf()), &deps)
+            .await
+            .expect("native provider package installs");
+        assert_eq!(outcome.plugin_id, "cadre.claude");
+        assert_eq!(outcome.version, "2.0.0");
     }
 
     /// `None` without plugins/ (#740): see `test_support::plugins_checkout`.

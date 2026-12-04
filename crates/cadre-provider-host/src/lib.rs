@@ -14,6 +14,8 @@ pub mod config;
 pub mod pin;
 pub mod process;
 
-pub use adapter::WorkerAdapter;
+pub use adapter::{NodeExecutableResolver, WorkerAdapter, WorkerExecutableResolver};
 pub use pin::WorkerPin;
-pub use process::{worker_failure_message, Limits, WorkerSpec, WORKER_FAILURE_KEY};
+pub use process::{
+    worker_failure_message, Limits, WorkerEnvPolicy, WorkerSpec, WORKER_FAILURE_KEY,
+};

@@ -22,7 +22,7 @@ use cadre_protocol::generated::{EventKind, SubagentData, SubagentStatus};
 use cadre_protocol::lifecycle::truncate_subagent_prompt;
 use serde_json::Value;
 
-use crate::types::NormalizedEvent;
+use cadre_adapter::types::NormalizedEvent;
 
 #[derive(Debug)]
 struct Child {

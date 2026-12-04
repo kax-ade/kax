@@ -1,7 +1,7 @@
 //! The Codex schema conformance gate: does `CONTRACT` still agree with `codex app-server`'s own
 //! description of its protocol?
 //!
-//! `cadre_adapter::codex_app_server::contract` carries the design and the six parameters Spec A
+//! `cadre_provider_codex::codex_app_server::contract` carries the design and the six parameters Spec A
 //! required to be settled. This file is the machinery, and the two tests are deliberately unequal:
 //!
 //! - [`the_contract_still_matches_the_recorded_schema`] runs everywhere, needs **no `codex`**, and
@@ -22,7 +22,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use cadre_adapter::codex_app_server::contract::{
+use cadre_provider_codex::codex_app_server::contract::{
     At, Claim, Finding, FindingCode, MethodSpec, Provenance, Role, Shape, Use, CONTRACT,
     GENERATOR_COMMAND, KNOWN_DIVERGENCES, RECORDED_AGAINST,
 };

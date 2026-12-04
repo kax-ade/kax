@@ -1890,11 +1890,51 @@ mod tests {
      * #1476: a CADRE chat finds its own transcript
      * -------------------------------------------------------------- */
 
-    /// The real Claude driver over a scripted host, so the id reaches the daemon the way it does in
-    /// production: on the CLI's `system/init`, through `ClaudeHostSession`, across the bridge.
+    /// A minimal Claude test double that learns its CLI-minted `vendor_session_id` asynchronously
+    /// after start (matching how `cadre-provider-claude` reports `session/state` on `system/init`).
     #[derive(Debug, Default)]
     struct ScriptedClaude {
-        host: Mutex<Option<Arc<cadre_adapter::jsonrpc::ScriptedTransport>>>,
+        native_id: Arc<Mutex<Option<String>>>,
+        sink: Mutex<Option<cadre_adapter::queue::EventSink>>,
+    }
+
+    impl ScriptedClaude {
+        fn set_native_id(&self, id: &str) {
+            *self.native_id.lock().unwrap() = Some(id.to_owned());
+            if let Some(sink) = self.sink.lock().unwrap().as_ref() {
+                sink.emit(
+                    cadre_protocol::generated::EventKind::Status,
+                    serde_json::json!({ "phase": "init", "sessionId": id }),
+                );
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct ScriptedClaudeSession {
+        native_id: Arc<Mutex<Option<String>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl cadre_adapter::AgentSession for ScriptedClaudeSession {
+        async fn send(&self, _text: &str) -> Result<(), cadre_adapter::AdapterError> {
+            Ok(())
+        }
+        async fn respond_permission(
+            &self,
+            _request_id: &str,
+            _allow: bool,
+            _scope: cadre_adapter::ApprovalScope,
+            _by: Option<&cadre_adapter::ApprovalDecider>,
+        ) -> Result<(), cadre_adapter::AdapterError> {
+            Ok(())
+        }
+        async fn stop(&self) -> Result<(), cadre_adapter::AdapterError> {
+            Ok(())
+        }
+        fn vendor_session_id(&self) -> Option<String> {
+            self.native_id.lock().unwrap().clone()
+        }
     }
 
     #[async_trait::async_trait]
@@ -1918,20 +1958,14 @@ mod tests {
             (Box<dyn cadre_adapter::AgentSession>, cadre_adapter::Events),
             cadre_adapter::AdapterError,
         > {
-            let host = cadre_adapter::jsonrpc::ScriptedTransport::new(None);
-            let client = cadre_adapter::jsonrpc::JsonRpcClient::new(
-                Arc::clone(&host) as Arc<dyn cadre_adapter::jsonrpc::Transport>
-            );
             let (sink, events) = cadre_adapter::queue::channel();
-            let (session, handlers) = cadre_adapter::claude_host::session::ClaudeHostSession::new(
-                Arc::clone(&client),
-                sink,
-                "claude".into(),
-                Arc::default(),
-            );
-            client.start(handlers);
-            *self.host.lock().unwrap() = Some(host);
-            Ok((Box::new(session), events))
+            *self.sink.lock().unwrap() = Some(sink);
+            Ok((
+                Box::new(ScriptedClaudeSession {
+                    native_id: Arc::clone(&self.native_id),
+                }),
+                events,
+            ))
         }
     }
 
@@ -2003,21 +2037,9 @@ mod tests {
                 },
             )
             .await;
-        let host = driver
-            .host
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("the chat started");
         let transcript = dir.join("8d2344a8-cli-minted.jsonl");
         std::fs::copy(claude_transcript(&dir, 5), &transcript).expect("fixture");
-        host.feed(serde_json::json!({
-            "jsonrpc": "2.0",
-            "method": "event",
-            "params": { "message": {
-                "type": "system", "subtype": "init", "session_id": "8d2344a8-cli-minted",
-            } },
-        }));
+        driver.set_native_id("8d2344a8-cli-minted");
         let service = HistoryService::new(manager.clone(), Arc::new(ById(dir)), MirrorIndex::new());
 
         let mut result = service.history(&cmd("s-chat")).await;

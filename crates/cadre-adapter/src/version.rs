@@ -642,6 +642,8 @@ pub fn version_probe() -> &'static VersionProbe {
 /// control-protocol driver's crate was deleted (#1182), and a re-export of a re-export is how a
 /// constant ends up with two homes. Nothing re-measures the value any more; see its own docs.
 pub const CLAUDE_RECORDED_AGAINST: &str = crate::claude::wire::RECORDED_AGAINST;
+/// The build the Codex app-server wire contract was recorded against.
+pub const CODEX_RECORDED_AGAINST: &str = "codex-cli 0.173.0";
 
 /// `claude --version`, compared against the recording.
 pub async fn claude_version(executable: &str) -> VersionReport {
@@ -657,7 +659,7 @@ pub async fn codex_version(executable: &str) -> VersionReport {
     VersionReport::new(
         "codex",
         version_probe().of(executable).await,
-        crate::codex_app_server::contract::RECORDED_AGAINST,
+        CODEX_RECORDED_AGAINST,
     )
 }
 
@@ -780,10 +782,7 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/vendor-versions.md"),
         )
         .expect("docs/vendor-versions.md states the supported vendor range");
-        for recorded in [
-            CLAUDE_RECORDED_AGAINST,
-            crate::codex_app_server::contract::RECORDED_AGAINST,
-        ] {
+        for recorded in [CLAUDE_RECORDED_AGAINST, CODEX_RECORDED_AGAINST] {
             let minimum = Version::find_in(recorded).expect("a recording names a version");
             assert!(
                 doc.contains(&format!("`{minimum}`")),

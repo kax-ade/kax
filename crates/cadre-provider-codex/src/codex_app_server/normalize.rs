@@ -4,8 +4,8 @@ use cadre_protocol::generated::EventKind;
 use cadre_protocol::lifecycle::SUBAGENT_ID_KEY;
 use serde_json::{json, Value};
 
-use crate::plan::{camel_case_status, plan_entries};
-use crate::types::NormalizedEvent;
+use cadre_adapter::plan::{camel_case_status, plan_entries};
+use cadre_adapter::types::NormalizedEvent;
 
 #[must_use]
 pub fn normalize_app_server_notification(method: &str, params: &Value) -> Vec<NormalizedEvent> {
@@ -90,7 +90,7 @@ fn token_usage(params: &Value) -> Vec<NormalizedEvent> {
 /// status}`, beside an optional `explanation`. Read off the shipped binary rather than assumed —
 /// `struct PlanItemArg with 2 elements`, `struct TurnPlanUpdatedNotification with 4 elements`.
 ///
-/// Every rule about *how* a checklist maps lives in [`crate::plan`], shared with the `TodoWrite`
+/// Every rule about *how* a checklist maps lives in [`cadre_adapter::plan`], shared with the `TodoWrite`
 /// path — the two feed one event kind, and two nearly-identical mappings is how they come to
 /// disagree, which an independent review caught them already doing.
 ///
@@ -983,7 +983,7 @@ mod tests {
     ///
     /// Emitting the readable two would not lose the third: a `plan` is a replacement, so it would
     /// publish a two-step plan and a reader would show the agent as having dropped a step it is still
-    /// working on. `crate::plan` owns the rule; this asserts the Codex path reaches it.
+    /// working on. `cadre_adapter::plan` owns the rule; this asserts the Codex path reaches it.
     #[test]
     fn one_unreadable_step_rejects_the_whole_plan_rather_than_shortening_it() {
         let events = normalize_app_server_notification(

@@ -21,7 +21,14 @@ resolver = "2"
 # Dependabot's cargo updater does not expand the glob: it finds the literal members and whatever
 # they reach by path. `cadre-cli` is the one crate nothing depends on, so without this line every
 # Dependabot PR for `/crates` dropped it (and `clap`) from Cargo.lock and failed `--locked` (#775).
-members = ["cadre-*", "cadred", "cadre-cli"]
+members = [
+    "cadre-*",
+    "cadred",
+    "cadre-cli",
+    "cadre-acp",
+    "cadre-provider-codex",
+    "cadre-provider-claude",
+]
 
 [workspace.package]
 # The product version, and the third place it is declared (#179). `cadre --version` and

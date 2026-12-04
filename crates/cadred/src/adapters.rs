@@ -1176,20 +1176,18 @@ pub fn create_adapter_registry_with(
       than a second answer the driver derived for itself.
     */
     let node = node_runtime.map(|store| {
-        let resolver: ad::claude_host::NodeResolver = Arc::new(move || {
+        let resolver: cadre_provider_host::NodeExecutableResolver = Arc::new(move || {
             store
                 .resolve()
                 .node
-                .map(|located| located.path)
-                .ok_or_else(|| {
-                    "no Node.js is available to CADRE. Install Node 22 or newer, or download one \
-                     in Settings."
-                        .to_string()
-                })
+                .map(|located| located.path.to_string_lossy().into_owned())
         });
         resolver
     });
-    for adapter in registrations_with(providers.clone(), node) {
+    let plugin_roots = providers
+        .as_ref()
+        .map(|store| crate::plugins::packages::PackageRoots::discover(store.state_dir()));
+    for adapter in registrations_with_roots(providers.clone(), node, plugin_roots) {
         // The built-in drivers are what a provider plugin names, so they are what its switch
         // gates. The fake and the worker below are test and third-party seams, never a plugin's.
         let adapter = match &gate {
@@ -1417,67 +1415,169 @@ pub fn registrations() -> Vec<BridgedAdapter> {
 #[must_use]
 pub fn registrations_with(
     providers: Option<Arc<crate::providers::ProvidersStore>>,
-    node: Option<ad::claude_host::NodeResolver>,
+    node: Option<cadre_provider_host::NodeExecutableResolver>,
 ) -> Vec<BridgedAdapter> {
-    registrations_for(node)
+    let roots = providers
+        .as_ref()
+        .map(|store| crate::plugins::packages::PackageRoots::discover(store.state_dir()));
+    registrations_with_roots(providers, node, roots)
+}
+
+/// Same as [`registrations_with`], with explicit plugin package roots for resolving native Rust
+/// provider plugin binaries (`cadre.claude`, `cadre.codex`, `cadre.gemini`).
+#[must_use]
+pub fn registrations_with_roots(
+    providers: Option<Arc<crate::providers::ProvidersStore>>,
+    node: Option<cadre_provider_host::NodeExecutableResolver>,
+    roots: Option<crate::plugins::packages::PackageRoots>,
+) -> Vec<BridgedAdapter> {
+    registrations_for(node, roots)
         .into_iter()
         .map(|adapter| with_providers(adapter, providers.clone()))
         .collect()
 }
 
-/// The registrations, with the Claude driver's Node resolver supplied.
-///
-/// # Why Node arrives here rather than inside the driver
-///
-/// The Claude host is a Node child, so this driver needs a Node. `node_runtime` — the store that
-/// knows about a configured, system or downloaded one — lives in **this** crate, and this crate
-/// depends on `cadre-adapter`, so the driver cannot reach it. The resolver is injected instead,
-/// exactly as `asset_studio::supervisor` takes one.
-///
-/// `None` falls back to a plain `PATH` walk, which is what a registry built without a daemon (a
-/// unit test, a tool that only lists adapters) should get: it answers honestly for the machine it is
-/// running on rather than pretending there is a store behind it.
-fn registrations_for(node: Option<ad::claude_host::NodeResolver>) -> Vec<BridgedAdapter> {
-    /*
-      A host script that cannot be found is a **refusal at registration**, not a spawn that fails
-      later. `discover_host` returning `None` means the package is not where this build expects it —
-      a packaging bug — and naming that here is what keeps it from surfacing as a Claude session
-      that starts and then says nothing.
-    */
-    let claude = match ad::claude_host::discover_host() {
-        Some(script) => {
-            let resolver = node.unwrap_or_else(ad::claude_host::fallback_node_resolver);
-            BridgedAdapter::new(
-                Arc::new(ad::claude_host::ClaudeHostAdapter::new(script, resolver)),
-                sets_model(cadre_protocol::generated::Vendor::Claude),
-            )
-        }
-        None => {
-            /*
-              **No host script: the Claude driver is not registered at all.** Registering one anyway
-              would advertise `claude` as a spawnable vendor and then fail every spawn with a
-              message about a missing file — and `probe()` would have to lie to say otherwise,
-              since it has no process to check. Not registering is the honest answer, and it is the
-              same shape the mirrors use for a vendor that writes no transcript: `None` is a
-              statement rather than a gap.
-            */
-            BridgedAdapter::new(
-                Arc::new(MissingClaudeHostAdapter),
-                sets_model(cadre_protocol::generated::Vendor::Claude),
-            )
-        }
-    };
+/// Environment variable that overrides the native Rust worker binary path for a built-in provider.
+#[must_use]
+pub fn provider_worker_override_env(vendor: cadre_protocol::generated::Vendor) -> &'static str {
+    match vendor {
+        cadre_protocol::generated::Vendor::Claude => "CADRE_PROVIDER_BIN_CLAUDE",
+        cadre_protocol::generated::Vendor::Codex => "CADRE_PROVIDER_BIN_CODEX",
+        cadre_protocol::generated::Vendor::Gemini => "CADRE_PROVIDER_BIN_GEMINI",
+    }
+}
 
+/// Resolve the native Rust provider worker binary for `vendor` in precedence order:
+///
+/// 1. Explicit `CADRE_PROVIDER_BIN_{CLAUDE,CODEX,GEMINI}` environment override.
+/// 2. Loaded plugin package (`installed` shadows `bundled`) declaring `cadre.<vendor>`'s active
+///    native driver under `bin/<name>[.exe]`.
+/// 3. Sibling binary beside the running `cadre` executable (`<exe_dir>/<name>[.exe]`, plus
+///    `<exe_dir>/../<name>[.exe]` when running inside Cargo's `target/<profile>/deps/` test layout).
+///
+/// # Errors
+///
+/// Names the missing provider plugin binary and how to build or install it.
+pub fn resolve_provider_worker_executable(
+    vendor: cadre_protocol::generated::Vendor,
+    roots: Option<&crate::plugins::packages::PackageRoots>,
+) -> Result<PathBuf, String> {
+    let env_key = provider_worker_override_env(vendor);
+    if let Some(explicit) = std::env::var_os(env_key).filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(explicit);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(format!(
+            "{env_key} points at {}, which is not a file",
+            path.display()
+        ));
+    }
+
+    let desc = cadre_protocol::providers::descriptor(vendor);
+    let plugin_id = format!(
+        "cadre.{}",
+        cadre_protocol::binding::vendor_wire_name(vendor)
+    );
+    let driver = desc
+        .drivers
+        .iter()
+        .find(|d| d.kind == cadre_protocol::providers::DriverKind::Session && d.enabled)
+        .ok_or_else(|| format!("provider {plugin_id} has no enabled session driver"))?;
+    let entry = driver.entry.ok_or_else(|| {
+        format!(
+            "provider {plugin_id} driver {:?} has no native entry",
+            driver.id
+        )
+    })?;
+
+    if let Some(roots) = roots {
+        let roster = crate::plugins::packages::load_roster(
+            roots,
+            &crate::plugins::packages::daemon_version(),
+        );
+        if let Some(package) = roster.packages.get(&plugin_id) {
+            if let Some(path) = package.native_driver_executable(driver.id) {
+                return Ok(path);
+            }
+        }
+    }
+
+    let bin_stem = entry.rsplit('/').next().unwrap_or(entry);
+    let bin_name = if cfg!(windows) && !bin_stem.ends_with(".exe") {
+        format!("{bin_stem}.exe")
+    } else {
+        bin_stem.to_owned()
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            let direct = exe_dir.join(&bin_name);
+            if direct.is_file() {
+                return Ok(direct);
+            }
+            // Cargo unit/integration test binaries live under `target/<profile>/deps/`, while the
+            // workspace's provider worker executables live one level up in `target/<profile>/`.
+            if exe_dir.file_name().and_then(|n| n.to_str()) == Some("deps") {
+                if let Some(profile_dir) = exe_dir.parent() {
+                    let sibling = profile_dir.join(&bin_name);
+                    if sibling.is_file() {
+                        return Ok(sibling);
+                    }
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "the {} provider plugin binary ({entry}) was not found. Install the {plugin_id} plugin \
+         package, or build `{bin_stem}` beside `cadre` (or set {env_key})",
+        desc.product_name
+    ))
+}
+
+fn builtin_worker_adapter(
+    vendor: cadre_protocol::generated::Vendor,
+    node: Option<cadre_provider_host::NodeExecutableResolver>,
+    roots: Option<crate::plugins::packages::PackageRoots>,
+) -> BridgedAdapter {
+    let desc = cadre_protocol::providers::descriptor(vendor);
+    let driver_id = desc.default_driver();
+    let mode = desc.modes().into_iter().next();
+    let resolver: cadre_provider_host::WorkerExecutableResolver =
+        Arc::new(move || resolve_provider_worker_executable(vendor, roots.as_ref()));
+    let mut worker = cadre_provider_host::WorkerAdapter::new_builtin(
+        driver_id,
+        vendor,
+        ad::AdapterCapabilities {
+            interactive_approvals: true,
+            mode,
+        },
+        resolver,
+    );
+    if let Some(node_resolver) = node {
+        worker = worker.with_node_resolver(node_resolver);
+    }
+    BridgedAdapter::new(Arc::new(worker), sets_model(vendor)).as_provider_worker()
+}
+
+/// The three built-in providers (`claude`, `codex`, `gemini`), each backed by its native Rust
+/// provider plugin executable (`cadre-provider-{claude,codex,gemini}`).
+fn registrations_for(
+    node: Option<cadre_provider_host::NodeExecutableResolver>,
+    roots: Option<crate::plugins::packages::PackageRoots>,
+) -> Vec<BridgedAdapter> {
     vec![
-        claude,
-        BridgedAdapter::new(
-            Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()),
-            sets_model(cadre_protocol::generated::Vendor::Codex),
+        builtin_worker_adapter(
+            cadre_protocol::generated::Vendor::Claude,
+            node,
+            roots.clone(),
         ),
-        BridgedAdapter::new(
-            Arc::new(cadre_acp::GeminiAcpAdapter::new()),
-            sets_model(cadre_protocol::generated::Vendor::Gemini),
+        builtin_worker_adapter(
+            cadre_protocol::generated::Vendor::Codex,
+            None,
+            roots.clone(),
         ),
+        builtin_worker_adapter(cadre_protocol::generated::Vendor::Gemini, None, roots),
         // `ad::pty::ClaudePtyAdapter` is **deliberately absent** — D9's Preview gate, whose other
         // half is `cadre_protocol::binding::vendor_modes`. See the module docs; the code is
         // retained and this is one line to restore.
@@ -1490,66 +1590,6 @@ fn sets_model(vendor: cadre_protocol::generated::Vendor) -> bool {
     cadre_protocol::providers::descriptor(vendor)
         .capabilities
         .sets_model
-}
-
-/// The `claude` registration when this build cannot find its host script.
-///
-/// It exists so the vendor appears in the roster — with a **refusal** in `probe()` that names the
-/// missing file — rather than vanishing, which would read to a client as "this build has no Claude
-/// support" when the truth is "this install is incomplete". A spawn is refused at the same place
-/// every other unavailable vendor's is.
-#[derive(Debug)]
-struct MissingClaudeHostAdapter;
-
-#[async_trait::async_trait]
-impl ad::AgentAdapter for MissingClaudeHostAdapter {
-    fn id(&self) -> &'static str {
-        "claude"
-    }
-
-    fn vendor(&self) -> cadre_protocol::generated::Vendor {
-        cadre_protocol::generated::Vendor::Claude
-    }
-
-    fn capabilities(&self) -> ad::AdapterCapabilities {
-        ad::AdapterCapabilities {
-            interactive_approvals: true,
-            mode: None,
-        }
-    }
-
-    fn probe(&self) -> Option<ad::AdapterAvailability> {
-        Some(ad::AdapterAvailability::Unavailable {
-            reason: missing_claude_host_reason(),
-        })
-    }
-
-    fn executable(&self) -> Option<Result<String, String>> {
-        Some(ad::claude::executable::resolve_claude_executable(
-            &ad::path_search::PathSearchDeps::host(),
-            ad::claude_host::CLAUDE_SPAWN,
-        ))
-    }
-
-    async fn start(
-        &self,
-        _opts: ad::SpawnOptions,
-    ) -> Result<(Box<dyn ad::AgentSession>, ad::Events), ad::AdapterError> {
-        Err(ad::AdapterError::Unavailable(missing_claude_host_reason()))
-    }
-}
-
-/// The sentence a client shows under "Claude unavailable" (#1366), so it names **what** is missing
-/// and **both** fixes in terms a person who installed the app can act on. Every official installer
-/// ships the host now, so the first fix is the ordinary one; the variable is for a hand-built or
-/// relocated install.
-fn missing_claude_host_reason() -> String {
-    format!(
-        "the Claude host script was not found (claude-host/host.mjs), so Claude cannot start. \
-         Reinstall Gear Cadre from an official installer, which ships it, or set {} to the \
-         script's path and restart the engine",
-        ad::claude_host::HOST_ENV
-    )
 }
 
 /// The two read-only transcript mirrors, for [`crate::mirror`].
@@ -1669,48 +1709,38 @@ mod tests {
         );
         assert_eq!(
             descriptor(Vendor::Codex).cli_minimum.map(str::to_owned),
-            recorded(ad::codex_app_server::contract::RECORDED_AGAINST)
+            recorded(ad::version::CODEX_RECORDED_AGAINST)
         );
     }
 
     #[test]
-    fn missing_claude_host_still_reports_the_installed_executable() {
-        use ad::AgentAdapter;
-        let adapter = MissingClaudeHostAdapter;
-        assert_eq!(
-            adapter.executable(),
-            Some(ad::claude::executable::resolve_claude_executable(
-                &ad::path_search::PathSearchDeps::host(),
-                ad::claude_host::CLAUDE_SPAWN,
-            ))
+    fn missing_provider_worker_binary_reports_clear_unavailability() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let roots = crate::plugins::packages::PackageRoots {
+            bundled: None,
+            state_dir: dir.path().to_path_buf(),
+            builtin: Some(dir.path().join("builtin")),
+        };
+        let missing = cadre_provider_host::WorkerAdapter::new_builtin(
+            "claude",
+            Vendor::Claude,
+            ad::AdapterCapabilities {
+                interactive_approvals: true,
+                mode: Some(SessionMode::Sdk),
+            },
+            Arc::new(move || {
+                Err(format!(
+                    "the Claude provider plugin binary (bin/cadre-provider-claude) was not found in {}",
+                    roots.state_dir.display()
+                ))
+            }),
         );
-        assert!(
-            matches!(adapter.probe(), Some(ad::AdapterAvailability::Unavailable { reason })
-            if reason.contains("Claude host script was not found"))
-        );
-    }
-
-    /// #1366: the client shows this sentence under "Claude unavailable", so it has to say what is
-    /// missing and both ways to fix it, in words a person who installed the app can act on. The
-    /// phrase `Claude host script was not found` is also what `scripts/smoke-packaged.mjs` matches
-    /// to fail a release that lost the host, so it must stay contiguous.
-    #[test]
-    fn missing_claude_host_reason_names_the_file_and_both_fixes() {
-        use ad::AgentAdapter;
-        let reason = missing_claude_host_reason();
-        assert!(
-            reason.contains("Claude host script was not found"),
-            "{reason}"
-        );
-        assert!(reason.contains("claude-host/host.mjs"), "{reason}");
-        assert!(reason.contains("Reinstall"), "{reason}");
-        assert!(reason.contains(ad::claude_host::HOST_ENV), "{reason}");
-        let refused =
-            futures::executor::block_on(MissingClaudeHostAdapter.start(Default::default()));
-        assert!(
-            matches!(&refused, Err(ad::AdapterError::Unavailable(sent)) if *sent == reason),
-            "a spawn is refused with the same sentence the roster shows"
-        );
+        let bridged = BridgedAdapter::new(Arc::new(missing), true).as_provider_worker();
+        assert!(matches!(
+            dm::AgentAdapter::probe(&bridged),
+            Some(dm::AdapterAvailability::Unavailable(reason))
+                if reason.contains("bin/cadre-provider-claude")
+        ));
     }
 
     /// An adapter that starts nothing and remembers what it was asked to start with.
@@ -2631,27 +2661,55 @@ mod tests {
     /// the feature working, which is exactly why it needs a test.
     #[test]
     fn the_bridge_forwards_a_drivers_model_list_into_the_advertisement() {
+        #[derive(Debug)]
+        struct CatalogDriver {
+            catalog: Arc<ad::ModelCatalog>,
+        }
+
+        #[async_trait::async_trait]
+        impl ad::AgentAdapter for CatalogDriver {
+            fn id(&self) -> &'static str {
+                "claude"
+            }
+            fn vendor(&self) -> Vendor {
+                Vendor::Claude
+            }
+            fn capabilities(&self) -> ad::AdapterCapabilities {
+                ad::AdapterCapabilities {
+                    interactive_approvals: true,
+                    mode: Some(SessionMode::Sdk),
+                }
+            }
+            fn probe(&self) -> Option<ad::AdapterAvailability> {
+                Some(ad::AdapterAvailability::Available)
+            }
+            fn executable(&self) -> Option<Result<String, String>> {
+                Some(Ok("/usr/bin/claude".into()))
+            }
+            fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
+                self.catalog.get(Vendor::Claude, "/usr/bin/claude")
+            }
+            async fn start(
+                &self,
+                _opts: ad::SpawnOptions,
+            ) -> Result<(Box<dyn ad::AgentSession>, ad::Events), ad::AdapterError> {
+                Err(ad::AdapterError::Other("not started in test".into()))
+            }
+        }
+
         let catalog = Arc::new(ad::ModelCatalog::with_stamp(|_| None));
-        let driver = Arc::new(
-            ad::claude_host::ClaudeHostAdapter::new(
-                std::path::PathBuf::from("/nonexistent/host.mjs"),
-                ad::claude_host::fallback_node_resolver(),
-            )
-            .with_executable("/usr/bin/claude")
-            .with_models(Arc::clone(&catalog)),
-        );
+        let driver = Arc::new(CatalogDriver {
+            catalog: Arc::clone(&catalog),
+        });
         let bridged = BridgedAdapter::new(driver, true);
         assert!(
             dm::AgentAdapter::models(&bridged).is_empty(),
             "a driver that has run no session must report no models"
         );
 
-        // What a session's `initialize` handshake would have filed.
         catalog.record(
             Vendor::Claude,
             "/usr/bin/claude",
-            // No stamp: the path does not exist on a CI box, and an unstampable entry is kept for
-            // the life of the process by design (`ModelCatalog::get`).
             None,
             vec![cadre_protocol::generated::MachineModel {
                 vendor: Vendor::Claude,
@@ -2669,30 +2727,16 @@ mod tests {
         assert_eq!(forwarded.len(), 1, "{forwarded:?}");
         assert_eq!(forwarded[0].id, "default");
 
-        // And through the registry, which is what `daemon.info` and every `uplink.hello` read. The
-        // adapter has no probe failure here (the path is pinned), so it counts as available and its
-        // models are collected.
         let mut registry = cadre_daemon::AdapterRegistry::new();
         registry.register(Arc::new(BridgedAdapter::new(
-            Arc::new(
-                ad::claude_host::ClaudeHostAdapter::new(
-                    std::path::PathBuf::from("/nonexistent/host.mjs"),
-                    ad::claude_host::fallback_node_resolver(),
-                )
-                .with_executable("/usr/bin/claude")
-                .with_models(Arc::clone(&catalog)),
-            ),
+            Arc::new(CatalogDriver {
+                catalog: Arc::clone(&catalog),
+            }),
             true,
         )));
         let advertised = registry.advertisement();
-        if advertised.capabilities.contains(&Vendor::Claude) {
-            assert_eq!(advertised.models.len(), 1, "{:?}", advertised.models);
-        } else {
-            // No `claude` at `/usr/bin/claude` on this machine, so the vendor is unavailable and its
-            // models are withheld — which is the other half of the rule, asserted rather than
-            // skipped so this test says something on every machine.
-            assert!(advertised.models.is_empty(), "{:?}", advertised.models);
-        }
+        assert!(advertised.capabilities.contains(&Vendor::Claude));
+        assert_eq!(advertised.models.len(), 1, "{:?}", advertised.models);
     }
 
     #[test]

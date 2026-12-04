@@ -20,6 +20,7 @@ fn adapter_for(executable: &Path, limits: Limits) -> WorkerAdapter {
             executable: executable.to_path_buf(),
             args: Vec::new(),
             limits,
+            env_policy: cadre_provider_host::WorkerEnvPolicy::Isolated,
         },
     )
     .expect("a free id")

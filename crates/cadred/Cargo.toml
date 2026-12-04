@@ -64,12 +64,9 @@ percent-encoding = "2.3.2"
 # The frame this daemon writes to the supervised Asset Studio child (`plugins/asset-studio/service.mjs`).
 cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
 cadre-adapter = { path = "../cadre-adapter" }
-# The ACP client driver (Gemini CLI). A separate crate from `cadre-adapter` because it brings the
-# official ACP SDK and its second async ecosystem; `cadred` is where the two meet, because `cadred`
-# is what decides which drivers this build registers.
-cadre-acp = { path = "../cadre-acp" }
-# The supervised native provider worker (`CADRE_PROVIDER_WORKER`). Registered only when that
-# variable names an executable; see `adapters::provider_worker_registration`.
+# The supervised native provider workers (`cadre-provider-{claude,codex,gemini}` and any configured
+# third-party worker). `cadre-acp`, `cadre-provider-codex`, and `cadre-provider-claude` live in
+# standalone Rust provider plugin binaries so core `cadred` no longer links vendor drivers.
 cadre-provider-host = { path = "../cadre-provider-host" }
 cadre-archive = { path = "../cadre-archive" }
 cadre-daemon = { path = "../cadre-daemon" }

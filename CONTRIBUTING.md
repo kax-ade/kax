@@ -125,7 +125,9 @@ suites run without it, and the bundled plugins are left out, each with a line th
 - `pnpm check:third-party-notices` is skipped, and regenerating the file is refused.
 
 Desktop packaging requires the complete core set, including local installers. Core, Git and GitHub
-must be present in `plugin-bundles/`; Claude, Codex and Gemini are embedded in the daemon. The
+must be present in `plugin-bundles/`; Claude, Codex and Gemini are packaged beside them as native
+Rust agent-provider plugins (`cadre.{claude,codex,gemini}` with their `bin/cadre-provider-*` worker
+executables, while the daemon retains their embedded manifests as a fallback). The
 packer refuses a missing core package, and the Tauri release build independently checks the resource
 mapping, manifests and declared core files. Debug installers also validate the core bundle before
 bundling, while ordinary debug development and tests can use empty resource placeholders.

@@ -18,7 +18,7 @@ use std::path::{Component, Path, PathBuf};
 
 use cadre_protocol::generated::{
     MachinePluginBroken, PluginContribution, PluginIconFile, PluginManifest, PluginServiceRuntime,
-    PluginUnreadableReason,
+    PluginUnreadableReason, ProviderDriverKind, ProviderDriverRuntime,
 };
 
 use crate::paths::InstalledPluginRecord;
@@ -133,7 +133,155 @@ pub struct LoadedPackage {
     pub icon_file: Option<PluginIconFile>,
 }
 
+/// Whether `entry` satisfies the `ProviderDriverEntry` grammar (`bin/<name>` with a single safe
+/// filename segment).
+#[must_use]
+pub fn is_native_driver_entry(entry: &str) -> bool {
+    let Some(name) = entry.strip_prefix("bin/") else {
+        return false;
+    };
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Resolve a manifest's native provider driver `entry` (`bin/<name>`) to the platform executable
+/// path inside `dir` (appending `.exe` on Windows when absent).
+#[must_use]
+pub fn native_driver_path(dir: &Path, entry: &str) -> PathBuf {
+    let mut path = package_file(dir, entry);
+    if cfg!(windows) && !entry.ends_with(".exe") {
+        let mut os = path.into_os_string();
+        os.push(".exe");
+        path = PathBuf::from(os);
+    }
+    path
+}
+
+/// Resolve and containment-check a native driver binary on disk, refusing missing files and
+/// symlinks / reparse points whose canonical target escapes `dir`.
+fn contained_native_driver_path(dir: &Path, entry: &str) -> Result<PathBuf, PackageRefusal> {
+    if !is_native_driver_entry(entry) || !stays_inside(entry) {
+        return Err(PackageRefusal::malformed(format!(
+            "{entry:?} is not a valid native driver path under bin/"
+        )));
+    }
+    let bin = native_driver_path(dir, entry);
+    if !bin.is_file() {
+        return Err(PackageRefusal::new(
+            PluginUnreadableReason::MissingFile,
+            format!("{entry} is missing from the package"),
+        ));
+    }
+    let root = std::fs::canonicalize(dir).map_err(|err| {
+        PackageRefusal::new(
+            PluginUnreadableReason::Other,
+            format!("package root could not be resolved: {err}"),
+        )
+    })?;
+    let resolved = std::fs::canonicalize(&bin).map_err(|err| {
+        PackageRefusal::new(
+            PluginUnreadableReason::MissingFile,
+            format!("{entry} could not be resolved: {err}"),
+        )
+    })?;
+    if !resolved.starts_with(&root) {
+        return Err(PackageRefusal::malformed(format!(
+            "{entry} resolves outside the package"
+        )));
+    }
+    Ok(resolved)
+}
+
+/// Whether `manifest` declares an `agentProvider` contribution with at least one enabled `native`
+/// driver (carrying a standalone executable under `bin/`).
+#[must_use]
+pub fn has_native_agent_provider(manifest: &PluginManifest) -> bool {
+    manifest
+        .contributions
+        .iter()
+        .any(|contribution| match contribution {
+            PluginContribution::PluginContributionAgentProvider(provider) => {
+                provider.provider.drivers.iter().any(|driver| {
+                    driver.enabled
+                        && driver.runtime == Some(ProviderDriverRuntime::Native)
+                        && driver.entry.is_some()
+                })
+            }
+            _ => false,
+        })
+}
+
+/// Whether `manifest` carries the canonical native `session` driver(s) required to shadow the
+/// built-in provider plugin named by `manifest.id` (`cadre.claude`, `cadre.codex`, `cadre.gemini`).
+#[must_use]
+pub fn satisfies_builtin_native_provider(manifest: &PluginManifest) -> bool {
+    let Some(vendor) = super::builtin_providers::builtin_vendor(&manifest.id) else {
+        return false;
+    };
+    let expected_provider_id = cadre_protocol::binding::vendor_wire_name(vendor);
+    let compiled = cadre_protocol::providers::descriptor(vendor);
+    let required_drivers: Vec<&str> = compiled
+        .drivers
+        .iter()
+        .filter(|d| {
+            d.kind == cadre_protocol::providers::DriverKind::Session
+                && d.enabled
+                && d.runtime == Some(ProviderDriverRuntime::Native)
+        })
+        .map(|d| d.id)
+        .collect();
+    if required_drivers.is_empty() {
+        return false;
+    }
+    manifest.contributions.iter().any(|contribution| {
+        let PluginContribution::PluginContributionAgentProvider(provider) = contribution else {
+            return false;
+        };
+        if provider.provider.provider_id != expected_provider_id {
+            return false;
+        }
+        required_drivers.iter().all(|req_id| {
+            provider.provider.drivers.iter().any(|driver| {
+                driver.id == *req_id
+                    && driver.kind == ProviderDriverKind::Session
+                    && driver.enabled
+                    && driver.runtime == Some(ProviderDriverRuntime::Native)
+                    && driver.entry.as_deref().is_some_and(is_native_driver_entry)
+            })
+        })
+    })
+}
+
 impl LoadedPackage {
+    /// Resolve the on-disk executable for a `native` provider driver `driver_id`, if this package
+    /// declares it and ships the binary file inside its directory (refusing symlinks escaping the
+    /// package root).
+    #[must_use]
+    pub fn native_driver_executable(&self, driver_id: &str) -> Option<PathBuf> {
+        let entry = self
+            .manifest
+            .contributions
+            .iter()
+            .find_map(|contribution| {
+                let PluginContribution::PluginContributionAgentProvider(provider) = contribution
+                else {
+                    return None;
+                };
+                provider.provider.drivers.iter().find_map(|driver| {
+                    (driver.id == driver_id
+                        && driver.enabled
+                        && driver.runtime == Some(ProviderDriverRuntime::Native))
+                    .then_some(driver.entry.as_deref())
+                    .flatten()
+                })
+            })?;
+        contained_native_driver_path(&self.dir, entry).ok()
+    }
+
     /// A package with a bundled record and no icon, for tests that build a roster by hand.
     #[cfg(test)]
     #[must_use]
@@ -323,6 +471,18 @@ impl PackageRefusal {
 /// by its grammar before anything looks on disk, and "the package does not carry this file" would
 /// send a person looking for a file that must never be there.
 fn check_package(dir: &Path, manifest: &PluginManifest) -> Result<(), PackageRefusal> {
+    check_package_with(dir, manifest, true)
+}
+
+fn check_package_in_memory(dir: &Path, manifest: &PluginManifest) -> Result<(), PackageRefusal> {
+    check_package_with(dir, manifest, false)
+}
+
+fn check_package_with(
+    dir: &Path,
+    manifest: &PluginManifest,
+    verify_native_bins: bool,
+) -> Result<(), PackageRefusal> {
     if !is_plugin_id(&manifest.id) {
         return Err(PackageRefusal::malformed(format!(
             "id {:?} is not a plugin id",
@@ -400,7 +560,14 @@ fn check_package(dir: &Path, manifest: &PluginManifest) -> Result<(), PackageRef
             PluginContribution::PluginContributionTheme(_) => {}
             PluginContribution::PluginContributionAgentProvider(provider) => {
                 providers += 1;
-                check_agent_provider(index, provider, &manifest.id, providers)?;
+                check_agent_provider(
+                    index,
+                    provider,
+                    &manifest.id,
+                    providers,
+                    dir,
+                    verify_native_bins,
+                )?;
             }
             PluginContribution::PluginContributionService(service) => {
                 services += 1;
@@ -515,16 +682,14 @@ fn access_word(access: &cadre_protocol::generated::PluginServiceAccess) -> &'sta
 }
 
 /// The `agentProvider` rules, in the words `validatePluginManifest` (`plugins.ts`) and the registry
-/// use, plus the one only a daemon can apply: **this build runs only its built-in providers.** A
-/// provider is accepted when it is a built-in vendor, declared by that vendor's own `cadre.<id>`
-/// package, naming only drivers compiled into this daemon for it. Third-party drivers are the
-/// worker stage (spec 2026-10-13 "Driver execution"), so a package describing one is refused here
-/// with that sentence rather than loaded as a provider nothing can run.
+/// use, plus file verification for `native` worker binaries on disk.
 fn check_agent_provider(
     index: usize,
     contribution: &cadre_protocol::generated::PluginContributionAgentProvider,
     plugin_id: &str,
     seen: usize,
+    dir: &Path,
+    verify_native_bins: bool,
 ) -> Result<(), PackageRefusal> {
     if seen > 1 {
         return Err(PackageRefusal::malformed(
@@ -554,18 +719,46 @@ fn check_agent_provider(
             AGENT_PROVIDER_CONTRACT_VERSION.2
         )));
     }
-    let Some(vendor) = builtin else {
-        return Err(PackageRefusal::malformed(format!(
-            "{place}: this build of CADRE runs only its built-in providers, and {provider_id} is not one"
-        )));
-    };
-    let compiled = cadre_protocol::providers::descriptor(vendor);
     for driver in &contribution.provider.drivers {
-        if !compiled.drivers.iter().any(|known| known.id == driver.id) {
-            return Err(PackageRefusal::malformed(format!(
-                "{place}: driver {:?} is not built into this CADRE for {provider_id}",
-                driver.id
-            )));
+        match driver.runtime.unwrap_or(ProviderDriverRuntime::Daemon) {
+            ProviderDriverRuntime::Native => {
+                let Some(entry) = driver.entry.as_deref() else {
+                    return Err(PackageRefusal::malformed(format!(
+                        "{place}: native driver {:?} must name its entry under bin/",
+                        driver.id
+                    )));
+                };
+                if !is_native_driver_entry(entry) || !stays_inside(entry) {
+                    return Err(PackageRefusal::malformed(format!(
+                        "{entry:?} is not a valid native driver path under bin/"
+                    )));
+                }
+                if verify_native_bins {
+                    let _ = contained_native_driver_path(dir, entry)?;
+                }
+            }
+            ProviderDriverRuntime::Daemon => {
+                if driver.entry.is_some() {
+                    return Err(PackageRefusal::malformed(format!(
+                        "{place}: daemon driver {:?} must not name a native entry",
+                        driver.id
+                    )));
+                }
+                if let Some(vendor) = builtin {
+                    let compiled = cadre_protocol::providers::descriptor(vendor);
+                    if !compiled.drivers.iter().any(|known| known.id == driver.id) {
+                        return Err(PackageRefusal::malformed(format!(
+                            "{place}: driver {:?} is not built into this CADRE for {provider_id}",
+                            driver.id
+                        )));
+                    }
+                } else if driver.kind == ProviderDriverKind::Session && driver.enabled {
+                    return Err(PackageRefusal::malformed(format!(
+                        "{place}: third-party session driver {:?} must use runtime \"native\"",
+                        driver.id
+                    )));
+                }
+            }
         }
     }
     Ok(())
@@ -714,7 +907,7 @@ fn load_builtin_providers(root: &Path, daemon: &semver::Version, roster: &mut Ro
             .map_err(|err| PackageRefusal::malformed(format!("the built-in {id} manifest: {err}")))
             .and_then(|manifest| {
                 check_engines(&manifest, daemon)?;
-                check_package(&dir, &manifest)?;
+                check_package_in_memory(&dir, &manifest)?;
                 Ok(manifest)
             });
         match loaded {
@@ -827,18 +1020,6 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
         }
     };
     for (id, record) in &index.plugins {
-        // A built-in provider names drivers compiled into this daemon and updates with it, so an
-        // installed copy -- one that predates the refusal in `install.rs`, or a hand-edited index --
-        // never shadows it. Reported, so the disk it holds is not a mystery.
-        if roots.builtin.is_some() && super::builtin_providers::is_builtin_provider_plugin(id) {
-            roster.broken.push(broken(
-                &plugins_dir,
-                &plugins_dir.join(id),
-                PluginUnreadableReason::Other,
-                format!("{id} is built into CADRE, so this installed copy is not used"),
-            ));
-            continue;
-        }
         // The index names the directory, so a record is a path before it is a package: an id or
         // version that is not one plain segment would have `plugin_package_dir` join `..` into the
         // state dir. Refused by name, and nothing is read from wherever it would have pointed.
@@ -870,6 +1051,21 @@ pub fn load_roster(roots: &PackageRoots, daemon: &semver::Version) -> Roster {
         let dir = crate::paths::plugin_package_dir(&roots.state_dir, id, &record.version);
         let loaded = load_one(&dir, daemon).and_then(|manifest| {
             if &manifest.id == id && manifest.version == record.version {
+                // An installed copy of a built-in provider (`cadre.claude`, `cadre.codex`,
+                // `cadre.gemini`) shadows the bundled/embedded copy when it carries a real native
+                // driver executable (`bin/...`). A legacy manifest-only install without a native
+                // driver cannot replace the provider and stays rejected under Broken.
+                if roots.builtin.is_some()
+                    && super::builtin_providers::is_builtin_provider_plugin(id)
+                    && !satisfies_builtin_native_provider(&manifest)
+                {
+                    return Err(PackageRefusal::new(
+                        PluginUnreadableReason::Other,
+                        format!(
+                            "{id} is built into CADRE, so this installed copy is not used because it does not provide the canonical native session driver"
+                        ),
+                    ));
+                }
                 Ok(manifest)
             } else {
                 // The index and the directory disagree: neither is unreadable, so this is `other`
