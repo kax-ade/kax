@@ -237,6 +237,11 @@ request and on pushes to `main`: TypeScript build/typecheck/lint/unit tests, Go 
 database-backed tests (against throwaway Postgres and Redis), Playwright client and web E2E, and
 Rust `cargo test --workspace --locked --no-fail-fast` + `clippy` on Linux, macOS, and Windows.
 
+The dependency audit checks both Cargo lockfiles against the policy in
+[`crates/deny.toml`](./crates/deny.toml), scans both Go modules with `govulncheck`, and checks
+production npm dependencies with `pnpm audit --prod --audit-level high`. The audit also runs
+daily so newly published advisories are reported between changes.
+
 To reproduce the Rust checks locally, run them exactly as CI does. Keep `--locked`: without it
 Cargo may quietly update the lockfile, and CI will then reject what passed for you.
 
