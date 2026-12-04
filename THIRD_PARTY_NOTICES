@@ -876,7 +876,7 @@ that crate's copyright notice in place of the template's.
 - **rustls-webpki 0.103.16** — `ISC`; in `cadre`; in the desktop app — Copyright 2015 Brian Smith.
 - **untrusted 0.9.0** — `ISC`; in `cadre`; in the desktop app — Copyright 2015-2016 Brian Smith.
 
-### Under MIT (723 crates)
+### Under MIT (726 crates)
 
 - **adler2 2.0.1** — `0BSD OR MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
 - **aead 0.5.2** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2019 The RustCrypto Project Developers; Copyright (c) 2019 MobileCoin, LLC
@@ -909,7 +909,7 @@ that crate's copyright notice in place of the template's.
 - **atk-sys 0.18.2** — `MIT`; in the desktop app — (no copyright line in its licence files; authors: The gtk-rs Project Developers)
 - **atomic-waker 1.1.2** — `Apache-2.0 OR MIT`; in `cadre`; in the desktop app — Copyright (c) 2016 Alex Crichton; Copyright (c) 2017 The Tokio Authors
 - **autocfg 1.5.1** — `Apache-2.0 OR MIT`; build-time only for `cadre`; build-time only for the desktop app — Copyright (c) 2018 Josh Stone
-- **base16ct 0.2.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com); Copyright (c) 2022 The RustCrypto Project Developers
+- **base16ct 1.0.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com); Copyright (c) 2022-2025 The RustCrypto Project Developers
 - **base64 0.21.7** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2015 Alice Maz
 - **base64 0.22.1** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2015 Alice Maz
 - **base64 0.23.1** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2025 Alice Maz, Marshall Pierce
@@ -968,7 +968,6 @@ that crate's copyright notice in place of the template's.
 - **combine 4.6.7** — `MIT`; in the desktop app — Copyright (c) 2015 Markus Westerlind
 - **concurrent-queue 2.5.0** — `Apache-2.0 OR MIT`; in `cadre`; in the desktop app — (no copyright line in its licence files; authors: Stjepan Glavina <stjepang@gmail.com>, Taiki Endo <te316e89@gmail.com>, John Nunley <dev@notgull.net>)
 - **const-oid 0.10.2** — `Apache-2.0 OR MIT`; in `cadre`; in the desktop app — Copyright (c) 2020-2026 The RustCrypto Project Developers
-- **const-oid 0.9.6** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2022 The RustCrypto Project Developers
 - **convert_case 0.10.0** — `MIT`; build-time only for `cadre` — Copyright (c) 2025 rutrum
 - **cookie 0.18.3** — `MIT OR Apache-2.0`; in the desktop app — Copyright 2017 Sergio Benitez; Copyright 2014 Alex Chricton; Copyright (c) 2017 Sergio Benitez; Copyright (c) 2014 Alex Crichton
 - **core-foundation 0.10.1** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2012-2013 Mozilla Foundation
@@ -976,6 +975,7 @@ that crate's copyright notice in place of the template's.
 - **core-foundation-sys 0.8.7** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2012-2013 Mozilla Foundation
 - **core-graphics 0.25.0** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2012-2013 Mozilla Foundation
 - **core-graphics-types 0.2.0** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2012-2013 Mozilla Foundation
+- **cpubits 0.1.1** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2023-2026 The RustCrypto Project Developers
 - **cpufeatures 0.2.17** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2020-2025 The RustCrypto Project Developers
 - **cpufeatures 0.3.0** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2020-2025 The RustCrypto Project Developers
 - **cpufeatures 0.3.1** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2020-2026 The RustCrypto Project Developers
@@ -986,7 +986,7 @@ that crate's copyright notice in place of the template's.
 - **crossbeam-channel 0.5.15** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2019 The Crossbeam Project Developers; Copyright (c) 2009 The Go Authors. All rights reserved.
 - **crossbeam-utils 0.8.21** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2019 The Crossbeam Project Developers
 - **crossbeam-utils 0.8.23** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2019 The Crossbeam Project Developers
-- **crypto-bigint 0.5.5** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2021 The RustCrypto Project Developers
+- **crypto-bigint 0.7.9** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2021-2026 The RustCrypto Project Developers
 - **crypto-common 0.1.7** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2021 RustCrypto Developers
 - **crypto-common 0.2.2** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2021-2026 RustCrypto Developers
 - **crypto_box 0.9.1** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2023 The RustCrypto Project Developers
@@ -1006,7 +1006,7 @@ that crate's copyright notice in place of the template's.
 - **defmt 1.1.1** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) Ferrous Systems
 - **defmt-macros 1.1.1** — `MIT OR Apache-2.0`; build-time only for `cadre` — Copyright (c) Ferrous Systems
 - **defmt-parser 1.0.0** — `MIT OR Apache-2.0`; build-time only for `cadre` — (no licence file in the crate; authors: The Knurling-rs developers)
-- **der 0.7.10** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2023 The RustCrypto Project Developers
+- **der 0.8.3** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2026 The RustCrypto Project Developers
 - **der-parser 9.0.0** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2017 Pierre Chifflier
 - **deranged 0.5.8** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright 2024 Jacob Pratt et al.; Copyright (c) 2024 Jacob Pratt et al.
 - **derive_more 2.1.1** — `MIT`; in `cadre`; in the desktop app — Copyright (c) 2016 Jelte Fennema
@@ -1022,12 +1022,12 @@ that crate's copyright notice in place of the template's.
 - **dlopen2_derive 0.4.3** — `MIT`; build-time only for the desktop app — (no licence file in the crate; authors: Szymon Wieloch <szymon.wieloch@gmail.com>, OpenByte <development.openbyte@gmail.com>)
 - **dom_query 0.28.0** — `MIT`; in the desktop app — Copyright (c) 2023 Mykola Humanov
 - **downcast-rs 1.2.1** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2020 Ashish Myles and contributors
-- **dtls 0.17.2** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2021 WebRTC.rs
+- **dtls 0.17.3** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2021 WebRTC.rs
 - **dtoa 1.0.11** — `MIT OR Apache-2.0`; in the desktop app — (no copyright line in its licence files; authors: David Tolnay <dtolnay@gmail.com>)
 - **dyn-clone 1.0.20** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — (no copyright line in its licence files; authors: David Tolnay <dtolnay@gmail.com>)
-- **ecdsa 0.16.9** — `Apache-2.0 OR MIT`; in `cadre` — Copyright 2018-2022 RustCrypto Developers; Copyright (c) 2018-2022 RustCrypto Developers
+- **ecdsa 0.17.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright 2018-2022 RustCrypto Developers; Copyright (c) 2018-2026 RustCrypto Developers
 - **ed25519 3.0.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright 2018-2022 RustCrypto Developers; Copyright (c) 2018-2026 RustCrypto Developers
-- **elliptic-curve 0.13.8** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2022 RustCrypto Developers
+- **elliptic-curve 0.14.3** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2026 RustCrypto Developers
 - **embed-resource 3.0.9** — `MIT`; build-time only for the desktop app — Copyright (c) 2017 nabijaczleweli
 - **embed_plist 1.2.2** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2020 Nikolai Vazquez
 - **endi 1.1.1** — `MIT`; in the desktop app — (no copyright line in its licence files; authors: Zeeshan Ali Khan <zeenix@gmail.com>)
@@ -1044,7 +1044,7 @@ that crate's copyright notice in place of the template's.
 - **fastrand 2.4.1** — `Apache-2.0 OR MIT`; in the desktop app — (no copyright line in its licence files; authors: Stjepan Glavina <stjepang@gmail.com>)
 - **fastrand 2.5.0** — `Apache-2.0 OR MIT`; in `cadre` — (no copyright line in its licence files; authors: Stjepan Glavina <stjepang@gmail.com>)
 - **fdeflate 0.3.7** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — (no copyright line in its licence files; authors: The image-rs Developers)
-- **ff 0.13.1** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2017 Sean Bowe
+- **ff 0.14.0** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2017 Sean Bowe
 - **fiat-crypto 0.2.9** — `MIT OR Apache-2.0 OR BSD-1-Clause`; in `cadre` — Copyright 2015-2020 the fiat-crypto authors (see the AUTHORS file); Copyright (c) 2015-2020 the fiat-crypto authors (see the AUTHORS file); Copyright (c) 2015-2020 the fiat-crypto authors (see the AUTHORS file).
 - **fiat-crypto 0.3.0** — `MIT OR Apache-2.0 OR BSD-1-Clause`; in `cadre` — Copyright 2015-2020 the fiat-crypto authors (see the AUTHORS file); Copyright (c) 2015-2020 the fiat-crypto authors (see the AUTHORS file); Copyright (c) 2015-2020 the fiat-crypto authors (see the AUTHORS file).
 - **field-offset 0.3.6** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2016-2021 Diggory Blake, and other contributors.
@@ -1091,7 +1091,7 @@ that crate's copyright notice in place of the template's.
 - **glib-sys 0.18.1** — `MIT`; in the desktop app — (no copyright line in its licence files; authors: The gtk-rs Project Developers)
 - **glob 0.3.3** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2014 The Rust Project Developers
 - **gobject-sys 0.18.0** — `MIT`; in the desktop app — (no copyright line in its licence files; authors: The gtk-rs Project Developers)
-- **group 0.13.0** — `MIT/Apache-2.0`; in `cadre` — Copyrights in the "group" library are retained by their contributors. No; copyright assignment is required to contribute to the "group" library.
+- **group 0.14.0** — `MIT/Apache-2.0`; in `cadre` — Copyrights in the "group" library are retained by their contributors. No; copyright assignment is required to contribute to the "group" library.
 - **gtk 0.18.2** — `MIT`; in the desktop app — Copyrights in the gtk-rs Project project are retained by their contributors.
 - **gtk-sys 0.18.2** — `MIT`; in the desktop app — (no copyright line in its licence files; authors: The gtk-rs Project Developers)
 - **gtk3-macros 0.18.2** — `MIT`; build-time only for the desktop app — Copyrights in the gtk-rs Project project are retained by their contributors.
@@ -1103,8 +1103,9 @@ that crate's copyright notice in place of the template's.
 - **heck 0.5.0** — `MIT OR Apache-2.0`; build-time only for `cadre`; in the desktop app — Copyright (c) 2015 The Rust Project Developers
 - **hermit-abi 0.5.2** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — (no copyright line in its licence files; authors: Stefan Lankes)
 - **hex 0.4.3** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2013-2014 The Rust Project Developers.; Copyright (c) 2015-2020 The rust-hex Developers
-- **hkdf 0.12.4** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2015-2018 Vlad Filippov; Copyright (c) 2018-2021 RustCrypto Developers
+- **hkdf 0.13.0** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2015-2018 Vlad Filippov; Copyright (c) 2018-2021 RustCrypto Developers
 - **hmac 0.12.1** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2017 Artyom Pavlov
+- **hmac 0.13.0** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2017 Artyom Pavlov
 - **html5ever 0.39.0** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2014 The html5ever Project Developers
 - **http 1.4.1** — `MIT OR Apache-2.0`; in the desktop app — Copyright 2017 http-rs authors; Copyright (c) 2017 http-rs authors
 - **http 1.5.0** — `MIT OR Apache-2.0`; in `cadre` — Copyright 2017 http-rs authors; Copyright (c) 2017 http-rs authors
@@ -1229,8 +1230,8 @@ that crate's copyright notice in place of the template's.
 - **openssl-probe 0.2.1** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2014 Alex Crichton
 - **ordered-stream 0.2.0** — `MIT OR Apache-2.0`; in the desktop app — (no copyright line in its licence files; authors: Daniel De Graaf <code@danieldg.net>, Zeeshan Ali Khan <zeeshanak@gnome.org>)
 - **osakit 0.3.1** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2024 Marat Dulin
-- **p256 0.13.2** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2023 RustCrypto Developers
-- **p384 0.13.1** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2021 RustCrypto Developers
+- **p256 0.14.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2026 RustCrypto Developers
+- **p384 0.14.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2021 RustCrypto Developers
 - **pango 0.18.3** — `MIT`; in the desktop app — Copyrights in the gtk-rs Project project are retained by their contributors.
 - **pango-sys 0.18.0** — `MIT`; in the desktop app — (no copyright line in its licence files; authors: The gtk-rs Project Developers)
 - **parking 2.2.1** — `Apache-2.0 OR MIT`; in `cadre`; in the desktop app — Copyright 2014-2020 The Rust Project Developers
@@ -1238,7 +1239,7 @@ that crate's copyright notice in place of the template's.
 - **parking_lot_core 0.9.12** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2016 The Rust Project Developers
 - **password-hash 0.6.1** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2020-2026 RustCrypto Developers
 - **pem 3.0.6** — `MIT`; in `cadre` — Copyright (c) 2016 Jonathan Creekmore
-- **pem-rfc7468 0.7.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2021 The RustCrypto Project Developers
+- **pem-rfc7468 1.0.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2021-2025 The RustCrypto Project Developers
 - **percent-encoding 2.3.2** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2013-2025 The rust-url developers
 - **phc 0.6.1** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2021-2026 The RustCrypto Project Developers
 - **phf 0.13.1** — `MIT`; in the desktop app — Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
@@ -1251,7 +1252,7 @@ that crate's copyright notice in place of the template's.
 - **pin-project-lite 0.2.19** — `Apache-2.0 OR MIT`; in `cadre`; in the desktop app — (no copyright line in its licence files; authors: none listed)
 - **pin-utils 0.1.0** — `MIT OR Apache-2.0`; in `cadre` — Copyright 2018 The pin-utils authors; Copyright (c) 2018 The pin-utils authors
 - **piper 0.2.5** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — (no copyright line in its licence files; authors: Stjepan Glavina <stjepang@gmail.com>, John Nunley <dev@notgull.net>)
-- **pkcs8 0.10.2** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2023 The RustCrypto Project Developers
+- **pkcs8 0.11.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2026 The RustCrypto Project Developers
 - **pkg-config 0.3.33** — `MIT OR Apache-2.0`; build-time only for the desktop app — Copyright (c) 2014 Alex Crichton
 - **pkg-config 0.3.34** — `MIT OR Apache-2.0`; build-time only for `cadre` — Copyright (c) 2014 Alex Crichton
 - **plist 1.10.1** — `MIT`; in the desktop app — Copyright (c) 2015 Edward Barnard
@@ -1266,7 +1267,8 @@ that crate's copyright notice in place of the template's.
 - **ppv-lite86 0.2.21** — `MIT OR Apache-2.0`; in `cadre` — Copyright 2019 The CryptoCorrosion Contributors; Copyright (c) 2019 The CryptoCorrosion Contributors
 - **precomputed-hash 0.1.1** — `MIT`; in the desktop app — Copyright (c) 2017 Emilio Cobos Álvarez
 - **prettyplease 0.2.37** — `MIT OR Apache-2.0`; build-time only for the desktop app — (no copyright line in its licence files; authors: David Tolnay <dtolnay@gmail.com>)
-- **primeorder 0.13.6** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2023 RustCrypto Developers
+- **primefield 0.14.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2024-2026 RustCrypto Developers
+- **primeorder 0.14.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2023 RustCrypto Developers
 - **proc-macro-crate 1.3.1** — `MIT OR Apache-2.0`; build-time only for the desktop app — (no copyright line in its licence files; authors: Bastian Köcher <git@kchr.de>)
 - **proc-macro-crate 2.0.2** — `MIT OR Apache-2.0`; build-time only for the desktop app — (no copyright line in its licence files; authors: Bastian Köcher <git@kchr.de>)
 - **proc-macro-crate 3.5.0** — `MIT OR Apache-2.0`; build-time only for the desktop app — (no copyright line in its licence files; authors: Bastian Köcher <git@kchr.de>)
@@ -1306,7 +1308,7 @@ that crate's copyright notice in place of the template's.
 - **regex-syntax 0.8.12** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2014 The Rust Project Developers; Copyright © 1991-2018 Unicode, Inc. All rights reserved. Also carries `src/unicode_tables/LICENSE-UNICODE`, reproduced below.
 - **rend 0.5.4** — `MIT`; in `cadre` — Copyright 2021 David Koloski
 - **reqwest 0.13.4** — `MIT OR Apache-2.0`; in the desktop app — Copyright 2016 Sean McArthur; Copyright (c) 2016-2026 Sean McArthur
-- **rfc6979 0.4.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright 2018-2022 RustCrypto Developers; Copyright (c) 2018-2022 RustCrypto Developers
+- **rfc6979 0.6.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright 2018-2022 RustCrypto Developers; Copyright (c) 2018-2026 RustCrypto Developers
 - **rfd 0.17.2** — `MIT`; in the desktop app — Copyright (c) 2022 Bartłomiej Maryńczak; Copyright (c) 2020 Bilal Elmoussaoui Also carries `src/backend/xdg_desktop_portal/window_identifier/LICENSE`, reproduced below.
 - **rkyv 0.8.18** — `MIT`; in `cadre` — Copyright 2021 David Koloski
 - **rkyv_derive 0.8.18** — `MIT`; build-time only for `cadre` — Copyright 2021 David Koloski Also carries `src/serde/LICENSE`, reproduced below.
@@ -1338,7 +1340,7 @@ that crate's copyright notice in place of the template's.
 - **schemars_derive 1.2.2** — `MIT`; build-time only for `cadre` — Copyright (c) 2019 Graham Esau
 - **scopeguard 1.2.0** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
 - **sdp 0.17.2** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2021 WebRTC.rs
-- **sec1 0.7.3** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2021-2022 The RustCrypto Project Developers
+- **sec1 0.8.1** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2021-2026 The RustCrypto Project Developers
 - **security-framework 3.7.0** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2015 Steven Fackler
 - **security-framework-sys 2.17.0** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2015 Steven Fackler
 - **semver 1.0.28** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — (no copyright line in its licence files; authors: David Tolnay <dtolnay@gmail.com>)
@@ -1357,6 +1359,7 @@ that crate's copyright notice in place of the template's.
 - **serde_with 3.23.0** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2015
 - **serde_with_macros 3.21.0** — `MIT OR Apache-2.0`; build-time only for the desktop app — Copyright (c) 2015
 - **serde_with_macros 3.23.0** — `MIT OR Apache-2.0`; build-time only for `cadre` — Copyright (c) 2015
+- **serdect 0.4.3** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2022-2025 The RustCrypto Project Developers
 - **serialize-to-javascript 0.1.2** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2021 Chip Reed
 - **serialize-to-javascript-impl 0.1.2** — `MIT OR Apache-2.0`; build-time only for the desktop app — Copyright (c) 2021 Chip Reed
 - **servo_arc 0.4.3** — `MIT OR Apache-2.0`; in the desktop app — (no copyright line in its licence files; authors: The Servo Project Developers)
@@ -1368,7 +1371,6 @@ that crate's copyright notice in place of the template's.
 - **shell-words 1.1.1** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2016 Tomasz Miąsko
 - **shlex 2.0.1** — `MIT OR Apache-2.0`; build-time only for `cadre`; build-time only for the desktop app — Copyright 2015 Nicholas Allegra (comex).; Copyright (c) 2015 Nicholas Allegra (comex).
 - **signal-hook-registry 1.4.8** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2017 tokio-jsonrpc developers
-- **signature 2.2.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2018-2023 RustCrypto Developers
 - **signature 3.0.0** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2018-2026 RustCrypto Developers
 - **simd-adler32 0.3.10** — `MIT`; in `cadre` — (no copyright line in its licence files; authors: Marvin Countryman <me@maar.vin>)
 - **simd-adler32 0.3.9** — `MIT`; in the desktop app — (no copyright line in its licence files; authors: Marvin Countryman <me@maar.vin>)
@@ -1387,7 +1389,7 @@ that crate's copyright notice in place of the template's.
 - **softbuffer 0.4.8** — `MIT OR Apache-2.0`; in the desktop app — Copyright 2022 Kirill Chibisov
 - **soup3 0.5.0** — `MIT`; in the desktop app — Copyright (c) 2013-2017, The Gtk-rs Project Developers.
 - **soup3-sys 0.5.0** — `MIT`; in the desktop app — Copyright (c) 2013-2017, The Gtk-rs Project Developers.
-- **spki 0.7.3** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2021-2023 The RustCrypto Project Developers
+- **spki 0.8.1** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2021-2026 The RustCrypto Project Developers
 - **stable_deref_trait 1.2.1** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2017 Robert Grosse
 - **static_vcruntime 3.0.0** — `MIT OR Apache-2.0 OR Zlib`; build-time only for the desktop app — Copyright (c) 2021 Chris Denton.
 - **string_cache 0.9.0** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2012-2013 Mozilla Foundation
@@ -1515,7 +1517,7 @@ that crate's copyright notice in place of the template's.
 - **web_atoms 0.2.4** — `MIT OR Apache-2.0`; in the desktop app — Copyright (c) 2014 The html5ever Project Developers
 - **webkit2gtk 2.0.2** — `MIT`; in the desktop app — Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>; Copyright (c) 2017-2021, The Gtk-rs Project Developers.; Copyright (c) 2021, Tauri Programme within The Commons Conservancy
 - **webkit2gtk-sys 2.0.2** — `MIT`; in the desktop app — Copyright (c) 2016 Boucher, Antoni <bouanto@zoho.com>
-- **webrtc 0.17.2** — `MIT/Apache-2.0`; in `cadre` — (no licence file in the crate; authors: Rain Liu <yliu@webrtc.rs>)
+- **webrtc 0.17.3** — `MIT/Apache-2.0`; in `cadre` — (no licence file in the crate; authors: Rain Liu <yliu@webrtc.rs>)
 - **webrtc-data 0.17.2** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2021 WebRTC.rs
 - **webrtc-ice 0.17.2** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2021 WebRTC.rs
 - **webrtc-mdns 0.17.2** — `MIT/Apache-2.0`; in `cadre` — Copyright (c) 2021 WebRTC.rs
@@ -1577,6 +1579,7 @@ that crate's copyright notice in place of the template's.
 - **wit-bindgen-rust-macro 0.51.0** — `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`; build-time only for the desktop app — (no copyright line in its licence files; authors: Alex Crichton <alex@alexcrichton.com>)
 - **wit-component 0.244.0** — `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`; build-time only for the desktop app — (no licence file in the crate; authors: Peter Huene <peter@huene.dev>)
 - **wit-parser 0.244.0** — `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`; build-time only for the desktop app — (no licence file in the crate; authors: Alex Crichton <alex@alexcrichton.com>)
+- **wnaf 0.14.1** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2026 RustCrypto Developers; Copyright (c) 2018-2025 `group` crate developers
 - **write-fonts 0.55.0** — `MIT OR Apache-2.0`; in `cadre` — Copyright 2019 Fontations Developers; Copyright (c) 2019 Fontations Developers
 - **wry 0.57.0** — `Apache-2.0 OR MIT`; in the desktop app — Copyright (c) 2020-2023 Ngo Iok Ui & Tauri Programme within The Commons Conservancy
 - **x11 2.21.0** — `MIT`; in the desktop app — (no copyright line in its licence files; authors: daggerbot <daggerbot@gmail.com>, Erle Pereira <erle@erlepereira.com>, AltF02 <contact@altf2.dev>)
