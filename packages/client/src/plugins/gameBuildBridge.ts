@@ -13,14 +13,14 @@ export class GameBuildActions {
     const scope = this.support.scope(identity), input = record(context.bytes ? JSON.parse(new TextDecoder().decode(context.bytes)) : raw), current = () => !abort.signal.aborted && this.support.current(identity) && scope === this.support.scope(identity);
     const assertCurrent = () => { if (!current()) throw new Error("The connection, account or plugin changed. Reopen Game Build."); };
     assertCurrent();
-    const offState = this.support.watch(() => { if (!current()) abort.abort(); });
-    const offCleanup = context.registerCleanup(() => abort.abort());
+    const offState = this.support.watch(() => { if (!current()) abort.abort(new Error("The connection, account or plugin changed. Reopen Game Build.")); });
+    const offCleanup = context.registerCleanup(() => abort.abort(new Error("The library action was cancelled.")));
     try {
       const expected = () => { if (!Number.isSafeInteger(input.revision) || (input.revision as number) < 0) throw new Error("Reload the build library before editing."); return input.revision as number; };
       const update = (mutate: (library: Library) => void) => this.repository.update(scope, expected(), library => { assertCurrent(); mutate(library); }, abort.signal);
       if (method === "load") { const library = await this.repository.read(scope); assertCurrent(); return { library, builtin: BUILTIN }; }
-      if (method === "save") return update(library => { editEntry(library, input.entry, this.newId); });
-      if (method === "remove" || method === "run.remove") return update(library => {
+      if (method === "save") return await update(library => { editEntry(library, input.entry, this.newId); });
+      if (method === "remove" || method === "run.remove") return await update(library => {
       const id = identifier(input.id), rows = method === "remove" ? library.entries : library.runs;
       const at = rows.findIndex(row => row.id === id); if (at < 0) throw new Error("This item no longer exists."); rows.splice(at, 1);
       if (method === "run.remove" && library.boards) library.boards = library.boards.filter(board => board.snapshotId !== id);
@@ -29,18 +29,18 @@ export class GameBuildActions {
       const json = text(input.json, MAX_INPUT_BYTES, "Library import"), document = record(JSON.parse(json));
       if (document.boards !== undefined && !Array.isArray(document.boards)) throw new Error("Invalid board report list.");
       for (const report of (document.boards ?? []) as unknown[]) { const parsed = parseBoardReport(report, identifier(record(report).snapshotId)); await verifyBoardMedia(parsed); assertCurrent(); }
-      return update(library => { importLibrary(library, json, this.newId); });
+      return await update(library => { importLibrary(library, json, this.newId); });
       }
       if (method === "board.import") {
       const id = identifier(input.id), report = parseBoardReport(input.report, id); await verifyBoardMedia(report); assertCurrent();
-      return update(library => {
+      return await update(library => {
         if (!library.runs.some(run => run.id === id)) throw new Error("This prepared snapshot no longer exists.");
         const boards = library.boards ??= [], at = boards.findIndex(each => each.snapshotId === id);
         if (at < 0 && boards.length >= MAX_BOARDS) throw new Error(`Keep at most ${MAX_BOARDS} build reports. Export a backup before removing one.`);
         if (at < 0) boards.push(report); else boards[at] = report;
       });
       }
-      if (method === "board.remove") return update(library => { const id = identifier(input.id), at = library.boards?.findIndex(each => each.snapshotId === id) ?? -1; if (at < 0) throw new Error("This report no longer exists."); library.boards!.splice(at, 1); });
+      if (method === "board.remove") return await update(library => { const id = identifier(input.id), at = library.boards?.findIndex(each => each.snapshotId === id) ?? -1; if (at < 0) throw new Error("This report no longer exists."); library.boards!.splice(at, 1); });
       if (method === "observe" || method === "native.observe") {
       const library = await this.repository.read(scope); assertCurrent();
       const run = library.runs.find(each => each.id === identifier(input.id));
@@ -52,7 +52,7 @@ export class GameBuildActions {
       if (!this.support.observe) throw new Error("This host cannot read project activity. Update Cadre and reopen Game Build.");
       const result = await this.support.observe(identity, run.project, input.sessionId === undefined ? undefined : identifier(input.sessionId)); assertCurrent(); return result;
       }
-      if (method === "skill.import") return update(library => {
+      if (method === "skill.import") return await update(library => {
       if (!Array.isArray(input.files)) throw new Error("Choose Markdown skill files.");
       const files = input.files.map(rawFile => { const file = record(rawFile); return { path: text(file.path, 240, "Markdown path"), body: (text(file.body, 32_000, "Markdown content"), file.body as string) }; });
       editEntry(library, importSkill(files), this.newId);
@@ -61,12 +61,12 @@ export class GameBuildActions {
       const library = await this.repository.read(scope); assertCurrent();
       return recipesForFailure(library, { check: text(input.check, 100, "Check", true), defect: text(input.defect, 2000, "Defect", true), project: text(input.project, 2000, "Project", true) });
       }
-      if (method === "prepare") return update(library => { prepareRun(library, input, this.newId); });
+      if (method === "prepare") return await update(library => { prepareRun(library, input, this.newId); });
       if (method === "packaged") { const result = await this.support.packaged(identity); assertCurrent(); return result; }
       if (method === "packaged.read") { const result = await this.support.readPackaged(identity, identifier(input.pluginId), identifier(input.name)); assertCurrent(); return result; }
       if (method === "packaged.toggle") {
       if (typeof input.enabled !== "boolean") throw new Error("Choose enabled or disabled.");
-      assertCurrent(); await this.support.togglePackaged(identity, identifier(input.pluginId), identifier(input.name), input.enabled); assertCurrent(); return this.support.packaged(identity);
+      assertCurrent(); await this.support.togglePackaged(identity, identifier(input.pluginId), identifier(input.name), input.enabled); assertCurrent(); return await this.support.packaged(identity);
       }
       assertCurrent();
       if (method === "choose") { const project = await this.support.chooseProject(identity, abort.signal); assertCurrent(); return project; }

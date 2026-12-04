@@ -10,7 +10,8 @@ test("runs only on request and keeps output folded until opened", async ({page})
   const output = page.locator("[data-reply-command] details");
   await expect(output).not.toHaveAttribute("open");
   await output.locator("summary").click();
-  await expect(output.locator("pre")).toHaveText("Hello from Cadre\n");
+  await expect(output.locator("textarea")).toBeVisible();
+  await expect(output.locator("textarea")).toHaveValue("Hello from Cadre\n");
   await page.getByRole("button",{name:"Run again",exact:true}).click();
   await expect(page.getByText("Exited (0)",{exact:true})).toBeVisible();
 });
@@ -44,7 +45,8 @@ test("a completed live transcript reply exposes the same actions",async({page})=
   await page.getByRole("button",{name:"Run",exact:true}).click();
   await expect(page.getByText("Exited (0)",{exact:true})).toBeVisible();
   await page.getByText("Command output",{exact:true}).click();
-  await expect(page.locator("[data-reply-command] details pre")).toHaveText("hello");
+  await expect(page.locator("[data-reply-command] details textarea")).toBeVisible();
+  await expect(page.locator("[data-reply-command] details textarea")).toHaveValue("hello");
 });
 
 test("a live reply still streaming never exposes Run",async({page})=>{
@@ -60,7 +62,8 @@ test("Windows host reply actions run, retain output and stop the same command", 
   await page.getByRole("button",{name:"Run",exact:true}).first().click();
   await expect(page.getByText("Exited (0)",{exact:true})).toBeVisible();
   await page.getByText("Command output",{exact:true}).click();
-  await expect(page.locator("[data-reply-command] details pre")).toHaveText("Hello from Cadre\n");
+  await expect(page.locator("[data-reply-command] details textarea")).toBeVisible();
+  await expect(page.locator("[data-reply-command] details textarea")).toHaveValue("Hello from Cadre\n");
   await page.getByRole("button",{name:"Run",exact:true}).click();
   await page.getByRole("button",{name:"Stop",exact:true}).click();
   await expect(page.getByText("Stopped",{exact:true})).toBeVisible();

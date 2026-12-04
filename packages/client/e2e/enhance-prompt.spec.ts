@@ -16,7 +16,7 @@ const REWRITE_START = "将现有 TODO List 重构为支持多 Agent 并行执行
 
 test("the sparkle sits beside Send, rewrites the draft for review, and undo restores it", async ({ page }) => {
   await gotoScenario(page, "draft-enhance-prompt");
-  const field = page.getByLabel("message");
+  const field = page.getByLabel("message", { exact: true });
   await expect(field).toHaveValue(new RegExp(`^${DRAFT_START}`));
   await page.screenshot({ path: "screenshots/draft-enhance-prompt-before.png" });
 
@@ -40,7 +40,7 @@ test("the sparkle sits beside Send, rewrites the draft for review, and undo rest
 
 test("cancel leaves the draft exactly as it was", async ({ page }) => {
   await gotoScenario(page, "draft-enhance-prompt");
-  const field = page.getByLabel("message");
+  const field = page.getByLabel("message", { exact: true });
   const before = await field.inputValue();
   await page.getByRole("button", { name: "enhance prompt" }).click();
   await page.getByRole("button", { name: "cancel enhancement" }).click();

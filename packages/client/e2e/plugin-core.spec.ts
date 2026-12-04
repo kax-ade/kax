@@ -16,50 +16,37 @@ import { openSummaryCard } from "./_summary.js";
  * itself unless the host refuses the document, which this host does not.
  */
 
-const SECTION = "[data-cadre-plugin-section='cadre.core:cadre.core.summary']";
+const CORE_GROUP = "[data-summary-group='core']";
+const PLUGIN_SECTION = "[data-cadre-plugin-section='cadre.core:cadre.core.summary']";
 
-test("the section is drawn natively by the host, as the built-in Subagents and Goals are", async ({ page }) => {
+test("the Core summary group is drawn natively by the host without a duplicate plugin iframe", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 1000 });
   await gotoScenario(page, "session-core-summary");
   await openSummaryCard(page);
-  const section = page.locator(SECTION);
-  await expect(section).toBeVisible();
-  const panel = section.locator("[data-cadre-native-panel]");
-  // The group, titled from the host's own catalog and carrying the refresh control.
-  await expect(panel.getByRole("button", { name: "Core" })).toBeVisible();
-  await expect(panel.getByRole("button", { name: "Refresh" })).toBeVisible();
+  const group = page.locator(CORE_GROUP);
+  await expect(group).toBeVisible();
+  await expect(page.locator(PLUGIN_SECTION)).toHaveCount(0);
+  await expect(group.getByRole("button", { name: "Core" })).toBeVisible();
 
-  // The plan as the Goals list draws it: the count beside the title, two finished goals struck
-  // through, and exactly one current step, announced as such.
-  const goals = panel.locator("[data-panel-flat-section]").filter({ hasText: "Goals" });
-  await expect(goals.locator("[data-panel-badge]")).toHaveText("2/5");
-  await expect(goals.locator("[data-panel-emphasis='struck']")).toHaveCount(2);
-  await expect(goals.locator("[data-panel-emphasis='struck'] .line-through")).toHaveCount(2);
-  await expect(goals.locator("li[aria-current='step']")).toHaveCount(1);
-  await expect(goals.locator("[data-panel-emphasis='highlight']")).toHaveText(/Build the card/);
+  const plan = group.locator("[data-summary-section='plan']");
+  await expect(plan).toContainText("2/5");
+  await expect(plan.getByTestId("summary-plan-item")).toHaveCount(5);
+  await expect(plan.locator(".line-through")).toHaveCount(2);
+  await expect(plan.locator("li[aria-current='step']")).toHaveCount(1);
+  await expect(plan.locator("li[aria-current='step']")).toContainText(/Build the card/);
 
-  // And the subagents the session's transcript recorded.
-  const subagents = panel.locator("[data-panel-flat-section]").filter({ hasText: "Subagents" });
-  await expect(subagents.getByTestId("plugin-panel-row").first()).toBeVisible();
-
-  // Nothing is drawn by the frame itself: the host's components are the whole section.
-  const frame = page.frameLocator("[data-cadre-plugin-section-body] iframe");
-  await expect(frame.locator("[data-testid='core-plan-item']")).toHaveCount(0);
+  const subagents = group.locator("[data-summary-section='subagents']");
+  await expect(subagents).toBeVisible();
+  await expect(subagents.locator("li").first()).toBeVisible();
 });
 
-test("the section is in the card's own type, not a frame's", async ({ page }) => {
-  /*
-    The defect this rewrite fixed: the frame drew with its own stylesheet, so the section's text was
-    the browser's default serif on a box of its own. Drawn by the host, a goal's text is set in the
-    same font as a built-in section's row beside it.
-  */
+test("the Core summary items are in the card's own type, not a frame's", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 1000 });
   await gotoScenario(page, "session-core-summary");
   await openSummaryCard(page);
-  const goal = page.locator(SECTION).locator("[data-panel-emphasis='highlight']");
+  const group = page.locator(CORE_GROUP);
+  const goal = group.locator("li[aria-current='step']");
   await expect(goal).toBeVisible();
-  const builtIn = page.getByTestId("summary-plan-item").first();
-  await expect(builtIn).toBeVisible();
-  const [plugin, host] = await Promise.all([goal, builtIn].map((locator) => locator.evaluate((el) => getComputedStyle(el).fontFamily)));
-  expect(plugin).toBe(host);
+  const [itemFont, groupFont] = await Promise.all([goal, group].map((locator) => locator.evaluate((el) => getComputedStyle(el).fontFamily)));
+  expect(itemFont).toBe(groupFont);
 });

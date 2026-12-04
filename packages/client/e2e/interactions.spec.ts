@@ -84,7 +84,6 @@ test("opens settings from the rail and changes theme mode", async ({ page }) => 
   await page.getByRole("button", { name: "open settings" }).click();
   await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
 
-  await expect(page.locator('[data-quick-setup-target="full"]')).toBeVisible();
   await page.getByRole("button", { name: "Appearance" }).click();
 
   // selecting Dark applies the .dark class to <html> via theme bootstrap

@@ -163,7 +163,9 @@ test.describe("the tool row's left edge", () => {
       )!;
       const prose = round.querySelector('[data-turn="assistant"]')!;
       const run = round.querySelector("[data-tool-run]")!;
-      return { sameParent: prose.parentElement === run.parentElement, parent: run.parentElement?.className ?? "" };
+      const proseSlot = prose.closest("[data-disclosure-body]") ?? prose;
+      const runSlot = run.closest("[data-disclosure-body]") ?? run;
+      return { sameParent: proseSlot.parentElement === runSlot.parentElement, parent: runSlot.parentElement?.className ?? "" };
     });
     expect(shapes.sameParent).toBe(true);
     // And that parent is the message column rather than something narrower.

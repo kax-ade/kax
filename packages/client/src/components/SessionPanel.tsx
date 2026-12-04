@@ -30,6 +30,7 @@ import { ComposerModelPicker } from "./transcript/ComposerModelPicker.js";
 import { QueueStrip } from "./transcript/QueueStrip.js";
 import { LongConversationHint } from "./transcript/LongConversationHint.js";
 import { ContextMeter } from "./transcript/ContextMeter.js";
+import { ContextControls } from "./transcript/ContextControls.js";
 import { useOpenNewChat } from "./newChat.js";
 import {
   SummaryCard,
@@ -450,7 +451,7 @@ export function SessionPanel({
    * this whole line exists for.
    */
   const transcriptPending = roundHistory === undefined
-    ? emptyIndex !== opening && transcriptIsPending(session, drawn.length)
+    ? !historyAnswered && transcriptIsPending(session, drawn.length)
     : roundHistory.initialLoading;
   const openingDelayed = overdue === opening && !hasOpeningMessage &&
     (transcriptPending || indexedRounds === undefined);
@@ -2358,6 +2359,12 @@ export function SessionPanel({
               <>
                 {/* How full the context window is, at the start of the model line. */}
                 <ContextMeter events={events} />
+                <ContextControls
+                  key={`${sessionId}:${session?.vendor}:${session?.mode}:${session?.model}`}
+                  sessionId={sessionId}
+                  writable={writable}
+                  busy={turnRunning}
+                />
                 {messageCoins.control}
                 {/*
                   Enhance prompt (#1001), beside the model picker where #114's reference puts it.

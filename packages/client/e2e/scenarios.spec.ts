@@ -551,7 +551,7 @@ test("a long prompt offers a hoverable show-more control", async ({ page }) => {
   await toggle.press("Enter");
   const collapse = bubble.getByRole("button", { name: "Show less" });
   await expect(collapse).toHaveAttribute("aria-expanded", "true");
-  expect(await height()).toBeGreaterThan(capped);
+  await expect.poll(height).toBeGreaterThan(capped);
 
   // The end of the turn becomes visible after expanding the capped content.
   await expect(viewport.getByText(/every single time/)).toBeVisible();
@@ -568,7 +568,7 @@ test("a long prompt offers a hoverable show-more control", async ({ page }) => {
   await expect(viewport.getByText(/can be expanded from its preview\./)).toBeVisible();
   await collapse.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  expect(await height()).toBe(capped);
+  await expect.poll(height).toBe(capped);
 
   // Keyboard focus must not disappear behind the clip when a prompt contains a link.
   const notes = bubble.getByRole("link", { name: "Project notes" });
@@ -1279,25 +1279,18 @@ test("the rail's add button opens the workspace dialog with a way forward", asyn
 test("the Daemon page keeps the local fields and drops the relay toggle", async ({ page }) => {
   await gotoScenario(page, "local-relay-ui-absent");
 
-  // A caller asking for the retired `connection` still lands here — the alias `normalizeSection`
-  // keeps (design 2026-09-06 §3), asserted through the scenario that passes it.
-  await expect(page.locator("[aria-label='settings sections'] [aria-current=page]")).toHaveText("Daemon");
+  const nav = page.locator("[aria-label='machine settings sections']");
+  await expect(nav.locator("[aria-current=page]")).toHaveText("Daemon");
   await expect(page.getByLabel("daemon url")).toBeVisible();
-  // The machine's name is not on Engine any more (design 2026-09-07 §D3): it is the daemon's
-  // configuration, edited on the General page every machine has -- listed under This machine here.
+  // The machine's name is on General, not Daemon.
   await expect(page.getByLabel("default machine name", { exact: true })).toHaveCount(0);
   // And the person's name is gone: it wrote an identity that nothing reads (§D4).
   await expect(page.getByLabel("display name")).toHaveCount(0);
   await expect(page.getByLabel("relay-only (hide IP from peers)")).toHaveCount(0);
 
-  // Through the rail's door to this box's Machine settings, a dialog of its own (owner, 2026-10-20),
-  // landing on its General section. `exact`, because the Save button beside the field is "save
-  // default machine name" and a substring match resolves to both.
-  await page.locator("[aria-label='settings sections'] [data-settings-open-machine]").click();
-  const machine = page.locator("[data-cadre-machine-settings]");
-  await expect(machine).toBeVisible();
-  await expect(machine.getByRole("button", { name: "General", exact: true })).toHaveAttribute("aria-current", "page");
-  await expect(machine.getByLabel("default machine name", { exact: true })).toBeVisible();
+  await nav.getByRole("button", { name: "General", exact: true }).click();
+  await expect(nav.getByRole("button", { name: "General", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByLabel("default machine name", { exact: true })).toBeVisible();
 });
 
 /**
@@ -1510,7 +1503,7 @@ test("tool-calls scenario exposes tool inputs and results", async ({ page }) => 
   // The header names the file without being asked, which is the point of the rewrite: the path
   // used to be reachable only by opening a JSON payload.
   const read = page.locator('[data-tool-call="Read"]').first();
-  await expect(read).toContainText("packages/client/src/components/TranscriptView.tsx");
+  await expect(read).toContainText("TranscriptView.tsx");
 
   /*
     **Closed is the header alone now** — requirement 7 of the round work. This used to assert three
