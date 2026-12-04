@@ -147,7 +147,7 @@ describe("an unreachable machine in the fan-out", () => {
       expect(store.getState().machineDialFailures.get("m-1")).toMatchObject({
         machineId: "m-1",
         attempts: 1,
-        reason: "relay challenge failed: 503",
+        reason: "relay connect failed: relay auth failed: relay challenge failed: 503",
       });
 
       const quiet = requests();
@@ -246,16 +246,17 @@ describe("an unreachable machine in the fan-out", () => {
 
       expect(calls).toBe(3);
       /*
-        One timer, and it is the in-flight request's own deadline rather than a re-arm.
+        Two timers, and both are the in-flight dial's own deadlines rather than a re-arm:
+        `RelayWsSocket`'s connect deadline (`CONNECT_TIMEOUT_MS`) and `withRequestTimeout`'s
+        HTTP request deadline (which is cleared once the response starts).
 
-        `withRequestTimeout` arms a `setTimeout` per request and clears it when the response
-        starts, so a dial that never answers legitimately holds one - which is what this whole
-        case is about, from the other side. The assertion that carries the intent is the second
-        one: crossing the retry window produces no dial beyond the retry. It stops short of the request
+        A dial that never answers legitimately holds those two — which is what this whole case
+        is about, from the other side. The assertion that carries the intent is the second one:
+        crossing the retry window produces no dial beyond the retry. It stops short of either
         deadline deliberately, because firing *that* would fail the hung dial and schedule a
         retry, which is correct behaviour and a different test.
       */
-      expect(vi.getTimerCount()).toBe(1);
+      expect(vi.getTimerCount()).toBe(2);
       await vi.advanceTimersByTimeAsync(2_000);
       expect(calls).toBe(3);
 
