@@ -25,9 +25,6 @@
 //!   remote description and flushed after it, signal filtering by machine/peer id, the pre-open
 //!   send queue, the single-use re-offer refusal, and active-path classification.
 //! - [`peer::usable_ice_servers`] — the accept/reject boundary ported from `toNdcIceServers`.
-//! - That `webrtc = "0.17.2"` **builds on Windows**: 8m25s cold, no system libraries, no
-//!   `node-gyp`-equivalent friction. This matches the spike's 8m47s for 0.11 and is the one number
-//!   in §4.2's friction column that is now re-measured rather than inherited.
 //! - That a `webrtc-rs` peer pair **completes a real handshake and carries real bytes**: two
 //!   in-process peers over loopback, ICE/DTLS/SCTP end to end, a 1 MiB frame crossing as
 //!   [`chunking`] chunks and reassembling byte for byte, two interleaved oversized transfers
@@ -36,8 +33,7 @@
 //!
 //! **Not exercised here, and therefore not claimed:**
 //!
-//! - **Interop with a browser.** No Chromium was driven from this crate. The spike did that once,
-//!   against `webrtc` 0.11; this crate is on 0.17.2 and did not repeat it.
+//! - **Interop with a browser.** The crate's regular test suite uses native peers.
 //! - **Interop with `node-datachannel`.** A libdatachannel peer and a `webrtc-rs` peer have not
 //!   been connected to each other in either direction. The wire-format agreement that *was*
 //!   established is [`chunking`]'s, which is one layer above the data channel and is the layer
@@ -55,10 +51,9 @@
 //!
 //! | question | finding | where |
 //! |---|---|---|
-//! | **maximum message size** | **They do not agree, and it breaks bulk transfer.** libdatachannel advertises and negotiates **262144**; `webrtc-rs` 0.17.2 **never emits `a=max-message-size`** at all, so both ends fall back to RFC 8841's **65536**. `chunking`'s 128 KiB payload is ~233 KB on the wire — nothing it produces at TypeScript defaults crosses this backend. Hence [`chunking::ChunkOptions::message_limit`]. | [`peer`], `tests/loopback.rs` |
-//! | ...and at *exactly* the ceiling | `webrtc-rs` accepts a 65536-byte send (`Ok`), delivers nothing, and **kills the association** — every later send is "DataChannel is not opened". 65535 works; 65537 is refused cleanly. An off-by-one in `webrtc-sctp`'s `p.len() > max` guard. Worked around by refusing `>= max` in [`peer`]. | `tests/loopback.rs` |
+//! | **maximum message size** | Offers advertise the RFC 8841 default of 65536 for compatibility with older peers. Answers use the smaller of the offered limit and CADRE's 262144-byte ceiling. Chunk sizing uses the remote limit. | [`peer`], `tests/loopback.rs` |
+//! | at the ceiling | CADRE refuses a send at or above the negotiated ceiling so the sender can use the relay and keep the channel alive. | `tests/loopback.rs` |
 //! | who generates the offer/answer | **They differ.** libdatachannel emits a local description on its own once a channel exists, so `node-peer.ts` never calls anything like `createOffer`. `webrtc-rs` requires explicit `create_offer`/`create_answer` + `set_local_description`; omit them and the peer gathers nothing and never connects. | [`peer`] |
-//! | reading the negotiated ceiling | `webrtc-rs` has **no public accessor**: `RTCSctpTransport::get_capabilities` is a stub returning 0. Recomputed from the remote SDP instead. | [`peer`] |
 //! | `bufferedAmount` / `bufferedAmountLowThreshold` | **Neither side uses it.** Not a port gap — `bufferedAmount` appears nowhere in `packages/transport/src/webrtc/`. `webrtc-rs` does expose it, so the fix is newly available. | [`data_path`] |
 //! | ordered vs unordered, reliability | Both default to **ordered and reliable**, and neither the TypeScript nor this port configures otherwise. `chunking`'s reassembler is order-independent regardless, so this is the one dimension where a divergence would cost nothing. | [`peer`] |
 //! | close semantics | Compatible: closing one end is observed by the other. Exercised. | [`peer`], `tests/loopback.rs` |
