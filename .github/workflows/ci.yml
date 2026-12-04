@@ -18,6 +18,7 @@ env:
   CADRE_REQUIRE_PLUGINS: '1'
   CARGO_NET_RETRY: '10'
   CARGO_HTTP_TIMEOUT: '120'
+  DAEMON_RUST_TOOLCHAIN: '1.96.0'
 
 jobs:
   agent-context:
@@ -78,9 +79,18 @@ jobs:
           go-version-file: services/api/go.mod
           cache: false
 
+      - name: Check for the pinned Rust toolchain
+        id: cached-rust
+        shell: bash
+        run: &check-daemon-toolchain |
+          if rustup run "$DAEMON_RUST_TOOLCHAIN" rustc --version && rustup run "$DAEMON_RUST_TOOLCHAIN" cargo --version; then
+            echo 'installed=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        if: steps.cached-rust.outputs.installed != 'true'
         with:
-          toolchain: '1.96.0'
+          toolchain: ${{ env.DAEMON_RUST_TOOLCHAIN }}
 
       - name: Build daemon binary
         working-directory: crates
@@ -92,8 +102,8 @@ jobs:
           CARGO_TARGET_DIR: ${{ github.workspace }}/../.cadre-cargo-target
         run: &build-daemon |
           # This runner often has the daemon's dependencies from an earlier job.
-          if ! cargo build -p cadre-cli --locked --offline; then
-            cargo build -p cadre-cli --locked
+          if ! rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build -p cadre-cli --locked --offline; then
+            rustup run "$DAEMON_RUST_TOOLCHAIN" cargo build -p cadre-cli --locked
           fi
           mkdir -p "$RUNNER_TEMP/cadre-bin"
           cp "$CARGO_TARGET_DIR/debug/cadre" "$RUNNER_TEMP/cadre-bin/cadre"
@@ -471,9 +481,15 @@ jobs:
           go-version-file: services/api/go.mod
           cache: false
 
+      - name: Check for the pinned Rust toolchain
+        id: cached-rust
+        shell: bash
+        run: *check-daemon-toolchain
+
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        if: steps.cached-rust.outputs.installed != 'true'
         with:
-          toolchain: '1.96.0'
+          toolchain: ${{ env.DAEMON_RUST_TOOLCHAIN }}
 
       - name: Build daemon binary
         working-directory: crates
