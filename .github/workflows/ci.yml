@@ -392,7 +392,10 @@ jobs:
   crates-macos:
     name: rust (macos arm64)
     if: github.event_name != 'schedule' && github.event.action != 'closed'
-    runs-on: [self-hosted, macOS, ARM64, build]
+    # The shared Tokyo runner repeatedly ran out of disk while linking the Rust test suite.
+    runs-on:
+      group: gear-cadre
+      labels: [self-hosted, macOS, ARM64, build]
     timeout-minutes: 60
     defaults:
       run:
