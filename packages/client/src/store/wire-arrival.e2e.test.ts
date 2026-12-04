@@ -70,8 +70,7 @@ afterEach(async () => {
  * can be *derived*, which is what makes the daemon emit the second `session.lifecycle` this test is
  * counting). One project directory, because the walk's shape is not what is under measurement.
  */
-function homeWithTranscripts(count: number): string {
-  const home = mkdtempSync(join(tmpdir(), "cadre-wire-arrival-"));
+function writeTranscripts(home: string, count: number): void {
   const projects = join(home, ".claude", "projects", "-c-work-cadre");
   mkdirSync(projects, { recursive: true });
   for (let index = 0; index < count; index += 1) {
@@ -85,6 +84,11 @@ function homeWithTranscripts(count: number): string {
     ];
     writeFileSync(join(projects, `wire-${index}.jsonl`), `${lines.join("\n")}\n`);
   }
+}
+
+function homeWithTranscripts(count: number): string {
+  const home = mkdtempSync(join(tmpdir(), "cadre-wire-arrival-"));
+  writeTranscripts(home, count);
   return home;
 }
 
@@ -99,7 +103,7 @@ describe("how title frames arrive off a real wire", () => {
       histogram is flat either way — and cannot be starved by a handful of undecidable transcripts.
     */
     const SAMPLE = 40;
-    home = homeWithTranscripts(COUNT);
+    home = homeWithTranscripts(0);
     daemon = await startDaemon({ mirror: true, home });
 
     /*
@@ -132,6 +136,8 @@ describe("how title frames arrive off a real wire", () => {
     createController(store, engine);
     // Authenticated: the daemon requires its loopback token by default (#746).
     await engine.connect(daemon.url, { handshake: () => helloFor(daemon!.url, "u-wire", "wire") });
+    // Discovery can finish while the daemon starts. Publish the corpus after the listener connects.
+    writeTranscripts(home, COUNT);
 
     const observed = daemon;
     // Titles are a pass *behind* adoption, so this waits for the second wave rather than the first:
