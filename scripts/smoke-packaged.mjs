@@ -26,6 +26,8 @@
  * 4. **The daemon did not disable Claude for a missing host** (#1366). The installer must carry
  *    `claude-host/host.mjs`; without it the daemon advertises Claude as unavailable, naming the
  *    script, and this is the check that catches a published release that lost it.
+ * 5. **The daemon process exits on request.** Closing its listener and removing its lock can
+ *    both happen before its process exits.
  *
  * # What it deliberately does not check
  *
@@ -93,14 +95,34 @@ function sleep(ms) {
   return new Promise((done) => setTimeout(done, ms));
 }
 
-/** Whether a pid is still alive. `kill(pid, 0)` throws `ESRCH` once it is gone. */
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
+async function daemonProcess(pid) {
+  const windows = process.platform === "win32";
+  // A start timestamp detects PID reuse. Unix reports zombies separately in the state field.
+  const command = windows ? "powershell.exe" : "ps";
+  const args = windows
+    ? ["-NoProfile", "-NonInteractive", "-Command",
+      `$p = Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop; ` +
+      "if ($p) { $p.CreationDate.ToUniversalTime().Ticks }"]
+    : ["-p", String(pid), "-o", "stat=", "-o", "lstart="];
+  const probe = spawnSync(command, args, {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C" },
+    timeout: SHUTDOWN_GRACE_MS,
+    windowsHide: true,
+  });
+  const output = probe.stdout?.trim();
+  const stderr = probe.stderr?.trim();
+  if (probe.status === (windows ? 0 : 1) && !output && !stderr) return;
+  if (probe.status === 0 && !stderr) {
+    if (windows && /^\d+$/.test(output)) return { state: "running", startedAt: output };
+    const match = !windows && output?.match(/^(\S+)\s+(.+)$/);
+    if (match) return { state: match[1], startedAt: match[2] };
   }
+  await fail(`could not inspect daemon pid ${pid}: ${probe.error?.message || stderr || output || probe.status}`);
+}
+
+function processExited(snapshot) {
+  return !snapshot || /^[XZ]/.test(snapshot.state);
 }
 
 const appPath = arg("--app");
@@ -264,7 +286,9 @@ if (!info.stateDir || !samePath(info.stateDir, configDir)) {
   );
 }
 if (!info.cadreVersion) await fail("daemon.info carried no cadreVersion");
-if (!info.pid || !alive(info.pid)) await fail(`daemon.info named pid ${info.pid}, which is not running`);
+if (!Number.isSafeInteger(info.pid) || info.pid <= 0) await fail(`daemon.info carried invalid pid ${info.pid}`);
+const daemon = await daemonProcess(info.pid);
+if (processExited(daemon)) await fail(`daemon.info named pid ${info.pid}, which has already exited`);
 if (!info.logFile || !existsSync(info.logFile)) {
   await fail(`the daemon's logFile (${info.logFile}) does not exist - it cannot be logging`);
 }
@@ -306,11 +330,23 @@ const stop = spawnSync(cli, ["daemon", "stop", "--state-dir", configDir], {
 if (stop.status !== 0) {
   await fail(`\`cadre daemon stop\` exited ${stop.status}: ${(stop.stderr || stop.stdout || "").slice(0, 400)}`);
 }
-for (let waited = 0; waited < 5_000 && existsSync(join(configDir, "daemon.lock")); waited += 100) {
+const lock = join(configDir, "daemon.lock");
+const deadline = Date.now() + SHUTDOWN_GRACE_MS;
+for (;;) {
+  const current = await daemonProcess(info.pid);
+  const stopped = processExited(current);
+  const reused = !stopped && current.startedAt !== daemon.startedAt;
+  const locked = existsSync(lock);
+  if ((stopped || reused) && !locked) {
+    const result = reused ? "PID reused" : current ? `state ${current.state}` : "PID gone";
+    console.log(`smoke-packaged: daemon pid ${info.pid} exited (${result}) and removed its lock`);
+    break;
+  }
+  if (Date.now() >= deadline) {
+    const state = stopped || reused ? "exited" : `still has state ${current.state}`;
+    await fail(`daemon shutdown timed out: pid ${info.pid} ${state}, lock ${locked ? "present" : "removed"}`);
+  }
   await sleep(100);
-}
-if (existsSync(join(configDir, "daemon.lock"))) {
-  await fail("the daemon was told to stop but its lock record is still there");
 }
 await cleanup();
 console.log("smoke-packaged: the daemon stopped on request and the app was closed");
