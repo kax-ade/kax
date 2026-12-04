@@ -41,6 +41,11 @@ impl Fixture {
             .await
             .unwrap()
     }
+    async fn build_ready(&self, quote: &Value) {
+        let terminal = self.build_terminal(quote).await;
+        let build = &terminal["build"];
+        assert_eq!(build["state"], "ready", "terminal build: {build}");
+    }
     async fn wait_for_build_terminal(&self, quote: &Value) -> Value {
         loop {
             let answer = self
@@ -108,10 +113,7 @@ async fn build_inspection_runs_nothing_and_only_native_owner_can_consume_its_quo
         .await
         .is_err());
     fixture.native_build(&quote).await;
-    assert_eq!(
-        fixture.build_terminal(&quote).await["build"]["state"],
-        "ready"
-    );
+    fixture.build_ready(&quote).await;
     assert!(fixture
         .call(
             &Caller::native(),
@@ -128,10 +130,7 @@ async fn cancellation_cannot_be_overwritten_by_ready_finalization() {
     fixture.build_tool("echo '<p>built game</p>' > dist/index.html");
     let quote = fixture.prepare_build().await;
     fixture.native_build(&quote).await;
-    assert_eq!(
-        fixture.build_terminal(&quote).await["build"]["state"],
-        "ready"
-    );
+    fixture.build_ready(&quote).await;
     let job = fixture.build_job(&quote);
     let capture = job.progress.lock().unwrap().capture.take().unwrap();
     job.cancel();
@@ -148,7 +147,7 @@ async fn cancellation_cannot_be_overwritten_by_ready_finalization() {
     fixture.build_tool("echo '<p>built game</p>' > dist/index.html");
     let quote = fixture.prepare_build().await;
     fixture.native_build(&quote).await;
-    fixture.build_terminal(&quote).await;
+    fixture.build_ready(&quote).await;
     let job = fixture.build_job(&quote);
     // A ready build has no remaining worker to clean its private capture.
     job.cancel();
@@ -207,11 +206,10 @@ async fn build_holds_writer_fence_through_capture_and_publishes_the_frozen_succe
     // Always release the blocking fixture before assertions, including during
     // guard falsification, so a failed assertion cannot strand runtime teardown.
     drop(release_capture);
-    let terminal = fixture.build_terminal(&quote).await;
+    fixture.build_ready(&quote).await;
     assert!(preview_active);
     assert!(writer_blocked);
     assert!(exit_observed);
-    assert_eq!(terminal["build"]["state"], "ready");
     assert!(fixture
         .manager
         .exclusive_worktree(&fixture.root)
@@ -396,10 +394,7 @@ async fn stale_finish_after_listener_creation_cannot_replace_the_old_player() {
     let old_run = fixture.run(&old);
     let quote = fixture.prepare_build().await;
     fixture.native_build(&quote).await;
-    assert_eq!(
-        fixture.build_terminal(&quote).await["build"]["state"],
-        "ready"
-    );
+    fixture.build_ready(&quote).await;
     let barrier = Arc::new(Pause::default());
     *fixture.router.0.after_listener.lock().unwrap() = Some(barrier.clone());
     let task_fixture = fixture.clone();
@@ -439,7 +434,7 @@ async fn concurrent_finish_cannot_finalize_another_publication_and_late_cancel_s
     let old_run = fixture.run(&old);
     let quote = fixture.prepare_build().await;
     fixture.native_build(&quote).await;
-    fixture.build_terminal(&quote).await;
+    fixture.build_ready(&quote).await;
     let barrier = Arc::new(Pause::default());
     *fixture.router.0.after_listener.lock().unwrap() = Some(barrier.clone());
     let task_fixture = fixture.clone();
@@ -508,7 +503,7 @@ async fn finish_refuses_a_changed_player_without_stopping_its_replacement() {
     fixture.build_tool("echo '<p>built game</p>' > dist/index.html");
     let quote = fixture.prepare_build().await;
     fixture.native_build(&quote).await;
-    fixture.build_terminal(&quote).await;
+    fixture.build_ready(&quote).await;
     old_run.stop().await;
     let replacement = fixture.start().await;
     let replacement = fixture.run(&replacement);
@@ -535,7 +530,7 @@ async fn dropped_finish_has_terminal_cleanup_and_preserves_the_previous_player()
     let old_run = fixture.run(&old);
     let quote = fixture.prepare_build().await;
     fixture.native_build(&quote).await;
-    fixture.build_terminal(&quote).await;
+    fixture.build_ready(&quote).await;
     let barrier = Arc::new(Pause::default());
     *fixture.router.0.after_listener.lock().unwrap() = Some(barrier.clone());
     let task_fixture = fixture.clone();
@@ -638,8 +633,7 @@ async fn native_build_installed_vite_fixture() {
     std::fs::write(fixture.root.join("main.ts"),"const value: number = 41; document.getElementById('app')!.textContent = `Built TypeScript ${value + 1}`;").unwrap();
     let quote = fixture.prepare_build().await;
     fixture.native_build(&quote).await;
-    let terminal = fixture.build_terminal(&quote).await;
-    assert_eq!(terminal["build"]["state"], "ready", "{terminal}");
+    fixture.build_ready(&quote).await;
     let published = fixture
         .call(
             &fixture.owner,
