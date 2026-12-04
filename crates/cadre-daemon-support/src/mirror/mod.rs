@@ -2315,8 +2315,10 @@ fn stale(freshness: Option<Duration>, modified_ms: i64, now: i64) -> bool {
 /// The summary's `modifiedAt` is compared for equality against timestamps the TypeScript
 /// produced, so the format is part of the contract rather than a rendering choice.
 fn iso_8601(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .unwrap_or_else(|| chrono::DateTime::from_timestamp_nanos(0))
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string()
+    // Keep the old mirror fallback at Chrono's date limits, even with time's wider range.
+    let at = time::UtcDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .ok()
+        .filter(|at| (-262_143..=262_142).contains(&at.year()))
+        .unwrap_or(time::UtcDateTime::UNIX_EPOCH);
+    crate::timestamps::format_utc_millis(at)
 }
