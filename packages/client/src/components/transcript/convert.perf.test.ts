@@ -71,22 +71,23 @@ describe("convert cost", () => {
     const small = transcript(250);
     const large = transcript(2000);
     // Each sample repeats the conversion so that even the small one is several milliseconds: a
-    // single ~1ms sample is at the mercy of one preemption, and of timer resolution.
+    // single ~1ms sample is sensitive to CPU timer resolution.
     const REPS = 8;
+    // Count CPU work without charging time spent off-core. Before Node 22.19 the Vitest fork
+    // measures its own process, which only runs this test file.
+    const cpuUsage = process.threadCpuUsage ?? process.cpuUsage;
     const timeOf = (events: SessionEventMsg[]): number => {
-      const started = performance.now();
+      const started = cpuUsage();
       for (let rep = 0; rep < REPS; rep += 1) eventsToMessages(events, "s-1");
-      return performance.now() - started;
+      const { user, system } = cpuUsage(started);
+      return (user + system) / 1000;
     };
     // Warm, so the first run's JIT does not read as the small case being slow.
     timeOf(small);
     timeOf(large);
 
-    // **Interleaved rounds, fastest per size.** Scheduling noise only ever adds time, so the
-    // minimum estimates the real cost; alternating the sizes means a burst of contention on the
-    // shared self-hosted Mac lands on both rather than on one size's whole block. That burst is how
-    // a one-shot version of this failed there (1.0ms vs 22.4ms, #754's first macOS nightly) with no
-    // change to `convert`. A genuinely quadratic pass is slow in every round, so it still fails.
+    // Interleave the sizes and take the fastest sample per size to reduce the effect of garbage
+    // collection and JIT changes between rounds. A quadratic pass does its extra work every time.
     let smallMs = Number.POSITIVE_INFINITY;
     let largeMs = Number.POSITIVE_INFINITY;
     for (let round = 0; round < 7; round += 1) {
@@ -94,7 +95,7 @@ describe("convert cost", () => {
       largeMs = Math.min(largeMs, timeOf(large));
     }
     const ratio = largeMs / smallMs;
-    expect(ratio, `250 turns ${smallMs.toFixed(1)}ms vs 2000 turns ${largeMs.toFixed(1)}ms (x${REPS})`)
+    expect(ratio, `250 turns ${smallMs.toFixed(1)} CPU ms vs 2000 turns ${largeMs.toFixed(1)} CPU ms (x${REPS})`)
       .toBeLessThan(24);
   });
 });
