@@ -163,9 +163,66 @@ func newConn(id string, socket *websocket.Conn, hub *Hub) *Conn {
 	return conn
 }
 
+// writeDeadlineCtx is a single-goroutine reusable timeout context for Conn.writeLoop.
+// While healthy writes complete before WriteTimeout, the single time.Timer is simply Reset/Stopped
+// with zero per-message timerCtx or channel allocations. Once the timer fires on a stalled write,
+// write() aborts the connection and writeLoop exits immediately, so `done` is never reused after close.
+type writeDeadlineCtx struct {
+	mu       sync.Mutex
+	deadline time.Time
+	done     chan struct{}
+	expired  atomic.Bool
+	timer    *time.Timer
+}
+
+func newWriteDeadlineCtx() *writeDeadlineCtx {
+	ctx := &writeDeadlineCtx{done: make(chan struct{})}
+	ctx.timer = time.AfterFunc(time.Hour, func() {
+		ctx.mu.Lock()
+		if !ctx.expired.Swap(true) {
+			close(ctx.done)
+		}
+		ctx.mu.Unlock()
+	})
+	ctx.timer.Stop()
+	return ctx
+}
+
+func (w *writeDeadlineCtx) arm(timeout time.Duration) {
+	w.mu.Lock()
+	w.deadline = time.Now().Add(timeout)
+	w.timer.Reset(timeout)
+	w.mu.Unlock()
+}
+
+func (w *writeDeadlineCtx) disarm() bool {
+	stopped := w.timer.Stop()
+	return stopped && !w.expired.Load()
+}
+
+func (w *writeDeadlineCtx) Deadline() (time.Time, bool) {
+	w.mu.Lock()
+	d := w.deadline
+	w.mu.Unlock()
+	return d, true
+}
+
+func (w *writeDeadlineCtx) Done() <-chan struct{} { return w.done }
+
+func (w *writeDeadlineCtx) Err() error {
+	if w.expired.Load() {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func (w *writeDeadlineCtx) Value(any) any { return nil }
+
 // writeLoop is the only writer.
 func (c *Conn) writeLoop() {
 	defer close(c.writerDone)
+	wctx := newWriteDeadlineCtx()
+	defer func() { wctx.timer.Stop() }()
 	for {
 		select {
 		case <-c.done:
@@ -174,7 +231,7 @@ func (c *Conn) writeLoop() {
 			for {
 				select {
 				case payload := <-c.out:
-					if !c.write(payload) {
+					if !c.write(&wctx, payload) {
 						return
 					}
 				default:
@@ -182,7 +239,7 @@ func (c *Conn) writeLoop() {
 				}
 			}
 		case payload := <-c.out:
-			if !c.write(payload) {
+			if !c.write(&wctx, payload) {
 				return
 			}
 		}
@@ -196,10 +253,12 @@ func (c *Conn) writeLoop() {
 // expiry -- so the read loop *would* unblock -- but relying on that would make this file's
 // correctness a property of the library's error handling. Closing `done` explicitly also stops
 // further sends queueing into a connection nothing will drain.
-func (c *Conn) write(payload []byte) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), WriteTimeout)
-	defer cancel()
-	if err := c.ws.Write(ctx, websocket.MessageText, payload); err != nil {
+func (c *Conn) write(wctx **writeDeadlineCtx, payload []byte) bool {
+	ctx := *wctx
+	ctx.arm(WriteTimeout)
+	err := c.ws.Write(ctx, websocket.MessageText, payload)
+	reusable := ctx.disarm()
+	if err != nil {
 		c.abortWith("write failed")
 		return false
 	}
@@ -207,6 +266,11 @@ func (c *Conn) write(payload []byte) bool {
 	c.bytesOut.Add(int64(len(payload)))
 	metricFrames.Inc("out")
 	metricBytes.Add(float64(len(payload)), "out")
+	// If the goroutine was descheduled after ws.Write succeeded long enough for the timer to fire,
+	// swap in a fresh writeDeadlineCtx instead of aborting a healthy connection.
+	if !reusable {
+		*wctx = newWriteDeadlineCtx()
+	}
 	return true
 }
 

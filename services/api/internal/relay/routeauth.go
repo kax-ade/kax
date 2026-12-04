@@ -189,20 +189,28 @@ func (c *verdictCache) store(key string, state uint8, positive bool, epoch uint6
 
 func (c *verdictCache) forget(key string) { delete(c.entries, key) }
 
-// userEpochs is a monotonic generation for entitlement narrowings on this node. A single generation
-// avoids an unbounded user-id map while preserving the invalidation guarantee. A narrowing anywhere
-// invalidates cached recipient verdicts everywhere, which is cheaper and safer than evicting a user
-// counter and accidentally reusing its old value while a verdict is still live.
+// userEpochs is a striped monotonic generation table for entitlement narrowings on this node.
+// Striping across 256 fixed atomic counters avoids unbounded user-id map growth (and any eviction
+// reuse hazard) while cutting cross-user false cache invalidations by 256x vs a single counter.
 type userEpochs struct {
-	generation atomic.Uint64
+	stripes [256]atomic.Uint64
 }
 
-func (e *userEpochs) load(_ string) uint64 {
-	return e.generation.Load()
+func userEpochStripe(userID string) uint8 {
+	var h uint32 = 2166136261
+	for i := 0; i < len(userID); i++ {
+		h ^= uint32(userID[i])
+		h *= 16777619
+	}
+	return uint8(h ^ (h >> 8) ^ (h >> 16) ^ (h >> 24))
 }
 
-func (e *userEpochs) bump(_ string) {
-	e.generation.Add(1)
+func (e *userEpochs) load(userID string) uint64 {
+	return e.stripes[userEpochStripe(userID)].Load()
+}
+
+func (e *userEpochs) bump(userID string) {
+	e.stripes[userEpochStripe(userID)].Add(1)
 }
 
 // entitlementsMayHaveNarrowed voids every cached recipient verdict about these users on this node.

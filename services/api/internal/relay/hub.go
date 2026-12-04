@@ -3,6 +3,7 @@ package relay
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Hub is the room registry and the fan-out. One per process.
@@ -29,12 +30,12 @@ import (
 // which is the shape §8.2 asked for, arrived at by not having the wide room in the first
 // place.
 type Hub struct {
-	mu    sync.Mutex
+	mu    sync.RWMutex
 	rooms map[string]map[*Conn]struct{}
-	// tickets is a sequence handed out under mu. An attachment join takes one *before* its
-	// authorizing read and a re-check takes one before its own, so the two can be ordered by when
-	// their verdicts were formed rather than by when they were applied. See leaveAttachment.
-	tickets uint64
+	// tickets is a monotonic sequence handed out lock-free. An attachment join takes one *before*
+	// its authorizing read and a re-check takes one before its own, so the two can be ordered by
+	// when their verdicts were formed rather than by when they were applied. See leaveAttachment.
+	tickets atomic.Uint64
 }
 
 // attachment is one `session:` or `machine:` room a connection holds: the machine the join was
@@ -46,10 +47,7 @@ type attachment struct {
 
 // ticket hands out the next number in the hub's sequence.
 func (h *Hub) ticket() uint64 {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.tickets++
-	return h.tickets
+	return h.tickets.Add(1)
 }
 
 func NewHub() *Hub { return &Hub{rooms: make(map[string]map[*Conn]struct{})} }
@@ -113,8 +111,8 @@ func (h *Hub) joinAttachment(conn *Conn, room, machineID string, ticket uint64) 
 // attachedTo reports the machine a held attachment room was authorized against, or false when
 // the connection does not hold it. The forwarding path's authorization check for a client frame.
 func (h *Hub) attachedTo(conn *Conn, room string) (string, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	if _, ok := conn.rooms[room]; !ok {
 		return "", false
 	}
@@ -125,8 +123,8 @@ func (h *Hub) attachedTo(conn *Conn, room string) (string, bool) {
 // attachmentsOf snapshots a connection's attachment rooms. A copy, for membersIn's reason: the
 // caller reads the store with the lock released.
 func (h *Hub) attachmentsOf(conn *Conn) map[string]attachment {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	if len(conn.attachments) == 0 {
 		return nil
 	}
@@ -168,14 +166,21 @@ func (h *Hub) emitScoped(payload []byte, room, machineID string) int {
 	if payload == nil {
 		return 0
 	}
-	h.mu.Lock()
-	targets := make([]*Conn, 0, len(h.rooms[room]))
-	for conn := range h.rooms[room] {
+	var stack [8]*Conn
+	var targets []*Conn
+	h.mu.RLock()
+	members := h.rooms[room]
+	if len(members) <= len(stack) {
+		targets = stack[:0]
+	} else {
+		targets = make([]*Conn, 0, len(members))
+	}
+	for conn := range members {
 		if held, ok := conn.attachments[room]; ok && held.machineID == machineID {
 			targets = append(targets, conn)
 		}
 	}
-	h.mu.Unlock()
+	h.mu.RUnlock()
 	for _, conn := range targets {
 		conn.send(payload)
 	}
@@ -247,8 +252,8 @@ func (h *Hub) removeAndReport(conn *Conn, prefix string) []string {
 // forwarding path: a `frame` is forwarded **only if** its sender is in the room its scope
 // names.
 func (h *Hub) in(conn *Conn, room string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	_, ok := conn.rooms[room]
 	return ok
 }
@@ -276,14 +281,33 @@ func (h *Hub) emit(payload []byte, rooms ...string) int {
 	if payload == nil || len(rooms) == 0 {
 		return 0
 	}
-	h.mu.Lock()
+	if len(rooms) == 1 {
+		var stack [8]*Conn
+		var targets []*Conn
+		h.mu.RLock()
+		members := h.rooms[rooms[0]]
+		if len(members) <= len(stack) {
+			targets = stack[:0]
+		} else {
+			targets = make([]*Conn, 0, len(members))
+		}
+		for conn := range members {
+			targets = append(targets, conn)
+		}
+		h.mu.RUnlock()
+		for _, conn := range targets {
+			conn.send(payload)
+		}
+		return len(targets)
+	}
+	h.mu.RLock()
 	targets := make(map[*Conn]struct{})
 	for _, room := range rooms {
 		for conn := range h.rooms[room] {
 			targets[conn] = struct{}{}
 		}
 	}
-	h.mu.Unlock()
+	h.mu.RUnlock()
 
 	for conn := range targets {
 		conn.send(payload)
@@ -303,8 +327,8 @@ func (h *Hub) emit(payload []byte, rooms ...string) int {
 // afterwards authenticated against a floor that already includes the bump -- so it was admitted
 // on a token this revocation does not reach.
 func (h *Hub) membersIn(room string) []*Conn {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	members := h.rooms[room]
 	if len(members) == 0 {
 		return nil
@@ -318,8 +342,8 @@ func (h *Hub) membersIn(room string) []*Conn {
 
 // membersOf is a test seam and a diagnostic: how many connections hold a room.
 func (h *Hub) membersOf(room string) int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	return len(h.rooms[room])
 }
 
@@ -337,8 +361,8 @@ func (h *Hub) membersOf(room string) int {
 // down anyway, and one that arrives afterwards derived its rooms from a read *newer* than this
 // sweep's.
 func (h *Hub) connectionsByUser() map[string][]*Conn {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	h.mu.RLock()
+	defer h.mu.RUnlock()
 	byUser := make(map[string][]*Conn)
 	for room, members := range h.rooms {
 		userID, ok := strings.CutPrefix(room, userRoomPrefix)
