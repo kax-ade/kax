@@ -41,6 +41,9 @@
 
 use std::path::{Path, PathBuf};
 
+use cadre_daemon_support::timestamps::format_utc_millis;
+use time::UtcDateTime;
+
 use crate::errors::DaemonErrorKind;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -95,7 +98,7 @@ pub fn write_daemon_error_file(
     log_tail: Vec<String>,
 ) -> std::io::Result<DaemonErrorFile> {
     let record = DaemonErrorFile {
-        at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        at: format_utc_millis(UtcDateTime::now()),
         exit_code: i64::from(kind.exit_code()),
         kind: kind.as_str().to_string(),
         message: message.to_string(),
@@ -188,6 +191,9 @@ mod tests {
         assert!(raw.contains("\"exitCode\""), "{raw}");
         assert!(raw.contains("\"logTail\""), "{raw}");
         assert!(raw.contains("\"kind\": \"crash-on-start\""), "{raw}");
+        assert_eq!(written.at.len(), 24, "{}", written.at);
+        assert!(written.at.ends_with('Z'), "{}", written.at);
+        assert!(cadre_daemon_support::timestamps::parse_rfc3339(&written.at).is_some());
         assert_eq!(read_daemon_error_file(&dir), Some(written));
     }
 

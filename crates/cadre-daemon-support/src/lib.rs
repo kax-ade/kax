@@ -54,7 +54,7 @@ pub mod owner_only;
 pub mod power;
 pub mod projects;
 pub mod session_meta;
-mod timestamps;
+pub mod timestamps;
 pub mod timing;
 pub mod turn_attribution;
 
