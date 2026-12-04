@@ -57,9 +57,9 @@ cadre-webrtc = { path = "../cadre-webrtc" }
 async-trait = { workspace = true }
 # Reading a relay JWT's `iat`/`exp` (unverified) to schedule its replacement. See `rest.rs`.
 base64 = { workspace = true }
-chrono = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+time = { workspace = true, features = ["formatting", "macros"] }
 uuid = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
