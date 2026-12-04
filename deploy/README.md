@@ -611,7 +611,7 @@ What is verified, and what is not:
       caddy (through the PROXY protocol wrapper) and answers, and SNI `turn.drill.localhost`
       completes a TLS handshake that verifies against caddy's root for that name without
       reaching caddy - which only coturn, holding the installed certificate, can do. Green in
-      run [36069302844](https://github.com/AlayaGear/gear-cadre/actions/runs/36069302844),
+      run [36069302844](https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36069302844),
       2026-09-24.
 - [ ] A TURN allocation over TLS from a network that really blocks UDP. Nothing here has
       one; the drill proves the path, not a corporate firewall.
@@ -1525,14 +1525,14 @@ Two things it cannot check for you:
 > the second with the plugin-version and second-restore assertions added after the first. It covers the writer shutdown, the dump, the restore, the point-in-time
 > assertion and the checksum refusal. It did **not** cover the object store, because the
 > object-store image the compose file then pinned could no longer be pulled - see
-> [issue #782](https://github.com/AlayaGear/gear-cadre/issues/782). No drill has covered an
+> [issue #782](https://github.com/DASHUIBOJI/gear-cadre/issues/782). No drill has covered an
 > object store since **2026-08-14**, which ran the TypeScript relay image this stack no longer
 > builds and the store #997 replaced. **Garage (#997) has not been through the drill yet**: its backup and restore paths are
 > covered by `backup.test.sh` and `restore.test.sh` (stubbed Docker), and `services-image.yml`
 > boots and provisions it for real, but no drill run has tarred and restored its volumes.
 
-[36047613222]: https://github.com/AlayaGear/gear-cadre/actions/runs/36047613222
-[36053610948]: https://github.com/AlayaGear/gear-cadre/actions/runs/36053610948
+[36047613222]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36047613222
+[36053610948]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36053610948
 
 **The whole stack and the off-host round trip, 2026-09-24 (#748).** Runs [36057319621] on
 `desktopshanda-runner-03` and [36060213302] on `desktopshanda-runner-02` brought up every
@@ -1542,8 +1542,8 @@ credential. `backup-offsite.sh` shipped an encrypted `<stamp>.tar.enc` (81,952 b
 drill's S3 endpoint, `backup-fetch.sh` brought it back, and both restores - of the fetched copy -
 ended at `1:before-the-backup`.
 
-[36057319621]: https://github.com/AlayaGear/gear-cadre/actions/runs/36057319621
-[36060213302]: https://github.com/AlayaGear/gear-cadre/actions/runs/36060213302
+[36057319621]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36057319621
+[36060213302]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36060213302
 
 What the two 2026-09-24 runs proved, from their logs:
 
