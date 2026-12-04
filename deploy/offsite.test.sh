@@ -89,6 +89,49 @@ check "fetch picks the newest real backup, not debris or an older one" '[ "$fetc
 listing="$(run_offsite "$here/backup-fetch.sh" --list 2>/dev/null)"
 check "--list shows backups only" '[ "$(printf "%s\n" "$listing" | wc -l | tr -d " ")" = 2 ]'
 
+# --- an unavailable destination is different from an empty inventory -----------------------
+mkdir "$work/empty-remote"
+out="$(CADRE_OFFSITE_TARGET="rsync:$work/empty-remote" CADRE_ENV_FILE="$work/env" "$here/backup-fetch.sh" --list 2>&1)"
+check "an empty destination lists successfully with no rows" '[ $? -eq 0 ] && [ -z "$out" ]'
+out="$(CADRE_OFFSITE_TARGET="rsync:$work/missing-remote" CADRE_ENV_FILE="$work/env" "$here/backup-fetch.sh" --list 2>&1)"
+check "--list fails when it cannot read the destination" '[ $? -ne 0 ] && [[ "$out" == *"could not list offsite backups"* ]]'
+out="$(CADRE_OFFSITE_TARGET="rsync:$work/missing-remote" CADRE_ENV_FILE="$work/env" "$here/backup-fetch.sh" 2>&1)"
+check "newest fetch reports a failed listing as such" '[ $? -ne 0 ] && [[ "$out" == *"could not list offsite backups"* ]]'
+
+# The Docker shim exercises the exact AWS CLI request without contacting a bucket.
+mkdir -p "$work/bin"
+cat > "$work/bin/docker" <<'SHIM'
+#!/usr/bin/env bash
+while [ "$#" -gt 0 ] && [ "$1" != s3api ]; do shift; done
+if [ "$*" != 's3api list-objects-v2 --bucket backup-bucket --prefix some path/ --delimiter / --query Contents[].[Size, Key] --output text' ]; then
+  printf '%s\n' 'unexpected AWS CLI arguments' >&2
+  exit 1
+fi
+case "$OFFSITE_TEST_S3" in
+  empty) printf '%s\n' None ;;
+  populated)
+    printf '4096\tsome path/20260925T031500Z.tar.enc\n'
+    printf '12\tsome path/.incoming-20991231T000000Z.tar\n'
+    ;;
+  failed)
+    printf '4096\tsome path/20260925T031500Z.tar.enc\n'
+    printf '%s\n' 'listing failed on a later page' >&2
+    exit 1
+    ;;
+esac
+SHIM
+chmod +x "$work/bin/docker"
+list_s3() {
+  PATH="$work/bin:$PATH" OFFSITE_TEST_S3="$1" CADRE_OFFSITE_TARGET='s3://backup-bucket/some path/' \
+    CADRE_ENV_FILE="$work/env" "$here/backup-fetch.sh" --list
+}
+out="$(list_s3 empty 2>&1)"
+check "an empty S3 prefix lists successfully with no rows" '[ $? -eq 0 ] && [ -z "$out" ]'
+out="$(list_s3 populated 2>&1)"
+check "S3 listing removes the destination prefix and filters partial uploads" '[ $? -eq 0 ] && [ "$out" = "4096 20260925T031500Z.tar.enc" ]'
+out="$(list_s3 failed 2> "$work/list-error")"
+check "a failed S3 listing emits no partial inventory" '[ $? -ne 0 ] && [ -z "$out" ] && grep -q "could not list offsite backups" "$work/list-error"'
+
 # --- encrypted round trip ------------------------------------------------------------------
 rm -rf "$remote" && mkdir -p "$remote"
 out="$(CADRE_OFFSITE_PASSPHRASE_FILE="$work/passphrase" run_offsite "$here/backup-offsite.sh" --upload-only "$backups/$stamp" 2>&1)"
