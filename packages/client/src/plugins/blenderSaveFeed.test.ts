@@ -34,3 +34,15 @@ it('cancels a late response without fetching another page',async()=>{
  abort.abort();finish(ok({generation:digest,offset:0,rows:[row(1)],next:1,total:2,older:0}));
  await expect(pending).rejects.toThrow('original');expect(call).toHaveBeenCalledTimes(1);
 });
+it('does not retry permanent local-Mac or owner refusals',async()=>{
+ for(const reply of [
+  {ok:false,error:{code:'LOCAL_MAC_REQUIRED',message:'Fixed Blender tools currently require a local Mac connection'}},
+  {ok:false,error:{code:'SCENE_ASSET',message:'Fixed Blender tools currently require a local Mac connection'}},
+  {ok:false,error:{code:'SCENE_ASSET',message:'Fixed Blender tools currently require macOS.'}},
+  {ok:false,error:{code:'OWNER_REQUIRED',message:'Blender tools require the local workspace owner'}},
+ ]){
+  const call=vi.fn(async()=>reply);
+  await expect(readBlenderSaveFeed({call},identity,new AbortController().signal)).rejects.toThrow(reply.error.message);
+  expect(call).toHaveBeenCalledTimes(1);
+ }
+});
