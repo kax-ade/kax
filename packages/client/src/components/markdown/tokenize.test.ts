@@ -90,13 +90,17 @@ describe("a language that registers after the services are ready", () => {
     let ids: string[] = [];
     return {
       service: {
-        getLanguageIdByLanguageName: (name) => (ids.includes(name.toLowerCase()) ? name.toLowerCase() : null),
+        getLanguageIdByLanguageName: (name) => {
+          const id = name.toLowerCase() === "ts" ? "typescript" : name.toLowerCase();
+          return ids.includes(id) ? id : null;
+        },
         isRegisteredLanguageId: (id) => ids.includes(id),
         onDidChange: (listener: () => void) => {
           listeners.add(listener);
           return { dispose: () => listeners.delete(listener) };
         },
       } satisfies LanguageServiceLike,
+      listenerCount: () => listeners.size,
       register(...added: string[]) {
         ids = [...ids, ...added];
         for (const listener of [...listeners]) listener();
@@ -131,14 +135,54 @@ describe("a language that registers after the services are ready", () => {
     await expect(answer).resolves.toBe("typescript");
   });
 
-  it("gives up once the registry goes quiet, so an unknown language does not wait forever", async () => {
+  it("finds TypeScript on first paint after an unrelated registration and a quiet period", async () => {
     vi.useFakeTimers();
-    const { service, register } = lateService();
+    const { service, register, listenerCount } = lateService();
+    const answer = resolveFenceLanguage(service, "ts");
+    const sameLanguage = resolveFenceLanguage(service, "ts title=example");
+    expect(listenerCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    register("json");
+    await vi.advanceTimersByTimeAsync(2_000);
+    register("typescript");
+
+    await expect(answer).resolves.toBe("typescript");
+    await expect(sameLanguage).resolves.toBe("typescript");
+    expect(listenerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps watching for a different pending language after the first one registers", async () => {
+    vi.useFakeTimers();
+    const { service, register, listenerCount } = lateService();
+    const typescript = resolveFenceLanguage(service, "ts");
+    const powershell = resolveFenceLanguage(service, "ps1");
+
+    register("typescript");
+    await expect(typescript).resolves.toBe("typescript");
+    expect(listenerCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+
+    register("shellscript");
+    await expect(powershell).resolves.toBe("shellscript");
+    expect(listenerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("cleans up an unknown language at the cap after the registry goes quiet", async () => {
+    vi.useFakeTimers();
+    const { service, register, listenerCount } = lateService();
     const answer = resolveFenceLanguage(service, "klingon");
 
     register("typescript", "python");
-    await vi.advanceTimersByTimeAsync(300);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(listenerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
     await expect(answer).resolves.toBeNull();
+    await expect(resolveFenceLanguage(service, "unknown")).resolves.toBeNull();
+    expect(listenerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("gives up on the hard cap when the registry never stops changing", async () => {
@@ -160,6 +204,14 @@ describe("a language that registers after the services are ready", () => {
     register("typescript");
     // No timer advance: a fence rendered long after boot must not pay the settle delay.
     await expect(resolveFenceLanguage(service, "typescript")).resolves.toBe("typescript");
+  });
+
+  it("does not subscribe when a fence has no language tag", async () => {
+    vi.useFakeTimers();
+    const { service, listenerCount } = lateService();
+    await expect(resolveFenceLanguage(service, "   ")).resolves.toBeNull();
+    expect(listenerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

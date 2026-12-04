@@ -75,9 +75,16 @@ export function isTokenizerOutput(html: string): boolean {
  * loads is the tokenizer's problem and the e2e colour assertion's.
  */
 export function fenceLanguageId(languageService: LanguageServiceLike, info: string): string | null {
-  // ```ts title="x" - the info string is space-delimited and only the first word names a language.
-  const name = info.trim().split(/\s+/)[0] ?? "";
-  if (!name) return null;
+  const name = fenceLanguageName(info);
+  return name ? registeredFenceLanguage(languageService, name) : null;
+}
+
+function fenceLanguageName(info: string): string {
+  // ```ts title="x" - only the first word names a language.
+  return info.trim().split(/\s+/, 1)[0] ?? "";
+}
+
+function registeredFenceLanguage(languageService: LanguageServiceLike, name: string): string | null {
   const languageId = languageService.getLanguageIdByLanguageName(name);
   if (languageId) return languageId;
   if (languageService.isRegisteredLanguageId(name)) return name;
@@ -100,67 +107,74 @@ const SHELLSCRIPT_COMPAT_ALIASES: Record<string, string> = {
   ps1: "shellscript",
 };
 
-/**
- * Wait until the language registry stops growing.
- *
- * **Measured, not assumed, and this is the one that bit.** `getService(ILanguageService)` resolves
- * as soon as the *services* are ready, which is well before the built-in grammar extensions have
- * contributed their languages: at that moment `getLanguageIdByLanguageName("ts")` answers `null`
- * and `isRegisteredLanguageId("typescript")` answers `false`, so every fence on the first paint
- * resolved to "no language" and rendered grey. Three seconds later the same two calls answer
- * `"typescript"` and `true`.
- *
- * So a failed lookup waits for `onDidChange` to go quiet rather than concluding the language does
- * not exist. Bounded twice over - a quiet period and a hard cap - because an unknown language
- * (```klingon) never registers and must not leave a fence waiting forever.
- *
- * **The quiet period only starts once something has happened.** Arming it up front would mean
- * "quiet since I started asking", which on the measured timeline (registration begins seconds
- * after the services resolve) elapses before the first language ever arrives - and the answer is
- * cached, so the fence stays grey for the life of the page. Until the first `onDidChange`, only
- * the hard cap applies.
- */
-const QUIET_MS = 250;
-const SETTLE_CAP_MS = 15_000;
+const LANGUAGE_WAIT_MS = 15_000;
 
-/** Per service, not per module: two services have two registries and one answer would be wrong. */
-const settling = new WeakMap<LanguageServiceLike, Promise<void>>();
+interface LanguageLookup {
+  answer: Promise<string | null>;
+  finish(id: string | null): void;
+}
 
-function whenLanguagesSettle(service: LanguageServiceLike): Promise<void> {
-  const existing = settling.get(service);
-  if (existing) return existing;
-  const settled = new Promise<void>((resolve) => {
-    let quiet: ReturnType<typeof setTimeout> | undefined;
-    const finish = () => {
-      if (quiet !== undefined) clearTimeout(quiet);
-      clearTimeout(cap);
-      listener.dispose();
-      resolve();
+interface LanguageRegistration {
+  deadline: number;
+  lookups?: Map<string, LanguageLookup>;
+}
+
+const languageRegistration = new WeakMap<LanguageServiceLike, LanguageRegistration>();
+
+function waitForFenceLanguage(service: LanguageServiceLike, name: string): Promise<string | null> {
+  let registration = languageRegistration.get(service);
+  if (!registration) {
+    registration = { deadline: Date.now() + LANGUAGE_WAIT_MS };
+    languageRegistration.set(service, registration);
+  }
+  const remaining = registration.deadline - Date.now();
+  if (remaining <= 0) return Promise.resolve(null);
+
+  if (!registration.lookups) {
+    const active = registration;
+    const lookups = new Map<string, LanguageLookup>();
+    const close = () => {
+      clearTimeout(timeout);
+      subscription.dispose();
+      active.lookups = undefined;
     };
-    // Armed by a registration, never by merely having started to wait. See the note above.
-    const restart = () => {
-      if (quiet !== undefined) clearTimeout(quiet);
-      quiet = setTimeout(finish, QUIET_MS);
-    };
-    const listener = service.onDidChange(restart);
-    const cap = setTimeout(finish, SETTLE_CAP_MS);
-  });
-  settling.set(service, settled);
-  return settled;
+    const subscription = service.onDidChange(() => {
+      if (active.lookups !== lookups) return;
+      for (const [requested, lookup] of lookups) {
+        const id = registeredFenceLanguage(service, requested);
+        if (!id) continue;
+        lookups.delete(requested);
+        lookup.finish(id);
+      }
+      if (!lookups.size) close();
+    });
+    const timeout = setTimeout(() => {
+      close();
+      for (const [requested, lookup] of lookups) {
+        lookup.finish(registeredFenceLanguage(service, requested));
+      }
+    }, remaining);
+    registration.lookups = lookups;
+  }
+  const { lookups } = registration;
+  const existing = lookups.get(name);
+  if (existing) return existing.answer;
+
+  let resolveAnswer!: (id: string | null) => void;
+  const answer = new Promise<string | null>((resolve) => { resolveAnswer = resolve; });
+  lookups.set(name, { answer, finish: resolveAnswer });
+  return answer;
 }
 
 /**
- * The language a fence names, waiting out the registration race above before answering `null`.
- *
- * Exported so the race has a test that does not need a workbench: `tokenizeFence` cannot be
- * exercised in jsdom at all, and this is the part of it that was wrong.
+ * Services can become ready before the built-in grammar extensions add their languages.
+ * An unrelated registration says nothing about the requested language, so keep watching
+ * for that language until it appears or the bounded wait expires.
  */
 export async function resolveFenceLanguage(service: LanguageServiceLike, info: string): Promise<string | null> {
-  const immediate = fenceLanguageId(service, info);
-  if (immediate) return immediate;
-  // Not "this language does not exist" - very possibly "the extensions have not landed yet".
-  await whenLanguagesSettle(service);
-  return fenceLanguageId(service, info);
+  const name = fenceLanguageName(info);
+  if (!name) return null;
+  return registeredFenceLanguage(service, name) ?? waitForFenceLanguage(service, name);
 }
 
 interface Tokenizer {
@@ -169,7 +183,7 @@ interface Tokenizer {
 }
 
 /**
- * Resolved once per page, and `null` forever if it cannot be.
+ * Shared by fences once available. A later fence can retry a failed startup.
  *
  * Both imports are dynamic for the reason every VS Code import in this package is: those modules
  * reach CSS that only Vite's `?inline` plugin can load, so a static import would break every jsdom
@@ -182,10 +196,15 @@ let tokenizer: Promise<Tokenizer | null> | undefined;
 async function loadTokenizer(): Promise<Tokenizer | null> {
   if (!isWorkbenchStarted()) return null;
   try {
-    const [{ getService, ILanguageService }, { tokenizeToString }] = await Promise.all([
+    const [{ getService, ILanguageService }, { tokenizeToString }, { applyWorkbenchTheme }] = await Promise.all([
       import("@codingame/monaco-vscode-api"),
       import("@codingame/monaco-vscode-api/vscode/vs/editor/common/languages/textToHtmlTokenizer"),
+      import("../../workbench/theme.js"),
     ]);
+    // The first tokens depend on the active theme's scopes. VS Code's default theme can
+    // produce only mtk1 spans while the workbench is still applying CADRE's token colors.
+    const mode = document.documentElement.dataset.mode === "dark" ? "dark" : "light";
+    if (!(await applyWorkbenchTheme(mode))) return null;
     const languageService = (await getService(ILanguageService)) as unknown as LanguageServiceLike;
     return { languageService, tokenizeToString };
   } catch (err) {
@@ -212,9 +231,13 @@ const tokenCache = new Map<string, string>();
  * exactly as it did before this file existed.
  */
 export async function tokenizeFence(code: string, info: string): Promise<string | null> {
-  tokenizer ??= loadTokenizer();
-  const loaded = await tokenizer;
-  if (!loaded) return null;
+  if (!info.trim()) return null;
+  const pending = tokenizer ??= loadTokenizer();
+  const loaded = await pending;
+  if (!loaded) {
+    if (tokenizer === pending) tokenizer = undefined;
+    return null;
+  }
   const languageId = await resolveFenceLanguage(loaded.languageService, info);
   // An unknown language is *not* worth tokenizing: `tokenizeToString(…, null)` returns the source
   // in one `mtk1` span, which is what the plain `<code>` already renders, minus a DOM round trip.
