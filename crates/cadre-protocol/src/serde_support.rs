@@ -209,6 +209,602 @@ impl AsRef<str> for UnknownMember {
     }
 }
 
+/// Extract a top-level string `"sessionId"` field from a serializable protocol message without
+/// allocating a `serde_json::Value` tree.
+///
+/// Designed for CADRE's generated untagged protocol unions (`DaemonEvent`, `ClientCommand`) and
+/// flat structs/maps without duplicate `"sessionId"` keys. Short-circuits as soon as `"sessionId"`
+/// is observed so large payload fields are never traversed, and ignores externally tagged enum
+/// variants whose inner fields are nested rather than top-level.
+#[must_use]
+pub fn extract_top_level_session_id<T: serde::Serialize + ?Sized>(value: &T) -> Option<String> {
+    match value.serialize(TopLevelSessionIdSerializer) {
+        Ok(()) => None,
+        Err(ExtractStop::Found(id)) => Some(id),
+        Err(ExtractStop::MatchedKey | ExtractStop::Other) => None,
+    }
+}
+
+#[derive(Debug)]
+enum ExtractStop {
+    Found(String),
+    MatchedKey,
+    Other,
+}
+
+impl std::fmt::Display for ExtractStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("session id extraction stopped")
+    }
+}
+
+impl std::error::Error for ExtractStop {}
+
+impl serde::ser::Error for ExtractStop {
+    fn custom<T: std::fmt::Display>(_msg: T) -> Self {
+        Self::Other
+    }
+}
+
+struct TopLevelSessionIdSerializer;
+
+impl serde::Serializer for TopLevelSessionIdSerializer {
+    type Ok = ();
+    type Error = ExtractStop;
+    type SerializeSeq = IgnoreCompound;
+    type SerializeTuple = IgnoreCompound;
+    type SerializeTupleStruct = IgnoreCompound;
+    type SerializeTupleVariant = IgnoreCompound;
+    type SerializeMap = TopLevelMap;
+    type SerializeStruct = TopLevelStruct;
+    type SerializeStructVariant = IgnoreCompound;
+
+    fn serialize_bool(self, _: bool) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_i8(self, _: i8) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_i16(self, _: i16) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_i32(self, _: i32) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_i64(self, _: i64) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_u8(self, _: u8) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_u16(self, _: u16) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_u32(self, _: u32) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_u64(self, _: u64) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_f32(self, _: f32) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_f64(self, _: f64) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_char(self, _: char) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_str(self, _: &str) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_bytes(self, _: &[u8]) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_none(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_some<T: serde::Serialize + ?Sized>(self, v: &T) -> Result<(), ExtractStop> {
+        v.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+    ) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: serde::Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        v: &T,
+    ) -> Result<(), ExtractStop> {
+        v.serialize(self)
+    }
+    fn serialize_newtype_variant<T: serde::Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_seq(self, _: Option<usize>) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_tuple(self, _: usize) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_map(self, _: Option<usize>) -> Result<TopLevelMap, ExtractStop> {
+        Ok(TopLevelMap { match_next: false })
+    }
+    fn serialize_struct(self, _: &'static str, _: usize) -> Result<TopLevelStruct, ExtractStop> {
+        Ok(TopLevelStruct)
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+}
+
+struct TopLevelStruct;
+
+impl serde::ser::SerializeStruct for TopLevelStruct {
+    type Ok = ();
+    type Error = ExtractStop;
+
+    fn serialize_field<T: serde::Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), ExtractStop> {
+        if key == "sessionId" {
+            value.serialize(CaptureStringSerializer)
+        } else {
+            Ok(())
+        }
+    }
+    fn end(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+}
+
+impl serde::ser::SerializeStructVariant for TopLevelStruct {
+    type Ok = ();
+    type Error = ExtractStop;
+
+    fn serialize_field<T: serde::Serialize + ?Sized>(
+        &mut self,
+        key: &'static str,
+        value: &T,
+    ) -> Result<(), ExtractStop> {
+        if key == "sessionId" {
+            value.serialize(CaptureStringSerializer)
+        } else {
+            Ok(())
+        }
+    }
+    fn end(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+}
+
+struct TopLevelMap {
+    match_next: bool,
+}
+
+impl serde::ser::SerializeMap for TopLevelMap {
+    type Ok = ();
+    type Error = ExtractStop;
+
+    fn serialize_key<T: serde::Serialize + ?Sized>(&mut self, key: &T) -> Result<(), ExtractStop> {
+        self.match_next = matches!(
+            key.serialize(IsSessionIdKeySerializer),
+            Err(ExtractStop::MatchedKey)
+        );
+        Ok(())
+    }
+
+    fn serialize_value<T: serde::Serialize + ?Sized>(
+        &mut self,
+        value: &T,
+    ) -> Result<(), ExtractStop> {
+        if self.match_next {
+            self.match_next = false;
+            value.serialize(CaptureStringSerializer)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn end(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+}
+
+struct IsSessionIdKeySerializer;
+
+impl serde::Serializer for IsSessionIdKeySerializer {
+    type Ok = ();
+    type Error = ExtractStop;
+    type SerializeSeq = IgnoreCompound;
+    type SerializeTuple = IgnoreCompound;
+    type SerializeTupleStruct = IgnoreCompound;
+    type SerializeTupleVariant = IgnoreCompound;
+    type SerializeMap = IgnoreCompound;
+    type SerializeStruct = IgnoreCompound;
+    type SerializeStructVariant = IgnoreCompound;
+
+    fn serialize_bool(self, _: bool) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_i8(self, _: i8) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_i16(self, _: i16) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_i32(self, _: i32) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_i64(self, _: i64) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_u8(self, _: u8) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_u16(self, _: u16) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_u32(self, _: u32) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_u64(self, _: u64) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_f32(self, _: f32) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_f64(self, _: f64) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_char(self, _: char) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_str(self, v: &str) -> Result<(), ExtractStop> {
+        if v == "sessionId" {
+            Err(ExtractStop::MatchedKey)
+        } else {
+            Ok(())
+        }
+    }
+    fn serialize_bytes(self, _: &[u8]) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_none(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_some<T: serde::Serialize + ?Sized>(self, v: &T) -> Result<(), ExtractStop> {
+        v.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+    ) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: serde::Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        v: &T,
+    ) -> Result<(), ExtractStop> {
+        v.serialize(self)
+    }
+    fn serialize_newtype_variant<T: serde::Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_seq(self, _: Option<usize>) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_tuple(self, _: usize) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_map(self, _: Option<usize>) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_struct(self, _: &'static str, _: usize) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+}
+
+struct CaptureStringSerializer;
+
+impl serde::Serializer for CaptureStringSerializer {
+    type Ok = ();
+    type Error = ExtractStop;
+    type SerializeSeq = IgnoreCompound;
+    type SerializeTuple = IgnoreCompound;
+    type SerializeTupleStruct = IgnoreCompound;
+    type SerializeTupleVariant = IgnoreCompound;
+    type SerializeMap = IgnoreCompound;
+    type SerializeStruct = IgnoreCompound;
+    type SerializeStructVariant = IgnoreCompound;
+
+    fn serialize_bool(self, _: bool) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_i8(self, _: i8) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_i16(self, _: i16) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_i32(self, _: i32) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_i64(self, _: i64) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_u8(self, _: u8) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_u16(self, _: u16) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_u32(self, _: u32) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_u64(self, _: u64) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_f32(self, _: f32) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_f64(self, _: f64) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_char(self, _: char) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_str(self, v: &str) -> Result<(), ExtractStop> {
+        Err(ExtractStop::Found(v.to_owned()))
+    }
+    fn serialize_bytes(self, _: &[u8]) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_none(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_some<T: serde::Serialize + ?Sized>(self, v: &T) -> Result<(), ExtractStop> {
+        v.serialize(self)
+    }
+    fn serialize_unit(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_unit_struct(self, _: &'static str) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_unit_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+    ) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_newtype_struct<T: serde::Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        v: &T,
+    ) -> Result<(), ExtractStop> {
+        v.serialize(self)
+    }
+    fn serialize_newtype_variant<T: serde::Serialize + ?Sized>(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: &T,
+    ) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_seq(self, _: Option<usize>) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_tuple(self, _: usize) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_tuple_struct(
+        self,
+        _: &'static str,
+        _: usize,
+    ) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_tuple_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_map(self, _: Option<usize>) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_struct(self, _: &'static str, _: usize) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+    fn serialize_struct_variant(
+        self,
+        _: &'static str,
+        _: u32,
+        _: &'static str,
+        _: usize,
+    ) -> Result<IgnoreCompound, ExtractStop> {
+        Ok(IgnoreCompound)
+    }
+}
+
+struct IgnoreCompound;
+
+impl serde::ser::SerializeSeq for IgnoreCompound {
+    type Ok = ();
+    type Error = ExtractStop;
+    fn serialize_element<T: serde::Serialize + ?Sized>(
+        &mut self,
+        _: &T,
+    ) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn end(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+}
+impl serde::ser::SerializeTuple for IgnoreCompound {
+    type Ok = ();
+    type Error = ExtractStop;
+    fn serialize_element<T: serde::Serialize + ?Sized>(
+        &mut self,
+        _: &T,
+    ) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn end(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+}
+impl serde::ser::SerializeTupleStruct for IgnoreCompound {
+    type Ok = ();
+    type Error = ExtractStop;
+    fn serialize_field<T: serde::Serialize + ?Sized>(&mut self, _: &T) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn end(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+}
+impl serde::ser::SerializeTupleVariant for IgnoreCompound {
+    type Ok = ();
+    type Error = ExtractStop;
+    fn serialize_field<T: serde::Serialize + ?Sized>(&mut self, _: &T) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn end(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+}
+impl serde::ser::SerializeMap for IgnoreCompound {
+    type Ok = ();
+    type Error = ExtractStop;
+    fn serialize_key<T: serde::Serialize + ?Sized>(&mut self, _: &T) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn serialize_value<T: serde::Serialize + ?Sized>(&mut self, _: &T) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn end(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+}
+impl serde::ser::SerializeStruct for IgnoreCompound {
+    type Ok = ();
+    type Error = ExtractStop;
+    fn serialize_field<T: serde::Serialize + ?Sized>(
+        &mut self,
+        _: &'static str,
+        _: &T,
+    ) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn end(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+}
+impl serde::ser::SerializeStructVariant for IgnoreCompound {
+    type Ok = ();
+    type Error = ExtractStop;
+    fn serialize_field<T: serde::Serialize + ?Sized>(
+        &mut self,
+        _: &'static str,
+        _: &T,
+    ) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+    fn end(self) -> Result<(), ExtractStop> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;

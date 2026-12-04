@@ -332,6 +332,7 @@ pub trait MachineKeyPinStore: Send + Sync {
 /// defence, not a precondition for connecting, and a lost file costs the pins and nothing else --
 /// the next connect trusts on first use again, which is where a fresh install starts. A pin set in
 /// a session whose write failed is still held in memory for that session.
+/// File-backed [`MachineKeyPinStore`] persisted in `known_machines.json`.
 #[derive(Debug)]
 pub struct FileMachineKeyPins {
     path: std::path::PathBuf,
@@ -1587,6 +1588,17 @@ impl RelayTransportClient {
     /// *other* machine's box in every batch, and it will never open. Which box is which is only
     /// decidable over the whole batch: see [`Self::fetch_grants`].
     fn accept_grant(&self, grant: &KeyGrant, relay_key: &crate::rest::RelayKeyAnswer) -> bool {
+        self.accept_grant_with_cache(grant, relay_key, None, None, None)
+    }
+
+    fn accept_grant_with_cache(
+        &self,
+        grant: &KeyGrant,
+        relay_key: &crate::rest::RelayKeyAnswer,
+        recipient_curve_cached: Option<Result<&str, ()>>,
+        precomputed_senders: Option<&mut HashMap<String, Option<cadre_crypto::PrecomputedBox>>>,
+        batch_pinned: Option<&mut Option<String>>,
+    ) -> bool {
         // Another machine's grant, or one for somebody else: never this client's to open, pin or
         // install. `key.grant` is pushed to the grantee's user room, which every one of their machine
         // transports shares, so this is the ordinary case for a fan-out rather than a hostile one --
@@ -1596,33 +1608,80 @@ impl RelayTransportClient {
         {
             return false;
         }
-        let pinned = self.inner.pinned.clone().or_else(|| {
-            self.inner
-                .pins
-                .as_ref()
-                .and_then(|pins| pins.get(&self.inner.machine_id))
-        });
-        let Some(sender_curve) = convert_public_key(&grant.sender_public_key) else {
-            self.log(&format!(
-                "[cadre:relay] refused a {} key grant from machine={}: its senderPublicKey is not \
-                 a usable ed25519 key.",
-                describe_scope(grant.scope),
-                grant.machine_id,
-            ));
-            return false;
-        };
-        let Ok(recipient_curve) = convert_secret_key(&self.inner.identity.secret_key) else {
-            self.log(
-                "[cadre:relay] this client's own secret key will not convert to curve25519; no key \
-                 grant can be opened. Re-run `cadre login`.",
-            );
-            return false;
+        let pinned = if let Some(cached_pin) = batch_pinned.as_deref() {
+            cached_pin.clone()
+        } else {
+            self.inner.pinned.clone().or_else(|| {
+                self.inner
+                    .pins
+                    .as_ref()
+                    .and_then(|pins| pins.get(&self.inner.machine_id))
+            })
         };
         let sealed = Sealed {
             nonce: grant.nonce.clone(),
             ciphertext: grant.boxed_key.clone(),
         };
-        let opened = box_open(&sealed, &sender_curve, &recipient_curve);
+        let opened = if let (Some(recipient_res), Some(cache)) =
+            (recipient_curve_cached, precomputed_senders)
+        {
+            if let Some(entry) = cache.get(&grant.sender_public_key) {
+                let Some(opener) = entry.as_ref() else {
+                    self.log(&format!(
+                        "[cadre:relay] refused a {} key grant from machine={}: its senderPublicKey is not \
+                         a usable ed25519 key.",
+                        describe_scope(grant.scope),
+                        grant.machine_id,
+                    ));
+                    return false;
+                };
+                cadre_crypto::box_open_precomputed(opener, &sealed)
+            } else {
+                let Some(sender_curve) = convert_public_key(&grant.sender_public_key) else {
+                    cache.insert(grant.sender_public_key.clone(), None);
+                    self.log(&format!(
+                        "[cadre:relay] refused a {} key grant from machine={}: its senderPublicKey is not \
+                         a usable ed25519 key.",
+                        describe_scope(grant.scope),
+                        grant.machine_id,
+                    ));
+                    return false;
+                };
+                let Ok(recipient_curve) = recipient_res else {
+                    self.log(
+                        "[cadre:relay] this client's own secret key will not convert to curve25519; no key \
+                         grant can be opened. Re-run `cadre login`.",
+                    );
+                    return false;
+                };
+                let opener = cadre_crypto::box_precompute(&sender_curve, recipient_curve).ok();
+                let res = opener
+                    .as_ref()
+                    .and_then(|box_opener| cadre_crypto::box_open_precomputed(box_opener, &sealed));
+                if let Some(box_opener) = opener {
+                    cache.insert(grant.sender_public_key.clone(), Some(box_opener));
+                }
+                res
+            }
+        } else {
+            let Some(sender_curve) = convert_public_key(&grant.sender_public_key) else {
+                self.log(&format!(
+                    "[cadre:relay] refused a {} key grant from machine={}: its senderPublicKey is not \
+                     a usable ed25519 key.",
+                    describe_scope(grant.scope),
+                    grant.machine_id,
+                ));
+                return false;
+            };
+            let Ok(recipient_curve) = convert_secret_key(&self.inner.identity.secret_key) else {
+                self.log(
+                    "[cadre:relay] this client's own secret key will not convert to curve25519; no key \
+                     grant can be opened. Re-run `cadre login`.",
+                );
+                return false;
+            };
+            box_open(&sealed, &sender_curve, &recipient_curve)
+        };
         // A relay-sealed key is accepted only after an explicit out-of-band trust decision. The
         // `/relay-key` response itself is relay-controlled metadata and cannot override a machine
         // pin or TOFU state.
@@ -1676,8 +1735,15 @@ impl RelayTransportClient {
             }
             if let Some(pins) = &self.inner.pins {
                 match pins.trust(&self.inner.machine_id, &grant.sender_public_key) {
-                    Some(trusted) if trusted == grant.sender_public_key => {}
+                    Some(trusted) if trusted == grant.sender_public_key => {
+                        if let Some(slot) = batch_pinned {
+                            *slot = Some(trusted);
+                        }
+                    }
                     Some(trusted) => {
+                        if let Some(slot) = batch_pinned {
+                            *slot = Some(trusted.clone());
+                        }
                         self.report_pin_mismatch(grant, &trusted);
                         return false;
                     }
@@ -1956,13 +2022,32 @@ impl RelayTransportClient {
     ) {
         let mut opened: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut failed: Vec<&KeyGrant> = Vec::new();
+        let recipient_curve = convert_secret_key(&self.inner.identity.secret_key).ok();
+        let recipient_ref = recipient_curve.as_deref().ok_or(());
+        let mut precomputed_senders: HashMap<String, Option<cadre_crypto::PrecomputedBox>> =
+            HashMap::new();
+        // Read the machine pin once per batch directly from the trust store (and update it if
+        // TOFU records a pin mid-batch) so opening 200 grants does 1 trust-store read instead of
+        // 200, without caching pin state across calls.
+        let mut batch_pinned = self.inner.pinned.clone().or_else(|| {
+            self.inner
+                .pins
+                .as_ref()
+                .and_then(|pins| pins.get(&self.inner.machine_id))
+        });
         for grant in grants {
             let scope_key = Self::miss_key(grant.scope, grant.session_id.as_deref());
             if applied.get(&scope_key).is_some_and(|at| *at > started) || self.is_rollback(grant) {
                 opened.insert(scope_key);
                 continue;
             }
-            let accepted = self.accept_grant(grant, relay_key);
+            let accepted = self.accept_grant_with_cache(
+                grant,
+                relay_key,
+                Some(recipient_ref),
+                Some(&mut precomputed_senders),
+                Some(&mut batch_pinned),
+            );
             if accepted {
                 opened.insert(scope_key);
             } else {

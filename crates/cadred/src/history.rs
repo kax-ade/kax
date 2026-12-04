@@ -275,12 +275,14 @@ impl HistoryService {
         scope: Option<&std::collections::HashSet<String>>,
     ) -> Option<String> {
         let reader = self.vcs_status.get()?;
+        let mut seen = std::collections::HashSet::new();
         let sessions: Vec<String> = self
             .manager
             .list_session_summaries()
             .into_iter()
             .filter(|session| scope.is_none_or(|scope| scope.contains(&session.session_id)))
             .map(|session| session.cwd)
+            .filter(|cwd| !cwd.is_empty() && seen.insert(cwd.clone()))
             .collect();
         reader
             .contained(root, &sessions)
@@ -1182,12 +1184,7 @@ impl RelayHistoryHost {
         // A loopback caller reaching this decorator is this machine's own OS user, for whom the
         // accounts are not a boundary (#203 SB); only a relay caller is held to its binding.
         (self.role_for)(caller).is_some()
-            && (is_loopback(caller)
-                || self
-                    .inner
-                    .list_sessions()
-                    .iter()
-                    .any(|summary| summary.session_id == session_id))
+            && (is_loopback(caller) || self.inner.owns_session(session_id))
     }
 
     /// The sessions this caller may read over this binding, or `None` for a loopback caller.
@@ -1206,16 +1203,23 @@ impl RelayHistoryHost {
     /// child this binding owns must not open a parent it does not. (Raised by an independent
     /// review.)
     fn admits_task_output(&self, caller: &Caller, session_id: &str) -> bool {
-        if !self.admits(caller, session_id) {
+        if (self.role_for)(caller).is_none() {
             return false;
         }
-        let parent = self
-            .inner
-            .list_sessions()
-            .into_iter()
+        if is_loopback(caller) {
+            return true;
+        }
+        let sessions = self.inner.list_sessions();
+        let Some(found) = sessions
+            .iter()
             .find(|summary| summary.session_id == session_id)
-            .and_then(|summary| summary.parent_session_id);
-        parent.is_none_or(|parent| self.admits(caller, &parent))
+        else {
+            return false;
+        };
+        found
+            .parent_session_id
+            .as_deref()
+            .is_none_or(|parent| sessions.iter().any(|summary| summary.session_id == parent))
     }
 }
 
@@ -1373,10 +1377,16 @@ impl ForwarderHost for RelayHistoryHost {
                     ));
                     return;
                 }
-                let Some(root) = self
-                    .history
-                    .vcs_status_contained_within(&request.root, self.scope(caller).as_ref())
-                else {
+                let scope = self.scope(caller);
+                let history_check = Arc::clone(&self.history);
+                let root_check = request.root.clone();
+                let resolved = tokio::task::spawn_blocking(move || {
+                    history_check.vcs_status_contained_within(&root_check, scope.as_ref())
+                })
+                .await
+                .ok()
+                .flatten();
+                let Some(root) = resolved else {
                     caller.reply(DaemonEvent::VcsStatusResult(
                         crate::vcs_status::VcsStatusReader::refusal(
                             request,

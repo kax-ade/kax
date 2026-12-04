@@ -45,7 +45,7 @@ use cadre_protocol::generated::{
 use serde_json::Value;
 
 use crate::claude_tail::normalize_claude_transcript_record;
-use crate::codex_tail::normalize_codex_rollout;
+use crate::codex_tail::normalize::normalize_codex_rollout_record;
 use crate::mirror::transcript::TranscriptNormalizeOptions;
 use crate::types::NormalizedEvent;
 
@@ -156,6 +156,12 @@ impl Default for SearchBudget {
 pub struct SearchQuery {
     /// Lowercased, char-decomposed. Empty means "filters alone are the query".
     terms: Vec<Vec<char>>,
+    /// Lowercased ASCII byte form of `terms` when every term is pure ASCII, enabling a zero-alloc
+    /// byte pre-check on ASCII haystacks before allocating `Vec<char>`.
+    ascii_terms: Option<Vec<Vec<u8>>>,
+    /// Subset of `ascii_terms` containing no ASCII whitespace: collapsing whitespace cannot create
+    /// or destroy a match of such a term, so it can pre-filter even before `collapse_whitespace`.
+    ascii_ws_free_terms: Vec<Vec<u8>>,
     authors: Option<Vec<SearchAuthor>>,
     kinds: Option<Vec<EventKind>>,
     has: Option<Vec<SearchHas>>,
@@ -169,6 +175,25 @@ impl SearchQuery {
     /// `now_ms` is injected rather than read from the clock so scoring is reproducible in a test.
     #[must_use]
     pub fn compile(cmd: &SessionSearchCmd, now_ms: i64) -> Self {
+        let terms: Vec<Vec<char>> = cmd
+            .terms
+            .iter()
+            .take(SEARCH_TERMS_MAX)
+            .map(|t| lower_chars(&t.chars().take(SEARCH_TERM_CHARS_MAX).collect::<String>()))
+            .filter(|t| !t.is_empty())
+            .collect();
+        let all_ascii = !terms.is_empty() && terms.iter().all(|t| t.iter().all(char::is_ascii));
+        let ascii_terms = all_ascii.then(|| {
+            terms
+                .iter()
+                .map(|t| t.iter().map(|c| *c as u8).collect::<Vec<u8>>())
+                .collect::<Vec<Vec<u8>>>()
+        });
+        let ascii_ws_free_terms: Vec<Vec<u8>> = terms
+            .iter()
+            .filter(|t| t.iter().all(|c| c.is_ascii() && !c.is_ascii_whitespace()))
+            .map(|t| t.iter().map(|c| *c as u8).collect())
+            .collect();
         Self {
             // **Bounded here as well as at the schema**, and not as belt-and-braces: the schema
             // refuses an over-long *client* command, while this crate is a library a Rust peer can
@@ -181,13 +206,9 @@ impl SearchQuery {
             // ones cannot make the answer *broader* (terms are AND-ed, so more terms can only
             // narrow it). Dropping them can therefore only return a superset, which a reader can
             // see, rather than an empty answer they cannot explain.
-            terms: cmd
-                .terms
-                .iter()
-                .take(SEARCH_TERMS_MAX)
-                .map(|t| lower_chars(&t.chars().take(SEARCH_TERM_CHARS_MAX).collect::<String>()))
-                .filter(|t| !t.is_empty())
-                .collect(),
+            terms,
+            ascii_terms,
+            ascii_ws_free_terms,
             authors: cmd.authors.clone().filter(|a| !a.is_empty()),
             kinds: cmd.kinds.clone().filter(|k| !k.is_empty()),
             has: cmd.has.clone().filter(|h| !h.is_empty()),
@@ -268,18 +289,53 @@ impl SearchQuery {
             }
         }
 
-        let (text, text_complete) = searchable_text(event);
+        let (raw_text, text_complete) = searchable_text(event);
         if !text_complete {
             *unsearched = true;
         }
-        let text = collapse_whitespace(&text);
+        // Fast ASCII pre-filter BEFORE `collapse_whitespace`: when the raw text is pure ASCII and
+        // cannot exceed `MATCH_MAX_CHARS` (so the truncation flag below cannot trigger), any
+        // whitespace-free ASCII term absent from the raw bytes is guaranteed absent after
+        // whitespace collapse too.
+        if raw_text.is_ascii()
+            && raw_text.len() <= MATCH_MAX_CHARS
+            && !self.ascii_ws_free_terms.is_empty()
+            && self
+                .ascii_ws_free_terms
+                .iter()
+                .any(|term| !contains_ascii_ci(raw_text.as_bytes(), term))
+        {
+            return None;
+        }
+        let text = collapse_whitespace(&raw_text);
         if text.is_empty() {
             return None;
         }
-        let has = classify_has(event, &text);
+        let mut classified_has: Option<Vec<SearchHas>> = None;
         if let Some(wanted) = &self.has {
+            let has = classify_has(event, &text);
             if !wanted.iter().all(|w| has.contains(w)) {
                 return None;
+            }
+            classified_has = Some(has);
+        }
+
+        // Fast ASCII pre-filter BEFORE allocating `Vec<char>` (up to 512 KiB per event): when both
+        // haystack and every term are pure ASCII, update `*unsearched` in O(1) and reject misses
+        // with zero heap allocations.
+        if text.is_ascii() {
+            if let Some(ascii_terms) = &self.ascii_terms {
+                let bytes = text.as_bytes();
+                let limit = bytes.len().min(MATCH_MAX_CHARS);
+                if bytes.len() > MATCH_MAX_CHARS {
+                    *unsearched = true;
+                }
+                if ascii_terms
+                    .iter()
+                    .any(|term| !contains_ascii_ci(&bytes[..limit], term))
+                {
+                    return None;
+                }
             }
         }
 
@@ -304,6 +360,7 @@ impl SearchQuery {
         }
         spans.sort_unstable();
 
+        let has = classified_has.unwrap_or_else(|| classify_has(event, &text));
         let anchor = spans.first().map_or(0, |(start, _)| *start);
         let (excerpt, ranges) = excerpt_around(&chars, anchor, &spans);
         let score = self.score(&author, spans.len(), ts_ms);
@@ -1080,12 +1137,9 @@ fn scan_target(
         }
 
         let events = match target.vendor {
-            // Claude's normalizer takes the parsed record, so the parse above is reused.
+            // Both normalizers take the already-parsed record so no in-window line is parsed twice.
             Vendor::Claude => normalize_claude_transcript_record(&record, trimmed, opts),
-            // Codex's takes the raw line and parses it again. One redundant parse per in-window
-            // Codex line, accepted rather than fixed by widening that function's signature for one
-            // caller: the date filter above has already thrown away most lines by this point.
-            Vendor::Codex => normalize_codex_rollout(trimmed, opts),
+            Vendor::Codex => normalize_codex_rollout_record(&record, trimmed, opts),
             // Unreachable: the guard at the top of this function returned already.
             Vendor::Gemini => Vec::new(),
         };
@@ -1625,6 +1679,35 @@ fn collapse_whitespace(text: &str) -> String {
         out.push(c);
     }
     out
+}
+
+/// Zero-allocation ASCII case-insensitive substring check. `needle_lower` must be pre-lowercased
+/// ASCII bytes.
+fn contains_ascii_ci(haystack: &[u8], needle_lower: &[u8]) -> bool {
+    let n = needle_lower.len();
+    if n == 0 {
+        return true;
+    }
+    if n > haystack.len() {
+        return false;
+    }
+    let first_lower = needle_lower[0];
+    let first_upper = first_lower.to_ascii_uppercase();
+    let end = haystack.len() - n;
+    let mut i = 0;
+    while i <= end {
+        let b = haystack[i];
+        if (b == first_lower || b == first_upper)
+            && haystack[i + 1..i + n]
+                .iter()
+                .zip(&needle_lower[1..])
+                .all(|(h, &t)| h.to_ascii_lowercase() == t)
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 /// Naive substring search over char slices, capped at `max` hits.

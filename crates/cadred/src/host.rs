@@ -687,13 +687,7 @@ fn local_binding_for(
     let Some(attribution) = attribution else {
         return default_binding.get();
     };
-    let named_session = || {
-        serde_json::to_value(command)
-            .ok()?
-            .get("sessionId")?
-            .as_str()
-            .map(str::to_owned)
-    };
+    let named_session = || cadre_protocol::serde_support::extract_top_level_session_id(command);
     let folder = match command {
         ClientCommand::SessionSpawn(spawn) => spawn
             .target

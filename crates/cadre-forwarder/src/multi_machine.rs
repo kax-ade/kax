@@ -640,21 +640,20 @@ impl MultiMachineTransport {
     }
 
     fn forward(&self, machine_id: &str, event: &DaemonEvent) {
+        if let DaemonEvent::SessionListResult(result) = event {
+            let mut state = self.state.lock().expect("pool mutex poisoned");
+            for session in &result.sessions {
+                state
+                    .session_machine
+                    .insert(session.session_id.clone(), machine_id.to_owned());
+            }
+        } else if let Some(session_id) =
+            cadre_protocol::serde_support::extract_top_level_session_id(event)
         {
             let mut state = self.state.lock().expect("pool mutex poisoned");
-            if let DaemonEvent::SessionListResult(result) = event {
-                for session in &result.sessions {
-                    state
-                        .session_machine
-                        .insert(session.session_id.clone(), machine_id.to_owned());
-                }
-            } else if let Ok(value) = serde_json::to_value(event) {
-                if let Some(session_id) = value.get("sessionId").and_then(|v| v.as_str()) {
-                    state
-                        .session_machine
-                        .insert(session_id.to_owned(), machine_id.to_owned());
-                }
-            }
+            state
+                .session_machine
+                .insert(session_id, machine_id.to_owned());
         }
         let (handlers, attributed) = {
             let held = self.handlers.lock().expect("handler mutex poisoned");

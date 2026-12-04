@@ -341,11 +341,15 @@ impl ShellManagerBuilder {
                 role_for: self.role_for,
                 is_elevated: self.is_elevated.unwrap_or_else(|| {
                     Arc::new(|| {
-                        cadre_adapter::pty::is_elevated(
-                            cadre_adapter::path_search::Platform::host(),
-                            &std::env::vars().collect(),
-                            &cadre_adapter::pty::shell::can_list_dir,
-                        )
+                        static HOST_IS_ELEVATED: std::sync::OnceLock<bool> =
+                            std::sync::OnceLock::new();
+                        *HOST_IS_ELEVATED.get_or_init(|| {
+                            cadre_adapter::pty::is_elevated(
+                                cadre_adapter::path_search::Platform::host(),
+                                &std::env::vars().collect(),
+                                &cadre_adapter::pty::shell::can_list_dir,
+                            )
+                        })
                     })
                 }),
                 spawn: self
