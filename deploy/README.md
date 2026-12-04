@@ -1362,6 +1362,9 @@ dir="$(./backup-fetch.sh)"                      # newest, into backups/fetched/;
 ./restore.sh "$dir"                             # verifies every checksum before it stops anything
 ```
 
+`--list` exits successfully with no rows when the destination contains no completed backup.
+A listing failure exits nonzero and reports the error on standard error.
+
 `backup-fetch.sh` unpacks into `$CADRE_BACKUP_DIR/fetched/` (or `-o DIR`) rather than beside
 the local backups, where the newest stamp usually already exists as the local copy.
 

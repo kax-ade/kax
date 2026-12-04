@@ -51,9 +51,20 @@ done
 # "<bytes> <name>" per stored backup. Only names backup-offsite.sh writes are listed, so a
 # half-sent `.incoming-*` object or an `.rsync-partial` directory can never be "the newest".
 remote_list() {
+  local bucket_path bucket prefix dest
   {
     case "$target" in
-      s3://*) offsite_aws s3 ls "${target%/}/" < /dev/null | awk '{print $3, $4}' ;;
+      s3://*)
+        bucket_path="${target#s3://}"
+        bucket="${bucket_path%%/*}"
+        prefix="${bucket_path#"$bucket"}"
+        prefix="${prefix#/}"
+        if [ -n "$prefix" ]; then prefix="${prefix%/}/"; fi
+        # High-level `s3 ls` returns an error code for an empty prefix.
+        offsite_aws s3api list-objects-v2 --bucket "$bucket" --prefix "$prefix" --delimiter / \
+          --query 'Contents[].[Size, Key]' --output text < /dev/null |
+          awk -F '\t' '{sub(/.*\//, "", $2); print $1, $2}'
+        ;;
       rsync:*)
         dest="${target#rsync:}"
         case "$dest" in
@@ -61,17 +72,18 @@ remote_list() {
           *) ls -l "$dest" | awk '{print $5, $9}' ;;
         esac
         ;;
+      *) die "CADRE_OFFSITE_TARGET must start with s3:// or rsync:" ;;
     esac
-  } | grep -E '^[0-9]+ [0-9]{8}T[0-9]{6}Z\.tar(\.enc)?$' || true
+  } | awk '/^[0-9]+ [0-9]{8}T[0-9]{6}Z[.]tar([.]enc)?$/'
 }
 
-if [ "${list:-0}" = 1 ]; then
-  remote_list
-  exit 0
-fi
-
-if [ -z "$stamp" ]; then
-  stamp="$(remote_list | awk '{print $2}' | sort | tail -1 | sed -E 's/\.tar(\.enc)?$//')"
+if [ "${list:-0}" = 1 ] || [ -z "$stamp" ]; then
+  listing="$(remote_list)" || die "could not list offsite backups"
+  if [ "${list:-0}" = 1 ]; then
+    [ -z "$listing" ] || printf '%s\n' "$listing"
+    exit 0
+  fi
+  stamp="$(printf '%s\n' "$listing" | awk '{print $2}' | sort | tail -1 | sed -E 's/\.tar(\.enc)?$//')"
   [ -n "$stamp" ] || die "$target holds no backups"
 fi
 case "$stamp" in *[!0-9A-Za-z]*) die "refusing a stamp with anything but letters and digits";; esac
