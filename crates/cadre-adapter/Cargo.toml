@@ -38,21 +38,8 @@ cadre-protocol = { path = "../cadre-protocol" }
 # for a second child is a second set of bounds (json and blob ceilings) to get right, and this one's
 # reader already checks its length prefix *before* allocating.
 cadre-plugin-ipc = { path = "../cadre-plugin-ipc" }
-# Two callers, both parsing a vendor transcript's own RFC 3339 stamps rather than formatting
-# anything:
-#
-# - `session.search` compares each line's timestamp against the epoch-millisecond bounds the
-#   command carries, and hand-parsing a date is how a search silently returns the wrong week;
-# - `mirror/transcript.rs::vendor_timestamp` turns that same field into the RFC 3339 UTC instant
-#   `SessionEventMsg.ts` requires (#455). It has to *parse*, not merely copy — the wire type is
-#   validated, so a record carrying `"last tuesday"` must be recognised as unusable here rather
-#   than refused three layers later — and a hand-rolled reader that is wrong about leap seconds or
-#   offsets would silently misdate a conversation.
-#
-# One entry, because two arrived independently: #459 and #463 each added this line with its own
-# reason, git merged both cleanly, and the duplicate key stopped `cargo metadata` — which is every
-# cargo command — for the whole workspace.
-chrono = { workspace = true }
+# Transcript and quota dates keep their existing range, offsets, and wire spellings.
+time = { workspace = true, features = ["formatting", "large-dates", "macros", "parsing"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
