@@ -1322,7 +1322,7 @@ impl AgentSession for SessionHandle {
         // documented as a no-op past it, so the guard here was never doing anything but shadowing
         // that check with a worse one. (Found by an independent review.)
         self.0.disarm().await;
-        self.0.handle.kill();
+        self.0.handle.stop_child().await;
         Ok(())
     }
 
@@ -1825,24 +1825,19 @@ mod tests {
 
     /// A child that exits and a `sleep` that does not, for the two outcomes of the reader-end report.
     fn pty_that(lives: bool) -> PtyHandle {
-        let (file, args) = match (cfg!(windows), lives) {
-            (true, true) => ("cmd.exe".to_string(), Vec::new()),
-            (true, false) => (
-                "cmd.exe".to_string(),
-                vec!["/c".to_string(), "exit".to_string()],
-            ),
-            (false, true) => (
-                "/bin/sh".to_string(),
-                vec!["-c".to_string(), "exec sleep 60".to_string()],
-            ),
-            (false, false) => (
-                "/bin/sh".to_string(),
-                vec!["-c".to_string(), "exit 0".to_string()],
-            ),
+        let (file, args): (&str, &[&str]) = match (cfg!(windows), lives) {
+            (true, true) => ("cmd.exe", &[]),
+            (true, false) => ("cmd.exe", &["/c", "exit"]),
+            (false, true) => ("/bin/sh", &["-c", "exec sleep 60"]),
+            (false, false) => ("/bin/sh", &["-c", "exit 0"]),
         };
+        spawn_fixture_pty(file, args)
+    }
+
+    fn spawn_fixture_pty(file: &str, args: &[&str]) -> PtyHandle {
         spawn_pty(&SpawnPtyOptions {
-            file,
-            args,
+            file: file.into(),
+            args: args.iter().map(|&arg| arg.into()).collect(),
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
             cols: DEFAULT_PTY_COLS,
             rows: DEFAULT_PTY_ROWS,
@@ -1953,6 +1948,51 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(30), session.0.handle.wait())
             .await
             .expect("a stopped session's child must actually be killed");
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn stop_escalates_when_the_terminal_child_ignores_hangup() {
+        assert_hangup_ignoring_child_stops(false).await;
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    async fn cancelling_stop_still_kills_a_terminal_child_that_ignores_hangup() {
+        assert_hangup_ignoring_child_stops(true).await;
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    async fn assert_hangup_ignoring_child_stops(cancel_stop: bool) {
+        let handle = spawn_fixture_pty("/bin/sh", &["-c", "trap '' HUP; printf R; read -r line"]);
+        let (ready, mut started) = tokio::sync::mpsc::unbounded_channel();
+        // The first subscriber also receives any readiness byte already in the startup backlog.
+        let _sub = handle.channel().on_data(Box::new(move |bytes| {
+            if bytes.contains(&b'R') {
+                let _ = ready.send(());
+            }
+        }));
+        let readiness = tokio::time::timeout(Duration::from_secs(5), started.recv()).await;
+        if !matches!(readiness, Ok(Some(()))) {
+            handle.force_kill();
+            panic!("the terminal child did not confirm its HUP handler was installed");
+        }
+        let (channel, _budget, _typed) = RefusingChannel::open();
+        let (session, _events, on_reader_end) = session_over_handle(channel, handle);
+        assert!(session.0.handle.exit_watch().borrow().is_none());
+        on_reader_end.report(ReaderEnd::Eof);
+
+        if cancel_stop {
+            let mut stop = Box::pin(session.stop());
+            assert!(futures::poll!(stop.as_mut()).is_pending());
+        } else {
+            session.stop().await.expect("stop must not refuse");
+        }
+        let result = tokio::time::timeout(Duration::from_secs(5), session.0.handle.wait()).await;
+        // Release the fixture even if an implementation without escalation fails the test.
+        session.0.handle.force_kill();
+        let exit = result.expect("stop must terminate the child even when it ignores SIGHUP");
+        assert!(!exit.is_synthetic(), "stop must observe a real child exit");
     }
 
     /// …and the ordinary end says nothing extra, which is what keeps the report above worth reading.
