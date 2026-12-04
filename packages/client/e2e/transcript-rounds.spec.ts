@@ -155,13 +155,15 @@ test.describe("transcript rounds", () => {
     await expect(round.locator("[data-tool-run]")).toHaveCount(0);
   });
 
-  test("shows a running round's work without being asked, and counts up while it does", async ({ page }) => {
+  test("shows a running round's active tool work without expanding tool details, and counts up while it does", async ({ page }) => {
     await gotoScenario(page, "session-rounds-running");
     const live = rounds(page).last();
     await expect(live).toHaveAttribute("data-round-running", "");
-    // Requirement 5(a): expanded by default, so the call in flight is on screen.
+    // With no latest text output yet, the closing tool run stays visible while the round itself
+    // stays folded, and individual tool detail cards never auto-expand.
     await expect(live.locator("[data-tool-call]")).toHaveCount(1);
-    await expect(headerOf(live).locator("button")).toHaveAttribute("aria-expanded", "true");
+    await expect(live.locator("[data-tool-card]")).toHaveCount(0);
+    await expect(headerOf(live).locator("button")).toHaveAttribute("aria-expanded", "false");
     // Present tense, which is the most useful thing the header says: a reader scanning a long
     // transcript is looking for the round that has not finished.
     await expect(headerOf(live)).toContainText("cooking for");
@@ -172,20 +174,22 @@ test.describe("transcript rounds", () => {
 
   /**
    * **A mirrored session's newest round is live, not "not cancelled".** A terminal-driven
-   * conversation carries no `state_update`, so with `running` read off that stream the round folded
-   * to its last tool call under a frozen "cooked for" while the occupant's `claude` worked on — one
-   * step visible at a time, a stopwatch that never moved. The round is now treated as in flight until
-   * the process is known gone: every step shown, present tense, and the clock **counting**, which is
-   * what the two readings a second apart prove.
+   * conversation carries no `state_update`, so with `running` read off that stream the round is
+   * treated as in flight until the process is known gone: its latest tool group expands (with every
+   * individual tool detail collapsed), the header uses present tense, and the clock counts up.
    */
-  test("treats a mirrored session's newest round as live: every step shown, clock counting", async ({ page }) => {
+  test("treats a mirrored session's newest round as live: latest tool group expanded, clock counting", async ({ page }) => {
     await gotoScenario(page, "occupied-session-live-round");
     const live = rounds(page).last();
     await expect(live).toHaveAttribute("data-round-running", "");
-    await expect(headerOf(live).locator("button")).toHaveAttribute("aria-expanded", "true");
-    // All three steps, across two tool runs — not only the closing one.
-    await expect(live.locator("[data-tool-call]")).toHaveCount(3);
-    await expect(live.locator("[data-tool-run]")).toHaveCount(2);
+    await expect(headerOf(live).locator("button")).toHaveAttribute("aria-expanded", "false");
+    // Without trailing text output, only the latest tool group is shown and expanded (2 collapsed
+    // tool rows, zero auto-expanded detail frames); opening the round reveals the earlier run too.
+    await expect(live.locator("[data-tool-run]")).toHaveCount(1);
+    await expect(live.locator("[data-tool-run] > button")).toHaveAttribute("aria-expanded", "true");
+    await expect(live.locator("[data-tool-call]")).toHaveCount(2);
+    await expect(live.locator("[data-tool-card]")).toHaveCount(0);
+    await expect(live.locator("[data-tool-diff]")).toHaveCount(0);
     const header = headerOf(live);
     await expect(header).toContainText("cooking for");
     await expect(header).not.toContainText("cancelled");
@@ -200,6 +204,10 @@ test.describe("transcript rounds", () => {
     };
     const before = await seconds();
     await expect.poll(seconds, { timeout: 4_000 }).toBeGreaterThan(before);
+
+    await header.locator("button").click();
+    await expect(live.locator("[data-tool-run]")).toHaveCount(2);
+    await expect(live.locator("[data-tool-call]")).toHaveCount(3);
   });
 
   test("draws one tool call as one line until it is opened", async ({ page }) => {

@@ -672,4 +672,15 @@ describe("rounds over library-normalized messages", () => {
     const plan = planAgentRun(agent?.content ?? [], true);
     expect(plan).toEqual([{ kind: "part", index: 0, visibility: "tail" }]);
   });
+
+  it("keeps closingMessageId on the last work message when a later message holds only always-visible notices", () => {
+    const rounds = splitRounds([
+      { id: "u-1", role: "user", content: [text("run checks")] },
+      { id: "a-work", role: "assistant", content: [tool("Bash"), tool("Read")] },
+      { id: "a-notice", role: "assistant", content: [log("info", "permission_request")] },
+    ]);
+    expect(rounds).toHaveLength(1);
+    expect(rounds[0]?.tailMessageId).toBeUndefined();
+    expect(rounds[0]?.closingMessageId).toBe("a-work");
+  });
 });
