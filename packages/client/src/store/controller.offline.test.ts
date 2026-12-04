@@ -13,10 +13,9 @@ import { selectLoopbackMachineId } from "./context.js";
  * `MultiMachineTransport`, and the test replaces its dial surface so the *reconciler's decisions* are
  * observable without a network.
  *
- * **The roster is applied after the stub, never before.** `connectRelayFanoutActive` reconciles
- * synchronously on its way out, so a machine already in the store at that moment is dialled by the
- * real `addMachine` — which puts it in `pendingFanoutAdds` and makes it invisible to everything
- * asserted below. The existing fan-out suites are written the same way for the same reason.
+ * `rig()` installs the pool stub inside `engine.connectWith` — before `connectRelayFanoutActive`
+ * runs its initial `reconcileFanout()` — so machines already in the store (as in the post-drop
+ * redial case) go straight to the stub rather than starting a real dial into `pendingFanoutAdds`.
  */
 function fakeEngine() {
   const handlers = new Set<(e: DaemonEventMsg) => void>();
@@ -132,6 +131,12 @@ function stubPool(transport: SessionTransport, refuse = new Set<string>()) {
 /** A controller over a stubbed pool, with every background timer silenced. */
 async function rig(store: ReturnType<typeof relayStore>, refuse?: Set<string>) {
   const engine = fakeEngine();
+  let pool: ReturnType<typeof stubPool> | undefined;
+  const baseConnectWith = engine.connectWith;
+  engine.connectWith = async (transport: SessionTransport) => {
+    pool = stubPool(transport, refuse);
+    await baseConnectWith(transport);
+  };
   const controller = createController(store, engine as never, {
     fsTimeoutMs: 60_000,
     reconnect: { enabled: false },
@@ -139,7 +144,7 @@ async function rig(store: ReturnType<typeof relayStore>, refuse?: Set<string>) {
     fetchImpl: (async () => ({ ok: false, status: 500, json: async () => ({}) })) as unknown as typeof fetch,
   });
   await controller.connectRelayFanout();
-  return { controller, engine, pool: stubPool(engine.connectWithCalls[0]!, refuse) };
+  return { controller, engine, pool: pool! };
 }
 
 /**
