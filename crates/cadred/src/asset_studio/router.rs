@@ -248,7 +248,7 @@ impl Router {
                 credentials: StudioCredentials::new(state_dir.clone()),
                 tokens: Arc::new(DownloadTokens::default()),
                 state_dir,
-                now_ms: Arc::new(|| chrono::Utc::now().timestamp_millis()),
+                now_ms: Arc::new(cadre_daemon_support::timestamps::now_ms),
                 sweeper: std::sync::OnceLock::new(),
             }),
         }

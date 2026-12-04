@@ -27,7 +27,7 @@ impl ProjectionSource for PortableHistory {
     ) -> cadre_archive::Result<Option<BuiltProjection>> {
         let path = transcript_path.to_path_buf();
         let session_id = session_id.to_owned();
-        let produced_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let produced_at = crate::timestamps::now_utc_millis();
         tokio::task::spawn_blocking(move || {
             build_document(&path, vendor, &session_id, revision, produced_at)
         })

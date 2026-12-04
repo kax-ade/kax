@@ -262,7 +262,7 @@ impl Client {
             format!("https://{upload_hostname}/{key}")
         };
         let digest = hex(&Sha256::digest(&bytes));
-        let amz = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+        let amz = sigv4_timestamp(time::UtcDateTime::now());
         let day = &amz[..8];
         let scope = format!("{day}/{region}/s3/aws4_request");
         let access = token["sts_ak"]
@@ -335,6 +335,13 @@ impl Client {
         Ok(json!({"bucket":bucket,"key":key,"image_audit_result":verdict,"image_source":"upload"}))
     }
 }
+fn sigv4_timestamp(at: time::UtcDateTime) -> String {
+    at.format(time::macros::format_description!(
+        "[year][month][day]T[hour][minute][second]Z"
+    ))
+    .expect("SigV4 uses only UTC date and time components")
+}
+
 fn s3_endpoint<'a>(parts: &[&'a str], bucket: &str) -> Option<(&'a str, bool)> {
     let bucket_prefixed = !bucket.contains('.') && parts.first() == Some(&bucket);
     let endpoint = if bucket_prefixed { &parts[1..] } else { parts };
@@ -498,6 +505,16 @@ mod tests {
     }
 
     #[test]
+    fn sigv4_timestamp_preserves_the_signing_day_and_second() {
+        let at = time::macros::utc_datetime!(2026-12-04 23:59:59.999999999);
+        assert_eq!(sigv4_timestamp(at), "20261204T235959Z");
+        assert_eq!(
+            sigv4_timestamp(at + time::Duration::nanoseconds(1)),
+            "20261205T000000Z"
+        );
+    }
+
+    #[test]
     fn hmac_sha256_matches_rfc_vector() {
         assert_eq!(
             hex(&hmac(b"key", "The quick brown fox jumps over the lazy dog")),
@@ -535,9 +552,19 @@ mod tests {
         assert_eq!(requests.len(), 3);
         assert_eq!(requests[1].method, "PUT");
         assert!(!requests[1].headers.iter().any(|(name, _)| name == "host"));
-        assert!(requests[1].headers.iter().any(
-            |(name, value)| name == "authorization" && value.contains("Credential=AKIA_TEST/")
-        ));
+        let date = requests[1]
+            .headers
+            .iter()
+            .find_map(|(name, value)| (name == "x-amz-date").then_some(value))
+            .expect("SigV4 date header");
+        let scope = format!(
+            "Credential=AKIA_TEST/{}/us-east-1/s3/aws4_request",
+            &date[..8]
+        );
+        assert!(requests[1]
+            .headers
+            .iter()
+            .any(|(name, value)| name == "authorization" && value.contains(&scope)));
         assert!(requests[2].url.ends_with("/audit/image"));
     }
 }

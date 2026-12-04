@@ -438,7 +438,7 @@ impl Controller {
         };
         if event.status != Status::Accepted
             || !event.eligible
-            || receipt.created + 3600 < chrono::Utc::now().timestamp()
+            || receipt.created + 3600 < time::UtcDateTime::now().unix_timestamp()
             || !authorized(&receipt)
         {
             return Ok(None);
@@ -553,7 +553,7 @@ impl Controller {
         receipt.epoch = binding.epoch;
         receipt.sha256 = digest(receipt.text.as_bytes());
         receipt.status = Status::Pending;
-        receipt.created = chrono::Utc::now().timestamp();
+        receipt.created = time::UtcDateTime::now().unix_timestamp();
         // Set message mode before any submit. Failure remains paused; it cannot restore standing funds.
         {
             let mut state = self.fence.lock().unwrap();
@@ -631,7 +631,7 @@ impl Controller {
             || r.status != Status::Accepted
             || r.runtime != self.runtime
             || r.epoch != funding.binding.epoch
-            || r.created + 3600 < chrono::Utc::now().timestamp()
+            || r.created + 3600 < time::UtcDateTime::now().unix_timestamp()
         {
             return Err(fail());
         }

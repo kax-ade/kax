@@ -433,7 +433,7 @@ pub struct RosterView {
 }
 
 fn now_rfc3339() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    crate::timestamps::now_utc_millis()
 }
 
 /// The one-off renames of a machine's plugin state, run by every constructor path once rather than

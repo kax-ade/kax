@@ -585,7 +585,7 @@ impl ComputerUseStore {
         let scratch = parent.join(format!(
             ".cadre-cua-driver-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_millis()
+            cadre_daemon_support::timestamps::now_ms()
         ));
         let kind = if target.asset.ends_with(".zip") {
             ArchiveKind::Zip
@@ -868,7 +868,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "cadre-computer-use-{name}-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::timestamps::now_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir

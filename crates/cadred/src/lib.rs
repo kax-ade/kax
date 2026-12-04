@@ -250,6 +250,7 @@ pub mod search;
 pub mod session_commits;
 pub mod shell;
 pub mod task_output;
+mod timestamps;
 pub mod transcripts;
 pub mod tripo;
 pub mod unreal_farm;
@@ -368,12 +369,11 @@ mod build_stamp_tests {
             "{:?}",
             stamp.commit
         );
-        chrono::DateTime::parse_from_rfc3339(&stamp.committed_at).unwrap_or_else(|e| {
-            panic!(
-                "committedAt must be orderable: {:?} ({e})",
-                stamp.committed_at
-            )
-        });
+        assert!(
+            cadre_daemon_support::timestamps::parse_rfc3339(&stamp.committed_at).is_some(),
+            "committedAt must be orderable: {:?}",
+            stamp.committed_at
+        );
     }
 
     /// A stamp that is never refreshed is worse than no stamp: it under-reports the revision, so a
