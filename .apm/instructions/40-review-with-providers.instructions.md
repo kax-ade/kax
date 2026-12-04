@@ -29,10 +29,10 @@ against the source before changing code. A clean response covers the material th
 ### Gemini review through Antigravity
 
 Use `agy` with `gemini-4-neon-high`. Stream the prompt and artifact with `jq` so the
-diff stays out of command-line arguments. Choose the diff for the work being reviewed. The
-example uses staged changes. Use `git diff HEAD` for unstaged and staged changes together,
-or `git diff <base>...HEAD` for a committed branch. Stage new files to include them. Include
-relevant context and verification output in the same input as needed.
+diff stays out of command-line arguments. The example reviews staged changes. To include
+unstaged changes to tracked files, use `git diff HEAD` and stage any new files you want to
+include. For committed changes on a branch, use `git diff <base>...HEAD`. Include relevant
+context and verification output in the same input as needed.
 
 ```bash
 (
@@ -48,10 +48,12 @@ relevant context and verification output in the same input as needed.
   } | jq -cRs '{event:"user",message:{role:"user",content:[{type:"text",text:.}]}}' \
     | agy --model gemini-4-neon-high --mode plan --print='' \
         --input-format stream-json --output-format stream-json \
-    | jq -er '
-        select(.event == "result") | .result
-        | if .status != "SUCCESS" then error(.error // .status // "Review failed.")
-          elif (.response // "" | length) == 0 then error("Review response is empty.")
+    | jq -ser '
+        (map(select(.event == "result")) | last // error("Antigravity returned no review result."))
+        | .result
+        | if .finished_reason == "print_timeout" then error("Antigravity review timed out.")
+          elif .status != "SUCCESS" then error(.error // .status // "Review failed.")
+          elif (.response // "" | test("\\S") | not) then error("Review response is empty.")
           else .response end
       '
 )
