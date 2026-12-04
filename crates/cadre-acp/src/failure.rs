@@ -64,12 +64,10 @@
 //!
 //! `VendorUnavailable.reason` — "human-readable, actionable, and the same sentence the spawn would
 //! have failed with" — was the first candidate and does not fit. It is produced by
-//! [`crate::executable::probe`], a synchronous **pre-spawn** check of whether `gemini` exists;
-//! authentication state is not visible until a spawned agent has been asked to do something.
-//! Measured on this machine: `initialize` and `session/new` both **succeed** while
-//! unauthenticated, and `session/new` even returns modes and models. The first observable is the
-//! failed `session/prompt`. So the honest home is the session's own event log, where the blob was
-//! already landing.
+//! [`crate::executable::probe`], a synchronous pre-spawn check of whether `agy` exists.
+//! Antigravity CLI 1.5.22 returns `AuthRequired` from `session/new` when signed out.
+//! The historical Gemini CLI capture above returned its error from `session/prompt`.
+//! Both reach the session event log, where CADRE can include the agent's login guidance.
 
 use agent_client_protocol::schema::v1::AuthMethod;
 use agent_client_protocol::{Error, ErrorCode};

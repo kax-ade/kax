@@ -18,19 +18,35 @@
 //! - `vendor_session_id()` carrying the agent's own session id;
 //! - `stop()` ending the process group.
 //!
-//! And [`live_unauthenticated_prompt_is_actionable`] exercises the one thing a first-run user hits
-//! first: a `session/prompt` with no credentials on the machine. It asserts the sentence they get
-//! is a sentence, not the triply-nested JSON envelope the SDK's `Display` produces.
+//! [`live_authentication_failure_is_actionable`] checks the login guidance when Antigravity
+//! refuses to start a session or run a prompt because credentials are missing.
 //!
 //! # Cost
 //!
-//! The handshake sends no prompt. The prompt test can run a model turn on an authenticated
-//! machine and use the account's quota.
+//! The handshake sends no prompt. The authentication test can run a model turn with a signed-in
+//! profile and use the account's quota.
 //!
 //! # Running it
 //!
+//! Run these commands from `crates/`. Sign in with `agy` before running the handshake test.
+//!
 //! ```sh
-//! cargo test -p cadre-acp --test live_acp live_handshake_and_session -- --ignored --nocapture
+//! CADRE_ACP_LIVE=require cargo test -p cadre-acp --test live_acp live_handshake_and_session -- --ignored --nocapture
+//! ```
+//!
+//! On macOS and Linux, use a temporary home and a clean environment to check first-run guidance.
+//! Keep Cargo and rustup pointed at their usual directories so the test can build.
+//!
+//! ```sh
+//! (
+//!   agy_path=$(command -v agy) || exit 1
+//!   agy_home=$(mktemp -d) || exit 1
+//!   trap 'rm -rf "$agy_home"' EXIT
+//!   env -i PATH="$PATH" HOME="$agy_home" CADRE_GEMINI_PATH="$agy_path" \
+//!     CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+//!     CADRE_ACP_LIVE=require cargo test -p cadre-acp --test live_acp \
+//!     live_authentication_failure_is_actionable -- --ignored --nocapture
+//! )
 //! ```
 //!
 //! `#[ignore]`d because it spawns a real agent process, takes tens of seconds, and reaches the
@@ -217,31 +233,31 @@ async fn live_handshake_and_session() {
     );
 }
 
-/// The first-run failure, end to end: a prompt with no credentials must produce a sentence.
-///
-/// The original failure was measured using the former `gemini --acp` adapter. Gemini CLI
-/// 0.55.1 answers `session/prompt` with `{"code":400,"message":"{\"error\":{\"message\":\"{\\n
-/// \\\"error\\\": …"}}` — the readable sentence three JSON encodings down. So the assertion is not
-/// "an error arrived" but "the error is not an envelope": no braces, no backslashes, and a fix
-/// naming the agent's own login flow.
-///
-/// On an authenticated machine the prompt **succeeds**, and the test asserts the other half of the
-/// same claim — that a working turn produces assistant text rather than an error. Both outcomes
-/// are real information; only "neither happened" is a failure.
+/// Antigravity CLI 1.5.22 refuses `session/new` on a signed-out profile. If session creation
+/// succeeds, a prompt verifies the login diagnosis or a working authenticated turn.
 #[tokio::test]
-#[ignore = "spawns a real `agy acp` and sends one prompt; can use model quota"]
-async fn live_unauthenticated_prompt_is_actionable() {
+#[ignore = "spawns a real `agy acp`; a prompt on a signed-in profile can use model quota"]
+async fn live_authentication_failure_is_actionable() {
     let path = require_gemini!();
     eprintln!("driving {path}");
     let adapter = cadre_acp::GeminiAcpAdapter::new();
     let (session, mut events) = adapter.start(spawn_options()).await.expect("start");
 
-    // Wait for the handshake before prompting, so a failure here is about the prompt.
-    let (_, ready) = collect_until(&mut events, Duration::from_secs(90), |kind, data| {
-        kind == EventKind::Status && data.get("phase") == Some(&Value::String("mode".into()))
+    let (startup, ready) = collect_until(&mut events, Duration::from_secs(90), |kind, data| {
+        kind == EventKind::Error || (kind == EventKind::Status && data["phase"] == "mode")
     })
     .await;
-    assert_eq!(ready, Ended::Matched, "the handshake did not complete");
+    assert_eq!(
+        ready,
+        Ended::Matched,
+        "startup produced neither a mode snapshot nor an error:\n{}",
+        render(&startup)
+    );
+    if let Some((EventKind::Error, data)) = startup.last() {
+        assert_actionable_authentication_error(data);
+        session.stop().await.expect("stop");
+        return;
+    }
 
     session
         .send("Reply with the single word: ok")
@@ -265,6 +281,28 @@ async fn live_unauthenticated_prompt_is_actionable() {
         return;
     }
 
+    assert_actionable_authentication_error(data);
+
+    // A failed prompt must leave an established session usable.
+    session
+        .send("Reply with the single word: ok")
+        .await
+        .expect("a dead session refuses this");
+    let (again, answered) = collect_until(&mut events, Duration::from_secs(120), |kind, _| {
+        matches!(kind, EventKind::Error | EventKind::AssistantText)
+    })
+    .await;
+    assert_eq!(
+        answered,
+        Ended::Matched,
+        "the session died with the first failed turn; the log was:\n{}",
+        render(&again)
+    );
+
+    session.stop().await.expect("stop");
+}
+
+fn assert_actionable_authentication_error(data: &Value) {
     let message = data["message"]
         .as_str()
         .expect("an error carries a message");
@@ -282,18 +320,15 @@ async fn live_unauthenticated_prompt_is_actionable() {
         !message.contains("spawned_at"),
         "the SDK's task wrapper put a CADRE source location in the transcript: {message}"
     );
-    // …and, because this failure is a credentials failure, it must carry the fix.
-    //
-    // **Asserted against the agent's own advertised methods, not just against the word "gemini".**
-    // A weaker check ("the message mentions gemini") passes on any Gemini error at all, including
-    // a service outage that has nothing to do with credentials — so it would not notice
-    // `needs_authentication` silently ceasing to fire. (Raised by an independent review.) The
-    // method ids are Gemini's, and hard-coding one is the point of a live test: if it renames
-    // them, this says so.
+    // Check a method advertised by Antigravity 1.5.22 and the sign-in command.
     assert!(
         message.contains("CADRE does not sign you in"),
         "the credentials diagnosis did not fire, so `needs_authentication` missed this \
          wording: {message}"
+    );
+    assert!(
+        message.contains("run `agy`"),
+        "the diagnosis did not name the Antigravity sign-in command: {message}"
     );
     assert!(
         message.contains("The agent says it accepts:"),
@@ -303,26 +338,4 @@ async fn live_unauthenticated_prompt_is_actionable() {
         message.contains("(oauth-personal)"),
         "the agent's own method ids are not in the diagnosis: {message}"
     );
-
-    // **The session must have survived it.** A `?` on the spawned prompt returns `Err` from the
-    // connection future, which drops the agent's `ProcessGroup` and kills the agent — so before this fix the
-    // first failed turn ended the session, and on an unauthenticated machine that is the *only*
-    // turn there is. Asserted by sending another one and getting another answer, which a dead
-    // driver cannot give.
-    session
-        .send("Reply with the single word: ok")
-        .await
-        .expect("a dead session refuses this");
-    let (again, answered) = collect_until(&mut events, Duration::from_secs(120), |kind, _| {
-        matches!(kind, EventKind::Error | EventKind::AssistantText)
-    })
-    .await;
-    assert_eq!(
-        answered,
-        Ended::Matched,
-        "the session died with the first failed turn; the log was:\n{}",
-        render(&again)
-    );
-
-    session.stop().await.expect("stop");
 }
