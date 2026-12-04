@@ -49,13 +49,18 @@
 //! **worktree** (which is how this repository is usually developed) `HEAD` lives in
 //! `.git/worktrees/<name>/` while the refs live in the common `.git/`, and only git knows that.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    stage_scene_assets_helper();
-    stage_blender_helper();
-    stage_blender_edit_helper();
+    // A shared target cache can reuse a script compiled in another checkout.
+    let plugins = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"),
+    )
+    .join("../../plugins");
+    stage_scene_assets_helper(&plugins);
+    stage_blender_helper(&plugins);
+    stage_blender_edit_helper(&plugins);
     let (commit, committed_at) = stamp().unwrap_or_default();
     // Always emitted, even empty: `env!` in lib.rs is a compile error for an unset variable, and a
     // build outside a checkout must still compile.
@@ -88,18 +93,12 @@ fn main() {
 /// rule `scripts/check-plugins-submodule.mjs` applies: `CADRE_REQUIRE_PLUGINS=1` (every workflow
 /// that fetches the submodule) or `CADRE_UPDATE_FEED_URL` set (an official build, as #1401 detects
 /// it) turns a missing helper back into the refusal this function used to print unconditionally.
-fn stage_scene_assets_helper() {
-    let probe = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugins/3d-previewer/scene-assets.gd");
+fn stage_scene_assets_helper(plugins: &Path) {
+    let probe = plugins.join("3d-previewer/scene-assets.gd");
     let staged = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets OUT_DIR"))
         .join("scene-assets.gd");
     println!("cargo:rerun-if-changed={}", probe.display());
-    println!(
-        "cargo:rerun-if-changed={}",
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../plugins")
-            .display()
-    );
+    println!("cargo:rerun-if-changed={}", plugins.display());
     println!("cargo:rerun-if-env-changed=CADRE_REQUIRE_PLUGINS");
     println!("cargo:rerun-if-env-changed=CADRE_UPDATE_FEED_URL");
     if probe.is_file() && std::fs::metadata(&probe).is_ok_and(|m| m.len() > 0) {
@@ -108,8 +107,7 @@ fn stage_scene_assets_helper() {
     }
     // A populated plugins/ (any `<dir>/manifest.json`) whose helper is missing or empty is a broken
     // checkout, not an absent submodule: refused whatever the environment says.
-    let plugins = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-    let populated = std::fs::read_dir(&plugins).is_ok_and(|entries| {
+    let populated = std::fs::read_dir(plugins).is_ok_and(|entries| {
         entries
             .flatten()
             .any(|entry| entry.path().join("manifest.json").is_file())
@@ -226,9 +224,8 @@ fn git(args: &[&str]) -> Option<String> {
     }
 }
 
-fn stage_blender_helper() {
-    let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugins/3d-previewer/blender-tools.py");
+fn stage_blender_helper(plugins: &Path) {
+    let helper = plugins.join("3d-previewer/blender-tools.py");
     println!("cargo:rerun-if-changed={}", helper.display());
     let target = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("blender-tools.py");
     match std::fs::read(&helper) {
@@ -244,9 +241,8 @@ fn stage_blender_helper() {
     }
 }
 
-fn stage_blender_edit_helper() {
-    let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../plugins/3d-previewer/blender-edit.py");
+fn stage_blender_edit_helper(plugins: &Path) {
+    let helper = plugins.join("3d-previewer/blender-edit.py");
     println!("cargo:rerun-if-changed={}", helper.display());
     let target = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("blender-edit.py");
     match std::fs::read(&helper) {
