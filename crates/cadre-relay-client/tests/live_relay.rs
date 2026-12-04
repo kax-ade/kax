@@ -27,9 +27,10 @@
 //!
 //! `CADRE_RELAY_FIXTURE` points it at a JSON authorization document
 //! (`internal/relay/fixture_store.go`), and `CADRE_RELAY_EPOCH_URL` then defaults to the empty
-//! `DATABASE_URL`, so it starts with `floor=NONE - revocation is not enforced`. **That is the one
-//! thing these tests cannot reach**: §4.3's `revoked` event needs the lifecycle outbox in
-//! `cadre-api`'s schema. Everything below is verified; revocation is not.
+//! `DATABASE_URL`, so it starts with `floor=NONE - revocation is not enforced`. For §4.3's
+//! `revoked` event, see `TestRustClientStopsAfterLifecycleRevocation` in
+//! `services/api/internal/relay/revocation_test.go`. Its Postgres fixture drives this binary's
+//! ignored `lifecycle_revocation_is_terminal` test.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -40,7 +41,7 @@ use cadre_protocol::generated::{FrameScope, RelayFrame};
 use cadre_relay_client::{
     decode_envelope, encode_envelope, event, possession_transcript, CloseCause, ConnectError,
     Envelope, PrincipalKind, Proof, RelayClient, RelayClientOptions, RelayEvent, RelayEvents,
-    StaticToken, TokenSource,
+    RevokedEvent, StaticToken, TokenSource,
 };
 use ed25519_dalek::{Signer as _, SigningKey};
 use futures::{SinkExt as _, StreamExt as _};
@@ -537,6 +538,73 @@ async fn wait_for<T>(
         Ok(None) => panic!("the event stream ended while waiting for {what}"),
         Err(_) => panic!("no {what} within {deadline:?}"),
     }
+}
+
+/// Run by the Go Postgres fixture, which commits the epoch bump after the session join.
+#[tokio::test]
+#[ignore = "driven by TestRustClientStopsAfterLifecycleRevocation"]
+async fn lifecycle_revocation_is_terminal() {
+    let url = std::env::var("CADRE_RELAY_TEST_URL").expect("the Go fixture's relay URL");
+    let token = std::env::var("CADRE_RELAY_TEST_TOKEN").expect("the Go fixture's user token");
+    let mut options = RelayClientOptions::new(url);
+    options.reconnect.enabled = true;
+    options.ack_timeout = Duration::from_secs(5);
+    let (client, _, mut events) = tokio::time::timeout(
+        Duration::from_secs(10),
+        RelayClient::connect(options, StaticToken(token)),
+    )
+    .await
+    .expect("authenticate within 10s")
+    .expect("authenticate before the epoch bump");
+    assert!(client
+        .join_session(SESSION)
+        .await
+        .expect("session join ack"));
+    println!("\ncadre revocation client ready");
+
+    // A different transaction can briefly hold the Postgres commit watermark back.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let notice = loop {
+            match events.recv().await {
+                Some(RelayEvent::Event { .. }) => continue,
+                Some(RelayEvent::Terminal { name, data }) if name == event::REVOKED => {
+                    let notice: RevokedEvent =
+                        serde_json::from_value(data.expect("revoked payload"))
+                            .expect("the Go relay's revoked payload");
+                    break notice;
+                }
+                other => panic!("expected a revocation before disconnect, got {other:?}"),
+            }
+        };
+        assert_eq!(notice.kind, "authorization.revoked");
+        assert_eq!(notice.principal_kind, "user");
+        assert_eq!(notice.principal_id, OWNER);
+        assert_eq!(notice.epoch, 1);
+        assert_eq!(notice.reason, "share.revoked");
+        let disconnect = events.recv().await;
+        assert!(
+            matches!(
+                disconnect,
+                Some(RelayEvent::Disconnected {
+                    cause: CloseCause::Revoked,
+                    retrying: false,
+                    ..
+                })
+            ),
+            "expected a terminal revocation without redial, got {disconnect:?}"
+        );
+        assert_eq!(
+            events.recv().await,
+            Some(RelayEvent::Closed(CloseCause::Revoked))
+        );
+        assert_eq!(
+            events.recv().await,
+            None,
+            "the driver stopped after revocation"
+        );
+    })
+    .await
+    .expect("the outbox revocation reached the connected client within 30s");
 }
 
 fn machine_frame(session: Option<&str>, ciphertext: &str) -> RelayFrame {
