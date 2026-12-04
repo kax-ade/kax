@@ -117,25 +117,250 @@ var ErrMalformedEnvelope = errors.New("relay: malformed envelope")
 // Length is counted in UTF-16 code units, not bytes or runes, because that is what
 // JavaScript's `String.length` counts: an id of 33 astral characters is 66 in TypeScript and
 // would be refused there while a rune count would admit it here.
+// walkJSONObject scans a pre-validated top-level JSON object without allocating a map.
+// Callers must pass bytes that have already passed json.Valid (or equivalent). Every member key
+// and raw value slice is delivered to visit in source order (so overwriting a variable implements
+// JavaScript's last-key-wins semantics). Returns false if raw is not a JSON object.
+func walkJSONObject(raw []byte, visit func(key string, val []byte) bool) bool {
+	n := len(raw)
+	i := 0
+	for i < n && isJSONSpace(raw[i]) {
+		i++
+	}
+	if i >= n || raw[i] != '{' {
+		return false
+	}
+	i++
+	for {
+		for i < n && isJSONSpace(raw[i]) {
+			i++
+		}
+		if i >= n {
+			return false
+		}
+		if raw[i] == '}' {
+			return true
+		}
+		if raw[i] != '"' {
+			return false
+		}
+		keyStart := i
+		i++
+		hasEscape := false
+		for i < n {
+			c := raw[i]
+			if c == '\\' {
+				hasEscape = true
+				i += 2
+				continue
+			}
+			if c == '"' {
+				break
+			}
+			i++
+		}
+		if i >= n {
+			return false
+		}
+		keyEnd := i + 1
+		var key string
+		if !hasEscape {
+			key = string(raw[keyStart+1 : i])
+		} else {
+			if err := json.Unmarshal(raw[keyStart:keyEnd], &key); err != nil {
+				return false
+			}
+		}
+		i = keyEnd
+		for i < n && isJSONSpace(raw[i]) {
+			i++
+		}
+		if i >= n || raw[i] != ':' {
+			return false
+		}
+		i++
+		for i < n && isJSONSpace(raw[i]) {
+			i++
+		}
+		valStart := i
+		valEnd, ok := skipJSONValue(raw, i)
+		if !ok {
+			return false
+		}
+		if !visit(key, raw[valStart:valEnd]) {
+			return false
+		}
+		i = valEnd
+		for i < n && isJSONSpace(raw[i]) {
+			i++
+		}
+		if i >= n {
+			return false
+		}
+		if raw[i] == ',' {
+			i++
+			continue
+		}
+		return raw[i] == '}'
+	}
+}
+
+func isJSONSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+func skipJSONValue(raw []byte, i int) (int, bool) {
+	n := len(raw)
+	if i >= n {
+		return 0, false
+	}
+	switch raw[i] {
+	case '"':
+		i++
+		for i < n {
+			c := raw[i]
+			if c == '\\' {
+				i += 2
+				continue
+			}
+			if c == '"' {
+				return i + 1, true
+			}
+			i++
+		}
+		return 0, false
+	case '{', '[':
+		depth := 0
+		inString := false
+		for i < n {
+			c := raw[i]
+			if inString {
+				if c == '\\' {
+					i += 2
+					continue
+				}
+				if c == '"' {
+					inString = false
+				}
+				i++
+				continue
+			}
+			switch c {
+			case '"':
+				inString = true
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+			i++
+		}
+		return 0, false
+	default:
+		for i < n {
+			c := raw[i]
+			if c == ',' || c == '}' || c == ']' || isJSONSpace(c) {
+				break
+			}
+			i++
+		}
+		return i, true
+	}
+}
+
+// isPlainJSONString reports whether raw is a non-empty JSON string literal containing only
+// printable ASCII bytes that require no JSON or HTML escaping (covering 100% of base64 nonces,
+// ciphertexts, and ordinary ASCII identifiers). When true, raw can be copied verbatim into an
+// encoded JSON object with byte-for-byte identity to json.Marshal(string).
+func isPlainJSONString(raw []byte, minLen int) bool {
+	if len(raw) < 2+minLen || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return false
+	}
+	for _, b := range raw[1 : len(raw)-1] {
+		if b < 0x20 || b >= 0x7f || b == '"' || b == '\\' || b == '<' || b == '>' || b == '&' {
+			return false
+		}
+	}
+	return true
+}
+
 func DecodeEnvelope(raw []byte) (Envelope, error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &members); err != nil {
-		return Envelope{}, ErrMalformedEnvelope
-	}
-	if members == nil {
-		return Envelope{}, ErrMalformedEnvelope
-	}
+	return decodeEnvelope(raw, true)
+}
 
-	envelopeType, ok := stringMember(members["type"])
-	if !ok || envelopeType == "" {
+// decodeEnvelopeBorrowed decodes one inbound WebSocket message without copying `Data`, for callers
+// that own `raw` exclusively (such as Server.readLoop's per-message buffer from ws.Read).
+func decodeEnvelopeBorrowed(raw []byte) (Envelope, error) {
+	return decodeEnvelope(raw, false)
+}
+
+func decodeEnvelope(raw []byte, copyData bool) (Envelope, error) {
+	if !json.Valid(raw) {
 		return Envelope{}, ErrMalformedEnvelope
 	}
-
-	envelope := Envelope{Type: envelopeType, Data: members["data"]}
-	if raw, present := members["id"]; present {
-		id, ok := stringMember(raw)
-		if !ok || utf16Length(id) > MaxCorrelationIDLength {
+	var (
+		typeRaw []byte
+		hasType bool
+		idRaw   []byte
+		hasID   bool
+		dataRaw []byte
+		hasData bool
+	)
+	if !walkJSONObject(raw, func(key string, val []byte) bool {
+		switch key {
+		case "type":
+			typeRaw = val
+			hasType = true
+		case "id":
+			idRaw = val
+			hasID = true
+		case "data":
+			dataRaw = val
+			hasData = true
+		}
+		return true
+	}) {
+		return Envelope{}, ErrMalformedEnvelope
+	}
+	if !hasType {
+		return Envelope{}, ErrMalformedEnvelope
+	}
+	var envelopeType string
+	if isPlainJSONString(typeRaw, 1) {
+		envelopeType = string(typeRaw[1 : len(typeRaw)-1])
+	} else {
+		var ok bool
+		envelopeType, ok = stringMember(typeRaw)
+		if !ok || envelopeType == "" {
 			return Envelope{}, ErrMalformedEnvelope
+		}
+	}
+
+	var envelope Envelope
+	envelope.Type = envelopeType
+	if hasData {
+		if copyData {
+			envelope.Data = append(json.RawMessage(nil), dataRaw...)
+		} else {
+			envelope.Data = json.RawMessage(dataRaw)
+		}
+	}
+	if hasID {
+		var id string
+		if isPlainJSONString(idRaw, 0) {
+			id = string(idRaw[1 : len(idRaw)-1])
+			if len(id) > MaxCorrelationIDLength {
+				return Envelope{}, ErrMalformedEnvelope
+			}
+		} else {
+			var ok bool
+			id, ok = stringMember(idRaw)
+			if !ok || utf16Length(id) > MaxCorrelationIDLength {
+				return Envelope{}, ErrMalformedEnvelope
+			}
 		}
 		envelope.ID = &id
 	}
@@ -155,15 +380,20 @@ func stringMember(raw json.RawMessage) (string, bool) {
 // utf16Length counts a string the way JavaScript's `String.length` does: one per code unit, so
 // two for anything outside the Basic Multilingual Plane.
 func utf16Length(value string) int {
-	length := 0
-	for _, r := range value {
-		if r > 0xFFFF {
-			length += 2
-			continue
+	for i := 0; i < len(value); i++ {
+		if value[i] >= 0x80 {
+			length := i
+			for _, r := range value[i:] {
+				if r > 0xFFFF {
+					length += 2
+					continue
+				}
+				length++
+			}
+			return length
 		}
-		length++
 	}
-	return length
+	return len(value)
 }
 
 // EncodeEnvelope serializes one envelope.
@@ -191,13 +421,44 @@ func mustEncode(envelope Envelope) []byte {
 	return encoded
 }
 
+// appendJSONString appends a JSON-encoded string literal to dst without allocating for plain ASCII.
+func appendJSONString(dst []byte, s string) []byte {
+	plain := true
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b < 0x20 || b >= 0x7f || b == '"' || b == '\\' || b == '<' || b == '>' || b == '&' {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		dst = append(dst, '"')
+		dst = append(dst, s...)
+		dst = append(dst, '"')
+		return dst
+	}
+	encoded, err := json.Marshal(s)
+	if err != nil {
+		return dst
+	}
+	return append(dst, encoded...)
+}
+
 // event builds a relay->client message: `{"type":…,"data":…}` with no `id` (§4.3).
+// Assembles the outer envelope directly around the marshaled payload bytes so encoding/json does
+// not compact and re-copy the payload a second time.
 func event(name string, payload any) []byte {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return nil
 	}
-	return mustEncode(Envelope{Type: name, Data: data})
+	buf := make([]byte, 0, len(name)+len(data)+24)
+	buf = append(buf, `{"type":`...)
+	buf = appendJSONString(buf, name)
+	buf = append(buf, `,"data":`...)
+	buf = append(buf, data...)
+	buf = append(buf, '}')
+	return buf
 }
 
 // correlatedEvent is event with the client's own correlation id echoed back.
@@ -210,18 +471,37 @@ func correlatedEvent(name string, id *string, payload any) []byte {
 	if err != nil {
 		return nil
 	}
-	return mustEncode(Envelope{Type: name, ID: id, Data: data})
+	extra := 24
+	if id != nil {
+		extra += len(*id) + 10
+	}
+	buf := make([]byte, 0, len(name)+len(data)+extra)
+	buf = append(buf, `{"type":`...)
+	buf = appendJSONString(buf, name)
+	if id != nil {
+		buf = append(buf, `,"id":`...)
+		buf = appendJSONString(buf, *id)
+	}
+	buf = append(buf, `,"data":`...)
+	buf = append(buf, data...)
+	buf = append(buf, '}')
+	return buf
 }
 
 // ack builds the correlated reply to a `room` request (§5).
 func ack(id *string, ok bool) []byte {
-	data, err := json.Marshal(struct {
-		OK bool `json:"ok"`
-	}{OK: ok})
-	if err != nil {
-		return nil
+	buf := make([]byte, 0, 48)
+	buf = append(buf, `{"type":"ack"`...)
+	if id != nil {
+		buf = append(buf, `,"id":`...)
+		buf = appendJSONString(buf, *id)
 	}
-	return mustEncode(Envelope{Type: "ack", ID: id, Data: data})
+	if ok {
+		buf = append(buf, `,"data":{"ok":true}}`...)
+	} else {
+		buf = append(buf, `,"data":{"ok":false}}`...)
+	}
+	return buf
 }
 
 // Hello is the `data` of a client's opening message (§3).

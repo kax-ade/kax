@@ -69,6 +69,52 @@ func EffectiveRole(ctx context.Context, store Store, userID string, scope RoleSc
 	return Role(role), err
 }
 
+// cachedLatticeReader memoizes machine rows (pre-seeded by the caller) and per-workspace membership
+// lookups for a single point-in-time HTTP read snapshot (GET /machines/access), eliminating N+1
+// FindMachine and FindWorkspaceMember queries while delegating every decision to rolelattice.Resolve.
+type cachedLatticeReader struct {
+	latticeReader
+	machines  map[string]Machine
+	wsMembers map[string]wsMemberCacheEntry
+}
+
+type wsMemberCacheEntry struct {
+	role  string
+	found bool
+}
+
+func newCachedLatticeReader(store Store, machines []Machine) *cachedLatticeReader {
+	byID := make(map[string]Machine, len(machines))
+	for _, m := range machines {
+		byID[m.ID] = m
+	}
+	return &cachedLatticeReader{
+		latticeReader: latticeReader{store: store},
+		machines:      byID,
+		wsMembers:     make(map[string]wsMemberCacheEntry),
+	}
+}
+
+func (c *cachedLatticeReader) Machine(ctx context.Context, machineID string) (string, string, bool, bool, error) {
+	if m, ok := c.machines[machineID]; ok {
+		return m.OwnerUserID, m.WorkspaceID, m.Shared, true, nil
+	}
+	return c.latticeReader.Machine(ctx, machineID)
+}
+
+func (c *cachedLatticeReader) WorkspaceMember(ctx context.Context, workspaceID, userID string) (string, bool, error) {
+	key := workspaceID + "\x00" + userID
+	if cached, ok := c.wsMembers[key]; ok {
+		return cached.role, cached.found, nil
+	}
+	role, found, err := c.latticeReader.WorkspaceMember(ctx, workspaceID, userID)
+	if err != nil {
+		return "", false, err
+	}
+	c.wsMembers[key] = wsMemberCacheEntry{role: role, found: found}
+	return role, found, nil
+}
+
 // latticeReader adapts a Store to the resolver's five reads.
 //
 // Every method is the same three-way answer: a row, an absent row, or a failure. ErrNotFound

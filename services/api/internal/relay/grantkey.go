@@ -93,18 +93,25 @@ func (k *GrantKey) open(grant KeyGrant, senderEd string) ([]byte, bool) {
 	return k.openBox(grant.BoxedKey, grant.Nonce, senderEd)
 }
 
-// openBox unboxes a base64 `boxed`/`nonce` pair that `senderEd` (an ed25519 public key, base64)
-// sealed to the relay's grant key. Shared by key grants and archive wraps (issue #980): the sender
-// is whatever the *caller* has decided to trust for that row, never chosen here.
-func (k *GrantKey) openBox(boxedB64, nonceB64, senderEd string) ([]byte, bool) {
-	senderRaw, err := base64.StdEncoding.DecodeString(senderEd)
-	if err != nil || len(senderRaw) != ed25519.PublicKeySize {
-		return nil, false
+// precomputePeerInto computes the NaCl box shared secret (X25519 + HSalsa20) directly into `out`
+// for a base64 ed25519 peer key so opening or sealing many grants against the same machine or
+// recipient device reuses the scalar multiplication without leaving intermediate copies of the
+// shared key on the stack.
+func (k *GrantKey) precomputePeerInto(peerEd string, out *[32]byte) bool {
+	raw, err := base64.StdEncoding.DecodeString(peerEd)
+	if err != nil || len(raw) != ed25519.PublicKeySize {
+		return false
 	}
-	senderCurve, ok := edToCurvePublic(senderRaw)
+	peerCurve, ok := edToCurvePublic(raw)
 	if !ok {
-		return nil, false
+		return false
 	}
+	box.Precompute(out, &peerCurve, &k.curveSecret)
+	return true
+}
+
+// openBoxPrecomputed unboxes a base64 `boxed`/`nonce` pair using a shared key from precomputePeerInto.
+func openBoxPrecomputed(boxedB64, nonceB64 string, shared *[32]byte) ([]byte, bool) {
 	nonceRaw, err := base64.StdEncoding.DecodeString(nonceB64)
 	if err != nil || len(nonceRaw) != 24 {
 		return nil, false
@@ -115,26 +122,40 @@ func (k *GrantKey) openBox(boxedB64, nonceB64, senderEd string) ([]byte, bool) {
 	}
 	var nonce [24]byte
 	copy(nonce[:], nonceRaw)
-	return box.Open(nil, boxed, &nonce, &senderCurve, &k.curveSecret)
+	return box.OpenAfterPrecomputation(nil, boxed, &nonce, shared)
+}
+
+// sealToPrecomputed seals `scopeKey` using a shared key from precomputePeerInto.
+func sealToPrecomputed(scopeKey []byte, shared *[32]byte) (boxed, nonce string, ok bool) {
+	var n [24]byte
+	if _, err := rand.Read(n[:]); err != nil {
+		return "", "", false
+	}
+	sealed := box.SealAfterPrecomputation(nil, scopeKey, &n, shared)
+	return base64.StdEncoding.EncodeToString(sealed), base64.StdEncoding.EncodeToString(n[:]), true
+}
+
+// openBox unboxes a base64 `boxed`/`nonce` pair that `senderEd` (an ed25519 public key, base64)
+// sealed to the relay's grant key. Shared by key grants and archive wraps (issue #980): the sender
+// is whatever the *caller* has decided to trust for that row, never chosen here.
+func (k *GrantKey) openBox(boxedB64, nonceB64, senderEd string) ([]byte, bool) {
+	var shared [32]byte
+	if !k.precomputePeerInto(senderEd, &shared) {
+		return nil, false
+	}
+	defer clear(shared[:])
+	return openBoxPrecomputed(boxedB64, nonceB64, &shared)
 }
 
 // sealTo re-seals a scope key to one reader device. False when the device's key cannot carry a
 // secret -- malformed, or a small-order point -- exactly as a daemon refuses one.
 func (k *GrantKey) sealTo(scopeKey []byte, recipientEd string) (boxed, nonce string, ok bool) {
-	raw, err := base64.StdEncoding.DecodeString(recipientEd)
-	if err != nil || len(raw) != ed25519.PublicKeySize {
+	var shared [32]byte
+	if !k.precomputePeerInto(recipientEd, &shared) {
 		return "", "", false
 	}
-	recipient, ok := edToCurvePublic(raw)
-	if !ok {
-		return "", "", false
-	}
-	var n [24]byte
-	if _, err := rand.Read(n[:]); err != nil {
-		return "", "", false
-	}
-	sealed := box.Seal(nil, scopeKey, &n, &recipient, &k.curveSecret)
-	return base64.StdEncoding.EncodeToString(sealed), base64.StdEncoding.EncodeToString(n[:]), true
+	defer clear(shared[:])
+	return sealToPrecomputed(scopeKey, &shared)
 }
 
 // edToCurvePublic is `convertPublicKey`: decompress, refuse a small-order point, map to Montgomery.

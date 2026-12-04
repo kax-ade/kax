@@ -12,6 +12,7 @@ import (
 
 	"github.com/AlayaGear/gear-cadre/services/api/internal/auth"
 	"github.com/AlayaGear/gear-cadre/services/api/internal/jsonx"
+	"github.com/AlayaGear/gear-cadre/services/api/internal/rolelattice"
 )
 
 // The machine control plane: the last ten HTTP routes the TypeScript relay served alone, plus the
@@ -527,8 +528,10 @@ func (m *MachineRoutes) listAccess(w http.ResponseWriter, r *http.Request, princ
 		return
 	}
 	access := make([]MachineAccess, 0, len(machines))
+	lattice := newCachedLatticeReader(m.deps.Store, machines)
 	for _, machine := range machines {
-		role, err := EffectiveRole(ctx, m.deps.Store, principal.ID, RoleScope{MachineID: machine.ID})
+		resolved, err := rolelattice.Resolve(ctx, lattice, principal.ID, rolelattice.Scope{MachineID: machine.ID})
+		role := Role(resolved)
 		if err != nil {
 			m.storeFailure(w, err, "the role behind a machine's access")
 			return
@@ -755,32 +758,63 @@ func (m *MachineRoutes) relaySealed(ctx context.Context, machineID string, princ
 		scope, session, device string
 		epoch                  int
 	}
-	have := map[slot]bool{}
+	have := make(map[slot]bool, len(stored))
 	for _, grant := range stored {
 		have[slot{grant.Scope, grant.Session(), grant.GranteeDeviceID, grant.Epoch()}] = true
 	}
-	out := append([]KeyGrant(nil), stored...)
+	// Precompute the X25519 + HSalsa20 shared key directly into the destination arrays (once for
+	// the machine and once per recipient device) so scalar multiplication is not repeated per
+	// grant row and no intermediate stack copy of a shared secret escapes clearing.
+	var machineShared [32]byte
+	machineSharedOK := key.precomputePeerInto(machine.PublicKey, &machineShared)
+	defer clear(machineShared[:])
+	type precomputedDevice struct {
+		deviceID string
+		shared   [32]byte
+		valid    bool
+	}
+	preDevices := make([]precomputedDevice, len(devices))
+	for i, device := range devices {
+		preDevices[i].deviceID = device.DeviceID
+		preDevices[i].valid = key.precomputePeerInto(device.PublicKey, &preDevices[i].shared)
+	}
+	defer func() {
+		for i := range preDevices {
+			clear(preDevices[i].shared[:])
+		}
+	}()
+
+	// Bound the upfront capacity hint so filtered/already-present grants cannot cause large
+	// speculative over-allocation; append grows on demand for genuine matches.
+	extraHint := min(len(held)*len(devices), 512)
+	out := make([]KeyGrant, len(stored), len(stored)+extraHint)
+	copy(out, stored)
 	for _, grant := range held {
 		if grant.GranteeDeviceID != key.DeviceID() || grant.MachineID != machineID {
 			continue
 		}
-		scopeKey, ok := key.open(grant, machine.PublicKey)
+		var scopeKey []byte
+		var ok bool
+		if machineSharedOK {
+			scopeKey, ok = openBoxPrecomputed(grant.BoxedKey, grant.Nonce, &machineShared)
+		}
 		if !ok {
 			m.deps.Logger.Warn("relay: a relay-held key grant did not open against the machine's enrolled key",
 				"machine", machineID, "scope", grant.Scope, "keyId", grant.Epoch())
 			continue
 		}
-		for _, device := range devices {
-			if have[slot{grant.Scope, grant.Session(), device.DeviceID, grant.Epoch()}] {
+		for i := range preDevices {
+			dev := &preDevices[i]
+			if !dev.valid || have[slot{grant.Scope, grant.Session(), dev.deviceID, grant.Epoch()}] {
 				continue
 			}
-			boxed, nonce, ok := key.sealTo(scopeKey, device.PublicKey)
+			boxed, nonce, ok := sealToPrecomputed(scopeKey, &dev.shared)
 			if !ok {
 				continue
 			}
 			resealed := grant
 			resealed.GranteeUserID = principal.ID
-			resealed.GranteeDeviceID = device.DeviceID
+			resealed.GranteeDeviceID = dev.deviceID
 			resealed.BoxedKey = boxed
 			resealed.Nonce = nonce
 			resealed.SenderPubKey = key.PublicKey()

@@ -689,7 +689,7 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 			conn.closeWith(CloseProtocol, "binary frames are not supported")
 			return
 		}
-		envelope, err := DecodeEnvelope(raw)
+		envelope, err := decodeEnvelopeBorrowed(raw)
 		if err != nil {
 			// Ignored, not refused (§2). Only the *first* message has to be well formed.
 			continue
@@ -1024,15 +1024,16 @@ func (s *Server) dispatch(ctx context.Context, conn *Conn, state *connState, env
 			s.ackIfCorrelated(conn, envelope, false)
 			return
 		}
-		granted := s.onRoom(ctx, conn, state.user, envelope.Data)
-		s.logRoom(conn, envelope.Data, granted)
+		request, reqErr := DecodeRoomRequest(envelope.Data)
+		granted := reqErr == nil && s.onRoomRequest(ctx, conn, state.user, request)
+		s.logRoomRequest(conn, request, reqErr, granted)
 		s.ackIfCorrelated(conn, envelope, granted)
 	case "frame":
 		if isUser {
-			s.onUserFrame(conn, envelope.Data)
+			s.onUserFrameValidated(conn, envelope.Data, true)
 			return
 		}
-		s.onMachineFrame(ctx, conn, state, envelope.Data)
+		s.onMachineFrameValidated(ctx, conn, state, envelope.Data, true)
 	case "signal":
 		if isUser {
 			s.onUserSignal(conn, envelope.Data)
@@ -1075,6 +1076,10 @@ func (s *Server) onRoom(ctx context.Context, conn *Conn, state *userState, data 
 		// scope that is out of scope is denied, not silently accepted.
 		return false
 	}
+	return s.onRoomRequest(ctx, conn, state, request)
+}
+
+func (s *Server) onRoomRequest(ctx context.Context, conn *Conn, state *userState, request RoomRequest) bool {
 	userID := conn.principal.ID
 
 	if request.Type == RoomSessionLeave {
@@ -1198,7 +1203,11 @@ func (s *Server) joinUnlessNarrowed(conn *Conn, room, machineID string, ticket, 
 
 // onUserFrame forwards a client's frame to the machine's uplink (§4.1).
 func (s *Server) onUserFrame(conn *Conn, data []byte) {
-	frame, err := DecodeFrame(data)
+	s.onUserFrameValidated(conn, data, false)
+}
+
+func (s *Server) onUserFrameValidated(conn *Conn, data []byte, prevalidated bool) {
+	frame, err := decodeWireFrame(data, prevalidated)
 	if err != nil {
 		return // dropped in silence, exactly as a failed `safeParse` is
 	}
@@ -1220,7 +1229,7 @@ func (s *Server) onUserFrame(conn *Conn, data []byte) {
 	// identity, and is why these two lines are the ones the conformance suite asserts on.
 	frame.SenderUserID = pointer(conn.principal.ID)
 	frame.TargetUserID = nil
-	s.fanout(event("frame", frame), "uplink:"+machineID)
+	s.fanout(frame.encodeEvent(), "uplink:"+machineID)
 }
 
 // onUserSignal forwards a client's signal to the machine's uplink, under the same
@@ -1273,7 +1282,11 @@ func (s *Server) onUserSignal(conn *Conn, data []byte) {
 // same machine (fanoutToSession) -- which, for a session with no row, is nobody but this machine's
 // own former audience.
 func (s *Server) onMachineFrame(ctx context.Context, conn *Conn, state *connState, data []byte) {
-	frame, err := DecodeFrame(data)
+	s.onMachineFrameValidated(ctx, conn, state, data, false)
+}
+
+func (s *Server) onMachineFrameValidated(ctx context.Context, conn *Conn, state *connState, data []byte, prevalidated bool) {
+	frame, err := decodeWireFrame(data, prevalidated)
 	if err != nil || frame.MachineID != conn.principal.ID {
 		return
 	}
@@ -1291,14 +1304,14 @@ func (s *Server) onMachineFrame(ctx context.Context, conn *Conn, state *connStat
 			return
 		}
 		// Targeted, so a delivery that reaches nobody is counted: see fanoutTargeted.
-		s.fanoutTargeted(event("frame", frame), "user:"+*frame.TargetUserID, "frame")
+		s.fanoutTargeted(frame.encodeEvent(), "user:"+*frame.TargetUserID, "frame")
 		return
 	}
 	if frame.Scope == ScopeSession {
-		s.fanoutToSession(event("frame", frame), *frame.SessionID, conn.principal.ID)
+		s.fanoutToSession(frame.encodeEvent(), *frame.SessionID, conn.principal.ID)
 		return
 	}
-	s.fanout(event("frame", frame), frame.Room(conn.principal.ID))
+	s.fanout(frame.encodeEvent(), frame.Room(conn.principal.ID))
 }
 
 // onMachineSignal returns a machine's answer to the addressed user alone (§4.2).
@@ -1419,8 +1432,7 @@ const teardownBudget = 5 * time.Second
 // uniform deny), so this line is the only place an operator can see *that* a user asked for a
 // session and was refused. The machine is hashed like any principal id: a machine id is a
 // principal id.
-func (s *Server) logRoom(conn *Conn, data []byte, granted bool) {
-	request, err := DecodeRoomRequest(data)
+func (s *Server) logRoomRequest(conn *Conn, request RoomRequest, err error, granted bool) {
 	kind := "invalid"
 	if err == nil {
 		kind = string(request.Type)
