@@ -1000,6 +1000,26 @@ pub fn unrouted_refusal(manifest: Option<&PluginManifest>, plugin_id: &str) -> S
 /// could. Two counters would number two windows' snapshots in the reverse order of their writes,
 /// and a disable over a relay that did not settle the studio would leave the service running and
 /// every download token live for a plugin the roster says is off.
+type FileStamp = Option<(Option<std::time::SystemTime>, u64)>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RosterStamp {
+    installed_index: FileStamp,
+    plugins_dir: FileStamp,
+    bundled_dir: FileStamp,
+    manifests: Vec<(PathBuf, FileStamp)>,
+}
+
+struct CachedRoster {
+    stamp: RosterStamp,
+    roster: std::sync::Arc<packages::Roster>,
+}
+
+fn path_stamp(path: &Path) -> FileStamp {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
 pub struct PluginsShared {
     roots: PackageRoots,
     /// When this shared half was built -- the daemon's start, in practice -- which is what every
@@ -1015,6 +1035,10 @@ pub struct PluginsShared {
     /// The installs in flight, by key -- what makes a second install of one package wait for the
     /// first rather than race it into the same directory. See [`install`].
     installs: std::sync::Mutex<BTreeMap<String, Arc<install::InFlight>>>,
+    /// Cached roster validated on every lookup by the mtimes of the package roots, `installed.json`,
+    /// and each loaded package's `manifest.json`. Skips full directory walks on every `plugin.call`
+    /// while remaining fresh across installs, uninstalls, and in-place manifest edits.
+    roster_cache: std::sync::Mutex<Option<CachedRoster>>,
     node: std::sync::OnceLock<Arc<crate::node_runtime::NodeRuntimeStore>>,
     /// Answers `machine.computerUse.*`, attached like [`Self::node`] and for its reason: both
     /// surfaces -- the local socket and every relay binding -- answer from this one store.
@@ -1068,6 +1092,7 @@ impl PluginsShared {
             revision: std::sync::Mutex::new(0),
             services: std::sync::Mutex::new(BTreeMap::new()),
             installs: std::sync::Mutex::new(BTreeMap::new()),
+            roster_cache: std::sync::Mutex::new(None),
             node: std::sync::OnceLock::new(),
             computer_use: std::sync::OnceLock::new(),
             install_deps: std::sync::OnceLock::new(),
@@ -1126,10 +1151,88 @@ impl PluginsShared {
         PluginsStore::already_migrated(self.roots.clone()).installed_since(self.started_at.clone())
     }
 
-    /// The roster's entry for `plugin_id`, read from both roots now.
+    fn roster_cached(&self) -> Arc<packages::Roster> {
+        let installed_index_path =
+            crate::paths::installed_plugins_index_path(&self.roots.state_dir);
+        let plugins_dir_path = crate::paths::plugins_dir(&self.roots.state_dir);
+        let installed_index = path_stamp(&installed_index_path);
+        let plugins_dir = path_stamp(&plugins_dir_path);
+        let bundled_dir = self.roots.bundled.as_deref().and_then(path_stamp);
+        {
+            let cache = self
+                .roster_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(cached) = cache.as_ref() {
+                if cached.stamp.installed_index == installed_index
+                    && cached.stamp.plugins_dir == plugins_dir
+                    && cached.stamp.bundled_dir == bundled_dir
+                    && cached
+                        .stamp
+                        .manifests
+                        .iter()
+                        .all(|(path, stamp)| path_stamp(path) == *stamp)
+                {
+                    return Arc::clone(&cached.roster);
+                }
+            }
+        }
+        let before_parse = std::time::SystemTime::now();
+        let roster = Arc::new(self.store().roster());
+        // Only cache clean rosters when no watched root or manifest changed during the parse and
+        // none has a "racy clean" mtime within 2 seconds of `before_parse` (preventing pairing an
+        // old parse with a same-second or mid-parse in-place edit).
+        if roster.broken.is_empty() {
+            let after_installed = path_stamp(&installed_index_path);
+            let after_plugins = path_stamp(&plugins_dir_path);
+            let after_bundled = self.roots.bundled.as_deref().and_then(path_stamp);
+            let is_settled = |stamp: &FileStamp| match stamp {
+                Some((Some(mtime), _)) => before_parse
+                    .duration_since(*mtime)
+                    .is_ok_and(|age| age >= std::time::Duration::from_secs(2)),
+                Some((None, _)) => false,
+                None => true,
+            };
+            let manifests: Vec<(PathBuf, FileStamp)> = roster
+                .packages
+                .values()
+                .filter(|pkg| pkg.installed.source != "builtin")
+                .map(|pkg| {
+                    let manifest = pkg.dir.join("manifest.json");
+                    let stamp = path_stamp(&manifest);
+                    (manifest, stamp)
+                })
+                .collect();
+            let roots_unchanged = after_installed == installed_index
+                && after_plugins == plugins_dir
+                && after_bundled == bundled_dir;
+            let all_settled = is_settled(&installed_index)
+                && is_settled(&plugins_dir)
+                && is_settled(&bundled_dir)
+                && manifests.iter().all(|(_, stamp)| is_settled(stamp));
+            if roots_unchanged && all_settled {
+                let stamp = RosterStamp {
+                    installed_index,
+                    plugins_dir,
+                    bundled_dir,
+                    manifests,
+                };
+                *self
+                    .roster_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedRoster {
+                    stamp,
+                    roster: Arc::clone(&roster),
+                });
+            }
+        }
+        roster
+    }
+
+    /// The roster's entry for `plugin_id`, read from the mtime-validated roster cache.
     #[must_use]
     pub fn package(&self, plugin_id: &str) -> Option<LoadedPackage> {
-        self.store().package(plugin_id)
+        self.roster_cached().packages.get(plugin_id).cloned()
     }
 
     /// A plugin's display name for a sentence a person reads; the id when the roster has no such
@@ -1182,7 +1285,7 @@ impl PluginsShared {
     /// installing or enabling a requirement takes effect on the next call.
     #[must_use]
     pub fn blocked_refusal(&self, plugin_id: &str) -> Option<String> {
-        let roster = self.roster();
+        let roster = self.roster_cached();
         let name = roster.packages.get(plugin_id)?.manifest.name.clone();
         let enabled = crate::paths::read_enabled_plugins(&self.roots.state_dir);
         let reasons = extensions::blocked_reasons(&roster, &enabled).remove(plugin_id)?;
@@ -1408,7 +1511,7 @@ impl PluginsShared {
     /// plugin is missing rather than only that it is.
     #[must_use]
     pub fn roster(&self) -> packages::Roster {
-        self.store().roster()
+        (*self.roster_cached()).clone()
     }
 
     #[must_use]

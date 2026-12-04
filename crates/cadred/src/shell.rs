@@ -252,11 +252,14 @@ pub fn create_shell_manager(
     let auth = cadre_shell::ShellAuthorizerDeps {
         role_for: Arc::clone(&role_for),
         is_elevated: Arc::new(|| {
-            cadre_adapter::pty::is_elevated(
-                cadre_adapter::path_search::Platform::host(),
-                &std::env::vars().collect(),
-                &cadre_adapter::pty::shell::can_list_dir,
-            )
+            static HOST_IS_ELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            *HOST_IS_ELEVATED.get_or_init(|| {
+                cadre_adapter::pty::is_elevated(
+                    cadre_adapter::path_search::Platform::host(),
+                    &std::env::vars().collect(),
+                    &cadre_adapter::pty::shell::can_list_dir,
+                )
+            })
         }),
     };
     let resolve = {

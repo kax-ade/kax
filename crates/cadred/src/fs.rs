@@ -169,19 +169,29 @@ pub fn create_fs_authorizer(
                     })
                     .collect()
             })
-            .sessions(move || {
-                // The home the check measures against, read per call like the list itself - and
-                // resolved once per call, with the system directories, rather than once per session.
-                let guard = RootGuard::new(&cadre_daemon_support::home::home_dir());
-                session_write_roots(
-                    for_sessions
-                        .list_session_summaries()
-                        .into_iter()
-                        .map(|s| (s.session_id, s.cwd, s.name)),
-                    // An over-broad cwd (`/`, home, a folder above it, a system directory) is not a
-                    // write root: the session runs, and the daemon has told it why (#893).
-                    |cwd| cadre_daemon::fs_write_root_refusal_with(cwd, &guard).is_none(),
-                )
+            .sessions({
+                // Reuse the home `RootGuard` (only rebuilt if `home_dir` changes), and snapshot
+                // lightweight `(session_id, cwd, name)` candidates instead of materialising the
+                // full `SessionSummary` list. Per-cwd write-root checks are re-evaluated freshly on
+                // every call (deduplicated per distinct cwd within that call) so a retargeted
+                // symlink/junction can never stay cached as an allowed write root.
+                let guard_cache =
+                    std::sync::Mutex::new((std::path::PathBuf::new(), None::<RootGuard>));
+                move || {
+                    let home = cadre_daemon_support::home::home_dir();
+                    let candidates = for_sessions.session_write_root_candidates();
+                    let guard = {
+                        let mut cached = guard_cache.lock().expect("fs RootGuard cache");
+                        if cached.0 != home || cached.1.is_none() {
+                            cached.0 = home.clone();
+                            cached.1 = Some(RootGuard::new(&home));
+                        }
+                        cached.1.clone().expect("RootGuard populated")
+                    };
+                    session_write_roots(candidates, |cwd| {
+                        cadre_daemon::fs_write_root_refusal_with(cwd, &guard).is_none()
+                    })
+                }
             })
             .build()
     };

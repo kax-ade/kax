@@ -112,7 +112,9 @@ pub use recovery::{
     derive_recovery_key, generate_recovery_code, open_with_recovery_code, recovery_code_from_bytes,
     seal_with_recovery_code, seal_with_recovery_code_parts, RecoveryCodeWrap,
 };
-pub use sealed_box::{box_open, box_seal, box_seal_with_nonce};
+pub use sealed_box::{
+    box_open, box_open_precomputed, box_precompute, box_seal, box_seal_with_nonce, PrecomputedBox,
+};
 pub use secretbox::{
     generate_symmetric_key, secretbox_open, secretbox_open_bytes, secretbox_seal,
     secretbox_seal_bytes_with_nonce, secretbox_seal_with_nonce, Sealed,

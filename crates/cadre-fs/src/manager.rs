@@ -903,18 +903,25 @@ impl FsManager {
                 None,
             );
         }
-        let mut present = Vec::new();
-        for letter in "CDEFGHIJKLMNOPQRSTUVWXYZAB".chars() {
-            let path = format!("{letter}:\\");
-            if self.inner.drive_probe.present(&path).await {
-                present.push(FsRoot {
+        let letters: Vec<String> = "CDEFGHIJKLMNOPQRSTUVWXYZAB"
+            .chars()
+            .map(|letter| format!("{letter}:\\"))
+            .collect();
+        let probe = &self.inner.drive_probe;
+        let checks =
+            futures::future::join_all(letters.iter().map(|path| probe.present(path))).await;
+        let present = letters
+            .into_iter()
+            .zip(checks)
+            .filter_map(|(path, exists)| {
+                exists.then(|| FsRoot {
                     name: path.clone(),
                     path,
                     kind: None,
                     id: None,
-                });
-            }
-        }
+                })
+            })
+            .collect();
         done(home, present, None)
     }
 

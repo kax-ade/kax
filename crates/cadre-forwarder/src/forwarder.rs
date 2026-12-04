@@ -58,9 +58,9 @@ use cadre_transport::{
     PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION,
 };
 use cadre_webrtc::chunking::{
-    chunk_binary_frame, chunk_text_frame, exceeds_message_limit, frame_may_exceed,
+    chunk_binary_frame, chunk_text_frame, exceeds_message_limit, frame_may_exceed_parts,
     is_transport_chunk, BinaryChunkReassembler, ChunkOptions, ChunkReassemblerLimits,
-    SealedFrameShape, MAX_DATACHANNEL_MESSAGE_BYTES,
+    MAX_DATACHANNEL_MESSAGE_BYTES,
 };
 use cadre_webrtc::data_path::{WebRtcDataPath, WebRtcDataPathOptions};
 use cadre_webrtc::types::{PeerFactory, PeerRole, SignalingChannel};
@@ -3190,14 +3190,14 @@ impl RelayForwarder {
         // unsplit frame over it does not get dropped — the relay closes this uplink, which is the
         // *machine's* one socket. One oversized reply to one user would end every session on this
         // daemon.
-        let shape = SealedFrameShape {
-            ciphertext: frame.ciphertext.clone(),
-            nonce: frame.nonce.clone(),
-            machine_id: frame.machine_id.clone(),
-            session_id: frame.session_id.clone(),
-            target_user_id: frame.target_user_id.clone(),
-        };
-        if frame_may_exceed(&shape, limit) {
+        if frame_may_exceed_parts(
+            &frame.ciphertext,
+            &frame.nonce,
+            &frame.machine_id,
+            frame.session_id.as_deref(),
+            frame.target_user_id.as_deref(),
+            limit,
+        ) {
             let wire = serde_json::to_string(&frame).unwrap_or_default();
             if exceeds_message_limit(&wire, limit) {
                 if self.send_chunked(value, target_user_id, limit) {
