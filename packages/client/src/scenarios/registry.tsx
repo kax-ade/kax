@@ -4308,7 +4308,23 @@ function workbenchScenario(
       }));
     };
   }
+  let remotePluginRoster: MachinePluginStateMsg[] | undefined;
   if (options.remoteMachine) {
+    if (options.pluginEnabled) {
+      const send = mock.send.bind(mock);
+      mock.send = (command) => {
+        send(command);
+        if (command.type !== "machine.plugins.read" || command.machineId !== "machine-studio") return;
+        // The controller can ask during seeding, before the fixture's roster is available.
+        queueMicrotask(() => {
+          if (remotePluginRoster === undefined) return;
+          mock.emit({
+            type: "machine.plugins.result", requestId: command.requestId, machineId: command.machineId,
+            plugins: remotePluginRoster, supportsProjectContext: true, supportedLevels: ["machine", "project", "session"],
+          });
+        });
+      };
+    }
     // Before any seeding, so the machines, the session and the roster all land in the relay context.
     activateServer(store);
     store.getState().setMachineAccess(
@@ -4368,6 +4384,7 @@ function workbenchScenario(
         || (options.corePluginEnabled === true && plugin.manifest.id === "cadre.core"),
     }));
     seedPluginRoster(store, "machine-studio", enabled, { supportsProjectContext: true, supportedLevels: ["machine", "project", "session"] });
+    remotePluginRoster = enabled;
     // The workbench's own mirror of the same fact (`pluginPane.ts`'s restoration and disable-close
     // paths read this, never the store -- see `pluginRegistry.ts`'s header). A real boot keeps the
     // two in step through `Controller.settlePlugins`; this scenario has no controller round trip
