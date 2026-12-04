@@ -45,7 +45,6 @@ tokio-stream = "0.1"
 futures = "0.3"
 async-trait = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
-chrono = { version = "0.4", features = ["serde"] }
 time = "0.3.55"
 
 # The argument parser, for `cadre-cli` and nowhere else. `cadred`'s manifest refused it for four

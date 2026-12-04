@@ -12,9 +12,6 @@ all-features = true
 # Vulnerabilities, unsound and unmaintained advisories are errors by default; yanked crates too.
 yanked = "deny"
 unmaintained = "workspace"
-ignore = [
-  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained advisory; no patched chrono release exists, workspace migration to jiff/time tracked separately; expires 2027-01-31 (#1769)" },
-]
 
 [licenses]
 # Permissive licences only. The workspace itself is MIT; anything copyleft (GPL/LGPL/AGPL/MPL)
