@@ -148,7 +148,7 @@ describe("ProvidersSection - Executable / CLI", () => {
     const chooser = await screen.findByRole("radiogroup", { name: "how CADRE finds the Claude executable" });
     const details = screen.getByTestId("provider-executable-status");
     expect(details.compareDocumentPosition(chooser) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText(/older than the recommended 2.1.331/)).toBeDefined();
+    expect(screen.getByText(/older than the recommended 2.1.332/)).toBeDefined();
     expect(screen.getByRole("button", { name: "Update Claude" })).toBeDefined();
     const authChooser = screen.getByRole("radiogroup", { name: "how Claude sessions authenticate" });
     const authInfo = screen.getByRole("group", { name: "what Claude sessions will use" });
