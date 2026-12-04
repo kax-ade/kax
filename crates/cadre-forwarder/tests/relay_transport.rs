@@ -725,20 +725,37 @@ async fn a_frame_for_an_unknown_session_provokes_exactly_one_re_fetch() {
     let late_key = generate_symmetric_key();
     let grant = harness.grant(FrameScope::Session, &late_key, Some("s-2"));
     harness.rest.grant(&grant);
+    harness
+        .rest
+        .gate_next_keys
+        .store(true, std::sync::atomic::Ordering::SeqCst);
 
     let event = a_session_event("s-2", "status");
     harness.deliver(FrameScope::Session, Some("s-2"), &late_key, &event);
 
-    until("the one-shot re-fetch", || harness.rest.key_fetches() == 2).await;
+    until("the re-fetch request", || harness.rest.key_fetches() >= 2).await;
+    assert!(!harness.client.has_session_key("s-2"));
+    harness.rest.keys_gate.notify_one();
+    until("the fetched session key to be installed", || {
+        harness.client.has_session_key("s-2")
+    })
+    .await;
     // The frame itself is gone — dropped, not queued. `relay-client.ts` does not replay it either.
     assert!(harness.events.lock().expect("events mutex").is_empty());
 
     // ...and the key that arrived with the re-fetch makes the *next* frame readable.
-    harness.deliver(FrameScope::Session, Some("s-2"), &late_key, &event);
+    let mut second = event;
+    second["seq"] = serde_json::json!(2);
+    harness.deliver(FrameScope::Session, Some("s-2"), &late_key, &second);
     until("the second frame", || {
-        harness.events.lock().expect("events mutex").len() == 1
+        !harness.events.lock().expect("events mutex").is_empty()
     })
     .await;
+    settle().await;
+    let events = harness.events.lock().expect("events mutex");
+    assert_eq!(events.len(), 1);
+    assert_eq!(serde_json::to_value(&events[0]).expect("serialize"), second);
+    assert_eq!(harness.rest.key_fetches(), 2);
 }
 
 /// **new.** A key this client *holds* that does not open the frame is a rotation it did not receive,
