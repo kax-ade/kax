@@ -83,6 +83,8 @@ for (const scenario of ["session-rounds-windowed-live", "chat-follow-workbench",
    */
   test("a reader at the end is followed through a whole turn of tool calls and output", async ({ page }) => {
     await gotoScenario(page, scenario);
+    // On CI, injecting the events and reading the scroll position used about 20 s of the test budget.
+    test.setTimeout(60_000);
     await page.waitForTimeout(600);
     await expect.poll(() => distanceFromEnd(page), { timeout: 4_000 }).toBeLessThan(2);
 
