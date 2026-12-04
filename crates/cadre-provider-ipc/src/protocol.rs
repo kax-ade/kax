@@ -54,14 +54,38 @@ pub mod method {
     pub const START: &str = "session/start";
     pub const RESUME: &str = "session/resume";
     pub const SEND: &str = "session/send";
+    pub const SEND_PNGS: &str = "session/sendPngs";
     pub const INTERRUPT: &str = "session/interrupt";
     pub const RESPOND_PERMISSION: &str = "session/respondPermission";
     pub const ANSWER_QUESTION: &str = "session/answerQuestion";
     pub const SET_MODEL: &str = "session/setModel";
     pub const SET_PERMISSION_MODE: &str = "session/setPermissionMode";
+    pub const SET_APPROVALS_BYPASSED: &str = "session/setApprovalsBypassed";
+    pub const SET_EFFORT: &str = "session/setEffort";
+    pub const STEER: &str = "session/steer";
+    pub const UNSTEER: &str = "session/unsteer";
+    pub const COMPACT: &str = "session/compact";
+    pub const READ_QUOTA: &str = "session/readQuota";
+    pub const REFRESH_MCP: &str = "session/refreshMcp";
+    pub const STOP_SUBAGENT: &str = "session/stopSubagent";
+    pub const STOP_ALL_SUBAGENTS: &str = "session/stopAllSubagents";
+    pub const BACKGROUND_SUBAGENT: &str = "session/backgroundSubagent";
     pub const STOP: &str = "session/stop";
+    /// Out-of-session provider operations (callable after `initialize` without starting a session).
+    pub const PROBE: &str = "provider/probe";
+    pub const REFRESH_MODELS: &str = "provider/refreshModels";
     /// Worker → host notification: one entry of the session's ordered event stream.
     pub const EVENT: &str = "session/event";
+    /// Worker → host notification: dynamic session metadata updates (native id, per-request scopes).
+    pub const STATE: &str = "session/state";
+    /// Worker → host notification: updated vendor slash commands for the `/` menu.
+    pub const COMMANDS: &str = "session/commands";
+    /// Worker → host notification: models harvested during a live session.
+    pub const MODELS: &str = "session/models";
+    /// Worker → host notification: observed OS exit of the vendor child process.
+    pub const VENDOR_EXITED: &str = "session/vendorExited";
+    /// Worker → host notification: the session's event stream finished cleanly.
+    pub const ENDED: &str = "session/ended";
 }
 
 /// JSON-RPC error codes. The standard range, then this protocol's own.
@@ -160,6 +184,36 @@ pub struct WorkerCapabilities {
     /// Whether `scope: "session"` on a permission answer means anything to this worker.
     #[serde(default)]
     pub session_scoped_approvals: bool,
+    #[serde(default = "not_advertised")]
+    pub send_pngs: Capability,
+    #[serde(default = "not_advertised")]
+    pub set_approvals_bypassed: Capability,
+    #[serde(default = "not_advertised")]
+    pub set_effort: Capability,
+    #[serde(default = "not_advertised")]
+    pub steer: Capability,
+    #[serde(default = "not_advertised")]
+    pub unsteer: Capability,
+    #[serde(default = "not_advertised")]
+    pub compact: Capability,
+    #[serde(default = "not_advertised")]
+    pub read_quota: Capability,
+    #[serde(default = "not_advertised")]
+    pub refresh_mcp: Capability,
+    #[serde(default = "not_advertised")]
+    pub stop_subagent: Capability,
+    #[serde(default = "not_advertised")]
+    pub stop_all_subagents: Capability,
+    #[serde(default = "not_advertised")]
+    pub background_subagent: Capability,
+    #[serde(default = "not_advertised")]
+    pub wait_for_exit: Capability,
+    /// Whether the adapter advertises interactive approvals at the adapter level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interactive_approvals: Option<bool>,
+    /// Execution mode (`sdk`, `acp`, `pty`); absent defaults to `sdk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_mode: Option<String>,
 }
 
 impl WorkerCapabilities {
@@ -173,18 +227,44 @@ impl WorkerCapabilities {
             set_model: Capability::unsupported(reason),
             set_permission_mode: Capability::unsupported(reason),
             session_scoped_approvals: false,
+            send_pngs: Capability::unsupported(reason),
+            set_approvals_bypassed: Capability::unsupported(reason),
+            set_effort: Capability::unsupported(reason),
+            steer: Capability::unsupported(reason),
+            unsteer: Capability::unsupported(reason),
+            compact: Capability::unsupported(reason),
+            read_quota: Capability::unsupported(reason),
+            refresh_mcp: Capability::unsupported(reason),
+            stop_subagent: Capability::unsupported(reason),
+            stop_all_subagents: Capability::unsupported(reason),
+            background_subagent: Capability::unsupported(reason),
+            wait_for_exit: Capability::unsupported(reason),
+            interactive_approvals: None,
+            session_mode: None,
         }
     }
 
     /// `(wire name, capability)` for each optional operation.
     #[must_use]
-    pub fn entries(&self) -> [(&'static str, &Capability); 5] {
+    pub fn entries(&self) -> [(&'static str, &Capability); 17] {
         [
             ("interrupt", &self.interrupt),
             ("respondPermission", &self.respond_permission),
             ("answerQuestion", &self.answer_question),
             ("setModel", &self.set_model),
             ("setPermissionMode", &self.set_permission_mode),
+            ("sendPngs", &self.send_pngs),
+            ("setApprovalsBypassed", &self.set_approvals_bypassed),
+            ("setEffort", &self.set_effort),
+            ("steer", &self.steer),
+            ("unsteer", &self.unsteer),
+            ("compact", &self.compact),
+            ("readQuota", &self.read_quota),
+            ("refreshMcp", &self.refresh_mcp),
+            ("stopSubagent", &self.stop_subagent),
+            ("stopAllSubagents", &self.stop_all_subagents),
+            ("backgroundSubagent", &self.background_subagent),
+            ("waitForExit", &self.wait_for_exit),
         ]
     }
 
@@ -251,6 +331,25 @@ impl ResumeHandle {
     }
 }
 
+/// Daemon-configured executable lookup rule for one `CADRE_*_PATH` variable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "path", rename_all = "camelCase")]
+pub enum ConfiguredExecutableParam {
+    Search,
+    EnvVar,
+    Path(String),
+}
+
+/// Read-only tool calls of an injected MCP server that may run without asking.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoAllowRule {
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub unless_args: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartParams {
@@ -260,12 +359,44 @@ pub struct StartParams {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_mode: Option<String>,
-    /// The spawn's untyped passthrough, minus `resume` (which travels as [`ResumeParams::resume`]).
+    /// The spawn's untyped passthrough, minus `resume` when sent via `session/resume`.
     #[serde(default)]
     pub args: Map<String, Value>,
     /// MCP server configuration, verbatim from the binding.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mcp_servers: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bypass_approvals: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub isolated_provider_account: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_tool_server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub auto_allowed_tools: BTreeMap<String, AutoAllowRule>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replaces_vendor_computer_use: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cols: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u16>,
+    /// Per-session environment overrides (populated for trusted first-party providers so drivers
+    /// can distinguish ambient daemon env from per-session overrides such as isolated account dirs,
+    /// provider credentials, and sandbox `forward_env` allowlists).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// Daemon-configured executable choices (`CADRE_*_PATH` → rule).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub configured_executables: BTreeMap<String, ConfiguredExecutableParam>,
+    /// Resolved Node.js binary from the daemon's `NodeRuntimeStore`, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_executable: Option<String>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if requires `&bool`
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -411,6 +542,170 @@ pub struct SetModelParams {
 pub struct SetPermissionModeParams {
     pub session_id: String,
     pub mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendPngsParams {
+    pub session_id: String,
+    pub turn_id: String,
+    pub text: String,
+    /// Base64-encoded PNG bytes.
+    pub images: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetApprovalsBypassedParams {
+    pub session_id: String,
+    pub bypassed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetEffortParams {
+    pub session_id: String,
+    pub effort: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SteerOutcome {
+    Delivered,
+    Pending,
+    NoTurn,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteerParams {
+    pub session_id: String,
+    pub steer_id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteerResult {
+    pub outcome: SteerOutcome,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsteerParams {
+    pub session_id: String,
+    pub steer_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsteerResult {
+    pub withdrawn: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopSubagentParams {
+    pub session_id: String,
+    pub agent_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopAllSubagentsResult {
+    pub stopped: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackgroundSubagentParams {
+    pub session_id: String,
+    pub tool_call_id: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeParams {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub configured_executables: BTreeMap<String, ConfiguredExecutableParam>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_executable: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeResult {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefreshModelsResult {
+    /// Serialized `cadre_protocol::generated::ModelHarvestOutcome`.
+    pub outcome: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<String>,
+    /// Serialized `Vec<cadre_protocol::generated::MachineModel>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<Value>,
+    /// Serialized `Option<cadre_protocol::generated::MachineModelHarvest>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harvest: Option<Value>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStateParams {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_handle: Option<ResumeHandle>,
+    /// When `Some`, the current set of pending permission `request_id`s supporting `scope: session`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_scoped_request_ids: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCommandsParams {
+    pub session_id: String,
+    /// Serialized `Vec<cadre_protocol::generated::SlashCommand>`.
+    #[serde(default)]
+    pub commands: Vec<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionModelsParams {
+    pub session_id: String,
+    pub executable: String,
+    /// Serialized `Vec<cadre_protocol::generated::MachineModel>`.
+    #[serde(default)]
+    pub models: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harvest: Option<Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionVendorExitedParams {
+    pub session_id: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionEndedParams {
+    pub session_id: String,
 }
 
 /// One normalized event, as it travels. `kind` is a string so a host can drop a kind it has never

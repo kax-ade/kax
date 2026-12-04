@@ -11,7 +11,9 @@
           "id": "claude",
           "kind": "session",
           "mode": "sdk",
-          "enabled": true
+          "enabled": true,
+          "runtime": "native",
+          "entry": "bin/cadre-provider-claude"
         },
         {
           "id": "claude-pty",
@@ -66,7 +68,9 @@
           "id": "codex-app-server",
           "kind": "session",
           "mode": "sdk",
-          "enabled": true
+          "enabled": true,
+          "runtime": "native",
+          "entry": "bin/cadre-provider-codex"
         },
         {
           "id": "codex-tail",
@@ -115,7 +119,9 @@
           "id": "gemini-acp",
           "kind": "session",
           "mode": "acp",
-          "enabled": true
+          "enabled": true,
+          "runtime": "native",
+          "entry": "bin/cadre-provider-gemini"
         }
       ],
       "executable": {

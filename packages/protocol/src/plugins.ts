@@ -741,6 +741,24 @@ const agentProviderProblems = (manifest: PluginManifestMsg): string[] => {
         `${where}: ${contribution.version} does not admit ${AGENT_PROVIDER_CONTRACT.name} ${AGENT_PROVIDER_CONTRACT.version}`,
       );
     }
+    const isBuiltin = (BUILTIN_PROVIDER_IDS as readonly string[]).includes(providerId);
+    for (const driver of contribution.provider.drivers) {
+      const runtime = driver.runtime ?? "daemon";
+      if (runtime === "native") {
+        if (driver.entry === undefined) {
+          problems.push(`${where}: native driver ${JSON.stringify(driver.id)} must name its entry under bin/`);
+        }
+      } else {
+        if (driver.entry !== undefined) {
+          problems.push(`${where}: daemon driver ${JSON.stringify(driver.id)} must not name a native entry`);
+        }
+        if (!isBuiltin && driver.kind === "session" && driver.enabled) {
+          problems.push(
+            `${where}: third-party session driver ${JSON.stringify(driver.id)} must use runtime "native"`,
+          );
+        }
+      }
+    }
   }
   return problems;
 };

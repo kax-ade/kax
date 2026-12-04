@@ -23,7 +23,9 @@
             "id": "codex-app-server",
             "kind": "session",
             "mode": "sdk",
-            "enabled": true
+            "enabled": true,
+            "runtime": "native",
+            "entry": "bin/cadre-provider-codex"
           },
           {
             "id": "codex-tail",

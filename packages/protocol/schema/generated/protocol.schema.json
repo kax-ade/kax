@@ -10801,6 +10801,12 @@
         },
         "enabled": {
           "type": "boolean"
+        },
+        "runtime": {
+          "$ref": "#/$defs/ProviderDriverRuntime"
+        },
+        "entry": {
+          "$ref": "#/$defs/ProviderDriverEntry"
         }
       },
       "required": [
@@ -10810,12 +10816,23 @@
       ],
       "additionalProperties": true
     },
+    "ProviderDriverEntry": {
+      "type": "string",
+      "pattern": "^bin\\/[A-Za-z0-9._-]+$"
+    },
     "ProviderDriverKind": {
       "type": "string",
       "minLength": 1,
       "x-open-enum": [
         "session",
         "mirror"
+      ]
+    },
+    "ProviderDriverRuntime": {
+      "type": "string",
+      "enum": [
+        "daemon",
+        "native"
       ]
     },
     "ProviderExecutable": {

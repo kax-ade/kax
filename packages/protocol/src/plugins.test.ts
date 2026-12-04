@@ -684,7 +684,7 @@ describe("agentProvider", () => {
     providerId,
     label: "Example",
     productName: "Example",
-    drivers: [{ id: "example", kind: "session", mode: "sdk", enabled: true }],
+    drivers: [{ id: "example", kind: "session", mode: "sdk", enabled: true, runtime: "native", entry: "bin/example-worker" }],
     capabilities: {},
   });
   const manifest = (id: string, ...contributions: unknown[]) =>
@@ -713,6 +713,34 @@ describe("agentProvider", () => {
     expect(validatePluginManifest(manifest("acme.agent", contribution("other.fast")))).toEqual([
       "contributions[0] (p.provider): a provider id must be namespaced under its plugin, as acme.agent.<name>",
     ]);
+  });
+
+  it("validates native vs daemon provider drivers", () => {
+    const withDriver = (pluginId: string, providerId: string, driver: Record<string, unknown>) =>
+      manifest(pluginId, {
+        kind: "agentProvider",
+        id: "p.provider",
+        version: "^1.0.0",
+        provider: { ...provider(providerId), drivers: [driver] },
+      });
+
+    expect(
+      validatePluginManifest(
+        withDriver("acme.agent", "acme.agent.fast", { id: "fast", kind: "session", mode: "sdk", enabled: true, runtime: "native" }),
+      ),
+    ).toEqual(['contributions[0] (p.provider): native driver "fast" must name its entry under bin/']);
+
+    expect(
+      validatePluginManifest(
+        withDriver("cadre.claude", "claude", { id: "claude", kind: "session", mode: "sdk", enabled: true, runtime: "daemon", entry: "bin/nope" }),
+      ),
+    ).toEqual(['contributions[0] (p.provider): daemon driver "claude" must not name a native entry']);
+
+    expect(
+      validatePluginManifest(
+        withDriver("acme.agent", "acme.agent.fast", { id: "fast", kind: "session", mode: "sdk", enabled: true }),
+      ),
+    ).toEqual(['contributions[0] (p.provider): third-party session driver "fast" must use runtime "native"']);
   });
 
   it("refuses a second provider and a contract range that does not admit 1.0.0", () => {

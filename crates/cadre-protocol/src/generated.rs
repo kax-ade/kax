@@ -9748,11 +9748,18 @@ pub struct ProviderDescriptor {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderDriver {
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub entry: Option<ProviderDriverEntry>,
     pub id: String,
     pub kind: ProviderDriverKind,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub runtime: Option<ProviderDriverRuntime>,
 }
+
+/// `#/$defs/ProviderDriverEntry`
+pub type ProviderDriverEntry = String;
 
 /// `#/$defs/ProviderDriverKind`
 ///
@@ -9837,6 +9844,15 @@ impl<'de> serde::Deserialize<'de> for ProviderDriverKind {
     }
 }
 
+
+/// `#/$defs/ProviderDriverRuntime`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ProviderDriverRuntime {
+    #[serde(rename = "daemon")]
+    Daemon,
+    #[serde(rename = "native")]
+    Native,
+}
 
 /// `#/$defs/ProviderExecutable`
 ///

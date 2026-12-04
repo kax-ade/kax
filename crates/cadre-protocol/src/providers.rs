@@ -34,7 +34,8 @@ use std::collections::BTreeMap;
 
 use crate::generated::{
     ProviderCapabilities, ProviderCliVersion, ProviderDescriptor, ProviderDriver,
-    ProviderDriverKind, ProviderExecutableSpec, ProviderModelCatalog, SessionMode, Vendor,
+    ProviderDriverKind, ProviderDriverRuntime, ProviderExecutableSpec, ProviderModelCatalog,
+    SessionMode, Vendor,
 };
 
 /// What a driver is for. The wire's open [`ProviderDriverKind`], closed here because a built-in
@@ -57,6 +58,10 @@ pub struct BuiltinDriver {
     pub mode: Option<SessionMode>,
     /// `false` for a driver whose code is retained but deliberately not registered (D9's gate).
     pub enabled: bool,
+    /// How this driver executes; `None` means `daemon` (legacy compiled-in / mirror).
+    pub runtime: Option<ProviderDriverRuntime>,
+    /// Relative binary path under `bin/` when `runtime == Some(ProviderDriverRuntime::Native)`.
+    pub entry: Option<&'static str>,
 }
 
 /// The capability flags a built-in claims. See `ProviderCapabilities` in `providers.ts`.
@@ -115,6 +120,8 @@ const CLAUDE: BuiltinProvider = BuiltinProvider {
             kind: DriverKind::Session,
             mode: Some(SessionMode::Sdk),
             enabled: true,
+            runtime: Some(ProviderDriverRuntime::Native),
+            entry: Some("bin/cadre-provider-claude"),
         },
         // D9's Preview gate: retained, not registered. Re-enabling it is this flag (and the
         // registration line in `cadred::adapters`).
@@ -123,12 +130,16 @@ const CLAUDE: BuiltinProvider = BuiltinProvider {
             kind: DriverKind::Session,
             mode: Some(SessionMode::Pty),
             enabled: false,
+            runtime: None,
+            entry: None,
         },
         BuiltinDriver {
             id: "claude-tail",
             kind: DriverKind::Mirror,
             mode: None,
             enabled: true,
+            runtime: None,
+            entry: None,
         },
     ],
     command: "claude",
@@ -166,12 +177,16 @@ const CODEX: BuiltinProvider = BuiltinProvider {
             kind: DriverKind::Session,
             mode: Some(SessionMode::Sdk),
             enabled: true,
+            runtime: Some(ProviderDriverRuntime::Native),
+            entry: Some("bin/cadre-provider-codex"),
         },
         BuiltinDriver {
             id: "codex-tail",
             kind: DriverKind::Mirror,
             mode: None,
             enabled: true,
+            runtime: None,
+            entry: None,
         },
     ],
     command: "codex",
@@ -208,6 +223,8 @@ const GEMINI: BuiltinProvider = BuiltinProvider {
         kind: DriverKind::Session,
         mode: Some(SessionMode::Acp),
         enabled: true,
+        runtime: Some(ProviderDriverRuntime::Native),
+        entry: Some("bin/cadre-provider-gemini"),
     }],
     command: "agy",
     env_var: "CADRE_GEMINI_PATH",
@@ -319,6 +336,8 @@ impl BuiltinProvider {
                         .mode
                         .map(|mode| crate::binding::mode_wire_name(mode).to_owned()),
                     enabled: d.enabled,
+                    runtime: d.runtime,
+                    entry: d.entry.map(str::to_owned),
                 })
                 .collect(),
             executable: Some(ProviderExecutableSpec {

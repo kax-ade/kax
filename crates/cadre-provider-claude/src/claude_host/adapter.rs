@@ -24,13 +24,15 @@ use async_trait::async_trait;
 use cadre_protocol::generated::{EventKind, Vendor};
 use serde_json::json;
 
-use crate::availability::{AdapterAvailability, AvailabilityProbe};
 use crate::claude::executable::resolve_claude_executable;
-use crate::jsonrpc::{ClientHandlers, JsonRpcClient, Transport};
-use crate::path_search::PathSearchDeps;
-use crate::queue;
-use crate::types::{AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, SpawnOptions};
-use crate::version::VersionProbe;
+use cadre_adapter::availability::{AdapterAvailability, AvailabilityProbe};
+use cadre_adapter::jsonrpc::{ClientHandlers, JsonRpcClient, Transport};
+use cadre_adapter::path_search::PathSearchDeps;
+use cadre_adapter::queue;
+use cadre_adapter::types::{
+    AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, SpawnOptions,
+};
+use cadre_adapter::version::VersionProbe;
 
 use super::session::ClaudeHostSession;
 
@@ -59,7 +61,7 @@ pub struct ClaudeHostAdapter {
     version_of: Option<Arc<VersionProbe>>,
     /// Where a harvest files its list. `None` reads the process-wide catalog, which is what a
     /// registry built without one wants — the same arrangement `ClaudeAdapter` uses.
-    models: Option<Arc<crate::models::ModelCatalog>>,
+    models: Option<Arc<cadre_adapter::models::ModelCatalog>>,
     /// The process-wide availability probe, so a roster read does not walk `PATH` per call.
     probe: std::sync::OnceLock<&'static AvailabilityProbe>,
 }
@@ -91,16 +93,16 @@ impl ClaudeHostAdapter {
     ///
     /// `ClaudeAdapter::catalog`'s arrangement, and for its reason — a test that files into the
     /// process-wide catalog cannot run beside another one, so the seam exists.
-    fn catalog(&self) -> Arc<crate::models::ModelCatalog> {
+    fn catalog(&self) -> Arc<cadre_adapter::models::ModelCatalog> {
         match &self.models {
             Some(catalog) => Arc::clone(catalog),
-            None => crate::models::model_catalog(),
+            None => cadre_adapter::models::model_catalog(),
         }
     }
 
     /// File harvests here rather than in the process-wide catalog.
     #[must_use]
-    pub fn with_models(mut self, catalog: Arc<crate::models::ModelCatalog>) -> Self {
+    pub fn with_models(mut self, catalog: Arc<cadre_adapter::models::ModelCatalog>) -> Self {
         self.models = Some(catalog);
         self
     }
@@ -162,10 +164,12 @@ impl ClaudeHostAdapter {
             command.current_dir(&opts.cwd);
         }
         if opts.isolated_provider_account {
-            command.env_clear().envs(crate::provider_auth::without_auth(
-                Vendor::Claude,
-                std::env::vars().collect(),
-            ));
+            command
+                .env_clear()
+                .envs(cadre_adapter::provider_auth::without_auth(
+                    Vendor::Claude,
+                    std::env::vars().collect(),
+                ));
         }
         command
             .arg(&self.host_script)
@@ -287,7 +291,7 @@ impl AgentAdapter for ClaudeHostAdapter {
     }
 
     /// Whatever the last claude session on this machine learned. Never a probe — see
-    /// [`crate::models`].
+    /// [`cadre_adapter::models`].
     ///
     /// The same catalog the old driver read, and for its reason: this is answered on every roster
     /// read, so it must not walk `PATH` or start a process.
@@ -352,7 +356,7 @@ impl AgentAdapter for ClaudeHostAdapter {
             }
         };
 
-        let list = crate::models::claude_models_from_initialize(&init);
+        let list = cadre_adapter::models::claude_models_from_initialize(&init);
         if list.is_empty() {
             /*
               `Empty`, not a failure: the handshake answered and named no models. That is a real
@@ -380,7 +384,7 @@ impl AgentAdapter for ClaudeHostAdapter {
     async fn start(
         &self,
         opts: SpawnOptions,
-    ) -> Result<(Box<dyn AgentSession>, crate::queue::Events), AdapterError> {
+    ) -> Result<(Box<dyn AgentSession>, cadre_adapter::queue::Events), AdapterError> {
         /*
           **`cliArgs` is mapped before anything else is resolved or spawned**, because a request
           whose argv cannot be expressed as the SDK's `extraArgs` is wrong on every machine. The
@@ -463,7 +467,7 @@ impl AgentAdapter for ClaudeHostAdapter {
             .launched_in(launch_permission_mode(&opts), init.get("permissionMode"));
 
         if let Some(init) = init.get("init") {
-            let list = crate::models::claude_models_from_initialize(init);
+            let list = cadre_adapter::models::claude_models_from_initialize(init);
             if !list.is_empty() {
                 let stamp = self.catalog().stamp_of(&executable);
                 self.catalog()
@@ -475,11 +479,15 @@ impl AgentAdapter for ClaudeHostAdapter {
         // value in the event and the session runs either way.
         let found = match &self.version_of {
             Some(probe) => probe.of(&executable).await,
-            None => crate::version::version_probe().of(&executable).await,
+            None => {
+                cadre_adapter::version::version_probe()
+                    .of(&executable)
+                    .await
+            }
         };
         sink.emit(
             EventKind::Status,
-            crate::version::VersionReport::new("claude", found, CLAUDE_EVALUATED_AGAINST)
+            cadre_adapter::version::VersionReport::new("claude", found, CLAUDE_EVALUATED_AGAINST)
                 .status_event(),
         );
 
@@ -621,7 +629,7 @@ fn merge_mcp(opts: &SpawnOptions) -> serde_json::Map<String, serde_json::Value> 
     let ambient = {
         let mut child_env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
         if opts.isolated_provider_account {
-            child_env = crate::provider_auth::without_auth(Vendor::Claude, child_env);
+            child_env = cadre_adapter::provider_auth::without_auth(Vendor::Claude, child_env);
         }
         child_env.extend(opts.env.iter().map(|(k, v)| (k.clone(), v.clone())));
         let home = ambient_mcp::ClaudeHome::from_env(&child_env);
@@ -665,7 +673,7 @@ struct HostTransport {
     /// Shared with the two pump tasks, which is why it is an `Arc`: they record why they stopped
     /// and this reads it back for `Transport::failure`.
     failure: Arc<std::sync::Mutex<Option<String>>>,
-    lifetime: crate::child_lifetime::ChildLifetime,
+    lifetime: cadre_adapter::child_lifetime::ChildLifetime,
     /// The stdout reader, aborted by `close`. Ending the inbound stream must not depend on the
     /// killed host's pipe reaching EOF: a descendant that inherited it would keep the reader - and
     /// with it the JSON-RPC handlers and the session's event stream - alive, and a daemon stopping
@@ -766,7 +774,7 @@ impl HostTransport {
             outbound,
             inbound: tokio::sync::Mutex::new(inbound_rx),
             failure,
-            lifetime: crate::child_lifetime::ChildLifetime::new(child),
+            lifetime: cadre_adapter::child_lifetime::ChildLifetime::new(child),
             reader: std::sync::Mutex::new(Some(reader)),
         })
     }
@@ -917,7 +925,7 @@ mod tests {
         assert_eq!(plain["autoAllowedTools"], serde_json::json!({}));
         opts.auto_allowed_tools.insert(
             "cua".into(),
-            crate::AutoAllow {
+            cadre_adapter::AutoAllow {
                 tools: vec!["list_apps".into()],
                 unless_args: vec!["prompt".into()],
             },

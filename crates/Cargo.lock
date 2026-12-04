@@ -517,6 +517,8 @@ dependencies = [
  "cadre-adapter",
  "cadre-process",
  "cadre-protocol",
+ "cadre-provider-ipc",
+ "cadre-provider-worker",
  "futures",
  "rustix",
  "serde",
@@ -740,10 +742,47 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadre-provider-claude"
+version = "0.2.25"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "cadre-adapter",
+ "cadre-plugin-ipc",
+ "cadre-process",
+ "cadre-protocol",
+ "cadre-provider-ipc",
+ "cadre-provider-worker",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "cadre-provider-codex"
+version = "0.2.25"
+dependencies = [
+ "async-trait",
+ "cadre-adapter",
+ "cadre-process",
+ "cadre-protocol",
+ "cadre-provider-ipc",
+ "cadre-provider-worker",
+ "futures",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "cadre-provider-host"
 version = "0.2.25"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "cadre-adapter",
  "cadre-process",
  "cadre-protocol",
@@ -764,6 +803,22 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "cadre-provider-worker"
+version = "0.2.25"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "cadre-adapter",
+ "cadre-protocol",
+ "cadre-provider-host",
+ "cadre-provider-ipc",
+ "futures",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -876,7 +931,6 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bytes",
- "cadre-acp",
  "cadre-adapter",
  "cadre-archive",
  "cadre-crypto",

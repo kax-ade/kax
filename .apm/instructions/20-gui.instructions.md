@@ -42,7 +42,9 @@ for an outside contributor, skipping each plugin-dependent step with a line nami
 fetches the submodule sets **`CADRE_REQUIRE_PLUGINS=1`**, and an official build
 (`CADRE_UPDATE_FEED_URL` set) requires the plugins too; either turns a missing `plugins/` back into
 a hard failure. Desktop packaging always requires the complete core set: Core, Git and GitHub
-are resource packages; Claude, Codex and Gemini are embedded in the daemon. A checkout without
+are resource packages; Claude, Codex and Gemini are native Rust agent-provider plugins
+(`cadre-provider-{claude,codex,gemini}`, packaged under `plugin-bundles/` alongside embedded
+fallback manifests in the daemon). A checkout without
 the submodule can develop and test the frontend, but cannot package a desktop installer.
 Set it locally if you want that refusal as a maintainer. Plugin changes are made in gear-cadre-plugins
 (its own PRs and CI, which also publishes them to the registry) and arrive here as a bump of the

@@ -1430,11 +1430,40 @@ func TestCheckNamedFilesHoldsEveryContribKindThatNamesAFrame(t *testing.T) {
 			wantErr:      "cannot extend its own point",
 		},
 		{
-			name: "an agent provider, which no daemon would run",
+			name: "a third-party agent provider with a daemon session driver",
 			contribution: []map[string]any{{"kind": "agentProvider", "id": "p", "version": "^1.0.0", "provider": map[string]any{
-				"providerId": testPluginID + ".agent", "label": "A", "productName": "A", "drivers": []any{}, "capabilities": map[string]any{},
+				"providerId": testPluginID + ".agent", "label": "A", "productName": "A",
+				"drivers":      []any{map[string]any{"id": "d", "kind": "session", "mode": "sdk", "enabled": true}},
+				"capabilities": map[string]any{},
 			}}},
-			wantErr: "runs only its built-in providers, which cannot be published",
+			wantErr: `third-party session driver "d" must use runtime "native"`,
+		},
+		{
+			name: "a native agent provider whose binary is missing from the archive",
+			contribution: []map[string]any{{"kind": "agentProvider", "id": "p", "version": "^1.0.0", "provider": map[string]any{
+				"providerId": testPluginID + ".agent", "label": "A", "productName": "A",
+				"drivers":      []any{map[string]any{"id": "d", "kind": "session", "mode": "sdk", "enabled": true, "runtime": "native", "entry": "bin/acme-worker"}},
+				"capabilities": map[string]any{},
+			}}},
+			wantErr: "bin/acme-worker is missing from the package",
+		},
+		{
+			name: "a native agent provider whose entry escapes bin/",
+			contribution: []map[string]any{{"kind": "agentProvider", "id": "p", "version": "^1.0.0", "provider": map[string]any{
+				"providerId": testPluginID + ".agent", "label": "A", "productName": "A",
+				"drivers":      []any{map[string]any{"id": "d", "kind": "session", "mode": "sdk", "enabled": true, "runtime": "native", "entry": "../payload"}},
+				"capabilities": map[string]any{},
+			}}},
+			wantErr: `is not a valid path under bin/`,
+		},
+		{
+			name: "a native agent provider claiming a built-in id from another plugin",
+			contribution: []map[string]any{{"kind": "agentProvider", "id": "p", "version": "^1.0.0", "provider": map[string]any{
+				"providerId": "claude", "label": "Claude", "productName": "Claude",
+				"drivers":      []any{},
+				"capabilities": map[string]any{},
+			}}},
+			wantErr: "can only be declared by cadre.claude",
 		},
 	}
 	for _, testCase := range cases {

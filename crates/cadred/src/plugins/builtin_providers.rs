@@ -37,7 +37,18 @@ pub const MANIFESTS: [(&str, &str); 3] = [
 /// Whether `id` is one of the built-in provider plugins.
 #[must_use]
 pub fn is_builtin_provider_plugin(id: &str) -> bool {
-    MANIFESTS.iter().any(|(builtin, _)| *builtin == id)
+    builtin_vendor(id).is_some()
+}
+
+/// The built-in [`cadre_protocol::generated::Vendor`] owned by `id`, if any.
+#[must_use]
+pub fn builtin_vendor(id: &str) -> Option<cadre_protocol::generated::Vendor> {
+    match id {
+        "cadre.claude" => Some(cadre_protocol::generated::Vendor::Claude),
+        "cadre.codex" => Some(cadre_protocol::generated::Vendor::Codex),
+        "cadre.gemini" => Some(cadre_protocol::generated::Vendor::Gemini),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -100,7 +111,9 @@ mod tests {
         let state = tempfile::tempdir().expect("tempdir");
         let bundled = tempfile::tempdir().expect("tempdir");
         let dir = bundled.path().join("claude");
-        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::create_dir_all(dir.join("bin")).expect("dir");
+        let bin = crate::plugins::packages::native_driver_path(&dir, "bin/cadre-provider-claude");
+        std::fs::write(&bin, b"fake-worker-binary").expect("bin");
         let manifest = MANIFESTS[0]
             .1
             .replace("\"1.0.0\",\n  \"engines\"", "\"9.9.9\",\n  \"engines\"");
@@ -111,19 +124,23 @@ mod tests {
         let roster = load_roster(&roots, &daemon());
         assert_eq!(roster.packages["cadre.claude"].manifest.version, "9.9.9");
         assert_eq!(roster.packages["cadre.claude"].dir, dir);
+        assert_eq!(
+            roster.packages["cadre.claude"].native_driver_executable("claude"),
+            Some(std::fs::canonicalize(&bin).expect("canonical bin"))
+        );
         assert!(roster.broken.is_empty(), "{:?}", roster.broken);
     }
 
     /// The loader's `agentProvider` rules, each reported under Broken with its sentence.
     #[test]
     fn the_loader_refuses_a_provider_it_cannot_run_or_that_is_not_its_own() {
-        let cases: [(&str, &str, &str); 5] = [
+        let cases: [(&str, &str, &str); 6] = [
             // (package id, edit to the Claude manifest, expected sentence fragment)
             ("acme.claude", "", "can only be declared by cadre.claude"),
             (
                 "acme.agent",
-                "providerId=acme.agent.fast",
-                "runs only its built-in providers, and acme.agent.fast is not one",
+                "providerId=acme.agent.fast;runtime=daemon",
+                "third-party session driver \"claude\" must use runtime \"native\"",
             ),
             (
                 "acme.agent",
@@ -132,13 +149,18 @@ mod tests {
             ),
             (
                 "cadre.claude",
-                "driver=claude-turbo",
+                "driver=claude-turbo;runtime=daemon",
                 "driver \"claude-turbo\" is not built into",
             ),
             (
                 "cadre.claude",
                 "version=^2.0.0",
                 "^2.0.0 does not admit cadre.agentProvider 1.0.0",
+            ),
+            (
+                "cadre.claude",
+                "missingBin=true",
+                "bin/cadre-provider-claude is missing from the package",
             ),
         ];
         for (id, edit, expected) in cases {
@@ -148,18 +170,34 @@ mod tests {
                 serde_json::from_str(MANIFESTS[0].1).expect("manifest");
             manifest["id"] = id.into();
             let contribution = &mut manifest["contributions"][0];
-            match edit.split_once('=') {
-                Some(("providerId", value)) => {
-                    contribution["provider"]["providerId"] = value.into()
+            let mut create_bin = true;
+            for part in edit.split(';').filter(|p| !p.is_empty()) {
+                match part.split_once('=') {
+                    Some(("providerId", value)) => {
+                        contribution["provider"]["providerId"] = value.into()
+                    }
+                    Some(("driver", value)) => {
+                        contribution["provider"]["drivers"][0]["id"] = value.into()
+                    }
+                    Some(("runtime", "daemon")) => {
+                        contribution["provider"]["drivers"][0]["runtime"] = "daemon".into();
+                        contribution["provider"]["drivers"][0]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("entry");
+                    }
+                    Some(("version", value)) => contribution["version"] = value.into(),
+                    Some(("missingBin", "true")) => create_bin = false,
+                    _ => {}
                 }
-                Some(("driver", value)) => {
-                    contribution["provider"]["drivers"][0]["id"] = value.into()
-                }
-                Some(("version", value)) => contribution["version"] = value.into(),
-                _ => {}
             }
             let dir = bundled.path().join("p");
-            std::fs::create_dir_all(&dir).expect("dir");
+            std::fs::create_dir_all(dir.join("bin")).expect("dir");
+            if create_bin {
+                let bin =
+                    crate::plugins::packages::native_driver_path(&dir, "bin/cadre-provider-claude");
+                std::fs::write(bin, b"fake").expect("bin");
+            }
             std::fs::write(dir.join("manifest.json"), manifest.to_string()).expect("write");
             let roster = load_roster(
                 &PackageRoots {
@@ -217,13 +255,16 @@ mod tests {
         );
     }
 
-    /// An installed copy of a built-in provider -- one that predates the install refusal -- never
-    /// shadows the compiled one, and says so under Broken.
+    /// An installed copy of a built-in provider that ships a native worker binary shadows the
+    /// bundled copy; a legacy manifest-only copy without a native binary is rejected under Broken.
     #[test]
-    fn an_installed_copy_of_a_built_in_provider_is_not_used() {
+    fn an_installed_native_provider_shadows_the_bundled_copy_and_manifest_only_is_refused() {
+        // Case 1: installed native copy with `bin/cadre-provider-claude[.exe]` shadows bundled.
         let state = tempfile::tempdir().expect("tempdir");
         let dir = crate::paths::plugin_package_dir(state.path(), "cadre.claude", "9.9.9");
-        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::create_dir_all(dir.join("bin")).expect("dir");
+        let bin = crate::plugins::packages::native_driver_path(&dir, "bin/cadre-provider-claude");
+        std::fs::write(&bin, b"native-worker-9.9.9").expect("bin");
         let manifest = MANIFESTS[0]
             .1
             .replace("\"1.0.0\",\n  \"engines\"", "\"9.9.9\",\n  \"engines\"");
@@ -244,15 +285,63 @@ mod tests {
             true
         })
         .expect("index");
-        let roster = load_roster(&PackageRoots::discover_for_tests(state.path()), &daemon());
+        let roots = PackageRoots::discover_for_tests(state.path());
+        let roster = load_roster(&roots, &daemon());
         let claude = &roster.packages["cadre.claude"];
-        assert_eq!(claude.manifest.version, "1.0.0");
-        assert_eq!(claude.installed.source, "bundled");
+        assert_eq!(claude.manifest.version, "9.9.9");
+        assert_eq!(claude.installed.source, "path");
+        assert_eq!(claude.shadowed.as_deref(), Some("1.0.0"));
+        let canonical_bin = std::fs::canonicalize(&bin).expect("canonical bin");
+        assert_eq!(
+            claude.native_driver_executable("claude"),
+            Some(canonical_bin.clone())
+        );
+        assert!(roster.broken.is_empty(), "{:?}", roster.broken);
+        assert_eq!(
+            crate::adapters::resolve_provider_worker_executable(
+                cadre_protocol::generated::Vendor::Claude,
+                Some(&roots),
+            ),
+            Ok(canonical_bin)
+        );
+
+        // Case 2: legacy manifest-only copy (daemon runtime, no native binary) does not shadow.
+        let state2 = tempfile::tempdir().expect("tempdir");
+        let dir2 = crate::paths::plugin_package_dir(state2.path(), "cadre.claude", "9.9.9");
+        std::fs::create_dir_all(&dir2).expect("dir");
+        let mut legacy: serde_json::Value = serde_json::from_str(MANIFESTS[0].1).expect("manifest");
+        legacy["version"] = "9.9.9".into();
+        legacy["contributions"][0]["provider"]["drivers"][0]["runtime"] = "daemon".into();
+        legacy["contributions"][0]["provider"]["drivers"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("entry");
+        std::fs::write(dir2.join("manifest.json"), legacy.to_string()).expect("write");
+        crate::paths::update_installed_plugins(state2.path(), |index| {
+            index.plugins.insert(
+                "cadre.claude".into(),
+                crate::paths::InstalledPluginRecord {
+                    version: "9.9.9".into(),
+                    source: "path".into(),
+                    url: None,
+                    sha256: None,
+                    installed_at: "2026-10-15T00:00:00Z".into(),
+                    platform: "any".into(),
+                    permissions: Some(Vec::new()),
+                },
+            );
+            true
+        })
+        .expect("index");
+        let roster2 = load_roster(&PackageRoots::discover_for_tests(state2.path()), &daemon());
+        assert_eq!(roster2.packages["cadre.claude"].manifest.version, "1.0.0");
+        assert_eq!(roster2.packages["cadre.claude"].installed.source, "bundled");
         assert!(
-            roster.broken.iter().any(|b| b.reason
-                == "cadre.claude is built into CADRE, so this installed copy is not used"),
+            roster2.broken.iter().any(|b| b
+                .reason
+                .contains("does not provide the canonical native session driver")),
             "{:?}",
-            roster.broken
+            roster2.broken
         );
     }
 }

@@ -70,12 +70,10 @@
 pub mod atif;
 pub mod availability;
 pub mod branch;
-mod child_lifetime;
+pub mod child_lifetime;
 pub mod claude;
-pub mod claude_host;
 pub mod claude_tail;
 pub mod codex;
-pub mod codex_app_server;
 pub mod codex_tail;
 pub mod commands;
 pub mod contract;
@@ -89,6 +87,7 @@ pub mod path_search;
 pub mod plan;
 pub mod portable;
 pub mod provider_auth;
+pub mod provider_quota;
 pub mod pty;
 pub mod queue;
 pub mod rewind;
@@ -106,5 +105,4 @@ pub use types::{
 };
 pub use version::{Drift, VendorVersion, VersionProbe, VersionReport};
 
-mod provider_quota;
 mod timestamps;

@@ -31,9 +31,13 @@ use tokio::sync::{mpsc, Mutex};
 
 use crate::frame::{read_frame, write_frame, DEFAULT_MAX_FRAME_BYTES};
 use crate::protocol::{
-    code, method, AnswerQuestionParams, EventParams, InitializeParams, InitializeResult,
-    InterruptResult, Peer, RespondPermissionParams, ResumeParams, ResumeResult, SendParams,
-    SessionParams, SetModelParams, SetPermissionModeParams, StartParams, StartResult, WireEvent,
+    code, method, AnswerQuestionParams, BackgroundSubagentParams, EventParams, InitializeParams,
+    InitializeResult, InterruptResult, Peer, ProbeParams, ProbeResult, RefreshModelsResult,
+    RespondPermissionParams, ResumeParams, ResumeResult, SendParams, SendPngsParams,
+    SessionCommandsParams, SessionEndedParams, SessionModelsParams, SessionParams,
+    SessionStateParams, SessionVendorExitedParams, SetApprovalsBypassedParams, SetEffortParams,
+    SetModelParams, SetPermissionModeParams, StartParams, StartResult, SteerParams, SteerResult,
+    StopAllSubagentsResult, StopSubagentParams, UnsteerParams, UnsteerResult, WireEvent,
     WorkerCapabilities, PROTOCOL_VERSION,
 };
 use crate::rpc::{Message, RpcError};
@@ -129,6 +133,91 @@ impl Emitter {
         *next += 1;
         Ok(())
     }
+
+    async fn notify<T: Serialize>(&self, name: &str, params: &T) -> Result<(), EmitError> {
+        let bytes = Message::Notification {
+            method: name.to_owned(),
+            params: serde_json::to_value(params).map_err(|_| EmitError::Closed)?,
+        }
+        .encode();
+        if bytes.len() as u64 > u64::from(self.inner.limit) {
+            return Err(EmitError::TooLarge {
+                len: bytes.len(),
+                limit: self.inner.limit,
+            });
+        }
+        self.inner
+            .out
+            .send(bytes)
+            .await
+            .map_err(|_| EmitError::Closed)
+    }
+
+    /// Notify the host of updated dynamic session metadata (native session id, resume handle,
+    /// per-request session-scoped approval ids).
+    pub async fn emit_state(&self, mut state: SessionStateParams) -> Result<(), EmitError> {
+        state.session_id = self.inner.session_id.clone();
+        self.notify(method::STATE, &state).await
+    }
+
+    /// Notify the host of updated vendor slash commands.
+    pub async fn emit_commands(&self, commands: Vec<Value>) -> Result<(), EmitError> {
+        self.notify(
+            method::COMMANDS,
+            &SessionCommandsParams {
+                session_id: self.inner.session_id.clone(),
+                commands,
+            },
+        )
+        .await
+    }
+
+    /// Notify the host of models harvested from the live session.
+    pub async fn emit_models(
+        &self,
+        executable: String,
+        models: Vec<Value>,
+        harvest: Option<Value>,
+    ) -> Result<(), EmitError> {
+        self.notify(
+            method::MODELS,
+            &SessionModelsParams {
+                session_id: self.inner.session_id.clone(),
+                executable,
+                models,
+                harvest,
+            },
+        )
+        .await
+    }
+
+    /// Notify the host that the underlying vendor OS child process has exited.
+    pub async fn emit_vendor_exited(
+        &self,
+        ok: bool,
+        error: Option<String>,
+    ) -> Result<(), EmitError> {
+        self.notify(
+            method::VENDOR_EXITED,
+            &SessionVendorExitedParams {
+                session_id: self.inner.session_id.clone(),
+                ok,
+                error,
+            },
+        )
+        .await
+    }
+
+    /// Notify the host that the session's event stream ended cleanly.
+    pub async fn emit_ended(&self) -> Result<(), EmitError> {
+        self.notify(
+            method::ENDED,
+            &SessionEndedParams {
+                session_id: self.inner.session_id.clone(),
+            },
+        )
+        .await
+    }
 }
 
 /// The vendor logic of one provider worker. One process serves one session.
@@ -201,6 +290,86 @@ pub trait Driver: Send + Sync + 'static {
             "setPermissionMode",
             "not implemented",
         ))
+    }
+
+    async fn send_pngs(&self, params: SendPngsParams) -> Result<(), RpcError> {
+        let _ = params;
+        Err(RpcError::unsupported("sendPngs", "not implemented"))
+    }
+
+    async fn set_approvals_bypassed(
+        &self,
+        params: SetApprovalsBypassedParams,
+    ) -> Result<(), RpcError> {
+        let _ = params;
+        Err(RpcError::unsupported(
+            "setApprovalsBypassed",
+            "not implemented",
+        ))
+    }
+
+    async fn set_effort(&self, params: SetEffortParams) -> Result<(), RpcError> {
+        let _ = params;
+        Err(RpcError::unsupported("setEffort", "not implemented"))
+    }
+
+    async fn steer(&self, params: SteerParams) -> Result<SteerResult, RpcError> {
+        let _ = params;
+        Err(RpcError::unsupported("steer", "not implemented"))
+    }
+
+    async fn unsteer(&self, params: UnsteerParams) -> Result<UnsteerResult, RpcError> {
+        let _ = params;
+        Err(RpcError::unsupported("unsteer", "not implemented"))
+    }
+
+    async fn compact(&self) -> Result<(), RpcError> {
+        Err(RpcError::unsupported("compact", "not implemented"))
+    }
+
+    async fn read_quota(&self) -> Result<Value, RpcError> {
+        Err(RpcError::unsupported("readQuota", "not implemented"))
+    }
+
+    async fn refresh_mcp(&self) -> Result<(), RpcError> {
+        Err(RpcError::unsupported("refreshMcp", "not implemented"))
+    }
+
+    async fn stop_subagent(&self, params: StopSubagentParams) -> Result<(), RpcError> {
+        let _ = params;
+        Err(RpcError::unsupported("stopSubagent", "not implemented"))
+    }
+
+    async fn stop_all_subagents(&self) -> Result<StopAllSubagentsResult, RpcError> {
+        Err(RpcError::unsupported("stopAllSubagents", "not implemented"))
+    }
+
+    async fn background_subagent(&self, params: BackgroundSubagentParams) -> Result<(), RpcError> {
+        let _ = params;
+        Err(RpcError::unsupported(
+            "backgroundSubagent",
+            "not implemented",
+        ))
+    }
+
+    async fn probe(&self, params: ProbeParams) -> Result<ProbeResult, RpcError> {
+        let _ = params;
+        Ok(ProbeResult {
+            available: true,
+            reason: None,
+            executable: None,
+            executable_error: None,
+        })
+    }
+
+    async fn refresh_models(&self, params: ProbeParams) -> Result<RefreshModelsResult, RpcError> {
+        let _ = params;
+        Ok(RefreshModelsResult {
+            outcome: Value::String("unsupported".into()),
+            executable: None,
+            models: Vec::new(),
+            harvest: None,
+        })
     }
 }
 
@@ -487,6 +656,88 @@ async fn handle<D: Driver>(
             check_session(state, &params.session_id)?;
             driver.set_permission_mode(params).await?;
             Ok(Value::Null)
+        }
+        method::SEND_PNGS => {
+            gate(&caps, "sendPngs", |c| &c.send_pngs)?;
+            let params: SendPngsParams = decode(params)?;
+            check_session(state, &params.session_id)?;
+            let turn_id = params.turn_id.clone();
+            driver.send_pngs(params).await?;
+            encode(&crate::protocol::SendAck { turn_id })
+        }
+        method::SET_APPROVALS_BYPASSED => {
+            gate(&caps, "setApprovalsBypassed", |c| &c.set_approvals_bypassed)?;
+            let params: SetApprovalsBypassedParams = decode(params)?;
+            check_session(state, &params.session_id)?;
+            driver.set_approvals_bypassed(params).await?;
+            Ok(Value::Null)
+        }
+        method::SET_EFFORT => {
+            gate(&caps, "setEffort", |c| &c.set_effort)?;
+            let params: SetEffortParams = decode(params)?;
+            check_session(state, &params.session_id)?;
+            driver.set_effort(params).await?;
+            Ok(Value::Null)
+        }
+        method::STEER => {
+            gate(&caps, "steer", |c| &c.steer)?;
+            let params: SteerParams = decode(params)?;
+            check_session(state, &params.session_id)?;
+            encode(&driver.steer(params).await?)
+        }
+        method::UNSTEER => {
+            gate(&caps, "unsteer", |c| &c.unsteer)?;
+            let params: UnsteerParams = decode(params)?;
+            check_session(state, &params.session_id)?;
+            encode(&driver.unsteer(params).await?)
+        }
+        method::COMPACT => {
+            gate(&caps, "compact", |c| &c.compact)?;
+            let params: SessionParams = decode(params)?;
+            check_session(state, &params.session_id)?;
+            driver.compact().await?;
+            Ok(Value::Null)
+        }
+        method::READ_QUOTA => {
+            gate(&caps, "readQuota", |c| &c.read_quota)?;
+            let params: SessionParams = decode(params)?;
+            check_session(state, &params.session_id)?;
+            driver.read_quota().await
+        }
+        method::REFRESH_MCP => {
+            gate(&caps, "refreshMcp", |c| &c.refresh_mcp)?;
+            let params: SessionParams = decode(params)?;
+            check_session(state, &params.session_id)?;
+            driver.refresh_mcp().await?;
+            Ok(Value::Null)
+        }
+        method::STOP_SUBAGENT => {
+            gate(&caps, "stopSubagent", |c| &c.stop_subagent)?;
+            let params: StopSubagentParams = decode(params)?;
+            check_session(state, &params.session_id)?;
+            driver.stop_subagent(params).await?;
+            Ok(Value::Null)
+        }
+        method::STOP_ALL_SUBAGENTS => {
+            gate(&caps, "stopAllSubagents", |c| &c.stop_all_subagents)?;
+            let params: SessionParams = decode(params)?;
+            check_session(state, &params.session_id)?;
+            encode(&driver.stop_all_subagents().await?)
+        }
+        method::BACKGROUND_SUBAGENT => {
+            gate(&caps, "backgroundSubagent", |c| &c.background_subagent)?;
+            let params: BackgroundSubagentParams = decode(params)?;
+            check_session(state, &params.session_id)?;
+            driver.background_subagent(params).await?;
+            Ok(Value::Null)
+        }
+        method::PROBE => {
+            let params: ProbeParams = decode(params)?;
+            encode(&driver.probe(params).await?)
+        }
+        method::REFRESH_MODELS => {
+            let params: ProbeParams = decode(params)?;
+            encode(&driver.refresh_models(params).await?)
         }
         other => Err(RpcError::new(
             code::METHOD_NOT_FOUND,

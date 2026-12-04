@@ -239,14 +239,29 @@ export function buildCadreBinary(): string {
     if (!existsSync(provided)) throw new Error(`${BINARY_ENV}=${provided} does not exist`);
     return provided;
   }
-  const build = spawnSync("cargo", ["build", "-p", "cadre-cli", "--locked"], {
-    cwd: join(REPO_ROOT, "crates"),
-    encoding: "utf8",
-    stdio: ["ignore", "inherit", "inherit"],
-    // 15 minutes: a cold workspace compiles ~250 crates, which took 2m40s on a four-core CI runner
-    // and is under a second warm. Bounded so a wedged cargo is reported rather than waited on.
-    timeout: 15 * 60_000,
-  });
+  const build = spawnSync(
+    "cargo",
+    [
+      "build",
+      "-p",
+      "cadre-cli",
+      "-p",
+      "cadre-acp",
+      "-p",
+      "cadre-provider-codex",
+      "-p",
+      "cadre-provider-claude",
+      "--locked",
+    ],
+    {
+      cwd: join(REPO_ROOT, "crates"),
+      encoding: "utf8",
+      stdio: ["ignore", "inherit", "inherit"],
+      // 15 minutes: a cold workspace compiles ~250 crates, which took 2m40s on a four-core CI runner
+      // and is under a second warm. Bounded so a wedged cargo is reported rather than waited on.
+      timeout: 15 * 60_000,
+    },
+  );
   if (build.error !== undefined && (build.error as NodeJS.ErrnoException).code === "ENOENT") {
     throw new Error(
       "cargo is not on PATH, and these suites drive the real Rust cadred. Install the Rust "

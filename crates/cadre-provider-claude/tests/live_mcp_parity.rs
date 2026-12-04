@@ -18,8 +18,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use cadre_adapter::claude::ambient_mcp::RealFiles;
-use cadre_adapter::claude::{ambient_mcp_servers, ClaudeHome};
+use cadre_provider_claude::claude::ambient_mcp::RealFiles;
+use cadre_provider_claude::claude::{ambient_mcp_servers, ClaudeHome};
 
 #[test]
 #[ignore = "runs the real Claude Code CLI, which connects to every configured MCP server"]

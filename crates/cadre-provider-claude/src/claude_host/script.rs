@@ -29,7 +29,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::path_search::{find_executable_on_path, PathSearchDeps, SpawnVia};
+use cadre_adapter::path_search::{find_executable_on_path, PathSearchDeps, SpawnVia};
 
 /// An explicit answer, and it is not second-guessed. The desktop app sets this to the host it
 /// installed, the way it sets `CADRE_PLUGIN_ROOT` for the plugin bundles.
@@ -94,7 +94,26 @@ pub fn discover(explicit: Option<&Path>, exe: &Path, cwd: &Path) -> Option<PathB
         // resource directory holds `claude-host/host.mjs`, not a package tree.
         roots.push((bin.join("../Resources"), BUNDLED_RELATIVE));
         roots.push((bin.to_path_buf(), BUNDLED_RELATIVE));
-        // `crates/target/<profile>/cadre` → the checkout root, when it is one.
+        // Native provider plugin package layouts:
+        // - `<pkg>/bin/cadre-provider-claude` with `<pkg>/claude-host/host.mjs` (only when the
+        //   executable lives in a `bin/` directory beside `manifest.json`)
+        // - `<resources>/plugin-bundles/<pkg>/bin/cadre-provider-claude` with
+        //   `<resources>/claude-host/host.mjs` (only when nested under `plugin-bundles/`)
+        if bin.file_name().and_then(|s| s.to_str()) == Some("bin") {
+            if let Some(pkg) = bin.parent() {
+                if pkg.join("manifest.json").is_file() {
+                    roots.push((pkg.to_path_buf(), BUNDLED_RELATIVE));
+                }
+                if let Some(bundles_dir) = pkg.parent() {
+                    if bundles_dir.file_name().and_then(|s| s.to_str()) == Some("plugin-bundles") {
+                        if let Some(resources) = bundles_dir.parent() {
+                            roots.push((resources.to_path_buf(), BUNDLED_RELATIVE));
+                        }
+                    }
+                }
+            }
+        }
+        // `crates/target/<profile>/cadre-provider-claude` → the checkout root, when it is one.
         if let Some(up) = bin.parent().and_then(Path::parent).and_then(Path::parent) {
             if is_cadre_checkout(up) {
                 roots.push((up.to_path_buf(), RELATIVE));
