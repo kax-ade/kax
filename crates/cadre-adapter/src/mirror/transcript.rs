@@ -189,8 +189,10 @@ pub fn human_turn_with_attachments(
 /// The live tail falls back to its clock for those records.
 #[must_use]
 pub fn vendor_timestamp(rec: &Value) -> Option<String> {
-    let raw = rec.get("timestamp").and_then(Value::as_str)?;
-    crate::timestamps::VendorTimestamp::parse(raw)?.mirror_timestamp()
+    ["timestamp", "created_at"].into_iter().find_map(|field| {
+        let raw = rec.get(field)?.as_str()?;
+        crate::timestamps::VendorTimestamp::parse(raw)?.mirror_timestamp()
+    })
 }
 
 /// Say that every event a record produced happened at that record's instant.
@@ -279,6 +281,22 @@ mod tests {
                 expected
             );
         }
+        assert_eq!(
+            vendor_timestamp(&json!({
+                "timestamp": null,
+                "created_at": "2026-12-04T17:29:46Z"
+            }))
+            .as_deref(),
+            Some("2026-12-04T17:29:46.000Z")
+        );
+        assert_eq!(
+            vendor_timestamp(&json!({
+                "timestamp": "not-a-timestamp",
+                "created_at": "2026-12-04T17:29:46Z"
+            }))
+            .as_deref(),
+            Some("2026-12-04T17:29:46.000Z")
+        );
     }
 
     #[test]

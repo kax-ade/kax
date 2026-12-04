@@ -24,6 +24,11 @@
             "kind": "session",
             "mode": "acp",
             "enabled": true
+          },
+          {
+            "id": "gemini-tail",
+            "kind": "mirror",
+            "enabled": true
           }
         ],
         "executable": {

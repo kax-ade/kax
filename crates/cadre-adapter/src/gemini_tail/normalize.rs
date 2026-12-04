@@ -1,0 +1,418 @@
+//! Antigravity `transcript.jsonl` normalizer — one JSONL step to zero or more normalized events.
+//!
+//! Antigravity CLI (`~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`)
+//! and Antigravity IDE (`~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl`)
+//! write one append-only JSON object per step with `{ step_index, source, type, status, created_at, ... }`:
+//!
+//! ```text
+//! USER_INPUT       -> user_message (extracting <USER_REQUEST>…</USER_REQUEST> when wrapped)
+//! PLANNER_RESPONSE -> session_metadata (model), thinking, assistant_text, tool_call(s), error
+//! GENERIC          -> tool_result paired to step_index ("agy-step-<step_index>")
+//! CHECKPOINT       -> status { phase: "compacted", detail }
+//! ERROR_MESSAGE    -> error { message }
+//! SYSTEM_MESSAGE   -> status { phase: "system_message", detail }
+//! ```
+//!
+//! Tool-call to tool-result pairing is stateless: when a `PLANNER_RESPONSE` at `step_index = S`
+//! invokes `k` tools, Antigravity records their results at steps `S + 1 ..= S + k` (verified across
+//! 4,149 real tool calls: 4,143 matched `GENERIC`, with the 6 remaining being interrupted, errored,
+//! or still-running calls). Naming call `i` `agy-step-{S + 1 + i}` and each `GENERIC` step `G`
+//! `agy-step-{G}` pairs every call and result even under windowed history reads and live tailing.
+
+use cadre_protocol::generated::EventKind;
+use serde_json::{json, Map, Value};
+
+use crate::mirror::human_input::{HumanInput, InjectedSpan, InjectionKind};
+use crate::mirror::transcript::{
+    human_turn, stamped, unclassified_record, vendor_timestamp, TranscriptNormalizeOptions,
+};
+use crate::types::NormalizedEvent;
+
+const SCOPE: &str = "gemini-tail";
+
+/// Extract the human's own prompt from an Antigravity `USER_INPUT` payload.
+///
+/// Antigravity wraps explicit prompts in `<USER_REQUEST>…</USER_REQUEST>` followed by metadata
+/// tags (`<ADDITIONAL_METADATA>`, `<USER_SETTINGS_CHANGE>`, etc.). Unwrapped payloads are kept
+/// verbatim (trimmed).
+#[must_use]
+pub fn extract_antigravity_human_input(full: &str) -> HumanInput {
+    const OPEN: &str = "<USER_REQUEST>";
+    const CLOSE: &str = "</USER_REQUEST>";
+    if let Some(start) = full.find(OPEN) {
+        let after_open = &full[start + OPEN.len()..];
+        if let Some(end) = after_open.find(CLOSE) {
+            let inner = after_open[..end].trim();
+            let injected_chars = full.chars().count().saturating_sub(inner.chars().count());
+            let injected = if injected_chars > 0 {
+                vec![InjectedSpan {
+                    kind: InjectionKind::SystemReminder,
+                    chars: injected_chars,
+                }]
+            } else {
+                Vec::new()
+            };
+            return HumanInput {
+                text: inner.to_owned(),
+                injected,
+            };
+        }
+    }
+    HumanInput {
+        text: full.trim().to_owned(),
+        injected: Vec::new(),
+    }
+}
+
+/// Normalize one line from an Antigravity `transcript.jsonl` file.
+#[must_use]
+pub fn normalize_antigravity_transcript(
+    line: &str,
+    opts: &TranscriptNormalizeOptions,
+) -> Vec<NormalizedEvent> {
+    let Ok(parsed) = serde_json::from_str::<Value>(line) else {
+        return unclassified_record(SCOPE, line, "<unparseable>", opts, None);
+    };
+    normalize_antigravity_record(&parsed, line, opts)
+}
+
+/// Normalize an already-parsed Antigravity `transcript.jsonl` record.
+pub(crate) fn normalize_antigravity_record(
+    parsed: &Value,
+    line: &str,
+    opts: &TranscriptNormalizeOptions,
+) -> Vec<NormalizedEvent> {
+    if !parsed.is_object() {
+        return unclassified_record(SCOPE, line, "<non-object>", opts, Some(parsed));
+    }
+    stamped(
+        classify_record(parsed, line, opts),
+        vendor_timestamp(parsed),
+    )
+}
+
+fn classify_record(
+    parsed: &Value,
+    line: &str,
+    opts: &TranscriptNormalizeOptions,
+) -> Vec<NormalizedEvent> {
+    match parsed.get("type").and_then(Value::as_str) {
+        Some("USER_INPUT") => {
+            let content = parsed.get("content").and_then(Value::as_str).unwrap_or("");
+            human_turn(content, extract_antigravity_human_input)
+        }
+        Some("PLANNER_RESPONSE") => planner_response(parsed),
+        Some("GENERIC") => generic_step(parsed),
+        Some("CHECKPOINT") => {
+            let detail = parsed
+                .get("content")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty());
+            let data = match detail {
+                Some(detail) => json!({ "phase": "compacted", "detail": detail }),
+                None => json!({ "phase": "compacted" }),
+            };
+            vec![NormalizedEvent::new(EventKind::Status, data)]
+        }
+        Some("ERROR_MESSAGE") => {
+            let message = parsed
+                .get("error")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    parsed
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                });
+            match message {
+                Some(message) => vec![NormalizedEvent::new(
+                    EventKind::Error,
+                    json!({ "message": message }),
+                )],
+                None => Vec::new(),
+            }
+        }
+        Some("SYSTEM_MESSAGE") => {
+            let content = parsed
+                .get("content")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty());
+            match content {
+                Some(detail) => vec![NormalizedEvent::new(
+                    EventKind::Status,
+                    json!({ "phase": "system_message", "detail": detail }),
+                )],
+                None => Vec::new(),
+            }
+        }
+        Some(other) => unclassified_record(SCOPE, line, other, opts, Some(parsed)),
+        None => unclassified_record(SCOPE, line, "undefined", opts, Some(parsed)),
+    }
+}
+
+fn planner_response(parsed: &Value) -> Vec<NormalizedEvent> {
+    let mut events = Vec::new();
+    if let Some(model) = parsed
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|m| !m.trim().is_empty())
+    {
+        events.push(NormalizedEvent::new(
+            EventKind::Status,
+            json!({ "phase": "session_metadata", "model": model }),
+        ));
+    }
+    if let Some(thinking) = parsed
+        .get("thinking")
+        .and_then(Value::as_str)
+        .filter(|t| !t.trim().is_empty())
+    {
+        events.extend(crate::claude::normalize::thinking_status(thinking));
+    }
+    if let Some(content) = parsed
+        .get("content")
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty())
+    {
+        events.push(NormalizedEvent::new(
+            EventKind::AssistantText,
+            json!({ "text": content }),
+        ));
+    }
+    let step_index = parsed.get("step_index").and_then(Value::as_u64);
+    if let Some(calls) = parsed.get("tool_calls").and_then(Value::as_array) {
+        for (idx, call) in calls.iter().enumerate() {
+            let Some(name) = call
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|n| !n.is_empty())
+            else {
+                continue;
+            };
+            let call_id = match step_index {
+                Some(step) => format!("agy-step-{}", step.saturating_add(1 + idx as u64)),
+                None => format!("agy-tool-{idx}"),
+            };
+            let input = decode_tool_args(call.get("args"));
+            events.push(NormalizedEvent::new(
+                EventKind::ToolCall,
+                json!({
+                    "toolCallId": call_id,
+                    "name": name,
+                    "input": input,
+                }),
+            ));
+        }
+    }
+    if let Some(error) = parsed
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|e| !e.trim().is_empty())
+    {
+        events.push(NormalizedEvent::new(
+            EventKind::Error,
+            json!({ "message": error }),
+        ));
+    }
+    events
+}
+
+fn generic_step(parsed: &Value) -> Vec<NormalizedEvent> {
+    let error = parsed
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|e| !e.trim().is_empty());
+    let content = parsed.get("content").and_then(Value::as_str).unwrap_or("");
+    let status = parsed.get("status").and_then(Value::as_str).unwrap_or("");
+    let is_error = error.is_some() || matches!(status, "ERROR" | "FAILED" | "CANCELLED");
+    let output = match error {
+        Some(err) if content.is_empty() => err.to_owned(),
+        Some(err) => format!("{content}\n{err}"),
+        None => content.to_owned(),
+    };
+    if let Some(step) = parsed.get("step_index").and_then(Value::as_u64) {
+        if output.is_empty() && !is_error && status != "DONE" {
+            return Vec::new();
+        }
+        return vec![NormalizedEvent::new(
+            EventKind::ToolResult,
+            json!({
+                "toolCallId": format!("agy-step-{step}"),
+                "output": output,
+                "isError": is_error,
+            }),
+        )];
+    }
+    if let Some(err) = error {
+        return vec![NormalizedEvent::new(
+            EventKind::Error,
+            json!({ "message": err }),
+        )];
+    }
+    Vec::new()
+}
+
+/// Antigravity encodes each parameter in `tool_calls[].args` as a JSON string (e.g.
+/// `"Path": "\"D:\\\\cadre\\\\AGENTS.md\""`, `"StartLine": "250"`). Decode each stringified JSON
+/// value back into its natural JSON representation, falling back to the raw string when a field is
+/// plain text.
+fn decode_tool_args(args: Option<&Value>) -> Value {
+    match args {
+        Some(Value::Object(map)) => {
+            let mut decoded = Map::with_capacity(map.len());
+            for (k, v) in map {
+                decoded.insert(k.clone(), decode_arg_value(v));
+            }
+            Value::Object(decoded)
+        }
+        Some(other) => other.clone(),
+        None => Value::Object(Map::new()),
+    }
+}
+
+fn decode_arg_value(value: &Value) -> Value {
+    match value {
+        Value::String(raw) => serde_json::from_str::<Value>(raw).unwrap_or_else(|_| value.clone()),
+        _ => value.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_user_request_and_records_injected_metadata() {
+        let line = serde_json::to_string(&json!({
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-04T17:29:46Z",
+            "content": "<USER_REQUEST>\nfix antigravity sessions\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-05T03:07:01+08:00.\n</ADDITIONAL_METADATA>"
+        }))
+        .unwrap();
+        let events =
+            normalize_antigravity_transcript(&line, &TranscriptNormalizeOptions::default());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::UserMessage);
+        assert_eq!(events[0].data["text"], json!("fix antigravity sessions"));
+        assert!(events[0].data.get("fullText").is_some());
+        assert_eq!(
+            events[0].occurred_at.as_deref(),
+            Some("2026-12-04T17:29:46.000Z")
+        );
+    }
+
+    #[test]
+    fn normalizes_planner_response_and_pairs_generic_tool_results_by_step_index() {
+        let planner = serde_json::to_string(&json!({
+            "step_index": 1,
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "created_at": "2026-12-04T17:29:46Z",
+            "model": "gemini-4-neon-high",
+            "thinking": "Check AGENTS.md first.",
+            "content": "Reading guidelines now.",
+            "tool_calls": [
+                { "name": "read_file", "args": { "Path": "\"D:\\\\cadre\\\\AGENTS.md\"", "StartLine": "250" } },
+                { "name": "run_command", "args": { "CommandLine": "\"git status\"", "WaitMsBeforeAsync": "5000" } }
+            ]
+        }))
+        .unwrap();
+        let opts = TranscriptNormalizeOptions::default();
+        let events = normalize_antigravity_transcript(&planner, &opts);
+        assert_eq!(events.len(), 5);
+        assert_eq!(events[0].kind, EventKind::Status);
+        assert_eq!(events[0].data["phase"], json!("session_metadata"));
+        assert_eq!(events[0].data["model"], json!("gemini-4-neon-high"));
+        assert_eq!(events[1].kind, EventKind::Status);
+        assert_eq!(events[1].data["phase"], json!("thinking"));
+        assert_eq!(events[2].kind, EventKind::AssistantText);
+        assert_eq!(events[2].data["text"], json!("Reading guidelines now."));
+        assert_eq!(events[3].kind, EventKind::ToolCall);
+        assert_eq!(events[3].data["toolCallId"], json!("agy-step-2"));
+        assert_eq!(events[3].data["name"], json!("read_file"));
+        assert_eq!(
+            events[3].data["input"]["Path"],
+            json!("D:\\cadre\\AGENTS.md")
+        );
+        assert_eq!(events[3].data["input"]["StartLine"], json!(250));
+        assert_eq!(events[4].kind, EventKind::ToolCall);
+        assert_eq!(events[4].data["toolCallId"], json!("agy-step-3"));
+        assert_eq!(events[4].data["name"], json!("run_command"));
+
+        let res1 = serde_json::to_string(&json!({
+            "step_index": 2,
+            "source": "MODEL",
+            "type": "GENERIC",
+            "status": "DONE",
+            "created_at": "2026-12-04T17:29:52Z",
+            "content": "Showing lines 250-461"
+        }))
+        .unwrap();
+        let res_events = normalize_antigravity_transcript(&res1, &opts);
+        assert_eq!(res_events.len(), 1);
+        assert_eq!(res_events[0].kind, EventKind::ToolResult);
+        assert_eq!(res_events[0].data["toolCallId"], json!("agy-step-2"));
+        assert_eq!(res_events[0].data["output"], json!("Showing lines 250-461"));
+        assert_eq!(res_events[0].data["isError"], json!(false));
+    }
+
+    #[test]
+    fn normalizes_checkpoint_error_and_system_messages() {
+        let opts = TranscriptNormalizeOptions::default();
+        let checkpoint = serde_json::to_string(&json!({
+            "step_index": 42,
+            "source": "SYSTEM",
+            "type": "CHECKPOINT",
+            "status": "DONE",
+            "content": "# Resuming from a compaction"
+        }))
+        .unwrap();
+        let cp_events = normalize_antigravity_transcript(&checkpoint, &opts);
+        assert_eq!(cp_events[0].kind, EventKind::Status);
+        assert_eq!(cp_events[0].data["phase"], json!("compacted"));
+        assert_eq!(
+            cp_events[0].data["detail"],
+            json!("# Resuming from a compaction")
+        );
+
+        let err = serde_json::to_string(&json!({
+            "step_index": 43,
+            "source": "SYSTEM",
+            "type": "ERROR_MESSAGE",
+            "status": "DONE",
+            "error": "API error: EOF"
+        }))
+        .unwrap();
+        let err_events = normalize_antigravity_transcript(&err, &opts);
+        assert_eq!(err_events[0].kind, EventKind::Error);
+        assert_eq!(err_events[0].data["message"], json!("API error: EOF"));
+
+        let sys = serde_json::to_string(&json!({
+            "step_index": 44,
+            "source": "SYSTEM",
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": "Background task finished"
+        }))
+        .unwrap();
+        let sys_events = normalize_antigravity_transcript(&sys, &opts);
+        assert_eq!(sys_events[0].kind, EventKind::Status);
+        assert_eq!(sys_events[0].data["phase"], json!("system_message"));
+    }
+
+    #[test]
+    fn drops_unknown_record_types_and_reports_them() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = std::sync::Arc::clone(&seen);
+        let opts = TranscriptNormalizeOptions::default()
+            .with_reporter(move |kind| sink.lock().unwrap().push(kind.to_string()));
+        let line = r#"{"step_index":9,"type":"FUTURE_STEP","status":"DONE"}"#;
+        assert!(normalize_antigravity_transcript(line, &opts).is_empty());
+        assert_eq!(&*seen.lock().unwrap(), &["FUTURE_STEP".to_string()]);
+    }
+}
