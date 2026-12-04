@@ -195,14 +195,11 @@ export default defineConfig({
    * so the one artifact that would name the offending spec is exactly what gets discarded. This makes
    * that outcome a *failure* instead, with the reporter's output and the `if: failure()` upload intact.
    *
-   * The five latest green main runs on 2026-10-05 took 12m26s-14m50s (runs 37308685081,
-   * 37323207297, 37327161759, 37345325184, 37352540927). Both attempts of run 37446997456
-   * hit the old 15-minute limit while progressing, leaving 63 and 76 tests unrun out of 833.
-   * 25 minutes gives 1.7x the recent green maximum. This bounds hangs, not performance.
-   * It remains below the workflow's step (30m) and job (50m) limits so Playwright can write
-   * its report before an outer timeout discards the evidence.
+   * Run 47331751843 reached 25 minutes after 1,241 passes, with 131 cases still unrun. At
+   * that rate the expanded suite needs about 28 minutes. Give it 35 minutes, below the
+   * workflow's 40-minute step limit so Playwright can still write its report on timeout.
    */
-  globalTimeout: 25 * 60_000,
+  globalTimeout: 35 * 60_000,
   /**
    * **`timing` runs alone, after everything else.** It holds the one spec that asserts a wall-clock
    * budget (`chat-list-roster-size`, 30ms per title frame), and a wall-clock budget measured beside
