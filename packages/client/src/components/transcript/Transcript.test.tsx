@@ -998,12 +998,18 @@ describe("transcript rendering", () => {
     expect(screen.getByText(/"ok": true/)).toBeDefined();
   });
 
-  it("renders an orphaned tool result without inventing a call line", () => {
-    // An orphan has no header to click, so its output is drawn outright: there is no disclosure to
-    // put it behind, and hiding it would leave a row that says nothing at all.
-    mount([evt(0, "tool_result", { toolCallId: "t-missing", output: "stranded output" })]);
-    expect(screen.getByText("stranded output")).toBeDefined();
+  it("renders an orphaned tool result collapsed without inventing a call line", () => {
+    // An orphan never invents a tool name (`data-tool-call` stays absent) and never auto-expands
+    // its detail card; the reader opens its toggle row to inspect the stranded output.
+    const { container } = mount([evt(0, "tool_result", { toolCallId: "t-missing", output: "stranded output" })]);
     expect(document.querySelector("[data-tool-call]")).toBeNull();
+    expect(container.querySelector("[data-tool-card]")).toBeNull();
+    expect(screen.queryByText("stranded output")).toBeNull();
+    const toggle = container.querySelector<HTMLButtonElement>("button[data-tool-toggle]");
+    expect(toggle).not.toBeNull();
+    fireEvent.click(toggle!);
+    expect(container.querySelector("[data-tool-card]")).not.toBeNull();
+    expect(screen.getByText("stranded output")).toBeDefined();
   });
 
   it("labels a failed tool result as an error rather than as ok", () => {

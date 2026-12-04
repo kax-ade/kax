@@ -26,6 +26,11 @@
             "enabled": true,
             "runtime": "native",
             "entry": "bin/cadre-provider-gemini"
+          },
+          {
+            "id": "gemini-tail",
+            "kind": "mirror",
+            "enabled": true
           }
         ],
         "executable": {

@@ -29,6 +29,7 @@ use crate::claude_tail::{
     normalize_claude_transcript_line, normalize_claude_transcript_record, ClaudeThread, ThreadItem,
 };
 use crate::codex_tail::{normalize_codex_rollout, normalize_codex_rollout_record};
+use crate::gemini_tail::{normalize_antigravity_record, normalize_antigravity_transcript};
 use crate::mirror::transcript::TranscriptNormalizeOptions;
 use crate::timestamps::iso_of;
 use crate::types::NormalizedEvent;
@@ -250,7 +251,7 @@ pub fn read_window(
     let events = match vendor {
         Vendor::Claude => resolve_claude(&lines, modified_ms),
         Vendor::Codex => resolve_codex(&lines, modified_ms),
-        Vendor::Gemini => Vec::new(),
+        Vendor::Gemini => resolve_gemini(&lines, modified_ms),
     };
     Ok(HistoryWindow {
         events,
@@ -263,9 +264,6 @@ fn open_history(
     path: &Path,
     vendor: Vendor,
 ) -> Result<(std::fs::File, u64, u64, i64), HistoryError> {
-    if vendor == Vendor::Gemini {
-        return Err(HistoryError::UnsupportedVendor(vendor));
-    }
     let mut file = std::fs::File::open(path).map_err(|_| HistoryError::Unreadable)?;
     let metadata = file.metadata().map_err(|_| HistoryError::Unreadable)?;
     let modified_ms = metadata
@@ -349,7 +347,7 @@ pub fn read_round_page_forward(
             events
         }
         Vendor::Codex => resolve_codex(&lines, modified_ms),
-        Vendor::Gemini => Vec::new(),
+        Vendor::Gemini => resolve_gemini(&lines, modified_ms),
     };
     Ok((events, start + buf.len() as u64))
 }
@@ -550,6 +548,19 @@ fn resolve_codex(lines: &[WindowLine], modified_ms: i64) -> Vec<SessionHistoryEv
         .collect()
 }
 
+/// Antigravity (`Vendor::Gemini`): line by line, append-only steps with stateless tool pairing.
+fn resolve_gemini(lines: &[WindowLine], modified_ms: i64) -> Vec<SessionHistoryEvent> {
+    let opts = TranscriptNormalizeOptions::raw(false).with_reporter(|_| {});
+    let mut seq = SeqCursor::default();
+    let mut out = Vec::new();
+    for line in lines {
+        for event in &normalize_antigravity_transcript(&line.text, &opts) {
+            out.push(wire_event(seq.at(line.offset), event, modified_ms));
+        }
+    }
+    out
+}
+
 /// [`resolve_codex`], each event paired with the id of the turn it belongs to — what
 /// `thread/fork.lastTurnId` names (#1027). A rollout opens every turn with an `event_msg`
 /// `task_started` and a `turn_context`, both carrying `turn_id`; everything after belongs to it.
@@ -665,10 +676,15 @@ pub fn read_round_index_events(
                 .map(str::to_owned);
             let timestamp_fallback = crate::mirror::transcript::vendor_timestamp(&record).is_none();
             compact_index_record(&mut record);
-            if vendor == Vendor::Codex {
-                // Rollout records are independent. Use the already-parsed record instead of
-                // retaining a second copy of the rollout and parsing it again after the scan.
-                for event in normalize_codex_rollout_record(&record, &buffer, &opts) {
+            if matches!(vendor, Vendor::Codex | Vendor::Gemini) {
+                // Rollout / Antigravity records are independent. Use the already-parsed record
+                // instead of retaining a second copy and parsing it again after the scan.
+                let normalized = match vendor {
+                    Vendor::Codex => normalize_codex_rollout_record(&record, &buffer, &opts),
+                    Vendor::Gemini => normalize_antigravity_record(&record, &buffer, &opts),
+                    Vendor::Claude => Vec::new(),
+                };
+                for event in normalized {
                     codex_events.push(RoundIndexEvent {
                         event: wire_event(codex_seq.at(offset), &event, modified_ms),
                         record_start: offset,
@@ -695,8 +711,7 @@ pub fn read_round_index_events(
     }
     let events = match vendor {
         Vendor::Claude => resolve_claude(&lines, modified_ms),
-        Vendor::Codex => return Ok(codex_events),
-        Vendor::Gemini => return Err(HistoryError::UnsupportedVendor(vendor)),
+        Vendor::Codex | Vendor::Gemini => return Ok(codex_events),
     };
     Ok(events
         .into_iter()
@@ -799,14 +814,17 @@ impl<'de> serde::Deserialize<'de> for CompactIndexValue {
 fn compact_index_record(value: &mut Value) {
     match value {
         Value::Object(object) => {
-            let tool_result = object.get("type").and_then(Value::as_str) == Some("tool_result");
+            let tool_result = matches!(
+                object.get("type").and_then(Value::as_str),
+                Some("tool_result" | "GENERIC")
+            );
             let todo = object.get("name").and_then(Value::as_str) == Some("TodoWrite");
             for (key, child) in object.iter_mut() {
-                if (key == "input" && !todo)
+                if ((key == "input" || key == "args") && !todo)
                     || matches!(key.as_str(), "output" | "signature" | "toolUseResult")
                     || (tool_result && key == "content")
                 {
-                    *child = if key == "input" {
+                    *child = if key == "input" || key == "args" {
                         serde_json::json!({})
                     } else {
                         Value::String(String::new())
@@ -945,9 +963,6 @@ fn read_full_lines(
     path: &Path,
     vendor: Vendor,
 ) -> Result<(FullTranscript, Vec<WindowLine>, Option<Value>), HistoryError> {
-    if vendor == Vendor::Gemini {
-        return Err(HistoryError::UnsupportedVendor(vendor));
-    }
     let mut file = std::fs::File::open(path).map_err(|_| HistoryError::Unreadable)?;
     let size = file.metadata().map_err(|_| HistoryError::Unreadable)?.len();
     if size > FULL_READ_MAX_BYTES {
@@ -1002,7 +1017,14 @@ fn read_full_lines(
                 turn_id,
             })
             .collect(),
-        Vendor::Gemini => Vec::new(),
+        Vendor::Gemini => resolve_gemini(&lines, modified_ms)
+            .into_iter()
+            .map(|event| TranscriptEntry {
+                event,
+                record_id: None,
+                turn_id: None,
+            })
+            .collect(),
     };
     Ok((FullTranscript { entries, thread_id }, lines, session_meta))
 }
@@ -1602,13 +1624,41 @@ mod tests {
     }
 
     #[test]
-    fn gemini_has_no_normalizer_here_and_says_so() {
+    fn gemini_reads_antigravity_windows_rounds_and_full_transcripts() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = write(dir.path(), "s.jsonl", &[claude_user(0, "hi")]);
-        assert_eq!(
-            read_window(&path, Vendor::Gemini, &req(1024)),
-            Err(HistoryError::UnsupportedVendor(Vendor::Gemini))
+        let path = write(
+            dir.path(),
+            "transcript.jsonl",
+            &[
+                serde_json::json!({
+                    "step_index": 0,
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "created_at": "2026-12-04T17:29:46Z",
+                    "content": "<USER_REQUEST>\nhello antigravity\n</USER_REQUEST>"
+                })
+                .to_string(),
+                serde_json::json!({
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": "2026-12-04T17:29:47Z",
+                    "content": "hi there"
+                })
+                .to_string(),
+            ],
         );
+        let window = read_window(&path, Vendor::Gemini, &req(4096)).expect("window");
+        assert_eq!(window.events.len(), 2);
+        assert_eq!(window.events[0].event.kind, EventKind::UserMessage);
+        assert_eq!(window.events[1].event.kind, EventKind::AssistantText);
+        let indexed = read_round_index_events(&path, Vendor::Gemini).expect("rounds");
+        assert_eq!(indexed.len(), 2);
+        assert!(!indexed[0].timestamp_fallback);
+        let full = read_full(&path, Vendor::Gemini).expect("full");
+        assert_eq!(full.entries.len(), 2);
     }
 
     #[test]

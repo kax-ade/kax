@@ -218,14 +218,24 @@ const GEMINI: BuiltinProvider = BuiltinProvider {
     product_name: "Antigravity CLI",
     experimental: true,
     new_chat: true,
-    drivers: &[BuiltinDriver {
-        id: "gemini-acp",
-        kind: DriverKind::Session,
-        mode: Some(SessionMode::Acp),
-        enabled: true,
-        runtime: Some(ProviderDriverRuntime::Native),
-        entry: Some("bin/cadre-provider-gemini"),
-    }],
+    drivers: &[
+        BuiltinDriver {
+            id: "gemini-acp",
+            kind: DriverKind::Session,
+            mode: Some(SessionMode::Acp),
+            enabled: true,
+            runtime: Some(ProviderDriverRuntime::Native),
+            entry: Some("bin/cadre-provider-gemini"),
+        },
+        BuiltinDriver {
+            id: "gemini-tail",
+            kind: DriverKind::Mirror,
+            mode: None,
+            enabled: true,
+            runtime: None,
+            entry: None,
+        },
+    ],
     command: "agy",
     env_var: "CADRE_GEMINI_PATH",
     install_url: "https://antigravity.google/docs/getting-started",
@@ -411,7 +421,10 @@ mod tests {
             descriptor(Vendor::Codex).mirror_driver(),
             Some("codex-tail")
         );
-        assert_eq!(descriptor(Vendor::Gemini).mirror_driver(), None);
+        assert_eq!(
+            descriptor(Vendor::Gemini).mirror_driver(),
+            Some("gemini-tail")
+        );
         assert_eq!(
             descriptor(Vendor::Claude).session_driver(SessionMode::Pty),
             Some("claude-pty")

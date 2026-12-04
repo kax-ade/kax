@@ -405,12 +405,23 @@ pub(super) async fn process(
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+pub(super) const PROBE_TIMEOUT_SECONDS: u64 = 5;
+
 pub async fn probe(
     engine: &Path,
     scratch: &Path,
     check: &(dyn Fn() -> StudioResult<()> + Send + Sync),
 ) -> StudioResult<String> {
-    version(&process(engine, scratch, &["--version"], 5, check).await?)
+    probe_with_timeout(engine, scratch, PROBE_TIMEOUT_SECONDS, check).await
+}
+
+pub(super) async fn probe_with_timeout(
+    engine: &Path,
+    scratch: &Path,
+    seconds: u64,
+    check: &(dyn Fn() -> StudioResult<()> + Send + Sync),
+) -> StudioResult<String> {
+    version(&process(engine, scratch, &["--version"], seconds, check).await?)
 }
 #[cfg(unix)]
 pub async fn run(

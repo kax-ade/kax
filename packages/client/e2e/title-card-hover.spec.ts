@@ -24,8 +24,16 @@ test("only one title card is up while the pointer runs across sessions and proje
     [row("Fix the transport race"), "details for Fix the transport race"],
   ] as const;
 
+  await expect(project).toBeInViewport();
+  const heading = (await project.boundingBox())!;
+  const x = Math.round(heading.x + heading.width / 2);
   for (const [target, card] of steps) {
-    await target.hover();
+    await expect(target).toBeInViewport();
+    const box = (await target.boundingBox())!;
+    expect(x).toBeGreaterThan(box.x);
+    expect(x).toBeLessThan(box.x + box.width);
+    // Keep the same x across titles so the pointer travels vertically along the sidebar.
+    await page.mouse.move(x, box.y + box.height / 2);
     // Opens with no resting delay, and it is the only card: the one before it has gone.
     await expect(page.getByRole("dialog", { name: card, exact: true })).toBeVisible({ timeout: 300 });
     await expect(page.locator(cards)).toHaveCount(1);

@@ -2,10 +2,8 @@
 //! machine over an in-memory signaling pair.
 //!
 //! Port of the parts of `packages/transport/src/webrtc/loopback.test.ts` that are about the data
-//! channel rather than about node-datachannel's process-wide backend. `webrtc-rs` has no global
-//! backend to tear down, but each test runs a real ICE gather across every host interface, so
-//! [`LOOPBACK_GATE`] serialises active pairs to avoid multi-pair candidate storms on hosts with
-//! many virtual/container interfaces.
+//! channel. Each peer binds a real UDP socket on IPv4 loopback so ICE gathers host candidates
+//! without depending on the runner's network interfaces.
 //!
 //! # What this establishes, and what it does not
 //!
@@ -91,12 +89,7 @@ fn signaling_pair() -> (Arc<Wire>, Arc<Wire>) {
     )
 }
 
-/// Serialize active loopback pairs within this test binary.
-///
-/// On hosts with many virtual/Docker interfaces (dozens of local addresses), running five real ICE
-/// gathers concurrently multiplies candidate-pair checks into tens of thousands and pushes the
-/// slowest pairs past the 30-second open deadline. Serialising one active pair at a time lets each
-/// test gather cleanly without spending its deadline waiting behind sibling pairs.
+/// Run one pair at a time so handshake and transfer timing exclude load from sibling cases.
 static LOOPBACK_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Pair {
@@ -140,12 +133,11 @@ fn timeout_history_reports_lag_and_keeps_the_latest_state() {
 
 /// Bring up an open pair, or fail with what state it reached.
 ///
-/// 30 seconds because ICE on a machine with many interfaces can take several seconds to settle,
-/// and a flaky timeout in a test that owns a real network stack is worse than a slow one.
+/// The deadline starts after the serial gate and peer startup.
 async fn open_pair(id: &str) -> Pair {
     let _guard = LOOPBACK_GATE.lock().await;
     let (client, daemon) = signaling_pair();
-    let factory: Arc<dyn PeerFactory> = Arc::new(WebRtcRsPeerFactory);
+    let factory: Arc<dyn PeerFactory> = Arc::new(WebRtcRsPeerFactory::ipv4_loopback_fixture());
 
     let offerer = WebRtcDataPath::new(WebRtcDataPathOptions {
         role: PeerRole::Offerer,
@@ -258,6 +250,19 @@ async fn collect(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_webrtc_rs_pair_opens_a_data_channel_and_carries_a_message() {
     let pair = open_pair("m-open").await;
+    let selected = pair
+        .offerer
+        .selected_candidate_pair()
+        .await
+        .expect("ICE nominated a pair for the open channel");
+    for candidate in [&selected.local, &selected.remote] {
+        // The candidate's connection address follows foundation, component, transport and priority.
+        assert_eq!(
+            candidate.split_ascii_whitespace().nth(4),
+            Some("127.0.0.1"),
+            "the nominated candidate must use loopback: {candidate}"
+        );
+    }
     let collector = tokio::spawn(collect(
         pair.answerer.subscribe_frames(),
         1,

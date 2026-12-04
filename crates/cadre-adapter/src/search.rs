@@ -46,6 +46,7 @@ use serde_json::Value;
 
 use crate::claude_tail::normalize_claude_transcript_record;
 use crate::codex_tail::normalize::normalize_codex_rollout_record;
+use crate::gemini_tail::normalize_antigravity_record;
 use crate::mirror::transcript::TranscriptNormalizeOptions;
 use crate::timestamps::{iso_of, VendorTimestamp};
 use crate::types::NormalizedEvent;
@@ -935,18 +936,6 @@ fn scan_target(
         events: skip_events,
         offset: skip_offset,
     } = skip;
-    // Gemini has no transcript normalizer in this crate — there is no mirror for that vendor yet —
-    // so its sessions are absent from a search rather than searched with the wrong reader. Returned
-    // before the open so nothing is counted as scanned: `scannedSessions` claims to report reads.
-    //
-    // **And it is reported.** A machine with Gemini history used to answer "complete, no results" for
-    // a term sitting in one of those files — the one failure mode a search must not have, because the
-    // user reads an empty result as "it is not there" rather than "I did not look". Live rings *are*
-    // searched for every vendor, so the gap is files only, and `truncated` is what says so.
-    if target.vendor == Vendor::Gemini {
-        out.truncated = true;
-        return ScanStop::Finished;
-    }
     let file = match File::open(&target.path) {
         Ok(file) => file,
         Err(err) => {
@@ -1137,11 +1126,10 @@ fn scan_target(
         }
 
         let events = match target.vendor {
-            // Both normalizers take the already-parsed record so no in-window line is parsed twice.
+            // All three normalizers take the already-parsed record so no in-window line is parsed twice.
             Vendor::Claude => normalize_claude_transcript_record(&record, trimmed, opts),
             Vendor::Codex => normalize_codex_rollout_record(&record, trimmed, opts),
-            // Unreachable: the guard at the top of this function returned already.
-            Vendor::Gemini => Vec::new(),
+            Vendor::Gemini => normalize_antigravity_record(&record, trimmed, opts),
         };
 
         // One line, several events — a Claude assistant record is one line per turn and carries a
@@ -1304,9 +1292,11 @@ fn read_line_capped_to(
 /// parsed millis: what the transcript recorded is what the transcript view shows, and a round trip
 /// through a formatter is a chance for the two to disagree about sub-second precision or offset.
 fn timestamp_of(record: &Value, fallback_ms: i64) -> (i64, Timestamp) {
-    if let Some(raw) = record.get("timestamp").and_then(Value::as_str) {
-        if let Some(parsed) = VendorTimestamp::parse(raw) {
-            return (parsed.epoch_millis(), raw.to_owned());
+    for field in ["timestamp", "created_at"] {
+        if let Some(raw) = record.get(field).and_then(Value::as_str) {
+            if let Some(parsed) = VendorTimestamp::parse(raw) {
+                return (parsed.epoch_millis(), raw.to_owned());
+            }
         }
     }
     (fallback_ms, iso_of(fallback_ms))
@@ -3209,28 +3199,31 @@ mod tests {
     /// "complete, no results" for a term sitting in one of them. An empty result reads as *"it is not
     /// there"*, and that is the one thing a search must never say wrongly.
     #[test]
-    fn a_vendor_this_crate_cannot_read_is_reported_rather_than_skipped_silently() {
+    fn antigravity_transcripts_are_searched_with_the_gemini_normalizer() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = write_claude(
             dir.path(),
-            "g.jsonl",
-            &[claude_user(T_2026_08_20, "deploy one")],
+            "transcript.jsonl",
+            &[serde_json::json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": T_2026_08_20,
+                "content": "<USER_REQUEST>\ndeploy one\n</USER_REQUEST>"
+            })
+            .to_string()],
         );
         let mut gemini = target(path, "s-g", T_2026_08_20);
         gemini.vendor = Vendor::Gemini;
 
         let out = run(&[gemini], &cmd(&["deploy"]));
 
-        assert!(
-            out.hits.is_empty(),
-            "still not searched with the wrong reader"
-        );
-        assert_eq!(out.scanned_sessions, 0, "and still not claimed as read");
-        assert!(out.truncated, "but no longer silent about it");
-        assert!(
-            out.next_cursor.is_none(),
-            "and paging cannot help, so none is offered"
-        );
+        assert_eq!(out.scanned_sessions, 1);
+        assert!(!out.truncated);
+        assert_eq!(out.hits.len(), 1);
+        assert_eq!(out.hits[0].vendor, Vendor::Gemini);
+        assert!(out.hits[0].excerpt.contains("deploy one"));
     }
 
     /// A transcript that **vanished** is not a truncation; one that will not **open** is.
