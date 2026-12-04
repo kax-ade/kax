@@ -22,7 +22,8 @@ it("keeps the Codex recommendation aligned with the recorded app-server contract
 it("recommends updates only for a known version below the floor", () => {
   expect(recommendsCliUpdate("claude", "2.1.287")).toBe(true);
   expect(recommendsCliUpdate("claude", "2.1.304")).toBe(true);
-  expect(recommendsCliUpdate("claude", "2.1.331")).toBe(false);
+  expect(recommendsCliUpdate("claude", "2.1.331")).toBe(true);
+  expect(recommendsCliUpdate("claude", "2.1.332")).toBe(false);
   expect(recommendsCliUpdate("codex", "v0.147.0")).toBe(true);
   expect(recommendsCliUpdate("codex", "0.173.0-beta.1")).toBe(true);
   expect(recommendsCliUpdate("codex", "0.173.0+build")).toBe(false);
