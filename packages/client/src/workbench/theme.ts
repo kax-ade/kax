@@ -16,6 +16,7 @@ import {
   toHex,
   type Rgba,
 } from "../theme/contrast.js";
+import { isWorkbenchStarted } from "./host.js";
 
 /**
  * CADRE token -> VS Code colour id.
@@ -527,6 +528,7 @@ export async function registerFileIconTheme(): Promise<void> {
  * Called from `AppShell` whenever the effective mode changes.
  */
 let appliedTheme: string | undefined;
+let applyingTheme: { fingerprint: string; done: Promise<boolean> } | undefined;
 
 interface ColorThemeLister<Theme> {
   getColorThemes(): Promise<readonly Theme[]>;
@@ -540,28 +542,33 @@ async function findTheme<Theme extends { settingsId: string | null }>(
   return (await themeService.getColorThemes()).find((theme) => theme.settingsId === settingsId);
 }
 
-export async function applyWorkbenchTheme(mode: "light" | "dark"): Promise<void> {
-  const { isWorkbenchStarted } = await import("./host.js");
-  if (!isWorkbenchStarted()) return;
-
-  // Not merely "after initialize" - after `registerCadreThemes()`, which is part
-  // of the same promise. `setColorTheme("cadre-light")` for a theme that is not
-  // registered yet **fails silently**: the workbench keeps the built-in `__vs`
-  // theme, which carries no `tokenColors`, so every TextMate scope resolves to
-  // the same foreground and the whole buffer renders in one colour. That looks
-  // exactly like "the grammars never loaded" and sends you hunting in the wrong
-  // place. AppShell starts watching from a React effect, which is early enough to
-  // hit this on every cold start.
-  const { workbenchReady } = await import("./services.js");
-  await workbenchReady();
+export async function applyWorkbenchTheme(mode: "light" | "dark"): Promise<boolean> {
+  if (!isWorkbenchStarted()) return false;
 
   const colors = buildThemeColors(readFromRoot);
   const fingerprint = `${mode}:${JSON.stringify(colors)}`;
-  // Idempotent, and not as an optimization: a theme change tears down and
-  // rebuilds TextMate tokenization, so re-applying an identical theme on every
-  // observed DOM mutation would restart it repeatedly.
-  if (fingerprint === appliedTheme) return;
+  // Share only adjacent identical requests. A light request after a queued dark
+  // request must still switch back to light, even while the first light is applying.
+  if (applyingTheme?.fingerprint === fingerprint) return applyingTheme.done;
+  const previous = applyingTheme?.done;
+  const apply = async () => {
+    await previous?.catch(() => undefined);
+    if (fingerprint === appliedTheme) return true;
+    const { workbenchReady } = await import("./services.js");
+    await workbenchReady();
+    appliedTheme = undefined;
+    const applied = await setWorkbenchTheme(mode, colors);
+    if (applied) appliedTheme = fingerprint;
+    return applied;
+  };
+  const done = apply().finally(() => {
+    if (applyingTheme?.done === done) applyingTheme = undefined;
+  });
+  applyingTheme = { fingerprint, done };
+  return done;
+}
 
+async function setWorkbenchTheme(mode: "light" | "dark", colors: Record<string, string>): Promise<boolean> {
   const { getService, IWorkbenchThemeService, IConfigurationService } = await import(
     "@codingame/monaco-vscode-api"
   );
@@ -588,12 +595,10 @@ export async function applyWorkbenchTheme(mode: "light" | "dark"): Promise<void>
     await new Promise((resolve) => setTimeout(resolve, 25));
     theme = await findTheme(themeService, wanted);
   }
-  if (!theme) return;
+  if (!theme) return false;
   await themeService.setColorTheme(theme, undefined);
   await configurationService.updateValue("workbench.colorCustomizations", colors);
-  // Cache only a *successful* application. Caching a failed one would make the
-  // silent fallback permanent, since nothing would ever try again.
-  if (themeService.getColorTheme().settingsId === wanted) appliedTheme = fingerprint;
+  return themeService.getColorTheme().settingsId === wanted;
 }
 
 /**
