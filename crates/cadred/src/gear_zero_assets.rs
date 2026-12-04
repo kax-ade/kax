@@ -570,7 +570,7 @@ impl Router {
                 } else {
                     string(&meta, "mime")?.into()
                 };
-                let value = json!({"token":token,"filename":filename,"mime":mime,"byteLength":bytes.len(),"expiresAt":(chrono::Utc::now()+chrono::Duration::seconds(60)).to_rfc3339()});
+                let value = json!({"token":token,"filename":filename,"mime":mime,"byteLength":bytes.len(),"expiresAt":crate::timestamps::format_utc_rfc3339(time::UtcDateTime::now() + time::Duration::seconds(60))});
                 let mut pending = self.0.pending.lock().unwrap();
                 pending.retain(|_, p| p.expires > Instant::now());
                 if pending.values().map(|p| p.bytes.len()).sum::<usize>() + bytes.len()

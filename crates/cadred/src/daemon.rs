@@ -298,7 +298,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         uuid::Uuid::new_v4().simple(),
         uuid::Uuid::new_v4().simple()
     );
-    let started_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let started_at = crate::timestamps::now_utc_millis();
 
     // The bindings on disk **at this instant**, and it is no longer the uplink list: uplinks come
     // from `uplinks.reconcile()` at step (4), which re-reads. What this read is still for is the two
@@ -571,7 +571,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         &state_dir.join("done.json"),
         &conversations,
         session_meta_cap,
-        &chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        &crate::timestamps::now_utc_millis(),
     )
     .await
     {
@@ -1837,7 +1837,7 @@ pub(crate) fn provider_probe(
                 // under, so a snapshot taken at construction would file it against the wrong build.
                 &executables(),
                 may_write,
-                &|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+                &crate::timestamps::now_utc_millis,
                 &command,
             )
             .await

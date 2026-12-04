@@ -82,7 +82,6 @@ cadre-transport = { path = "../cadre-transport" }
 cadre-vcs = { path = "../cadre-vcs" }
 
 async-trait = { workspace = true }
-chrono = { workspace = true }
 futures = { workspace = true }
 regex = "1"
 # `bindings::BindingUplinks::watch` — the filesystem watch on `bindings/` that makes an enrolment
@@ -102,6 +101,7 @@ serde_json = { workspace = true }
 # different and still-standing reason.
 sha2 = { workspace = true }
 thiserror = { workspace = true }
+time = { workspace = true, features = ["formatting", "macros"] }
 tokio = { workspace = true }
 # `providers::ProvidersStore::codex_reference` reads `~/.codex/config.toml`. A parser rather than
 # the line scanner it replaced, because the file is a *user's* and the selection in it is indirect:

@@ -309,10 +309,10 @@ async fn classify_holder_with(
     // accepts formats RFC 3339 does not (`"2026-08-16"`, `"Aug 16 2026"`). Those are `Live` here
     // and datable there. Only a hand-edited lock can contain one — the daemon writes RFC 3339 —
     // and "refuse to steal" is the right answer to a file nobody can date.
-    let Ok(started) = chrono::DateTime::parse_from_rfc3339(&record.started_at) else {
+    let Some(started_ms) = cadre_daemon_support::timestamps::parse_ms(&record.started_at) else {
         return HolderState::Live;
     };
-    let age = chrono::Utc::now().timestamp_millis() - started.timestamp_millis();
+    let age = cadre_daemon_support::timestamps::now_ms() - started_ms;
     if age > STALE_GRACE_MS {
         HolderState::Stale
     } else {
@@ -525,7 +525,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_dead_pid_is_stale_however_recently_it_started() {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = crate::timestamps::format_utc_rfc3339(time::UtcDateTime::now());
         let state =
             classify_holder_with(&record(1, 7878, now), &FixedProbe(false), always_answers).await;
         assert_eq!(state, HolderState::Stale);
@@ -535,7 +535,9 @@ mod tests {
     async fn an_alive_pid_that_answers_with_the_nonce_is_live() {
         // Old enough that the grace window has expired: the *only* thing keeping it live is the
         // handshake, which is the half a pid check alone cannot give.
-        let old = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        let old = crate::timestamps::format_utc_rfc3339(
+            time::UtcDateTime::now() - time::Duration::hours(1),
+        );
         let state =
             classify_holder_with(&record(1, 7878, old), &FixedProbe(true), always_answers).await;
         assert_eq!(state, HolderState::Live);
@@ -543,12 +545,14 @@ mod tests {
 
     #[tokio::test]
     async fn an_alive_but_silent_pid_is_live_inside_the_grace_window_and_stale_after() {
-        let now = chrono::Utc::now().to_rfc3339();
+        let now = crate::timestamps::format_utc_rfc3339(time::UtcDateTime::now());
         assert_eq!(
             classify_holder_with(&record(1, 7878, now), &FixedProbe(true), never_answers).await,
             HolderState::Live
         );
-        let old = (chrono::Utc::now() - chrono::Duration::seconds(30)).to_rfc3339();
+        let old = crate::timestamps::format_utc_rfc3339(
+            time::UtcDateTime::now() - time::Duration::seconds(30),
+        );
         assert_eq!(
             classify_holder_with(&record(1, 7878, old), &FixedProbe(true), never_answers).await,
             HolderState::Stale
@@ -583,7 +587,7 @@ mod tests {
             port: 7878,
             nonce: "n".into(),
             token: "t".into(),
-            started_at: chrono::Utc::now().to_rfc3339(),
+            started_at: crate::timestamps::format_utc_rfc3339(time::UtcDateTime::now()),
             started_by: DaemonInfoResultStartedBy::Foreground,
         };
         // This process is the holder, so `is_alive` is true for real and the grace window applies.
@@ -612,7 +616,9 @@ mod tests {
         let stale = record(
             0,
             7878,
-            (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
+            crate::timestamps::format_utc_rfc3339(
+                time::UtcDateTime::now() - time::Duration::hours(1),
+            ),
         );
         write_record(&crate::paths::lock_path(&dir), &stale).expect("plant");
         let lock = acquire(&AcquireOptions {
@@ -620,7 +626,7 @@ mod tests {
             port: 7878,
             nonce: "fresh".into(),
             token: "t".into(),
-            started_at: chrono::Utc::now().to_rfc3339(),
+            started_at: crate::timestamps::format_utc_rfc3339(time::UtcDateTime::now()),
             started_by: DaemonInfoResultStartedBy::Foreground,
         })
         .await
@@ -639,7 +645,9 @@ mod tests {
         let mut stale = record(
             0,
             7878,
-            (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
+            crate::timestamps::format_utc_rfc3339(
+                time::UtcDateTime::now() - time::Duration::hours(1),
+            ),
         );
         stale.started_by = DaemonInfoResultStartedBy::App;
         write_record(&crate::paths::lock_path(&dir), &stale).expect("plant");
@@ -648,7 +656,7 @@ mod tests {
             port: 7878,
             nonce: "fresh".into(),
             token: "t".into(),
-            started_at: chrono::Utc::now().to_rfc3339(),
+            started_at: crate::timestamps::format_utc_rfc3339(time::UtcDateTime::now()),
             started_by: DaemonInfoResultStartedBy::Foreground,
         };
         let lock = acquire(&options).await.expect("reaped");
@@ -674,7 +682,7 @@ mod tests {
             port: 7878,
             nonce: "n".into(),
             token: "t".into(),
-            started_at: chrono::Utc::now().to_rfc3339(),
+            started_at: crate::timestamps::format_utc_rfc3339(time::UtcDateTime::now()),
             started_by: DaemonInfoResultStartedBy::Foreground,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -701,7 +709,7 @@ mod tests {
             port: 7878,
             nonce: "fresh".into(),
             token: "t".into(),
-            started_at: chrono::Utc::now().to_rfc3339(),
+            started_at: crate::timestamps::format_utc_rfc3339(time::UtcDateTime::now()),
             started_by: DaemonInfoResultStartedBy::Foreground,
         })
         .await
@@ -724,7 +732,7 @@ mod tests {
             port: 0,
             nonce: "first".into(),
             token: "t".into(),
-            started_at: chrono::Utc::now().to_rfc3339(),
+            started_at: crate::timestamps::format_utc_rfc3339(time::UtcDateTime::now()),
             started_by: DaemonInfoResultStartedBy::Foreground,
         })
         .await
@@ -732,7 +740,11 @@ mod tests {
 
         // The successor, planted directly: acquiring it for real would need the first one to be
         // classified stale, which needs a dead pid, which this process is not.
-        let successor = record(std::process::id(), 4242, chrono::Utc::now().to_rfc3339());
+        let successor = record(
+            std::process::id(),
+            4242,
+            crate::timestamps::format_utc_rfc3339(time::UtcDateTime::now()),
+        );
         let successor = LockRecord {
             nonce: "second".into(),
             ..successor
@@ -756,7 +768,7 @@ mod tests {
             port: 0,
             nonce: "n".into(),
             token: "t".into(),
-            started_at: chrono::Utc::now().to_rfc3339(),
+            started_at: crate::timestamps::format_utc_rfc3339(time::UtcDateTime::now()),
             started_by: DaemonInfoResultStartedBy::Foreground,
         })
         .await
@@ -821,7 +833,9 @@ mod tests {
     #[tokio::test]
     async fn the_holder_probe_recognises_a_current_daemon_by_its_token() {
         let (server, port) = serving("t").await;
-        let old = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        let old = crate::timestamps::format_utc_rfc3339(
+            time::UtcDateTime::now() - time::Duration::hours(1),
+        );
         let state =
             classify_holder_with(&record(1, port, old), &FixedProbe(true), probe_daemon_info).await;
         assert_eq!(state, HolderState::Live);
@@ -832,7 +846,9 @@ mod tests {
     #[tokio::test]
     async fn the_holder_probe_refuses_a_listener_with_another_token() {
         let (server, port) = serving("not-the-locks-token").await;
-        let old = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        let old = crate::timestamps::format_utc_rfc3339(
+            time::UtcDateTime::now() - time::Duration::hours(1),
+        );
         let state =
             classify_holder_with(&record(1, port, old), &FixedProbe(true), probe_daemon_info).await;
         assert_eq!(state, HolderState::Stale);
