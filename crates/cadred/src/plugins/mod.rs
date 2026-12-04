@@ -6,8 +6,8 @@
 //! contributes and what it needs, beside the files the manifest names. The daemon reads them from
 //! two roots -- the packages the app ships and the ones installed under the state dir -- and what
 //! *this* module owns is the other half: whether each one is switched on for one machine, persisted
-//! in `~/.cadre/plugins.json` (`crate::paths::set_plugin_enabled`) and **disabled by default**, the
-//! same way a fresh `config.json` advertises no custom models.
+//! in `~/.cadre/plugins.json` (`crate::paths::set_plugin_enabled`). Core, Git, GitHub and the
+//! built-in providers start enabled. Optional plugins start disabled.
 //!
 //! # Why a command at all, mirroring `crate::models`
 //!
@@ -462,9 +462,8 @@ fn migrate_state_dir(state_dir: &Path) {
     }
 }
 
-/// [`migrate_state_dir`], plus turning the built-in providers on once where these roots carry them
-/// (`PackageRoots::builtin`). Conditional because a store over roots without them -- a test's --
-/// would otherwise record three enabled ids for packages it never loads.
+/// [`migrate_state_dir`], plus enabling Core, Git and the built-in providers once for real
+/// daemon roots. Synthetic roots without `PackageRoots::builtin` keep their fixture state.
 fn migrate_roots(roots: &PackageRoots) {
     migrate_state_dir(&roots.state_dir);
     if roots.builtin.is_some() {
@@ -476,6 +475,11 @@ fn migrate_roots(roots: &PackageRoots) {
         if let Err(error) = crate::paths::migrate_git_default(&roots.state_dir) {
             eprintln!(
                 "[cadre] the Git plugin default migration failed; original settings retained: {error}"
+            );
+        }
+        if let Err(error) = crate::paths::migrate_core_default(&roots.state_dir) {
+            eprintln!(
+                "[cadre] the Core plugin default migration failed; original settings retained: {error}"
             );
         }
     }
@@ -2761,19 +2765,16 @@ mod tests {
             .any(|state| state.manifest.id == "cadre.asset-studio"));
     }
 
-    /// The Summary card has no built-in git section any more (#1226), so Git -- and GitHub, which
-    /// extends it -- must be on for a machine that never wrote `plugins.json`, or a default user
-    /// sees no git at all (#1157). Over the roots a real daemon discovers, which carry the
-    /// built-in providers and so run the one-time migrations.
+    /// The real daemon's startup migrations enable the bundled Summary and Git surfaces.
     #[test]
-    fn a_fresh_machine_with_the_real_roots_has_git_and_github_on() {
-        let Some((state, mut roots)) = fixture("git-default") else {
+    fn real_roots_enable_core_and_preserve_an_explicit_disable() {
+        let Some((state, mut roots)) = fixture("core-default") else {
             return;
         };
         roots.builtin = Some(crate::paths::builtin_plugins_dir(&state));
-        let store = PluginsStore::with_roots(roots);
+        let store = PluginsStore::with_roots(roots.clone());
         let plugins = store.list().plugins;
-        for id in ["cadre.git-panel", "cadre.github"] {
+        for id in ["cadre.core", "cadre.git-panel", "cadre.github"] {
             assert!(
                 plugins
                     .iter()
@@ -2784,6 +2785,13 @@ mod tests {
         assert!(!plugins
             .iter()
             .any(|item| item.manifest.id == "cadre.asset-studio" && item.enabled));
+        store.set_enabled("cadre.core", false).unwrap();
+        let reopened = PluginsStore::with_roots(roots);
+        assert!(reopened
+            .list()
+            .plugins
+            .iter()
+            .any(|item| item.manifest.id == "cadre.core" && !item.enabled));
     }
 
     fn config_read_cmd(plugin_id: &str) -> ClientCommand {
