@@ -70,10 +70,9 @@ func requireRedis(t *testing.T) (url, prefix string) {
 		defer cancelCleanup()
 		// SCAN reads key *names* and the DEL is scoped to this test's own prefix. Nothing else in
 		// the keyspace is touched, and in particular nothing is flushed.
-		iter := client.Scan(cleanupCtx, 0, prefix+"*", 200).Iterator()
 		var doomed []string
-		for iter.Next(cleanupCtx) {
-			doomed = append(doomed, iter.Val())
+		for key := range client.Scan(cleanupCtx, 0, prefix+"*", 200).Iterator().Vals(cleanupCtx) {
+			doomed = append(doomed, key)
 		}
 		if len(doomed) > 0 {
 			_ = client.Del(cleanupCtx, doomed...).Err()
