@@ -338,39 +338,54 @@ async fn concurrent_ranges_have_independent_seek_cursors() {
     preview.stop().await;
 }
 
+async fn expect_connection_closed(connection: &mut TcpStream) {
+    let mut byte = [0];
+    match connection.read(&mut byte).await {
+        Ok(0) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted
+            ) => {}
+        result => panic!("expected the preview to close the connection, got {result:?}"),
+    }
+}
+
+async fn fill_request_slots(address: SocketAddr) -> Vec<TcpStream> {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let mut slow = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            let mut connection = TcpStream::connect(address).await.unwrap();
+            connection.write_all(b"GET ").await.unwrap();
+            slow.push(connection);
+        }
+        // Rejection of the excess connection confirms the listener filled its request slots.
+        let mut excess = TcpStream::connect(address).await.unwrap();
+        expect_connection_closed(&mut excess).await;
+        slow
+    })
+    .await
+    .expect("listener did not promptly refuse the excess connection")
+}
+
 #[tokio::test]
 async fn request_deadline_reclaims_all_eight_slow_header_slots() {
     let root = fixture();
     let mut preview = preview(root.path()).await;
     let (address, _, _) = location(&preview);
-    let mut slow = Vec::new();
-    for _ in 0..MAX_CONNECTIONS {
-        let mut connection = TcpStream::connect(address).await.unwrap();
-        connection.write_all(b"GET ").await.unwrap();
-        slow.push(connection);
-    }
-    // The ninth connection is closed rather than queued indefinitely.
-    let mut ninth = TcpStream::connect(address).await.unwrap();
-    let mut byte = [0];
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(1), ninth.read(&mut byte))
-            .await
-            .unwrap()
-            .unwrap(),
-        0
+    let slow = fill_request_slots(address).await;
+    // Keep Tokio's clock running while the real sockets report EOF or reset.
+    tokio::time::timeout(REQUEST_TIMEOUT + Duration::from_secs(2), async {
+        for mut connection in slow {
+            expect_connection_closed(&mut connection).await;
+        }
+    })
+    .await
+    .expect("stalled requests did not release their slots before the lease expired");
+    assert!(
+        preview.refresh_lease(),
+        "the preview lease expired while waiting for the request slots"
     );
-    tokio::time::pause();
-    tokio::time::advance(REQUEST_TIMEOUT + Duration::from_millis(1)).await;
-    for connection in &mut slow {
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(1), connection.read(&mut byte))
-                .await
-                .expect("stalled request did not release its slot")
-                .unwrap(),
-            0
-        );
-    }
-    tokio::time::resume();
     let response = get(&preview, "index.html", "").await;
     assert!(split(&response).0.starts_with("HTTP/1.1 200"));
     preview.stop().await;
@@ -382,41 +397,30 @@ async fn stop_drop_and_lease_expiry_close_listener_and_pending_connections() {
     for mode in ["stop", "drop", "expire"] {
         let mut preview = preview(root.path()).await;
         let (address, _, _) = location(&preview);
-        let mut partial = TcpStream::connect(address).await.unwrap();
-        partial.write_all(b"GET ").await.unwrap();
-        let task = match mode {
-            "stop" => {
-                preview.stop().await;
-                None
+        let slow = fill_request_slots(address).await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            // Joining the task that owns the listener observes its closure even if the OS
+            // has already assigned the released port to another listener.
+            match mode {
+                "stop" => preview.stop().await,
+                "drop" => {
+                    let task = preview.task.take().expect("preview listener task");
+                    drop(preview);
+                    task.await.unwrap();
+                }
+                _ => {
+                    *preview.touched.lock().unwrap() = Instant::now() - LEASE;
+                    assert!(preview.finished());
+                    let task = preview.task.take().expect("preview listener task");
+                    task.await.unwrap();
+                }
             }
-            "drop" => {
-                let task = preview.task.take();
-                drop(preview);
-                task
+            for mut connection in slow {
+                expect_connection_closed(&mut connection).await;
             }
-            _ => {
-                *preview.touched.lock().unwrap() = Instant::now() - LEASE;
-                assert!(preview.finished());
-                // Wake the listener immediately after proving lease expiry; waiting for the
-                // periodic sweep here makes the shutdown assertion scheduler-dependent.
-                let _ = preview.cancelled.send(true);
-                preview.task.take()
-            }
-        };
-        if let Some(task) = task {
-            tokio::time::timeout(Duration::from_secs(1), task)
-                .await
-                .unwrap()
-                .unwrap();
-        }
-        assert!(
-            TcpStream::connect(address).await.is_err(),
-            "listener survived {mode}"
-        );
-        let mut bytes = Vec::new();
-        let _ = tokio::time::timeout(Duration::from_secs(1), partial.read_to_end(&mut bytes))
-            .await
-            .unwrap();
+        })
+        .await
+        .unwrap_or_else(|_| panic!("preview did not close after {mode}"));
     }
 }
 
