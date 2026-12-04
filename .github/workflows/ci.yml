@@ -514,7 +514,6 @@ jobs:
           node-version: '22'
 
       - name: Test
-        if: ${{ !cancelled() && steps.relay.outcome == 'success' }}
         timeout-minutes: 30
         env:
           CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay.exe
