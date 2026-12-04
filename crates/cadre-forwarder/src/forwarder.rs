@@ -64,6 +64,7 @@ use cadre_webrtc::chunking::{
 };
 use cadre_webrtc::data_path::{WebRtcDataPath, WebRtcDataPathOptions};
 use cadre_webrtc::types::{PeerFactory, PeerRole, SignalingChannel};
+use time::{macros::format_description, UtcDateTime};
 
 use crate::channel::{
     Enqueued, Floor, OutboundChannel, PeerChannel, WebRtcChannel, DEFAULT_CHANNEL_MESSAGE_LIMIT,
@@ -4094,7 +4095,7 @@ impl RelayForwarder {
                 SessionStatus::Error => RegistrySessionStatus::Error,
                 _ => RegistrySessionStatus::Ended,
             },
-            updated_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            updated_at: registry_updated_at(UtcDateTime::now()),
         }
     }
 
@@ -4686,9 +4687,39 @@ impl cadre_relay_client::TokenSource for RestTokens {
     }
 }
 
+fn registry_updated_at(at: UtcDateTime) -> String {
+    // The relay preserves this string, including the millisecond field when it is zero.
+    at.format(format_description!(
+        "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
+    ))
+    .expect("the registry format uses only UTC date and time components")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_timestamp_preserves_the_legacy_wire_format() {
+        use time::macros::utc_datetime;
+
+        assert_eq!(
+            registry_updated_at(utc_datetime!(2026-08-15 11:00:00)),
+            "2026-08-15T11:00:00.000Z"
+        );
+        assert_eq!(
+            registry_updated_at(utc_datetime!(1969-12-31 23:59:59.999999999)),
+            "1969-12-31T23:59:59.999Z"
+        );
+        assert_eq!(
+            registry_updated_at(utc_datetime!(0000-01-01 00:00:00)),
+            "0000-01-01T00:00:00.000Z"
+        );
+        assert_eq!(
+            registry_updated_at(utc_datetime!(9999-12-31 23:59:59.999)),
+            "9999-12-31T23:59:59.999Z"
+        );
+    }
 
     /// A refresh that keeps failing is logged once, then at most once per interval, then once on
     /// recovery -- not once per poll.
