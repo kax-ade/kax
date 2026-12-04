@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { pluginHostRuntime } from '../plugins/hostRuntime.js';
-import { blenderValue, readBlenderSaveFeed, type BlenderSaveRow } from '../plugins/blenderSaveFeed.js';
+import { blenderValue, isBlenderEvidenceUnsupported, readBlenderSaveFeed, type BlenderSaveRow } from '../plugins/blenderSaveFeed.js';
 import { runBlenderSaveAction } from '../plugins/blenderToolsBridge.js';
 import type { PluginMachineBridgeIdentity } from '../workbench/pluginBridge.js';
 import { machinePlugin, onMachinePluginsChanged } from '../workbench/pluginRegistry.js';
@@ -14,7 +14,7 @@ export function BlenderSaveCards({ machineId, sessionId, workspacePath, contextI
   const enabled = useSyncExternalStore(onMachinePluginsChanged, () => machinePlugin(machineId, 'cadre.3d-previewer')?.enabled === true, () => false);
   const identity = useMemo<PluginMachineBridgeIdentity>(() => ({ machineId, sessionId, workspacePath, contextId, pluginId: 'cadre.3d-previewer', contributionId: 'cadre.3d-previewer.editor', instanceId: `blender-saves:${sessionId}` }), [machineId, sessionId, workspacePath, contextId]);
   const [rows, setRows] = useState<BlenderSaveRow[]>([]), [older, setOlder] = useState(0), [receipts, setReceipts] = useState<Receipt[]>([]);
-  const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [visible, setVisible] = useState(40);
+  const [notice, setNotice] = useState(''), [feedNotice, setFeedNotice] = useState(''), [busy, setBusy] = useState(false), [visible, setVisible] = useState(40);
   const [restored, setRestored] = useState<ReadonlySet<string>>(new Set()), [exportInspected, setExportInspected] = useState<ReadonlySet<string>>(new Set());
   const [inspected, setInspected] = useState<ReadonlyMap<string, string>>(new Map());
   const runtime = pluginHostRuntime();
@@ -22,25 +22,40 @@ export function BlenderSaveCards({ machineId, sessionId, workspacePath, contextI
   const authorized = useSyncExternalStore(subscribeAuthorization, () => Boolean(runtime && writable && (!runtime.currentContextId || runtime.currentContextId() === contextId) && runtime.canWrite(machineId, sessionId, workspacePath, contextId)), () => false);
   const [lifetime, setLifetime] = useState<AbortController>();
   useEffect(() => {
-    const abort = new AbortController(); setLifetime(abort); setBusy(false); setRows([]); setReceipts([]); setNotice(''); setRestored(new Set()); setInspected(new Map()); setExportInspected(new Set()); setVisible(40);
+    const abort = new AbortController(); setLifetime(abort); setBusy(false); setRows([]); setOlder(0); setReceipts([]); setNotice(''); setFeedNotice(''); setRestored(new Set()); setInspected(new Map()); setExportInspected(new Set()); setVisible(40);
     if (!runtime || !enabled || !authorized) return () => abort.abort();
     let pending = false;
+    let unsupported = false;
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const stopPolling = () => {
+      unsupported = true;
+      abort.abort();
+      if (timer !== undefined) { clearInterval(timer); timer = undefined; }
+    };
     const current = () => !abort.signal.aborted && (!runtime.currentContextId || runtime.currentContextId() === contextId) && runtime.canWrite(machineId, sessionId, workspacePath, contextId);
     const refresh = async () => {
-      if (pending || !current()) return;
+      if (pending || unsupported || !current()) return;
       pending = true;
       try {
         const feed = await readBlenderSaveFeed(runtime, identity, abort.signal);
         const history = blenderValue<{ receipts: Receipt[] }>(await runtime.call(identity, 'blender.history', {}));
-        if (current()) { setRows(old => JSON.stringify(old) === JSON.stringify(feed.rows) ? old : feed.rows); setOlder(feed.older); setReceipts(history.receipts); }
-      } catch (error) { if (current()) setNotice(failure(error)); }
-      finally { pending = false; }
+        if (current()) { setRows(old => JSON.stringify(old) === JSON.stringify(feed.rows) ? old : feed.rows); setOlder(feed.older); setReceipts(history.receipts); setFeedNotice(''); }
+      } catch (error) {
+        if (!current()) return;
+        if (isBlenderEvidenceUnsupported(error)) {
+          stopPolling();
+          setRows([]); setOlder(0); setReceipts([]); setFeedNotice(''); setNotice('');
+          return;
+        }
+        setFeedNotice(failure(error));
+      } finally { pending = false; }
     };
+    timer = setInterval(() => { void refresh(); }, 2500);
     void refresh();
-    const timer = setInterval(() => { void refresh(); }, 2500);
-    return () => { abort.abort(); clearInterval(timer); };
+    return () => { abort.abort(); stopPolling(); };
   }, [identity, enabled, authorized, runtime, contextId, machineId, sessionId, workspacePath]);
-  if (!enabled || (!rows.length && !notice)) return null;
+  const notices = [notice, feedNotice && feedNotice !== notice ? feedNotice : ''].filter(Boolean);
+  if (!enabled || (!rows.length && !notices.length)) return null;
   const current = () => {
     if (!runtime || !lifetime || lifetime.signal.aborted || !authorized || (runtime.currentContextId && runtime.currentContextId() !== contextId) || !runtime.canWrite(machineId, sessionId, workspacePath, contextId)) throw new Error('The original Blender chat or its permission changed.');
   };
@@ -57,7 +72,7 @@ export function BlenderSaveCards({ machineId, sessionId, workspacePath, contextI
   const refresh = async () => {
     current(); const feed = await readBlenderSaveFeed(runtime!, identity, lifetime!.signal);
     const history = blenderValue<{ receipts: Receipt[] }>(await runtime!.call(identity, 'blender.history', {}));
-    current(); setRows(feed.rows); setOlder(feed.older); setReceipts(history.receipts);
+    current(); setRows(feed.rows); setOlder(feed.older); setReceipts(history.receipts); setFeedNotice('');
   };
   const inspectModel = async (row: BlenderSaveRow) => {
     current();
@@ -111,6 +126,6 @@ export function BlenderSaveCards({ machineId, sessionId, workspacePath, contextI
       </article>;
     })}
     {rows.length > visible && <button type="button" className={buttonClass} onClick={() => setVisible(value => value + 40)}>Show 40 earlier saves</button>}
-    {notice && <p role="status" className="break-words text-xs">{notice}</p>}
+    {notices.length > 0 && <div role="status" className="space-y-1 break-words text-xs">{notices.map((text, index) => <p key={index}>{text}</p>)}</div>}
   </section>;
 }
