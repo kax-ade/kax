@@ -472,7 +472,7 @@ impl Deps {
             input_observer: None,
             provider_refusal: None,
             now: Arc::new(|| {
-                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+                cadre_daemon_support::timestamps::format_utc_millis(time::UtcDateTime::now())
             }),
             new_id: Arc::new(|| uuid::Uuid::new_v4().to_string()),
             new_conversation_id: Arc::new(|| uuid::Uuid::new_v4().to_string()),
