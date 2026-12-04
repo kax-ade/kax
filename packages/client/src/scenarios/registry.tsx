@@ -50,6 +50,7 @@ import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { machinePlugins, setMachinePlugins as mirrorMachinePlugins } from "../workbench/pluginRegistry.js";
 import { setPluginFrameLoaderForTest, type PluginFrameLoaderState } from "../workbench/pluginFrameLoader.js";
 import { installAssetStudioFixture } from "./assetStudioFixture.js";
+import { installSpotEvidenceFixture } from "./spotEvidenceFixture.js";
 import { installPluginDataFixture } from "./pluginDataFixture.js";
 import { installUiStudioFixture } from "./uiStudioFixture.js";
 import { installGodotPlayFixture } from "./godotPlayFixture.js";
@@ -4160,6 +4161,7 @@ function workbenchScenario(
     toolboxEnabled?: boolean;
     tripoEnabled?: boolean;
     tripoUncertain?: boolean;
+    spotEvidenceEnabled?: boolean;
     gamePreviewEnabled?: boolean;
     gamePreviewUnsupported?: boolean;
     phoneCheckEnabled?: boolean;
@@ -4289,7 +4291,8 @@ function workbenchScenario(
     if (options.corePluginEnabled === true) installPluginDataFixture(store);
     // Layered over the studio's runtime: it answers its own plugin's calls and hands the rest on.
     if (options.uiStudioEnabled) installUiStudioFixture();
-    if (options.pbrEnabled) installThreeDPreviewerFixture(store, options.modelActionsEnabled);
+    const evidence = options.spotEvidenceEnabled ? installSpotEvidenceFixture(store) : undefined;
+    if (options.pbrEnabled) installThreeDPreviewerFixture(store, { modelActions: options.modelActionsEnabled, evidence });
     if (options.godotPlayEnabled) installGodotPlayFixture(options.godotPlayUnsupported, { store, controller });
     if (options.gameExportEnabled) installGameExportFixture();
     if (options.gearZeroSyncEnabled || options.gearZeroHelpEnabled) installGearZeroSyncFixture();
@@ -4298,7 +4301,7 @@ function workbenchScenario(
     if (options.gameAssetsEnabled) installGameAssetsFixture(store, controller);
     if (options.toolboxEnabled) installToolboxFixture(store, controller);
     if (options.tripoEnabled) installTripoFixture(options.tripoUncertain);
-    if (options.gamePreviewEnabled) installGamePreviewFixture(options.gamePreviewUnsupported);
+    if (options.gamePreviewEnabled) installGamePreviewFixture(options.gamePreviewUnsupported, evidence);
     if (options.phoneCheckEnabled) installPhoneCheckFixture();
     if (options.gameLibraryEnabled) installGameLibraryFixture(store);
     if (options.gameIdeasEnabled) installGameIdeasFixture(store);
@@ -17947,6 +17950,15 @@ export const SCENARIOS: Scenario[] = [
         noSession: true, gamePreviewEnabled: true, gamePreviewUnsupported: unsupported, openPlugin: "cadre.game-preview" });
     },
   })),
+  {
+    id: "buddy-spot-evidence",
+    title: "Spot evidence",
+    description: "Capture, annotate, save and reopen fixture pixels. Host review and storage use the product code.",
+    render() {
+      return workbenchScenario({ themeMode: "dark", layoutMode: "buddy", pluginEnabled: true,
+        spotEvidenceEnabled: true, gamePreviewEnabled: true, pbrEnabled: true, openPlugin: "cadre.game-preview" });
+    },
+  },
   ...([false, true] as const).map(project => ({
     id: project ? "buddy-phone-check-report" : "buddy-phone-check",
     title: project ? "Phone Check project report" : "Phone Check",

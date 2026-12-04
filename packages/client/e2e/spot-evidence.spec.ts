@@ -4,6 +4,7 @@ import { gotoScenario } from "./_ready.js";
 
 test("spot comment captures real fixture pixels, stops before annotation, saves and prepares only an unsent draft", async ({ page }) => {
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  await page.setViewportSize({ width: 1600, height: 1600 });
   await gotoScenario(page, "buddy-spot-evidence");
   const frame = page.locator('iframe[title="Game Preview"]').contentFrame();
   await frame.getByRole("button", { name: "Inspect build", exact: true }).click();
@@ -33,10 +34,8 @@ test("spot comment captures real fixture pixels, stops before annotation, saves 
   await stage.getByRole("button", { name: "Stage for review", exact: true }).click();
   const prepare = page.getByRole("dialog", { name: "Prepare this unsent evidence draft?" }); await expect(prepare).toBeVisible();
   await expect(prepare.locator("pre")).toContainText(/\.cadre[\\/]attachments/);
-  await page.setViewportSize({ width: 1600, height: 1600 });
   await prepare.evaluate(element => { element.scrollTop = 0; });
   await page.screenshot({ path: "screenshots/spot-evidence-host-review.png", animations: "disabled" });
-  await page.setViewportSize({ width: 1280, height: 800 });
   await prepare.getByRole("button", { name: "Prepare unsent draft", exact: true }).click();
   await expect(frame.locator(".spot-status")).toContainText("Unsent draft prepared");
   const composer = page.locator("[data-cadre-composer-root] textarea"); await expect(composer).toHaveValue(/Move this player away from the ledge/);
@@ -101,6 +100,7 @@ test("file image comments reopen retained pixels and revoke on local profile los
 });
 
 test("sample history uses actual thumbnails and comparisons keep two retained captures", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1600 });
   await gotoScenario(page, "buddy-spot-evidence");
   const frame = page.locator('iframe[title="Game Preview"]').contentFrame();
   await frame.getByRole("button", { name: "Inspect build", exact: true }).click();
@@ -142,13 +142,13 @@ test("sample history uses actual thumbnails and comparisons keep two retained ca
   await frame.getByRole("button", { name: "Reverse Before / After", exact: true }).click();
   await expect(frame.locator(".spot-saved")).toHaveText("Unsaved");
   await frame.getByRole("button", { name: "Save comparison", exact: true }).click(); await expect(frame.locator(".spot-saved")).toHaveText("Saved");
-  await page.setViewportSize({ width: 1600, height: 1600 });
   await frame.locator(".spot-comparison").evaluate(element => element.scrollIntoView({ block: "center" }));
   await page.screenshot({ path: "screenshots/spot-evidence-comparison.png", animations: "disabled" });
 });
 
 test("sampled comment sheet survives save, reopen and unsent draft preparation", async ({ page }) => {
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
+  await page.setViewportSize({ width: 1600, height: 1600 });
   await gotoScenario(page, "buddy-spot-evidence");
   const frame = page.locator('iframe[title="Game Preview"]').contentFrame();
   await frame.getByRole("button", { name: "Inspect build", exact: true }).click();
@@ -177,7 +177,6 @@ test("sampled comment sheet survives save, reopen and unsent draft preparation",
   await expect(sheet).toBeVisible();
   await expect(frame.locator(".spot-images > figure:not(.spot-film-sheet) figcaption")).toHaveText(selectedSource!);
   await expect(frame.getByRole("button", { name: "Save comparison", exact: true })).toBeDisabled();
-  await page.setViewportSize({ width: 1600, height: 1600 });
   await frame.locator(".spot-film-sheet").evaluate(element => element.scrollIntoView({ block: "center" }));
   await page.screenshot({ path: "screenshots/spot-evidence-sampled-sheet.png", animations: "disabled" });
   await frame.getByRole("button", { name: "Prepare comment", exact: true }).click();
