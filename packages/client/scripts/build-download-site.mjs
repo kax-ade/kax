@@ -6,7 +6,10 @@
 //   node build-download-site.mjs --version 0.1.14 --dir artifacts --out site \
 //     --template deploy/download-site \
 //     --site-base https://host --github-base https://github.com/o/r/releases/download/v0.1.14 \
-//     --changelog CHANGELOG.md
+//     --feed artifacts/latest.json --changelog CHANGELOG.md
+//
+// Use --artifact-base https://downloads.example/releases/v0.1.14 when all release bytes have
+// already been published at a public HTTPS base. Both indexes link there and the site copies none.
 //
 // # Why a mirror at all
 //
@@ -25,8 +28,8 @@
 // that is written down.
 //
 // That the mirror currently carries *nothing* is worth saying out loud rather than discovering from
-// an empty upload: until the bundles shrink, EdgeOne serves the page and GitHub serves every byte
-// anyone downloads.
+// an empty upload: until the bundles shrink, EdgeOne serves the page and a separate origin serves
+// the release bytes.
 //
 // A hard cap check would turn a Windows installer that grows past 25 MB into a broken release. A
 // per-file decision turns it into a slower download and a line in the log, which is the right
@@ -51,12 +54,30 @@ function arg(name, required = true) {
   return value;
 }
 
+function readArtifactBase(value) {
+  const hasExplicitHost = /^https:\/\/[^/\\\s]/i.test(value);
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    // Use the same error below without echoing a potentially credential-bearing URL.
+  }
+  if (!hasExplicitHost || url?.protocol !== "https:" || url.username || url.password || /[?#]/.test(url.href)) {
+    throw new Error("--artifact-base must be an absolute HTTPS URL without credentials, query, or fragment");
+  }
+  return url;
+}
+
 const version = arg("version").replace(/^v/, "");
 const dir = arg("dir");
 const out = arg("out");
 const template = arg("template");
 const siteBase = arg("site-base").replace(/\/$/, "");
-const githubBase = arg("github-base").replace(/\/$/, "");
+const artifactBaseArg = arg("artifact-base", false);
+const artifactBase = artifactBaseArg === undefined ? undefined : readArtifactBase(artifactBaseArg);
+const githubBase = arg("github-base", artifactBase === undefined)?.replace(/\/$/, "");
+const offsiteBase = artifactBase ? artifactBase.href.replace(/\/+$/, "") : githubBase;
+const offsiteLabel = artifactBase?.host ?? "GitHub";
 /** The versioned manifest `update-manifest.mjs` already produced. Rewritten, never recomposed. */
 const feedPath = arg("feed");
 
@@ -76,19 +97,8 @@ const feedPath = arg("feed");
  */
 const MAX_MIRRORED_BYTES = 25 * 1000 * 1000;
 
-/**
- * **Copy nothing; link everything to GitHub Releases.**
- *
- * The mirror exists because EdgeOne is a CDN and serving the installers from it is the whole point
- * there. GitHub Pages is not that: it is a static host for the *page*, the artifacts already have a
- * canonical home on the release the page describes, and copying them into the site would publish a
- * second copy of every installer — counted against Pages' own size budget, served without range
- * requests or resumable downloads, and stale the moment a release is re-uploaded.
- *
- * So the same generator serves both hosts, and the flag is the only difference: with it, `mirrored`
- * stays empty, every URL resolves to `--github-base`, and the site is just the page.
- */
-const noMirror = process.argv.includes("--no-mirror");
+// GitHub Pages hosts the page only. A configured public artifact base also serves all the bytes.
+const noMirror = artifactBase !== undefined || process.argv.includes("--no-mirror");
 
 /**
  * `CHANGELOG.md`, when the caller has it. Optional so an older `release.yml` that never passes it
@@ -219,7 +229,7 @@ for (const [key, platform] of Object.entries(feed.platforms)) {
   const name = decodeURIComponent(platform.url.split("/").pop());
   platform.url = mirrored.has(name)
     ? `${siteBase}/${encodeURIComponent(name)}`
-    : `${githubBase}/${encodeURIComponent(name)}`;
+    : `${offsiteBase}/${encodeURIComponent(name)}`;
   feed.platforms[key] = platform;
 }
 writeFileSync(join(out, "latest.json"), `${JSON.stringify(feed, null, 2)}\n`);
@@ -247,8 +257,8 @@ for (const entry of DOWNLOADS) {
     requires: entry.requires,
     file: name,
     size: statSync(path).size,
-    url: isMirrored ? `./${encodeURIComponent(name)}` : `${githubBase}/${encodeURIComponent(name)}`,
-    ...(isMirrored ? {} : { offsite: "GitHub" }),
+    url: isMirrored ? `./${encodeURIComponent(name)}` : `${offsiteBase}/${encodeURIComponent(name)}`,
+    ...(isMirrored ? {} : { offsite: offsiteLabel }),
   });
 }
 
@@ -263,7 +273,9 @@ writeFileSync(
 
 console.log(`download site: v${version}, ${platforms.length} platform(s) on the page`);
 if (notesHtml !== undefined) console.log("  changelog: front-page notes and changelog.html written");
-if (noMirror) {
+if (artifactBase) {
+  console.log(`  linked all artifacts to ${offsiteLabel}; none copied into the site`);
+} else if (noMirror) {
   console.log("  --no-mirror: every artifact is linked to GitHub Releases, none copied into the site");
 } else {
   console.log(`  mirrored to EdgeOne: ${[...mirrored].sort().join(", ") || "(none)"}`);
