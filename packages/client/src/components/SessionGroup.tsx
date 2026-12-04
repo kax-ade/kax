@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { SessionSummary } from "@cadre/protocol";
 import { Folder, FolderGit2, FolderMinus, FolderPlus, MessageSquare, MoreHorizontal, Pin, PinOff, Settings, SquarePen, X } from "lucide-react";
@@ -75,7 +75,7 @@ import { DisclosureChevron, RevealMoreButton } from "./ui/ListDisclosure.js";
  * means "here". On a project with several folders it opens the same picker rather than guessing
  * which checkout was meant.
  */
-export function SessionGroup({
+export const SessionGroup = memo(function SessionGroup({
   group,
   machine,
   pageSize,
@@ -163,7 +163,10 @@ export function SessionGroup({
   const installed = useSessionState(s => s.installedPlugins);
   const pluginMachine = useSessionState(s => machine ? s.machines.get(machine.machineId) : undefined);
   const isLocal = useSessionState(s => s.active.contextId === "local" && selectLocalMachineId(s) === machine?.machineId);
-  const assets = pluginHeaderActions(pluginMachine?.plugins, "project", installed).find(action => action.pluginId === "cadre.gear-zero-assets");
+  const assets = useMemo(
+    () => pluginHeaderActions(pluginMachine?.plugins, "project", installed).find(action => action.pluginId === "cadre.gear-zero-assets"),
+    [pluginMachine?.plugins, installed],
+  );
   const [pluginError, setPluginError] = useState<string>();
   async function openAssets(workspacePath: string) {
     if (!assets || !machine) return;
@@ -580,7 +583,7 @@ export function SessionGroup({
       ) : null}
     </div>
   );
-}
+});
 
 /**
  * What the heading knows, said once: the name, how much is in it, where it is, and the one action.

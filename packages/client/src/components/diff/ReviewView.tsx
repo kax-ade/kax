@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, Check, ChevronDown, ChevronRight, GitBranch, Search } from "lucide-react";
 import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
@@ -106,12 +106,15 @@ function ReviewFilesView({ sessionId }: { sessionId: string }) {
     return () => controller.detach(sessionId);
   }, [controller, sessionId, known]);
   const git = useGitDiff(sessionId, gitTarget, gitTarget !== "", target.nonce);
-  const resolved = resolveScope(edits, target.scope);
+  const resolved = useMemo(() => resolveScope(edits, target.scope), [edits, target.scope]);
   const value = resolved.value;
   // The daemon's answer when it has one; the resolved (empty) list while it is still coming, so the
   // header counts do not jump when it lands.
-  const files = gitTarget === "" ? resolved.files : git.result === undefined ? resolved.files : diffToFileDiffs(git.result);
-  const sum = totals(files);
+  const files = useMemo(
+    () => (gitTarget === "" ? resolved.files : git.result === undefined ? resolved.files : diffToFileDiffs(git.result)),
+    [gitTarget, resolved.files, git.result],
+  );
+  const sum = useMemo(() => totals(files), [files]);
   const toolStatus =
     target.scope.kind === "tool"
       ? (edits.byToolCall.get(target.scope.toolCallId) ?? []).find((e) => e.status !== "applied")?.status
@@ -162,15 +165,18 @@ function ReviewFilesView({ sessionId }: { sessionId: string }) {
     else if (next.startsWith("turn:")) setReviewTarget(sessionId, { scope: { kind: "turn", key: next.slice(5) } });
     else if (next.startsWith("diff:")) setReviewTarget(sessionId, { scope: { kind: "diff", target: next.slice(5) } });
   };
-  const turns = [...edits.turns].reverse();
+  const turns = useMemo(() => [...edits.turns].reverse(), [edits.turns]);
   const repo = gitSummary.repo;
   const refs = repo?.comparisonRefs;
   const current = repo?.branch ? "refs/heads/" + repo.branch : "HEAD";
   const head = refs?.includes(current) ? current : "HEAD";
   const defaultBranch = ["branch", repo?.comparisonBase ?? refs?.find((ref) => ref !== head) ?? "HEAD", head].join(":");
   const comparison = gitTarget.startsWith("branch:") ? gitTarget.split(":") : undefined;
-  const commits = [...new Map([...(repo?.commits ?? []), ...(repo?.sessionCommits ?? [])].map((commit) => [commit.sha, commit])).values()]
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const commits = useMemo(
+    () => [...new Map([...(repo?.commits ?? []), ...(repo?.sessionCommits ?? [])].map((commit) => [commit.sha, commit])).values()]
+      .sort((a, b) => Date.parse(b.at) - Date.parse(a.at)),
+    [repo?.commits, repo?.sessionCommits],
+  );
   const selected = comparison ? "diff:branch"
     : target.scope.kind === "last" || (lastKey !== undefined && value === "turn:" + lastKey) ? "last" : value;
   const branchChoice = comparison === undefined ? "diff:" + defaultBranch : "diff:branch";

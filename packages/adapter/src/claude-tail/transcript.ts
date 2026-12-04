@@ -35,15 +35,33 @@ export function normalizeClaudeTranscript(
   opts: TranscriptNormalizeOptions = {},
 ): NormalizedEvent[] {
   const thread = new ClaudeThread({ maxNodes: Number.MAX_SAFE_INTEGER });
-  for (const line of jsonl.split(/\r?\n/)) {
+  // Scan lines in place with `indexOf` to avoid allocating an intermediate array of every line
+  // for multi-megabyte archived transcripts.
+  const len = jsonl.length;
+  let pos = 0;
+  while (pos < len) {
+    let nl = jsonl.indexOf("\n", pos);
+    if (nl === -1) nl = len;
+    let end = nl;
+    if (nl < len && end > pos && jsonl.charCodeAt(end - 1) === 13 /* \r */) end -= 1;
     // A trailing newline is not a record, and neither is the blank line some writers leave — which
     // is why this trims: `"  ".length > 0`, so the untrimmed guard let a whitespace-only line reach
     // the normalizer and report a diagnostic-only `<unparseable>` (#224). The Codex reader's guard
     // (`packages/client/src/crypto/archive-reader.ts`) trims for the same reason, so the two
     // vendors agree on what a blank line is.
-    if (line.trim().length > 0) thread.push(line);
+    if (end > pos) {
+      const line = jsonl.slice(pos, end);
+      if (line.trim().length > 0) thread.push(line);
+    }
+    pos = nl + 1;
   }
-  return thread.flush().flatMap((item) => eventsOf(item, opts));
+  const resolved = thread.flush();
+  const out: NormalizedEvent[] = [];
+  for (let i = 0; i < resolved.length; i += 1) {
+    const events = eventsOf(resolved[i]!, opts);
+    for (let j = 0; j < events.length; j += 1) out.push(events[j]!);
+  }
+  return out;
 }
 
 /**

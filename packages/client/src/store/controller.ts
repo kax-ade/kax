@@ -3672,7 +3672,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // rather than `unasked`. A no-op from any other status; see `setMachineAccessPending`.
     store.getState().setMachineAccessPending(server.serverId);
     try {
-      const rows = await readMachineAccess(server.relayUrl, server, fetchImpl);
+      const rows = await readMachineAccess(server.relayUrl, server, fetchImpl, relayCredentialsFor(server));
       if (disposed || machineAccessSeq.get(server.serverId) !== seq) return;
       // The rows verbatim. The store derives the permission map, the sharing map and the manage set
       // from them, so the three cannot land out of step; see `setMachineAccess`.
@@ -5260,9 +5260,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * the only thing that may stop it - a disconnect must *keep* watching, since the row going offline
    * is what forgets a machine's roster.
    */
-  const unsubscribePlugins = store.subscribe(() => {
-    reconcileMachinePlugins();
-    scheduleSnapshotWrite();
+  const unsubscribePlugins = store.subscribe((state, prev) => {
+    const relayOfflineChanged = selectRelayOffline(state) !== selectRelayOffline(prev);
+    if (
+      state.machines !== prev.machines
+      || state.connection !== prev.connection
+      || state.active.contextId !== prev.active.contextId
+      || state.daemonUrl !== prev.daemonUrl
+      || relayOfflineChanged
+    ) {
+      reconcileMachinePlugins();
+    }
+    if (
+      state.machines !== prev.machines
+      || state.sessions !== prev.sessions
+      || state.projects !== prev.projects
+      || state.org !== prev.org
+      || state.seededMachines !== prev.seededMachines
+      || state.active.contextId !== prev.active.contextId
+      || state.connection !== prev.connection
+      || relayOfflineChanged
+    ) {
+      scheduleSnapshotWrite();
+    }
   });
   /*
     And once for the state that is already there, which no subscription will ever announce. A
@@ -5596,52 +5616,62 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     store.getState().setTransportMode(engine.transportInfo());
     // Keep late creation answers after the branch promise times out. A retry must never spawn
     // another agent merely because the first answer arrived after its client-side deadline.
-    for (const [id, draft] of Object.entries(store.getState().forkDrafts)) {
-      if (draft.contextId !== store.getState().active.contextId) continue;
-      const recovered = event.type === "session.list.result" && draft.sessionId === undefined && draft.requestId !== undefined
-        ? event.sessions.find((session) => session.machineId === draft.source.machineId && session.branchedFrom?.requestId === draft.requestId)
-        : undefined;
-      if (recovered !== undefined) {
-        store.getState().setForkDraft(id, { ...draft, sessionId: recovered.sessionId, submittedText: undefined,
-          ...(draft.rewind ? { uncertain: undefined } : {}), error: undefined });
-        sessionsApi.attach(recovered.sessionId, 0);
-      } else if (event.type === "session.lifecycle" && event.change === "created"
-        && event.requestId !== undefined && event.requestId === draft.requestId
-        && (draft.rewind === undefined || draft.sessionId === undefined)) {
-        const waiting = pendingBranches.has(event.requestId);
-        store.getState().setForkDraft(id, { ...draft, sessionId: event.sessionId,
-          submittedText: waiting ? draft.submittedText : undefined,
-          ...(draft.rewind ? { uncertain: undefined } : {}), error: undefined });
-        // Listen before the daemon follows through with the first input, even if the pane closed.
-        sessionsApi.attach(event.sessionId, 0);
-      } else if (event.type === "session.event" && event.event.kind === "error"
-        && event.requestId !== undefined && event.requestId === draft.requestId && draft.sessionId === undefined) {
-        store.getState().setForkDraft(id, { ...draft, requestId: undefined,
-          submittedText: undefined,
-          error: String((event.event.data as { message?: unknown })?.message ?? "") });
-      } else if (event.type === "session.inputAccepted" && event.sessionId === draft.sessionId
-        && (draft.submittedText !== undefined || draft.rewind !== undefined) && event.clientMsgId === draft.clientMsgId) {
-        if (event.recoverySaved === false) {
-          store.getState().setForkDraft(id, { ...draft, submittedText: undefined, uncertain: true });
-        } else if (draft.rewind && !draft.rewind.recovery) {
-          store.getState().setForkDraft(id, { ...draft, submittedText: undefined, uncertain: undefined, clientMsgId: undefined,
-            rewind: { ...draft.rewind, acceptedInput: true } });
-        } else {
-          const next = draft.rewind?.recovery?.followUps[draft.rewind.inputIndex];
-          if (draft.rewind !== undefined) {
-            store.getState().setForkDraft(id, { ...draft, text: next?.text ?? "", submittedText: undefined, clientMsgId: undefined, uncertain: undefined,
-              rewind: { ...draft.rewind, inputIndex: draft.rewind.inputIndex + 1 } });
+    if (
+      event.type === "session.list.result"
+      || event.type === "session.lifecycle"
+      || (event.type === "session.event" && event.event.kind === "error")
+      || event.type === "session.inputAccepted"
+    ) {
+      const forkDrafts = store.getState().forkDrafts;
+      for (const id in forkDrafts) {
+        if (!Object.prototype.hasOwnProperty.call(forkDrafts, id)) continue;
+        const draft = forkDrafts[id]!;
+        if (draft.contextId !== store.getState().active.contextId) continue;
+        const recovered = event.type === "session.list.result" && draft.sessionId === undefined && draft.requestId !== undefined
+          ? event.sessions.find((session) => session.machineId === draft.source.machineId && session.branchedFrom?.requestId === draft.requestId)
+          : undefined;
+        if (recovered !== undefined) {
+          store.getState().setForkDraft(id, { ...draft, sessionId: recovered.sessionId, submittedText: undefined,
+            ...(draft.rewind ? { uncertain: undefined } : {}), error: undefined });
+          sessionsApi.attach(recovered.sessionId, 0);
+        } else if (event.type === "session.lifecycle" && event.change === "created"
+          && event.requestId !== undefined && event.requestId === draft.requestId
+          && (draft.rewind === undefined || draft.sessionId === undefined)) {
+          const waiting = pendingBranches.has(event.requestId);
+          store.getState().setForkDraft(id, { ...draft, sessionId: event.sessionId,
+            submittedText: waiting ? draft.submittedText : undefined,
+            ...(draft.rewind ? { uncertain: undefined } : {}), error: undefined });
+          // Listen before the daemon follows through with the first input, even if the pane closed.
+          sessionsApi.attach(event.sessionId, 0);
+        } else if (event.type === "session.event" && event.event.kind === "error"
+          && event.requestId !== undefined && event.requestId === draft.requestId && draft.sessionId === undefined) {
+          store.getState().setForkDraft(id, { ...draft, requestId: undefined,
+            submittedText: undefined,
+            error: String((event.event.data as { message?: unknown })?.message ?? "") });
+        } else if (event.type === "session.inputAccepted" && event.sessionId === draft.sessionId
+          && (draft.submittedText !== undefined || draft.rewind !== undefined) && event.clientMsgId === draft.clientMsgId) {
+          if (event.recoverySaved === false) {
+            store.getState().setForkDraft(id, { ...draft, submittedText: undefined, uncertain: true });
+          } else if (draft.rewind && !draft.rewind.recovery) {
+            store.getState().setForkDraft(id, { ...draft, submittedText: undefined, uncertain: undefined, clientMsgId: undefined,
+              rewind: { ...draft.rewind, acceptedInput: true } });
           } else {
-            store.getState().setForkDraft(id, undefined);
-            void closeDraftPane(id);
-            openSession(event.sessionId);
+            const next = draft.rewind?.recovery?.followUps[draft.rewind.inputIndex];
+            if (draft.rewind !== undefined) {
+              store.getState().setForkDraft(id, { ...draft, text: next?.text ?? "", submittedText: undefined, clientMsgId: undefined, uncertain: undefined,
+                rewind: { ...draft.rewind, inputIndex: draft.rewind.inputIndex + 1 } });
+            } else {
+              store.getState().setForkDraft(id, undefined);
+              void closeDraftPane(id);
+              openSession(event.sessionId);
+            }
           }
+        } else if (event.type === "session.event" && event.sessionId === draft.sessionId
+          && event.event.kind === "error" && draft.submittedText !== undefined
+          && event.requestId !== undefined && event.requestId === draft.clientMsgId) {
+          store.getState().setForkDraft(id, { ...draft, submittedText: undefined,
+            error: String((event.event.data as { message?: unknown })?.message ?? "") });
         }
-      } else if (event.type === "session.event" && event.sessionId === draft.sessionId
-        && event.event.kind === "error" && draft.submittedText !== undefined
-        && event.requestId !== undefined && event.requestId === draft.clientMsgId) {
-        store.getState().setForkDraft(id, { ...draft, submittedText: undefined,
-          error: String((event.event.data as { message?: unknown })?.message ?? "") });
       }
     }
     if (maybeOrgEvent.type === "org") {
@@ -6857,7 +6887,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       connectSucceeded(connectRelayFanoutActive);
       store.getState().setConnection("connected");
       store.getState().setTransportMode(engine.transportInfo());
-      fanoutUnsubscribe = store.subscribe(() => reconcileFanout());
+      fanoutUnsubscribe = store.subscribe((state, prev) => {
+        if (
+          state.machines !== prev.machines
+          || state.seededMachines !== prev.seededMachines
+          || state.active !== prev.active
+          || state.daemonBindings !== prev.daemonBindings
+          || selectRelayOffline(state) !== selectRelayOffline(prev)
+        ) {
+          reconcileFanout();
+        }
+      });
       // Published where the machine rows are drawn from, and used to schedule the retry. An
       // unreachable machine that produced no signal at all is what let a green "online" dot sit
       // above a machine whose every command was being dropped.
@@ -8631,7 +8671,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       const server = requireActiveServer();
       // `(relayUrl, identity)` rather than the `RelayUser` the org calls take: the machine plane's
       // wrappers mint their own bearer. Same seam `refreshMachineAccess` uses, one file over.
-      await renameRelayMachine(server.relayUrl, server, machineId, name, fetchImpl);
+      await renameRelayMachine(server.relayUrl, server, machineId, name, fetchImpl, relayCredentialsFor(server));
       // No refresh: the roster arrives by push. See the interface.
     },
     // No `refreshOrgTree`: see the interface. The tree does not carry invites.

@@ -12,7 +12,7 @@
  * lattice, and a second implementation in the browser would disagree the moment either moved. The
  * read returns the resolved answer beside the settings that produced it for exactly that reason.
  */
-import { relayAuthenticate, type RelayIdentity } from "@cadre/transport/client";
+import { relayAuthenticate, type RelayCredentials, type RelayIdentity } from "@cadre/transport/client";
 import type {
   MachineAccess,
   MachineInfo,
@@ -51,8 +51,36 @@ export interface MachinePermissions {
   users: MachineUserPermission[];
 }
 
-async function bearer(relayUrl: string, identity: RelayIdentity, fetchImpl: typeof fetch): Promise<string> {
+async function bearer(
+  relayUrl: string,
+  identity: RelayIdentity,
+  fetchImpl: typeof fetch,
+  credentials?: RelayCredentials,
+): Promise<string> {
+  if (credentials) return credentials.get();
   return relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl);
+}
+
+/**
+ * Run one authenticated relay request, invalidating and retrying once on 401 when using a shared
+ * {@link RelayCredentials} cache so a token that expired right at the boundary recovers cleanly.
+ */
+async function authedFetch(
+  relayUrl: string,
+  identity: RelayIdentity,
+  fetchImpl: typeof fetch,
+  credentials: RelayCredentials | undefined,
+  retryOn401: boolean,
+  request: (token: string) => Promise<Response>,
+): Promise<Response> {
+  const token = await bearer(relayUrl, identity, fetchImpl, credentials);
+  const res = await request(token);
+  if (res.status === 401 && retryOn401 && credentials) {
+    credentials.invalidate(token);
+    const fresh = await bearer(relayUrl, identity, fetchImpl, credentials);
+    return request(fresh);
+  }
+  return res;
 }
 
 /**
@@ -72,12 +100,13 @@ async function bearer(relayUrl: string, identity: RelayIdentity, fetchImpl: type
  * is the bug this route exists to close, reintroduced one layer up.
  */
 export async function readMachineAccess(
-  relayUrl: string, identity: RelayIdentity, fetchImpl: typeof fetch = fetch,
+  relayUrl: string, identity: RelayIdentity, fetchImpl: typeof fetch = fetch, credentials?: RelayCredentials,
 ): Promise<MachineAccess[]> {
-  const token = await bearer(relayUrl, identity, fetchImpl);
-  const res = await fetchImpl(`${relayUrl}/machines/access`, {
-    headers: { authorization: `Bearer ${token}` },
-  });
+  const res = await authedFetch(relayUrl, identity, fetchImpl, credentials, true, (token) =>
+    fetchImpl(`${relayUrl}/machines/access`, {
+      headers: { authorization: `Bearer ${token}` },
+    }),
+  );
   if (!res.ok) throw await relayFailure("reading what you may do on each machine", res);
   return (await res.json()) as MachineAccess[];
 }
@@ -97,14 +126,15 @@ export async function readMachineAccess(
  */
 export async function renameMachine(
   relayUrl: string, identity: RelayIdentity, machineId: string, name: string | null,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = fetch, credentials?: RelayCredentials,
 ): Promise<MachineInfo> {
-  const token = await bearer(relayUrl, identity, fetchImpl);
-  const res = await fetchImpl(`${relayUrl}/machines/${machineId}`, {
-    method: "PATCH",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ name } satisfies MachineUpdateRequest),
-  });
+  const res = await authedFetch(relayUrl, identity, fetchImpl, credentials, false, (token) =>
+    fetchImpl(`${relayUrl}/machines/${machineId}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ name } satisfies MachineUpdateRequest),
+    }),
+  );
   if (res.status === 401) throw new NotOwnerError();
   if (!res.ok) throw await relayFailure("renaming this machine", res);
   return (await res.json()) as MachineInfo;
@@ -112,11 +142,13 @@ export async function renameMachine(
 
 export async function readMachinePermissions(
   relayUrl: string, identity: RelayIdentity, machineId: string, fetchImpl: typeof fetch = fetch,
+  credentials?: RelayCredentials,
 ): Promise<MachinePermissions> {
-  const token = await bearer(relayUrl, identity, fetchImpl);
-  const res = await fetchImpl(`${relayUrl}/machines/${machineId}/permissions`, {
-    headers: { authorization: `Bearer ${token}` },
-  });
+  const res = await authedFetch(relayUrl, identity, fetchImpl, credentials, false, (token) =>
+    fetchImpl(`${relayUrl}/machines/${machineId}/permissions`, {
+      headers: { authorization: `Bearer ${token}` },
+    }),
+  );
   if (res.status === 401) throw new NotOwnerError();
   if (!res.ok) throw await relayFailure("reading this machine's permissions", res);
   return (await res.json()) as MachinePermissions;
@@ -131,14 +163,15 @@ export async function readMachinePermissions(
  */
 export async function writeMachineRoleGrid(
   relayUrl: string, identity: RelayIdentity, machineId: string, roles: MachineRoleGrid,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = fetch, credentials?: RelayCredentials,
 ): Promise<void> {
-  const token = await bearer(relayUrl, identity, fetchImpl);
-  const res = await fetchImpl(`${relayUrl}/machines/${machineId}/permissions/roles`, {
-    method: "PUT",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify(roles),
-  });
+  const res = await authedFetch(relayUrl, identity, fetchImpl, credentials, false, (token) =>
+    fetchImpl(`${relayUrl}/machines/${machineId}/permissions/roles`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify(roles),
+    }),
+  );
   if (res.status === 401) throw new NotOwnerError();
   if (!res.ok) throw await relayFailure("saving the role permissions", res);
 }
@@ -161,14 +194,15 @@ export async function writeMachineRoleGrid(
  */
 export async function writeMachineSharing(
   relayUrl: string, identity: RelayIdentity, machineId: string, shared: boolean,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = fetch, credentials?: RelayCredentials,
 ): Promise<void> {
-  const token = await bearer(relayUrl, identity, fetchImpl);
-  const res = await fetchImpl(`${relayUrl}/machines/${machineId}/sharing`, {
-    method: "PUT",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ shared }),
-  });
+  const res = await authedFetch(relayUrl, identity, fetchImpl, credentials, false, (token) =>
+    fetchImpl(`${relayUrl}/machines/${machineId}/sharing`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ shared }),
+    }),
+  );
   if (res.status === 401) throw new NotOwnerError();
   if (!res.ok) throw await relayFailure(shared ? "sharing this machine" : "un-sharing this machine", res);
 }
@@ -177,13 +211,15 @@ export async function writeMachineSharing(
 export async function writeMachineUserPermission(
   relayUrl: string, identity: RelayIdentity, machineId: string, userId: string,
   permission: MachinePermissionSetting, fetchImpl: typeof fetch = fetch,
+  credentials?: RelayCredentials,
 ): Promise<void> {
-  const token = await bearer(relayUrl, identity, fetchImpl);
-  const res = await fetchImpl(`${relayUrl}/machines/${machineId}/permissions/users/${userId}`, {
-    method: "PUT",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ permission }),
-  });
+  const res = await authedFetch(relayUrl, identity, fetchImpl, credentials, false, (token) =>
+    fetchImpl(`${relayUrl}/machines/${machineId}/permissions/users/${userId}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ permission }),
+    }),
+  );
   if (res.status === 401) throw new NotOwnerError();
   if (!res.ok) throw await relayFailure("saving this person's permission", res);
 }

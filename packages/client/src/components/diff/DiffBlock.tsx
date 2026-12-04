@@ -55,20 +55,35 @@ export function DiffBlock({ path, edits, maxRows = DEFAULT_MAX_ROWS, context = 3
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const [limit, setLimit] = useState(maxRows);
 
-  const { rows, texts } = useMemo(() => buildRows(edits, context), [edits, context]);
-  const tokens = useTokenizedLines(texts, languageOfPath(path));
-  const labels = { add: t("session.review.addedLine"), del: t("session.review.removedLine") };
+  const { rows } = useMemo(() => buildRows(edits, context), [edits, context]);
+  const labels = useMemo(
+    () => ({ add: t("session.review.addedLine"), del: t("session.review.removedLine") }),
+    [t],
+  );
 
-  const expanded: Row[] = [];
-  for (const row of rows) {
-    if (row.type === "fold" && open.has(row.id)) {
-      for (const entry of row.lines) expanded.push({ type: "line", ...entry });
-    } else {
-      expanded.push(row);
+  const { shown, hidden, visibleTexts, visibleSlotByIndex } = useMemo(() => {
+    const expanded: Row[] = [];
+    for (const row of rows) {
+      if (row.type === "fold" && open.has(row.id)) {
+        for (const entry of row.lines) expanded.push({ type: "line", ...entry });
+      } else {
+        expanded.push(row);
+      }
     }
-  }
-  const shown = expanded.slice(0, limit);
-  const hidden = expanded.length - shown.length;
+    const visible = expanded.slice(0, limit);
+    const vTexts: string[] = [];
+    const slotMap = new Map<number, number>();
+    for (const row of visible) {
+      if (row.type === "line") {
+        slotMap.set(row.index, vTexts.length);
+        vTexts.push(row.line.text);
+      }
+    }
+    return { shown: visible, hidden: expanded.length - visible.length, visibleTexts: vTexts, visibleSlotByIndex: slotMap };
+  }, [rows, open, limit]);
+
+  // Tokenize only currently visible lines rather than every folded/capped line in a large diff.
+  const tokens = useTokenizedLines(visibleTexts, languageOfPath(path));
 
   return (
     <div
@@ -81,8 +96,10 @@ export function DiffBlock({ path, edits, maxRows = DEFAULT_MAX_ROWS, context = 3
       <div className="w-max min-w-full font-mono text-xs leading-5">
         {shown.map((row, i) => {
           switch (row.type) {
-            case "line":
-              return <LineRow key={`l${row.index}`} line={row.line} html={tokens?.[row.index] ?? null} labels={labels} />;
+            case "line": {
+              const slot = visibleSlotByIndex.get(row.index);
+              return <LineRow key={`l${row.index}`} line={row.line} html={slot === undefined ? null : (tokens?.[slot] ?? null)} labels={labels} />;
+            }
             case "fold":
               return preview ? (
                 <div key={row.id} className="bg-muted/60 px-3 font-sans text-muted-foreground">

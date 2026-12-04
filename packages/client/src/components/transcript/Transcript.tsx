@@ -1494,18 +1494,30 @@ function WindowedMessages({
   useEffect(() => () => {
     if (laterTimer.current !== undefined) clearTimeout(laterTimer.current);
   }, []);
+  const cachedViewport = useRef<HTMLElement | null>(null);
+  const getViewport = useCallback((): HTMLElement | null => {
+    const cached = cachedViewport.current;
+    if (cached !== null && cached.isConnected && marker.current !== null && cached.contains(marker.current)) {
+      return cached;
+    }
+    const found = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`) ?? null;
+    cachedViewport.current = found;
+    return found;
+  }, []);
   useLayoutEffect(() => {
-    const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
+    const viewport = getViewport();
     if (!viewport || !atBottom.current || !indexedHistory?.hasLater || laterLoading.current) return;
     // A page shorter than the viewport has no scroll event at its end; treat its visible end as the
     // same boundary the old button represented.
     if (viewport.scrollHeight - viewport.clientHeight <= AT_BOTTOM_PX) beginLaterLoad();
-  }, [beginLaterLoad, indexedHistory?.hasLater, laterPageKey, atBottom]);
+  }, [beginLaterLoad, getViewport, indexedHistory?.hasLater, laterPageKey, atBottom]);
   // Correct the new DOM before paint; observers run too late to hide a handoff's wrong offset.
   useLayoutEffect(() => {
     if (!atBottom.current || anchor.current || revealInFlight.current) return;
-    const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
-    if (viewport && !readerIsScrolling(viewport)) viewport.scrollTop = viewport.scrollHeight;
+    const viewport = getViewport();
+    if (viewport && !readerIsScrolling(viewport) && viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight) {
+      viewport.scrollTop = viewport.scrollHeight;
+    }
   });
   useEffect(() => {
     if (sent === 0 || viewportStore === null) return;

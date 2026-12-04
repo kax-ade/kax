@@ -955,10 +955,19 @@ export function SessionPanel({
   // The roster's name for the owner, else one this relay has already told us (presence, a fetched
   // workspace roster): a known name must not be dropped for "Unknown user".
   const knownOwnerName = useSessionState((s) => (ownerUserId === undefined ? undefined : s.knownUsers.get(ownerUserId)?.name));
-  const unattributedAuthor =
-    ownerUserId === undefined || ownsUnattributed
-      ? undefined
-      : { userId: ownerUserId, name: machine?.ownerName || knownOwnerName };
+  const ownerDisplayName = machine?.ownerName || knownOwnerName;
+  const unattributedAuthor = useMemo(
+    () => (ownerUserId === undefined || ownsUnattributed ? undefined : { userId: ownerUserId, name: ownerDisplayName }),
+    [ownerUserId, ownsUnattributed, ownerDisplayName],
+  );
+  const responseIdentity = useMemo(() => ({ vendor: session?.vendor }), [session?.vendor]);
+  const liveRepliesKey = `${contextId}\u0000${sessionId}`;
+  const sessionState = session?.state;
+  const sessionLastSeq = session?.lastSeq;
+  const liveReplies = useMemo(
+    () => (!transcriptPending && sessionState === "alive" ? { key: liveRepliesKey, events: live, lastSeq: sessionLastSeq } : undefined),
+    [transcriptPending, sessionState, liveRepliesKey, live, sessionLastSeq],
+  );
   const terminal = session === undefined
     ? { supported: true }
     : terminalAvailability(machine, session.vendor);
@@ -1970,8 +1979,8 @@ export function SessionPanel({
         />
       ) : null}
       <TranscriptRuntimeProvider
-        responseIdentity={{ vendor: session?.vendor }}
-        liveReplies={!transcriptPending && session?.state === "alive" ? { key: `${contextId}\u0000${sessionId}`, events: live, lastSeq: session.lastSeq } : undefined}
+        responseIdentity={responseIdentity}
+        liveReplies={liveReplies}
         events={roundHistory?.events ?? drawn}
         roundHistory={roundHistory}
         sessionId={sessionId}

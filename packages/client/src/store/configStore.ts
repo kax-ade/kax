@@ -55,6 +55,10 @@ export interface ConfigStore {
   write(name: string, body: string): Promise<void>;
   /** Every document directly under `prefix`. For themes, the one config that is a set. */
   list(prefix: string): Promise<{ name: string; contents: string }[]>;
+  /** Optional metadata-only listing of document names under `prefix`, avoiding body reads. */
+  listNames?(prefix: string): Promise<string[]>;
+  /** Optional prefix-head listing returning at most `maxBytes` of each document under `prefix`. */
+  listHeads?(prefix: string, maxBytes: number): Promise<{ name: string; head: string }[]>;
   remove(name: string): Promise<void>;
   /**
    * Bring pre-unification themes across from wherever this target used to keep them, once.
@@ -87,6 +91,22 @@ const DOC_PREFIX = "cadre.config.";
 
 function keyFor(name: string): string {
   return name === SETTINGS_DOC ? SETTINGS_KEY : `${DOC_PREFIX}${name}`;
+}
+
+function sliceUtf8Head(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || text.length === 0) return "";
+  let bytes = 0;
+  let cut = 0;
+  while (cut < text.length) {
+    const code = text.charCodeAt(cut);
+    const isSurrogate = code >= 0xd800 && code <= 0xdbff && cut + 1 < text.length;
+    const stepChars = isSurrogate ? 2 : 1;
+    const stepBytes = isSurrogate ? 4 : code < 0x80 ? 1 : code < 0x800 ? 2 : 3;
+    if (bytes + stepBytes > maxBytes) break;
+    bytes += stepBytes;
+    cut += stepChars;
+  }
+  return text.slice(0, cut);
 }
 
 /** Whether a Tauri IPC bridge is reachable from this page. */
@@ -129,6 +149,21 @@ export function createLocalConfigStore(): ConfigStore {
       // Sorted for the reason the Rust side sorts: a theme list that reorders between launches
       // reads as a bug, and `localStorage` key order is not specified.
       return out.sort((a, b) => a.name.localeCompare(b.name));
+    },
+    async listNames(prefix) {
+      if (typeof localStorage === "undefined") return [];
+      const wanted = `${DOC_PREFIX}${prefix}/`;
+      const out: string[] = [];
+      for (let index = 0; index < localStorage.length; index += 1) {
+        const key = localStorage.key(index);
+        if (key === null || !key.startsWith(wanted)) continue;
+        out.push(key.slice(DOC_PREFIX.length));
+      }
+      return out.sort((a, b) => a.localeCompare(b));
+    },
+    async listHeads(prefix, maxBytes) {
+      const items = await this.list(prefix);
+      return items.map(({ name, contents }) => ({ name, head: sliceUtf8Head(contents, maxBytes) }));
     },
     async remove(name) {
       if (typeof localStorage === "undefined") return;
@@ -176,6 +211,23 @@ export function createTauriConfigStore(
       const pairs = await invoke<[string, string][]>("cadre_config_list", { prefix });
       return pairs.map(([name, contents]) => ({ name, contents }));
     },
+    async listNames(prefix) {
+      if (!hasTauriBridge()) {
+        return fallback.listNames ? fallback.listNames(prefix) : (await fallback.list(prefix)).map(({ name }) => name);
+      }
+      const invoke = await invoker();
+      return invoke<string[]>("cadre_config_list_names", { prefix });
+    },
+    async listHeads(prefix, maxBytes) {
+      if (!hasTauriBridge()) {
+        return fallback.listHeads
+          ? fallback.listHeads(prefix, maxBytes)
+          : (await fallback.list(prefix)).map(({ name, contents }) => ({ name, head: sliceUtf8Head(contents, maxBytes) }));
+      }
+      const invoke = await invoker();
+      const pairs = await invoke<[string, string][]>("cadre_config_list_heads", { prefix, maxBytes });
+      return pairs.map(([name, head]) => ({ name, head }));
+    },
     async remove(name) {
       if (!hasTauriBridge()) return fallback.remove(name);
       const invoke = await invoker();
@@ -205,6 +257,12 @@ export const emptyConfigStore: ConfigStore = {
     /* nothing to keep */
   },
   async list() {
+    return [];
+  },
+  async listNames() {
+    return [];
+  },
+  async listHeads() {
     return [];
   },
   async remove() {

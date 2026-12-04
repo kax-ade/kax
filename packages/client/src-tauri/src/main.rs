@@ -160,12 +160,12 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn cadre_paths(app: tauri::AppHandle) -> Result<paths::Paths, String> {
     resolve_paths(&app)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn cadre_sandbox_logs(app: tauri::AppHandle) -> Result<String, String> {
     let resolved = resolve_paths(&app)?;
     let path = Path::new(&resolved.state_dir)
@@ -178,7 +178,7 @@ fn cadre_sandbox_logs(app: tauri::AppHandle) -> Result<String, String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn cadre_exec(
     app: tauri::AppHandle,
     args: Vec<String>,
@@ -247,7 +247,7 @@ fn native_cli(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 /// Every account this machine is signed in to, as the JSON `cadre accounts list --json` printed.
-#[tauri::command]
+#[tauri::command(async)]
 fn cadre_credentials_list(app: tauri::AppHandle) -> Result<String, String> {
     credentials::list(&native_cli(&app)?)
 }
@@ -255,14 +255,14 @@ fn cadre_credentials_list(app: tauri::AppHandle) -> Result<String, String> {
 /// Create or update one account. `account_json` goes to the CLI on **stdin**, never on its command
 /// line: it carries a secret key, a usk and a recovery key, and a command line is readable by every
 /// process on the machine.
-#[tauri::command]
+#[tauri::command(async)]
 fn cadre_credentials_upsert(app: tauri::AppHandle, account_json: String) -> Result<String, String> {
     credentials::upsert(&native_cli(&app)?, account_json)
 }
 
 /// Sign one named account out — issue #203 §F. Keeps the keypair, so the account's archives stay
 /// readable; keeps this machine's binding, which is a machine enrolment rather than a human's.
-#[tauri::command]
+#[tauri::command(async)]
 fn cadre_credentials_sign_out(
     app: tauri::AppHandle,
     relay_url: String,
@@ -279,21 +279,21 @@ fn cadre_credentials_sign_out(
 /// commands above are - nothing outside the GUI reads these, so shelling out would buy no agreement
 /// with the CLI and would make a forgotten theme one more casualty of a missing binary. See
 /// `config.rs`.
-#[tauri::command]
+#[tauri::command(async)]
 fn cadre_config_read(app: tauri::AppHandle, name: String) -> Result<Option<String>, String> {
     config::read(Path::new(&resolve_paths(&app)?.state_dir), &name)
 }
 
 /// Replace one document. The body is the client's own JSON and is opaque here; `config` checks only
 /// that the name is allowlisted, that the body parses, and that it is not absurdly large.
-#[tauri::command]
+#[tauri::command(async)]
 fn cadre_config_write(app: tauri::AppHandle, name: String, body: String) -> Result<(), String> {
     config::write(Path::new(&resolve_paths(&app)?.state_dir), &name, &body)
 }
 
 /// Every document under one prefix, as `[name, contents]` pairs - the themes list, which is the one
 /// config that is a set rather than a single document.
-#[tauri::command]
+#[tauri::command(async)]
 fn cadre_config_list(
     app: tauri::AppHandle,
     prefix: String,
@@ -301,7 +301,27 @@ fn cadre_config_list(
     config::list(Path::new(&resolve_paths(&app)?.state_dir), &prefix)
 }
 
-#[tauri::command]
+/// Every document name under one prefix, without reading file bodies.
+#[tauri::command(async)]
+fn cadre_config_list_names(app: tauri::AppHandle, prefix: String) -> Result<Vec<String>, String> {
+    config::list_names(Path::new(&resolve_paths(&app)?.state_dir), &prefix)
+}
+
+/// Every document under one prefix with at most `max_bytes` of its leading bytes.
+#[tauri::command(async)]
+fn cadre_config_list_heads(
+    app: tauri::AppHandle,
+    prefix: String,
+    max_bytes: usize,
+) -> Result<Vec<(String, String)>, String> {
+    config::list_heads(
+        Path::new(&resolve_paths(&app)?.state_dir),
+        &prefix,
+        max_bytes,
+    )
+}
+
+#[tauri::command(async)]
 fn cadre_config_remove(app: tauri::AppHandle, name: String) -> Result<(), String> {
     config::remove(Path::new(&resolve_paths(&app)?.state_dir), &name)
 }
@@ -311,7 +331,7 @@ fn cadre_config_remove(app: tauri::AppHandle, name: String) -> Result<(), String
 /// Themes were the one config the webview wrote outside `~/.cadre`. `tauri-plugin-fs` is gone, so
 /// without this a user who had exported a theme would find it silently missing. Idempotent; returns
 /// how many it copied so the caller can log a line rather than guess.
-#[tauri::command]
+#[tauri::command(async)]
 fn cadre_config_import_legacy_themes(app: tauri::AppHandle) -> Result<usize, String> {
     let state_dir = resolve_paths(&app)?.state_dir;
     // The old location, from Tauri itself rather than reconstructed: it is per-OS and per-identifier,
@@ -328,7 +348,7 @@ fn cadre_config_import_legacy_themes(app: tauri::AppHandle) -> Result<usize, Str
 /// ever shown to anyone (#51). `auth_key`, when the user pasted one an admin gave them, goes to the CLI
 /// on **stdin**: it is a bearer credential for the workspace, and a command line is readable by every
 /// process on the machine.
-#[tauri::command]
+#[tauri::command(async)]
 fn cadre_machine_add(
     app: tauri::AppHandle,
     relay_url: String,
@@ -347,7 +367,7 @@ fn cadre_machine_add(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reveal_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let state_dir = PathBuf::from(resolve_paths(&app)?.state_dir);
     let safe = reveal::contained_path(&state_dir, Path::new(&path))?;
@@ -356,7 +376,7 @@ fn reveal_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
 
 /// Hand a verification URL to the user's default browser (§4.4, issue #47). See `browser.rs` for
 /// why this is an app command rather than the opener plugin's, and what it refuses.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_external_url(url: String) -> Result<(), String> {
     browser::open_external_url(&url)
 }
@@ -494,6 +514,8 @@ fn main() {
             cadre_config_read,
             cadre_config_write,
             cadre_config_list,
+            cadre_config_list_names,
+            cadre_config_list_heads,
             cadre_config_remove,
             cadre_config_import_legacy_themes,
             cadre_machine_add,
