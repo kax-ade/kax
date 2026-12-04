@@ -18,6 +18,34 @@ env:
   CADRE_REQUIRE_PLUGINS: '1'
 
 jobs:
+  agent-context:
+    name: agent context (APM drift)
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned APM compiler
+        run: python -m pip install --disable-pip-version-check apm-cli==0.28.0
+
+      - name: Check generated agent instructions
+        run: |
+          git ls-files --error-unmatch -- CLAUDE.md AGENTS.md
+          apm compile --force-instructions
+          changes=$(git status --porcelain --untracked-files=all -- ':(glob)**/CLAUDE.md' ':(glob)**/AGENTS.md')
+          if [ -n "$changes" ]; then
+            printf '%s\n' "$changes"
+            echo "::error::Agent context is stale. Run 'apm compile --force-instructions' and commit the result."
+            exit 1
+          fi
+
   daemon-binary:
     name: cadre binary (linux)
     if: github.event.action != 'closed'
