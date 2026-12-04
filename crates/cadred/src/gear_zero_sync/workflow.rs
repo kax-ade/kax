@@ -720,7 +720,6 @@ mod packaging_smoke {
 
     #[cfg(unix)]
     fn cold_theme_fixture(root: &Path, extra_error: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(root).unwrap();
         std::fs::write(root.join("project.godot"), "config_version=5\n[application]\nrun/main_scene=\"res://main.tscn\"\n[rendering]\nrenderer/rendering_method=\"gl_compatibility\"\n").unwrap();
         std::fs::write(
@@ -731,35 +730,9 @@ mod packaging_smoke {
         std::fs::write(root.join("font.otf"), "font source").unwrap();
         std::fs::write(root.join("theme.tres"), "theme source").unwrap();
         std::fs::write(root.join("diagnostics"), format!("ERROR: Cannot open file 'res://.godot/imported/font.otf-test.fontdata'.\n   at: load (core/io/resource_format_binary.cpp:1156)\nERROR: Failed loading resource: res://.godot/imported/font.otf-test.fontdata.\nERROR: Failed loading resource: res://font.otf.\nERROR: res://theme.tres:4 - Parse Error: [ext_resource] referenced non-existent resource at: res://font.otf.\nERROR: Failed loading resource: res://theme.tres.\nERROR: Error loading custom project theme 'res://theme.tres'\n{extra_error}")).unwrap();
-        let engine = root.join("godot-test");
-        std::fs::write(
-            &engine,
-            r#"#!/bin/sh
-case "$*" in
-  *--version*) echo '4.7.stable.official.5b4e0cb0f';;
-  *--help*) echo '(this build = editor)';;
-  *--import*)
-    echo import >> calls
-    if [ -f tamper-leaderboards ]; then echo '{"tampered":true}' > gear-zero-leaderboards.json; fi
-    if [ ! -f imported ] || [ -f persistent ]; then
-      cat diagnostics >&2
-      mkdir -p .godot/imported
-      if [ ! -f missing-cache ]; then touch .godot/imported/font.otf-test.fontdata; fi
-      touch imported
-      if [ -f nonzero ]; then exit 1; fi
-    fi;;
-  *--export-release*)
-    echo export >> calls
-    if [ -f export-error ]; then echo 'SCRIPT ERROR: export failed' >&2; fi
-    if [ -f tamper-leaderboards ]; then echo '{"stray":true}' > "$(dirname "$6")/gear-zero-leaderboards.json"; fi
-    if [ -f stray-leaderboards-dir ]; then mkdir -p "$(dirname "$6")/gear-zero-leaderboards.json/inner"; fi
-    echo '<html>game</html>' > "$6";;
-esac
-"#,
-        )
-        .unwrap();
-        std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
-        engine
+        // Linux can refuse to exec a freshly written script if a concurrent fork still holds
+        // its writable descriptor. The shared fixture is never written by the tests.
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gear_zero_sync/fixtures/godot-packaging.sh")
     }
 
     #[cfg(target_os = "macos")]
@@ -950,7 +923,7 @@ esac
             };
             let output = build(&root, dir.path(), &mut state, engine.to_str())
                 .await
-                .unwrap();
+                .unwrap_or_else(|error| panic!("{case}: {error:?}; build log: {:?}", state.log));
             assert_eq!(
                 std::fs::read(output.join(LEADERBOARD_MANIFEST)).ok(),
                 published.map(<[u8]>::to_vec),
