@@ -425,9 +425,7 @@ func (p *PresenceTracker) sharedState() map[string]func() map[string]string {
 	state := make(map[string]func() map[string]string, len(p.online)+len(p.relayViewers)+len(p.localViewers))
 	for userID := range p.online {
 		state[onlineKey(userID)] = func() map[string]string {
-			if !p.mu.TryLock() {
-				return nil
-			}
+			p.mu.Lock()
 			defer p.mu.Unlock()
 			if p.online[userID] == 0 {
 				return nil
@@ -445,9 +443,7 @@ func (p *PresenceTracker) sharedState() map[string]func() map[string]string {
 }
 
 func (p *PresenceTracker) sharedSessionFields(sessionID string) map[string]string {
-	if !p.mu.TryLock() {
-		return nil
-	}
+	p.mu.Lock()
 	defer p.mu.Unlock()
 	node := p.node()
 	viewers := p.relayViewers[sessionID]
