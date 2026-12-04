@@ -53,6 +53,7 @@ use crate::types::{
 
 // RFC 8841's implicit receive limit, including offers from older CADRE peers.
 const DEFAULT_SCTP_MESSAGE_BYTES: usize = 65_536;
+const WILDCARD_UDP_ADDRS: &[&str] = &["0.0.0.0:0", "[::]:0"];
 
 /// One parsed ICE url, or `None` when the TypeScript's regex would not have matched.
 ///
@@ -368,6 +369,13 @@ impl WebRtcRsPeer {
     pub async fn create(
         options: &PeerOptions,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<PeerEvent>), PeerError> {
+        Self::create_with_udp_addrs(options, WILDCARD_UDP_ADDRS).await
+    }
+
+    async fn create_with_udp_addrs(
+        options: &PeerOptions,
+        udp_addrs: &[&'static str],
+    ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<PeerEvent>), PeerError> {
         let setting_engine = SettingEngineBuilder::default()
             .with_network_types(vec![NetworkType::Udp4, NetworkType::Udp6])
             .with_sctp_max_message_size(SctpMaxMessageSize::Bounded(
@@ -392,7 +400,7 @@ impl WebRtcRsPeer {
             .with_configuration(config)
             .with_setting_engine(setting_engine)
             .with_handler(Arc::new(PeerEventsHandler(Arc::downgrade(&events))))
-            .with_udp_addrs(vec!["0.0.0.0:0", "[::]:0"])
+            .with_udp_addrs(udp_addrs.to_vec())
             .build()
             .await
             .map_err(|e| PeerError::Backend(e.to_string()))?;
@@ -575,7 +583,33 @@ impl RtcDataPeer for WebRtcRsPeer {
 #[derive(Debug, Default)]
 pub struct WebRtcRsPeerFactory;
 
+impl WebRtcRsPeerFactory {
+    /// Bind integration-test peers to distinct ephemeral IPv4 loopback ports.
+    #[doc(hidden)]
+    pub fn ipv4_loopback_fixture() -> impl PeerFactory {
+        BoundPeerFactory {
+            udp_addrs: &["127.0.0.1:0"],
+        }
+    }
+}
+
 impl PeerFactory for WebRtcRsPeerFactory {
+    fn create(
+        &self,
+        options: PeerOptions,
+    ) -> (Arc<dyn RtcDataPeer>, mpsc::UnboundedReceiver<PeerEvent>) {
+        BoundPeerFactory {
+            udp_addrs: WILDCARD_UDP_ADDRS,
+        }
+        .create(options)
+    }
+}
+
+struct BoundPeerFactory {
+    udp_addrs: &'static [&'static str],
+}
+
+impl PeerFactory for BoundPeerFactory {
     fn create(
         &self,
         options: PeerOptions,
@@ -588,6 +622,7 @@ impl PeerFactory for WebRtcRsPeerFactory {
         let (tx, rx) = mpsc::unbounded_channel();
         let peer: Arc<dyn RtcDataPeer> = Arc::new(DeferredPeer {
             options,
+            udp_addrs: self.udp_addrs,
             events: tx,
             inner: Mutex::new(None),
         });
@@ -598,6 +633,7 @@ impl PeerFactory for WebRtcRsPeerFactory {
 /// A [`WebRtcRsPeer`] that is constructed on first use. See [`WebRtcRsPeerFactory::create`].
 struct DeferredPeer {
     options: PeerOptions,
+    udp_addrs: &'static [&'static str],
     events: mpsc::UnboundedSender<PeerEvent>,
     inner: Mutex<Option<Arc<WebRtcRsPeer>>>,
 }
@@ -617,7 +653,8 @@ impl DeferredPeer {
         if let Some(peer) = guard.as_ref() {
             return Ok(Arc::clone(peer));
         }
-        let (peer, mut rx) = WebRtcRsPeer::create(&self.options).await?;
+        let (peer, mut rx) =
+            WebRtcRsPeer::create_with_udp_addrs(&self.options, self.udp_addrs).await?;
         let out = self.events.clone();
         tokio::spawn(async move {
             loop {
