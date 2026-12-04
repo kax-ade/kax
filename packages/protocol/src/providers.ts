@@ -295,7 +295,10 @@ export const PROVIDERS: Readonly<Record<Vendor, BuiltinProviderDescriptor>> = {
     productName: "Antigravity CLI",
     experimental: true,
     newChat: true,
-    drivers: [{ id: "gemini-acp", kind: "session", mode: "acp", enabled: true }],
+    drivers: [
+      { id: "gemini-acp", kind: "session", mode: "acp", enabled: true },
+      { id: "gemini-tail", kind: "mirror", enabled: true },
+    ],
     executable: { command: "agy", envVar: "CADRE_GEMINI_PATH" },
     installUrl: "https://antigravity.google/docs/getting-started",
     // Antigravity prompts for login on first run, so the command is the binary.

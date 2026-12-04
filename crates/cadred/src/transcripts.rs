@@ -118,7 +118,37 @@ impl cadre_daemon::LocateTranscript for VendorTranscripts {
                 self.root(vendor, Some(session_id), vendor_session_id)?,
                 Layout::Codex,
             ),
-            Vendor::Gemini => return None,
+            Vendor::Gemini => {
+                if target.is_empty()
+                    || target.len() > 512
+                    || target.contains(['/', '\\'])
+                    || matches!(target, "." | "..")
+                {
+                    return None;
+                }
+                for root in crate::mirror::antigravity_brain_roots() {
+                    let Ok(canonical_root) = std::fs::canonicalize(&root) else {
+                        continue;
+                    };
+                    let path = root
+                        .join(target)
+                        .join(".system_generated")
+                        .join("logs")
+                        .join("transcript.jsonl");
+                    let Ok(canonical_path) = std::fs::canonicalize(&path) else {
+                        continue;
+                    };
+                    if !canonical_path.starts_with(&canonical_root) {
+                        continue;
+                    }
+                    if let Some(first) = cadre_adapter::mirror::first_line(&canonical_path).await {
+                        if cadre_adapter::gemini_tail::is_antigravity_step_line(&first) {
+                            return Some(canonical_path);
+                        }
+                    }
+                }
+                return None;
+            }
         };
         for path in jsonl_files(&root) {
             let name = path.file_name()?.to_string_lossy().into_owned();
