@@ -84,13 +84,17 @@ jobs:
 
       - name: Build daemon binary
         working-directory: crates
+        shell: bash
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_INCREMENTAL: '0'
           CARGO_TERM_COLOR: always
           CARGO_TARGET_DIR: ${{ github.workspace }}/../.cadre-cargo-target
-        run: |
-          cargo build -p cadre-cli --locked
+        run: &build-daemon |
+          # This runner often has the daemon's dependencies from an earlier job.
+          if ! cargo build -p cadre-cli --locked --offline; then
+            cargo build -p cadre-cli --locked
+          fi
           mkdir -p "$RUNNER_TEMP/cadre-bin"
           cp "$CARGO_TARGET_DIR/debug/cadre" "$RUNNER_TEMP/cadre-bin/cadre"
 
@@ -473,15 +477,13 @@ jobs:
 
       - name: Build daemon binary
         working-directory: crates
+        shell: bash
         env:
           CARGO_PROFILE_DEV_DEBUG: '0'
           CARGO_INCREMENTAL: '0'
           CARGO_TERM_COLOR: always
           CARGO_TARGET_DIR: ${{ github.workspace }}/../.cadre-cargo-target
-        run: |
-          cargo build -p cadre-cli --locked
-          mkdir -p "$RUNNER_TEMP/cadre-bin"
-          cp "$CARGO_TARGET_DIR/debug/cadre" "$RUNNER_TEMP/cadre-bin/cadre"
+        run: *build-daemon
 
       - name: Install
         run: pnpm install --frozen-lockfile
