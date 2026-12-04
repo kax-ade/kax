@@ -2225,7 +2225,7 @@ function findLastOpenUserIndex(
     if (msg.role === "user") {
       const custom = (msg as ThreadMessageLike).metadata?.custom as Record<string, unknown> | undefined;
       const round = custom?.["round"] as CadreRoundSpan | undefined;
-      if (round !== undefined) {
+      if (round !== undefined && round.promptIndex !== undefined) {
         const promptEvent = events[round.promptIndex];
         if (promptEvent !== undefined && promptEvent.seq !== OUT_OF_BAND_SEQ) return i;
       }

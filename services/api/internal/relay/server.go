@@ -1064,21 +1064,11 @@ func (s *Server) ackIfCorrelated(conn *Conn, envelope Envelope, ok bool) {
 	conn.send(ack(envelope.ID, ok))
 }
 
-// onRoom authorizes and applies a room request (§4.1).
+// onRoomRequest authorizes and applies a decoded room request (§4.1).
 //
 // Every denial is `false` and they are indistinguishable: a machine that does not exist and a
 // machine this user may not see produce the same answer, which is the uniform deny the
 // TypeScript relay gives and the reason a client cannot probe for machine ids here.
-func (s *Server) onRoom(ctx context.Context, conn *Conn, state *userState, data []byte) bool {
-	request, err := DecodeRoomRequest(data)
-	if err != nil {
-		// Includes a `type` this relay does not serve. Fail closed: a room request naming a
-		// scope that is out of scope is denied, not silently accepted.
-		return false
-	}
-	return s.onRoomRequest(ctx, conn, state, request)
-}
-
 func (s *Server) onRoomRequest(ctx context.Context, conn *Conn, state *userState, request RoomRequest) bool {
 	userID := conn.principal.ID
 
@@ -1201,11 +1191,7 @@ func (s *Server) joinUnlessNarrowed(conn *Conn, room, machineID string, ticket, 
 	return true
 }
 
-// onUserFrame forwards a client's frame to the machine's uplink (§4.1).
-func (s *Server) onUserFrame(conn *Conn, data []byte) {
-	s.onUserFrameValidated(conn, data, false)
-}
-
+// onUserFrameValidated forwards a client's frame to the machine's uplink (§4.1).
 func (s *Server) onUserFrameValidated(conn *Conn, data []byte, prevalidated bool) {
 	frame, err := decodeWireFrame(data, prevalidated)
 	if err != nil {
@@ -1251,7 +1237,7 @@ func (s *Server) onUserSignal(conn *Conn, data []byte) {
 	s.fanout(event("signal", signal), "uplink:"+machineID)
 }
 
-// onMachineFrame forwards a machine's frame to the room it addresses, or to one user (§4.2).
+// onMachineFrameValidated forwards a machine's frame to the room it addresses, or to one user (§4.2).
 //
 // A frame whose `machineId` is not this machine's own is dropped. That check is what stops an
 // enrolled machine from injecting traffic into another machine's rooms, and it is the reason
@@ -1281,10 +1267,6 @@ func (s *Server) onUserSignal(conn *Conn, data []byte) {
 // read this machine, and a broadcast into the room reaches only viewers who joined it against this
 // same machine (fanoutToSession) -- which, for a session with no row, is nobody but this machine's
 // own former audience.
-func (s *Server) onMachineFrame(ctx context.Context, conn *Conn, state *connState, data []byte) {
-	s.onMachineFrameValidated(ctx, conn, state, data, false)
-}
-
 func (s *Server) onMachineFrameValidated(ctx context.Context, conn *Conn, state *connState, data []byte, prevalidated bool) {
 	frame, err := decodeWireFrame(data, prevalidated)
 	if err != nil || frame.MachineID != conn.principal.ID {
