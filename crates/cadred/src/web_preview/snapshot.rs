@@ -68,7 +68,9 @@ impl Capture {
         cancelled: &AtomicBool,
         authorize: &dyn Fn(BorrowedFd<'_>) -> io::Result<()>,
     ) -> io::Result<Self> {
-        Self::capture_entries(workspace, directory, entry, cancelled, false, authorize)
+        Self::capture_entries(
+            workspace, directory, entry, cancelled, false, MAX_TOTAL, authorize,
+        )
     }
 
     /// A Godot project uses the same confined, bounded source custody. It is
@@ -85,6 +87,7 @@ impl Capture {
             "project.godot",
             cancelled,
             true,
+            MAX_TOTAL,
             &check,
         )
     }
@@ -95,6 +98,7 @@ impl Capture {
         entry: &str,
         cancelled: &AtomicBool,
         project: bool,
+        max_total_bytes: u64,
         authorize: &dyn Fn(BorrowedFd<'_>) -> io::Result<()>,
     ) -> io::Result<Self> {
         check_cancelled(cancelled)?;
@@ -122,6 +126,7 @@ impl Capture {
             root: &root,
             assets: BTreeMap::new(),
             bytes: 0,
+            max_total_bytes,
             entries: 0,
             sources: BTreeMap::new(),
             cancelled,
@@ -137,7 +142,7 @@ impl Capture {
             builder.apply_touch_controls(entry)?;
         }
         builder.bytes = builder.assets.values().map(|asset| asset.bytes).sum();
-        if builder.bytes > MAX_TOTAL {
+        if builder.bytes > max_total_bytes {
             return Err(invalid("Preview capture exceeds its byte limit"));
         }
         let mut hash = Sha256::new();
@@ -285,6 +290,7 @@ struct Builder<'a> {
     root: &'a OwnedFd,
     assets: BTreeMap<String, Asset>,
     bytes: u64,
+    max_total_bytes: u64,
     entries: usize,
     sources: BTreeMap<String, source::Stamp>,
     cancelled: &'a AtomicBool,
@@ -439,7 +445,7 @@ impl Builder<'_> {
                         }
                         bytes += count as u64;
                         self.bytes += count as u64;
-                        if bytes > MAX_FILE || self.bytes > MAX_TOTAL {
+                        if bytes > MAX_FILE || self.bytes > self.max_total_bytes {
                             return Err(invalid("Preview capture exceeds its byte limit"));
                         }
                         hash.update(&buffer[..count]);

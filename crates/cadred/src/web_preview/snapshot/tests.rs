@@ -347,13 +347,26 @@ fn an_authorized_directory_handle_survives_root_rename_symlink_and_directory_rep
 #[test]
 fn aggregate_bytes_are_bounded_even_when_each_file_is_small_enough() {
     let root = fixture();
+    let baseline = capture(root.path()).unwrap().info.bytes;
+    let payload = [0; 96];
     for name in ["a.pck", "b.pck", "c.pck"] {
-        File::create(root.path().join("dist").join(name))
-            .unwrap()
-            .set_len(96 * 1024 * 1024)
-            .unwrap();
+        std::fs::write(root.path().join("dist").join(name), payload).unwrap();
     }
-    let error = capture(root.path()).err().unwrap();
+    let workspace = File::open(root.path()).unwrap();
+    let capture_with_limit = |max_total_bytes| {
+        Capture::capture_entries(
+            &workspace,
+            "dist",
+            "index.html",
+            &AtomicBool::new(false),
+            false,
+            max_total_bytes,
+            &|_| Ok(()),
+        )
+    };
+    let total = baseline + 3 * payload.len() as u64;
+    assert_eq!(capture_with_limit(total).unwrap().info.bytes, total);
+    let error = capture_with_limit(total - 1).err().unwrap();
     assert!(error.to_string().contains("byte limit"), "{error}");
 }
 
