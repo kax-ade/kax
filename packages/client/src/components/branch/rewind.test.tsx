@@ -470,7 +470,8 @@ describe("rewind recovery UI", () => {
   });
   it("refuses to stop when browser storage cannot save the recovery reference", async () => {
     const { store, controller } = harness();
-    const write = vi.spyOn(localStorage, "setItem").mockImplementation(() => { throw new DOMException("quota", "QuotaExceededError"); });
+    const storage = typeof Storage !== "undefined" && localStorage instanceof Storage ? Storage.prototype : localStorage;
+    const write = vi.spyOn(storage, "setItem").mockImplementation(() => { throw new DOMException("quota", "QuotaExceededError"); });
     render(<AppProvider value={{ store, controller }}><RewindDialog source={source} at={at} onClose={vi.fn()} /></AppProvider>);
     await screen.findByText("original prompt"); await userEvent.click(screen.getByRole("button", { name: "Stop and recover draft" }));
     expect(await screen.findByRole("alert")).toHaveProperty("textContent", expect.stringContaining("recovery reference could not be saved"));
