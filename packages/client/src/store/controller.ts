@@ -5216,6 +5216,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
 
   function reconcileMachinePlugins(): void {
     if (disposed || suppressPluginReconcile) return;
+    hasDeferredPluginMachines = false;
     const state = store.getState();
     /*
       A machine that has gone offline - or left the roster outright - forgets what was learned about
@@ -5227,6 +5228,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       if (state.machines.get(machineId)?.online !== true) forgetMachinePlugins(machineId);
     }
     if (state.connection !== "connected") return;
+    let deferred = false;
     for (const machine of state.machines.values()) {
       if (!machine.online || pluginRoster.has(machine.machineId)) continue;
       /*
@@ -5238,10 +5240,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         daemon that really is `"local"` (never bound) says so in that same result.
       */
       if (!localMachineIdSettled && (machine.machineId === LOCAL_MACHINE.machineId
-        || (state.active.contextId === "local" && localIdentityUrl === state.daemonUrl))) continue;
-      if (!machinePluginsReachable(machine.machineId)) continue;
+        || (state.active.contextId === "local" && localIdentityUrl === state.daemonUrl))) {
+        deferred = true;
+        continue;
+      }
+      if (!machinePluginsReachable(machine.machineId)) {
+        deferred = true;
+        continue;
+      }
       void ensureMachinePlugins(machine.machineId);
     }
+    hasDeferredPluginMachines = deferred;
   }
 
   /**
@@ -5249,6 +5258,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * {@link reconcileMachinePlugins}; cleared with the connection that answered.
    */
   let localMachineIdSettled = false;
+
+  /**
+   * Whether the last {@link reconcileMachinePlugins} pass skipped at least one online machine
+   * waiting on external readiness (`localMachineIdSettled` or `transport.machineReady`). While
+   * true, the next store update re-checks readiness even when `state.machines` itself did not
+   * change (e.g. a post-dial `session.list.result` with `sessions: []` updating `contexts`); once
+   * every online machine has been queried, streaming updates skip the pass completely.
+   */
+  let hasDeferredPluginMachines = false;
 
   /**
    * The single driver of {@link reconcileMachinePlugins}.
@@ -5263,7 +5281,8 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   const unsubscribePlugins = store.subscribe((state, prev) => {
     const relayOfflineChanged = selectRelayOffline(state) !== selectRelayOffline(prev);
     if (
-      state.machines !== prev.machines
+      hasDeferredPluginMachines
+      || state.machines !== prev.machines
       || state.connection !== prev.connection
       || state.active.contextId !== prev.active.contextId
       || state.daemonUrl !== prev.daemonUrl
