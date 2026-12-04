@@ -826,14 +826,26 @@ mod tests {
         /// Start one fake CLI process, wait until the OS lists it, and reap it the moment it exits
         /// (as a real parent does) -- an unreaped child stays a zombie that `kill -0` still finds.
         async fn spawn(&self) -> (i64, std::thread::JoinHandle<std::process::ExitStatus>) {
-            let mut child = cadre_process::command(&self.cli)
+            let mut command = cadre_process::command(&self.cli);
+            command
                 .current_dir(self.dir.path())
                 .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
                 .env(SLEEPER, "1")
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .expect("spawn");
+                .stderr(Stdio::null());
+            // A sibling fork can briefly inherit the copied executable's write descriptor.
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            let mut child = loop {
+                match command.spawn() {
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    result => break result.expect("spawn"),
+                }
+            };
             let pid = i64::from(child.id());
             let started = std::time::Instant::now();
             while !cadre_daemon_support::liveness::running_executables()
