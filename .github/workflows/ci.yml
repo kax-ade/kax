@@ -309,9 +309,22 @@ jobs:
         with:
           token: ${{ secrets.PLUGINS_READ_TOKEN }}
 
+      - name: Check for the pinned Rust toolchain and lint tools
+        id: cached-rust
+        shell: bash
+        run: |
+          echo "RUSTUP_TOOLCHAIN=$DAEMON_RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+          if rustup run "$DAEMON_RUST_TOOLCHAIN" rustc --version &&
+             rustup run "$DAEMON_RUST_TOOLCHAIN" cargo --version &&
+             rustup run "$DAEMON_RUST_TOOLCHAIN" rustfmt --version &&
+             rustup run "$DAEMON_RUST_TOOLCHAIN" cargo-clippy --version; then
+            echo 'installed=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        if: steps.cached-rust.outputs.installed != 'true'
         with:
-          toolchain: '1.96.0'
+          toolchain: ${{ env.DAEMON_RUST_TOOLCHAIN }}
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
