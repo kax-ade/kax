@@ -388,7 +388,9 @@ impl Harness {
     }
     async fn wait(&self, id: Uuid, predicate: impl Fn(&Record) -> bool) -> Record {
         let services = self.router.services().unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        // Real Git and journal I/O compete with the other daemon tests on hosted runners.
+        let deadline = std::time::Duration::from_secs(45);
+        tokio::time::timeout(deadline, async {
             loop {
                 let record = services.store.read(id).unwrap();
                 if predicate(&record) {
@@ -406,7 +408,16 @@ impl Harness {
             }
         })
         .await
-        .unwrap()
+        .unwrap_or_else(|_| {
+            let record = services.store.read(id).unwrap_or_else(|error| {
+                panic!("build {id} timed out after {deadline:?}; reading its record failed: {error}")
+            });
+            let recent_events = &record.events[record.events.len().saturating_sub(8)..];
+            panic!(
+                "build {id} timed out after {deadline:?}; phase={:?}, worked_ms={}, message={}, recent_events={recent_events:?}",
+                record.phase, record.worked_ms, record.message,
+            );
+        })
     }
     async fn retired(&self, id: Uuid) -> Arc<Services> {
         let services = self.router.services().unwrap();
