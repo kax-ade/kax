@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { holdThreadViewportScroll } from "@cadre/assistant-ui-base";
 
 /**
  * Marks the transcript's scroll box, so anything inside it can find the box without knowing the
@@ -50,22 +51,15 @@ export interface AnchoredToggle<T extends HTMLElement> {
 }
 
 /**
- * A hold in progress: where to put the row back, when to stop trying, and how many frames running it
- * has had nothing to do.
+ * A hold in progress: where to put the row back and how many frames were stable.
  *
- * **All three live in the ref, and that is the fix for a defect the first version had.** The state
- * used to be locals inside the layout effect — which has no dependency array, so it re-runs on every
- * render. A transcript re-renders per streamed token, so each of those cancelled the pending frame
- * and started the budget again from zero: during a live round the hold never terminated, and it went
- * on pinning the row for as long as output kept arriving. Carrying the progress across renders is
- * what makes the bound real. Raised by a second independent review pass.
+ * Keep the frame count across renders so layout effects triggered by streamed tokens do not
+ * restart the hold.
  */
 interface Hold {
   /** Offset from the viewport's top edge that the row must keep. */
   offset: number;
-  /** `Date.now()` past which the hold gives up, whatever the render count has been. */
-  deadline: number;
-  /** Consecutive frames that needed no correction; two in a row ends the hold early. */
+  /** Consecutive frames with stable layout and no correction. */
   settled: number;
 }
 
@@ -92,8 +86,9 @@ export function useAnchoredToggle<T extends HTMLElement>(): AnchoredToggle<T> {
       act();
       return;
     }
-    release.current?.();
-    want.current = { offset, deadline: Date.now() + HOLD_MS, settled: 0 };
+    stop();
+    const releaseViewport = holdThreadViewportScroll(viewport, stop);
+    want.current = { offset, settled: 0 };
     /*
       **Give up the moment the reader does something that means "I am scrolling".**
 
@@ -105,11 +100,14 @@ export function useAnchoredToggle<T extends HTMLElement>(): AnchoredToggle<T> {
 
       `passive`, because these listeners never call `preventDefault` — they only stand the hold down.
     */
-    const abandon = () => stop();
     const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
-    for (const name of events) viewport.addEventListener(name, abandon, { passive: true });
+    for (const name of events) viewport.addEventListener(name, stop, { passive: true });
+    // A toggle that does not commit still needs to release the shared viewport.
+    const timeout = window.setTimeout(stop, MAX_HOLD_MS);
     release.current = () => {
-      for (const name of events) viewport.removeEventListener(name, abandon);
+      releaseViewport();
+      window.clearTimeout(timeout);
+      for (const name of events) viewport.removeEventListener(name, stop);
     };
     act();
   }, [stop]);
@@ -121,14 +119,8 @@ export function useAnchoredToggle<T extends HTMLElement>(): AnchoredToggle<T> {
     this hook does not hold the state that changed — the caller does. The guard is `want.current`, so
     every other render costs one ref read.
 
-    A window, because a single pass loses. assistant-ui's viewport re-pins to the end from a
-    `MutationObserver`, which fires *after* the commit and after the next frame — so correcting once
-    in the layout effect put the row back and then watched the library drag it to the bottom again,
-    which looks exactly like the bug this fixes. Measured at the end of a scrollback: one pass left
-    25px of drift, which is the whole of what the expansion revealed.
-
-    The window is bounded by a **clock** rather than by a frame count, and the progress lives in the
-    ref rather than in this closure — see {@link Hold} for the defect that cost.
+    The first committed frame can still have the collapsed height. Let the disclosure animation
+    finish before releasing bottom-follow, so its first resize cannot pull the header away.
   */
   useLayoutEffect(() => {
     if (want.current === undefined) return undefined;
@@ -137,14 +129,20 @@ export function useAnchoredToggle<T extends HTMLElement>(): AnchoredToggle<T> {
       const held = want.current;
       if (held === undefined) return;
       const moved = restore(ref.current, held.offset);
-      held.settled = moved === true ? 0 : held.settled + 1;
-      if (moved === undefined || held.settled >= 2 || Date.now() >= held.deadline) {
+      const animating = disclosureIsAnimating(ref.current);
+      held.settled = moved === true || animating ? 0 : held.settled + 1;
+      if (moved === undefined || held.settled >= 2) {
         stop();
         return;
       }
       handle = requestAnimationFrame(step);
     };
-    step();
+    const held = want.current;
+    if (restore(ref.current, held.offset) === undefined) {
+      stop();
+      return undefined;
+    }
+    handle = requestAnimationFrame(step);
     // Only the pending frame: the hold itself has to survive this render, or the budget restarts.
     return () => cancelAnimationFrame(handle);
   });
@@ -153,6 +151,19 @@ export function useAnchoredToggle<T extends HTMLElement>(): AnchoredToggle<T> {
   useEffect(() => stop, [stop]);
 
   return { ref, hold };
+}
+
+function disclosureIsAnimating(row: HTMLElement | null): boolean {
+  const viewport = viewportOf(row);
+  if (viewport === null || row === null) return false;
+  // Each round and activity card is a direct child of the viewport.
+  let scope = row;
+  while (scope.parentElement && scope.parentElement !== viewport) scope = scope.parentElement;
+  return scope.getAnimations?.({ subtree: true }).some((animation) => {
+    const effect = animation.effect;
+    return (animation.pending || animation.playState === "running") && effect instanceof KeyframeEffect
+      && effect.target?.hasAttribute("data-disclosure-body") === true;
+  }) ?? false;
 }
 
 /** The scroll box this row is in, or `null` for a row rendered outside one. */
@@ -167,19 +178,8 @@ function offsetInViewport(row: HTMLElement | null): number | undefined {
   return row.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
 }
 
-/**
- * How long to hold the row, in milliseconds.
- *
- * Long enough to outlast the library's post-commit re-pin (one `MutationObserver` callback plus a
- * frame, measured at two to three frames), short enough that a reader who starts scrolling
- * immediately after clicking meets it for a fraction of a second — and the input listeners in `hold`
- * mean they do not meet it at all.
- *
- * **A clock, not a frame count**, which is the whole of the second review pass's first finding: the
- * layout effect re-runs per render, and counting frames in that closure let a streaming transcript
- * restart the budget indefinitely. Wall-clock time cannot be restarted by a re-render.
- */
-const HOLD_MS = 200;
+// Repeated body resizes can replace an animation. Bound the hold even if the scope never settles.
+const MAX_HOLD_MS = 500;
 
 /**
  * Put the row back where it was, and report whether that took any moving.

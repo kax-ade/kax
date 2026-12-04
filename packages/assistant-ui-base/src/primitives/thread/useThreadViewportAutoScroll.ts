@@ -10,6 +10,27 @@ import { useManagedRef } from "../../utils/hooks/useManagedRef";
 import { writableStore } from "../../context/ReadonlyStore";
 import { useThreadViewportStore } from "../../context/react/ThreadViewportContext";
 
+const viewportHolds = new WeakMap<Element, () => void>();
+
+function cancelViewportHold(viewport: Element): void {
+  const cancel = viewportHolds.get(viewport);
+  viewportHolds.delete(viewport);
+  cancel?.();
+}
+
+/** Suspend automatic bottom-follow while another interaction owns this viewport's position. */
+export function holdThreadViewportScroll(viewport: Element, cancel: () => void): () => void {
+  cancelViewportHold(viewport);
+  viewportHolds.set(viewport, cancel);
+  return () => {
+    if (viewportHolds.get(viewport) === cancel) viewportHolds.delete(viewport);
+  };
+}
+
+export function isThreadViewportScrollHeld(viewport: Element): boolean {
+  return viewportHolds.has(viewport);
+}
+
 // eslint-disable-next-line @typescript-eslint/no-namespace -- upstream public types merge with the component export
 export namespace useThreadViewportAutoScroll {
   export type Options = {
@@ -75,6 +96,7 @@ export const useThreadViewportAutoScroll = <TElement extends HTMLElement>({
     const div = divRef.current;
     if (!div) return;
 
+    cancelViewportHold(div);
     scrollingToBottomBehaviorRef.current = behavior;
     div.scrollTo({ top: div.scrollHeight, behavior });
   }, []);
@@ -121,7 +143,7 @@ export const useThreadViewportAutoScroll = <TElement extends HTMLElement>({
       div.scrollHeight <= div.clientHeight;
 
     const isInFlightDownwardScroll =
-      !newIsAtBottom && lastScrollTop.current < div.scrollTop;
+      !newIsAtBottom && lastScrollTop.current < div.scrollTop && !isThreadViewportScrollHeld(div);
     if (isInFlightDownwardScroll) {
       // no-op: a smooth scroll-to-bottom fires many midpoint scroll events
       // before landing, don't flicker isAtBottom or clear intent mid-animation
@@ -169,6 +191,11 @@ export const useThreadViewportAutoScroll = <TElement extends HTMLElement>({
     lastObservedScrollHeight.current = scrollHeight;
     lastObservedClientHeight.current = clientHeight;
 
+    if (isThreadViewportScrollHeld(div)) {
+      scrollingToBottomBehaviorRef.current = null;
+      handleScroll();
+      return;
+    }
     const scrollBehavior = scrollingToBottomBehaviorRef.current;
     if (scrollBehavior && hasActiveTopAnchor()) {
       // Let the top-anchor reserve own scrolling while a run starts to avoid a bottom-scroll race.

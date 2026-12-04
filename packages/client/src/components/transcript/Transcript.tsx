@@ -19,6 +19,7 @@ import {
   useAui,
   MessagePrimitive,
   ThreadPrimitive,
+  isThreadViewportScrollHeld,
   unstable_useThreadMessageIds,
   useExternalMessageConverter,
   useExternalStoreRuntime,
@@ -1515,7 +1516,8 @@ function WindowedMessages({
   useLayoutEffect(() => {
     if (!atBottom.current || anchor.current || revealInFlight.current) return;
     const viewport = getViewport();
-    if (viewport && !readerIsScrolling(viewport) && viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight) {
+    if (viewport && !isThreadViewportScrollHeld(viewport) && !readerIsScrolling(viewport)
+      && viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight) {
       viewport.scrollTop = viewport.scrollHeight;
     }
   });
@@ -1697,6 +1699,7 @@ function WindowedMessages({
     listenForReaderInput();
     const onScroll = () => {
       const fromEnd = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+      const held = isThreadViewportScrollHeld(viewport);
       /*
         Following the end, off it, and the reader did not do it: a clamp (see `readerIsScrolling`).
         Back to the end, still following. Off the *exact* end rather than past `AT_BOTTOM_PX`, so the
@@ -1707,11 +1710,11 @@ function WindowedMessages({
         clears `atBottom` before its scroll, an anchor is only restored for a reader already away
         from the end, and a rail dot's press is the reader's input on this viewport.
       */
-      if (atBottom.current && fromEnd > 1 && !readerIsScrolling(viewport)) {
+      if (atBottom.current && fromEnd > 1 && !held && !readerIsScrolling(viewport)) {
         viewport.scrollTop = viewport.scrollHeight;
         return;
       }
-      atBottom.current = fromEnd <= AT_BOTTOM_PX;
+      atBottom.current = fromEnd <= (held ? 1 : AT_BOTTOM_PX);
       if (!atBottom.current && laterLoading.current) {
         // A new page may cause assistant-ui to scroll to its end. Keep that programmatic move from
         // consuming every remaining page; the reader must leave the edge and reach it again.
@@ -1832,6 +1835,15 @@ function WindowedMessages({
     const viewport = marker.current?.closest<HTMLElement>(`[${VIEWPORT_ATTR}]`);
     if (!viewport || typeof ResizeObserver === "undefined") return undefined;
     const sizes = new ResizeObserver(() => {
+      if (isThreadViewportScrollHeld(viewport)) {
+        // Child animations can change the scroll range without waking assistant-ui's observers.
+        const atEnd = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1;
+        atBottom.current = atEnd;
+        if (viewportStore && viewportStore.getState().isAtBottom !== atEnd) {
+          (viewportStore as StoreApi<ThreadViewportState>).setState({ isAtBottom: atEnd });
+        }
+        return;
+      }
       // A pending anchor means more transcript has arrived or is arriving and its offset is about to
       // be restored; pinning to the end here would throw away the place that restore exists to keep.
       // One guard for both kinds of anchor rather than two rules to keep in step, and it is *this*
@@ -1889,7 +1901,7 @@ function WindowedMessages({
       rows?.disconnect();
       sizes.disconnect();
     };
-  }, [atBottom]);
+  }, [atBottom, viewportStore]);
 
   return (
     <>
