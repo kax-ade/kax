@@ -41,7 +41,7 @@
  * reappearing silently is worse than one the user can see.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   DaemonStatus,
   LocalDaemon,
@@ -166,6 +166,12 @@ export const AUTO_RESTART_WINDOW_MS = 10 * 60_000;
 /** The one-time notice an automatic restart leaves, until dismissed. */
 export type AutoRestartNotice = { readonly kind: "restarted"; readonly at: number } | { readonly kind: "gave-up" };
 
+function sameDaemonStatus(a: DaemonStatus | null, b: DaemonStatus | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonControls {
   const {
     daemon,
@@ -249,10 +255,15 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   const applyStatus = useCallback((next: DaemonStatus) => {
     // Every status passes through here — poll, action result and error alike — so the re-assertion
     // sits here rather than at the poll, and no path can forget it.
+    const previous = statusRef.current;
     const adopted = next;
     statusRef.current = adopted;
-    setStatus(adopted);
-    // A fresh state invalidates a tail loaded for the previous one.
+    // Skip re-rendering the app on every 10s poll when the daemon status payload is unchanged.
+    if (!sameDaemonStatus(previous, adopted)) {
+      setStatus(adopted);
+    }
+    // A fresh state invalidates a tail loaded for the previous one; `setLogLines(null)` is a
+    // React no-op when `logLines` is already `null`.
     if (adopted.state !== "failed") setLogLines(null);
     // A status is also how this hook learns a daemon started, stopped or was replaced, which is the
     // other half of what "pending" means.
@@ -535,8 +546,9 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
     })();
   }, [daemon]);
 
-  return {
-    available: daemon !== null,
+  const available = daemon !== null;
+  return useMemo(() => ({
+    available,
     status,
     paths,
     busy,
@@ -554,5 +566,24 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
     setMirror,
     autoRestart: autoRestartNotice,
     dismissAutoRestart,
-  };
+  }), [
+    available,
+    status,
+    paths,
+    busy,
+    actionError,
+    logLines,
+    mirror,
+    mirrorPending,
+    start,
+    stop,
+    restart,
+    addThisMachine,
+    refresh,
+    loadLogs,
+    revealLog,
+    setMirror,
+    autoRestartNotice,
+    dismissAutoRestart,
+  ]);
 }

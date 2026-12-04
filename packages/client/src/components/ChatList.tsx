@@ -141,7 +141,7 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
    * transcripts and the active marker -- belongs to this render. Shared by the pinned band and the
    * groups so a session cannot look different in the two places it appears.
    */
-  const row = (session: SessionSummary) => (
+  const row = useCallback((session: SessionSummary) => (
     <SessionRow
       key={session.sessionId}
       session={session}
@@ -151,7 +151,7 @@ function ChatListContent({ onOpenSession, heading = true, headingHost }: ChatLis
       mentions={pendingFor(mentions.get(session.sessionId), viewerUserId)}
       onOpenSession={onOpenSession}
     />
-  );
+  ), [transcripts, liveEventAt, now, highlight, mentions, viewerUserId, onOpenSession]);
 
   const shown = groups.reduce((total, group) => total + group.sessions.length, 0);
   /** Nothing project-like is listed: the empty-state sentence below tells the reader to press `+`. */

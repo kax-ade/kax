@@ -84,8 +84,10 @@ export const SNAPSHOT_MAX_BYTES = 384 * 1024;
  * character, and this repo ships a `zh-CN` catalog, so that is the ordinary case rather than a
  * pathological one.
  */
+const TEXT_ENCODER = new TextEncoder();
+
 function byteLength(body: string): number {
-  return new TextEncoder().encode(body).length;
+  return TEXT_ENCODER.encode(body).length;
 }
 
 /**
@@ -284,8 +286,10 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
   async function ownTranscripts(serverId: string): Promise<string[]> {
     const mine = `${TRANSCRIPT_PREFIX}/${digest(serverId)}-`;
     try {
-      const listed = await config.list(TRANSCRIPT_PREFIX);
-      return listed.map(({ name }) => name).filter((name) => name.startsWith(mine));
+      const names = config.listNames
+        ? await config.listNames(TRANSCRIPT_PREFIX)
+        : (await config.list(TRANSCRIPT_PREFIX)).map(({ name }) => name);
+      return names.filter((name) => name.startsWith(mine));
     } catch {
       return [];
     }
@@ -383,9 +387,12 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
     async pruneOldest(serverId, max) {
       if (!config.external) return;
       const mine = `${TRANSCRIPT_PREFIX}/${digest(serverId)}-`;
-      let listed: { name: string; contents: string }[];
+      let listed: { name: string; head: string }[];
       try {
-        listed = (await config.list(TRANSCRIPT_PREFIX)).filter(({ name }) => name.startsWith(mine));
+        const heads = config.listHeads
+          ? await config.listHeads(TRANSCRIPT_PREFIX, 64)
+          : (await config.list(TRANSCRIPT_PREFIX)).map(({ name, contents }) => ({ name, head: contents.slice(0, 64) }));
+        listed = heads.filter(({ name }) => name.startsWith(mine));
       } catch {
         return;
       }
@@ -395,8 +402,8 @@ export function createRelaySnapshotStore(config: ConfigStore): RelaySnapshotStor
         the front of the document rather than by parsing up to 384 KiB of events per document. One
         whose stamp is not where it should be is the first to go.
       */
-      const takenAt = ({ contents }: { contents: string }): number => {
-        const match = /^\{"version":\d+,"takenAt":(\d+)/.exec(contents.slice(0, 64));
+      const takenAt = ({ head }: { head: string }): number => {
+        const match = /^\{"version":\d+,"takenAt":(\d+)/.exec(head);
         return match === null ? 0 : Number(match[1]);
       };
       const oldestFirst = listed.map((doc) => ({ name: doc.name, at: takenAt(doc) })).sort((a, b) => a.at - b.at);

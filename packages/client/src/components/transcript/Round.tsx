@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { LoaderCircle } from "lucide-react";
 
 import type { TFunction } from "i18next";
@@ -90,7 +90,7 @@ export function useRoundState(): RoundState {
  * A **headless** round gets no header at all: there is no prompt, so there is nothing this is a round
  * of. See `Round.collapsible`.
  */
-export function RoundBlock({
+export const RoundBlock = memo(function RoundBlock({
   round: renderedRound,
   sessionId,
   running,
@@ -129,22 +129,24 @@ export function RoundBlock({
 }) {
   const history = useContext(RoundHistoryContext);
   const summary = history?.summaries.get(renderedRound.key);
-  const round = summary === undefined ? renderedRound : {
+  const round = useMemo(() => (summary === undefined ? renderedRound : {
     ...renderedRound, key: summary.id, toolCalls: summary.toolCalls,
     startedAt: summary.startedAt, endedAt: summary.endedAt,
     durationMs: summary.durationMs ?? renderedRound.durationMs,
     outcome: summary.outcome ?? renderedRound.outcome,
     collapsible: true, hasIntermediate: true,
-  };
+  }), [renderedRound, summary]);
   running = running && summary?.complete !== true;
   settled = settled || summary?.complete === true;
   const tr = useT();
   const locale = useLocale();
   const completion = running ? undefined : outcomeWord(tr, locale, round, running, settled);
-  const details = <>
-    <span>{tr("session.round.toolCalls", { count: round.toolCalls })}</span>
-    {completion === undefined ? null : <><span aria-hidden>·</span><span data-round-outcome className={brokenOutcome(round, running, settled)}>{completion}</span></>}
-  </>;
+  const details = useMemo(() => (
+    <>
+      <span>{tr("session.round.toolCalls", { count: round.toolCalls })}</span>
+      {completion === undefined ? null : <><span aria-hidden>·</span><span data-round-outcome className={brokenOutcome(round, running, settled)}>{completion}</span></>}
+    </>
+  ), [tr, round, running, settled, completion]);
   const slot = roundSlot(sessionId, round.key);
   // The default the reader's choice overrides: watch the work while it happens, fold it once it is
   // over. This is requirement 5(a)/5(b), expressed as one boolean.
@@ -160,6 +162,21 @@ export function RoundBlock({
   useAutoCollapseOnEnd(running, reset);
   // The same rule the header's colour uses, so the test handle and the row agree about one word.
   const broken = roundBroke(round, running, settled);
+
+  const lastMessageId = round.messageIds[round.messageIds.length - 1];
+  const roundExpanded = round.collapsible ? expanded : true;
+  const vendor = identity?.vendor;
+  const roundContextValue = useMemo(() => ({
+    // A headless round never folds, so its messages must not read a fold state at all.
+    expanded: roundExpanded,
+    running,
+    settled,
+    vendor,
+    tailMessageId: round.tailMessageId,
+    closingMessageId: round.closingMessageId,
+    lastMessageId,
+    details,
+  }), [roundExpanded, running, settled, vendor, round.tailMessageId, round.closingMessageId, lastMessageId, details]);
 
   return (
     <div
@@ -184,19 +201,7 @@ export function RoundBlock({
           identity={identity}
         />
       ) : null}
-      <RoundContext.Provider
-        value={{
-          // A headless round never folds, so its messages must not read a fold state at all.
-          expanded: round.collapsible ? expanded : true,
-          running,
-          settled,
-          vendor: identity?.vendor,
-          tailMessageId: round.tailMessageId,
-          closingMessageId: round.closingMessageId,
-          lastMessageId: round.messageIds[round.messageIds.length - 1],
-          details,
-        }}
-      >
+      <RoundContext.Provider value={roundContextValue}>
         {summary?.truncated && !history?.loaded.has(round.key) ? <p className="py-1 text-xs text-muted-foreground">{tr("session.round.previewShortened")}</p> : null}
         {expanded && history?.cached !== true && summaryId !== undefined && !loaded && !error ? (
           <p role="status" className="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">
@@ -219,7 +224,7 @@ export function RoundBlock({
       ) : null}
     </div>
   );
-}
+});
 
 /**
  * Fold a round's work away the moment the round stops running, discarding the choice the reader made

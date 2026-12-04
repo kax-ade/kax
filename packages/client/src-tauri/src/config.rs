@@ -40,6 +40,11 @@
 //! which is the difference between a document the GUI can recover from and one that wedges boot.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Serializes config writes and deletes across async blocking-pool invocations so two concurrent
+/// writes to the same document cannot race on `<name>.json.tmp`.
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// The subdirectory documents live in, so the GUI's files are visibly the GUI's and cannot collide
 /// with `accounts/`, `bindings/`, `user.json` or the daemon's own state beside them.
@@ -215,6 +220,7 @@ pub fn write(state_dir: &Path, name: &str, body: &str) -> Result<(), String> {
     serde_json::from_str::<serde_json::Value>(body)
         .map_err(|err| format!("{name} is not JSON: {err}"))?;
 
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let parent = path
         .parent()
         .ok_or_else(|| format!("{name} has no parent directory"))?;
@@ -294,6 +300,110 @@ pub fn list(state_dir: &Path, prefix: &str) -> Result<Vec<(String, String)>, Str
     Ok(out)
 }
 
+/// Every valid document name directly under `prefix`, without opening any file bodies.
+///
+/// Used by cache pruning/clearing paths that only need to enumerate filenames under a prefix
+/// (such as `relaytx/*`) without reading megabytes of document bodies over IPC.
+pub fn list_names(state_dir: &Path, prefix: &str) -> Result<Vec<String>, String> {
+    check_segment(prefix)?;
+    let dir = state_dir.join(DIR).join(prefix);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(format!("could not read {}: {err}", dir.display())),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("could not read {}: {err}", dir.display()))?;
+        if !entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        let Some(stem) = file_name.strip_suffix(".json") else {
+            continue;
+        };
+        if check_segment(stem).is_err() {
+            continue;
+        }
+        out.push(format!("{prefix}/{stem}"));
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Every valid document directly under `prefix`, returning at most `max_bytes` of each file's head.
+///
+/// Used by `pruneOldest` to read leading metadata fields (e.g. `takenAt` in the first 64 bytes)
+/// without loading up to 384 KiB × N full transcript caches into memory and across IPC.
+pub fn list_heads(
+    state_dir: &Path,
+    prefix: &str,
+    max_bytes: usize,
+) -> Result<Vec<(String, String)>, String> {
+    check_segment(prefix)?;
+    let limit = max_bytes.min(MAX_BYTES);
+    let dir = state_dir.join(DIR).join(prefix);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(format!("could not read {}: {err}", dir.display())),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| format!("could not read {}: {err}", dir.display()))?;
+        if !entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        let Some(stem) = file_name.strip_suffix(".json") else {
+            continue;
+        };
+        if check_segment(stem).is_err() {
+            continue;
+        }
+        if let Some(head) = read_head(&entry.path(), limit)? {
+            out.push((format!("{prefix}/{stem}"), head));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
+fn read_head(path: &Path, max_bytes: usize) -> Result<Option<String>, String> {
+    use std::io::Read as _;
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("could not read {}: {err}", path.display())),
+    };
+    let mut buf = Vec::with_capacity(max_bytes.min(4096));
+    if let Err(err) = file.by_ref().take(max_bytes as u64).read_to_end(&mut buf) {
+        return Err(format!("could not read {}: {err}", path.display()));
+    }
+    // Only trim an incomplete trailing UTF-8 sequence split by `max_bytes`; reject interior
+    // invalid UTF-8 bytes just like `read_to_string`.
+    match std::str::from_utf8(&buf) {
+        Ok(valid) => Ok(Some(valid.to_owned())),
+        Err(err) if err.error_len().is_none() => {
+            let valid_up_to = err.valid_up_to();
+            Ok(Some(
+                std::str::from_utf8(&buf[..valid_up_to])
+                    .unwrap_or("")
+                    .to_owned(),
+            ))
+        }
+        Err(err) => Err(format!("could not read {}: {err}", path.display())),
+    }
+}
+
 /// Copy user themes out of the pre-unification `$APPCONFIG/themes` into `gui/themes`, once.
 ///
 /// Themes were the one config the webview wrote **outside** `~/.cadre`, through `tauri-plugin-fs`.
@@ -364,6 +474,7 @@ pub fn import_legacy_themes(state_dir: &Path, legacy_dir: &Path) -> Result<usize
 /// Refuses a bad name, and propagates a delete failure.
 pub fn remove(state_dir: &Path, name: &str) -> Result<(), String> {
     let path = resolve(state_dir, name)?;
+    let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -404,7 +515,9 @@ fn write_private(path: &Path, body: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{import_legacy_themes, list, read, remove, resolve, write, MAX_BYTES};
+    use super::{
+        import_legacy_themes, list, list_heads, list_names, read, remove, resolve, write, MAX_BYTES,
+    };
     use std::path::{Path, PathBuf};
 
     /// A scratch directory that removes itself, so a failing assertion cannot leave state behind for
@@ -744,5 +857,40 @@ mod tests {
     fn remove_refuses_a_name_that_could_escape() {
         let scratch = Scratch::new("remove-escape");
         assert!(remove(scratch.path(), "../../user").is_err());
+    }
+
+    #[test]
+    fn list_names_and_list_heads_respect_grammar_and_truncate_utf8_cleanly() {
+        let scratch = Scratch::new("list-heads");
+        write(
+            scratch.path(),
+            "relaytx/b-item",
+            r#"{"version":1,"takenAt":200,"body":"éééééééé"}"#,
+        )
+        .expect("written");
+        write(
+            scratch.path(),
+            "relaytx/a-item",
+            r#"{"version":1,"takenAt":100,"body":"short"}"#,
+        )
+        .expect("written");
+        let dir = scratch.path().join("gui").join("relaytx");
+        std::fs::write(dir.join(".hidden.json"), "{}").expect("hidden");
+        std::fs::write(dir.join("temp.json.tmp"), "{}").expect("temp");
+
+        let names = list_names(scratch.path(), "relaytx").expect("names");
+        assert_eq!(names, vec!["relaytx/a-item", "relaytx/b-item"]);
+
+        // 36 bytes cuts right through the first 2-byte 'é' (at bytes 35..37) in b-item; must
+        // truncate cleanly back to byte 35 without error.
+        let heads = list_heads(scratch.path(), "relaytx", 36).expect("heads");
+        assert_eq!(heads.len(), 2);
+        assert_eq!(heads[0].0, "relaytx/a-item");
+        assert_eq!(heads[0].1, r#"{"version":1,"takenAt":100,"body":"s"#);
+        assert_eq!(heads[1].0, "relaytx/b-item");
+        assert_eq!(heads[1].1, r#"{"version":1,"takenAt":200,"body":""#);
+
+        assert!(list_names(scratch.path(), "../gui").is_err());
+        assert!(list_heads(scratch.path(), "../gui", 64).is_err());
     }
 }

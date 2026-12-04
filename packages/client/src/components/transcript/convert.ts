@@ -1270,18 +1270,73 @@ function automaticallyApproved(events: readonly SessionEventMsg[]): ReadonlySet<
 /** What {@link roundEndStamps} knows about a round, keyed on the prompt's event index. */
 type RoundClose = { endedAt: string; outcome: CadreRoundOutcome | undefined; durationMs: number | undefined };
 
+const EMPTY_NUMBER_SET: ReadonlySet<number> = new Set();
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const EMPTY_STRING_MAP: ReadonlyMap<number, string> = new Map();
+const EMPTY_NUMBER_MAP: ReadonlyMap<number, number> = new Map();
+const EMPTY_WAITS = { hidden: EMPTY_NUMBER_SET, outputs: EMPTY_STRING_MAP, settledAt: EMPTY_NUMBER_MAP };
+const EMPTY_NATIVE_COMMANDS = {
+  byCall: new Map<number, CodexCommand[]>(),
+  independent: new Map<number, CodexCommand>(),
+  hidden: EMPTY_NUMBER_SET,
+  coveredByCall: new Map<number, number[]>(),
+};
+const EMPTY_PROCESSES = {
+  hidden: EMPTY_NUMBER_SET,
+  results: new Map<number, { result: unknown; isError: boolean }>(),
+};
+
 export function eventsToMessages(
   allEvents: readonly SessionEventMsg[],
   sessionId: string,
   minLevel: LogLevel = DEFAULT_LOG_LEVEL,
 ): ConverterMessage[] {
-  // A subagent's events are its own, not rows of this transcript (#1033). Dropped before every
-  // pass, so tool pairing and orphan detection see the same set the rows are built from.
-  const events = allEvents.filter((event) => !isSubagentEvent(event));
-  const waits = foldCodexCellWaits(events);
-  const nativeCommands = linkCodexCommands(events, waits);
-  const processes = planCodexProcessRows(events, waits.outputs);
-  const automatic = automaticallyApproved(events);
+  // Single pre-scan: filter subagent events (reusing `allEvents` directly when none are present)
+  // and detect whether any Codex/approval/plan pre-passes have matching inputs.
+  let filtered: SessionEventMsg[] | undefined;
+  let hasExecTool = false;
+  let hasCodexCommandStatus = false;
+  let hasCodexProcessTool = false;
+  let hasApprovalResolved = false;
+  let hasPlan = false;
+  let hasHiddenTool = false;
+  for (let i = 0; i < allEvents.length; i += 1) {
+    const event = allEvents[i]!;
+    if (isSubagentEvent(event)) {
+      if (filtered === undefined) filtered = allEvents.slice(0, i);
+      continue;
+    }
+    if (filtered !== undefined) filtered.push(event);
+    const kind = event.event.kind;
+    if (kind === "tool_call") {
+      const name = dataOf(event).name;
+      if (typeof name === "string") {
+        if (name === "exec" || name === "functions.exec") {
+          hasExecTool = true;
+          hasCodexProcessTool = true;
+        } else if (
+          name === "exec_command"
+          || name === "functions.exec_command"
+          || name === "write_stdin"
+          || name === "functions.write_stdin"
+        ) {
+          hasCodexProcessTool = true;
+        }
+        if (HIDDEN_TOOLS.has(name)) hasHiddenTool = true;
+      }
+    } else if (kind === "status") {
+      if (dataOf(event).phase === "codex_command_completed") hasCodexCommandStatus = true;
+    } else if (kind === "approval_resolved") {
+      hasApprovalResolved = true;
+    } else if (kind === "plan") {
+      hasPlan = true;
+    }
+  }
+  const events: readonly SessionEventMsg[] = filtered ?? allEvents;
+  const waits = hasExecTool ? foldCodexCellWaits(events) : EMPTY_WAITS;
+  const nativeCommands = hasExecTool || hasCodexCommandStatus ? linkCodexCommands(events, waits) : EMPTY_NATIVE_COMMANDS;
+  const processes = hasCodexProcessTool ? planCodexProcessRows(events, waits.outputs) : EMPTY_PROCESSES;
+  const automatic = hasApprovalResolved ? automaticallyApproved(events) : EMPTY_STRING_SET;
   const out: ConverterMessage[] = [];
   const usedIds = new Set<string>();
   const usedToolCallIds = new Set<string>();
@@ -1290,11 +1345,13 @@ export function eventsToMessages(
   // its call (out-of-order seq) still pairs instead of being reported as an orphan.
   const recordByIndex = new Map<number, CallRecord>();
   const callsByWireId = new Map<string, CallRecord[]>();
-  const promoted = promotedTodoWrites(events);
-  const execCells = drawnExecCells(events, waits.outputs);
-  const unwrappedCommands = new Map([...nativeCommands.byCall]
-    .filter(([index]) => execCells.has(index))
-    .flatMap(([, commands]) => commands.map((command) => [command.id, command] as const)));
+  const promoted = hasPlan && hasHiddenTool ? promotedTodoWrites(events) : EMPTY_NUMBER_SET;
+  const execCells = hasExecTool ? drawnExecCells(events, waits.outputs) : EMPTY_NUMBER_SET;
+  const unwrappedCommands = nativeCommands.byCall.size > 0 && execCells.size > 0
+    ? new Map([...nativeCommands.byCall]
+      .filter(([index]) => execCells.has(index))
+      .flatMap(([, commands]) => commands.map((command) => [command.id, command] as const)))
+    : new Map<string, CodexCommand>();
   events.forEach((event, index) => {
     if (event.event.kind !== "tool_call") return;
     const data = dataOf(event);
@@ -1347,11 +1404,25 @@ export function eventsToMessages(
    */
   const takeCall = (wireId: string | undefined): CallRecord | undefined => {
     if (wireId === undefined) return undefined;
-    const candidates = callsByWireId.get(wireId)?.filter((c) => !c.consumed) ?? [];
-    const record =
-      candidates.find((c) => c.part && c.runId === runId) ??
-      candidates.find((c) => c.part) ??
-      candidates.find((c) => !c.part);
+    const list = callsByWireId.get(wireId);
+    if (list === undefined) return undefined;
+    let sameRun: CallRecord | undefined;
+    let earlierPart: CallRecord | undefined;
+    let ahead: CallRecord | undefined;
+    for (let i = 0; i < list.length; i += 1) {
+      const c = list[i]!;
+      if (c.consumed) continue;
+      if (c.part) {
+        if (c.runId === runId) {
+          sameRun = c;
+          break;
+        }
+        if (earlierPart === undefined) earlierPart = c;
+      } else if (ahead === undefined) {
+        ahead = c;
+      }
+    }
+    const record = sameRun ?? earlierPart ?? ahead;
     if (record) record.consumed = true;
     return record;
   };
@@ -2131,6 +2202,38 @@ function isPlainObject(value: object): boolean {
  * One memo per mounted transcript: it holds the previous result, so sharing one across two
  * transcripts would make each invalidate the other's cache.
  */
+function isPureTailAppendable(event: SessionEventMsg): boolean {
+  if (isSubagentEvent(event)) return false;
+  const kind = event.event.kind;
+  if (kind === "assistant_text" || kind === "agent_thought_chunk") return true;
+  if (kind === "status") {
+    const d = dataOf(event);
+    return (
+      d.structured === undefined
+      && (d.phase === THINKING_PHASE || d.phase === THINKING_HEARTBEAT_PHASE || d.phase === "responding")
+    );
+  }
+  return false;
+}
+
+function findLastOpenUserIndex(
+  messages: readonly ConverterMessage[],
+  events: readonly SessionEventMsg[],
+): number {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]!;
+    if (msg.role === "user") {
+      const custom = (msg as ThreadMessageLike).metadata?.custom as Record<string, unknown> | undefined;
+      const round = custom?.["round"] as CadreRoundSpan | undefined;
+      if (round !== undefined) {
+        const promptEvent = events[round.promptIndex];
+        if (promptEvent !== undefined && promptEvent.seq !== OUT_OF_BAND_SEQ) return i;
+      }
+    }
+  }
+  return -1;
+}
+
 export function createMessageMemo(): (
   events: readonly SessionEventMsg[],
   sessionId: string,
@@ -2140,6 +2243,8 @@ export function createMessageMemo(): (
   let lastSessionId: string | undefined;
   let lastMinLevel: LogLevel | undefined;
   let lastResult: ConverterMessage[] = [];
+  let lastMaxSeq = Number.NEGATIVE_INFINITY;
+  let lastOpenUserIdx = -1;
 
   return (events, sessionId, minLevel = DEFAULT_LOG_LEVEL) => {
     // `minLevel` is part of the key, not just of the conversion: a reader who lowers the level is
@@ -2148,6 +2253,73 @@ export function createMessageMemo(): (
     if (lastEvents === events && lastSessionId === sessionId && lastMinLevel === minLevel) {
       return lastResult;
     }
+
+    // Incremental fast path for streaming tail appends (`assistant_text`, `agent_thought_chunk`,
+    // and live silent thinking/responding `status` frames) with strictly advancing `seq`.
+    // Preserves bit-for-bit structural equivalence with `eventsToMessages`, including updating
+    // the open round's `endedAt` timestamp on the last user prompt.
+    if (
+      lastEvents !== undefined
+      && lastSessionId === sessionId
+      && lastMinLevel === minLevel
+      && events.length > lastEvents.length
+    ) {
+      let canAppend = true;
+      let runningMaxSeq = lastMaxSeq;
+      for (let i = lastEvents.length; i < events.length; i += 1) {
+        const e = events[i]!;
+        if (!isPureTailAppendable(e) || e.seq === OUT_OF_BAND_SEQ || !(e.seq > runningMaxSeq)) {
+          canAppend = false;
+          break;
+        }
+        runningMaxSeq = e.seq;
+      }
+      if (canAppend) {
+        for (let i = 0; i < lastEvents.length; i += 1) {
+          if (events[i] !== lastEvents[i]) {
+            canAppend = false;
+            break;
+          }
+        }
+      }
+      if (canAppend) {
+        const next = lastResult.slice();
+        const latestTs = events[events.length - 1]!.ts;
+        if (lastOpenUserIdx >= 0 && lastOpenUserIdx < next.length) {
+          const userMsg = next[lastOpenUserIdx] as ThreadMessageLike;
+          const custom = userMsg.metadata?.custom as Record<string, unknown> | undefined;
+          const round = custom?.["round"] as CadreRoundSpan | undefined;
+          if (round !== undefined && round.endedAt !== latestTs) {
+            next[lastOpenUserIdx] = {
+              ...userMsg,
+              metadata: {
+                ...userMsg.metadata,
+                custom: {
+                  ...custom,
+                  round: { ...round, endedAt: latestTs },
+                },
+              },
+            };
+          }
+        }
+        for (let i = lastEvents.length; i < events.length; i += 1) {
+          const e = events[i]!;
+          if (e.event.kind === "assistant_text") {
+            const d = dataOf(e);
+            next.push(
+              assistantMessage(`${sessionId}:${e.seq}:0`, [
+                { type: "text", text: str(d.text), providerMetadata: { cadre: { sourceSeq: e.seq } } },
+              ]),
+            );
+          }
+        }
+        lastEvents = events;
+        lastMaxSeq = runningMaxSeq;
+        lastResult = next;
+        return next;
+      }
+    }
+
     const next = eventsToMessages(events, sessionId, minLevel);
     // A different session is a different id namespace; nothing from the previous one can match,
     // and reusing across it would be wrong rather than merely wasteful.
@@ -2158,10 +2330,20 @@ export function createMessageMemo(): (
         if (equivalent(previous, next[i])) next[i] = previous;
       }
     }
+    let maxSeq = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < events.length; i += 1) {
+      const s = events[i]!.seq;
+      if (s > maxSeq) maxSeq = s;
+    }
     lastEvents = events;
     lastSessionId = sessionId;
     lastMinLevel = minLevel;
     lastResult = next;
+    lastMaxSeq = maxSeq;
+    // `events` filtered of subagent events matches `round.promptIndex`; when any subagent event
+    // exists, compute the open user index against the filtered sequence to stay exact.
+    const nonSubagent = events.some((e) => isSubagentEvent(e)) ? events.filter((e) => !isSubagentEvent(e)) : events;
+    lastOpenUserIdx = findLastOpenUserIndex(next, nonSubagent);
     return next;
   };
 }
