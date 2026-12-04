@@ -1815,7 +1815,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "cadre-adapters-computer-use-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            crate::timestamps::now_nanos()
         ));
         let store = crate::computer_use::test_store_with_driver(&dir);
         let recording = Arc::new(RecordingAdapter::default());

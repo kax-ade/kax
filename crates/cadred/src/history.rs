@@ -986,13 +986,14 @@ fn recover_attributions(
 /// own format (`cadre_adapter::history`'s `iso_of`). Read on both sides of the read, so a file that
 /// grew meanwhile yields both instants.
 fn mtime_stamp(path: &std::path::Path) -> Option<String> {
+    use cadre_daemon_support::timestamps::{format_utc_millis, from_epoch_millis};
+
     let modified = std::fs::metadata(path).ok()?.modified().ok()?;
     let ms = modified
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
         .and_then(|since| i64::try_from(since.as_millis()).ok())?;
-    chrono::DateTime::from_timestamp_millis(ms)
-        .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+    from_epoch_millis(ms).map(format_utc_millis)
 }
 
 fn into_result(cmd: &SessionHistoryCmd, window: &HistoryWindow) -> SessionHistoryResult {
@@ -3562,6 +3563,7 @@ mod tests {
     /// left as the transcript has it rather than handed to whichever row was sent nearest the mtime.
     #[tokio::test]
     async fn an_undated_turn_is_not_dated_by_the_files_mtime() {
+        use cadre_daemon_support::timestamps::{format_utc_millis, from_epoch_millis, parse_ms};
         use cadre_daemon_support::turn_attribution::{text_hash, TurnAttributionRecord};
         let dir = tempdir("attribution-undated");
         let path = dir.join("session.jsonl");
@@ -3571,12 +3573,8 @@ mod tests {
         });
         std::fs::write(&path, format!("{line}\n")).expect("fixture");
         let mtime = mtime_stamp(&path).expect("an mtime");
-        let ms = chrono::DateTime::parse_from_rfc3339(&mtime)
-            .unwrap()
-            .timestamp_millis();
-        let earlier = chrono::DateTime::from_timestamp_millis(ms - 9 * 60 * 1000)
-            .unwrap()
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let ms = parse_ms(&mtime).expect("mtime is a timestamp");
+        let earlier = format_utc_millis(from_epoch_millis(ms - 9 * 60 * 1000).unwrap());
         let row = |sent_at: &str, attribution: serde_json::Value| TurnAttributionRecord {
             vendor: "claude".into(),
             native_session_id: "s-mirrored".into(),

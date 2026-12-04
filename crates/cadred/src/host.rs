@@ -266,9 +266,7 @@ impl DaemonHost {
             shells: None,
             info,
             request_shutdown,
-            now: Arc::new(|| {
-                chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-            }),
+            now: Arc::new(crate::timestamps::now_utc_millis),
             default_binding: DefaultBinding::unset(),
             attribution: None,
             models: None,
