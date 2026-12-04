@@ -256,9 +256,8 @@ const LOG_PART = strippedName(DATA_PART.log);
  *
  * `info` is *not* included, so a rebind still folds away with the work around it. Markdown session
  * and compaction summaries stay visible, as do the permission rows below. A
- * permission request and its resolution are the exception among `info` rows and are handled by kind
- * below: a request is by definition the one thing waiting on the reader, and a request kept without
- * its outcome would read as still outstanding for the rest of the session.
+ * permission request and its resolution are handled by kind below, along with steers the agent
+ * has read. Those steers acknowledge a human message at the point it reached the agent.
  */
 const FOLD_SURVIVING_LEVELS: ReadonlySet<string> = new Set(["error", "warn"]);
 
@@ -267,6 +266,7 @@ const FOLD_SURVIVING_KINDS: ReadonlySet<string> = new Set([
   "permission_request",
   "approval_resolved",
   "permission_withdrawn",
+  "user_message",
 ]);
 
 /**

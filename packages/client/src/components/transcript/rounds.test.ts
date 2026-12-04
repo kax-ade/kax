@@ -22,7 +22,7 @@ const data = (type: string, payload: unknown = {}) => ({ type, data: payload });
  * One machinery row, which is what the eight former aside part types became.
  *
  * `level` and `kind` are the two fields this module reads: a round fails on `level === "error"`, and
- * survival past a fold is decided by the level plus the three permission kinds. Defaulted to a
+ * survival past a fold is decided by the level and kind. Defaulted to a
  * middling `info` with no kind, so a case that cares about neither says neither.
  */
 const log = (level = "info", kind = "status") => data(DATA_PART.log, { level, kind, lines: [] });
@@ -417,6 +417,17 @@ describe("planAgentRun", () => {
     expect(planAgentRun([data(DATA_PART.timeDivider, { at: "2026-08-31T10:00:00.000Z" })], false)).toEqual([
       { kind: "part", index: 0, visibility: "always" },
     ]);
+  });
+
+  it("keeps a read steer in order without displacing the active tool group", () => {
+    const steer = { type: "data", name: "cadre-log", data: { level: "info", kind: "user_message" } };
+    const work = [tool("Bash"), steer, tool("Read")];
+    expect(planAgentRun(work, false)).toEqual([
+      { kind: "tool-run", indices: [0], tools: ["Bash"] },
+      { kind: "part", index: 1, visibility: "always" },
+      { kind: "tool-run", indices: [2], tools: ["Read"] },
+    ]);
+    expect(splitRounds([user("u", "check"), agent("work", work), agent("steer", [steer])])[0]?.closingMessageId).toBe("work");
   });
 
   it("treats plans and ordinary log rows as work to be folded away", () => {
