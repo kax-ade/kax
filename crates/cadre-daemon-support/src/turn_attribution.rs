@@ -152,9 +152,8 @@ pub fn text_hash(text: &str) -> String {
 }
 
 fn parse_ms(stamp: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(stamp)
-        .ok()
-        .map(|dt| dt.timestamp_millis())
+    let (seconds, nanos) = crate::timestamps::parse_rfc3339(stamp)?;
+    Some(seconds * 1_000 + i64::from(nanos / 1_000_000))
 }
 
 /// Read and write remembered attributions. One row in per delivered turn, every row out at boot.
@@ -429,6 +428,21 @@ mod tests {
     use serde_json::json;
 
     const T: &str = "2026-10-24T10:00:00.000Z";
+
+    #[test]
+    fn persisted_timestamps_keep_their_epoch_milliseconds() {
+        for (stamp, expected) in [
+            ("1969-12-31T23:59:59.999999999Z", Some(-1)),
+            ("1970-01-01t00:00:00z", Some(0)),
+            ("1970-01-01 00:00:00.123456789123Z", Some(123)),
+            ("1970-01-01T00:00:00\u{2212}00:01", Some(60_000)),
+            ("2016-12-31T23:59:60.987Z", Some(1_483_228_800_987)),
+            ("1970-01-01x00:00:00Z", None),
+            ("1970-01-01T00:00:00+00:60", None),
+        ] {
+            assert_eq!(parse_ms(stamp), expected, "{stamp}");
+        }
+    }
 
     fn row(text: &str, sent: &str, sent_at: &str, attribution: &Value) -> TurnAttributionRecord {
         TurnAttributionRecord {
