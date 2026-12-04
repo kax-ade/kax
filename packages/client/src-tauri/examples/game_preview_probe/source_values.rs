@@ -74,7 +74,7 @@ pub async fn verify(app: &tauri::AppHandle, run: &str, output: &str) -> Result<(
     {
         return Err("source save reloaded or lost running values".into());
     }
-    let shot = game_preview::game_preview_capture(app.clone(), run.into()).await?;
+    let shot = game_preview::game_preview_capture(app.clone(), run.into(), None).await?;
     let png = base64::engine::general_purpose::STANDARD
         .decode(shot["base64"].as_str().ok_or("source PNG")?)
         .map_err(|_| "source PNG encoding")?;

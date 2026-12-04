@@ -1,4 +1,4 @@
-import { registerGamePreviewEvidenceBridge } from "./gamePreviewEvidenceBridge.js";
+import { registerGamePreviewEvidenceBridge, type GameEvidenceOptions } from "./gamePreviewEvidenceBridge.js";
 import { registerGamePhoneBridge, type GamePhoneOptions } from "./gamePhoneBridge.js";
 import type { EvidenceScope } from "../evidence/schema.js";
 import type { EvidenceDraft } from "../evidence/controller.js";
@@ -12,7 +12,7 @@ type Options = GamePreviewBuildOptions & {
   phone?: Omit<GamePhoneOptions,"supported">;
   evidenceScope?(identity: PluginMachineBridgeIdentity): EvidenceScope | undefined;
   prepareEvidence?(identity: PluginMachineBridgeIdentity, draft: EvidenceDraft, current: () => boolean): Promise<unknown>;
-  observe?(runId: string): Promise<unknown>; capture?(runId: string): Promise<unknown>;
+  observe?(runId: string): Promise<unknown>; capture?: GameEvidenceOptions["capture"];
   telemetry?(runId: string): Promise<unknown>;
   controls?(runId: string): Promise<unknown>; control?(runId: string, command: Record<string, unknown>): Promise<unknown>;
   sourcePrepare?(runId: string): Promise<unknown>; sourceSave?(runId: string, token: string): Promise<unknown>;
@@ -121,13 +121,17 @@ function validateControl(command: unknown): asserts command is Record<string, un
 /** The frame receives public status only; native address and attachment are host-owned. */
 export function registerGamePreviewBridge(options: Options): () => void {
   const native = options.native ?? gamePreviewNative;
+  const capture: GameEvidenceOptions["capture"] = options.capture ?? (async (runId, allowHidden) => {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke("game_preview_capture", { runId, allowHidden });
+  });
   const supported = (identity: PluginMachineBridgeIdentity) => native.supported() && options.isLocal(identity);
   const disposers: (() => void)[] = [];
   disposers.push(registerGamePreviewBuildBridge(options));
   if (options.phone) disposers.push(registerGamePhoneBridge({...options.phone,supported}));
   if (options.evidenceScope) disposers.push(registerGamePreviewEvidenceBridge({
     scopeFor: identity => supported(identity) ? options.evidenceScope!(identity) : undefined, native,
-    capture: options.capture ?? (async runId => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_capture", { runId }); }),
+    capture,
     ...(options.prepareEvidence ? { prepare: options.prepareEvidence } : {}),
   }));
   const pacing = new Map<GamePreviewFrame, string>();
@@ -248,7 +252,6 @@ export function registerGamePreviewBridge(options: Options): () => void {
             answer = await telemetry(runId);
             if (!validTelemetry(answer, runId)) throw new Error("Invalid game preview telemetry");
           } else if (method === "game.capture") {
-            const capture = options.capture ?? (async (id: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_capture", { runId: id }); });
             answer = await capture(runId);
           } else if (method === "game.controls") {
             const controls = options.controls ?? (async (id: string) => { const { invoke } = await import("@tauri-apps/api/core"); return invoke("game_preview_controls", { runId: id }); });

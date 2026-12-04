@@ -43,8 +43,11 @@ mod unavailable {
         Ok(())
     }
     #[tauri::command]
-    pub async fn game_preview_capture(run_id: String) -> Result<Value, String> {
-        let _ = run_id;
+    pub async fn game_preview_capture(
+        run_id: String,
+        allow_hidden: Option<bool>,
+    ) -> Result<Value, String> {
+        let _ = (run_id, allow_hidden);
         Err("Native game preview is unavailable".into())
     }
     #[tauri::command]
