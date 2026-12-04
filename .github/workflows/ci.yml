@@ -442,7 +442,12 @@ jobs:
         timeout-minutes: 30
         env:
           CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay
-        run: cargo test --workspace --locked --no-fail-fast
+        run: |
+          # Limit contention between subprocess fixtures on shared macOS runners.
+          test_threads=$(sysctl -n hw.logicalcpu)
+          if [ "$test_threads" -gt 4 ]; then test_threads=4; fi
+          echo "macOS libtest threads: $test_threads"
+          RUST_TEST_THREADS="$test_threads" cargo test --workspace --locked --no-fail-fast
 
       - name: Clippy
         if: ${{ !cancelled() && steps.relay.outcome == 'success' }}
