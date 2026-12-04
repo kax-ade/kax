@@ -20,8 +20,10 @@ vectors = ["dep:serde", "dep:serde_json"]
 ed25519-dalek = { workspace = true }
 # tweetnacl `scalarMult`    → x25519-dalek (only for the low-order recipient-key check)
 x25519-dalek = { workspace = true }
-# tweetnacl `box`           → crypto_box (SalsaBox == X25519 + HSalsa20 + XSalsa20-Poly1305)
-crypto_box = { workspace = true }
+# Legacy NaCl box derivation uses the reduced Dalek scalar from crypto_box 0.9
+# and the HSalsa20 implementation shared with crypto_secretbox.
+curve25519-dalek = "5.1"
+salsa20 = "0.10.2"
 # tweetnacl `secretbox`     → crypto_secretbox (XSalsa20-Poly1305, 24-byte nonce)
 crypto_secretbox = { workspace = true }
 # ed2curve `convertSecretKey` → sha2 (SHA-512 of the seed, then X25519 clamping)
