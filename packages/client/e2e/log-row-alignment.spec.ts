@@ -54,7 +54,10 @@ async function edgesIn(page: Page) {
 
 async function openTraceRound(page: Page) {
   await gotoScenario(page, "session-log-levels-trace");
-  await page.locator("[data-round-header] button").click();
+  const toggle = page.locator("[data-round-header] button[aria-expanded]");
+  await expect(toggle).toBeVisible();
+  if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(page.locator("[data-machinery-row]").nth(3)).toBeVisible();
   await expect(page.locator("[data-tool-run] [data-tool-target]").first()).toBeVisible();
 }
