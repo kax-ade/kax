@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { SessionEventMsg } from "@cadre/protocol";
 
@@ -92,12 +92,128 @@ function override(store: ReturnType<typeof createSessionStore>): boolean | undef
 }
 
 describe("a round's expansion", () => {
-  it("shows a running round's work with no entry written, because that is the default", () => {
-    const { store } = mount(true);
-    expect(expanded()).toBe(true);
+  it("shows only the latest text output while running, with no entry written", () => {
+    const { store, view } = mount(true);
+    expect(expanded()).toBe(false);
     // Nothing stored: agreeing with the default is not a choice, and storing one per round would
     // grow a document that is rewritten whole on every write.
     expect(override(store)).toBeUndefined();
+    expect(screen.getByText("Green.")).toBeDefined();
+    expect(view.container.querySelector("[data-tool-run]")).toBeNull();
+    expect(view.container.querySelector("[data-tool-card]")).toBeNull();
+  });
+
+  it("expands the latest tool group when a running round has no text output, without expanding any tool detail", () => {
+    const sid = "s-tool-only";
+    const store = createSessionStore();
+    const controller = {} as Controller;
+    const toolOnly: SessionEventMsg[] = [
+      {
+        type: "session.event", sessionId: sid, seq: 0, ts: "2026-09-01T10:00:00.000Z",
+        event: { kind: "user_message", data: { userId: "u", name: "You", text: "check the repo" } },
+      },
+      {
+        type: "session.event", sessionId: sid, seq: 1, ts: "2026-09-01T10:00:02.000Z",
+        event: { kind: "tool_call", data: { toolCallId: "t-1", name: "Bash", input: { command: "git status" } } },
+      },
+      {
+        type: "session.event", sessionId: sid, seq: 2, ts: "2026-09-01T10:00:04.000Z",
+        event: { kind: "tool_result", data: { toolCallId: "t-1", output: "clean" } },
+      },
+      {
+        type: "session.event", sessionId: sid, seq: 3, ts: "2026-09-01T10:00:05.000Z",
+        event: { kind: "tool_call", data: { toolCallId: "t-2", name: "Bash", input: { command: "pnpm test" } } },
+      },
+    ];
+    const { container } = render(
+      <AppProvider value={{ store, controller }}>
+        <TranscriptRuntimeProvider events={toolOnly} sessionId={sid}>
+          <TranscriptThread running={true} />
+        </TranscriptRuntimeProvider>
+      </AppProvider>,
+    );
+    expect(container.querySelector("[data-round-header] button")?.getAttribute("aria-expanded")).toBe("false");
+    expect(store.getState().roundMemory[roundSlot(sid, `${sid}:0:0`)]).toBeUndefined();
+    const groupToggle = container.querySelector<HTMLButtonElement>("[data-tool-run] > button");
+    expect(groupToggle).not.toBeNull();
+    expect(groupToggle!.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelectorAll("[data-tool-call]")).toHaveLength(2);
+    expect(container.querySelector("[data-tool-card]")).toBeNull();
+    expect(container.querySelector("[data-tool-diff]")).toBeNull();
+  });
+
+  it("never auto-expands an orphaned tool result's detail frame while running", () => {
+    const sid = "s-orphan-running";
+    const store = createSessionStore();
+    const controller = {} as Controller;
+    const orphanRunning: SessionEventMsg[] = [
+      {
+        type: "session.event", sessionId: sid, seq: 0, ts: "2026-09-01T10:00:00.000Z",
+        event: { kind: "user_message", data: { userId: "u", name: "You", text: "keep going" } },
+      },
+      {
+        type: "session.event", sessionId: sid, seq: 1, ts: "2026-09-01T10:00:03.000Z",
+        event: { kind: "tool_result", data: { toolCallId: "t-earlier", output: "hidden detail until clicked" } },
+      },
+    ];
+    const { container } = render(
+      <AppProvider value={{ store, controller }}>
+        <TranscriptRuntimeProvider events={orphanRunning} sessionId={sid}>
+          <TranscriptThread running={true} />
+        </TranscriptRuntimeProvider>
+      </AppProvider>,
+    );
+    expect(container.querySelector("[data-tool-card]")).toBeNull();
+    expect(screen.queryByText("hidden detail until clicked")).toBeNull();
+    const toggle = container.querySelector<HTMLButtonElement>("[data-tool-run] button[data-tool-toggle]");
+    expect(toggle).not.toBeNull();
+    fireEvent.click(toggle!);
+    expect(container.querySelector("[data-tool-card]")).not.toBeNull();
+    expect(screen.getByText("hidden detail until clicked")).toBeDefined();
+  });
+
+  it("keeps earlier in-flight tool groups collapsed when latest text output is present", () => {
+    const sid = "s-inflight-with-text";
+    const store = createSessionStore();
+    const controller = {} as Controller;
+    const withText: SessionEventMsg[] = [
+      {
+        type: "session.event", sessionId: sid, seq: 0, ts: "2026-09-01T10:00:00.000Z",
+        event: { kind: "user_message", data: { userId: "u", name: "You", text: "status?" } },
+      },
+      {
+        type: "session.event", sessionId: sid, seq: 1, ts: "2026-09-01T10:00:01.000Z",
+        event: { kind: "tool_call", data: { toolCallId: "t-1", name: "Bash", input: { command: "ls" } } },
+      },
+      {
+        type: "session.event", sessionId: sid, seq: 2, ts: "2026-09-01T10:00:02.000Z",
+        event: { kind: "tool_result", data: { toolCallId: "t-1", output: "ok" } },
+      },
+      {
+        type: "session.event", sessionId: sid, seq: 3, ts: "2026-09-01T10:00:03.000Z",
+        event: { kind: "tool_call", data: { toolCallId: "t-2", name: "Bash", input: { command: "watch" } } },
+      },
+      {
+        type: "session.event", sessionId: sid, seq: 4, ts: "2026-09-01T10:00:04.000Z",
+        event: { kind: "assistant_text", data: { text: "Watcher started." } },
+      },
+    ];
+    const { container } = render(
+      <AppProvider value={{ store, controller }}>
+        <TranscriptRuntimeProvider events={withText} sessionId={sid}>
+          <TranscriptThread running={true} />
+        </TranscriptRuntimeProvider>
+      </AppProvider>,
+    );
+    expect(screen.getByText("Watcher started.")).toBeDefined();
+    expect(container.querySelector("[data-tool-run]")).toBeNull();
+    // Even if the reader manually opens the round, the earlier tool group stays folded by default.
+    const roundToggle = container.querySelector<HTMLButtonElement>("[data-round-header] button")!;
+    fireEvent.click(roundToggle);
+    const groupToggle = container.querySelector<HTMLButtonElement>("[data-tool-run] > button");
+    expect(groupToggle).not.toBeNull();
+    expect(groupToggle!.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector("[data-tool-card]")).toBeNull();
   });
 
   it("folds a finished round's work with no entry written either", () => {
@@ -147,28 +263,67 @@ describe("a round's expansion", () => {
   });
 
   it("collapses a round that ends, and discards the choice the reader made while it ran", () => {
-    // The whole of 5(c). The reader collapsed a running round, then let it finish: the choice was
-    // about watching work happen and must not outlive it in either direction.
+    // The whole of 5(c). The reader expanded a running round, then let it finish: the choice was
+    // about watching work happen and must not outlive it.
     const { store, rerender } = mount(true);
     fireEvent.click(header());
-    expect(expanded()).toBe(false);
-    expect(override(store)).toBe(false);
+    expect(expanded()).toBe(true);
+    expect(override(store)).toBe(true);
 
     rerender(false);
     expect(expanded()).toBe(false);
     expect(override(store)).toBeUndefined();
   });
 
-  it("collapses a round that ends while the reader had it open", () => {
-    const { store, rerender } = mount(true);
-    // Expanded by default; opening it explicitly is what leaves an entry to be discarded.
-    fireEvent.click(header());
-    fireEvent.click(header());
-    expect(expanded()).toBe(true);
+  it("folds the active tool group once latest text output arrives while still running", async () => {
+    const sid = "s-tool-to-text";
+    const store = createSessionStore();
+    const controller = {} as Controller;
+    const base: SessionEventMsg[] = [
+      {
+        type: "session.event", sessionId: sid, seq: 0, ts: "2026-09-01T10:00:00.000Z",
+        event: { kind: "user_message", data: { userId: "u", name: "You", text: "diagnose it" } },
+      },
+      {
+        type: "session.event", sessionId: sid, seq: 1, ts: "2026-09-01T10:00:01.000Z",
+        event: { kind: "tool_call", data: { toolCallId: "t-1", name: "Bash", input: { command: "ls" } } },
+      },
+      {
+        type: "session.event", sessionId: sid, seq: 2, ts: "2026-09-01T10:00:02.000Z",
+        event: { kind: "tool_result", data: { toolCallId: "t-1", output: "a.ts" } },
+      },
+      {
+        type: "session.event", sessionId: sid, seq: 3, ts: "2026-09-01T10:00:03.000Z",
+        event: { kind: "tool_call", data: { toolCallId: "t-2", name: "Read", input: { file_path: "a.ts" } } },
+      },
+      {
+        type: "session.event", sessionId: sid, seq: 4, ts: "2026-09-01T10:00:04.000Z",
+        event: { kind: "tool_result", data: { toolCallId: "t-2", output: "export {}" } },
+      },
+    ];
+    const renderWith = (evts: SessionEventMsg[]) => (
+      <AppProvider value={{ store, controller }}>
+        <TranscriptRuntimeProvider events={evts} sessionId={sid}>
+          <TranscriptThread running={true} />
+        </TranscriptRuntimeProvider>
+      </AppProvider>
+    );
+    const view = render(renderWith(base));
+    expect(view.container.querySelector("[data-tool-run] > button")?.getAttribute("aria-expanded")).toBe("true");
+    expect(view.container.querySelector("[data-tool-card]")).toBeNull();
 
-    rerender(false);
-    expect(expanded()).toBe(false);
-    expect(override(store)).toBeUndefined();
+    view.rerender(renderWith([
+      ...base,
+      {
+        type: "session.event", sessionId: sid, seq: 5, ts: "2026-09-01T10:00:05.000Z",
+        event: { kind: "assistant_text", data: { text: "Checked the workspace; all good." } },
+      },
+    ]));
+    await waitFor(() => {
+      expect(view.container.textContent).toContain("Checked the workspace; all good.");
+    });
+    expect(view.container.querySelector("[data-tool-run]")).toBeNull();
+    expect(view.container.querySelector("[data-tool-card]")).toBeNull();
   });
 
   it("does not discard a remembered choice when a finished round merely mounts", () => {
@@ -357,5 +512,27 @@ describe("the newest round of a conversation whose liveness is unknown", () => {
     expect(rows[0]).toContain("cancelled");
     // The second is the one that may still be going.
     expect(rows[1]).not.toContain("cancelled");
+  });
+
+  it("does not auto-expand a tool group in a settled finished round even if a call has no result", () => {
+    const sid = "s-settled-incomplete-group";
+    const all: SessionEventMsg[] = [
+      { type: "session.event", sessionId: sid, seq: 0, ts: "2026-09-01T10:00:00.000Z", event: { kind: "user_message", data: { text: "check" } } },
+      { type: "session.event", sessionId: sid, seq: 1, ts: "2026-09-01T10:00:01.000Z", event: { kind: "tool_call", data: { toolCallId: "u-1", name: "Bash", input: { command: "ls" } } } },
+      { type: "session.event", sessionId: sid, seq: 2, ts: "2026-09-01T10:00:02.000Z", event: { kind: "tool_result", data: { toolCallId: "u-1", output: "ok" } } },
+      { type: "session.event", sessionId: sid, seq: 3, ts: "2026-09-01T10:00:03.000Z", event: { kind: "tool_call", data: { toolCallId: "u-2", name: "Read", input: { file_path: "a.ts" } } } },
+    ];
+    const { container } = render(
+      <AppProvider value={{ store: createSessionStore(), controller: {} as Controller }}>
+        <TranscriptRuntimeProvider events={all} sessionId={sid}>
+          <TranscriptThread running={false} settled={true} />
+        </TranscriptRuntimeProvider>
+      </AppProvider>,
+    );
+    const groupToggle = container.querySelector<HTMLButtonElement>("[data-tool-run-grouped] > button[data-tool-toggle]");
+    expect(groupToggle).not.toBeNull();
+    expect(groupToggle?.getAttribute("data-tool-toggle")).toBe("false");
+    expect(container.querySelectorAll("[data-tool-call]")).toHaveLength(0);
+    expect(container.querySelectorAll("[data-tool-card]")).toHaveLength(0);
   });
 });

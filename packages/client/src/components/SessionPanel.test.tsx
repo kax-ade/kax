@@ -871,7 +871,7 @@ describe("SessionPanel", () => {
      * its last tool call and a stopwatch reading "cooked for 8m 6s" that never moved. The transcript's
      * silence is not evidence the round ended; the process going away is (the next test).
      */
-    it("shows a mirrored session's newest round as live: ticking, expanded, and not cancelled", () => {
+    it("shows a mirrored session's newest round as live: ticking, active work visible, and not cancelled", () => {
       const store = createSessionStore();
       seed(store, "occupied", { occupant: { kind: "process", pid: 4821, cwd: "/x" } });
       work(store, 1);
@@ -880,8 +880,10 @@ describe("SessionPanel", () => {
       expect(headers().some((row) => row.includes("cooking for"))).toBe(true);
       expect(headers().some((row) => row.includes("cooked for"))).toBe(false);
       expect(headers().some((row) => row.includes("cancelled"))).toBe(false);
-      // Expanded: the work is on screen without being asked for.
-      expect(document.querySelector('[data-round-header] button[aria-expanded="true"]')).not.toBeNull();
+      // Without text output yet, the closing tool row stays visible without auto-expanding its card.
+      expect(document.querySelector('[data-round-header] button[aria-expanded="false"]')).not.toBeNull();
+      expect(document.querySelector('[data-tool-call="Bash"]')).not.toBeNull();
+      expect(document.querySelector("[data-tool-card]")).toBeNull();
       expect(document.querySelector("[data-round-running]")).not.toBeNull();
     });
 
