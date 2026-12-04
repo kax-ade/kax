@@ -10,6 +10,8 @@ import { createSessionStore as createStore, settingsFromDocument } from "../stor
 import type { Controller } from "../store/controller.js";
 import { emptyContext } from "../store/context.js";
 import type { NodeRuntimeResolutionMsg } from "@cadre/protocol";
+import { setPluginHostRuntime } from "../plugins/hostRuntime.js";
+import { resetPluginRegistry, setMachinePlugins } from "../workbench/pluginRegistry.js";
 
 /** A daemon that found no Node anywhere: what a fake controller answers `machine.node.*` with. */
 const NO_NODE: NodeRuntimeResolutionMsg = {
@@ -2782,5 +2784,48 @@ describe("a drafted message left for the composer", () => {
     act(() => store.getState().seedComposer("s-1", "drafted"));
     // What was typed is kept as typed, trailing space and all.
     await waitFor(() => expect(box.value).toBe("mine \n\ndrafted"));
+  });
+});
+
+describe("Blender save evidence scoping", () => {
+  it("does not poll Blender save evidence on a remote relay session", async () => {
+    const store = relaySessionStore();
+    store.getState().setUserId("u-me");
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [{
+        sessionId: "s-remote",
+        machineId: "m-remote",
+        vendor: "claude",
+        name: "Remote chat",
+        status: "running",
+        state: "alive",
+        cwd: "/game",
+        startedAt: "2026-06-09T09:00:00Z",
+        lastSeq: 0,
+      }],
+    });
+    setMachinePlugins("m-remote", [{
+      enabled: true,
+      manifest: { id: "cadre.3d-previewer", name: "3D Asset Studio", version: "0.8.0", engines: { cadre: "*" }, permissions: [], contributions: [] },
+    }]);
+    const call = vi.fn(async () => ({ ok: false, error: { code: "LOCAL_MAC_REQUIRED", message: "Fixed Blender tools currently require a local Mac connection" } }));
+    const dispose = setPluginHostRuntime({
+      call,
+      canWrite: () => true,
+      currentContextId: () => "relay-1",
+      sendInput: () => false,
+      upload: vi.fn(),
+      download: vi.fn(),
+    });
+    try {
+      render(<AppProvider value={{ store, controller: noop() }}><SessionPanel sessionId="s-remote" /></AppProvider>);
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(call).not.toHaveBeenCalled();
+      expect(screen.queryByRole("region", { name: "Blender save evidence" })).toBeNull();
+    } finally {
+      dispose();
+      resetPluginRegistry();
+    }
   });
 });

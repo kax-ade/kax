@@ -216,11 +216,14 @@ impl Router {
     ) -> StudioResult<Value> {
         self.admitted(generation, &cancelled)?;
         if is_relay_connection(ctx.connection_id()) || !cfg!(target_os = "macos") {
-            return Err(error(if call.method.starts_with("blender.") {
-                "Fixed Blender tools currently require a local Mac connection"
-            } else {
-                "Godot scene assets currently require a local Mac connection"
-            }));
+            return Err(StudioError::new(
+                "LOCAL_MAC_REQUIRED",
+                if call.method.starts_with("blender.") {
+                    "Fixed Blender tools currently require a local Mac connection"
+                } else {
+                    "Godot scene assets currently require a local Mac connection"
+                },
+            ));
         }
         if call.plugin_id != PLUGIN_ID
             || !matches!(
@@ -243,11 +246,14 @@ impl Router {
             .resolve_context(&call.context, &requester_of(ctx), FsAccess::Write)
             .await?;
         if workspace.role != Role::Owner {
-            return Err(error(if call.method.starts_with("blender.") {
-                "Blender tools require the local workspace owner"
-            } else {
-                "Scene extraction requires the local workspace owner"
-            }));
+            return Err(StudioError::new(
+                "OWNER_REQUIRED",
+                if call.method.starts_with("blender.") {
+                    "Blender tools require the local workspace owner"
+                } else {
+                    "Scene extraction requires the local workspace owner"
+                },
+            ));
         }
         let root = PathBuf::from(&workspace.root).canonicalize().map_err(io)?;
         let p = call.params.clone().unwrap_or_else(|| json!({}));
@@ -1244,14 +1250,13 @@ impl Snapshot {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
-    async fn blender_refusal(
+    async fn blender_refusal_error(
         role: Role,
         connection: &str,
         generation: u64,
         cancelled: bool,
         method: &str,
-    ) -> String {
+    ) -> StudioError {
         use cadre_fs::{FsAuthorizer, FsRootGrant, FsRootKind};
         struct Sessions;
         impl crate::asset_studio::SessionWorkspaces for Sessions {
@@ -1292,7 +1297,57 @@ mod tests {
             )
             .await
             .unwrap_err()
+    }
+    #[cfg(target_os = "macos")]
+    async fn blender_refusal(
+        role: Role,
+        connection: &str,
+        generation: u64,
+        cancelled: bool,
+        method: &str,
+    ) -> String {
+        blender_refusal_error(role, connection, generation, cancelled, method)
+            .await
             .message
+    }
+    #[tokio::test]
+    async fn blender_unsupported_connection_returns_non_recoverable_local_mac_code() {
+        let relay = blender_refusal_error(
+            Role::Owner,
+            "relay:remote",
+            1,
+            false,
+            "blender.editor.saves",
+        )
+        .await;
+        assert_eq!(relay.code, "LOCAL_MAC_REQUIRED");
+        assert!(!relay.recoverable);
+        assert!(relay.message.contains("local Mac"));
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            let local =
+                blender_refusal_error(Role::Owner, "local-one", 1, false, "blender.editor.saves")
+                    .await;
+            assert_eq!(local.code, "LOCAL_MAC_REQUIRED");
+            assert!(!local.recoverable);
+            assert!(local.message.contains("local Mac"));
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let collaborator = blender_refusal_error(
+                Role::Collaborator,
+                "local-one",
+                1,
+                false,
+                "blender.editor.saves",
+            )
+            .await;
+            assert_eq!(collaborator.code, "OWNER_REQUIRED");
+            assert!(!collaborator.recoverable);
+            assert!(collaborator.message.contains("local workspace owner"));
+        }
     }
     #[cfg(target_os = "macos")]
     #[tokio::test]

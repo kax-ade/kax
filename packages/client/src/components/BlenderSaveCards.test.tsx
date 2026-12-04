@@ -77,3 +77,73 @@ it('explicitly inspects and closes a missing exact save receipt',async()=>{
  render(<BlenderSaveCards {...props}/>);await screen.findByText(/receipt unavailable/);fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByRole('button',{name:'Close inspected review'}));
  await waitFor(()=>expect(action).toHaveBeenCalled());expect(action.mock.calls[0][2]).toMatchObject({resultId,saveId,expectedResultStatus:'missing-receipt',expectedInspection:'missing-receipt'});
 });
+it('hides save evidence and stops polling when the daemon reports an unsupported connection or OS',async()=>{
+ for(const reply of [
+  {ok:false,error:{code:'LOCAL_MAC_REQUIRED',message:'Fixed Blender tools currently require a local Mac connection'}},
+  {ok:false,error:{code:'SCENE_ASSET',message:'Fixed Blender tools currently require a local Mac connection'}},
+  {ok:false,error:{code:'OWNER_REQUIRED',message:'Blender tools require the local workspace owner'}},
+ ]){
+  vi.useFakeTimers();
+  try{
+   const f=setup();
+   f.call.mockResolvedValue(reply);
+   render(<BlenderSaveCards {...props}/>);
+   await act(async()=>{await Promise.resolve();await Promise.resolve();});
+   expect(f.call).toHaveBeenCalledTimes(1);
+   expect(screen.queryByRole('region',{name:'Blender save evidence'})).toBeNull();
+   expect(screen.queryByRole('status')).toBeNull();
+   await act(async()=>{await vi.advanceTimersByTimeAsync(6000);});
+   expect(f.call).toHaveBeenCalledTimes(1);
+   expect(screen.queryByRole('region',{name:'Blender save evidence'})).toBeNull();
+  }finally{
+   cleanup();dispose?.();resetPluginRegistry();vi.clearAllMocks();vi.useRealTimers();
+  }
+ }
+});
+it('clears a transient initial feed error once a subsequent poll succeeds with no saves',async()=>{
+ vi.useFakeTimers();
+ try{
+  const f=setup();
+  let failing=true;
+  f.call.mockImplementation(async(_identity,method)=>{
+   if(failing)throw new Error('Evidence service unavailable');
+   if(method==='blender.editor.saves')return ok({generation:digest,offset:0,rows:[],next:null,total:0,older:0});
+   return ok({receipts:[]});
+  });
+  render(<BlenderSaveCards {...props}/>);
+  await act(async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();await Promise.resolve();await Promise.resolve();await Promise.resolve();});
+  expect(screen.getByRole('status').textContent).toContain('Evidence service unavailable');
+  failing=false;
+  await act(async()=>{await vi.advanceTimersByTimeAsync(2500);});
+  expect(screen.queryByRole('region',{name:'Blender save evidence'})).toBeNull();
+ }finally{
+  vi.useRealTimers();
+ }
+});
+it('preserves an explicit action notice across subsequent background polls without hiding later feed failures',async()=>{
+ vi.useFakeTimers();
+ try{
+  const f=setup();
+  let failFeed=false;
+  const baseImpl=f.call.getMockImplementation()!;
+  f.call.mockImplementation(async(id,method)=>{
+   if(failFeed)throw new Error('Evidence service unavailable');
+   return baseImpl(id,method);
+  });
+  action.mockRejectedValueOnce(new Error('Blender action rejected'));
+  render(<BlenderSaveCards {...props}/>);
+  await act(async()=>{await Promise.resolve();await Promise.resolve();await Promise.resolve();await Promise.resolve();});
+  expect(screen.getByLabelText('Blender save 1 for crate')).toBeDefined();
+  fireEvent.click(screen.getByRole('button',{name:'Not now'}));
+  await act(async()=>{await Promise.resolve();await Promise.resolve();});
+  expect(screen.getByRole('status').textContent).toContain('Blender action rejected');
+  await act(async()=>{await vi.advanceTimersByTimeAsync(2500);});
+  expect(screen.getByRole('status').textContent).toContain('Blender action rejected');
+  failFeed=true;
+  await act(async()=>{await vi.advanceTimersByTimeAsync(2500);});
+  expect(screen.getByRole('status').textContent).toContain('Blender action rejected');
+  expect(screen.getByRole('status').textContent).toContain('Evidence service unavailable');
+ }finally{
+  vi.useRealTimers();
+ }
+});
