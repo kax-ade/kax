@@ -105,6 +105,22 @@ jobs:
         if: matrix.ecosystem == 'node'
         run: pnpm audit --prod --audit-level high
 
+  public-scrub:
+    name: public scrub (tracked files)
+    if: github.event_name != 'schedule' && github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - run: node scripts/check-public-scrub.mjs
+
   agent-context:
     name: agent context (APM drift)
     if: github.event_name != 'schedule' && github.event.action != 'closed'

@@ -3,8 +3,8 @@
 // Addresses and home directories are assembled from parts, so that this file does not itself
 // contain what the check is looking for.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -20,11 +20,35 @@ const BOUNDS = [
   ip(192, 168, 255, 255), ip(192, 0, 0, 0), ip(192, 0, 0, 255),
 ];
 
-test("the real tree passes", async () => {
-  const { execFileSync } = await import("node:child_process");
+test("the real tree passes", () => {
   // `pnpm test:scripts` runs from the root, but this file is also runnable from `scripts/`.
   const root = new URL("../", import.meta.url).pathname;
   execFileSync(process.execPath, ["scripts/check-public-scrub.mjs"], { cwd: root, stdio: "pipe" });
+});
+
+test("GitHub Actions reports finding locations without logging matched values", () => {
+  const fixture = mkdtempSync(join(tmpdir(), "cadre-scrub-log-"));
+  const script = fileURLToPath(new URL("./check-public-scrub.mjs", import.meta.url));
+  const address = ip(10, 20, 30, 40);
+  try {
+    execFileSync("git", ["init", "-q"], { cwd: fixture });
+    writeFileSync(join(fixture, "address.txt"), `endpoint=${address}\n`);
+    execFileSync("git", ["add", "--", "address.txt"], { cwd: fixture });
+    for (const githubActions of ["true", "false"]) {
+      const result = spawnSync(process.execPath, [script], {
+        cwd: fixture,
+        encoding: "utf8",
+        env: { ...process.env, GITHUB_ACTIONS: githubActions },
+      });
+      assert.equal(result.error, undefined);
+      assert.equal(result.status, 1);
+      const output = result.stdout + result.stderr;
+      assert.match(output, /address\.txt"?:1:/);
+      assert.equal(output.includes(address), githubActions === "false");
+    }
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
 });
 
 test("coturn's deny-list bounds pass in the file that spells them (#789)", () => {
