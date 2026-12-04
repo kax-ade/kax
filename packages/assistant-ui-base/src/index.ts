@@ -7,6 +7,7 @@ export { AssistantRuntimeProvider } from "./legacy-runtime/AssistantRuntimeProvi
 export { useExternalStoreRuntime } from "./legacy-runtime/runtime-cores/external-store/useExternalStoreRuntime";
 export { useExternalMessageConverter, convertExternalMessages as unstable_convertExternalMessages } from "./legacy-runtime/runtime-cores/external-store/external-message-converter";
 export { useThreadViewportStore } from "./context/react/ThreadViewportContext";
+export { holdThreadViewportScroll, isThreadViewportScrollHeld } from "./primitives/thread/useThreadViewportAutoScroll";
 export type { ThreadViewportState } from "./context/stores/ThreadViewport";
 export * as ThreadPrimitive from "./thread";
 export * as MessagePrimitive from "./message";
