@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, closed]
+  schedule:
+    - cron: '17 5 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -21,9 +23,90 @@ env:
   DAEMON_RUST_TOOLCHAIN: '1.96.0'
 
 jobs:
+  dependency-audit:
+    name: dependency audit (${{ matrix.name }})
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Rust engine, ecosystem: rust, directory: crates }
+          - { name: Rust Tauri, ecosystem: rust, directory: packages/client/src-tauri }
+          - { name: Go services, ecosystem: go, directory: services/api }
+          - { name: Go protocol, ecosystem: go, directory: packages/protocol/go }
+          - { name: pnpm, ecosystem: node, directory: . }
+    defaults:
+      run:
+        working-directory: ${{ matrix.directory }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        if: matrix.ecosystem == 'rust'
+        with:
+          toolchain: ${{ env.DAEMON_RUST_TOOLCHAIN }}
+
+      - name: Install cargo-deny
+        if: matrix.ecosystem == 'rust'
+        env:
+          VERSION: 0.20.2
+          SHA256: 9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f
+        run: |
+          set -euo pipefail
+          name="cargo-deny-$VERSION-x86_64-unknown-linux-musl"
+          archive="$RUNNER_TEMP/$name.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/$name.tar.gz"
+          echo "$SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+
+      - name: Audit locked Cargo dependencies
+        if: matrix.ecosystem == 'rust'
+        run: cargo deny --locked --config "$GITHUB_WORKSPACE/crates/deny.toml" check
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.ecosystem == 'go'
+        with:
+          # Both Go modules build with the toolchain pinned by the services module.
+          go-version-file: services/api/go.mod
+          cache: false
+
+      - name: Install govulncheck
+        if: matrix.ecosystem == 'go'
+        run: GOBIN="$RUNNER_TEMP" go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+
+      - name: Scan for reachable Go vulnerabilities
+        if: matrix.ecosystem == 'go'
+        run: |
+          for attempt in 1 2 3; do
+            status=0
+            "$RUNNER_TEMP/govulncheck" ./... || status=$?
+            if [ "$status" -ne 1 ] || [ "$attempt" -eq 3 ]; then exit "$status"; fi
+            echo "govulncheck could not finish (exit 1), retrying in 30s"
+            sleep 30
+          done
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        if: matrix.ecosystem == 'node'
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: matrix.ecosystem == 'node'
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Audit production npm dependencies
+        if: matrix.ecosystem == 'node'
+        run: pnpm audit --prod --audit-level high
+
   agent-context:
     name: agent context (APM drift)
-    if: github.event.action != 'closed'
+    if: github.event_name != 'schedule' && github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -51,7 +134,7 @@ jobs:
 
   node:
     name: node & go unit (build, typecheck, lint, test)
-    if: github.event.action != 'closed'
+    if: github.event_name != 'schedule' && github.event.action != 'closed'
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 30
     steps:
@@ -148,7 +231,7 @@ jobs:
 
   go-db:
     name: go (database-backed)
-    if: github.event.action != 'closed'
+    if: github.event_name != 'schedule' && github.event.action != 'closed'
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 30
     services:
@@ -204,7 +287,7 @@ jobs:
 
   crates-linux:
     name: rust (linux)
-    if: github.event.action != 'closed'
+    if: github.event_name != 'schedule' && github.event.action != 'closed'
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 45
     defaults:
@@ -271,7 +354,7 @@ jobs:
 
   crates-macos:
     name: rust (macos arm64)
-    if: github.event.action != 'closed'
+    if: github.event_name != 'schedule' && github.event.action != 'closed'
     runs-on: [self-hosted, macOS, ARM64, build]
     timeout-minutes: 60
     defaults:
@@ -335,7 +418,7 @@ jobs:
 
   crates-windows:
     name: rust (windows x64)
-    if: github.event.action != 'closed' && vars.SELF_HOSTED_WINDOWS == 'true'
+    if: github.event_name != 'schedule' && github.event.action != 'closed' && vars.SELF_HOSTED_WINDOWS == 'true'
     runs-on: [self-hosted, Windows, X64, build]
     timeout-minutes: 45
     defaults:
@@ -430,7 +513,7 @@ jobs:
 
   e2e:
     name: client & web e2e (playwright)
-    if: github.event.action != 'closed'
+    if: github.event_name != 'schedule' && github.event.action != 'closed'
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 50
     env:
