@@ -239,21 +239,25 @@ fn executable(root: &Path, name: &str, script: &str) -> std::path::PathBuf {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
     path
 }
+// Leave room for fork, exec, and process reaping under the parallel native suite.
+// The descendant sleeps much longer, so its natural exit cannot satisfy the test.
+const SUPERVISOR_TEST_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[tokio::test]
-async fn supervisor_kills_remaining_group_and_refuses_output_flood() {
+async fn supervisor_kills_remaining_group_after_leader_exit() {
     let temp = tempfile::tempdir().unwrap();
     let shell = executable(
         temp.path(),
         "child.sh",
-        "#!/bin/sh\nsleep 60 &\necho $!\nexit 0\n",
+        "#!/bin/sh\n/bin/sleep 60 &\necho $!\nexit 0\n",
     );
     let output = tokio::time::timeout(
-        Duration::from_secs(3),
+        SUPERVISOR_TEST_TIMEOUT,
         command(&shell, temp.path(), temp.path(), &[]),
     )
     .await
-    .unwrap()
-    .unwrap();
+    .expect("leader exit and descendant pipe closure timed out")
+    .expect("supervisor failed to collect output from the exited leader");
     let pid = std::str::from_utf8(&output)
         .unwrap()
         .trim()
@@ -274,18 +278,24 @@ async fn supervisor_kills_remaining_group_and_refuses_output_flood() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(gone, "descendant remained alive");
+}
+
+#[tokio::test]
+async fn supervisor_refuses_output_flood() {
+    let temp = tempfile::tempdir().unwrap();
     let flood = executable(
         temp.path(),
         "flood.sh",
         "#!/bin/sh\nexec /usr/bin/yes output\n",
     );
-    assert!(tokio::time::timeout(
-        Duration::from_secs(3),
-        command(&flood, temp.path(), temp.path(), &[])
+    let error = tokio::time::timeout(
+        SUPERVISOR_TEST_TIMEOUT,
+        command(&flood, temp.path(), temp.path(), &[]),
     )
     .await
-    .unwrap()
-    .is_err());
+    .expect("supervisor timed out while draining the output flood")
+    .expect_err("supervisor accepted the output flood");
+    assert_eq!(error.message, "Godot failed or exceeded its output limit.");
 }
 #[tokio::test]
 async fn dropping_an_execution_future_stops_its_managed_group() {
