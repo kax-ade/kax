@@ -372,6 +372,14 @@ impl Router {
         }
         Ok(())
     }
+    fn landing_now(&self) -> Result<Duration> {
+        #[cfg(test)]
+        if let Some(now) = *self.0.landing_clock.lock().unwrap() {
+            return Ok(now);
+        }
+        continuous()
+    }
+
     pub(super) async fn land(
         &self,
         services: &Services,
@@ -381,7 +389,7 @@ impl Router {
         explicit_nested: bool,
     ) -> Result<()> {
         self.guard(original, ctx, generation).await?;
-        let started = continuous()?;
+        let started = self.landing_now()?;
         let integration = original
             .integration
             .as_ref()
@@ -465,7 +473,8 @@ impl Router {
         // A manual landing has no scheduler watchdog. Preview and filesystem inspection can
         // spend its remaining budget or overlap an owner Stop; sample both again at admission.
         let current = services.store.read(original.id)?;
-        let elapsed = continuous()?
+        let elapsed = self
+            .landing_now()?
             .checked_sub(started)
             .ok_or("Monotonic landing clock moved backwards.")?;
         if current.phase != Phase::ReadyToLand
@@ -494,7 +503,8 @@ impl Router {
                     != Some(cadre_protocol::generated::Role::Owner)
                 || record.phase != Phase::ReadyToLand
                 || record.control == Control::Stop
-                || continuous()?
+                || router
+                    .landing_now()?
                     .checked_sub(started)
                     .ok_or("Monotonic landing clock moved backwards.")?
                     .as_millis()
@@ -542,7 +552,7 @@ impl Router {
         let mut record = services.store.read(original.id)?;
         let run = self.custody(services, &record)?;
         let elapsed = u64::try_from(
-            continuous()?
+            self.landing_now()?
                 .checked_sub(started)
                 .ok_or("Monotonic landing clock moved backwards.")?
                 .as_millis(),

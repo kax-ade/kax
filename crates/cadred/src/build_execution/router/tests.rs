@@ -821,7 +821,7 @@ async fn owner_approval_racing_clock_publication_resamples_before_worker_admissi
 }
 #[tokio::test]
 async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview() {
-    for (case, barrier) in [
+    for (case, status_call) in [
         ("stop", 1),
         ("ceiling", 1),
         ("branch", 1),
@@ -835,7 +835,7 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
             .wait(record.id, |record| record.phase == Phase::ReadyToLand)
             .await;
         let services = h.router.services().unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
             while h.router.0.actors.lock().unwrap().contains_key(&ready.id) {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
@@ -844,8 +844,9 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
         .unwrap();
         let ready = services.store.read(ready.id).unwrap();
         // Block the actual awaited status call without enabling disabled Git hooks.
-        let barrier = coordinator::git::test_barriers::Barrier::install(&h.root, barrier);
+        let barrier = coordinator::git::test_barriers::Barrier::install(&h.root, status_call);
         if case == "ceiling" {
+            *h.router.0.landing_clock.lock().unwrap() = Some(std::time::Duration::ZERO);
             let run = h.router.custody(&services, &ready).unwrap();
             let run = services
                 .journal
@@ -866,7 +867,7 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
         let wire = h.wire.clone();
         let copied = services.clone();
         let original = ready.clone();
-        let pending = tokio::spawn(async move {
+        let mut pending = tokio::spawn(async move {
             router
                 .control(
                     &copied,
@@ -879,9 +880,14 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
                 )
                 .await
         });
-        tokio::time::timeout(std::time::Duration::from_secs(3), barrier.reached())
-            .await
-            .unwrap();
+        tokio::select! {
+            result = &mut pending => {
+                panic!("{case}: landing returned before Git status {status_call}: {result:?}");
+            }
+            result = tokio::time::timeout(std::time::Duration::from_secs(20), barrier.reached()) => {
+                assert!(result.is_ok(), "{case}: Git status {status_call} was not reached");
+            }
+        }
         assert!(services.store.read(ready.id).unwrap().intent.is_some());
         if case == "stop" {
             h.answer("run.stop", json!({"id":ready.id,"revision":ready.revision}))
@@ -890,7 +896,8 @@ async fn manual_landing_rechecks_stop_and_elapsed_budget_after_a_blocked_preview
             h.wait(ready.id, |record| record.phase == Phase::Stopping)
                 .await;
         } else if case == "ceiling" {
-            tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+            *h.router.0.landing_clock.lock().unwrap() =
+                Some(std::time::Duration::from_millis(1100));
         } else {
             git(
                 &h.root,
