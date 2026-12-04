@@ -2,7 +2,7 @@ import { test, expect } from "./_fixtures.js";
 import { gotoScenario } from "./_ready.js";
 
 /**
- * Claude, Codex and Gemini are plugins (spec 2026-10-15 "Built-in provider plugins"): the Store lists
+ * Claude, Codex and Antigravity are plugins (spec 2026-10-15 "Built-in provider plugins"): the Store lists
  * them with the bundled plugins, draws each as its own agent, offers an **Agent** filter that holds
  * exactly the three, and lets one be turned off and on like any other plugin.
  */
@@ -16,7 +16,7 @@ for (const width of [390, 1280]) {
     await page.getByRole("button", { name: "Agent", exact: true }).click();
     const cards = catalog.getByRole("listitem");
     await expect(cards).toHaveCount(3);
-    for (const [name, vendor] of [["Claude", "claude"], ["Codex", "codex"], ["Gemini", "gemini"]] as const) {
+    for (const [name, vendor] of [["Claude", "claude"], ["Codex", "codex"], ["Antigravity", "gemini"]] as const) {
       const card = cards.filter({ has: page.getByText(name, { exact: true }) });
       await expect(card).toHaveCount(1);
       // Drawn as the agent, with the logo the rest of the app uses for it.

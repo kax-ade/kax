@@ -46,7 +46,7 @@ test("provider details precede choices, preserve row sizes and keep install acti
   const provider = page.getByTestId("provider-settings");
   const methods = provider.getByRole("radiogroup", { name: "how CADRE finds the Codex executable" });
   await expect(methods).toBeVisible();
-  await expect.poll(() => methods.locator("[data-configuration-choice]").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height))).toEqual([64, 64, 64]);
+  await expect.poll(() => methods.locator("[data-configuration-choice]").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height))).toEqual([64, 64]);
   await expect(methods.locator('[data-configuration-choice="auto"]')).toContainText("0.147.0");
   await expect(methods.locator('[data-configuration-choice="auto"]')).toContainText("/usr/local/bin/codex");
   await expect(provider.getByRole("button", { name: "Update Codex", exact: true })).toBeVisible();
@@ -57,7 +57,7 @@ test("provider details precede choices, preserve row sizes and keep install acti
   await methods.getByRole("radio", { name: /^Path/ }).check();
   await expect(provider.getByLabel("path to the Codex executable")).toBeVisible();
   await expect(methods.locator('[data-configuration-choice="path"]').getByLabel("path to the Codex executable")).toBeVisible();
-  expect(await methods.locator("[data-configuration-choice]").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height))).toEqual([64, 64, 64]);
+  expect(await methods.locator("[data-configuration-choice]").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height))).toEqual([64, 64]);
   expect(await details.evaluate((node) => node.getBoundingClientRect().top - node.closest('[data-testid="provider-settings"]')!.getBoundingClientRect().top)).toBeCloseTo(positionBefore, 0);
   const authModes = provider.getByRole("radiogroup", { name: "how Codex sessions authenticate" });
   const authDetails = provider.getByRole("group", { name: "what Codex sessions will use" });
@@ -67,17 +67,17 @@ test("provider details precede choices, preserve row sizes and keep install acti
   await expect(list.getByRole("button")).toHaveCount(0);
   await expect(list.filter({ hasText: "Codex" }).getByLabel("Authenticated", { exact: true })).toBeVisible();
   await expect(list.filter({ hasText: "Claude" }).getByLabel("Authenticated", { exact: true })).toHaveCount(0);
-  await expect(list.filter({ hasText: "Gemini" })).toContainText("Experimental");
-  const gemini = list.filter({ hasText: "Gemini" });
-  const badge = gemini.getByText("Experimental", { exact: true });
+  const antigravity = list.filter({ hasText: "Antigravity" });
+  await expect(antigravity).toContainText("Experimental");
+  const badge = antigravity.getByText("Experimental", { exact: true });
   expect(await badge.evaluate((node) => getComputedStyle(node).fontSize)).toBe("11px");
-  const title = await gemini.locator('span.font-medium').first().boundingBox();
+  const title = await antigravity.locator('span.font-medium').first().boundingBox();
   const badgeBox = await badge.boundingBox();
   expect(badgeBox!.y + badgeBox!.height).toBeLessThanOrEqual(title!.y + title!.height);
   await page.screenshot({ path: "screenshots/quick-setup-agent-reordered.png", animations: "disabled" });
   await methods.getByRole("radio", { name: /^Auto-detect/ }).check();
   await expect(provider.getByLabel("path to the Codex executable")).toHaveCount(0);
-  expect(await methods.locator("[data-configuration-choice]").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height))).toEqual([64, 64, 64]);
+  expect(await methods.locator("[data-configuration-choice]").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height))).toEqual([64, 64]);
   await page.screenshot({ path: "screenshots/quick-setup-agent-path-hidden.png", animations: "disabled" });
 });
 
