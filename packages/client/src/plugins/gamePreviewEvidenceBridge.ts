@@ -1,5 +1,5 @@
 import { evidenceSchemas, handleEvidenceMethod } from "./evidenceMethods.js";
-import { NativeEvidenceSurface } from "../evidence/nativeSurface.js";
+import { NativeEvidenceSurface, type NativeSurfaceDeps } from "../evidence/nativeSurface.js";
 import { EvidenceRepository } from "../evidence/storage.js";
 import { EvidenceHistory } from "../evidence/history.js";
 import { EvidenceError, evidenceScopeKey, type EvidenceScope } from "../evidence/schema.js";
@@ -14,7 +14,7 @@ import type { EvidenceDraft } from "../evidence/controller.js";
 export interface GameEvidenceOptions {
   scopeFor(identity: PluginMachineBridgeIdentity): EvidenceScope | undefined;
   native: GodotNativeApi;
-  capture(runId: string): Promise<unknown>;
+  capture: NativeSurfaceDeps["capture"];
   prepare?(identity: PluginMachineBridgeIdentity, draft: EvidenceDraft, current: () => boolean): Promise<unknown>;
 }
 /** Separate namespace from generic sends. None of these methods can dispatch an agent turn. */

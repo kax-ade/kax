@@ -24,6 +24,7 @@ const base=await mkdtemp(join(await realpath(tmpdir()),'cadre-native-game-'));
 const project=join(base,'project');
 await mkdir(join(project,'dist'),{recursive:true});
 await writeFile(join(project,'dist','index.html'),`<!doctype html><html><head><meta charset="utf-8"><title>Original Cadre fixture</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas></canvas><script>
+const guardAtFirstScript=typeof window.__cadrePreviewGuard==='function';
 let count=0,navigationAttempt=false,ipcDenied=false,coreDenied=false,clockHang=false;
 const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d');
 function draw(){canvas.width=innerWidth;canvas.height=innerHeight;ctx.fillStyle=count?'#00c800':'#e00000';ctx.fillRect(0,0,canvas.width,canvas.height)}
@@ -33,7 +34,7 @@ if(!invoke){ipcDenied=true;coreDenied=true}else{
  invoke('probe_secret',{}).then(()=>{ipcDenied=false},()=>{ipcDenied=true});
  invoke('plugin:window|is_fullscreen',{label:'main'}).then(()=>{coreDenied=false},()=>{coreDenied=true});
 }
-window.cadreGame={version:1,ready:true,state:()=>({count,navigationAttempt,rtcBlocked:typeof RTCPeerConnection==='undefined'&&typeof webkitRTCPeerConnection==='undefined',ipcDenied,coreDenied}),input(action){if(action.kind==='key'){count++;draw()}if(action.kind==='reset'){navigationAttempt=true;location.href='data:text/html,escaped'}}};
+window.cadreGame={version:1,ready:true,state:()=>({count,navigationAttempt,guardAtFirstScript,rtcBlocked:typeof RTCPeerConnection==='undefined'&&typeof webkitRTCPeerConnection==='undefined',ipcDenied,coreDenied}),input(action){if(action.kind==='key'){count++;draw()}if(action.kind==='reset'){navigationAttempt=true;location.href='data:text/html,escaped'}}};
 ${mode.startsWith('film-clock') ? `window.cadreGame.controls={version:1,describe(){if(clockHang){while(true){}}return {simulation:{timeMs:count?1234:0,tick:count?74:0,seed:7,startId:'fixture-start',paused:count>0,faulted:false}}}};
 const originalInput=window.cadreGame.input;window.cadreGame.input=function(action){originalInput(action);if(action.kind==='reset'&&${JSON.stringify(mode)}==='film-clock-hang')clockHang=true};` : ''}
 </script></body></html>`);
