@@ -223,8 +223,9 @@ CADRE_API_BIN=/path/to/cadre-api pnpm --filter @cadre/web test:e2e
 
 It creates and drops its own `cadre_web_e2e_*` database, as the Go suites do. CI runs it in
 the `web sign-in e2e (playwright)` job, which provides the Postgres service; the full
-`client e2e (playwright)` suite runs sharded 3-way on the nightly schedule and manual
-`workflow_dispatch` runs.
+`client e2e (playwright)` suite runs its Chromium project across three shards on nightly runs and
+manual `workflow_dispatch` runs. The client roster timing job runs by itself after all three
+shards pass.
 
 `pnpm test` runs the packages one at a time on purpose. Run unbounded, pnpm
 starts every suite at once and each spawns a Vitest worker thread per
