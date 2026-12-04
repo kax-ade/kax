@@ -34,22 +34,25 @@
 use std::sync::{Arc, Weak};
 
 use cadre_protocol::generated::IceServer;
+use rtc::ice::candidate::unmarshal_candidate;
+use rtc::ice::network_type::NetworkType;
+use rtc::peer_connection::configuration::setting_engine::SctpMaxMessageSize;
 use tokio::sync::{mpsc, Mutex};
-use webrtc::api::setting_engine::SctpMaxMessageSize;
-use webrtc::api::APIBuilder;
-use webrtc::data_channel::RTCDataChannel;
-use webrtc::ice_transport::ice_candidate::RTCIceCandidateInit;
-use webrtc::ice_transport::ice_server::RTCIceServer;
-use webrtc::peer_connection::configuration::RTCConfiguration;
-use webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy;
-use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
-use webrtc::peer_connection::RTCPeerConnection;
+use webrtc::data_channel::{DataChannel, DataChannelEvent};
+use webrtc::peer_connection::{
+    PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
+    RTCIceCandidate, RTCIceCandidateInit, RTCIceCandidateType, RTCIceServer, RTCIceTransportPolicy,
+    RTCPeerConnectionIceEvent, RTCPeerConnectionState, RTCSessionDescription, SettingEngineBuilder,
+};
 
 use crate::chunking::MAX_DATACHANNEL_MESSAGE_BYTES;
 use crate::types::{
     CandidatePair, DescriptionKind, PeerError, PeerEvent, PeerFactory, PeerOptions, PeerRole,
     RtcDataPeer,
 };
+
+// RFC 8841's implicit receive limit, including offers from older CADRE peers.
+const DEFAULT_SCTP_MESSAGE_BYTES: usize = 65_536;
 
 /// One parsed ICE url, or `None` when the TypeScript's regex would not have matched.
 ///
@@ -133,9 +136,7 @@ pub fn usable_ice_servers(servers: &[IceServer]) -> Vec<RTCIceServer> {
 
 /// What SCTP will carry in one message, given the far end's SDP and what we can send.
 ///
-/// Reproduces `RTCSctpTransport::calc_message_size` plus the RFC 8841 §6.1 default for an absent
-/// attribute, because neither is reachable through `webrtc-rs`'s public API. See
-/// [`WebRtcRsPeer::max_message_size`] for the evidence that this matches the library.
+/// Use the RFC 8841 §6.1 default when the remote SDP omits the attribute.
 ///
 /// `a=max-message-size:0` means *unbounded* in the RFC and in `calc_message_size`, so it yields
 /// `can_send` rather than zero.
@@ -147,7 +148,7 @@ pub fn negotiated_message_size(remote_sdp: &str, can_send: usize) -> usize {
         .and_then(|value| value.trim().parse::<usize>().ok())
         // "If the SDP 'max-message-size' attribute is not present, the default value is 64K."
         // RFC 8841 §6.1, and the value `webrtc-rs` itself defaults to.
-        .unwrap_or(65_536);
+        .unwrap_or(DEFAULT_SCTP_MESSAGE_BYTES);
     if remote == 0 {
         can_send
     } else {
@@ -157,24 +158,197 @@ pub fn negotiated_message_size(remote_sdp: &str, can_send: usize) -> usize {
 
 /// A `webrtc-rs` peer.
 ///
-/// The `RTCPeerConnection` and the data channel are both held here for the life of the peer, which
-/// is a P2P-spike lesson carried over verbatim: the TypeScript comment says "pc/dc references are
-/// held by the returned closure so V8 can't GC them mid-gathering". Rust has no GC, but the same
-/// hazard exists in a different costume — `webrtc-rs` drives gathering from tasks that hold `Weak`
-/// references, and dropping the last `Arc<RTCPeerConnection>` stops the connection mid-handshake.
 pub struct WebRtcRsPeer {
-    pc: Arc<RTCPeerConnection>,
-    channel: Mutex<Option<Arc<RTCDataChannel>>>,
+    pc: Arc<dyn PeerConnection>,
+    events: Arc<PeerEvents>,
     role: PeerRole,
-    events: mpsc::UnboundedSender<PeerEvent>,
-    /// One-shot latch for the open event.
-    ///
-    /// The same guard the TypeScript's `opened` flag is: a received channel (answerer) may already
-    /// be open when `on_data_channel` fires, so the code both registers `on_open` *and* checks the
-    /// current state, and exactly one of those two must be allowed to fire the event.
-    opened: Arc<std::sync::atomic::AtomicBool>,
     /// The negotiated ceiling, learned from the remote SDP. 0 until then.
     negotiated_max: std::sync::atomic::AtomicUsize,
+}
+
+struct PeerEvents {
+    channel: Mutex<Option<WiredChannel>>,
+    tx: mpsc::UnboundedSender<PeerEvent>,
+    relay_only: bool,
+}
+
+struct WiredChannel {
+    handle: Arc<dyn DataChannel>,
+    poller: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for WiredChannel {
+    fn drop(&mut self) {
+        self.poller.abort();
+    }
+}
+
+impl PeerEvents {
+    async fn wire_channel(&self, channel: Arc<dyn DataChannel>) {
+        let mut slot = self.channel.lock().await;
+        if slot.is_some() {
+            return;
+        }
+        let events = self.tx.clone();
+        let polled = Arc::clone(&channel);
+        let poller = tokio::spawn(async move {
+            loop {
+                let event = tokio::select! {
+                    () = events.closed() => break,
+                    event = polled.poll() => event,
+                };
+                let event = match event {
+                    Some(DataChannelEvent::OnOpen) => PeerEvent::ChannelOpen,
+                    Some(DataChannelEvent::OnClose) | None => {
+                        let _ = events.send(PeerEvent::ChannelClose);
+                        break;
+                    }
+                    Some(DataChannelEvent::OnMessage(message)) => {
+                        let Ok(text) = String::from_utf8(message.data.to_vec()) else {
+                            continue;
+                        };
+                        PeerEvent::Message(text)
+                    }
+                    Some(_) => continue,
+                };
+                if events.send(event).is_err() {
+                    break;
+                }
+            }
+        });
+        *slot = Some(WiredChannel {
+            handle: channel,
+            poller,
+        });
+    }
+
+    fn signal_description(
+        &self,
+        description: RTCSessionDescription,
+        kind: DescriptionKind,
+        receive_limit: usize,
+    ) -> Result<(), PeerError> {
+        let sdp = signaling_sdp(&description, self.relay_only, receive_limit)?;
+        let _ = self.tx.send(PeerEvent::LocalDescription { sdp, kind });
+        Ok(())
+    }
+}
+
+fn relay_candidate_for_signal(mut candidate: RTCIceCandidate) -> Option<RTCIceCandidate> {
+    if candidate.typ != RTCIceCandidateType::Relay {
+        return None;
+    }
+    candidate.related_address = if candidate.address.contains(':') {
+        "::".into()
+    } else {
+        "0.0.0.0".into()
+    };
+    candidate.related_port = 0;
+    Some(candidate)
+}
+
+fn signaling_sdp(
+    description: &RTCSessionDescription,
+    relay_only: bool,
+    receive_limit: usize,
+) -> Result<String, PeerError> {
+    let mut parsed = description
+        .unmarshal()
+        .map_err(|err| PeerError::Backend(err.to_string()))?;
+    for attributes in std::iter::once(&mut parsed.attributes).chain(
+        parsed
+            .media_descriptions
+            .iter_mut()
+            .map(|media| &mut media.attributes),
+    ) {
+        attributes.retain_mut(|attribute| {
+            if attribute.key == "max-message-size" {
+                attribute.value = Some(receive_limit.to_string());
+            }
+            if !relay_only || !attribute.is_ice_candidate() {
+                return true;
+            }
+            let Some(init) = attribute
+                .value
+                .as_deref()
+                .and_then(|value| unmarshal_candidate(value).ok())
+                .and_then(|candidate| relay_candidate_for_signal(RTCIceCandidate::from(&candidate)))
+                .and_then(|candidate| candidate.to_json().ok())
+            else {
+                return false;
+            };
+            attribute.value = init.candidate.strip_prefix("candidate:").map(str::to_owned);
+            attribute.value.is_some()
+        });
+    }
+    Ok(parsed.marshal())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_only_sdp_keeps_only_the_relay_address() {
+        let offer = RTCSessionDescription::offer(
+            concat!(
+                "v=0\r\n",
+                "o=- 100 1 IN IP4 0.0.0.0\r\n",
+                "s=-\r\n",
+                "t=0 0\r\n",
+                "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n",
+                "c=IN IP4 0.0.0.0\r\n",
+                "a=candidate:1 1 udp 2122260223 192.0.2.7 35000 typ host\r\n",
+                "a=candidate:2 1 udp 1677734911 198.51.100.8 36000 typ relay raddr 192.0.2.7 rport 35000\r\n",
+                "a=max-message-size:262144\r\n",
+                "a=end-of-candidates\r\n",
+            )
+            .into(),
+        )
+        .unwrap();
+
+        let signal = signaling_sdp(&offer, true, DEFAULT_SCTP_MESSAGE_BYTES).unwrap();
+        assert!(!signal.contains("192.0.2.7"));
+        assert!(!signal.contains("35000"));
+        assert!(signal.contains("198.51.100.8 36000 typ relay raddr 0.0.0.0 rport 0"));
+        assert!(signal.contains("a=end-of-candidates"));
+        assert!(signal.contains("a=max-message-size:65536"));
+    }
+}
+
+// The connection driver owns its callback. A weak link avoids a reference cycle through the
+// stored data-channel handle.
+struct PeerEventsHandler(Weak<PeerEvents>);
+
+#[async_trait::async_trait]
+impl PeerConnectionEventHandler for PeerEventsHandler {
+    async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
+        if let Some(peer) = self.0.upgrade() {
+            let candidate = if peer.relay_only {
+                relay_candidate_for_signal(event.candidate)
+            } else {
+                Some(event.candidate)
+            };
+            if let Some(init) = candidate.and_then(|candidate| candidate.to_json().ok()) {
+                let _ = peer.tx.send(PeerEvent::LocalCandidate {
+                    candidate: init.candidate,
+                    sdp_mid: init.sdp_mid,
+                });
+            }
+        }
+    }
+
+    async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
+        if let Some(peer) = self.0.upgrade() {
+            let _ = peer.tx.send(PeerEvent::StateChange(state.to_string()));
+        }
+    }
+
+    async fn on_data_channel(&self, channel: Arc<dyn DataChannel>) {
+        if let Some(peer) = self.0.upgrade() {
+            peer.wire_channel(channel).await;
+        }
+    }
 }
 
 impl std::fmt::Debug for WebRtcRsPeer {
@@ -194,161 +368,48 @@ impl WebRtcRsPeer {
     pub async fn create(
         options: &PeerOptions,
     ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<PeerEvent>), PeerError> {
-        // # The SCTP message ceiling, which `webrtc-rs` and libdatachannel do NOT agree on
-        //
-        // This is the largest single divergence found between the two backends, it is silent, and
-        // it breaks bulk transfer outright. Measured and read out of the source, 2026-08-15:
-        //
-        // | | libdatachannel (`node-datachannel@0.27.0`) | `webrtc-rs` 0.17.2 |
-        // |---|---|---|
-        // | advertises `a=max-message-size` in its SDP | yes, `262144` | **no — never emits the attribute** |
-        // | its own send cap when the peer advertises nothing | 262144 | **65536** (`SctpMaxMessageSize::DEFAULT_MESSAGE_SIZE`, RFC 8841's "absent means 64K") |
-        // | an over-cap send | throws `Message size exceeds limit` | see `tests/loopback.rs` |
-        //
-        // `chunking`'s whole budget is sized against 262144, so an unconfigured `webrtc-rs` peer
-        // emits ~233 KB chunks into a stack that will not send more than 65536 of them. Observed:
-        // `a_1_mib_frame_crosses_the_channel_as_chunks` timed out with **zero** messages delivered
-        // before this call existed — not an error, just silence, which is the worst shape a
-        // transport bug can take.
-        //
-        // `set_sctp_max_message_size_can_send` fixes the **outbound** half:
-        // `RTCSctpTransport::calc_message_size(remote, can_send)` takes `can_send` when the remote
-        // advertises nothing, and the smaller of the two when it does — so 262144 here means this
-        // peer sends what libdatachannel and Chrome (which also advertises 262144) will accept.
-        //
-        // **The inbound half is NOT fixed by this, and cannot be from here.** Because 0.17.2 never
-        // writes `a=max-message-size` into its own offer or answer, a conformant far end must
-        // assume 64 KiB when sending *to* us (RFC 8841 §6.1). A TypeScript peer's 128 KiB-payload
-        // chunk would therefore be refused by *its own* send path before it ever reached this
-        // process. That is a `webrtc-rs` gap, not a configuration choice, and it is recorded in the
-        // crate root as unverified-against-a-browser rather than papered over: reaching parity
-        // needs either an upstream fix, a local SDP rewrite between `create_offer` and
-        // `set_local_description`, or a smaller `CHUNK_PAYLOAD_BYTES` negotiated for this backend.
-        let mut settings = webrtc::api::setting_engine::SettingEngine::default();
-        settings.set_sctp_max_message_size_can_send(SctpMaxMessageSize::Bounded(
-            u32::try_from(crate::chunking::MAX_DATACHANNEL_MESSAGE_BYTES).expect("262144 fits u32"),
-        ));
-        let api = APIBuilder::new().with_setting_engine(settings).build();
-        let config = RTCConfiguration {
-            ice_servers: usable_ice_servers(&options.ice_servers),
-            ice_transport_policy: if options.relay_only {
+        let setting_engine = SettingEngineBuilder::default()
+            .with_network_types(vec![NetworkType::Udp4, NetworkType::Udp6])
+            .with_sctp_max_message_size(SctpMaxMessageSize::Bounded(
+                u32::try_from(MAX_DATACHANNEL_MESSAGE_BYTES).expect("message limit fits u32"),
+            ))
+            .build();
+        let config = RTCConfigurationBuilder::default()
+            .with_ice_servers(usable_ice_servers(&options.ice_servers))
+            .with_ice_transport_policy(if options.relay_only {
                 RTCIceTransportPolicy::Relay
             } else {
                 RTCIceTransportPolicy::All
-            },
-            ..RTCConfiguration::default()
-        };
-        let pc = Arc::new(
-            api.new_peer_connection(config)
-                .await
-                .map_err(|e| PeerError::Backend(e.to_string()))?,
-        );
+            })
+            .build();
         let (tx, rx) = mpsc::unbounded_channel();
-        let peer = Arc::new(Self {
-            pc: Arc::clone(&pc),
+        let events = Arc::new(PeerEvents {
             channel: Mutex::new(None),
+            tx,
+            relay_only: options.relay_only,
+        });
+        let pc = PeerConnectionBuilder::new()
+            .with_configuration(config)
+            .with_setting_engine(setting_engine)
+            .with_handler(Arc::new(PeerEventsHandler(Arc::downgrade(&events))))
+            .with_udp_addrs(vec!["0.0.0.0:0", "[::]:0"])
+            .build()
+            .await
+            .map_err(|e| PeerError::Backend(e.to_string()))?;
+        let peer = Arc::new(Self {
+            pc: Arc::new(pc),
             role: options.role,
-            events: tx.clone(),
-            opened: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            events,
             negotiated_max: std::sync::atomic::AtomicUsize::new(0),
         });
-
-        // `on_ice_candidate` fires with `None` for end-of-candidates; the TypeScript's signaling
-        // treats an empty candidate string as end-of-candidates and drops it, so nothing is
-        // emitted for the `None`.
-        let candidates = tx.clone();
-        pc.on_ice_candidate(Box::new(move |candidate| {
-            let candidates = candidates.clone();
-            Box::pin(async move {
-                if let Some(candidate) = candidate {
-                    if let Ok(init) = candidate.to_json() {
-                        let _ = candidates.send(PeerEvent::LocalCandidate {
-                            candidate: init.candidate,
-                            sdp_mid: init.sdp_mid,
-                        });
-                    }
-                }
-            })
-        }));
-
-        let states = tx.clone();
-        pc.on_peer_connection_state_change(Box::new(move |state| {
-            let _ = states.send(PeerEvent::StateChange(state.to_string()));
-            Box::pin(async {})
-        }));
-
-        let incoming = Arc::downgrade(&peer);
-        pc.on_data_channel(Box::new(move |dc| {
-            let incoming = Weak::clone(&incoming);
-            Box::pin(async move {
-                if let Some(incoming) = incoming.upgrade() {
-                    incoming.wire_channel(dc).await;
-                }
-            })
-        }));
-
         Ok((peer, rx))
-    }
-
-    /// Attach the event plumbing to a data channel, whichever side created it.
-    async fn wire_channel(&self, dc: Arc<RTCDataChannel>) {
-        *self.channel.lock().await = Some(Arc::clone(&dc));
-
-        let opened = self.events.clone();
-        let opened_latch = Arc::clone(&self.opened);
-        dc.on_open(Box::new(move || {
-            // The channel may report open both through this callback and the immediate state check
-            // below. Route both through the same latch.
-            use std::sync::atomic::Ordering;
-            if !opened_latch.swap(true, Ordering::SeqCst) {
-                let _ = opened.send(PeerEvent::ChannelOpen);
-            }
-            Box::pin(async {})
-        }));
-        let closed = self.events.clone();
-        dc.on_close(Box::new(move || {
-            let _ = closed.send(PeerEvent::ChannelClose);
-            Box::pin(async {})
-        }));
-        let messages = self.events.clone();
-        dc.on_message(Box::new(move |msg| {
-            let messages = messages.clone();
-            Box::pin(async move {
-                // Text only. Everything CADRE puts on this channel is a JSON `relay.frame`, and a
-                // binary SCTP message here would be some other speaker's — `String::from_utf8`
-                // failing is the right place to notice that rather than to guess an encoding.
-                if let Ok(text) = String::from_utf8(msg.data.to_vec()) {
-                    let _ = messages.send(PeerEvent::Message(text));
-                }
-            })
-        }));
-        // A received channel may already be open by the time `on_data_channel` fires, in which case
-        // `on_open` will never run. Checking after registering means the two can race, which is
-        // what `opened` is for.
-        if dc.ready_state() == webrtc::data_channel::data_channel_state::RTCDataChannelState::Open {
-            self.fire_open_once();
-        }
     }
 
     /// The negotiated SCTP message ceiling for this connection, or `None` before the remote
     /// description has been applied.
     ///
-    /// Callers size chunks from this ([`crate::chunking::ChunkOptions::message_limit`]) rather
-    /// than from [`crate::chunking::MAX_DATACHANNEL_MESSAGE_BYTES`], because on this backend the
-    /// two are **not** the same number.
-    ///
-    /// # Why this is recomputed rather than read
-    ///
-    /// `webrtc-rs` 0.17.2 has **no public accessor for it**. `RTCSctpTransport::get_capabilities`
-    /// is a stub that returns `max_message_size: 0` unconditionally (`sctp_transport/mod.rs:125`),
-    /// and the real value lives in a private `sctp::Association`. So this reproduces
-    /// `RTCSctpTransport::calc_message_size` from the remote SDP instead.
-    ///
-    /// That reproduction is **confirmed against the library's own behaviour**, not assumed: with
-    /// `can_send` configured to 262144 and a peer that advertises nothing, `tests/loopback.rs`
-    /// observes the send path refusing at 65537 — which pins the library's negotiated value at
-    /// 65536 and therefore pins its treatment of an absent attribute at RFC 8841's 64 KiB default,
-    /// which is what [`negotiated_message_size`] encodes.
+    /// Cache the SDP limit for synchronous chunk sizing. The backend's transport accessor
+    /// only has a negotiated value after SCTP starts.
     #[must_use]
     pub fn max_message_size(&self) -> Option<usize> {
         let size = self
@@ -360,13 +421,6 @@ impl WebRtcRsPeer {
             Some(size)
         }
     }
-
-    fn fire_open_once(&self) {
-        use std::sync::atomic::Ordering;
-        if !self.opened.swap(true, Ordering::SeqCst) {
-            let _ = self.events.send(PeerEvent::ChannelOpen);
-        }
-    }
 }
 
 #[async_trait::async_trait]
@@ -375,23 +429,13 @@ impl RtcDataPeer for WebRtcRsPeer {
         if self.role != PeerRole::Offerer {
             return Ok(()); // the answerer's channel arrives with the offer
         }
-        // `None` for the init options, which is **ordered and reliable** on both backends and is
-        // checked rather than assumed: `webrtc-rs` builds `DataChannelParameters { ordered: true,
-        // .. }` and only overrides it when `options.ordered` is `Some`
-        // (`peer_connection/mod.rs:1847`), and `node-peer.ts` likewise passes no init, so
-        // libdatachannel takes the WebRTC-spec default of ordered/reliable. Neither side sets
-        // `maxRetransmits` or `maxPacketLifeTime`, so neither channel is partially reliable.
-        //
-        // This is the one dimension where a divergence would have cost nothing:
-        // `chunking`'s reassembler stores chunks by index and completes on density, so it is
-        // order-independent by construction. It is recorded anyway because "we relied on ordering"
-        // and "ordering happened to hold" are different claims.
+        // The default is an ordered, reliable data channel.
         let dc = self
             .pc
             .create_data_channel("cadre", None)
             .await
             .map_err(|e| PeerError::Backend(e.to_string()))?;
-        self.wire_channel(dc).await;
+        self.events.wire_channel(dc).await;
         // Creating the channel is what makes an offer worth generating, but `webrtc-rs` — unlike
         // libdatachannel — does **not** generate one on its own. This is the single largest API
         // difference between the two backends and it is not a detail: node-datachannel fires
@@ -407,11 +451,9 @@ impl RtcDataPeer for WebRtcRsPeer {
             .set_local_description(offer.clone())
             .await
             .map_err(|e| PeerError::Backend(e.to_string()))?;
-        let _ = self.events.send(PeerEvent::LocalDescription {
-            sdp: offer.sdp,
-            kind: DescriptionKind::Offer,
-        });
-        Ok(())
+        // The remote limit is still unknown, and an older answer may omit it.
+        self.events
+            .signal_description(offer, DescriptionKind::Offer, DEFAULT_SCTP_MESSAGE_BYTES)
     }
 
     async fn accept_remote_description(
@@ -428,10 +470,9 @@ impl RtcDataPeer for WebRtcRsPeer {
             .set_remote_description(description)
             .await
             .map_err(|e| PeerError::Backend(e.to_string()))?;
-        self.negotiated_max.store(
-            negotiated_message_size(sdp, MAX_DATACHANNEL_MESSAGE_BYTES),
-            std::sync::atomic::Ordering::SeqCst,
-        );
+        let limit = negotiated_message_size(sdp, MAX_DATACHANNEL_MESSAGE_BYTES);
+        self.negotiated_max
+            .store(limit, std::sync::atomic::Ordering::SeqCst);
         if kind == DescriptionKind::Offer {
             // Same asymmetry as `start`: the answer has to be asked for. libdatachannel answers on
             // its own when a remote offer is applied.
@@ -444,10 +485,9 @@ impl RtcDataPeer for WebRtcRsPeer {
                 .set_local_description(answer.clone())
                 .await
                 .map_err(|e| PeerError::Backend(e.to_string()))?;
-            let _ = self.events.send(PeerEvent::LocalDescription {
-                sdp: answer.sdp,
-                kind: DescriptionKind::Answer,
-            });
+            // The backend uses the smaller advertised limit for receive buffering too.
+            self.events
+                .signal_description(answer, DescriptionKind::Answer, limit)?;
         }
         Ok(())
     }
@@ -457,14 +497,18 @@ impl RtcDataPeer for WebRtcRsPeer {
         candidate: &str,
         sdp_mid: Option<&str>,
     ) -> Result<(), PeerError> {
+        // Maintain the UDP-only transport policy for trickled candidates too.
+        let attribute = candidate.strip_prefix("candidate:").unwrap_or(candidate);
+        if unmarshal_candidate(attribute).is_ok_and(|candidate| candidate.network_type().is_tcp()) {
+            return Ok(());
+        }
         self.pc
             .add_ice_candidate(RTCIceCandidateInit {
                 candidate: candidate.to_owned(),
                 // `"0"` when the far end did not say, matching `node-peer.ts`'s
                 // `sdpMid ?? "0"`: a data-channel-only session has exactly one m-line.
                 sdp_mid: Some(sdp_mid.unwrap_or("0").to_owned()),
-                sdp_mline_index: None,
-                username_fragment: None,
+                ..RTCIceCandidateInit::default()
             })
             .await
             .map_err(|e| PeerError::Backend(e.to_string()))
@@ -474,46 +518,34 @@ impl RtcDataPeer for WebRtcRsPeer {
         let pair = self
             .pc
             .sctp()
+            .await?
             .transport()
             .ice_transport()
             .get_selected_candidate_pair()
-            .await?;
+            .await
+            .ok()??;
+        let local = if self.events.relay_only {
+            relay_candidate_for_signal(pair.local().clone())?
+        } else {
+            pair.local().clone()
+        };
         Some(CandidatePair {
-            local: pair.local.to_string(),
-            remote: pair.remote.to_string(),
+            local: local.to_json().ok()?.candidate,
+            remote: pair.remote().to_json().ok()?.candidate,
         })
     }
 
     async fn send(&self, data: &str) -> Result<(), PeerError> {
         let channel = self
+            .events
             .channel
             .lock()
             .await
-            .clone()
+            .as_ref()
+            .map(|channel| Arc::clone(&channel.handle))
             .ok_or(PeerError::NotOpen)?;
-        // **A guard against a measured `webrtc-rs` defect, not defensive habit.**
-        //
-        // `tests/loopback.rs` measures the boundary on a fresh channel per size. On 0.17.2, with
-        // a negotiated ceiling of 65536:
-        //
-        // | bytes | send returns | delivered | channel afterwards |
-        // |---|---|---|---|
-        // | 65535 | `Ok` | 65535 | alive |
-        // | **65536** | **`Ok`** | **nothing** | **dead** — every later send is "DataChannel is not opened" |
-        // | 65537 | `Err(outbound packet larger than maximum message size)` | nothing | alive |
-        //
-        // So the library's own guard is `p.len() > max` (`webrtc-sctp` `stream/mod.rs:288`), which
-        // lets a message of *exactly* `max` through to a receive path that cannot take it, and the
-        // association dies. One byte either side behaves correctly, which is what makes it an
-        // off-by-one rather than a policy.
-        //
-        // Refusing `>= max` here turns that into the clean, recoverable refusal every caller is
-        // already written for: `WebRtcDataPath::send` drops the error and the owner stays on the
-        // socket floor for that frame. Without it, one oversized frame takes the P2P path down for
-        // the rest of the session — silently, because the send said `Ok`.
-        //
-        // The cost is one byte of capacity at the very top of the range, which no chunk sized by
-        // `chunking` can ever be sitting on: the budget derivation leaves ~28 KiB of headroom.
+        // Keep the conservative boundary for older peers. A clean refusal allows the owner to
+        // send the frame over the relay without closing the channel.
         if let Some(max) = self.max_message_size() {
             if data.len() >= max {
                 return Err(PeerError::Backend(format!(
@@ -523,15 +555,17 @@ impl RtcDataPeer for WebRtcRsPeer {
             }
         }
         channel
-            .send_text(data.to_owned())
+            .send_text(data)
             .await
-            .map(|_| ())
             .map_err(|e| PeerError::Backend(e.to_string()))
     }
 
     async fn close(&self) {
-        if let Some(channel) = self.channel.lock().await.take() {
-            let _ = channel.close().await;
+        let channel = self.events.channel.lock().await.take();
+        if let Some(channel) = channel {
+            let handle = Arc::clone(&channel.handle);
+            drop(channel);
+            let _ = handle.close().await;
         }
         let _ = self.pc.close().await;
     }

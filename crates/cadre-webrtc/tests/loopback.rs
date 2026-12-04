@@ -26,7 +26,7 @@ use cadre_protocol::generated::{BinaryFrameHeader, SignalMessage};
 use cadre_transport::binary_frame::{from_binary_envelope, BinaryFrame};
 use cadre_webrtc::chunking::{
     chunk_binary_frame, exceeds_message_limit, BinaryChunkReassembler, ChunkOptions,
-    ChunkReassemblerLimits, MAX_DATACHANNEL_MESSAGE_BYTES,
+    ChunkReassemblerLimits,
 };
 use cadre_webrtc::data_path::{WebRtcDataPath, WebRtcDataPathOptions};
 use cadre_webrtc::peer::WebRtcRsPeerFactory;
@@ -140,22 +140,11 @@ fn header(request_id: &str) -> BinaryFrameHeader {
     .expect("a valid header")
 }
 
-/// The ceiling a `webrtc-rs` pair actually negotiates, measured by
-/// `the_sctp_message_ceiling_is_measured_not_assumed` below and explained in `crate::peer`.
-///
-/// **Not** `MAX_DATACHANNEL_MESSAGE_BYTES`. Neither peer emits `a=max-message-size`, so both fall
-/// back to RFC 8841's 64 KiB - a quarter of what libdatachannel and Chrome negotiate, and the
-/// reason `ChunkOptions::message_limit` exists at all.
-const WEBRTC_RS_CEILING: usize = 65_536;
+const LEGACY_RECEIVE_LIMIT: usize = 65_536;
 
-/// Chunk options sized for a channel that will not carry a 128 KiB payload.
-///
-/// One below the negotiated ceiling, because a send of *exactly* the ceiling kills the channel on
-/// this backend (measured below). `chunking`'s own budget leaves ~28 KiB of headroom under
-/// whatever limit it is given, so this is belt and braces rather than the operative bound.
 fn options() -> ChunkOptions {
     ChunkOptions {
-        message_limit: Some(WEBRTC_RS_CEILING - 1),
+        message_limit: Some(LEGACY_RECEIVE_LIMIT - 1),
         ..ChunkOptions::default()
     }
 }
@@ -243,7 +232,7 @@ async fn a_1_mib_frame_crosses_the_channel_as_chunks() {
         let wire = serde_json::to_string(&envelope).unwrap();
         // Each piece is under the ceiling the chunker was sized against, before it is sent - and
         // that ceiling is this backend's, not the TypeScript's.
-        assert!(!exceeds_message_limit(&wire, WEBRTC_RS_CEILING - 1));
+        assert!(!exceeds_message_limit(&wire, LEGACY_RECEIVE_LIMIT - 1));
         pair.offerer
             .send(&wire)
             .await
@@ -296,62 +285,28 @@ async fn two_interleaved_transfers_stay_apart() {
     pair.close().await;
 }
 
-/// **The measurement**, and the most consequential finding in this port.
-///
-/// `chunking`'s 262144 was measured by the TypeScript against `node-datachannel@0.27.0`
-/// (libdatachannel). It is **not inherited here**. This is what `webrtc-rs` 0.17.2 does with the
-/// same numbers, on a *fresh channel per size* so that one failure cannot mask the next:
-///
-/// | bytes | `send` returns | delivered | channel afterwards |
-/// |---|---|---|---|
-/// | 16384 | `Ok` | 16384 | alive |
-/// | 32768 | `Ok` | 32768 | alive |
-/// | 65535 | `Ok` | 65535 | alive |
-/// | **65536** | **`Ok`** | **nothing** | **dead** |
-/// | 65537 | `Err(outbound packet larger than maximum message size)` | nothing | alive |
-/// | 131072 | `Err(...)` | nothing | alive |
-///
-/// Two separate facts, and they compound:
-///
-/// 1. **The ceiling is 65536, not 262144.** `webrtc-rs` never writes `a=max-message-size` into its
-///    own SDP, so each end reads nothing from the other and falls back to RFC 8841's 64 KiB. A
-///    128 KiB-payload chunk is ~233 KB on the wire, so nothing this crate's chunker produces at
-///    the TypeScript's default settings can cross this crate's own backend.
-/// 2. **Exactly the ceiling kills the association**, and reports `Ok` while doing it. That is an
-///    off-by-one in the library's own guard (`p.len() > max` lets `max` through to a receive path
-///    that cannot take it), and `WebRtcRsPeer::send` refuses `>= max` so it is never reachable -
-///    which this test also checks.
+/// A pair running the current backend accepts a message just below the offer's receive limit.
+/// The adapter refuses a message at the ceiling and the channel stays usable.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_sctp_message_ceiling_is_measured_not_assumed() {
     let pair = open_pair("m-limit").await;
     let mut frames = pair.answerer.subscribe_frames();
     tokio::time::sleep(Duration::from_millis(200)).await;
 
-    // The ceiling is a quarter of what the TypeScript sizes against. If that ever stops being true
-    // - a `webrtc-rs` release that emits the attribute - the crate should be re-measured, so the
-    // assertion is on the exact relationship rather than on "at most".
-    assert_eq!(
-        WEBRTC_RS_CEILING * 4,
-        MAX_DATACHANNEL_MESSAGE_BYTES,
-        "the two ceilings have moved relative to each other; re-measure before trusting either"
-    );
-
     // One below the ceiling crosses intact.
-    let just_under = "x".repeat(WEBRTC_RS_CEILING - 1);
+    let just_under = "x".repeat(LEGACY_RECEIVE_LIMIT - 1);
     pair.offerer
         .send(&just_under)
         .await
-        .expect("65535 bytes is under the ceiling");
+        .expect("the message is under the ceiling");
     let got = tokio::time::timeout(Duration::from_secs(20), frames.recv())
         .await
-        .expect("65535 bytes must cross")
+        .expect("a message under the ceiling must cross")
         .expect("the channel is live");
-    assert_eq!(got.len(), WEBRTC_RS_CEILING - 1);
+    assert_eq!(got, just_under);
 
-    // Exactly the ceiling is refused by our own guard rather than reaching the library, and the
-    // channel is still usable afterwards. Without the guard this send returns `Ok` and every send
-    // after it fails with "DataChannel is not opened", for the life of the session.
-    let refused = pair.offerer.send(&"y".repeat(WEBRTC_RS_CEILING)).await;
+    // A refused send leaves the channel usable and allows the caller to use the relay.
+    let refused = pair.offerer.send(&"y".repeat(LEGACY_RECEIVE_LIMIT)).await;
     // Reported, since #247: this refusal used to be swallowed by `send`, so the owner had no way to
     // put the frame on the socket floor and it was simply lost.
     assert!(refused.is_err(), "the guard's refusal reaches the caller");
@@ -373,14 +328,13 @@ async fn the_sctp_message_ceiling_is_measured_not_assumed() {
     pair.close().await;
 }
 
-/// The full table in the doc comment above, re-measured. `#[ignore]`d because it builds six
-/// separate connections and takes ~20 seconds; run it with
+/// Measure the boundary on separate connections. Run it with
 /// `cargo test -p cadre-webrtc --test loopback -- --ignored --nocapture` when the `webrtc` pin
 /// moves, which is exactly when these numbers can change underneath the crate.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "slow: one connection per size. Run when the webrtc pin moves."]
 async fn probe_the_message_size_boundary() {
-    for n in [16 * 1024_usize, 32 * 1024, 65_535, 65_536, 65_537, 131_072] {
+    for n in [16_384, 32_768, 65_535, 65_536, 65_537, 131_072] {
         let pair = open_pair(&format!("m-probe-{n}")).await;
         let mut frames = pair.answerer.subscribe_frames();
         tokio::time::sleep(Duration::from_millis(150)).await;
