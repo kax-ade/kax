@@ -7,8 +7,11 @@ import { gotoScenario } from "./_ready.js";
  */
 test("the steer controls send steer and defer for the right message", async ({ page }) => {
   await gotoScenario(page, "session-steer-mid-turn");
-  await expect(page.getByText("Steer from Ann:")).toBeVisible();
-  await expect(page.getByText("改成只看 Source 目录")).toBeVisible();
+  const round = page.locator("[data-round-running]");
+  await expect(round.locator("[data-round-header] button")).toHaveAttribute("aria-expanded", "false");
+  await expect(round.getByText("Steer from Ann:")).toBeVisible();
+  await expect(round.getByText("改成只看 Source 目录")).toBeVisible();
+  await expect(round.locator('[data-tool-run="steer-before"]')).toBeHidden();
   await expect(page.getByText("Steering", { exact: true })).toBeVisible();
 
   await page.getByRole("button", { name: "Steer now" }).click();
