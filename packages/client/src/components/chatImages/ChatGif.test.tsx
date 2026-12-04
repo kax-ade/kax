@@ -78,6 +78,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   resetImageCache();
 });
 
@@ -146,8 +147,10 @@ describe("an animated GIF in a chat turn", () => {
   });
 
   it("plays on a canvas with play/pause, seek, loop and open-larger controls", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { container } = mount("![walk](out/walk.gif)", animated());
-    await waitFor(() => expect(container.querySelector("[data-chat-gif-canvas]")).not.toBeNull());
+    // Flush the async image load without advancing the GIF's first frame.
+    await act(async () => {});
 
     // The picture is labelled, and the plain <img> is gone.
     expect(screen.getByRole("img", { name: "walk" }).tagName).toBe("CANVAS");
@@ -162,8 +165,12 @@ describe("an animated GIF in a chat turn", () => {
     expect(screen.getAllByRole("button", { name: "Open walk larger" })).toHaveLength(2);
 
     // It plays: the frame advances on the GIF's own clock.
-    await waitFor(() => expect(painted).toEqual(GREEN));
-    await waitFor(() => expect(painted).toEqual(BLUE));
+    act(() => vi.advanceTimersByTime(19));
+    expect(painted).toEqual(RED);
+    act(() => vi.advanceTimersByTime(1));
+    expect(painted).toEqual(GREEN);
+    act(() => vi.advanceTimersByTime(20));
+    expect(painted).toEqual(BLUE);
   });
 
   it("pauses, and seeks to a frame while paused", async () => {
