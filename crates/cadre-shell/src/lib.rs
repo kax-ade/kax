@@ -58,12 +58,15 @@
 #![forbid(unsafe_code)]
 
 pub mod authorizer;
+#[cfg(any(windows, test))]
+mod boot_time;
 pub mod bytes;
 pub mod cwd;
 pub mod env;
 pub mod manager;
 pub mod registry;
 pub mod reply_commands;
+mod timestamps;
 
 pub use authorizer::{
     authorize_shell, owns_terminal, ElevationProbe, ShellAuthorizerDeps, ShellDecision,
