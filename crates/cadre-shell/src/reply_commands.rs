@@ -367,7 +367,7 @@ impl ReplyCommands {
             &terminal_id,
             process.pid(),
             process.shell(),
-            &chrono::Utc::now().to_rfc3339(),
+            &crate::timestamps::format_reply_started_at(time::UtcDateTime::now()),
         );
         let bytes = (self.0.bytes)(ShellBytesRequest {
             terminal_id: terminal_id.clone(),
