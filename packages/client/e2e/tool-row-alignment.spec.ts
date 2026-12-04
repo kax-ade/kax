@@ -50,6 +50,8 @@ test.describe("the tool row's left edge", () => {
       await gotoScenario(page, "buddy-subagents-strip");
       await page.setViewportSize({ width, height: 900 });
       await page.addStyleTag({ content: FREEZE_SPINNERS });
+      const folded = page.locator('[data-round-header] button[aria-expanded="false"]').last();
+      if ((await folded.count()) > 0) await folded.click();
       const measured = await page.evaluate(() => {
         const view = document.querySelector("[data-transcript-viewport]")!;
         const column = view.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(view).paddingLeft);
@@ -106,6 +108,8 @@ test.describe("the tool row's left edge", () => {
       await gotoScenario(page, "session-agent-working");
       await page.setViewportSize({ width, height: 900 });
       await page.addStyleTag({ content: FREEZE_SPINNERS });
+      const folded = page.locator('[data-round-header] button[aria-expanded="false"]').last();
+      if ((await folded.count()) > 0) await folded.click();
       const measured = await page.evaluate(() => {
         const view = document.querySelector("[data-transcript-viewport]")!;
         const column = view.getBoundingClientRect().left + Number.parseFloat(getComputedStyle(view).paddingLeft);
@@ -157,6 +161,8 @@ test.describe("the tool row's left edge", () => {
    */
   test("draws the run and the prose as siblings in the message column", async ({ page }) => {
     await gotoScenario(page, "session-agent-working");
+    const folded = page.locator('[data-round-header] button[aria-expanded="false"]').last();
+    if ((await folded.count()) > 0) await folded.click();
     const shapes = await page.evaluate(() => {
       const round = [...document.querySelectorAll("[data-round]")].find(
         (r) => r.querySelector('[data-turn="assistant"] p') !== null && r.querySelector("[data-tool-run]") !== null,

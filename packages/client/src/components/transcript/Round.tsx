@@ -54,6 +54,7 @@ export interface RoundState {
 const NO_ROUND: RoundState = {
   expanded: true,
   running: false,
+  settled: true,
   tailMessageId: undefined,
   closingMessageId: undefined,
 };
@@ -148,17 +149,18 @@ export const RoundBlock = memo(function RoundBlock({
     </>
   ), [tr, round, running, settled, completion]);
   const slot = roundSlot(sessionId, round.key);
-  // The default the reader's choice overrides: watch the work while it happens, fold it once it is
-  // over. This is requirement 5(a)/5(b), expressed as one boolean.
-  const { expanded, toggle, reset } = useRoundExpansion(slot, running);
+  // Fold intermediate work by default even while running: only the latest text output stays visible
+  // automatically, or — when no text output follows yet — the closing tool group survives the fold.
+  const { expanded, toggle, reset } = useRoundExpansion(slot, false);
   const loaded = summary !== undefined && history?.loaded.has(summary.id);
   const summaryId = summary?.id;
   const expand = history?.expand;
   const loading = summaryId !== undefined && history?.loading.has(summaryId);
   const error = summaryId !== undefined && history?.errors.has(summaryId);
+  const needsDetail = expanded || (running && round.tailMessageId === undefined);
   useEffect(() => {
-    if (expanded && summaryId !== undefined && !loaded && !loading && !error) expand?.(summaryId);
-  }, [expanded, summaryId, loaded, loading, error, expand]);
+    if (needsDetail && summaryId !== undefined && !loaded && !loading && !error) expand?.(summaryId);
+  }, [needsDetail, summaryId, loaded, loading, error, expand]);
   useAutoCollapseOnEnd(running, reset);
   // The same rule the header's colour uses, so the test handle and the row agree about one word.
   const broken = roundBroke(round, running, settled);
@@ -203,13 +205,13 @@ export const RoundBlock = memo(function RoundBlock({
       ) : null}
       <RoundContext.Provider value={roundContextValue}>
         {summary?.truncated && !history?.loaded.has(round.key) ? <p className="py-1 text-xs text-muted-foreground">{tr("session.round.previewShortened")}</p> : null}
-        {expanded && history?.cached !== true && summaryId !== undefined && !loaded && !error ? (
+        {needsDetail && history?.cached !== true && summaryId !== undefined && !loaded && !error ? (
           <p role="status" className="flex items-center gap-1.5 py-2 text-xs text-muted-foreground">
             <LoaderCircle aria-hidden className="size-3.5 shrink-0 motion-safe:animate-spin" />
             {tr("session.round.loadingDetails")}
           </p>
         ) : null}
-        {expanded && history?.errors.has(round.key) ? (
+        {needsDetail && history?.errors.has(round.key) ? (
           <p role="alert" className="py-2 text-xs text-destructive">
             {history.errors.get(round.key)}{" "}
             <button type="button" className="underline" onClick={() => history.retry(round.key)}>{tr("session.round.retryDetails")}</button>

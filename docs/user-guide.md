@@ -1825,7 +1825,8 @@ mirror does not count reading old records as new activity. Move into the panel t
 its title, folder path, or other details. With keyboard focus on the session row,
 press Right Arrow to focus its open panel; Escape closes it and returns focus to the row. Hovering a project
 heading shows its card: the session count, the folder paths, and the buttons to pin the project and
-to edit it.
+to edit it. Moving straight along the list switches to the next title's details as the pointer
+arrives. Moving toward an open card keeps it available while you cross into it.
 
 Clicking a project's name folds its chats away, and clicking it again brings them back. A folded
 project shows how many chats it is holding, and stays folded after the app restarts. Every button

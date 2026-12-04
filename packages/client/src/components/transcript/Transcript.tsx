@@ -966,6 +966,15 @@ function AssistantMessage() {
   */
   const closes = closingMessageId !== undefined && id === closingMessageId;
   const lastSlot = slots.length - 1;
+  let closingSlot = lastSlot;
+  for (let i = lastSlot; i >= 0; i -= 1) {
+    const candidate = slots[i];
+    if (candidate?.kind === "tool-run" || candidate?.visibility !== "always") {
+      closingSlot = i;
+      break;
+    }
+  }
+  const latestMessageId = closingMessageId ?? lastMessageId;
   /*
     The action row (#1027) goes under the round's **answer** — the message that owns the tail, or the
     closing one of a round that ended on work — which is where Codex draws it too. Under every
@@ -978,24 +987,29 @@ function AssistantMessage() {
     <MessagePrimitive.Root className="group/message mt-2 flex w-full flex-col items-start gap-1.5">
       <SpeakerName name={tr(AGENT_SPEAKER_KEY)} />
       {slots.map((slot, position) => {
-        const closing = closes && position === lastSlot;
+        const closing = closes && position === closingSlot;
         // `intermediate` is the only visibility a fold hides: `always` is an outcome, `tail` is the
         // answer, and `closing` is the last act of a round that never produced one. See
         // `ALWAYS_VISIBLE` in `rounds.ts` for why the first of those exists.
         if (slot.kind === "tool-run") {
           const first = content[slot.indices[0] ?? 0];
+          const seenKeys = new Map<string, number>();
           return (
             <DisclosureBody key={`run-${slot.indices[0] ?? 0}`} open={expanded || closing} className="flow-root w-full min-w-0">
               <ToolRun
                 toolCallId={toolCallIdOf(first) ?? `${id}:${slot.indices[0] ?? 0}`}
                 sessionId={sessionId}
                 summary={summarizeRun(slot.indices.map((index) => content[index]))}
-                // The round's latest group: its message is the round's last, and nothing follows it in it.
-                latest={position === lastSlot && id === lastMessageId}
+                // The round's latest group: its message is the round's last work message, and no work follows it.
+                latest={position === closingSlot && id === latestMessageId}
               >
-                {slot.indices.map((index) => (
-                  <AssistantPart key={index} part={content[index]} partIndex={index} />
-                ))}
+                {slot.indices.map((index) => {
+                  const rawKey = toolCallIdOf(content[index]);
+                  const count = rawKey === undefined ? 0 : (seenKeys.get(rawKey) ?? 0);
+                  if (rawKey !== undefined) seenKeys.set(rawKey, count + 1);
+                  const partKey = rawKey === undefined ? `idx-${index}` : count === 0 ? rawKey : `${rawKey}#${count}`;
+                  return <AssistantPart key={partKey} part={content[index]} partIndex={index} />;
+                })}
               </ToolRun>
             </DisclosureBody>
           );

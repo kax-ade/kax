@@ -225,6 +225,7 @@ export const SessionGroup = memo(function SessionGroup({
   const [cardOpen, setCardOpen] = useState(false);
   const cardTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const headingPointer = useRef<{ clientX: number; clientY: number } | undefined>(undefined);
   const cardRef = useRef<HTMLDivElement>(null);
   const cardTriggerRef = useRef<HTMLButtonElement>(null);
   const actionsOpen = useRef(false);
@@ -259,8 +260,13 @@ export const SessionGroup = memo(function SessionGroup({
     if (cardOpen || actionsOpen.current || restoringFocusAfterEscape.current || cardPause.paused()) return;
     setCardOpen(true);
   };
+  const rememberHeadingPointer = (event: React.PointerEvent) => {
+    if (!inHeading(event.target)) return false; // React also bubbles from the portalled actions menu.
+    headingPointer.current = { clientX: event.clientX, clientY: event.clientY };
+    return true;
+  };
   const onHeadingPointerOver = (event: React.PointerEvent) => {
-    if (!inHeading(event.target)) return; // React also bubbles from the portalled actions menu.
+    if (!rememberHeadingPointer(event)) return;
     cardPause.pointer(true);
     if (soleCard.mayOpen(event)) openCard();
   };
@@ -318,9 +324,12 @@ export const SessionGroup = memo(function SessionGroup({
         ref={headingRef}
         className={`${SECTION_LABEL} group flex items-center gap-1 px-2 py-1`}
         onPointerOver={onHeadingPointerOver}
-        onPointerLeave={(event) => {
+        onPointerMove={rememberHeadingPointer}
+        onPointerLeave={() => {
           cardPause.pointer(false);
-          soleCard.pointerLeft(event);
+          // A single move can deliver leave coordinates inside the next title.
+          soleCard.pointerLeft(headingPointer.current);
+          headingPointer.current = undefined;
           closeCardSoon();
         }}
         onFocusCapture={(event) => {
@@ -402,7 +411,10 @@ export const SessionGroup = memo(function SessionGroup({
         {/* Keep both actions keyboard-reachable without opening the title's hover card. */}
         <DropdownMenu onOpenChange={(open) => {
           actionsOpen.current = open;
-          if (open) closeCard();
+          if (open) {
+            headingPointer.current = undefined;
+            closeCard();
+          }
         }}>
           <DropdownMenuTrigger
             aria-label={t("session.chatList.projectMenuAria", { name: group.name })}

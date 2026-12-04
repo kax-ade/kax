@@ -42,6 +42,7 @@
 //! `&mut self` would force the callers to serialise on the *outside*, which is a different
 //! concurrency contract wearing the same method names.
 
+pub mod antigravity;
 pub mod claude_commands;
 pub mod conversation;
 pub mod home;

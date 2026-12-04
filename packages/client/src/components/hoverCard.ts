@@ -48,8 +48,8 @@ export function onCardExemptControl(target: EventTarget | null): boolean {
 export interface SoleHoverCard {
   /** Whether a title under the pointer at `point` may open its card now. If not, it is opened later. */
   mayOpen: (point: Point) => boolean;
-  /** The pointer left this title (its whole row, not a move between its children). */
-  pointerLeft: (point: Point) => void;
+  /** The pointer left this title. Pass its last position inside the row if known. */
+  pointerLeft: (point?: Point) => void;
   /**
    * The pointer is on the row but not on its title -- one of its `CARD_EXEMPT` controls. A deferred
    * open is dropped, or it would land over the control's own tooltip.
@@ -87,9 +87,9 @@ export function useSoleHoverCard(
         if (waiting !== waiter) wait(waiter);
         return false;
       },
-      pointerLeft: (point: Point) => {
+      pointerLeft: (point?: Point) => {
         if (waiting === waiter) wait(undefined);
-        if (shownCard === shown) shown.from = { x: point.clientX, y: point.clientY };
+        if (shownCard === shown) shown.from = point && { x: point.clientX, y: point.clientY };
       },
       offTitle: () => {
         if (waiting === waiter) wait(undefined);

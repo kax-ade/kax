@@ -742,7 +742,11 @@ mod tests {
     #[test]
     #[ignore = "run only as the fake CLI process"]
     fn sleeper() {
-        if std::env::var_os(SLEEPER).is_some() {
+        if std::env::var(SLEEPER).as_deref() == Ok("wait-for-parent") {
+            std::fs::write("sleeper-ready", b"").expect("signal sleeper readiness");
+            std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink())
+                .expect("wait for parent");
+        } else if std::env::var_os(SLEEPER).is_some() {
             std::thread::sleep(Duration::from_secs(60));
         }
     }
@@ -1017,7 +1021,42 @@ mod tests {
         let fixture = Fixture::new();
         let plan = fixture.confirmed();
         assert!(plan.processes.is_empty());
-        let (pid, exited) = fixture.spawn().await;
+
+        // The child confirms it entered the sleeper and stays alive until this test drops stdin.
+        let mut command = cadre_process::command(&fixture.cli);
+        command
+            .current_dir(fixture.dir.path())
+            .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
+            .env(SLEEPER, "wait-for-parent")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null());
+        let mut child = spawn_retrying_busy(&mut command).await;
+        let pid = i64::from(child.id());
+        // This pipe also closes during unwinding, letting the waiter reap the child on failure.
+        let stdin = child.stdin.take().expect("sleeper stdin");
+        let exited = std::thread::spawn(move || child.wait().expect("wait for sleeper"));
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                assert!(
+                    !exited.is_finished(),
+                    "the sleeper exited before it was listed"
+                );
+                if fixture.dir.path().join("sleeper-ready").is_file()
+                    && fixture
+                        .confirmed()
+                        .processes
+                        .iter()
+                        .any(|process| process.pid == pid)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the sleeper never became ready and visible");
+        std::fs::write(fixture.dir.path().join("pids"), format!("{pid}\n")).expect("pids");
+
         let DaemonEvent::MachineProviderCliUpdated(done) = fixture.update(&plan, true).await else {
             panic!("an update");
         };
@@ -1026,8 +1065,17 @@ mod tests {
             done.unconfirmed.iter().map(|p| p.pid).collect::<Vec<_>>(),
             vec![pid]
         );
-        assert!(!exited.is_finished(), "an unseen process is not closed");
-        let _ = cadre_daemon_support::liveness::terminate(pid, true);
+        assert!(
+            !exited.is_finished(),
+            "the unconfirmed child has not exited"
+        );
+        assert!(
+            cadre_daemon_support::liveness::is_running(pid),
+            "an unseen process is not closed"
+        );
+        assert_eq!(fixture.ran_after().as_deref(), Some("busy"));
+        drop(stdin);
+        assert!(exited.join().expect("join sleeper reaper").success());
     }
 
     /// A listed pid whose start time no longer matches is not the process that was confirmed -- the
