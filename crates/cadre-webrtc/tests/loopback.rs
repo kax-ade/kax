@@ -20,10 +20,11 @@
 //! the same host, so host candidates suffice and no STUN server is contacted. That is also the
 //! limit of what this proves: NAT traversal and TURN allocation are not exercised.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cadre_protocol::generated::{BinaryFrameHeader, SignalMessage};
+use cadre_protocol::generated::{BinaryFrameHeader, SignalBody, SignalMessage};
 use cadre_transport::binary_frame::{from_binary_envelope, BinaryFrame};
 use cadre_webrtc::chunking::{
     chunk_binary_frame, exceeds_message_limit, BinaryChunkReassembler, ChunkOptions,
@@ -32,12 +33,20 @@ use cadre_webrtc::chunking::{
 use cadre_webrtc::data_path::{WebRtcDataPath, WebRtcDataPathOptions};
 use cadre_webrtc::peer::WebRtcRsPeerFactory;
 use cadre_webrtc::types::{PeerFactory, PeerRole, SignalingChannel};
-use tokio::sync::mpsc;
+use tokio::sync::{broadcast, mpsc};
+
+#[derive(Debug, Default)]
+struct SignalCounts {
+    offers: AtomicUsize,
+    answers: AtomicUsize,
+    candidates: AtomicUsize,
+}
 
 /// One half of an in-memory signaling pair: what this side sends goes to the other's subscribers.
 struct Wire {
     outbound: Arc<Mutex<Vec<mpsc::UnboundedSender<SignalMessage>>>>,
     inbound: Arc<Mutex<Vec<mpsc::UnboundedSender<SignalMessage>>>>,
+    sent: SignalCounts,
 }
 
 impl std::fmt::Debug for Wire {
@@ -48,6 +57,12 @@ impl std::fmt::Debug for Wire {
 
 impl SignalingChannel for Wire {
     fn send_signal(&self, msg: SignalMessage) {
+        let count = match &msg.body {
+            SignalBody::SignalOffer(_) => &self.sent.offers,
+            SignalBody::SignalAnswer(_) => &self.sent.answers,
+            SignalBody::SignalIce(_) => &self.sent.candidates,
+        };
+        count.fetch_add(1, Ordering::Relaxed);
         for tx in self.outbound.lock().unwrap().iter() {
             let _ = tx.send(msg.clone());
         }
@@ -66,10 +81,12 @@ fn signaling_pair() -> (Arc<Wire>, Arc<Wire>) {
         Arc::new(Wire {
             outbound: Arc::clone(&b),
             inbound: Arc::clone(&a),
+            sent: SignalCounts::default(),
         }),
         Arc::new(Wire {
             outbound: a,
             inbound: b,
+            sent: SignalCounts::default(),
         }),
     )
 }
@@ -95,6 +112,32 @@ impl Pair {
     }
 }
 
+fn state_history(mut rx: broadcast::Receiver<String>) -> Vec<String> {
+    let mut states = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(state) => states.push(state),
+            Err(broadcast::error::TryRecvError::Lagged(count)) => {
+                states.push(format!("{count} earlier state transitions missed"));
+            }
+            Err(broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed) => {
+                return states;
+            }
+        }
+    }
+}
+
+#[test]
+fn timeout_history_reports_lag_and_keeps_the_latest_state() {
+    let (tx, rx) = broadcast::channel(1);
+    tx.send("new".to_owned()).unwrap();
+    tx.send("connecting".to_owned()).unwrap();
+    assert_eq!(
+        state_history(rx),
+        ["1 earlier state transitions missed", "connecting"],
+    );
+}
+
 /// Bring up an open pair, or fail with what state it reached.
 ///
 /// 30 seconds because ICE on a machine with many interfaces can take several seconds to settle,
@@ -111,7 +154,7 @@ async fn open_pair(id: &str) -> Pair {
         ice_servers: vec![],
         relay_only: false,
         peer_factory: Arc::clone(&factory),
-        signaling: client as Arc<dyn SignalingChannel>,
+        signaling: Arc::clone(&client) as Arc<dyn SignalingChannel>,
         user_id: None,
     });
     let answerer = WebRtcDataPath::new(WebRtcDataPathOptions {
@@ -121,17 +164,21 @@ async fn open_pair(id: &str) -> Pair {
         ice_servers: vec![],
         relay_only: false,
         peer_factory: factory,
-        signaling: daemon as Arc<dyn SignalingChannel>,
+        signaling: Arc::clone(&daemon) as Arc<dyn SignalingChannel>,
         user_id: Some("u-1".to_owned()),
     });
 
+    let offerer_states = offerer.subscribe_states();
+    let answerer_states = answerer.subscribe_states();
     // The answerer subscribes first, or it misses the offer the offerer emits during `start`.
     answerer.start().await.expect("the answerer starts");
     offerer.start().await.expect("the offerer starts");
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
-        if offerer.is_open().await && answerer.is_open().await {
+        let offerer_open = offerer.is_open().await;
+        let answerer_open = answerer.is_open().await;
+        if offerer_open && answerer_open {
             return Pair {
                 offerer,
                 answerer,
@@ -139,12 +186,16 @@ async fn open_pair(id: &str) -> Pair {
             };
         }
         if tokio::time::Instant::now() >= deadline {
-            let offerer_open = offerer.is_open().await;
-            let answerer_open = answerer.is_open().await;
+            let offerer_states = state_history(offerer_states);
+            let answerer_states = state_history(answerer_states);
+            let sent_offer = format!("{:?}", client.sent);
+            let sent_answer = format!("{:?}", daemon.sent);
             let _ = tokio::time::timeout(Duration::from_secs(5), offerer.close()).await;
             let _ = tokio::time::timeout(Duration::from_secs(5), answerer.close()).await;
             panic!(
-                "the channel never opened (offerer open: {offerer_open}, answerer open: {answerer_open})"
+                "{id}: the channel never opened; offerer open={offerer_open}, \
+                 states={offerer_states:?}, sent={sent_offer}; answerer open={answerer_open}, \
+                 states={answerer_states:?}, sent={sent_answer}"
             );
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -174,8 +225,11 @@ fn ramp(length: usize, offset: usize) -> Vec<u8> {
 }
 
 /// Collect frames off a path until `want` complete messages have reassembled, or time out.
-async fn collect(path: &Arc<WebRtcDataPath>, want: usize, timeout: Duration) -> Vec<BinaryFrame> {
-    let mut frames = path.subscribe_frames();
+async fn collect(
+    mut frames: broadcast::Receiver<String>,
+    want: usize,
+    timeout: Duration,
+) -> Vec<BinaryFrame> {
     let mut reassembler = BinaryChunkReassembler::new(&ChunkReassemblerLimits::default());
     let mut done = Vec::new();
     let deadline = tokio::time::Instant::now() + timeout;
@@ -204,13 +258,11 @@ async fn collect(path: &Arc<WebRtcDataPath>, want: usize, timeout: Duration) -> 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_webrtc_rs_pair_opens_a_data_channel_and_carries_a_message() {
     let pair = open_pair("m-open").await;
-    let collector = tokio::spawn({
-        let answerer = Arc::clone(&pair.answerer);
-        async move { collect(&answerer, 1, Duration::from_secs(20)).await }
-    });
-    // A beat, so the subscription is in place before the first send. `broadcast` drops what it has
-    // no receiver for, which would otherwise make this race.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let collector = tokio::spawn(collect(
+        pair.answerer.subscribe_frames(),
+        1,
+        Duration::from_secs(20),
+    ));
 
     let payload = ramp(64, 0);
     let envelopes = chunk_binary_frame(&header("r-1"), &payload, &options())
@@ -233,11 +285,11 @@ async fn a_webrtc_rs_pair_opens_a_data_channel_and_carries_a_message() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_1_mib_frame_crosses_the_channel_as_chunks() {
     let pair = open_pair("m-chunk").await;
-    let collector = tokio::spawn({
-        let answerer = Arc::clone(&pair.answerer);
-        async move { collect(&answerer, 1, Duration::from_secs(30)).await }
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let collector = tokio::spawn(collect(
+        pair.answerer.subscribe_frames(),
+        1,
+        Duration::from_secs(30),
+    ));
 
     // 1 MiB: `FsManager`'s default read frame, four times the whole SCTP message ceiling.
     let payload = ramp(1024 * 1024, 0);
@@ -267,11 +319,11 @@ async fn a_1_mib_frame_crosses_the_channel_as_chunks() {
 #[tokio::test(flavor = "multi_thread")]
 async fn two_interleaved_transfers_stay_apart() {
     let pair = open_pair("m-inter").await;
-    let collector = tokio::spawn({
-        let answerer = Arc::clone(&pair.answerer);
-        async move { collect(&answerer, 2, Duration::from_secs(30)).await }
-    });
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let collector = tokio::spawn(collect(
+        pair.answerer.subscribe_frames(),
+        2,
+        Duration::from_secs(30),
+    ));
 
     let a = ramp(600 * 1024, 1);
     let b = ramp(600 * 1024, 2);
