@@ -106,7 +106,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "i18next": "^27.2.6",
-    "katex": "^0.16.47",
+    "katex": "0.18.2",
     "lucide-react": "^1.78.0",
     "monaco-editor": "npm:@codingame/monaco-vscode-editor-api@36.0.0",
     "react": "^19.2.0",
