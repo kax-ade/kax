@@ -10385,9 +10385,17 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext();
       const events = roundsTranscriptSample();
       events.splice(events.length - 1, 0, {
+        kind: "tool_call",
+        data: { toolCallId: "steer-before", name: "Read", input: { file_path: "Docs/index.md" } },
+        ts: new Date(Date.UTC(2026, 7, 31, 9, 11, 1)).toISOString(),
+      }, {
+        kind: "tool_result",
+        data: { toolCallId: "steer-before", output: "Project notes" },
+        ts: new Date(Date.UTC(2026, 7, 31, 9, 11, 1)).toISOString(),
+      }, {
         kind: "user_message",
         data: { userId: store.getState().userId, name: "Ann", text: "改成只看 Source 目录", steer: true },
-        ts: new Date(Date.UTC(2026, 7, 31, 9, 11, 0)).toISOString(),
+        ts: new Date(Date.UTC(2026, 7, 31, 9, 11, 2)).toISOString(),
       }, {
         kind: "state_update",
         data: { state: "running" },

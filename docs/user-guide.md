@@ -1983,7 +1983,7 @@ progress instead of waiting for it to end. The agent reads it at its next tool c
 and the turn is not interrupted. Until the agent has read it, the message stays above the composer
 marked **Steering** (引导中) with a **Send after this turn** (等这一轮结束再发) button that takes it
 back and sends it once the turn ends instead. Once read, it appears in the conversation where the
-agent actually received it, between the tool calls, labelled **Steer** (引导).
+agent received it, labelled **Steer** (引导), and stays visible when the round is folded.
 
 A message that is waiting for the turn to end offers **Steer now** (立即引导) to hand it to the
 running turn straight away. Pressing Stop takes back any steer the agent has not read yet; it waits
