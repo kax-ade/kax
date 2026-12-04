@@ -54,9 +54,7 @@ const T: &str = "2026-06-09T00:00:00.000Z";
 const NOW: &str = "2026-08-11T00:00:00.000Z";
 
 fn booted_at() -> i64 {
-    chrono::DateTime::parse_from_rfc3339("2026-08-10T00:00:00Z")
-        .expect("fixed stamp parses")
-        .timestamp_millis()
+    cadre_daemon_support::timestamps::parse_ms("2026-08-10T00:00:00Z").expect("fixed stamp parses")
 }
 
 fn claude_args() -> SpawnArgs {

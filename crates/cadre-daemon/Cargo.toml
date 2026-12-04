@@ -80,9 +80,8 @@ futures = { workspace = true }
 async-trait = { workspace = true }
 # Timestamps are ISO-8601 strings on the wire (`Timestamp` is a bare `String` in the protocol
 # crate, deliberately — see its manifest). They still have to be *compared*: a turn lease expires,
-# a summary's `modifiedAt` must never walk backwards, and a parked sender name has a TTL. chrono is
-# the parse/format half of that, and it is already pinned by the workspace for `cadre-archive`.
-chrono = { workspace = true }
+# a summary's `modifiedAt` must never walk backwards, and a parked sender name has a TTL.
+time = { workspace = true, features = ["formatting", "macros"] }
 # Default id generator only (`newId`/`newConversationId` are injected everywhere it matters).
 uuid = { workspace = true }
 

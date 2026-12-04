@@ -55,6 +55,8 @@ use std::collections::{HashMap, VecDeque};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::timestamps::parse_ms;
+
 /// How many delivered turns' attributions are remembered.
 ///
 /// A cap is not optional, for [`crate::mirror_title::DEFAULT_MIRROR_TITLE_CAP`]'s reason: a row is
@@ -149,11 +151,6 @@ pub fn text_hash(text: &str) -> String {
         let _ = write!(out, "{byte:02x}");
     }
     out
-}
-
-fn parse_ms(stamp: &str) -> Option<i64> {
-    let (seconds, nanos) = crate::timestamps::parse_rfc3339(stamp)?;
-    Some(seconds * 1_000 + i64::from(nanos / 1_000_000))
 }
 
 /// Read and write remembered attributions. One row in per delivered turn, every row out at boot.

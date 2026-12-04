@@ -14,6 +14,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use cadre_daemon_support::timestamps::{
+    format_utc_millis, from_epoch_millis, now_ms, parse_rfc3339,
+};
 use cadre_protocol::binding::{permission_mode_grants_all, redact_endpoint};
 use cadre_protocol::generated::{
     ApprovalResolvedData, ApprovalResolvedDataDecision, ApprovalResolvedDataScope, BindingSpec,
@@ -1844,7 +1847,7 @@ impl State {
         if let Some(existing) = self.turns.get(session_id) {
             (existing.cancel)();
         }
-        let base = parse_ms(&self.now()).unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        let base = parse_ms(&self.now()).unwrap_or_else(now_ms);
         let timeout = self.deps.turn_timeout_ms;
         let expires_at = format_ms(base + i64::try_from(timeout).unwrap_or(i64::MAX));
         let cancel = {
@@ -3809,11 +3812,23 @@ impl State {
 
     fn now_plus(&self, delay: std::time::Duration) -> String {
         let secs = i64::try_from(delay.as_secs()).unwrap_or(i64::MAX);
-        let base = chrono::DateTime::parse_from_rfc3339(&self.now())
-            .map(|dt| dt.with_timezone(&chrono::Utc))
-            .unwrap_or_else(|_| chrono::Utc::now());
-        (base + chrono::Duration::seconds(secs))
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        let Some((seconds, nanos)) = parse_rfc3339(&self.now()) else {
+            return format_utc_millis(time::UtcDateTime::now() + time::Duration::seconds(secs));
+        };
+        let base = time::UtcDateTime::from_unix_timestamp_nanos(
+            i128::from(seconds) * 1_000_000_000 + i128::from(nanos % 1_000_000_000),
+        )
+        .expect("an RFC 3339 timestamp fits in the UTC calendar");
+        // During a leap second, a whole-second delay is measured from the running second.
+        // A zero delay keeps the leap-second label and its fraction.
+        if nanos >= 1_000_000_000 && secs == 0 {
+            return base
+                .format(time::macros::format_description!(
+                    "[year]-[month]-[day]T[hour]:[minute]:60.[subsecond digits:3]Z"
+                ))
+                .expect("the timestamp format uses only UTC date and time components");
+        }
+        format_utc_millis(base + time::Duration::seconds(secs))
     }
 
     fn schedule_escalation(
@@ -3991,9 +4006,56 @@ pub(crate) fn advance_modified(summary: &mut SessionSummary, modified_at: &str) 
 }
 
 pub(crate) fn format_ms(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .unwrap_or_else(chrono::Utc::now)
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    format_utc_millis(from_epoch_millis(ms).unwrap_or_else(time::UtcDateTime::now))
+}
+
+#[cfg(test)]
+mod timestamp_tests {
+    use super::*;
+
+    #[test]
+    fn daemon_epoch_timestamps_keep_their_format_and_wall_clock_fallback() {
+        assert_eq!(format_ms(-1), "1969-12-31T23:59:59.999Z");
+        assert_eq!(
+            format_ms(8_210_266_876_799_999),
+            "+262142-12-31T23:59:59.999Z"
+        );
+        let clock = crate::Deps::new(Arc::new(crate::AdapterRegistry::new())).now;
+        let before = parse_ms(&clock()).unwrap();
+        let actual = parse_ms(&format_ms(8_210_266_876_800_000)).unwrap();
+        assert!((before..=parse_ms(&clock()).unwrap()).contains(&actual));
+    }
+
+    #[test]
+    fn loop_deadlines_keep_fractional_clock_values_and_leap_second_arithmetic() {
+        for (stamp, delay_ms, expected) in [
+            (
+                "1969-12-31 23:59:59.999999999z",
+                1_999,
+                "1970-01-01T00:00:00.999Z",
+            ),
+            (
+                "1970-01-01T00:00:00.123456789\u{2212}00:01",
+                1_000,
+                "1970-01-01T00:01:01.123Z",
+            ),
+            (
+                "2017-01-01T00:59:60.987654321+01:00",
+                0,
+                "2016-12-31T23:59:60.987Z",
+            ),
+            (
+                "2017-01-01T00:59:60.987654321+01:00",
+                1_000,
+                "2017-01-01T00:00:00.987Z",
+            ),
+        ] {
+            let mut deps = crate::Deps::new(Arc::new(crate::AdapterRegistry::new()));
+            deps.now = Arc::new(move || stamp.to_owned());
+            let state = State::new(Arc::new(deps), Weak::new());
+            assert_eq!(state.now_plus(Duration::from_millis(delay_ms)), expected);
+        }
+    }
 }
 
 /// The protocol's table rather than a local `match`: this string is interpolated into refusals a
