@@ -18,6 +18,7 @@ for (const width of [390, 1280]) {
   test(`rewind restores only explicitly selected safe checkpoint paths at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "branch-message-actions");
+    await page.locator("[data-turn='user']").first().hover();
     await page.locator("[data-message-actions='user']").first().getByTestId("message-rewind").click();
     await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.rewind").length)).toBe(1);
     await page.evaluate(() => {
@@ -49,6 +50,7 @@ for (const width of [390, 1280]) {
   test(`rewind refuses to stop when its recovery reference cannot be saved at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "branch-message-actions");
+    await page.locator("[data-turn='user']").first().hover();
     await page.locator("[data-message-actions='user']").first().getByTestId("message-rewind").click();
     await expect.poll(() => page.evaluate(() => window.__cadreScenario!.sent.filter((command) => command.type === "session.rewind").length)).toBe(1);
     await page.evaluate(() => {

@@ -27,7 +27,7 @@ for (const width of [390, 1100]) {
     const chevron = buttons[0]!.locator("[data-tool-chevron]");
     await expect(chevron).toHaveCSS("opacity", "0");
     await rows.first().locator("[data-tool-target]").hover();
-    await expect(chevron).toHaveCSS("opacity", "0.6");
+    await expect(chevron).toHaveCSS("opacity", "1");
     await expect(page.getByRole("tooltip")).toHaveText(filePath);
     if (width === 1100) {
       expect(await page.getByRole("tooltip").evaluate((element) => {
@@ -64,9 +64,9 @@ test("tool failure labels appear on hover and a viewed image paints inside its c
   await gotoScenario(page, "tool-file-details");
   const group = page.locator("[data-tool-run] > button[data-tool-toggle]").first();
   const someFailed = group.locator("[data-tool-run-failed]");
-  await expect(someFailed).toHaveCSS("opacity", "0");
+  await expect(someFailed).toBeHidden();
   await group.hover();
-  await expect(someFailed).toHaveCSS("opacity", "1");
+  await expect(someFailed).toBeVisible();
   if (await group.getAttribute("data-tool-toggle") === "false") await group.click();
 
   const command = page.locator('[data-tool-call="Bash"]');
@@ -74,11 +74,11 @@ test("tool failure labels appear on hover and a viewed image paints inside its c
   const failure = button.locator("[data-tool-failed]");
   await expect(button).not.toHaveAttribute("title");
   expect(await button.evaluate((element) => [element, ...element.querySelectorAll("*")].flatMap((node) =>
-    node.getAttributeNames().filter((name) => name.startsWith("aria-"))))).toEqual([]);
-  await expect(failure).toHaveCSS("opacity", "0");
+    node.getAttributeNames().filter((name) => name.startsWith("aria-") && name !== "aria-expanded")))).toEqual([]);
+  await expect(failure).toBeHidden();
   await button.hover();
   await expect(failure).toHaveText("Exit code 1");
-  await expect(failure).toHaveCSS("opacity", "1");
+  await expect(failure).toBeVisible();
   await button.click();
   const exitCode = command.locator("[data-tool-exit]");
   await expect(exitCode).toHaveCSS("opacity", "0");

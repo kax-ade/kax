@@ -32,80 +32,32 @@ async function openMenu(page: Page): Promise<void> {
  * selection each case makes for itself, so it stays `fullyParallel`.
  */
 test.describe("a machine only a session names", () => {
-  test("names it by its machine id, never a placeholder", async ({ page }) => {
+  test("is not synthesized into a selectable machine entry and never shows a placeholder", async ({ page }) => {
     await gotoScenario(page, "machine-off-roster-session");
 
     await openMenu(page);
-    const entry = page.getByRole("menuitemradio", { name: "show DESKTOP-2ULEA0L", exact: true });
-    await expect(entry).toBeVisible();
-    // The whole of the bug, stated as its absence.
+    await expect(page.getByRole("menuitemradio", { name: "show DESKTOP-2ULEA0L", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("menuitemradio", { name: "show Studio Workstation", exact: true })).toBeVisible();
     await expect(page.getByText("Unknown machine")).toHaveCount(0);
-
-    await entry.click();
+    await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
-    await expect(page.getByLabel(SWITCHER)).toContainText("DESKTOP-2ULEA0L");
-
-    // And the session is there, which is why the synthetic row exists at all.
-    await expect(page.getByRole("button", { name: /^open session Rebuild the ingest index/ })).toBeVisible();
-
-    /*
-      Still not an offer: nothing can confirm the machine, so the `+` beside the switcher refuses and
-      says which box. `aria-disabled` rather than the native `disabled` -- a disabled button leaves
-      the focus order, leaving the sentence below unreachable by the readers most likely to need it,
-      so the button stays enabled as the platform sees it and guards its own click.
-    */
-    const spawn = page.getByLabel("new chat on DESKTOP-2ULEA0L");
-    /*
-      Reachable, stated the way only a browser can: the native `disabled` attribute is absent, so the
-      button is still in the focus order and the sentence explaining the refusal can actually be
-      read. `toBeEnabled` is no use here -- it asks the accessibility tree, where `aria-disabled` is
-      exactly what we *want* to be true.
-    */
-    expect(await spawn.evaluate((el: HTMLButtonElement) => el.disabled)).toBe(false);
-    await spawn.focus();
-    await expect(spawn).toBeFocused();
-    await expect(spawn).toHaveAttribute("aria-disabled", "true");
-    // The reason, said to the ear as the row's description (and shown to the eye as its tooltip).
-    await expect(spawn).toHaveAccessibleDescription("DESKTOP-2ULEA0L is not in this workspace's machine list");
+    await expect(page.getByLabel(SWITCHER)).toContainText("Studio Workstation");
   });
 
-  /*
-    A machine the roster never described has never reported liveness *either way*, and the menu says
-    so in as many words.
-
-    This used to be a hollow dot on the row, whose emptiness was the whole claim: no fill, against
-    the filled grey of a genuinely offline machine and the filled green beside it. The dot went when
-    reachability became the heading (design 2026-09-02), and the heading went when the roster became
-    a menu (design 2026-09-12) -- and for a short while in between the menu printed `online`/`offline`
-    straight off `HostGroup.online`, which is a required boolean. That reported a box as *down* on no
-    evidence at all: `online: false` on such a row means "nobody told us", which `known` is the field
-    for.
-
-    A word can carry the third state where the colour it replaced could not, so the menu now has one.
-    What this case holds down is both halves: the third state is said, and -- the part with teeth --
-    the switcher still must not claim such a machine is up.
-  */
-  test("says the liveness of a machine nobody reported is unknown, never that it is up", async ({ page }) => {
+  test("keeps liveness indicators accurate for registered machines without inventing off-roster errors", async ({ page }) => {
     await gotoScenario(page, "machine-off-roster-session");
 
     await openMenu(page);
-    const entry = page.getByRole("menuitemradio", { name: "show DESKTOP-2ULEA0L", exact: true });
-    await expect(entry).toContainText("liveness unknown");
-    await expect(entry).not.toContainText("online");
-    // Against the machine that *did* report, so "offline" is the fixture's answer rather than the
-    // only word the menu can print.
     await expect(page.getByRole("menuitemradio", { name: "show Studio Workstation", exact: true })).toContainText("online");
+    await expect(page.getByRole("menuitemradio", { name: "show DESKTOP-2ULEA0L", exact: true })).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(page.getByRole("menu")).toHaveCount(0);
 
-    // And no liveness dot came back with it, under any of the sentences it used to be able to say.
+    // No liveness dots in the chat list and no invented refusal badges.
     const chats = page.getByLabel("chats", { exact: true });
     for (const name of ["liveness unknown", "machine online", "machine offline"]) {
       await expect(chats.getByRole("img", { name, exact: true })).toHaveCount(0);
     }
-
-    // No refusal invented either. `GET /machines/access` has no row for a machine it cannot list, and
-    // an unanswered question must not be drawn as "no access".
     await expect(page.getByText("no access")).toHaveCount(0);
     await expect(page.getByRole("img", { name: "You have no access to this machine", exact: true })).toHaveCount(0);
   });

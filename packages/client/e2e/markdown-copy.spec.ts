@@ -14,7 +14,7 @@ for (const scenario of ["markdown-transcript", "markdown-document", "markdown-do
     });
     await gotoScenario(page, scenario);
     const button = page.getByRole("button", { name: "Copy code", exact: true }).first();
-    const block = button.locator("xpath=../..");
+    const block = button.locator("xpath=ancestor::div[pre][1]");
     // Tokenization uses <br>, so DOM textContent would lose the source's newlines.
     const source = scenario === "markdown-transcript"
       ? markdownTranscriptSample().find((event) => event.kind === "assistant_text")!.data as { text: string }
@@ -39,7 +39,7 @@ test("a refused clipboard reports failure without altering the code", async ({ p
   });
   await gotoScenario(page, "markdown-transcript");
   const button = page.getByRole("button", { name: "Copy code", exact: true }).first();
-  const block = button.locator("xpath=../..");
+  const block = button.locator("xpath=ancestor::div[pre][1]");
   // Tokenization replaces source newlines with <br>; compare one stable rendering.
   await expect(block.locator("pre")).toHaveAttribute("data-markdown-fence", "tokenized");
   const before = await block.locator("pre code").textContent();

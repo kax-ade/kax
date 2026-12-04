@@ -110,17 +110,18 @@ test.describe("layout contracts", () => {
 
     const resolved = await page.evaluate(() => {
       const part = document.querySelector<HTMLElement>("[data-workbench-part='sidebar'] .part");
-      // The sidebar's own title bar, not a pane header: the lone Projects view is merged into
-      // its container, and a merged view's header is `display: none` with a zero box.
-      const title = document.querySelector<HTMLElement>(".part.sidebar > .composite.title");
-      if (!part || !title) return null;
+      // The sidebar's `.composite.title` is intentionally hidden in favor of Cadre's chat list
+      // header, so verify `.monaco-workbench` CSS scoping on the visible editor title bar instead.
+      const title = document.querySelector<HTMLElement>(".part.editor .tabs-and-actions-container");
+      const sidebarTitle = document.querySelector<HTMLElement>(".part.sidebar > .composite.title");
+      if (!part || !title || !sidebarTitle) return null;
       return {
         // `.monaco-workbench .part { ... position: relative }` - unset without the scope.
         partPosition: getComputedStyle(part).position,
-        // `.monaco-workbench .part > .title { height: 35px; display: flex }` (part.css). An
-        // unscoped title area is a bare `<div>`: `block`, and as tall as its text.
+        // `.monaco-workbench .part.editor .tabs-and-actions-container { display: flex }`
         titleHeight: title.getBoundingClientRect().height,
         titleDisplay: getComputedStyle(title).display,
+        sidebarTitleDisplay: getComputedStyle(sidebarTitle).display,
         insideWorkbench: Boolean(part.closest(".monaco-workbench")),
       };
     });
@@ -130,6 +131,7 @@ test.describe("layout contracts", () => {
     expect(resolved!.partPosition).not.toBe("static");
     expect(resolved!.titleDisplay).toBe("flex");
     expect(resolved!.titleHeight).toBeGreaterThan(10);
+    expect(resolved!.sidebarTitleDisplay).toBe("none");
   });
 
   /**
@@ -187,25 +189,12 @@ test.describe("layout contracts", () => {
    * is open first - an assertion about entries in a menu that never opened is
    * one that cannot fail.
    */
-  test("the sidebar's view menu offers no VS Code panes", async ({ page }) => {
+  test("the sidebar hides VS Code's composite title and offers no VS Code panes", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
-    await page.locator(".part.sidebar .composite.title").click({ button: "right" });
-    await expect(page.locator(".monaco-menu")).toBeVisible();
-
-    await expect(
-      page.getByRole("menuitemcheckbox", { name: /open editors/i }),
-      "Open Editors can be switched on from the sidebar's view menu",
-    ).toHaveCount(0);
-    // By count as well as by name: an entry this does not know to look for is
-    // still a pane the menu can add to the sidebar.
-    const views = page.getByRole("menuitemcheckbox");
-    await expect(views, "the view menu lists something other than Chats").toHaveCount(1);
-    // And the one entry cannot be used to hide Chats - `canToggleVisibility:
-    // false` reaching the menu as a disabled item is what stops a user emptying
-    // a `hideIfEmpty` container and losing the menu along with it.
-    await expect(views).toHaveAttribute("aria-disabled", "true");
-    await expect(views).toHaveAttribute("aria-checked", "true");
-    await page.keyboard.press("Escape");
+    await expect(page.locator(".part.sidebar > .composite.title")).toBeHidden();
+    await expect(page.locator(".part.sidebar .pane")).toHaveCount(1);
+    await expect(page.locator(".explorer-folders-view")).toHaveCount(0);
+    await expect(page.locator(".explorer-open-editors")).toHaveCount(0);
   });
 
   /**

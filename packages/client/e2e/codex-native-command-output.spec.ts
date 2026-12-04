@@ -11,10 +11,10 @@ for (const width of [1440, 560]) {
     if (await group.getAttribute("aria-expanded") === "false") await group.click();
     const rows = page.locator('[data-tool-call="commandExecution"]');
     await expect(rows).toHaveCount(2);
-    const tests = rows.filter({ has: page.locator('[title="Ran pnpm test"]') });
-    const status = rows.filter({ has: page.locator('[title="Ran git status --short"]') });
-    await tests.locator("button[aria-expanded]").click();
-    await status.locator("button[aria-expanded]").click();
+    const tests = rows.filter({ hasText: "pnpm test" });
+    const status = rows.filter({ hasText: "git status --short" });
+    await tests.locator("[data-tool-toggle]").click();
+    await status.locator("[data-tool-toggle]").click();
     await expect(tests.locator("[data-tool-input]")).toContainText("Agent input");
     await expect(tests.locator("[data-tool-input]")).toContainText("$ pnpm test");
     await expect(tests.locator("[data-tool-result]")).toContainText("CLI output");
