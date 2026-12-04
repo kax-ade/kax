@@ -5,8 +5,8 @@
 #
 #   deploy/offsite.test.sh
 #
-# The S3 half needs a daemon and a store, and is exercised by deploy-drill.yml against a
-# drill-only S3 endpoint (`offsite-s3` in docker-compose.drill.yml). What this pins is everything the two targets share: which backup is
+# The retired deploy-drill.yml workflow exercised the S3 half against `offsite-s3` in
+# docker-compose.drill.yml. This test checks what the two targets share: which backup is
 # shipped, that the round trip is byte-exact, that encryption is real (the stored file is not
 # a tar, and the wrong passphrase fails), that `.env` is parsed rather than sourced, and that
 # the fetch side never mistakes a partial transfer for the newest backup.

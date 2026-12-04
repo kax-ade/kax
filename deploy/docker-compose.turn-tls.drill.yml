@@ -1,5 +1,6 @@
 # The drill's view of docker-compose.turn-tls.yml (#748): layered after it, and after
-# docker-compose.drill.yml, by the last step of .github/workflows/deploy-drill.yml.
+# docker-compose.drill.yml. The retired deploy-drill.yml workflow used this override to
+# check both SNI routes on the edge.
 #
 # The drill publishes no host port and keeps coturn off the host network (see
 # docker-compose.drill.yml), so the two things the production shape takes from the host are

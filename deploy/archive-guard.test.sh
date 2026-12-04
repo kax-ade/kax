@@ -7,10 +7,7 @@
 #   deploy/archive-guard.test.sh
 #   CADRE_COMPOSE_BIN=/path/to/docker-compose deploy/archive-guard.test.sh   # standalone binary
 #
-# It is not in `pnpm test:deploy`, because the runners that job uses have no compose plugin.
-# `.github/workflows/deploy-drill.yml` runs it, since that job installs a pinned compose. It
-# fails rather than skips when compose is missing: a guard nobody runs is how a pinned tag
-# rotted for a year.
+# Run this separately from `pnpm test:deploy`. A missing Compose CLI fails the test.
 #
 # The cases are the configurations an operator can reach from a .env:
 #
@@ -53,9 +50,8 @@ secrets=(GARAGE_RPC_SECRET=0123456789abcdef0123456789abcdef0123456789abcdef01234
 render() {
   local name="$1" files="$2"; shift 2
   echo "$name" > "$work/case"
-  # DOCKER_CONFIG/DOCKER_HOST/DOCKER_CONTEXT survive the clean environment: deploy-drill.yml
-  # installs compose as a plugin under its own DOCKER_CONFIG, and without it `docker compose`
-  # is an unknown command there (the first dispatch of this test failed exactly so).
+  # Preserve Docker's config and context in the clean environment so Compose remains
+  # discoverable when it is installed as a plugin under DOCKER_CONFIG.
   # shellcheck disable=SC2086  # $files is a flag list, split on purpose
   env -i PATH="$PATH" HOME="${HOME:-$work}" \
     ${DOCKER_CONFIG:+DOCKER_CONFIG="$DOCKER_CONFIG"} \
