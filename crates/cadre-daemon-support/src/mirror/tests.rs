@@ -16,6 +16,24 @@ use cadre_protocol::generated::Vendor;
 use super::*;
 use crate::testing::TempDir;
 
+#[test]
+fn mirror_timestamps_preserve_signed_years_and_the_epoch_fallback() {
+    use time::macros::utc_datetime;
+
+    let min_ms = utc_datetime!(-262143-01-01 00:00:00).unix_timestamp() * 1_000;
+    let max_ms = utc_datetime!(+262142-12-31 23:59:59).unix_timestamp() * 1_000 + 999;
+    for (ms, expected) in [
+        (min_ms, "-262143-01-01T00:00:00.000Z"),
+        (max_ms, "+262142-12-31T23:59:59.999Z"),
+        (-1, "1969-12-31T23:59:59.999Z"),
+        (min_ms - 1, "1970-01-01T00:00:00.000Z"),
+        (max_ms + 1, "1970-01-01T00:00:00.000Z"),
+        (i64::MAX, "1970-01-01T00:00:00.000Z"),
+    ] {
+        assert_eq!(iso_8601(ms), expected);
+    }
+}
+
 // ── The seam doubles ──────────────────────────────────────────────────────────────────────────
 
 /// What discovery asked the manager to do, in order. One string per call so a test can assert on
