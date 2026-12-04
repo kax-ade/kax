@@ -293,8 +293,8 @@ or a generic escape hatch, add a disable with its reason. Tests (`*.test`/`*.spe
 lint rules.
 
 `pnpm lint:rust` covers both Rust trees: `crates/` and the Tauri shell
-(`packages/client/src-tauri`). CI runs clippy on the shell on Windows (`tauri-shell.yml`), so the
-shell's macOS-only code is linted only when you run it on a Mac.
+(`packages/client/src-tauri`). Source CI formats both trees and runs Clippy on the Rust workspace.
+Run the local lint command on the relevant platform to check Tauri shell code with Clippy.
 
 Two things about the Rust suite that are worth knowing before you read its output:
 
@@ -479,28 +479,16 @@ sets `CADRE_PLUGIN_ROOT` to its bundled resources. See the
 
 ### The CI fleet
 
-**This repository uses one GitHub-hosted job, and only one.** Every other job runs on the
-self-hosted fleet: the Linux build runners and the Mac mini. The exception is
-`cancel-closed-pr-runs.yml`, described below, which runs on `ubuntu-latest` because its whole
-purpose is to clear the self-hosted queue, so it must not wait in it. The Windows jobs
-(`tauri-shell.yml`, the Windows half of `nightly.yml`, `installer.yml` and the Windows row of
-`packaged-smoke.yml`) target a self-hosted `[self-hosted, Windows, X64, build]` runner and are skipped until one is registered and the
-repository variable `SELF_HOSTED_WINDOWS` is set to `true`. Until then the Windows code paths
-have no automated coverage; run `cargo test` in `packages/client/src-tauri` and `crates/` on a
-Windows machine to exercise them.
+`ci.yml` runs on the self-hosted Linux, macOS arm64, and Windows x64 fleet. The Windows Rust job
+and the separate `installer.yml` workflow require the repository variable
+`SELF_HOSTED_WINDOWS=true` and a runner with the `[self-hosted, Windows, X64, build]` labels.
+`ci.yml` uses one concurrency group per PR and a separate group per push branch. A new run
+cancels older work in its group. Closing a PR starts a run in that PR's group whose build jobs
+are skipped.
 
-**A closed PR's runs are cancelled automatically.** When a pull request is closed, merged or not,
-`cancel-closed-pr-runs.yml` cancels every run still queued, waiting or in progress whose
-`head_branch` and `head_repository` are the PR's head and whose `head_sha` is one of the PR's
-commits (or that lists the PR in `pull_requests`). It does nothing if the PR has been reopened or
-another open PR shares the head branch. Without it, a merged PR's runs stayed in the
-queue and the Linux runner worked through them while `main`'s pending `CI` run waited; on
-2026-10-27 `main` went most of a day without a verdict. It never touches `main` — a run on a
-branch named like the default branch is refused outright, even in a fork, and `ci.yml`'s concurrency design and `ci-verdict.yml` are
-unchanged. It is a `pull_request_target` workflow so that it can cancel a fork PR's runs too, which
-is safe only because it never checks out or runs PR code and reads the PR only as data inside
-`actions/github-script`; keep it that way. Its token holds `actions: write` and
-`pull-requests: read`, nothing else. Each run's log and job summary list what it cancelled.
+For installers already published, dispatch [Packaged Smoke](https://github.com/DASHUIBOJI/gear-cadre-releases/actions/workflows/packaged-smoke.yml)
+in the releases repository with the release tag. Its GitHub-hosted Windows x64, Linux x64, and
+macOS arm64 jobs verify the asset digest and exercise startup with the bundled daemon.
 
 ### The Go toolchain pin
 
