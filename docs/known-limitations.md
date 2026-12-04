@@ -602,9 +602,9 @@ reading in full rather than skimming:
   Large lists of malformed contributions are repaired the same way, including when the schema
   parser cannot collect all of their errors; readable contributions and neighbouring packages remain.
 - **The Summary card's git section is the Git plugin, so turning the plugin off removes it.** There
-  is no built-in git section any more ([#1226](https://github.com/AlayaGear/gear-cadre/pull/1226)).
+  is no built-in git section any more ([#1226](https://github.com/DASHUIBOJI/gear-cadre/pull/1226)).
   Git (`cadre.git-panel`) is on by default, and is turned on once when an app or engine is
-  upgraded ([#1157](https://github.com/AlayaGear/gear-cadre/issues/1157)) -- with GitHub beside it,
+  upgraded ([#1157](https://github.com/DASHUIBOJI/gear-cadre/issues/1157)) -- with GitHub beside it,
   unless Git was already on, in which case GitHub keeps whatever state it had. Both halves are
   needed: a chat on a machine whose engine has not been upgraded yet still has no Git section until
   Git is turned on for that machine in the Store. A Git or GitHub update still waiting on its
@@ -666,7 +666,7 @@ app**. There is no `cadre share` and no `cadre users` command. The CLI covers en
 the operating system, so clicking an invite link does not open CADRE, and the relay's sign-in pages in the
 browser do not accept one either: the person you invite pastes the link into the app's **Join**
 tab. An invite is also single-use and short-lived (15 minutes by default), so a link posted in a
-shared channel works for the first person only. Tracked in [#138](https://github.com/AlayaGear/gear-cadre/issues/138).
+shared channel works for the first person only. Tracked in [#138](https://github.com/DASHUIBOJI/gear-cadre/issues/138).
 
 ## Conversations started outside CADRE: when they show as running
 
@@ -686,7 +686,7 @@ Two cases still fall back to the five-minute rule, because CADRE cannot see a pr
   registers, so a quiet subagent conversation reads as ended after five minutes.
 - **Claude Desktop, if its conversations do not register.** The CLI mode the app uses does register
   as running, but the app itself has not been measured yet. Tracked in
-  [#571](https://github.com/AlayaGear/gear-cadre/issues/571).
+  [#571](https://github.com/DASHUIBOJI/gear-cadre/issues/571).
 
 Before this rule, a conversation left open and quiet read as ended for about a fifth of the time it
 was open ([method and numbers](./perf/mirror-liveness.md)).
@@ -746,7 +746,7 @@ CADRE routes a tool-call approval only when the agent CLI asks for one:
   chooses to ask rather than report the failure. In **Ask for approval** that sandbox is
   `workspace-write` (the chat's folder and the temporary directory are writable), whatever
   `sandbox_mode` your Codex configuration sets
-  ([#1436](https://github.com/AlayaGear/gear-cadre/issues/1436)), but your
+  ([#1436](https://github.com/DASHUIBOJI/gear-cadre/issues/1436)), but your
   `[sandbox_workspace_write]` settings still apply: `network_access = true` there lets network
   commands run without asking. A network command is usually tried inside the sandbox first, so it
   fails once in the chat before Codex asks.
@@ -1036,8 +1036,8 @@ unobserved write. Read the file before retrying. Stop other writers first.
 
 The architectural gaps are listed in [DESIGN.md §11](../DESIGN.md#11-phased-build-plan) under
 "Tracked follow-ups". The alpha scope decisions are in
-[#752](https://github.com/AlayaGear/gear-cadre/issues/752), and the alpha release plan in
-[#757](https://github.com/AlayaGear/gear-cadre/issues/757).
+[#752](https://github.com/DASHUIBOJI/gear-cadre/issues/752), and the alpha release plan in
+[#757](https://github.com/DASHUIBOJI/gear-cadre/issues/757).
 
 Phone Check is a desktop Chrome simulation, not physical-phone certification. Its provisional cadence/workload bands are heuristics; JS heap excludes GPU/browser/native/WASM memory. It needs installed Google Chrome and a static public export that works without external requests, workers or child frames. Engine-specific named starts, deterministic game-state seeding, memory-leak diagnosis and automatic post-build checks are pending. One/two-run admission is per service process; separate daemons do not share the admission counter.
 
