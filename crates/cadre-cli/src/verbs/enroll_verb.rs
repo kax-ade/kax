@@ -346,7 +346,8 @@ pub async fn run_enrollment_command(
                 out("  (none)");
                 return Ok(());
             }
-            let now_ms = chrono::Utc::now().timestamp_millis();
+            let now = time::UtcDateTime::now();
+            let now_ms = now.unix_timestamp() * 1_000 + i64::from(now.millisecond());
             for key in &keys {
                 let spent = format!(
                     "{}/{}",

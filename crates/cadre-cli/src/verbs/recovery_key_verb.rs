@@ -62,7 +62,7 @@ pub fn run_export(out: &Path, relay_url: Option<&str>, user_id: Option<&str>, fo
         relay_url,
         user_id,
         force,
-        chrono::Utc::now(),
+        time::UtcDateTime::now(),
     ) {
         Ok(exported) => {
             println!("{}", out.display());
@@ -106,7 +106,7 @@ pub fn export_to(
     relay_url: Option<&str>,
     user_id: Option<&str>,
     force: bool,
-    now: chrono::DateTime<chrono::Utc>,
+    now: time::UtcDateTime,
 ) -> Result<Exported, String> {
     let account = select_account(config_dir, relay_url, user_id)?;
     let key = recovery_key_of(&account)?;
@@ -263,8 +263,13 @@ fn neutralise_label(value: &str, label: &str) -> String {
 pub fn format_recovery_key_file(
     account: &Account,
     key: &RecoveryKey,
-    now: chrono::DateTime<chrono::Utc>,
+    now: time::UtcDateTime,
 ) -> String {
+    let exported_at = now
+        .format(time::macros::format_description!(
+            "[year]-[month]-[day] [hour]:[minute] UTC"
+        ))
+        .expect("the recovery export format uses only UTC date and time components");
     let checked = if key.checked_against_account {
         ""
     } else {
@@ -284,7 +289,7 @@ pub fn format_recovery_key_file(
         format!("Relay:                {}", one_line(&account.relay_url)),
         format!("Account:              {}", one_line(&account.display_name)),
         format!("User id:              {}", one_line(&account.user_id)),
-        format!("Exported:             {}", now.format("%Y-%m-%d %H:%M UTC")),
+        format!("Exported:             {exported_at}"),
         String::new(),
         format!("{PUBLIC_KEY_LABEL}  {}", key.public_key),
         format!("{KEY_LABEL}         {}", key.secret_key),
@@ -422,10 +427,8 @@ mod tests {
         }
     }
 
-    fn noon() -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::parse_from_rfc3339("2026-09-25T12:00:00Z")
-            .unwrap()
-            .into()
+    fn noon() -> time::UtcDateTime {
+        time::macros::utc_datetime!(2026-09-25 12:00:59.999)
     }
 
     #[test]

@@ -37,6 +37,7 @@
 use std::sync::Arc;
 
 use cadre_archive::{HttpRequest, HttpTransport};
+use cadre_daemon_support::timestamps::parse_rfc3339;
 
 use super::relay_rest::encode_uri_component;
 
@@ -507,8 +508,8 @@ pub fn describe_auth_key_state(info: &AuthKey, now_ms: i64) -> &'static str {
     if !matches!(info.revoked_at, Some(serde_json::Value::Null)) {
         return "revoked";
     }
-    if let Ok(expires) = chrono::DateTime::parse_from_rfc3339(&info.expires_at) {
-        if expires.timestamp_millis() <= now_ms {
+    if let Some((seconds, nanos)) = parse_rfc3339(&info.expires_at) {
+        if seconds * 1_000 + i64::from(nanos / 1_000_000) <= now_ms {
             return "expired";
         }
     }
@@ -1015,6 +1016,25 @@ mod tests {
             ),
             "revoked"
         );
+    }
+
+    #[test]
+    fn expiry_uses_the_parsed_instant_at_millisecond_precision() {
+        let describe = |expires_at: &str, now_ms| {
+            let key = AuthKey::from_value(auth_key_value(serde_json::json!({
+                "expiresAt": expires_at,
+                "uses": 1,
+            })));
+            describe_auth_key_state(&key, now_ms)
+        };
+        assert_eq!(
+            describe("1970-01-01t01:00:00.000999999+01:00", 0),
+            "expired"
+        );
+        assert_eq!(describe("1969-12-31 23:59:59.999999999z", -2), "spent");
+        assert_eq!(describe("1969-12-31 23:59:59.999999999z", -1), "expired");
+        assert_eq!(describe("1969-12-31T23:59:60.123Z", 122), "spent");
+        assert_eq!(describe("1969-12-31T23:59:60.123Z", 123), "expired");
     }
 
     /// The two inherited readings, pinned so a later tidy-up has to be deliberate.
