@@ -26,8 +26,8 @@ overrides:
   # dependency that a lockfile refresh cannot move, because its parent pins or caps it below the
   # fix, or because it is a peer the parent leaves pnpm to auto-install:
   # - nanoid < 3.3.18 (GHSA-2v37-7h3g-55p8, high), reached via tailwindcss > postcss.
-  # - dompurify <= 3.4.16 (GHSA-cg2g-xh64-v4q7, critical; GHSA-mrv2-3pqr-j5jr, high; and earlier
-  #   moderates), pinned exactly by @codingame/monaco-vscode-api@36.
+  # - dompurify < 3.5.0 (GHSA-hrxw-jjj6-2g2j, high; GHSA-qm7q-q8h9-jg8q, moderate;
+  #   and earlier advisories), pinned exactly by @codingame/monaco-vscode-api@36.
   # - @modelcontextprotocol/sdk < 1.32.0 (GHSA-22jm-h49p-29qw, GHSA-46jr-4wx8-v453, high), the
   #   Claude Agent SDK's auto-installed peer (`^1.29.0`).
   # - cross-spawn < 7.1.0 (GHSA-ghv9-86vm-4v8m), reached through the MCP SDK.
@@ -39,7 +39,7 @@ overrides:
   #   that package so any future Zod 3 root-API consumer is not silently forced onto Zod 4.
   # Drop an entry once its parent's own range already resolves to a fixed version.
   'nanoid@<3.3.18': 3.3.19
-  'dompurify@<3.4.17': 3.4.17
+  'dompurify@<3.5.0': 3.5.1
   '@modelcontextprotocol/sdk@<1.32.0': 1.32.1
   'cross-spawn@<7.1.0': 7.1.2
   'node-forge@<1.4.4': 1.4.4
