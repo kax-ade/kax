@@ -2,6 +2,7 @@ import {test, expect} from "./_fixtures.js";
 import {gotoScenario} from "./_ready.js";
 
 test("phone playtest needs host confirmation, saves a report and prepares only an unsent draft", async ({page}) => {
+  await page.setViewportSize({ width: 1600, height: 2000 });
   await gotoScenario(page, "buddy-spot-evidence");
   const frame = page.locator('iframe[title="Game Preview"]').contentFrame();
   await frame.getByRole("button", {name:"Play", exact:true}).click();
@@ -19,12 +20,10 @@ test("phone playtest needs host confirmation, saves a report and prepares only a
   await expect(phone.getByLabel("Saved phone report")).toContainText("Explicit phone fixture");
   await expect(phone.getByLabel("Saved phone report")).not.toContainText("__cadre_phone");
   await expect(phone.locator("pre img")).toHaveCount(0);
-  await page.setViewportSize({width:1600,height:2000});
   await phone.locator(".phone-link").scrollIntoViewIfNeeded();
   await page.screenshot({path:"screenshots/phone-playtest-link.png", animations:"disabled"});
   await phone.getByLabel("Saved phone report").scrollIntoViewIfNeeded();
   await page.screenshot({path:"screenshots/phone-playtest-report.png", animations:"disabled"});
-  await page.setViewportSize({width:1280,height:800});
   await phone.getByRole("button", {name:"Ask agent to fix", exact:true}).click();
   await page.getByRole("dialog").getByRole("button").filter({hasText:"session-editor"}).first().click();
   const prepare = page.getByRole("dialog", {name:"Prepare phone playtest fix request?"});
