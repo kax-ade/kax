@@ -195,6 +195,15 @@ async function loadTokenizer(): Promise<Tokenizer | null> {
   }
 }
 
+const MAX_TOKEN_CACHE = 256;
+const MAX_CACHED_CODE_CHARS = 32_768;
+/**
+ * Bounded LRU cache of validated tokenized HTML keyed by `${languageId}\0${code}`.
+ * Token spans only carry `.mtk*` class names (theme colors are CSS rules), so output depends solely
+ * on `(languageId, code)` and stays valid across theme switches and transcript re-mounts.
+ */
+const tokenCache = new Map<string, string>();
+
 /**
  * Tokenized HTML for one fence, or `null` when the block must stay plain text.
  *
@@ -210,6 +219,17 @@ export async function tokenizeFence(code: string, info: string): Promise<string 
   // An unknown language is *not* worth tokenizing: `tokenizeToString(…, null)` returns the source
   // in one `mtk1` span, which is what the plain `<code>` already renders, minus a DOM round trip.
   if (!languageId) return null;
+  const cacheable = code.length <= MAX_CACHED_CODE_CHARS;
+  const cacheKey = cacheable ? `${languageId}\u0000${code}` : "";
+  if (cacheable) {
+    const cached = tokenCache.get(cacheKey);
+    if (cached !== undefined) {
+      // Refresh LRU recency.
+      tokenCache.delete(cacheKey);
+      tokenCache.set(cacheKey, cached);
+      return cached;
+    }
+  }
   let html: string;
   try {
     html = await loaded.tokenizeToString(loaded.languageService, code, languageId);
@@ -217,5 +237,13 @@ export async function tokenizeFence(code: string, info: string): Promise<string 
     console.warn(`[cadre] could not tokenize a ${languageId} fence`, err);
     return null;
   }
-  return isTokenizerOutput(html) ? html : null;
+  if (!isTokenizerOutput(html)) return null;
+  if (cacheable) {
+    if (tokenCache.size >= MAX_TOKEN_CACHE) {
+      const oldest = tokenCache.keys().next().value;
+      if (oldest !== undefined) tokenCache.delete(oldest);
+    }
+    tokenCache.set(cacheKey, html);
+  }
+  return html;
 }

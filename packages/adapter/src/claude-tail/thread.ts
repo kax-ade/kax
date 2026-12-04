@@ -114,7 +114,7 @@ interface Pending {
 export class ClaudeThread {
   /** Insertion-ordered, so eviction drops the oldest record first. */
   private readonly nodes = new Map<string, Node>();
-  private readonly pendingItems: Pending[] = [];
+  private pendingItems: Pending[] = [];
   /** Per winning record, how many already-emitted records its arrival superseded. */
   private readonly markers = new Map<string, number>();
   private readonly maxNodes: number;
@@ -164,15 +164,20 @@ export class ClaudeThread {
    */
   flush(): ThreadItem[] {
     if (this.pendingItems.length === 0) return [];
-    const batch = this.pendingItems.splice(0);
+    const batch = this.pendingItems;
+    this.pendingItems = [];
 
     // Pass 1 links the whole batch before anything is emitted, which is what lets
     // a fork prune a sibling that arrived earlier in the same batch — the backfill
     // case, where the abandoned branch never has to reach the wire at all.
-    for (const item of batch) if (item.uuid !== undefined && item.record !== undefined) this.link(item.uuid, item.record);
+    for (let i = 0; i < batch.length; i += 1) {
+      const item = batch[i]!;
+      if (item.uuid !== undefined && item.record !== undefined) this.link(item.uuid, item.record);
+    }
 
     const out: ThreadItem[] = [];
-    for (const item of batch) {
+    for (let i = 0; i < batch.length; i += 1) {
+      const item = batch[i]!;
       const node = item.uuid === undefined ? undefined : this.nodes.get(item.uuid);
       // A record with no uuid is session bookkeeping (`mode`, `file-history-*`,
       // an unparseable line). It is not in the graph, so it passes through in
@@ -182,16 +187,18 @@ export class ClaudeThread {
         continue;
       }
       if (node.pruned) continue;
-      const shown = this.markers.get(node.uuid);
-      if (shown !== undefined) {
-        this.markers.delete(node.uuid);
-        out.push({
-          kind: "marker",
-          phase: "rewound",
-          detail: `the conversation was rewound to an earlier turn; ${shown} record${shown === 1 ? "" : "s"} already shown ${shown === 1 ? "is" : "are"} no longer part of it`,
-        });
+      if (this.markers.size > 0) {
+        const shown = this.markers.get(node.uuid);
+        if (shown !== undefined) {
+          this.markers.delete(node.uuid);
+          out.push({
+            kind: "marker",
+            phase: "rewound",
+            detail: `the conversation was rewound to an earlier turn; ${shown} record${shown === 1 ? "" : "s"} already shown ${shown === 1 ? "is" : "are"} no longer part of it`,
+          });
+        }
       }
-      out.push(...this.laneChange(node.lane));
+      if (node.lane !== this.lane) this.pushLaneChange(out, node.lane);
       node.emitted = true;
       out.push({ kind: "record", line: item.line, record: item.record });
     }
@@ -202,13 +209,10 @@ export class ClaudeThread {
   }
 
   /** Enter or leave a subagent's lane, so its turns are never read as the human's. */
-  private laneChange(lane: string): ThreadItem[] {
-    if (lane === this.lane) return [];
-    const out: ThreadItem[] = [];
+  private pushLaneChange(out: ThreadItem[], lane: string): void {
     if (this.lane !== this.home) out.push({ kind: "marker", phase: "subagent_end", detail: this.lane });
     if (lane !== this.home) out.push({ kind: "marker", phase: "subagent_start", detail: lane });
     this.lane = lane;
-    return out;
   }
 
   private link(uuid: string, record: Record<string, unknown>): void {

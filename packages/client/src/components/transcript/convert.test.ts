@@ -1926,6 +1926,27 @@ describe("createMessageMemo", () => {
     }
   });
 
+  it("matches cold eventsToMessages across incremental tail appends with timestamps, idle state, and OOB prompts", () => {
+    const convert = createMessageMemo();
+    const withTs = (event: SessionEventMsg, ts: string): SessionEventMsg => ({ ...event, ts });
+    const stream = [
+      withTs(evt(0, "user_message", { userId: "u-1", name: "Ada", text: "first" }), "2026-08-08T10:00:00Z"),
+      withTs(evt(1, "assistant_text", { text: "chunk 1" }), "2026-08-08T10:00:01Z"),
+      withTs(evt(2, "status", { phase: "responding" }), "2026-08-08T10:00:02Z"),
+      withTs(evt(3, "assistant_text", { text: "chunk 2" }), "2026-08-08T10:00:03Z"),
+      withTs(evt(4, "state_update", { state: "idle", stopReason: "end_turn" }), "2026-08-08T10:00:04Z"),
+      withTs(evt(5, "status", { phase: "responding" }), "2026-08-08T10:00:05Z"),
+      withTs(evt(6, "assistant_text", { text: "trailing" }), "2026-08-08T10:00:06Z"),
+      withTs(evt(-1, "user_message", { userId: "u-1", name: "Ada", text: "oob" }), "2026-08-08T10:00:07Z"),
+      withTs(evt(7, "assistant_text", { text: "after oob" }), "2026-08-08T10:00:08Z"),
+    ];
+    let events: SessionEventMsg[] = [];
+    for (const event of stream) {
+      events = append(events, event);
+      expect(convert(events, SESSION)).toEqual(eventsToMessages(events, SESSION));
+    }
+  });
+
   /** An out-of-order insert renumbers nothing but does shift positions; correctness comes first. */
   it("matches a cold conversion when a lower seq arrives late", () => {
     const convert = createMessageMemo();

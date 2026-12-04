@@ -84,7 +84,7 @@ fn loopback_port(url: &str) -> Option<u16> {
 
 /// The command. `Ok(None)` when there is no lock (the daemon is not running) or the URL is not the
 /// locked daemon's; the page treats both as "dial without a token".
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cadre_loopback_token(url: String) -> Result<Option<LoopbackCredentials>, String> {
     let path = crate::paths::state_dir()?.join("daemon.lock");
     let Ok(raw) = std::fs::read_to_string(path) else {

@@ -528,13 +528,25 @@ function normalizeArchive(vendor: ArchiveContentsResponse["archive"]["vendor"], 
   if (vendor === "claude") return normalizeClaudeTranscript(rawJsonl);
   if (vendor !== "codex") return [];
   const events: NormalizedEvent[] = [];
-  for (const line of splitLines(rawJsonl)) {
+  const len = rawJsonl.length;
+  let pos = 0;
+  while (pos < len) {
+    let nl = rawJsonl.indexOf("\n", pos);
+    if (nl === -1) nl = len;
+    let end = nl;
+    if (nl < len && end > pos && rawJsonl.charCodeAt(end - 1) === 13 /* \r */) end -= 1;
     // Trimmed, so this agrees with the Claude side (`packages/adapter/src/claude-tail/
     // transcript.ts`) about what a blank line is: neither a trailing newline nor a line holding
     // only whitespace is a record, and a whitespace-only line fed to the normalizer produces a
     // diagnostic-only `<unparseable>` report rather than an event.
-    if (line.trim().length === 0) continue;
-    events.push(...normalizeCodexRollout(line));
+    if (end > pos) {
+      const line = rawJsonl.slice(pos, end);
+      if (line.trim().length > 0) {
+        const normalized = normalizeCodexRollout(line);
+        for (let i = 0; i < normalized.length; i += 1) events.push(normalized[i]!);
+      }
+    }
+    pos = nl + 1;
   }
   return events;
 }
@@ -653,8 +665,10 @@ function unwrapSessionKey(unwrap: ArchiveContentsResponse["unwraps"][number], in
   return opened;
 }
 
+const UTF8_DECODER = new TextDecoder("utf-8");
+
 function bytesToUtf8(buf: Uint8Array): string {
-  return new TextDecoder("utf-8").decode(buf);
+  return UTF8_DECODER.decode(buf);
 }
 
 function concatUint8(parts: readonly Uint8Array[]): Uint8Array {
@@ -666,8 +680,4 @@ function concatUint8(parts: readonly Uint8Array[]): Uint8Array {
     off += part.byteLength;
   }
   return out;
-}
-
-function splitLines(s: string): string[] {
-  return s.split(/\r?\n/);
 }

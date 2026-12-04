@@ -12,6 +12,12 @@ const FORWARD_DETAIL_CURSOR = "forward:";
 const RECENT_INDEX_CURSOR = "recent:";
 type Detail = { events: readonly SessionEventMsg[] };
 
+function sameRoundSummary(a: SessionRoundSummaryMsg | undefined, b: SessionRoundSummaryMsg | undefined): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export interface RoundHistoryState {
   /** Presentation only: never resolve a branch or fetch detail from a previous run's index. */
   cached?: boolean;
@@ -195,7 +201,7 @@ export function useRoundHistory(
   const pending = useRef(new Set<string>());
   const liveRef = useRef(live);
   liveRef.current = live;
-  const versions = useRef(new Map<string, string>());
+  const versions = useRef(new Map<string, SessionRoundSummaryMsg>());
   const visible = useRef(new Set<string>());
   const revision = live.filter((event) => event.event.kind === "user_message" || event.event.kind === "assistant_text" || event.event.kind === "state_update" || (event.event.kind === "status" &&
     ["result", "task_complete", "turn_complete", "turn/completed", "turn_aborted"].includes(String((event.event.data as { phase?: unknown } | undefined)?.phase)))).at(-1)?.seq;
@@ -295,12 +301,19 @@ export function useRoundHistory(
         const visited = new Set<string>();
         const publish = (rounds: SessionRoundSummaryMsg[]) => {
           const previous = versions.current;
-          const nextVersions = new Map(rounds.map((round) => [round.id, JSON.stringify(round)]));
+          const nextVersions = new Map<string, SessionRoundSummaryMsg>();
+          for (let i = 0; i < rounds.length; i += 1) {
+            const round = rounds[i]!;
+            nextVersions.set(round.id, round);
+          }
           versions.current = nextVersions;
           setIndex({ scope, rounds, watermark });
           setDetails((cache) => {
+            if (cache.size === 0) return cache;
             const next = new Map(cache);
-            for (const id of next.keys()) if (previous.get(id) !== nextVersions.get(id)) next.delete(id);
+            for (const id of next.keys()) {
+              if (!sameRoundSummary(previous.get(id), nextVersions.get(id))) next.delete(id);
+            }
             return next.size === cache.size ? cache : next;
           });
           displayed = true;
@@ -479,7 +492,7 @@ export function useRoundHistory(
     const token = generation.current;
     const version = versions.current.get(id);
     const stillCurrent = () => generation.current === token &&
-      versions.current.get(id) === version && visible.current.has(id);
+      sameRoundSummary(versions.current.get(id), version) && visible.current.has(id);
     pending.current.add(id);
     setLoading((cache) => new Set(cache).add(id));
     setErrors((cache) => { const next = new Map(cache); next.delete(id); return next; });
@@ -515,7 +528,7 @@ export function useRoundHistory(
         return new Map(cache).set(id, { events });
       });
     }).catch((error: unknown) => {
-      if (generation.current === token && versions.current.get(id) === version && visible.current.has(id)) setErrors((cache) => new Map(cache).set(id, String(error)));
+      if (generation.current === token && sameRoundSummary(versions.current.get(id), version) && visible.current.has(id)) setErrors((cache) => new Map(cache).set(id, String(error)));
     }).finally(() => {
       if (generation.current !== token) return;
       pending.current.delete(id);
@@ -548,20 +561,42 @@ export function useRoundHistory(
     });
   }, [visibleIds]);
 
-  const view = useMemo(() => {
-    if (readRounds === undefined || (current === undefined && fallback === scope)) return undefined;
-    const visible = current?.rounds.slice(begin, begin + ROUND_PREVIEW_WINDOW) ?? [];
+  const baseHistory = useMemo(() => {
+    const allRounds = current?.rounds ?? [];
+    const visible = allRounds.slice(begin, begin + ROUND_PREVIEW_WINDOW);
     const summaries = new Map<string, SessionRoundSummaryMsg>();
-    const byId = new Map((current?.rounds ?? []).map((round) => [round.id, round]));
-    const rounds: RoundStub[] = (current?.rounds ?? []).map((round, position) => {
-      for (const event of [round.head, round.prompt, round.response, ...(round.responses ?? []), ...(round.notices ?? [])]) {
-        if (event !== undefined) summaries.set(roundMessageKey(sessionId, event.seq), round);
+    const byId = new Map<string, SessionRoundSummaryMsg>();
+    const rounds: RoundStub[] = new Array<RoundStub>(allRounds.length);
+    for (let position = 0; position < allRounds.length; position += 1) {
+      const round = allRounds[position]!;
+      byId.set(round.id, round);
+      summaries.set(roundMessageKey(sessionId, round.head.seq), round);
+      if (round.prompt !== undefined) summaries.set(roundMessageKey(sessionId, round.prompt.seq), round);
+      if (round.response !== undefined) summaries.set(roundMessageKey(sessionId, round.response.seq), round);
+      if (round.responses !== undefined) {
+        for (const ev of round.responses) summaries.set(roundMessageKey(sessionId, ev.seq), round);
       }
-      return { key: round.id, index: position, prompt: String((round.prompt?.event.data as { text?: unknown } | undefined)?.text ?? ""), outcome: round.outcome };
-    });
+      if (round.notices !== undefined) {
+        for (const ev of round.notices) summaries.set(roundMessageKey(sessionId, ev.seq), round);
+      }
+      rounds[position] = {
+        key: round.id,
+        index: position,
+        prompt: String((round.prompt?.event.data as { text?: unknown } | undefined)?.text ?? ""),
+        outcome: round.outcome,
+      };
+    }
     const historyEvents = visible.flatMap((round) => detailEvents(round, sessionId, details.get(round.id)));
     const replayPreviews = [...historyEvents, ...visible.flatMap((round) => roundPreviewEvents(round, sessionId))];
-    const events = [...historyEvents];
+    const loaded = new Set(details.keys());
+    return { visible, summaries, byId, rounds, historyEvents, replayPreviews, loaded };
+  }, [current, begin, sessionId, details]);
+
+  const view = useMemo(() => {
+    if (readRounds === undefined || (current === undefined && fallback === scope)) return undefined;
+    const { visible, summaries, byId, rounds: baseRounds, historyEvents, replayPreviews, loaded } = baseHistory;
+    let rounds = baseRounds;
+    let events: SessionEventMsg[] = historyEvents;
     let liveEvents: readonly SessionEventMsg[] = EMPTY_EVENTS;
     // Reconcile the attach ring against the canonical index, not the presentation-only suffix.
     if (!showingOpening && showingCache && current !== undefined) {
@@ -571,7 +606,7 @@ export function useRoundHistory(
         (boundary === undefined || event.ts >= boundary) &&
         !(event.event.kind === "status" && (event.event.data as { phase?: string } | undefined)?.phase === "informational") &&
         !replayPreviews.some((preview) => duplicatesPreview(event, preview)));
-      events.push(...liveEvents);
+      if (liveEvents.length > 0) events = [...historyEvents, ...liveEvents];
     } else if (!showingOpening && current !== undefined && visible.at(-1)?.id === current.rounds.at(-1)?.id) {
       const boundary = current.rounds.at(-1)!.endedAt;
       const latest = current.rounds.at(-1)!;
@@ -582,14 +617,21 @@ export function useRoundHistory(
       liveEvents = seam >= 0 ? live.slice(seam + 1) : live.filter((event, position) =>
         (followingPrompt >= 0 && position >= followingPrompt) || ((event.ts >= boundary || event.seq > current.watermark) &&
         ((ambiguous && event.event.kind === "assistant_text") || event.seq > current.watermark || !replayPreviews.some((preview) => duplicatesPreview(event, preview)))));
-      events.push(...liveEvents);
-      for (const event of liveEvents) {
-        if (opensRound(event)) rounds.push({ key: roundMessageKey(sessionId, event.seq), index: rounds.length,
-          prompt: String((event.event.data as { text?: unknown } | undefined)?.text ?? ""), outcome: undefined });
+      if (liveEvents.length > 0) {
+        events = [...historyEvents, ...liveEvents];
+        let appendedRounds: RoundStub[] | undefined;
+        for (const event of liveEvents) {
+          if (opensRound(event)) {
+            appendedRounds ??= baseRounds.slice();
+            appendedRounds.push({ key: roundMessageKey(sessionId, event.seq), index: appendedRounds.length,
+              prompt: String((event.event.data as { text?: unknown } | undefined)?.text ?? ""), outcome: undefined });
+          }
+        }
+        if (appendedRounds !== undefined) rounds = appendedRounds;
       }
     }
     return { cached: showingCache, initialLoading: current === undefined, events, historyEvents, liveEvents, rounds, summaries, byId, loading, errors,
-      loaded: new Set(details.keys()),
+      loaded,
       expand: showingCache ? () => {} : expand, retry: showingCache ? () => {} : retry,
       hasLater: begin + ROUND_PREVIEW_WINDOW < rounds.length,
       advance: () => { if (!showingCache) setStart(rounds[Math.min(Math.max(0, rounds.length - ROUND_PREVIEW_WINDOW), begin + ROUND_PREVIEW_WINDOW / 2)]?.key); },
@@ -597,7 +639,7 @@ export function useRoundHistory(
       followLatest: () => setStart(undefined),
       extend: () => { if (!showingCache) setStart(rounds[Math.max(0, begin - ROUND_PREVIEW_WINDOW / 2)]?.key); },
     };
-  }, [current, showingCache, showingOpening, fallback, scope, readRounds, sessionId, begin, details, live, loading, errors, expand, retry]);
+  }, [baseHistory, current, showingCache, showingOpening, fallback, scope, readRounds, sessionId, begin, live, loading, errors, expand, retry]);
   liveRevisionStateRef.current = {
     followingLatest: fresh !== undefined && !showingCache && (view?.hasLater === false),
     hasLiveRevision: (view?.liveEvents ?? EMPTY_EVENTS).some((event) =>
