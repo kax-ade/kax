@@ -965,7 +965,11 @@ export function SessionPanel({
   const sessionState = session?.state;
   const sessionLastSeq = session?.lastSeq;
   const liveReplies = useMemo(
-    () => (!transcriptPending && sessionState === "alive" ? { key: liveRepliesKey, events: live, lastSeq: sessionLastSeq } : undefined),
+    () => (
+      !transcriptPending && sessionState === "alive" && sessionLastSeq !== undefined
+        ? { key: liveRepliesKey, events: live, lastSeq: sessionLastSeq }
+        : undefined
+    ),
     [transcriptPending, sessionState, liveRepliesKey, live, sessionLastSeq],
   );
   const terminal = session === undefined
