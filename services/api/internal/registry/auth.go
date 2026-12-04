@@ -60,7 +60,7 @@ func (a authority) mayPublish(ctx context.Context, userID, pluginID string) (boo
 	if err != nil {
 		return false, err
 	}
-	if publisher.OwnerUserID != userID {
+	if publisher.OwnerUserID == erasedAccount || publisher.OwnerUserID != userID {
 		return false, nil
 	}
 	return accountExists(ctx, a.store.reader, userID)
@@ -88,6 +88,9 @@ func (a authority) workflowPublisherOwner(ctx context.Context, trusted *TrustedP
 	}
 	if err != nil {
 		return "", err
+	}
+	if publisher.OwnerUserID == erasedAccount {
+		return "", nil
 	}
 	exists, err := accountExists(ctx, a.store.reader, publisher.OwnerUserID)
 	if err != nil || !exists {
