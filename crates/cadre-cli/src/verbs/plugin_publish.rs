@@ -601,7 +601,12 @@ pub async fn run_publish(args: &PluginPublishArgs) -> u8 {
         Err(message) => return report_error(&message),
     };
 
-    let http: Arc<dyn HttpTransport> = Arc::new(cadred::http::DaemonHttpTransport::default());
+    let transport = cadred::http::DaemonHttpTransport::default();
+    let http: Arc<dyn HttpTransport> = Arc::new(if args.github_oidc {
+        transport.with_https_connect_proxy()
+    } else {
+        transport
+    });
     let token = if args.github_oidc {
         let audience = args
             .oidc_audience
