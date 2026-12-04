@@ -1448,6 +1448,18 @@ async fn activity_is_ordered_by_instant_not_by_truncated_millis_or_text() {
         Some("2026-06-02T10:01:00.000Z"),
         "an offset-bearing stamp was compared as text rather than as an instant"
     );
+
+    sessions.set(roster(&[
+        (None, "/repo/a", "2016-12-31T23:59:60.987Z"),
+        (None, "/repo/b", "2017-01-01T00:00:00.000Z"),
+        (None, "/repo/c", "2017-01-01x00:00:01.000Z"),
+    ]));
+    let listed = manager.list(&listing_project()).await.unwrap();
+    assert_eq!(
+        activity_of(&listed, "main").as_deref(),
+        Some("2017-01-01T00:00:00.000Z"),
+        "the following second sorts after the leap second, and malformed stamps are skipped"
+    );
 }
 
 /// A session running somewhere else on the disk dates nothing here — and in particular a *sibling*

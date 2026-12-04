@@ -201,11 +201,7 @@ pub fn uuid_ids() -> IdFactory {
 /// The default clock, in the format the protocol's `Timestamp` carries.
 #[must_use]
 pub fn iso_clock() -> Clock {
-    Arc::new(|| {
-        chrono::Utc::now()
-            .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-            .to_string()
-    })
+    Arc::new(|| crate::timestamps::format_utc_millis(time::UtcDateTime::now()))
 }
 
 /// The nine commands `ProjectManager` answers.
