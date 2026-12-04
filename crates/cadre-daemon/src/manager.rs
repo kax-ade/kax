@@ -1492,18 +1492,31 @@ impl SessionManager {
 
     #[must_use]
     pub fn list_session_summaries_for(&self, binding_id: &str) -> Vec<SessionSummary> {
+        self.inner
+            .with_state(|state| state.publishable_for_binding(binding_id))
+    }
+
+    /// Lightweight `(session_id, cwd, name)` snapshot for filesystem write-root construction,
+    /// avoiding `publishable_all()` liveness/occupant derivations on every `fs.*` call.
+    #[must_use]
+    pub fn session_write_root_candidates(&self) -> Vec<(String, String, String)> {
         self.inner.with_state(|state| {
             state
-                .publishable_all()
-                .into_iter()
-                .filter(|s| {
-                    state
-                        .session_bindings
-                        .get(&s.session_id)
-                        .map(String::as_str)
-                        == Some(binding_id)
-                })
+                .summaries
+                .values()
+                .map(|s| (s.session_id.clone(), s.cwd.clone(), s.name.clone()))
                 .collect()
+        })
+    }
+
+    /// Direct O(1) lookup of a session's parent id (for `session.taskOutput` authorization) without
+    /// materialising the full roster.
+    #[must_use]
+    pub fn session_parent_id(&self, session_id: &str) -> Option<String> {
+        self.inner.with_state(|state| {
+            let summary = state.summaries.get(session_id)?;
+            let native = summary.parent_session_id.as_deref()?;
+            Some(state.resolve_native_parent(summary.vendor, native))
         })
     }
 
@@ -1521,8 +1534,8 @@ impl SessionManager {
     #[must_use]
     pub fn session_is_listed_for(&self, binding_id: &str, session_id: &str) -> bool {
         self.inner.with_state(|state| {
-            state.summaries.contains_key(session_id)
-                && state.session_bindings.get(session_id).map(String::as_str) == Some(binding_id)
+            state.session_bindings.get(session_id).map(String::as_str) == Some(binding_id)
+                && state.summaries.contains_key(session_id)
         })
     }
 

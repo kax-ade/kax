@@ -110,7 +110,17 @@ impl ProcessProbe for DefaultProcessProbe {
         if pid <= 0 {
             return None;
         }
-        read_start_token(pid).await
+        // Native kernel start token (Windows `GetProcessTimes`, Linux `/proc/{pid}/stat`, macOS
+        // `proc_pidinfo`) runs in ~10 us instead of spawning `powershell.exe` / `ps`.
+        if let Some(token) = platform::start_token(pid) {
+            return Some(token);
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        {
+            return read_start_token(pid).await;
+        }
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        None
     }
 
     /// **Refuses on Windows, deliberately.**
@@ -174,8 +184,10 @@ impl ProcessProbe for DefaultProcessProbe {
 
 /// Maximum concurrent blocking holder probes. Kept low on Windows so concurrent refreshes stay
 /// well below the OS-wide Restart Manager cap of 64 simultaneous sessions.
+#[cfg(not(windows))]
 const MAX_CONCURRENT_HOLDER_PROBES: usize = 4;
 
+#[cfg(not(windows))]
 async fn probe_paths_parallel(paths: &[PathBuf]) -> Vec<Option<Vec<i64>>> {
     use futures::stream::{self, StreamExt as _};
 
@@ -200,73 +212,197 @@ async fn probe_paths_parallel(paths: &[PathBuf]) -> Vec<Option<Vec<i64>>> {
 }
 
 #[cfg(windows)]
+struct CachedLockHolders {
+    pids: Vec<i64>,
+    tokens: Vec<Option<String>>,
+    created: Option<std::time::SystemTime>,
+    modified: Option<std::time::SystemTime>,
+    checked_at: std::time::Instant,
+}
+
+#[cfg(windows)]
+const HOLDER_CACHE_TTL: Duration = Duration::from_secs(2);
+
+#[cfg(windows)]
+static WINDOWS_HOLDER_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, CachedLockHolders>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(windows)]
+enum WindowsLockPrecheck {
+    Unheld,
+    Cached(Vec<i64>),
+    NeedsRestartManager {
+        created: Option<std::time::SystemTime>,
+        modified: Option<std::time::SystemTime>,
+    },
+}
+
+#[cfg(windows)]
+fn precheck_windows_lock(path: &Path) -> WindowsLockPrecheck {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    // An exclusive `share_mode(0)` open takes ~20 us and succeeds iff no process holds an open
+    // read/write/delete handle to the lock file, letting stale locks skip Restart Manager entirely.
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+    {
+        Ok(_file) => {
+            if let Ok(mut cache) = WINDOWS_HOLDER_CACHE.lock() {
+                cache.remove(path);
+            }
+            return WindowsLockPrecheck::Unheld;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if let Ok(mut cache) = WINDOWS_HOLDER_CACHE.lock() {
+                cache.remove(path);
+            }
+            return WindowsLockPrecheck::Unheld;
+        }
+        Err(_) => {}
+    }
+
+    let meta = std::fs::metadata(path).ok();
+    let created = meta.as_ref().and_then(|m| m.created().ok());
+    let modified = meta.as_ref().and_then(|m| m.modified().ok());
+
+    if let Ok(cache) = WINDOWS_HOLDER_CACHE.lock() {
+        if let Some(entry) = cache.get(path) {
+            if entry.checked_at.elapsed() < HOLDER_CACHE_TTL
+                && entry.created == created
+                && entry.modified == modified
+                && !entry.pids.is_empty()
+                && entry
+                    .pids
+                    .iter()
+                    .zip(entry.tokens.iter())
+                    .all(|(&pid, tok)| {
+                        platform::is_alive(pid)
+                            && tok.is_some()
+                            && platform::start_token(pid).as_deref() == tok.as_deref()
+                    })
+            {
+                return WindowsLockPrecheck::Cached(entry.pids.clone());
+            }
+        }
+    }
+
+    WindowsLockPrecheck::NeedsRestartManager { created, modified }
+}
+
+#[cfg(windows)]
 async fn holders_of_batch_real(paths: &[PathBuf]) -> Vec<Option<Vec<i64>>> {
     use futures::stream::{self, StreamExt as _};
 
-    let owned = paths.to_vec();
-    let any = tokio::task::spawn_blocking(move || platform::any_holders_of(&owned))
-        .await
-        .ok()
-        .flatten();
-    if any == Some(false) {
-        return vec![Some(Vec::new()); paths.len()];
-    }
-    if paths.len() <= MAX_CONCURRENT_HOLDER_PROBES {
-        return probe_paths_parallel(paths).await;
+    if paths.is_empty() {
+        return Vec::new();
     }
 
-    // Divide into chunks of 4: chunks with zero active holders finish in one Restart Manager call,
-    // and only chunks with a live holder (or an error such as a vanished file) probe per file.
-    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_HOLDER_PROBES));
-    let chunks: Vec<(usize, Vec<PathBuf>)> = paths
-        .chunks(MAX_CONCURRENT_HOLDER_PROBES)
-        .enumerate()
-        .map(|(chunk_idx, slice)| (chunk_idx, slice.to_vec()))
-        .collect();
-    let mut resolved: Vec<(usize, Vec<Option<Vec<i64>>>)> =
-        stream::iter(chunks.into_iter().map(|(chunk_idx, chunk)| {
-            let sem = std::sync::Arc::clone(&sem);
-            async move {
-                let permit = std::sync::Arc::clone(&sem)
-                    .acquire_owned()
-                    .await
-                    .expect("holder probe semaphore");
-                let check = chunk.clone();
-                let chunk_any =
-                    tokio::task::spawn_blocking(move || platform::any_holders_of(&check))
-                        .await
-                        .ok()
-                        .flatten();
-                drop(permit);
-                if chunk_any == Some(false) {
-                    return (chunk_idx, vec![Some(Vec::new()); chunk.len()]);
-                }
-                let mut per_file: Vec<(usize, Option<Vec<i64>>)> =
-                    stream::iter(chunk.into_iter().enumerate().map(|(i, path)| {
-                        let sem = std::sync::Arc::clone(&sem);
-                        async move {
-                            let _permit =
-                                sem.acquire_owned().await.expect("holder probe semaphore");
-                            let holders =
-                                tokio::task::spawn_blocking(move || platform::holders_of(&path))
-                                    .await
-                                    .ok()
-                                    .flatten();
-                            (i, holders)
-                        }
-                    }))
-                    .buffer_unordered(MAX_CONCURRENT_HOLDER_PROBES)
-                    .collect()
-                    .await;
-                per_file.sort_by_key(|(i, _)| *i);
-                (chunk_idx, per_file.into_iter().map(|(_, h)| h).collect())
+    // Fast kernel precheck on all lock paths in one blocking pass: stale/unheld locks and
+    // recently-verified live holders resolve in microseconds without invoking Restart Manager.
+    let owned = paths.to_vec();
+    let prechecks = tokio::task::spawn_blocking(move || {
+        owned
+            .iter()
+            .map(|p| precheck_windows_lock(p))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_else(|_| {
+        paths
+            .iter()
+            .map(|_| WindowsLockPrecheck::NeedsRestartManager {
+                created: None,
+                modified: None,
+            })
+            .collect()
+    });
+
+    let mut results: Vec<Option<Vec<i64>>> = vec![None; paths.len()];
+    let mut to_probe: Vec<(
+        usize,
+        PathBuf,
+        Option<std::time::SystemTime>,
+        Option<std::time::SystemTime>,
+    )> = Vec::new();
+    for (idx, (path, pre)) in paths.iter().zip(prechecks).enumerate() {
+        match pre {
+            WindowsLockPrecheck::Unheld => results[idx] = Some(Vec::new()),
+            WindowsLockPrecheck::Cached(pids) => results[idx] = Some(pids),
+            WindowsLockPrecheck::NeedsRestartManager { created, modified } => {
+                to_probe.push((idx, path.clone(), created, modified));
             }
-        }))
-        .buffer_unordered(MAX_CONCURRENT_HOLDER_PROBES)
-        .collect()
-        .await;
-    resolved.sort_by_key(|(chunk_idx, _)| *chunk_idx);
-    resolved.into_iter().flat_map(|(_, chunk)| chunk).collect()
+        }
+    }
+
+    if to_probe.is_empty() {
+        return results;
+    }
+
+    struct ProbedLock {
+        idx: usize,
+        path: PathBuf,
+        created: Option<std::time::SystemTime>,
+        modified: Option<std::time::SystemTime>,
+        holders: Option<Vec<i64>>,
+    }
+
+    // Probe only genuinely-locked uncached files in parallel (higher concurrency avoids serializing
+    // Restart Manager sessions when multiple Codex locks are active simultaneously).
+    let concurrency = to_probe.len().min(8);
+    let probed: Vec<ProbedLock> = stream::iter(to_probe.into_iter().map(
+        |(idx, path, created, modified)| async move {
+            let p = path.clone();
+            let holders = tokio::task::spawn_blocking(move || platform::holders_of(&p))
+                .await
+                .ok()
+                .flatten();
+            ProbedLock {
+                idx,
+                path,
+                created,
+                modified,
+                holders,
+            }
+        },
+    ))
+    .buffer_unordered(concurrency)
+    .collect()
+    .await;
+
+    if let Ok(mut cache) = WINDOWS_HOLDER_CACHE.lock() {
+        let now = std::time::Instant::now();
+        for item in probed {
+            if let Some(ref pids) = item.holders {
+                if !pids.is_empty() {
+                    let tokens = pids.iter().map(|&pid| platform::start_token(pid)).collect();
+                    cache.insert(
+                        item.path,
+                        CachedLockHolders {
+                            pids: pids.clone(),
+                            tokens,
+                            created: item.created,
+                            modified: item.modified,
+                            checked_at: now,
+                        },
+                    );
+                } else {
+                    cache.remove(&item.path);
+                }
+            } else {
+                cache.remove(&item.path);
+            }
+            results[item.idx] = item.holders;
+        }
+    } else {
+        for item in probed {
+            results[item.idx] = item.holders;
+        }
+    }
+
+    results
 }
 
 #[cfg(not(windows))]
@@ -418,6 +554,7 @@ async fn exited(
 /// 1. the vendor's `procStart` compared against *itself* across two reads of the registry, which
 ///    catches the entry being replaced by a different session on the same pid; and
 /// 2. this token, read before and after the stop, which catches pid reuse by any process at all.
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 async fn read_start_token(pid: i64) -> Option<String> {
     let (program, args): (&str, Vec<String>) = if cfg!(windows) {
         (
@@ -598,10 +735,15 @@ mod platform {
             if handle.is_null() {
                 return None;
             }
-            // Sized for the long-path maximum (32,767 UTF-16 units), not `MAX_PATH`: a CLI installed
-            // under a deep, long-path-aware prefix is exactly the process a person needs named, and a
-            // fixed 1024 would answer `None` for it with `ERROR_INSUFFICIENT_BUFFER`. (Raised by an
-            // independent review.) Heap-allocated so the 64 KiB is not on the caller's stack.
+            // Try a 1024-unit stack buffer first (covers >99.9% of paths with zero heap allocation),
+            // falling back to the 32,767-unit Windows long-path maximum on `ERROR_INSUFFICIENT_BUFFER`.
+            let mut stack_buf = [0u16; 1024];
+            let mut len = stack_buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, 0, stack_buf.as_mut_ptr(), &mut len);
+            if ok != 0 {
+                CloseHandle(handle);
+                return Some(String::from_utf16_lossy(&stack_buf[..len as usize]));
+            }
             let mut buffer = vec![0u16; 32_767];
             let mut len = buffer.len() as u32;
             let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len);
@@ -805,74 +947,6 @@ mod platform {
                     }
                 }
                 None
-            })();
-            RmEndSession(session);
-            result
-        }
-    }
-
-    /// Whether **any** file in `paths` has an open handle right now, answered in one Restart
-    /// Manager session (`RmStartSession` + `RmRegisterResources(n)` + one sizing `RmGetList`).
-    ///
-    /// Returns `Some(false)` when `RmGetList` succeeds with `needed == 0` (proving none of the
-    /// files is held), `Some(true)` when at least one handle is open, and `None` if the batch
-    /// could not be registered or queried (for example when one file vanished mid-sweep).
-    pub(super) fn any_holders_of(paths: &[std::path::PathBuf]) -> Option<bool> {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
-        use windows_sys::Win32::System::RestartManager::{
-            RmEndSession, RmGetList, RmRegisterResources, RmStartSession, CCH_RM_SESSION_KEY,
-        };
-
-        if paths.is_empty() {
-            return Some(false);
-        }
-        let n_files = u32::try_from(paths.len()).ok()?;
-        let wides: Vec<Vec<u16>> = paths
-            .iter()
-            .map(|p| {
-                p.as_os_str()
-                    .encode_wide()
-                    .chain(std::iter::once(0))
-                    .collect()
-            })
-            .collect();
-        let ptrs: Vec<*const u16> = wides.iter().map(|w| w.as_ptr()).collect();
-        let mut key = [0u16; CCH_RM_SESSION_KEY as usize + 1];
-        let mut session: u32 = 0;
-        // SAFETY: `wides` and `ptrs` outlive `RmRegisterResources`; `session` is ended on every
-        // path out of this block; `RmGetList` is called with a null buffer solely for sizing.
-        unsafe {
-            if RmStartSession(&mut session, 0, key.as_mut_ptr()) != ERROR_SUCCESS {
-                return None;
-            }
-            let result = (|| {
-                if RmRegisterResources(
-                    session,
-                    n_files,
-                    ptrs.as_ptr(),
-                    0,
-                    std::ptr::null(),
-                    0,
-                    std::ptr::null(),
-                ) != ERROR_SUCCESS
-                {
-                    return None;
-                }
-                let mut needed: u32 = 0;
-                let mut count: u32 = 0;
-                let mut reasons: u32 = 0;
-                match RmGetList(
-                    session,
-                    &mut needed,
-                    &mut count,
-                    std::ptr::null_mut(),
-                    &mut reasons,
-                ) {
-                    ERROR_SUCCESS if needed == 0 => Some(false),
-                    ERROR_SUCCESS | ERROR_MORE_DATA => Some(true),
-                    _ => None,
-                }
             })();
             RmEndSession(session);
             result

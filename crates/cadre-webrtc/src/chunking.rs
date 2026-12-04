@@ -233,6 +233,27 @@ pub struct SealedFrameShape {
     pub target_user_id: Option<String>,
 }
 
+/// Borrowed variant of [`frame_may_exceed`] so senders do not have to clone the ciphertext string
+/// just to test the upper bound.
+#[must_use]
+pub fn frame_may_exceed_parts(
+    ciphertext: &str,
+    nonce: &str,
+    machine_id: &str,
+    session_id: Option<&str>,
+    target_user_id: Option<&str>,
+    limit: usize,
+) -> bool {
+    let routing = utf16_len(machine_id)
+        + session_id.map_or(0, utf16_len)
+        + target_user_id.map_or(0, utf16_len);
+    let bound = utf16_len(ciphertext)
+        + utf16_len(nonce)
+        + routing * MAX_JSON_BYTES_PER_CHAR
+        + RELAY_FRAME_SKELETON_BYTES;
+    bound > limit
+}
+
 /// Could the serialized `relay.frame` for this sealed payload exceed `limit`?
 ///
 /// **A genuine upper bound, not an estimate**, and that is the whole requirement: `false` has to
@@ -248,14 +269,14 @@ pub struct SealedFrameShape {
 /// would answer "certainly under" for a frame six times the guess.
 #[must_use]
 pub fn frame_may_exceed(frame: &SealedFrameShape, limit: usize) -> bool {
-    let routing = utf16_len(&frame.machine_id)
-        + frame.session_id.as_deref().map_or(0, utf16_len)
-        + frame.target_user_id.as_deref().map_or(0, utf16_len);
-    let bound = utf16_len(&frame.ciphertext)
-        + utf16_len(&frame.nonce)
-        + routing * MAX_JSON_BYTES_PER_CHAR
-        + RELAY_FRAME_SKELETON_BYTES;
-    bound > limit
+    frame_may_exceed_parts(
+        &frame.ciphertext,
+        &frame.nonce,
+        &frame.machine_id,
+        frame.session_id.as_deref(),
+        frame.target_user_id.as_deref(),
+        limit,
+    )
 }
 
 /// True for a frame this module produced. Senders use it to refuse to chunk a chunk.

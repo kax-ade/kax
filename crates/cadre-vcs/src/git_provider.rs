@@ -326,9 +326,11 @@ impl VcsProvider for GitProvider {
         base: Option<&str>,
         _config: Option<&Value>,
     ) -> Result<WorktreeStatus> {
-        let result = self
-            .git(worktree_path, &["status", "--porcelain=v1", "-z"])
-            .await?;
+        let (status_res, divergence_res) = tokio::join!(
+            self.git(worktree_path, &["status", "--porcelain=v1", "-z"]),
+            self.divergence(worktree_path, base),
+        );
+        let result = status_res?;
         result.assert_ok("git status")?;
         let entries = parse_status_z(&result.stdout);
 
@@ -340,7 +342,7 @@ impl VcsProvider for GitProvider {
             WorktreeState::Dirty
         };
 
-        let divergence = self.divergence(worktree_path, base).await?;
+        let divergence = divergence_res?;
         Ok(WorktreeStatus {
             state,
             changed_files: entries.len() as i64,
@@ -473,8 +475,8 @@ impl VcsProvider for GitProvider {
                 format!("submodule {}", relative.display())
             };
 
-            let status = self
-                .git(
+            let (status_res, git_dir_res) = tokio::join!(
+                self.git(
                     &dir,
                     &[
                         "status",
@@ -483,15 +485,17 @@ impl VcsProvider for GitProvider {
                         "--untracked-files=all",
                         "--ignore-submodules=none",
                     ],
-                )
-                .await?;
+                ),
+                self.git(&dir, &["rev-parse", "--absolute-git-dir"]),
+            );
+            let status = status_res?;
             if !status.succeeded() {
                 return Ok(DiscardVerdict::Keep(format!(
                     "git status failed in {label}: {}",
                     status.message()
                 )));
             }
-            let git_dir = self.git(&dir, &["rev-parse", "--absolute-git-dir"]).await?;
+            let git_dir = git_dir_res?;
             if !git_dir.succeeded() || git_dir.stdout.trim().is_empty() {
                 return Ok(DiscardVerdict::Keep(format!(
                     "could not find the repository of {label}: {}",
@@ -539,7 +543,12 @@ impl VcsProvider for GitProvider {
                 args.extend(["--all", "--not", "--remotes"]);
             }
             args.push("--");
-            let unshared = self.git(&dir, &args).await?;
+            let (unshared_res, flagged_res, listed_res) = tokio::join!(
+                self.git(&dir, &args),
+                self.git(&dir, &["ls-files", "-v", "-z"]),
+                self.git(&dir, &["ls-files", "--stage", "-z"]),
+            );
+            let unshared = unshared_res?;
             if !unshared.succeeded() {
                 return Ok(DiscardVerdict::Keep(format!(
                     "could not tell which commits in {label} are unpushed: {}",
@@ -563,7 +572,7 @@ impl VcsProvider for GitProvider {
                 }));
             }
 
-            let flagged = self.git(&dir, &["ls-files", "-v", "-z"]).await?;
+            let flagged = flagged_res?;
             if !flagged.succeeded() {
                 return Ok(DiscardVerdict::Keep(format!(
                     "could not read the index of {label}: {}",
@@ -577,7 +586,7 @@ impl VcsProvider for GitProvider {
                 )));
             }
 
-            let listed = self.git(&dir, &["ls-files", "--stage", "-z"]).await?;
+            let listed = listed_res?;
             if !listed.succeeded() {
                 return Ok(DiscardVerdict::Keep(format!(
                     "could not list the submodules of {label}: {}",

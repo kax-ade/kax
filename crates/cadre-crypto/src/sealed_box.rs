@@ -135,6 +135,49 @@ pub fn box_seal(
     )
 }
 
+/// Precomputed NaCl box (`X25519` + `HSalsa20`) for a `(peer_public, own_secret)` pair.
+///
+/// Opening many boxes from the same sender with [`box_open_precomputed`] reuses the shared secret
+/// instead of repeating the X25519 scalar multiplication per box.
+pub struct PrecomputedBox(SalsaBox);
+
+impl std::fmt::Debug for PrecomputedBox {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrecomputedBox").finish_non_exhaustive()
+    }
+}
+
+/// Precompute the shared NaCl box for `(sender_curve_public_key_b64, recipient_curve_secret_key_b64)`.
+pub fn box_precompute(
+    sender_curve_public_key_b64: &str,
+    recipient_curve_secret_key_b64: &str,
+) -> Result<PrecomputedBox> {
+    salsa_box(sender_curve_public_key_b64, recipient_curve_secret_key_b64).map(PrecomputedBox)
+}
+
+/// Open a sealed box using a precomputed shared key from [`box_precompute`].
+#[must_use]
+pub fn box_open_precomputed(opener: &PrecomputedBox, sealed: &Sealed) -> Option<String> {
+    let nonce = b64_decode_exact(&sealed.nonce, "nonce", NONCE_LEN).ok()?;
+    let framed = b64_decode(&sealed.ciphertext).ok()?;
+    if framed.len() < TAG_LEN {
+        return None;
+    }
+
+    let (tag, body) = framed.split_at(TAG_LEN);
+    let mut buffer = Zeroizing::new(body.to_vec());
+    opener
+        .0
+        .decrypt_in_place_detached(
+            GenericArray::from_slice(&nonce),
+            b"",
+            &mut buffer,
+            GenericArray::from_slice(tag),
+        )
+        .ok()?;
+    Some(b64_encode(&buffer))
+}
+
 /// `boxOpen(sealed, senderCurvePublicKeyB64, recipientCurveSecretKeyB64)`.
 ///
 /// Returns the opened bytes **re-encoded as base64**, matching the TypeScript: what is boxed is
@@ -148,24 +191,9 @@ pub fn box_open(
     sender_curve_public_key_b64: &str,
     recipient_curve_secret_key_b64: &str,
 ) -> Option<String> {
-    let opener = salsa_box(sender_curve_public_key_b64, recipient_curve_secret_key_b64).ok()?;
-    let nonce = b64_decode_exact(&sealed.nonce, "nonce", NONCE_LEN).ok()?;
-    let framed = b64_decode(&sealed.ciphertext).ok()?;
-    if framed.len() < TAG_LEN {
-        return None;
-    }
-
-    let (tag, body) = framed.split_at(TAG_LEN);
-    let mut buffer = Zeroizing::new(body.to_vec());
-    opener
-        .decrypt_in_place_detached(
-            GenericArray::from_slice(&nonce),
-            b"",
-            &mut buffer,
-            GenericArray::from_slice(tag),
-        )
-        .ok()?;
-    Some(b64_encode(&buffer))
+    let opener =
+        box_precompute(sender_curve_public_key_b64, recipient_curve_secret_key_b64).ok()?;
+    box_open_precomputed(&opener, sealed)
 }
 
 #[cfg(test)]

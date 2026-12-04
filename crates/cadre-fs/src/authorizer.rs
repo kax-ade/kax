@@ -428,22 +428,6 @@ impl FsAuthorizer {
             Flavor::Posix => path.to_string(),
         };
         let lexical = paths::lexical_resolve(self.flavor, absolute);
-        /*
-            **Where the request really is** is the authority, not where it is spelled. Deciding on
-            the spelling alone is defeated by a junction *into* the directory; deciding on the
-            spelling for the exemption is defeated by a junction *out* of it, and refuses a
-            worktree's own symlink to somewhere harmless into the bargain.
-
-            `None` is "exists and will not resolve", and the fallback is the lexical path: fail
-            closed for a name inside the protected root, without over-blocking every unresolvable
-            path on the machine.
-
-            Deliberately **not** gated on `resolve_symlinks`. That flag is an embedder's performance
-            choice about containment; this is a boundary, and an embedder saving two syscalls must
-            not thereby switch off the one thing standing in front of the machine's auth key. The
-            cost is one resolution per root-scoped `fs.*` call, beside the two `real_contains`
-            already spends on a granted path.
-        */
         let real = self.real_or_ancestor(absolute).await;
         let unfolded = real.as_deref().unwrap_or(&lexical);
         let target = fold(unfolded);
@@ -685,7 +669,7 @@ impl FsRootSources {
     pub fn build(self) -> FsRootsSource {
         Arc::new(move || {
             let mut out: Vec<FsRootGrant> = Vec::new();
-            let mut seen: Vec<String> = Vec::new();
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
             let slots = [
                 (&self.projects, FsRootKind::Project),
                 (&self.worktrees, FsRootKind::Worktree),
@@ -699,10 +683,9 @@ impl FsRootSources {
                         continue;
                     }
                     let key = paths::normalize_path(&item.path);
-                    if seen.contains(&key) {
+                    if !seen.insert(key) {
                         continue;
                     }
-                    seen.push(key);
                     out.push(FsRootGrant {
                         id: item.id,
                         kind,
@@ -964,10 +947,6 @@ impl FsAuthorizer {
             if !contains {
                 continue;
             }
-            // `grants_to` judged the grant as written. A root that is a link — or was replaced by
-            // one after it was registered — to `/` or the home directory shares the disk just the
-            // same, so for a sharee the test is repeated on where it really points (issue #877).
-            // Skipped rather than refused, so a narrower grant listed after it still answers.
             if role != Role::Owner && self.resolve_symlinks && self.really_over_broad(&root).await {
                 continue;
             }
@@ -990,14 +969,7 @@ impl FsAuthorizer {
         }
     }
 
-    /// Re-run containment on the *resolved* paths.
-    ///
-    /// Both sides are resolved, not just the target: a root that is itself a link (`/tmp` on
-    /// macOS, a junction on Windows) would otherwise fail its own check. A path that does not exist
-    /// yet — the target of a write or a mkdir — resolves through its nearest existing ancestor, so
-    /// a new file inside a root is allowed while a new file inside a *link out of* the root is not.
     async fn real_contains(&self, root: &FsRootGrant, absolute: &str) -> bool {
-        // A grant that is not a fully qualified path is not a root anything can be inside.
         let Some(root_input) = self.resolved_root(root) else {
             return false;
         };
@@ -1006,7 +978,6 @@ impl FsAuthorizer {
             self.real_or_ancestor(absolute),
         )
         .await;
-        // `None` is "exists and will not resolve" — fail closed rather than guess.
         let (Some(real_root), Some(real_path)) = (real_root, real_path) else {
             return false;
         };

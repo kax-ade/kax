@@ -49,23 +49,29 @@ impl WorktreeManager {
     /// # Errors
     /// When the provider cannot list checkouts or report status for one.
     pub async fn list(&self, project: &ProjectInfo) -> Result<Vec<WorktreeInfo>, ProjectError> {
+        let sessions = self.sessions.query();
+        self.list_with_sessions(project, &sessions).await
+    }
+
+    async fn list_with_sessions(
+        &self,
+        project: &ProjectInfo,
+        sessions: &[SessionActivity],
+    ) -> Result<Vec<WorktreeInfo>, ProjectError> {
         let worktrees = self
             .provider
             .list_worktrees(Path::new(&project.path), project.vcs.config.as_ref())
             .await?;
-        // **One roster read for the whole listing**, not one per worktree: the answer has to be the
-        // same for every row of a single `list` or the longest-prefix attribution below could
-        // assign one session to two worktrees across a spawn that lands mid-loop.
-        let sessions = self.sessions.query();
+        // Pre-normalize worktree paths and session cwds ONCE per listing instead of O(W^2 * N).
+        let prepared_sessions = prepare_sessions(&worktrees, sessions);
         // `Promise.all` over the per-worktree `status()` calls. Each one is a subprocess, so
         // running them concurrently is the difference between one `git status` and N of them
         // serialised — the same argument `cadre-fs` records for its pipelined `stat`s.
-        let statuses = futures::future::join_all(
-            worktrees
-                .iter()
-                .map(|worktree| self.to_worktree_info(project, worktree, &worktrees, &sessions)),
-        )
-        .await;
+        let statuses =
+            futures::future::join_all(worktrees.iter().enumerate().map(|(idx, worktree)| {
+                self.to_worktree_info(project, worktree, idx, &prepared_sessions)
+            }))
+            .await;
         statuses.into_iter().collect()
     }
 
@@ -88,8 +94,8 @@ impl WorktreeManager {
         project: &ProjectInfo,
         sizes: bool,
     ) -> Result<Vec<WorktreeInfo>, ProjectError> {
-        let mut rows = self.list(project).await?;
         let sessions = self.sessions.query();
+        let mut rows = self.list_with_sessions(project, &sessions).await?;
         let shells = self.shell_cwds.query();
         let verdicts = futures::future::join_all(
             rows.iter()
@@ -170,13 +176,9 @@ impl WorktreeManager {
         // and that is a stamp for the `worktree.lifecycle{created}` event to carry, not a claim
         // about work done in a directory that has existed for a millisecond.
         let sessions = self.sessions.query();
-        self.to_worktree_info(
-            project,
-            &worktree,
-            std::slice::from_ref(&worktree),
-            &sessions,
-        )
-        .await
+        let prepared_sessions = prepare_sessions(std::slice::from_ref(&worktree), &sessions);
+        self.to_worktree_info(project, &worktree, 0, &prepared_sessions)
+            .await
     }
 
     /// # `only_if_idle` (#1385)
@@ -339,12 +341,12 @@ impl WorktreeManager {
         &self,
         project: &ProjectInfo,
         worktree: &ProviderWorktree,
-        siblings: &[ProviderWorktree],
-        sessions: &[SessionActivity],
+        worktree_idx: usize,
+        sessions: &[PreparedSession<'_>],
     ) -> Result<WorktreeInfo, ProjectError> {
         let path = worktree.path.display().to_string();
         let worktree_id = self.id_for_path(&path);
-        let last_activity_at = last_activity_of(worktree, &worktree_id, siblings, sessions);
+        let last_activity_at = last_activity_from_prepared(worktree_idx, &worktree_id, sessions);
         // **A missing checkout is not asked for its status** (#1138). `git status` in a directory
         // that does not exist fails, and that one failure used to fail the whole listing — and with
         // it every `project` spawn target, which lists first. There are no files, so "clean, zero
@@ -483,50 +485,63 @@ fn disk_usage(root: &Path) -> u64 {
 /// unparseable stamp has no position on the timeline; if every candidate is unparseable the answer
 /// is `None`, which is the same "nothing known" the empty case reports. Ordering keeps
 /// sub-millisecond precision so `max_by_key` cannot select an older stamp on a millisecond tie.
-fn last_activity_of(
-    worktree: &ProviderWorktree,
-    worktree_id: &str,
-    siblings: &[ProviderWorktree],
-    sessions: &[SessionActivity],
-) -> Option<String> {
-    let here = cadre_vcs::path::normalize(&worktree.path);
-    let candidates: Vec<PathBuf> = siblings
+struct PreparedSession<'a> {
+    worktree_id: Option<&'a str>,
+    owner_idx: Option<usize>,
+    instant: (i64, u32),
+    at: &'a str,
+}
+
+fn prepare_sessions<'a>(
+    worktrees: &[ProviderWorktree],
+    sessions: &'a [SessionActivity],
+) -> Vec<PreparedSession<'a>> {
+    let normalized_worktrees: Vec<(PathBuf, usize)> = worktrees
         .iter()
-        .map(|sibling| cadre_vcs::path::normalize(&sibling.path))
+        .map(|wt| {
+            let norm = cadre_vcs::path::normalize(&wt.path);
+            let depth = norm.components().count();
+            (norm, depth)
+        })
         .collect();
     sessions
         .iter()
-        .filter(|session| belongs_here(session, worktree_id, &here, &candidates))
         .filter_map(|session| {
-            Some((
-                crate::timestamps::parse_rfc3339(&session.at)?,
-                session.at.as_str(),
-            ))
+            let instant = crate::timestamps::parse_rfc3339(&session.at)?;
+            let owner_idx = if session.worktree_id.is_some() {
+                None
+            } else {
+                let cwd = cadre_vcs::path::normalize(&session.cwd);
+                normalized_worktrees
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (candidate, _))| cwd.starts_with(candidate))
+                    .max_by_key(|(_, (_, depth))| *depth)
+                    .map(|(idx, _)| idx)
+            };
+            Some(PreparedSession {
+                worktree_id: session.worktree_id.as_deref(),
+                owner_idx,
+                instant,
+                at: session.at.as_str(),
+            })
         })
-        .max_by_key(|(instant, _)| *instant)
-        .map(|(_, at)| at.to_string())
+        .collect()
 }
 
-fn belongs_here(
-    session: &SessionActivity,
+fn last_activity_from_prepared(
+    worktree_idx: usize,
     worktree_id: &str,
-    here: &Path,
-    candidates: &[PathBuf],
-) -> bool {
-    if let Some(declared) = &session.worktree_id {
-        return declared == worktree_id;
-    }
-    innermost_owner(&session.cwd, candidates).is_some_and(|owner| owner == here)
-}
-
-/// The deepest checkout in `candidates` that contains `cwd`.
-fn innermost_owner<'a>(cwd: &str, candidates: &'a [PathBuf]) -> Option<&'a Path> {
-    let cwd = cadre_vcs::path::normalize(cwd);
-    candidates
+    sessions: &[PreparedSession<'_>],
+) -> Option<String> {
+    sessions
         .iter()
-        .filter(|candidate| cwd.starts_with(candidate))
-        .max_by_key(|candidate| candidate.components().count())
-        .map(PathBuf::as_path)
+        .filter(|session| match session.worktree_id {
+            Some(declared) => declared == worktree_id,
+            None => session.owner_idx == Some(worktree_idx),
+        })
+        .max_by_key(|session| session.instant)
+        .map(|session| session.at.to_string())
 }
 
 /// A ref, reduced to something safe to use as a directory name.

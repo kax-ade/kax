@@ -402,18 +402,37 @@ impl GitView {
         // not look. `git` exiting non-zero *is* the answer: that is what "not inside a work tree"
         // looks like. (Raised by an independent review, and pinned by the test the review's sibling
         // session added.)
-        match self.git(dir, &["rev-parse", "--is-inside-work-tree"]).await {
-            Ok(result) if result.succeeded() && strip_terminator(&result.stdout) == "true" => {}
+        // Combine `--is-inside-work-tree` and `--show-toplevel` into one subprocess: on a non-repo
+        // or bare repo git exits non-zero (NotRepo); on a work tree stdout starts with `"true\n"`
+        // followed by the toplevel path (preserving any embedded newlines in POSIX paths).
+        let root_raw = match self
+            .git(
+                dir,
+                &["rev-parse", "--is-inside-work-tree", "--show-toplevel"],
+            )
+            .await
+        {
+            Ok(result) if result.succeeded() => {
+                let Some(rest) = result
+                    .stdout
+                    .strip_prefix("true\r\n")
+                    .or_else(|| result.stdout.strip_prefix("true\n"))
+                else {
+                    return Ok(SummaryRead::NotRepo);
+                };
+                let toplevel = strip_terminator(rest);
+                if toplevel.is_empty() {
+                    cwd.to_owned()
+                } else {
+                    toplevel.to_owned()
+                }
+            }
             Ok(_) => return Ok(SummaryRead::NotRepo),
             Err(err) => return Err(err),
-        }
-        // From here on every command runs from the root, for the reason the module header gives.
-        let root = self.checked(dir, &["rev-parse", "--show-toplevel"]).await?;
-        let root = strip_terminator(&root);
-        let root = if root.is_empty() { cwd } else { root };
+        };
         // Normalize to platform path separators: git uses `/` even on Windows, but `mainRoot`
         // comes through `Path::display` with `\`. Make them agree (#1189).
-        let native = native_spelling(root);
+        let native = native_spelling(&root_raw);
         let root = native.as_str();
         let at_root = Path::new(root);
 
@@ -449,9 +468,20 @@ impl GitView {
         // Measured against a real git before this was written; the unborn case is pinned below.
         // A non-zero exit here has exactly one meaning - a detached `HEAD` - so absence is the
         // answer. A git that could not be run at all is not, and propagates.
-        let symbolic = self
-            .tolerant(at_root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .await?
+        // Run symbolic-ref and upstream lookup concurrently — they are independent git reads.
+        let (symbolic_res, upstream_res) = tokio::join!(
+            self.tolerant(at_root, &["symbolic-ref", "--quiet", "--short", "HEAD"]),
+            self.tolerant(
+                at_root,
+                &[
+                    "rev-parse",
+                    "--abbrev-ref",
+                    "--symbolic-full-name",
+                    "@{upstream}",
+                ],
+            )
+        );
+        let symbolic = symbolic_res?
             .map(|out| strip_terminator(&out).to_owned())
             .filter(|name| !name.is_empty());
         let (branch, detached_sha) = if let Some(branch) = symbolic {
@@ -475,17 +505,7 @@ impl GitView {
         // Upstream, and divergence. A branch with no upstream is the common case for a session's
         // own branch, and is **not** an error: the `rev-parse` fails, and that failure is the
         // answer.
-        let upstream = self
-            .tolerant(
-                at_root,
-                &[
-                    "rev-parse",
-                    "--abbrev-ref",
-                    "--symbolic-full-name",
-                    "@{upstream}",
-                ],
-            )
-            .await?
+        let upstream = upstream_res?
             .map(|out| out.trim().to_owned())
             .filter(|value| !value.is_empty());
         // `rev-list --left-right --count A...HEAD` prints "<left>\t<right>". The left side is what
@@ -685,40 +705,36 @@ impl GitView {
     /// knows which files and in what state, numstat knows how many lines, and only the latter has
     /// the `-`-means-binary convention.
     async fn changes(&self, root: &Path) -> Result<(Vec<VcsChange>, bool), Failed> {
-        let status = self
-            .checked(root, &["status", "--porcelain=v1", "-z"])
-            .await?;
+        // Run `git status` and `git diff HEAD --numstat -z --` concurrently: on every normal
+        // (non-unborn) repo this eliminates two serial subprocesses (`head_is_unborn` + waiting
+        // for `status` before launching `diff`). The `--` separator ensures git always parses
+        // `HEAD` as a revision rather than a pathspec even on an unborn repo with a file named
+        // `HEAD`, so unborn repos always fall through to the empty-tree fallback.
+        let (status_res, diff_head_res) = tokio::join!(
+            self.checked(root, &["status", "--porcelain=v1", "-z"]),
+            self.tolerant(root, &["diff", "HEAD", "--numstat", "-z", "--"]),
+        );
+        let status = status_res?;
         let entries = parse_status_z(&status);
 
-        // **One listing, against `HEAD`** — not the sum of `git diff` and `git diff --cached`. The
-        // two describe different comparisons (worktree-vs-index, index-vs-HEAD), so adding them
-        // double-counts: replace a line, stage it, then put the original back, and each diff reports
-        // one added and one removed while there is no net change at all. Against `HEAD` the same
-        // state reports nothing, which is what `VcsChange`'s field documents. (Raised by an
-        // independent review, and reproduced before the fix.)
-        //
-        // A **failed read is a failure**, not an empty listing: swallowing it would report zero
-        // changes for a repository whose `git` timed out, which is a wrong answer about somebody's
-        // work rather than a missing one. (Raised by a second review — an earlier version fell back
-        // on *any* failure rather than on the one state that has an answer.)
-        let numbers = if self.head_is_unborn(root).await? {
-            // **No commits yet, so the comparison is against the empty tree** — and it must include
-            // the *working tree*, which `--cached` does not: a fresh repository with a file staged
-            // and a line added after that has three additions, while `--cached` reports two. The
-            // empty tree is git's own object for "nothing", so this is `diff HEAD` with `HEAD`
-            // spelled as what an unborn `HEAD` means. (Raised by a second review.)
-            let empty = self.empty_tree(root).await?;
-            let out = self
-                .tolerant(root, &["diff", &empty, "--numstat", "-z"])
-                .await?
-                .ok_or_else(|| Failed("could not read this repository's changes".to_owned()))?;
-            parse_numstat_z(&out)
-        } else {
-            let out = self
-                .tolerant(root, &["diff", "HEAD", "--numstat", "-z"])
-                .await?
-                .ok_or_else(|| Failed("could not read this repository's changes".to_owned()))?;
-            parse_numstat_z(&out)
+        let numbers = match diff_head_res? {
+            Some(out) => parse_numstat_z(&out),
+            None => {
+                if self.head_is_unborn(root).await? {
+                    let empty = self.empty_tree(root).await?;
+                    let out = self
+                        .tolerant(root, &["diff", &empty, "--numstat", "-z", "--"])
+                        .await?
+                        .ok_or_else(|| {
+                            Failed("could not read this repository's changes".to_owned())
+                        })?;
+                    parse_numstat_z(&out)
+                } else {
+                    return Err(Failed(
+                        "could not read this repository's changes".to_owned(),
+                    ));
+                }
+            }
         };
 
         let truncated = entries.len() > VCS_CHANGE_LIMIT;

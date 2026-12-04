@@ -477,49 +477,61 @@ impl ArmedAutomation {
 
 /// Insertion-ordered map.
 ///
+/// Insertion-ordered map with O(1) lookups.
+///
 /// Not a convenience: presence lists viewers in the order their connections attached and
 /// `session.list.result` lists sessions in the order they were registered, both of which a client
 /// renders directly. A `HashMap` makes that arbitrary and a `BTreeMap` makes it alphabetical — two
-/// different rules wearing the same code. Linear scan is right at this size (a daemon holds tens of
-/// sessions, not thousands) and keeps the ordering guarantee obvious.
+/// different rules wearing the same code. Pairing the ordered `Vec` with a `HashMap` index keeps
+/// insertion order exact while avoiding O(N²) scans across hundreds of discovered sessions.
 pub(crate) struct OrderedMap<V> {
     entries: Vec<(String, V)>,
+    index: HashMap<String, usize>,
 }
 
 impl<V> Default for OrderedMap<V> {
     fn default() -> Self {
         Self {
             entries: Vec::new(),
+            index: HashMap::new(),
         }
     }
 }
 
 impl<V> OrderedMap<V> {
     pub fn get(&self, key: &str) -> Option<&V> {
-        self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        let &idx = self.index.get(key)?;
+        self.entries.get(idx).map(|(_, v)| v)
     }
 
     pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
-        self.entries
-            .iter_mut()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v)
+        let &idx = self.index.get(key)?;
+        self.entries.get_mut(idx).map(|(_, v)| v)
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
-        self.entries.iter().any(|(k, _)| k == key)
+        self.index.contains_key(key)
     }
 
     pub fn insert(&mut self, key: String, value: V) {
-        match self.entries.iter_mut().find(|(k, _)| *k == key) {
-            Some(slot) => slot.1 = value,
-            None => self.entries.push((key, value)),
+        if let Some(&idx) = self.index.get(&key) {
+            self.entries[idx].1 = value;
+        } else {
+            let idx = self.entries.len();
+            self.index.insert(key.clone(), idx);
+            self.entries.push((key, value));
         }
     }
 
     pub fn remove(&mut self, key: &str) -> Option<V> {
-        let index = self.entries.iter().position(|(k, _)| k == key)?;
-        Some(self.entries.remove(index).1)
+        let idx = self.index.remove(key)?;
+        let (_, removed) = self.entries.remove(idx);
+        for (k, _) in &self.entries[idx..] {
+            if let Some(pos) = self.index.get_mut(k) {
+                *pos -= 1;
+            }
+        }
+        Some(removed)
     }
 
     pub fn keys(&self) -> Vec<String> {
@@ -536,6 +548,7 @@ impl<V> OrderedMap<V> {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.index.clear();
     }
 }
 
@@ -1534,8 +1547,27 @@ impl State {
     }
 
     pub fn publishable_all(&mut self) -> Vec<SessionSummary> {
-        let mut out = Vec::new();
-        for session_id in self.summaries.keys() {
+        let keys = self.summaries.keys();
+        let mut out = Vec::with_capacity(keys.len());
+        for session_id in keys {
+            if let Some(row) = self.publishable(&session_id) {
+                out.push(row);
+            }
+        }
+        out
+    }
+
+    pub fn publishable_for_binding(&mut self, binding_id: &str) -> Vec<SessionSummary> {
+        let keys: Vec<String> = self
+            .summaries
+            .values()
+            .filter(|s| {
+                self.session_bindings.get(&s.session_id).map(String::as_str) == Some(binding_id)
+            })
+            .map(|s| s.session_id.clone())
+            .collect();
+        let mut out = Vec::with_capacity(keys.len());
+        for session_id in keys {
             if let Some(row) = self.publishable(&session_id) {
                 out.push(row);
             }

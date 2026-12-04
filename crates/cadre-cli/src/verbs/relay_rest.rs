@@ -209,6 +209,74 @@ pub async fn machine_is_online(
         .is_some_and(|machine| machine.online))
 }
 
+/// Max concurrent `/machines/{id}/sessions` requests per priority group in [`resolve_session_machine`].
+const MAX_CONCURRENT_MACHINE_LOOKUPS: usize = 8;
+
+/// Poll up to `MAX_CONCURRENT_MACHINE_LOOKUPS` machine checks concurrently in slice order and
+/// short-circuit as soon as the ordered prefix decides a match or an error (without waiting for
+/// slower tail machines).
+async fn resolve_group_ordered<F>(futures: Vec<F>) -> Result<Option<usize>, String>
+where
+    F: std::future::Future<Output = Result<bool, String>>,
+{
+    let total = futures.len();
+    let mut pending_futs: Vec<Option<std::pin::Pin<Box<F>>>> =
+        futures.into_iter().map(|f| Some(Box::pin(f))).collect();
+    let mut results: Vec<Option<Result<bool, String>>> = (0..total).map(|_| None).collect();
+    let mut cursor = 0usize;
+    let mut next_launch = 0usize;
+    let mut in_flight = 0usize;
+
+    std::future::poll_fn(|cx| loop {
+        while in_flight < MAX_CONCURRENT_MACHINE_LOOKUPS && next_launch < total {
+            let idx = next_launch;
+            next_launch += 1;
+            in_flight += 1;
+            if let Some(fut) = pending_futs[idx].as_mut() {
+                if let std::task::Poll::Ready(val) = fut.as_mut().poll(cx) {
+                    results[idx] = Some(val);
+                    pending_futs[idx] = None;
+                    in_flight -= 1;
+                }
+            }
+        }
+
+        let mut progressed = false;
+        for idx in cursor..next_launch {
+            if let Some(fut) = pending_futs[idx].as_mut() {
+                if let std::task::Poll::Ready(val) = fut.as_mut().poll(cx) {
+                    results[idx] = Some(val);
+                    pending_futs[idx] = None;
+                    in_flight -= 1;
+                    progressed = true;
+                }
+            }
+        }
+
+        while cursor < total {
+            let Some(outcome) = results[cursor].take() else {
+                break;
+            };
+            match outcome {
+                Ok(true) => return std::task::Poll::Ready(Ok(Some(cursor))),
+                Err(err) => return std::task::Poll::Ready(Err(err)),
+                Ok(false) => {
+                    cursor += 1;
+                    progressed = true;
+                }
+            }
+        }
+
+        if cursor == total {
+            return std::task::Poll::Ready(Ok(None));
+        }
+        if !progressed && (in_flight >= MAX_CONCURRENT_MACHINE_LOOKUPS || next_launch == total) {
+            return std::task::Poll::Pending;
+        }
+    })
+    .await
+}
+
 pub async fn resolve_session_machine(
     http: &dyn HttpTransport,
     relay_url: &str,
@@ -216,29 +284,39 @@ pub async fn resolve_session_machine(
     session_id: &str,
 ) -> Result<Option<SessionMachine>, String> {
     let machines = fetch_machines(http, relay_url, token).await?;
-    let mut ordered = machines;
-    ordered.sort_by_key(|machine| !machine.online);
+    let (online, offline): (Vec<_>, Vec<_>) = machines.into_iter().partition(|m| m.online);
 
-    for machine in &ordered {
-        let url = relay_path(
-            relay_url,
-            &format!(
-                "/machines/{}/sessions",
-                encode_uri_component(&machine.machine_id)
-            ),
-        );
-        let body = get_json(
-            http,
-            &url,
-            token,
-            &format!("relay sessions failed for {}", machine.machine_id),
-        )
-        .await?;
-        let sessions = decode_registry_sessions(body)?;
-        if sessions
+    for group in [&online, &offline] {
+        if group.is_empty() {
+            continue;
+        }
+        let checks = group
             .iter()
-            .any(|session| session.session_id == session_id)
-        {
+            .map(|machine| async move {
+                let url = relay_path(
+                    relay_url,
+                    &format!(
+                        "/machines/{}/sessions",
+                        encode_uri_component(&machine.machine_id)
+                    ),
+                );
+                let body = get_json(
+                    http,
+                    &url,
+                    token,
+                    &format!("relay sessions failed for {}", machine.machine_id),
+                )
+                .await?;
+                let sessions = decode_registry_sessions(body)?;
+                Ok::<bool, String>(
+                    sessions
+                        .iter()
+                        .any(|session| session.session_id == session_id),
+                )
+            })
+            .collect();
+        if let Some(idx) = resolve_group_ordered(checks).await? {
+            let machine = &group[idx];
             return Ok(Some(SessionMachine {
                 machine_id: machine.machine_id.clone(),
                 name: machine.name.clone(),

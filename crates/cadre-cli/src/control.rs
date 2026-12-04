@@ -47,8 +47,8 @@ const POLL_INTERVAL_MS: u64 = 250;
 const SHUTDOWN_ACK_TIMEOUT_MS: u64 = 2_000;
 /// How long a `SIGTERM` is given before `SIGKILL` on Unix (§7.5).
 const SIGKILL_GRACE_MS: u64 = 3_000;
-/// How long the spawn is given to fail outright before the probe loop takes over.
-const SPAWN_SETTLE_MS: u64 = 500;
+/// Initial backoff step before polling a newly spawned daemon; doubles up to `poll_interval_ms`.
+const INITIAL_START_POLL_MS: u64 = 25;
 
 /// Whose boot this is, as far as the stop gate is concerned.
 #[derive(Clone, Debug)]
@@ -424,14 +424,13 @@ pub async fn start_daemon_detached(options: &StartOptions) -> Result<StartResult
     let mut child = spawn_detached(&exe, options, &target)?;
     let pid = Some(child.id());
 
-    // The OS refusing the spawn surfaces immediately on both platforms (`ENOENT`, `EACCES` are
-    // reported by `Command::spawn` itself), so the only thing the settle window catches is a child
-    // that started and died at once — which is diagnosed from `daemon.error.json`, not from here.
-    tokio::time::sleep(Duration::from_millis(SPAWN_SETTLE_MS)).await;
-
     let deadline =
         Instant::now() + Duration::from_millis(options.wait_ms.unwrap_or(DEFAULT_START_WAIT_MS));
     let interval = Duration::from_millis(options.poll_interval_ms.unwrap_or(POLL_INTERVAL_MS));
+    let mut backoff = Duration::from_millis(INITIAL_START_POLL_MS).min(interval);
+    // Give the freshly spawned process a brief moment to bind its listener or exit immediately
+    // without forcing a flat 500 ms floor on fast local startups.
+    tokio::time::sleep(backoff).await;
     loop {
         let status = poll(options, false).await?;
         if let DaemonStatus::Running { .. } = status {
@@ -462,7 +461,8 @@ pub async fn start_daemon_detached(options: &StartOptions) -> Result<StartResult
                 pid,
             });
         }
-        tokio::time::sleep(interval).await;
+        backoff = (backoff.saturating_mul(2)).min(interval);
+        tokio::time::sleep(backoff).await;
     }
 }
 
