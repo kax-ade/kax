@@ -37,22 +37,23 @@ impl Fixture {
         self.router.0.builds.lock().unwrap().jobs[quote["token"].as_str().unwrap()].clone()
     }
     async fn build_terminal(&self, quote: &Value) -> Value {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let answer = self
-                    .call(&self.owner, "build.poll", json!({"buildId":quote["token"]}))
-                    .await
-                    .unwrap();
-                if ["ready", "failed", "cancelled", "uncertain"]
-                    .contains(&answer["build"]["state"].as_str().unwrap())
-                {
-                    return answer;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::time::timeout(Duration::from_secs(5), self.wait_for_build_terminal(quote))
+            .await
+            .unwrap()
+    }
+    async fn wait_for_build_terminal(&self, quote: &Value) -> Value {
+        loop {
+            let answer = self
+                .call(&self.owner, "build.poll", json!({"buildId":quote["token"]}))
+                .await
+                .unwrap();
+            if ["ready", "failed", "cancelled", "uncertain"]
+                .contains(&answer["build"]["state"].as_str().unwrap())
+            {
+                return answer;
             }
-        })
-        .await
-        .unwrap()
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
     async fn build_entered(&self) {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -158,18 +159,42 @@ async fn cancellation_cannot_be_overwritten_by_ready_finalization() {
 
 #[tokio::test]
 async fn build_holds_writer_fence_through_capture_and_publishes_the_frozen_success_only() {
+    struct ReleaseCapture(Arc<Pause>);
+    impl Drop for ReleaseCapture {
+        fn drop(&mut self) {
+            self.0.proceed.notify_one();
+        }
+    }
+
     let fixture = Fixture::new();
     let old = fixture.start().await;
     let old_run = fixture.run(&old);
     fixture.build_tool("echo entered > entered; echo '<p>frozen built game</p>' > dist/index.html");
     let quote = fixture.prepare_build().await;
     let barrier = Arc::new(Pause::default());
+    let release_capture = ReleaseCapture(barrier.clone());
     *fixture.router.0.before_build_capture.lock().unwrap() = Some(barrier.clone());
     fixture.native_build(&quote).await;
-    tokio::time::timeout(Duration::from_secs(3), barrier.entered.notified())
-        .await
-        .unwrap();
-    assert!(old_run.active());
+    let capture = tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::select! {
+            () = barrier.entered.notified() => Ok(()),
+            terminal = fixture.wait_for_build_terminal(&quote) => {
+                Err(format!("the build finished before capture: {}", terminal["build"]))
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| Err("the build did not reach the capture barrier".to_owned()));
+    if let Err(error) = capture {
+        drop(release_capture);
+        let terminal = tokio::time::timeout(
+            Duration::from_secs(5),
+            fixture.wait_for_build_terminal(&quote),
+        )
+        .await;
+        panic!("{error}; build after barrier release: {terminal:?}");
+    }
+    let preview_active = old_run.active();
     let writer_blocked = fixture
         .manager
         .exclusive_worktree(&fixture.root)
@@ -181,8 +206,9 @@ async fn build_holds_writer_fence_through_capture_and_publishes_the_frozen_succe
         .load(Ordering::SeqCst);
     // Always release the blocking fixture before assertions, including during
     // guard falsification, so a failed assertion cannot strand runtime teardown.
-    barrier.proceed.notify_one();
+    drop(release_capture);
     let terminal = fixture.build_terminal(&quote).await;
+    assert!(preview_active);
     assert!(writer_blocked);
     assert!(exit_observed);
     assert_eq!(terminal["build"]["state"], "ready");
