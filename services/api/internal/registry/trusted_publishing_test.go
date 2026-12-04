@@ -484,13 +484,40 @@ func TestRoutesErasedPublisherCannotPublishAndRetainsReleases(t *testing.T) {
 	const owner = "user_owner"
 	f.claim(t, "cadre", owner)
 	f.seed(t, "cadre.widgets", "1.0.0", "Widgets", "A box", "any", owner, false)
+	f.claim(t, "acme", "user_acme")
+	f.seed(t, "acme.widgets", "1.0.0", "Widgets", "A box", "any", "user_acme", false)
 	key, _ := oidcKeys(t)
+	workflow := mint(t, key, nil, issuer.claims())
+	workflowRelease := f.do(t, http.MethodPut, RoutePrefix+"/plugins/cadre.widgets/versions/1.1.0",
+		workflow, cadreArchive(t, "cadre.widgets", "1.1.0"), "application/gzip")
+	if workflowRelease.status != http.StatusCreated {
+		t.Fatalf("workflow fixture publish answered %d: %s", workflowRelease.status, workflowRelease.text())
+	}
 	if _, err := f.database.Writer.ExecContext(f.ctx, `DELETE FROM public."User" WHERE "id" = $1`, owner); err != nil {
 		t.Fatal(err)
 	}
+	if scrubbed, err := f.store.ScrubErasedAccounts(f.ctx, 10); err != nil || scrubbed != 2 {
+		t.Fatalf("scrubbed %d rows, want the owner and human release: %v", scrubbed, err)
+	}
+	publisher, err := f.store.FindPublisher(f.ctx, "cadre")
+	if err != nil || publisher.OwnerUserID != erasedAccount {
+		t.Fatalf("publisher = %+v, want reserved namespace: %v", publisher, err)
+	}
+	humanVersion, err := f.store.FindVersion(f.ctx, "cadre.widgets", "1.0.0")
+	if err != nil || humanVersion.PublishedBy != erasedAccount {
+		t.Fatalf("human release actor = %q, want redacted: %v", humanVersion.PublishedBy, err)
+	}
+	workflowVersion, err := f.store.FindVersion(f.ctx, "cadre.widgets", "1.1.0")
+	if err != nil || workflowVersion.PublishedBy != "github:"+testRepo+"@refs/heads/main" {
+		t.Fatalf("workflow release actor = %q: %v", workflowVersion.PublishedBy, err)
+	}
+	activeVersion, err := f.store.FindVersion(f.ctx, "acme.widgets", "1.0.0")
+	if err != nil || activeVersion.PublishedBy != "user_acme" {
+		t.Fatalf("active account release actor = %q: %v", activeVersion.PublishedBy, err)
+	}
 
 	for _, candidate := range []struct{ name, token, version string }{
-		{"workflow", mint(t, key, nil, issuer.claims()), "2.0.0"},
+		{"workflow", workflow, "2.0.0"},
 		{"person", "user:" + owner, "3.0.0"},
 	} {
 		t.Run(candidate.name, func(t *testing.T) {
@@ -501,14 +528,19 @@ func TestRoutesErasedPublisherCannotPublishAndRetainsReleases(t *testing.T) {
 			}
 		})
 	}
-	if rows := f.count(t, "plugin_version", ""); rows != 1 {
-		t.Errorf("got %d releases, want only the original", rows)
+	if rows := f.count(t, "plugin_version", ""); rows != 3 {
+		t.Errorf("got %d releases, want the three originals", rows)
 	}
 	if got := f.get(t, downloadURL("cadre.widgets", "1.0.0", "any")); got.status != http.StatusFound {
 		t.Errorf("exact-version download answered %d, want 302: %s", got.status, got.text())
 	}
 	if _, err := f.store.ClaimPublisher(f.ctx, "cadre", "user_other"); !errors.Is(err, ErrPublisherTaken) {
 		t.Errorf("claiming the erased user's namespace gave %v, want ErrPublisherTaken", err)
+	}
+	f.seedAdmin(t, "user_admin", true)
+	if got := f.do(t, http.MethodDelete, RoutePrefix+"/plugins/cadre.widgets/versions/1.0.0",
+		"user:user_admin", nil, ""); got.status != http.StatusOK {
+		t.Errorf("admin yank answered %d, want 200: %s", got.status, got.text())
 	}
 }
 
