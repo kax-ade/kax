@@ -360,13 +360,11 @@ impl ShellManagerBuilder {
                     .new_id
                     .unwrap_or_else(|| Arc::new(|| uuid::Uuid::new_v4().to_string())),
                 now: self.now.unwrap_or_else(|| {
-                    Arc::new(|| {
-                        chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-                    })
+                    Arc::new(|| crate::timestamps::format_utc_millis(time::UtcDateTime::now()))
                 }),
                 now_ms: self
                     .now_ms
-                    .unwrap_or_else(|| Arc::new(|| chrono::Utc::now().timestamp_millis())),
+                    .unwrap_or_else(|| Arc::new(crate::timestamps::now_ms)),
                 cwd_for_project: self.cwd_for_project,
                 default_cwd: self.default_cwd.unwrap_or_else(|| {
                     Arc::new(|| {

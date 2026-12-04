@@ -63,9 +63,8 @@ cadre-fs = { path = "../cadre-fs" }
 # The crash registry's on-disk record, and the escalation timer inside `ShellHandle::close`
 # (`cadre-adapter` spawns it on this runtime).
 tokio = { workspace = true }
-# `createdAt` is an ISO-8601 string on the wire; `chrono` is the default formatter, injected
-# everywhere it matters.
-chrono = { workspace = true }
+# The shell clock is injectable and its default keeps the existing UTC wire formats.
+time = { workspace = true, features = ["formatting", "large-dates", "macros", "parsing"] }
 # Default terminal-id generator only. `new_id` is injected.
 uuid = { workspace = true }
 
