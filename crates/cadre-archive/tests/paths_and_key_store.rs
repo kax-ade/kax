@@ -7,9 +7,9 @@
 use cadre_archive::key_store::SessionKeyStore;
 use cadre_archive::paths::{
     claude_project_hash_for, reconstruct_claude_path, reconstruct_codex_path, ClaudePathOptions,
-    CodexPathOptions,
+    CodexPathOptions, CodexRolloutTime,
 };
-use chrono::TimeZone as _;
+use time::macros::utc_datetime;
 
 fn temp_root(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("cadre-paths-{}-{name}", std::process::id()));
@@ -45,15 +45,11 @@ fn the_project_hash_replaces_exactly_four_characters() {
 async fn reconstructs_codex_rollout_paths_matching_locate_codex() {
     let root = temp_root("codex");
     let session_id = "11111111-2222-4333-8444-555555555555";
-    let now = chrono::Utc
-        .with_ymd_and_hms(2026, 6, 26, 1, 2, 3)
-        .unwrap()
-        .checked_add_signed(chrono::Duration::milliseconds(4))
-        .unwrap();
+    let now = utc_datetime!(2026-06-26 01:02:03.004);
 
     let path = reconstruct_codex_path(
         session_id,
-        now,
+        now.into(),
         &CodexPathOptions {
             sessions_root: Some(root.clone()),
         },
@@ -68,6 +64,42 @@ async fn reconstructs_codex_rollout_paths_matching_locate_codex() {
         ))
     );
     assert!(path.parent().unwrap().is_dir());
+}
+
+#[tokio::test]
+async fn reconstructs_codex_rollout_paths_with_signed_years_and_leap_seconds() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let options = CodexPathOptions {
+        sessions_root: Some(root.path().to_owned()),
+    };
+    let cases = [
+        (
+            utc_datetime!(0000-01-02 03:04:05).into(),
+            "0/01/02/rollout-0000-01-02T03-04-05-000Z-s-new.jsonl",
+        ),
+        (
+            utc_datetime!(-0001-01-02 03:04:05).into(),
+            "-1/01/02/rollout--0001-01-02T03-04-05-000Z-s-new.jsonl",
+        ),
+        (
+            utc_datetime!(+10000-01-02 03:04:05).into(),
+            "10000/01/02/rollout-+10000-01-02T03-04-05-000Z-s-new.jsonl",
+        ),
+        (
+            CodexRolloutTime::from_leap_second(utc_datetime!(2016-12-31 23:59:59.987654321))
+                .expect("second 59"),
+            "2016/12/31/rollout-2016-12-31T23-59-60-987Z-s-new.jsonl",
+        ),
+    ];
+
+    for (stamp, expected) in cases {
+        let path = reconstruct_codex_path("s-new", stamp, &options)
+            .await
+            .expect("path");
+        assert_eq!(path, root.path().join(expected));
+        assert!(path.parent().unwrap().is_dir());
+    }
+    assert!(CodexRolloutTime::from_leap_second(utc_datetime!(2016-12-31 23:59:58)).is_none());
 }
 
 #[test]

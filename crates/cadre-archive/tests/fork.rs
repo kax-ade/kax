@@ -477,7 +477,7 @@ fn fork_event(vendor: ArchiveVendorSchema, cwd: Option<&str>) -> SessionForkEven
 }
 
 #[tokio::test]
-async fn restores_a_claude_fork_to_the_path_its_cli_will_find() {
+async fn restores_forks_to_the_paths_their_clis_will_find() {
     let machine = generate_signing_key_pair();
     let sender = generate_signing_key_pair();
     let session_key = generate_symmetric_key();
@@ -544,6 +544,34 @@ async fn restores_a_claude_fork_to_the_path_its_cli_will_find() {
             Some("s-new".to_owned())
         )
     );
+
+    let sessions_root = tempfile::tempdir().expect("Codex sessions root");
+    let mut contents = client.contents.clone();
+    contents.archive.vendor = ArchiveVendorSchema::Codex;
+    let deps = cadre_archive::fork::ForkDeps {
+        client: Arc::new(StubForkClient {
+            contents,
+            seen: std::sync::Mutex::new(Vec::new()),
+        }),
+        now: Some(time::macros::utc_datetime!(2026-06-26 01:02:03.004).into()),
+        codex_paths: cadre_archive::paths::CodexPathOptions {
+            sessions_root: Some(sessions_root.path().to_owned()),
+        },
+        ..deps
+    };
+    let path = cadre_archive::fork::restore_fork_transcript(
+        &fork_event(ArchiveVendorSchema::Codex, Some("/home/dev/proj")),
+        &deps,
+    )
+    .await
+    .expect("restore");
+    assert_eq!(
+        path,
+        sessions_root
+            .path()
+            .join("2026/06/26/rollout-2026-06-26T01-02-03-004Z-s-new.jsonl")
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), delta);
 }
 
 #[tokio::test]
