@@ -2,9 +2,10 @@
 //! machine over an in-memory signaling pair.
 //!
 //! Port of the parts of `packages/transport/src/webrtc/loopback.test.ts` that are about the data
-//! channel rather than about node-datachannel's process-wide backend. Its `nodeDataChannel.cleanup()`
-//! comment ("one file, one backend, one cleanup") has no counterpart here: `webrtc-rs` has no
-//! global backend to tear down, so these can be ordinary parallel tests.
+//! channel rather than about node-datachannel's process-wide backend. `webrtc-rs` has no global
+//! backend to tear down, but each test runs a real ICE gather across every host interface, so
+//! [`LOOPBACK_GATE`] serialises active pairs to avoid multi-pair candidate storms on hosts with
+//! many virtual/container interfaces.
 //!
 //! # What this establishes, and what it does not
 //!
@@ -73,13 +74,22 @@ fn signaling_pair() -> (Arc<Wire>, Arc<Wire>) {
     )
 }
 
+/// Serialize active loopback pairs within this test binary.
+///
+/// On hosts with many virtual/Docker interfaces (dozens of local addresses), running five real ICE
+/// gathers concurrently multiplies candidate-pair checks into tens of thousands and pushes the
+/// slowest pairs past the 30-second open deadline. Serialising one active pair at a time lets each
+/// test gather cleanly without spending its deadline waiting behind sibling pairs.
+static LOOPBACK_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Pair {
     offerer: Arc<WebRtcDataPath>,
     answerer: Arc<WebRtcDataPath>,
+    _guard: tokio::sync::MutexGuard<'static, ()>,
 }
 
 impl Pair {
-    async fn close(&self) {
+    async fn close(self) {
         self.offerer.close().await;
         self.answerer.close().await;
     }
@@ -90,6 +100,7 @@ impl Pair {
 /// 30 seconds because ICE on a machine with many interfaces can take several seconds to settle,
 /// and a flaky timeout in a test that owns a real network stack is worse than a slow one.
 async fn open_pair(id: &str) -> Pair {
+    let _guard = LOOPBACK_GATE.lock().await;
     let (client, daemon) = signaling_pair();
     let factory: Arc<dyn PeerFactory> = Arc::new(WebRtcRsPeerFactory);
 
@@ -121,14 +132,21 @@ async fn open_pair(id: &str) -> Pair {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         if offerer.is_open().await && answerer.is_open().await {
-            return Pair { offerer, answerer };
+            return Pair {
+                offerer,
+                answerer,
+                _guard,
+            };
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the channel never opened (offerer open: {}, answerer open: {})",
-            offerer.is_open().await,
-            answerer.is_open().await
-        );
+        if tokio::time::Instant::now() >= deadline {
+            let offerer_open = offerer.is_open().await;
+            let answerer_open = answerer.is_open().await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), offerer.close()).await;
+            let _ = tokio::time::timeout(Duration::from_secs(5), answerer.close()).await;
+            panic!(
+                "the channel never opened (offerer open: {offerer_open}, answerer open: {answerer_open})"
+            );
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
