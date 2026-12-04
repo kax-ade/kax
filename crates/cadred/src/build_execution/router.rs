@@ -64,6 +64,8 @@ pub(super) struct Inner {
     pub proofs: Option<super::proofs::Proofs>,
     #[cfg(test)]
     pub clock_boundary: Mutex<Option<ClockBoundary>>,
+    #[cfg(test)]
+    pub landing_clock: Mutex<Option<std::time::Duration>>,
     #[cfg(all(test, target_os = "macos"))]
     pub judge_boundary: Mutex<Option<JudgeBoundary>>,
 }
@@ -95,6 +97,8 @@ impl Router {
             proofs: None,
             #[cfg(test)]
             clock_boundary: Mutex::new(None),
+            #[cfg(test)]
+            landing_clock: Mutex::new(None),
             #[cfg(all(test, target_os = "macos"))]
             judge_boundary: Mutex::new(None),
         }))
