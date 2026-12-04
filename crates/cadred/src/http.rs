@@ -45,8 +45,8 @@
 //!
 //! ## The proxy refusal, which is new and is not a TLS feature
 //!
-//! Nothing here can use an HTTP/HTTPS/SOCKS proxy: [`exchange`] dials the origin with
-//! `TcpStream::connect` and never looks at `HTTPS_PROXY`. Ignoring an operator's proxy silently is
+//! By default requests use direct TCP and refuse configured proxies. GitHub OIDC publication
+//! opts into HTTPS CONNECT for its token request and package upload. Ignoring an operator's proxy is
 //! the same class of defect as downgrading `https://` to `http://` — it works on the networks where
 //! the direct route happens to be open and produces an unexplained hang everywhere else — and the
 //! relay uplink and the archive both run on machines behind corporate proxies. So the check
@@ -62,7 +62,7 @@ use cadre_archive::{ArchiveError, HttpRequest, HttpResponse, HttpTransport};
 use cadre_transport::tls::{
     refuse_unreachable_url_with, EnvProxyConfig, ProxyConfig, TlsError, TlsPolicy, TrustDecision,
 };
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
 
 #[path = "http_stream.rs"]
 mod stream;
@@ -286,6 +286,7 @@ pub struct DaemonHttpTransport {
     /// `std::env::set_var` is racy across the threads a `#[tokio::test]` runs on and is `unsafe`
     /// from the 2024 edition. Same seam, and the same reason, as `cadre_transport::tls`'s.
     proxies: Arc<dyn ProxyConfig + Send + Sync>,
+    https_connect_proxy: bool,
 }
 
 impl std::fmt::Debug for DaemonHttpTransport {
@@ -318,7 +319,15 @@ impl DaemonHttpTransport {
             tls,
             resolved: OnceLock::new(),
             proxies: Arc::new(EnvProxyConfig),
+            https_connect_proxy: false,
         }
+    }
+
+    /// Enable HTTPS tunnels through a configured, unauthenticated HTTP proxy for `send`.
+    #[must_use]
+    pub fn with_https_connect_proxy(mut self) -> Self {
+        self.https_connect_proxy = true;
+        self
     }
 
     /// Read proxy settings from somewhere other than the environment. Tests only.
@@ -344,6 +353,7 @@ struct Target {
     /// and using either for both produces a refusal about a host nobody wrote.
     server_name: String,
     secure: bool,
+    connect_proxy: Option<String>,
 }
 
 /// Headers this transport generates itself. A caller supplying one of them would produce a
@@ -395,32 +405,51 @@ fn parse(input: &str) -> Result<Target, String> {
         host_header: authority.to_owned(),
         server_name: host.trim_matches(['[', ']']).to_owned(),
         secure: scheme == "https",
+        connect_proxy: None,
     })
 }
 
 /// Refuse a URL a proxy was configured for. See the module header for why the scheme is mapped.
-fn refuse_proxied(target: &Target, proxies: &dyn ProxyConfig) -> Result<(), String> {
+fn proxy_requirement(target: &Target, proxies: &dyn ProxyConfig) -> Result<(), TlsError> {
     let as_websocket = format!(
         "{}://{}",
         if target.secure { "wss" } else { "ws" },
         target.authority
     );
-    match refuse_unreachable_url_with(&as_websocket, proxies) {
-        Ok(()) => Ok(()),
-        Err(TlsError::ProxyUnsupported {
-            host,
-            variable,
-            proxy,
-        }) => Err(format!(
-            "{host} must be reached through the proxy in {variable} ({proxy}), and cadred's HTTP \
+    refuse_unreachable_url_with(&as_websocket, proxies)
+}
+
+fn refuse_proxied(target: &Target, proxies: &dyn ProxyConfig) -> Result<(), String> {
+    proxy_requirement(target, proxies).map_err(proxy_refusal)
+}
+
+fn proxy_refusal(error: TlsError) -> String {
+    match error {
+        TlsError::ProxyUnsupported { host, variable, .. } => format!(
+            "{host} must be reached through the proxy in {variable}, and cadred's HTTP \
              transport has no proxy support: it dials the origin directly. Unset {variable}, or \
              add {host} to NO_PROXY if the direct route is intended."
-        )),
-        // Unreachable as this file is composed — `parse` has already accepted the scheme and the
-        // host — but a refusal rather than an `Ok` so that the failure direction stays closed if
-        // the two parsers ever disagree about what a host is.
-        Err(other) => Err(format!("{} cannot be reached: {other}", target.authority)),
+        ),
+        other => other.to_string(),
     }
+}
+
+fn http_proxy_authority(proxy: &str) -> Option<String> {
+    let proxy = url::Url::parse(proxy).ok()?;
+    if proxy.scheme() != "http"
+        || !proxy.username().is_empty()
+        || proxy.password().is_some()
+        || proxy.path() != "/"
+        || proxy.query().is_some()
+        || proxy.fragment().is_some()
+    {
+        return None;
+    }
+    Some(format!(
+        "{}:{}",
+        proxy.host_str()?,
+        proxy.port_or_known_default()?
+    ))
 }
 
 #[async_trait]
@@ -431,8 +460,20 @@ impl HttpTransport for DaemonHttpTransport {
         // **An idle window, not a duration.** See `IDLE_TIMEOUT`: a total deadline aborted a
         // 12.6 MB upload that was making steady progress at 50 KB/s, and the registry saw a
         // truncated body. No duration is right for a body whose transfer time the network decides.
-        let target = parse(&request.url).map_err(ArchiveError::Transport)?;
-        refuse_proxied(&target, self.proxies.as_ref()).map_err(ArchiveError::Transport)?;
+        let mut target = parse(&request.url).map_err(ArchiveError::Transport)?;
+        match proxy_requirement(&target, self.proxies.as_ref()) {
+            Ok(()) => {}
+            Err(TlsError::ProxyUnsupported {
+                variable, proxy, ..
+            }) if self.https_connect_proxy && target.secure => {
+                target.connect_proxy = Some(http_proxy_authority(&proxy).ok_or_else(|| {
+                    ArchiveError::Transport(format!(
+                        "{variable} must name an unauthenticated http:// proxy for HTTPS CONNECT"
+                    ))
+                })?);
+            }
+            Err(error) => return Err(ArchiveError::Transport(proxy_refusal(error))),
+        }
         // **The policy follows the method, not the size.** Every upload this transport makes is a
         // `PUT` and every control request is a `GET` (`plugin_publish`, the archive client, the Gear
         // Zero sync upload; the relay's and GitHub's token endpoints). That is a fact about what the
@@ -450,10 +491,15 @@ impl HttpTransport for DaemonHttpTransport {
             MAX_RESPONSE_BYTES,
             Arc::clone(&progress),
         );
+        let error_target = if self.https_connect_proxy {
+            &target.authority
+        } else {
+            &request.url
+        };
         let run = async {
             work.await
                 .map(|exchanged| exchanged.response)
-                .map_err(|e| ArchiveError::Transport(format!("{}: {e}", request.url)))
+                .map_err(|e| ArchiveError::Transport(format!("{error_target}: {e}")))
         };
         if transfer {
             with_idle_timeout(progress, IDLE_TIMEOUT, REQUEST_CEILING, run).await
@@ -766,7 +812,17 @@ impl DaemonHttpTransport {
         max_bytes: usize,
         progress: Arc<Progress>,
     ) -> std::io::Result<Exchanged> {
-        let tcp = tokio::net::TcpStream::connect(&target.authority).await?;
+        let tcp = match &target.connect_proxy {
+            Some(proxy) => tokio::time::timeout(
+                CONTROL_TIMEOUT,
+                connect_http_tunnel(proxy, &target.authority),
+            )
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "proxy CONNECT timed out")
+            })??,
+            None => BufReader::new(tokio::net::TcpStream::connect(&target.authority).await?),
+        };
         if !target.secure {
             return exchange_reporting(tcp, target, request, max_bytes, &progress).await;
         }
@@ -805,6 +861,52 @@ impl DaemonHttpTransport {
         })?;
         exchange_reporting(stream, target, request, max_bytes, &progress).await
     }
+}
+
+async fn connect_http_tunnel(
+    proxy: &str,
+    authority: &str,
+) -> std::io::Result<BufReader<tokio::net::TcpStream>> {
+    use std::io::{Error, ErrorKind};
+    use tokio::io::AsyncReadExt as _;
+
+    let mut stream = BufReader::new(tokio::net::TcpStream::connect(proxy).await?);
+    stream
+        .write_all(format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n").as_bytes())
+        .await?;
+    let mut head = Vec::new();
+    while head.len() < 8192 {
+        head.push(stream.read_u8().await?);
+        if head.ends_with(b"\r\n\r\n") {
+            let line = head.split(|byte| *byte == b'\r').next().unwrap_or_default();
+            let mut parts = line.split(|byte| *byte == b' ');
+            let version = parts.next().unwrap_or_default();
+            let status = parts.next().unwrap_or_default();
+            if !matches!(version, b"HTTP/1.0" | b"HTTP/1.1")
+                || status.len() != 3
+                || !status.iter().all(u8::is_ascii_digit)
+            {
+                return Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "invalid proxy CONNECT response",
+                ));
+            }
+            if status[0] != b'2' {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    format!(
+                        "proxy CONNECT returned HTTP {}",
+                        String::from_utf8_lossy(status)
+                    ),
+                ));
+            }
+            return Ok(stream);
+        }
+    }
+    Err(Error::new(
+        ErrorKind::InvalidData,
+        "proxy CONNECT response headers exceeded 8192 bytes",
+    ))
 }
 
 /// One HTTP/1.1 exchange over an already-connected stream, plaintext or TLS. `max_bytes` caps the
@@ -1135,6 +1237,14 @@ mod tests {
     use super::*;
     // The transport calls `read` fully qualified; these fixtures use the extension method.
     use tokio::io::AsyncReadExt as _;
+
+    struct HttpsProxy(String);
+
+    impl ProxyConfig for HttpsProxy {
+        fn get(&self, name: &str) -> Option<String> {
+            (name == "HTTPS_PROXY").then(|| self.0.clone())
+        }
+    }
 
     async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Vec<u8> {
         let mut seen = Vec::new();
@@ -1739,7 +1849,6 @@ mod tests {
         let message = err.to_string();
         assert!(message.contains("relay.example.com"), "{message}");
         assert!(message.contains("HTTPS_PROXY"), "{message}");
-        assert!(message.contains("corp-proxy:3128"), "{message}");
         assert!(message.contains("NO_PROXY"), "{message}");
 
         // `HTTPS_PROXY` governs https and not http — the scheme mapping has to survive the
@@ -1757,6 +1866,79 @@ mod tests {
         assert!(
             !plain.is_err_and(|e| e.to_string().contains("HTTPS_PROXY")),
             "an http:// URL must not be refused for an https proxy"
+        );
+    }
+
+    #[tokio::test]
+    async fn opt_in_https_proxy_tunnels_credentials_to_the_verified_origin() {
+        let (ca_pem, chain, key) = certificate_for("publisher.example");
+        let acceptor = tls_acceptor(chain, key);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = HttpsProxy(format!("http://{}", listener.local_addr().unwrap()));
+        let server = tokio::spawn(async move {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            assert_eq!(
+                read_request(&mut tcp).await,
+                b"CONNECT publisher.example:443 HTTP/1.1\r\nHost: publisher.example:443\r\n\r\n"
+            );
+            tcp.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+            let mut tls = acceptor.accept(tcp).await.unwrap();
+            let request = read_request(&mut tls).await;
+            let request = std::str::from_utf8(&request).unwrap();
+            assert!(request.starts_with("PUT /package HTTP/1.1\r\n"));
+            assert!(request.contains("\r\nauthorization: Bearer fixture-token\r\n"));
+            assert!(request.ends_with("\r\n\r\npackage bytes"));
+            tls.write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+            tls.shutdown().await.unwrap();
+        });
+        let transport = DaemonHttpTransport::with_policy(
+            TlsPolicy::bundled_roots_only()
+                .trusting_additional_root_pem(&ca_pem)
+                .unwrap(),
+        )
+        .with_https_connect_proxy()
+        .with_proxies(Arc::new(proxy));
+        let response = transport
+            .send(HttpRequest {
+                method: "PUT",
+                url: "https://publisher.example/package".into(),
+                headers: vec![("authorization".into(), "Bearer fixture-token".into())],
+                body: Some(b"package bytes".to_vec()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(response.status, 201);
+        assert_eq!(response.text(), "ok");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_connect_sends_no_bearer_and_keeps_the_proxy_status() {
+        let (addr, server) =
+            serve(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n").await;
+        let transport = DaemonHttpTransport::new()
+            .with_https_connect_proxy()
+            .with_proxies(Arc::new(HttpsProxy(format!("http://{addr}"))));
+        let error = transport
+            .send(HttpRequest {
+                method: "GET",
+                url: "https://publisher.example/token?fixture-query".into(),
+                headers: vec![("authorization".into(), "Bearer fixture-token".into())],
+                body: None,
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("proxy CONNECT returned HTTP 407"), "{error}");
+        assert!(!error.contains("fixture-query"));
+        assert!(!error.contains("fixture-token"));
+        assert_eq!(
+            server.await.unwrap(),
+            b"CONNECT publisher.example:443 HTTP/1.1\r\nHost: publisher.example:443\r\n\r\n"
         );
     }
 
@@ -1863,17 +2045,7 @@ mod tests {
         response: &'static [u8],
         close_notify: bool,
     ) -> (u16, tokio::task::JoinHandle<Vec<u8>>) {
-        // The same explicit `ring` provider `cadre_transport::tls` names on the client side: relying
-        // on rustls's process-wide default *panics* the moment two providers are compiled in.
-        let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(
-            tokio_rustls::rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("versions")
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .expect("server config");
-        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let acceptor = tls_acceptor(chain, key);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -1894,6 +2066,22 @@ mod tests {
             seen
         });
         (port, handle)
+    }
+
+    fn tls_acceptor(
+        chain: Vec<rustls_pki_types::CertificateDer<'static>>,
+        key: rustls_pki_types::PrivateKeyDer<'static>,
+    ) -> tokio_rustls::TlsAcceptor {
+        // Match the client's explicit ring provider when two providers are linked.
+        let config = tokio_rustls::rustls::ServerConfig::builder_with_provider(Arc::new(
+            tokio_rustls::rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .expect("server config");
+        tokio_rustls::TlsAcceptor::from(Arc::new(config))
     }
 
     #[tokio::test]
