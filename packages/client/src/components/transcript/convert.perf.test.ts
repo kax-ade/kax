@@ -1,3 +1,4 @@
+import { Session } from "node:inspector/promises";
 import { describe, expect, it } from "vitest";
 import type { SessionEventMsg } from "@cadre/protocol";
 
@@ -60,42 +61,44 @@ describe("convert cost", () => {
       .toBeLessThan(2000);
   });
 
-  it("does not degrade super-linearly between 1k and 8k events", () => {
-    // The failure mode worth fencing: an O(n^2) pairing pass reads as "fine in tests, blank window
-    // on a real conversation", because test fixtures are short and real transcripts are not.
-    //
-    // 8x the input: linear is 8x the time, pure quadratic 64x. A limit of 24 leaves 3x for
-    // constants and noise, and still catches a quadratic term costing only about half the linear
-    // work at the small size - a narrower 4x spread (500 vs 2000 turns, limit 12) let one of up to
-    // twice the linear work through.
-    const small = transcript(250);
-    const large = transcript(2000);
-    // Each sample repeats the conversion so that even the small one is several milliseconds: a
-    // single ~1ms sample is sensitive to CPU timer resolution.
-    const REPS = 8;
-    // Count CPU work without charging time spent off-core. Before Node 22.19 the Vitest fork
-    // measures its own process, which only runs this test file.
-    const cpuUsage = process.threadCpuUsage ?? process.cpuUsage;
-    const timeOf = (events: SessionEventMsg[]): number => {
-      const started = cpuUsage();
-      for (let rep = 0; rep < REPS; rep += 1) eventsToMessages(events, "s-1");
-      const { user, system } = cpuUsage(started);
-      return (user + system) / 1000;
-    };
-    // Warm, so the first run's JIT does not read as the small case being slow.
-    timeOf(small);
-    timeOf(large);
+  it("bounds the growth in conversion work between 1k and 8k events", async () => {
+    const session = new Session();
+    session.connect();
+    try {
+      // Count JavaScript block executions, including callbacks over derived data. CPU samples
+      // also measured garbage collection and JIT work and varied independently of converter work.
+      await session.post("Profiler.enable");
+      await session.post("Profiler.startPreciseCoverage", { callCount: true, detailed: true });
+      try {
+        const conversionWork = async (turns: number): Promise<number> => {
+          const events = transcript(turns);
+          const messages = eventsToMessages(events, "s-1");
+          const { result } = await session.post("Profiler.takePreciseCoverage");
+          const converter = result.filter(({ url }) =>
+            /[\\/]src[\\/]components[\\/]transcript[\\/]convert\.ts(?:[?#]|$)/.test(url));
+          expect(converter, "scripts for convert.ts").not.toHaveLength(0);
+          const blocks = converter.flatMap(({ functions }) => functions.flatMap(({ ranges }) => ranges));
+          const executions = blocks.reduce((sum, block) => sum + block.count, 0);
+          expect(executions, "execution counts for convert.ts").toBeGreaterThan(0);
+          const expectedResults = events.flatMap(({ event }) => {
+            if (event.kind !== "tool_result") return [];
+            const { toolCallId, output } = event.data as { toolCallId: string; output: string };
+            return [{ role: "tool", toolCallId, result: output, isError: false }];
+          });
+          expect(messages.filter((message) => message.role === "tool")).toEqual(expectedResults);
+          return executions;
+        };
 
-    // Interleave the sizes and take the fastest sample per size to reduce the effect of garbage
-    // collection and JIT changes between rounds. A quadratic pass does its extra work every time.
-    let smallMs = Number.POSITIVE_INFINITY;
-    let largeMs = Number.POSITIVE_INFINITY;
-    for (let round = 0; round < 7; round += 1) {
-      smallMs = Math.min(smallMs, timeOf(small));
-      largeMs = Math.min(largeMs, timeOf(large));
+        const small = await conversionWork(250);
+        const large = await conversionWork(2000);
+        // Linear work grows 8x. The margin allows more work per event in a long transcript
+        // while a loop that scans prior calls for every result grows close to 64x.
+        expect(large, `${small} versus ${large} converter block executions`).toBeLessThan(12 * small);
+      } finally {
+        await session.post("Profiler.stopPreciseCoverage");
+      }
+    } finally {
+      session.disconnect();
     }
-    const ratio = largeMs / smallMs;
-    expect(ratio, `250 turns ${smallMs.toFixed(1)} CPU ms vs 2000 turns ${largeMs.toFixed(1)} CPU ms (x${REPS})`)
-      .toBeLessThan(24);
   });
 });
