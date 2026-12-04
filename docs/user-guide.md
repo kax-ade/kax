@@ -2348,6 +2348,10 @@ axis and 4 MiB PNG limit. It never captures the desktop or surrounding Cadre UI.
 The optional contract also accepts validated key, normalized pointer and reset
 actions through its fixed input method; it receives no arbitrary script API.
 
+**Comment on a spot** asks for confirmation before capturing the current game
+view and stopping the run. Choose **Capture and stop** to annotate that still.
+Use **Save comment** to keep the annotation and **Saved evidence** to reopen it.
+
 **Record input** starts an explicit tape of trusted keyboard and pointer events
 for the attached run. **Stop recording** returns at most 256 events over 10
 seconds; **Replay input** dispatches that tape in order as synthetic events.

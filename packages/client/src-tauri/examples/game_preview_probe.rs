@@ -198,7 +198,7 @@ fn main() {
                     }
                     let before = game_preview::game_preview_observe(handle.clone(),run.clone()).await?;
                     if before["loaded"] != true || before["observation"]["state"]["count"] != 0 || before["observation"]["state"]["guardAtFirstScript"] != true || before["observation"]["state"]["rtcBlocked"] != true || before["observation"]["state"]["ipcDenied"] != true || before["observation"]["state"]["coreDenied"] != true || SECRET_READS.load(std::sync::atomic::Ordering::SeqCst) != 0 {return Err(format!("unexpected initial state: {before}"));}
-                    let shot = game_preview::game_preview_capture(handle.clone(),run.clone()).await?;
+                    let shot = game_preview::game_preview_capture(handle.clone(),run.clone(),None).await?;
                     if mode.starts_with("film-clock") && (shot["clock"]["status"] != "available" || shot["clock"]["value"]["timeMs"] != 0 || shot["clock"]["value"]["source"] != "game-reported" || shot["clockAgeMs"].as_f64().is_none_or(|age| !age.is_finite() || age < 0.)) { return Err(format!("invalid actual cooperative film clock: {shot}")); }
                     pixels(&shot,false)?;
                     let png = base64::engine::general_purpose::STANDARD.decode(shot["base64"].as_str().unwrap()).unwrap();
@@ -209,11 +209,23 @@ fn main() {
                     let after = game_preview::game_preview_observe(handle.clone(),run.clone()).await?;
                     if after["observation"]["state"]["count"] != 1 {return Err("contract input did not change actual game state".into());}
                     tokio::time::sleep(Duration::from_millis(100)).await;
-                    let shot = game_preview::game_preview_capture(handle.clone(),run.clone()).await?;
+                    let shot = game_preview::game_preview_capture(handle.clone(),run.clone(),None).await?;
                     if mode.starts_with("film-clock") && (shot["clock"]["status"] != "paused" || shot["clock"]["value"]["timeMs"] != 1234 || shot["clock"]["value"]["tick"] != 74 || shot["clock"]["value"]["seed"] != 7 || shot["clock"]["value"]["startId"] != "fixture-start") { return Err(format!("paused film clock lost its game-reported context: {shot}")); }
                     pixels(&shot,true)?;
                     let png = base64::engine::general_purpose::STANDARD.decode(shot["base64"].as_str().unwrap()).unwrap();
                     std::fs::write(format!("{output}-green.png"),png).map_err(|_| "write fixture PNG")?;
+                    if mode == "baseline" {
+                        // Capture and stop follows a host dialog that hides the native child.
+                        game_preview::game_preview_viewport(handle.clone(),run.clone(),serde_json::from_value(json!({"x":0,"y":0,"width":0,"height":0,"visible":false})).unwrap()).await?;
+                        let ordinary = game_preview::game_preview_capture(handle.clone(),run.clone(),None).await;
+                        if ordinary.as_ref().err().map(String::as_str) != Some("Show the game before taking a snapshot") {
+                            return Err("Ordinary capture accepted a hidden view or returned an unexpected error".into());
+                        }
+                        let hidden = game_preview::game_preview_capture(handle.clone(),run.clone(),Some(true)).await?;
+                        pixels(&hidden,true)?;
+                        let png = base64::engine::general_purpose::STANDARD.decode(hidden["base64"].as_str().unwrap()).unwrap();
+                        std::fs::write(format!("{output}-hidden.png"),png).map_err(|_| "write hidden fixture PNG")?;
+                    }
                     // The reset contract tries to navigate to a data URL. The native allowlist
                     // must keep the original game and its count available afterwards.
                     let actions=serde_json::from_value(json!([{"kind":"reset"}])).unwrap();
@@ -224,7 +236,7 @@ fn main() {
                     eprintln!("NATIVE_GAME_READY mode={mode}");
                     if mode == "film-clock-hang" {
                         let began = std::time::Instant::now();
-                        if game_preview::game_preview_capture(handle.clone(),run.clone()).await.is_ok() {return Err("hung cooperative clock unexpectedly captured".into());}
+                        if game_preview::game_preview_capture(handle.clone(),run.clone(),None).await.is_ok() {return Err("hung cooperative clock unexpectedly captured".into());}
                         // Check before observe can issue its own timed request: that
                         // request must not hide a missing capture-timeout teardown.
                         while handle.webviews().keys().any(|label|label.starts_with("game-")) && began.elapsed() < Duration::from_secs(2) {tokio::time::sleep(Duration::from_millis(20)).await;}
@@ -246,6 +258,7 @@ fn main() {
                         game_preview::game_preview_detach(handle.clone(),run.clone()).await?;
                     }
                     if game_preview::game_preview_observe(handle.clone(),run.clone()).await.is_ok() {return Err("stopped game still answers".into());}
+                    if mode == "baseline" && game_preview::game_preview_capture(handle.clone(),run.clone(),Some(true)).await.is_ok() {return Err("comment capture accepted a stopped run".into());}
                     // Closing a child is dispatched through the native main loop. Observe can
                     // reject as soon as logical teardown starts, before the manager removes it.
                     tokio::time::timeout(Duration::from_secs(2),async {
