@@ -87,10 +87,10 @@ tar = "0.4"
 # the decode here is deliberately built on the no-pad engine plus a filter rather than on the
 # strict one — see `verbs::run_wrapper::decode_forgiving_base64`.
 base64 = { workspace = true }
-chrono = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+time = { workspace = true, features = ["formatting", "large-dates", "macros"] }
 tokio = { workspace = true }
 uuid = { workspace = true }
 

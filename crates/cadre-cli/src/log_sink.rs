@@ -116,7 +116,7 @@ impl FileLogSink {
     /// `<ISO8601> <LEVEL> <scope> <message>`, one line per record, continuation lines indented so a
     /// tail or a `--follow` never splits a record ambiguously.
     pub fn write(&mut self, level: LogLevel, scope: &str, message: &str) {
-        let stamp = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let stamp = cadre_daemon_support::timestamps::format_utc_millis(time::UtcDateTime::now());
         let mut lines = message.split('\n');
         let head = lines.next().unwrap_or("");
         let mut payload = format!("{stamp} {} {scope} {head}", level.as_str());
@@ -231,8 +231,11 @@ mod tests {
         assert_eq!(text.lines().count(), 1, "{text}");
         let line = text.lines().next().expect("a line");
         let mut fields = line.splitn(4, ' ');
+        let stamp = fields.next().expect("stamp");
+        assert_eq!(stamp.len(), 24, "{line}");
+        assert!(stamp.ends_with('Z'), "{line}");
         assert!(
-            chrono::DateTime::parse_from_rfc3339(fields.next().expect("stamp")).is_ok(),
+            cadre_daemon_support::timestamps::parse_rfc3339(stamp).is_some(),
             "{line}"
         );
         assert_eq!(fields.next(), Some("INFO"));
