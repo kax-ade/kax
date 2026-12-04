@@ -6,7 +6,7 @@ for (const width of [1280, 390]) {
   test(`draft plan stays bounded with reachable approval at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await gotoScenario(page, "draft-plan-review");
-    const original = await page.getByLabel("message").inputValue();
+    const original = await page.getByLabel("message", { exact: true }).inputValue();
     await page.getByRole("button", { name: "Review next plan" }).click();
     await page.getByLabel("start chat").click();
     await expect(page.getByRole("heading", { name: "Proposed plan" })).toBeVisible();
@@ -24,7 +24,7 @@ for (const width of [1280, 390]) {
     await expect(page.getByRole("heading", { name: "Revised plan" })).toBeVisible();
     expect(await page.evaluate(() => window.__cadreScenario?.sent.some((command) => command.type === "session.spawn"))).toBe(false);
     await page.getByText("Cancel plan").click();
-    await expect(page.getByLabel("message")).toHaveValue(original);
+    await expect(page.getByLabel("message", { exact: true })).toHaveValue(original);
     await expect(page.locator("[data-plan-review]")).toHaveCount(0);
   });
 }

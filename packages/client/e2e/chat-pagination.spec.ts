@@ -40,16 +40,16 @@ test('no offer is drawn when everything already fits', async ({ page }) => {
  * The batch size is per machine and lives beside the sort and the horizon, which is where every
  * other list preference for that machine already is.
  */
-test('the batch size is a control in the machine switcher', async ({ page }) => {
+test('the batch size is a control in workspace settings', async ({ page }) => {
   await gotoScenario(page, 'sidebar-load-more');
 
   await page.getByLabel('Switch machine').click();
-  const group = page.getByRole('group').filter({ has: page.getByRole('menuitemradio', { name: '25' }) });
-  await expect(group.getByRole('menuitemradio', { name: '10' })).toHaveAttribute('aria-checked', 'true');
+  await page.getByRole('menuitem', { name: 'workspace settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Workspace settings' });
+  const group = settings.getByRole('group', { name: 'Load in batches of' });
+  await expect(group.getByRole('radio', { name: '10', exact: true })).toBeChecked();
 
-  await group.getByRole('menuitemradio', { name: '25' }).click();
-  // The menu stays open -- these are the current value of a setting, not commands -- so the list
-  // behind it has already re-scaled by the time the reader looks back at it.
+  await group.getByRole('radio', { name: '25', exact: true }).check();
   await page.keyboard.press('Escape');
   const cadre = page.getByRole('group', { name: 'cadre', exact: true });
   await expect(cadre.getByRole('button', { name: /^open session / })).toHaveCount(24);

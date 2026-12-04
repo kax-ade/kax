@@ -72,9 +72,8 @@ test("maximized, close is the window's top-right pixel", async ({ page }) => {
 
 test("a workspace page keeps the controls and makes room for them", async ({ page }) => {
   await gotoScenario(page, "workbench-shell", { query: { windowChrome: "right" } });
-  // Workspace settings, the page the machine switcher's menu opens (Search is a dialog now).
-  await page.getByLabel("Switch machine").click();
-  await page.getByRole("menuitem", { name: /workspace settings/i }).click();
+  // Archived is a full workspace page over the editor area (Search and Workspace settings are dialogs now).
+  await page.getByRole("navigation", { name: "workspace", exact: true }).getByRole("button", { name: "Archived", exact: true }).click();
   const header = page.locator("[data-page-header]");
   await expect(header).toBeVisible();
   const controls = await box(page, "[data-window-controls=right]");

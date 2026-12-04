@@ -26,6 +26,13 @@ for (const [scenario, query] of [
           if (el.closest(".monaco-workbench .monaco-action-bar, .monaco-workbench .tabs-container, .monaco-list, .monaco-editor")) return false;
           const label = el.getAttribute("aria-label");
           if (label === null || (el.textContent ?? "").trim() !== "") return false;
+          // Mirror the source allowlist in `src/components/iconButtonTooltips.test.ts`:
+          // Projects heading actions and project-row hover actions deliberately omit tooltips.
+          if (
+            label === "Projects menu"
+            || label === "add project"
+            || /^(actions for |New chat in |Open folders for )/.test(label)
+          ) return false;
           const tooltipped = el.closest("[data-tooltip-anchor]") !== null;
           const close = el.querySelector("svg.lucide-x") !== null && !/remove|unstage/i.test(label);
           return close ? tooltipped : !tooltipped;

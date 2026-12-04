@@ -85,6 +85,7 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
   const [probing, setProbing] = useState(false);
   const probed = useRef(new Set<Vendor>());
   const defaultProfilesInitialized = useRef(false);
+  const [profilesVersion, setProfilesVersion] = useState(0);
   const setupMachineId = state.machineId;
   const setupProviders = state.providers;
   const refreshSetup = state.refresh;
@@ -132,13 +133,15 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
   }, [ready, vendor, state.agents, state.machine, state.providers, state.connected, state.settled, target, done, progress.lastPage]);
 
   useEffect(() => {
-    if (defaultProfilesInitialized.current || !setupMachineId || !setupConnected || setupProviders === undefined
+    if (defaultProfilesInitialized.current || page !== "agent" || progress.state === "completed"
+      || !setupMachineId || !setupConnected || setupProviders === undefined
       || writeMachineProviders === undefined || (target !== "full" && target !== "agent")) return;
     defaultProfilesInitialized.current = true;
     void (async () => {
       try {
         const machineId = setupMachineId;
         let snapshot = await controller.readMachineProviders(machineId);
+        let wrote = false;
         for (const candidate of SETUP_VENDORS) {
           const provider = snapshot.providers.find((entry) => entry.vendor === candidate);
           if (provider?.profiles.length) continue;
@@ -153,14 +156,16 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
             },
             versionFor(snapshot.providerVersions, candidate),
           );
+          wrote = true;
         }
         refreshSetup();
+        if (wrote) setProfilesVersion((v) => v + 1);
       } catch (cause) {
         defaultProfilesInitialized.current = false;
         setError(cause instanceof Error ? cause.message : String(cause));
       }
     })();
-  }, [controller, refreshSetup, setupConnected, setupMachineId, setupProviders, target, writeMachineProviders]);
+  }, [controller, page, progress.state, refreshSetup, setupConnected, setupMachineId, setupProviders, target, writeMachineProviders]);
 
   useEffect(() => { heading.current?.focus(); activeStep.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" }); }, [page]);
   useEffect(() => { if (page === "import") setImportVisited(true); }, [page]);
@@ -294,7 +299,7 @@ function QuickSetupFlow({ target, ready, gate, onExit }: {
               <Button variant="outline" onClick={() => { state.refresh(); void controller.connect().catch((cause: unknown) => setError(String(cause))); }}>{t("settings.quickSetup.refresh")}</Button>
             </div><div className="min-w-0 space-y-4 md:border-l md:border-divider md:pl-4">
               <h2 className="text-sm font-semibold"><ProviderLabel machineId={state.machineId ?? ""} vendor={vendor} /></h2>
-              {state.machineId ? <ProvidersSection key={vendor} machineId={state.machineId} machineName={state.machine?.name ?? state.machineId} vendor={vendor} probePending={probing} /> : null}
+              {state.machineId ? <ProvidersSection key={`${vendor}:${profilesVersion}`} machineId={state.machineId} machineName={state.machine?.name ?? state.machineId} vendor={vendor} probePending={probing} /> : null}
             </div></div> : null}
             {importVisited ? <fieldset disabled={!state.connected || closing || importer.busy} hidden={page !== "import"} className="min-w-0 space-y-5">
               {target === "full" && agent.state === "broken" ? <p role="alert" className="break-words text-sm text-destructive">{agent.reason}</p> : null}

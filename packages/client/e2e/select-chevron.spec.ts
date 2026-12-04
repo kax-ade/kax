@@ -74,12 +74,13 @@ test("the composer's pills point up before anyone opens them, and the menu agree
   // pill is deliberately dead (`DraftControls` explains why) and there is no menu to open.
   await gotoScenario(page, "spawn-draft-model-unpicked");
 
-  const model = page.locator('[aria-label="model"]');
+  const model = page.getByTestId("composer-model");
   expect(await chevron(model)).toBe("up");
 
   await model.click();
-  await expect(page.locator("[data-slot=select-list]")).toBeVisible();
-  const side = await page.getByRole("listbox").locator("..").getAttribute("data-side");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  const side = await dialog.locator("xpath=ancestor-or-self::*[@data-side][1]").getAttribute("data-side");
   expect(side, "dropUp asked for side=top and there is room for it here").toBe("top");
   expect(await chevron(model)).toBe("up");
 });

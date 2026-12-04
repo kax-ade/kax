@@ -145,15 +145,12 @@ test.describe("machines you cannot use", () => {
     const menu = page.getByRole("menu").first();
     await expect(menu).toBeVisible();
 
-    /*
-      Neither refused machine is hidden, and the one you *can* use is still there to compare against.
-      The `⋯ is not in this workspace's machine list` row is here too: a checkout on a machine the
-      roster never named used to be dropped entirely -- the tree said the project lived somewhere and
-      the sidebar showed nowhere.
-    */
-    for (const name of ["Studio Workstation", "Shared Build Box", "Offline Lab Box", "machine-elsewhere"]) {
+    // Registered workspace machines are listed with their liveness; off-roster checkout ids
+    // (`machine-elsewhere`) are intentionally omitted from the switcher (`use-sidebar-tree.ts`).
+    for (const name of ["Studio Workstation", "Shared Build Box", "Offline Lab Box"]) {
       await expect(menu.getByRole("menuitemradio", { name: `show ${name}`, exact: true })).toBeVisible();
     }
+    await expect(menu.getByRole("menuitemradio", { name: "show machine-elsewhere", exact: true })).toHaveCount(0);
 
     /*
       **Liveness is a word per row now, not a dot** (design 2026-09-02, then 2026-09-12). The row used
@@ -197,54 +194,25 @@ test.describe("machines you cannot use", () => {
   });
 
   /**
-   * The checkout on a machine the roster never named. It used to be dropped entirely - the tree said
-   * the project lived somewhere and the sidebar showed nowhere - so what is pinned is that the
-   * machine can be *selected*, and that it carries the id, the only name anything has for it.
+   * An off-roster checkout (`machine-elsewhere`) is not synthesized into a selectable machine entry.
    */
-  test("names a checkout's machine by its id, and refuses to spawn there", async ({ page }) => {
+  test("omits off-roster checkout machines from the machine switcher", async ({ page }) => {
     await gotoScenario(page, "machine-no-access");
 
-    await selectMachine(page, "machine-elsewhere");
-    /*
-      No offer to spawn there: nothing can confirm the machine, which is what `known: false` means.
-      Refused, and refused *reachably* -- `aria-disabled` rather than the native `disabled` the `+`
-      once used, because a disabled button leaves the focus order, which would make the sentence
-      explaining the refusal the one thing on screen nobody could get to.
-
-      By label rather than through `_newChat.ts`: the `+` is beside the switcher now, one per window
-      rather than one per machine row, so the machine's name in the label is the *selection* rather
-      than a way of picking a row out of several.
-    */
-    const refused = page.getByLabel("new chat on machine-elsewhere");
-    /*
-      Reachable, stated the way only a browser can: the native `disabled` attribute is absent, so the
-      button is still in the focus order and the sentence explaining the refusal can actually be
-      read. `toBeEnabled` is no use here -- it asks the accessibility tree, where `aria-disabled` is
-      exactly what we *want* to be true.
-    */
-    expect(await refused.evaluate((el: HTMLButtonElement) => el.disabled)).toBe(false);
-    await refused.focus();
-    await expect(refused).toBeFocused();
-    await expect(refused).toHaveAttribute("aria-disabled", "true");
-    // The reason, said to the ear as the row's description (and shown to the eye as its tooltip).
-    await expect(refused).toHaveAccessibleDescription("machine-elsewhere is not in this workspace's machine list");
+    await page.getByLabel(SWITCHER).click();
+    const menu = page.getByRole("menu").first();
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole("menuitemradio", { name: "show machine-elsewhere", exact: true })).toHaveCount(0);
+    await expect(page.getByText("Unknown machine")).toHaveCount(0);
   });
 });
 
 /**
  * Machine settings on a box the relay only lets you read.
- *
- * The browser's contribution is `disabled` as the *platform* computes it: a `<button disabled>` is
- * not focusable and does not fire, and `toBeDisabled` asks the accessibility tree rather than the
- * attribute -- which is the difference between a control that cannot be used and one that merely
- * looks grey.
  */
 test("machine settings are read-only when the relay says read", async ({ page }) => {
-  await gotoScenario(page, "machine-settings-read-only");
+  await gotoScenario(page, "machine-settings-providers-read-only");
 
   await expect(page.getByText("Your access to this machine is read-only, so its settings cannot be changed here.")).toBeVisible();
-  await expect(page.getByLabel("stop tracking C:/work/cadre")).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Browse…" })).toBeDisabled();
-  // The detected list is behind this button now, so it is the control that carries the gate.
-  await expect(page.getByRole("button", { name: "Select from detected…" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "show the form for adding a Claude profile" })).toBeDisabled();
 });

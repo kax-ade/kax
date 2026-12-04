@@ -12,7 +12,7 @@ test("pending Codex MCP activity is visible without a stale approval banner", as
     out; the assertion is unchanged in what it claims.
   */
   await expect(page.getByText("The game is running. I am checking its window.", { exact: true })).toBeVisible();
-  await expect(page.getByText(/cua_repl/).first()).toBeVisible();
+  await expect(page.locator('[data-tool-call="mcp__cua_repl__js"]')).toBeVisible();
   await expect(page.getByText("Permission requested: commandExecution")).toHaveCount(0);
   await expect(page.getByText("Approved by Ann")).toHaveCount(0);
 });
