@@ -562,40 +562,75 @@ func (c *Cluster) assert(ctx context.Context, state map[string]func() map[string
 	}
 	passCtx, cancelPass := context.WithTimeout(ctx, assertPassBudget)
 	defer cancelPass()
-	asserted := 0
+
+	const assertConcurrency = 16
+	sem := make(chan struct{}, assertConcurrency)
+	var wg sync.WaitGroup
+	var asserted atomic.Int64
+	var timedOut atomic.Bool
+
 	for key, readFields := range state {
 		if ctx.Err() != nil {
-			return
+			break
 		}
 		if passCtx.Err() != nil {
-			c.log.Warn("relay: the shared-presence heartbeat ran out of time before it had "+
-				"re-asserted everything this node holds; some of it may be treated as gone by other "+
-				"nodes until a later beat reaches it",
-				"node", c.nodeID, "asserted", asserted, "held", len(state), "budget", assertPassBudget)
-			return
+			timedOut.Store(true)
+			break
 		}
-		unlock := c.tryLockSubject(key)
-		if unlock == nil {
-			continue
-		}
-		err := func() error {
-			defer unlock()
-			fields := readFields()
-			if len(fields) == 0 {
-				return nil
+		select {
+		case sem <- struct{}{}:
+		case <-passCtx.Done():
+			if ctx.Err() == nil {
+				timedOut.Store(true)
 			}
-			callCtx, cancel := context.WithTimeout(passCtx, sharedTimeout)
-			defer cancel()
-			_, err := c.shared.Apply(callCtx, key, fields, nil)
-			return err
-		}()
-		if err != nil && ctx.Err() == nil {
-			c.log.Warn("relay: could not re-assert a shared presence key; if this keeps failing for "+
-				"longer than the TTL, other nodes will treat what this node holds as gone",
-				"node", c.nodeID, "key", key, "ttl", SharedTTL, "error", err)
-			continue
+			goto done
 		}
-		asserted++
+		wg.Add(1)
+		go func(key string, readFields func() map[string]string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if ctx.Err() != nil {
+				return
+			}
+			if passCtx.Err() != nil {
+				timedOut.Store(true)
+				return
+			}
+			unlock := c.tryLockSubject(key)
+			if unlock == nil {
+				return
+			}
+			err := func() error {
+				defer unlock()
+				fields := readFields()
+				if len(fields) == 0 {
+					return nil
+				}
+				callCtx, cancel := context.WithTimeout(passCtx, sharedTimeout)
+				defer cancel()
+				_, err := c.shared.Apply(callCtx, key, fields, nil)
+				return err
+			}()
+			if err != nil && ctx.Err() == nil {
+				if passCtx.Err() != nil {
+					timedOut.Store(true)
+					return
+				}
+				c.log.Warn("relay: could not re-assert a shared presence key; if this keeps failing for "+
+					"longer than the TTL, other nodes will treat what this node holds as gone",
+					"node", c.nodeID, "key", key, "ttl", SharedTTL, "error", err)
+				return
+			}
+			asserted.Add(1)
+		}(key, readFields)
+	}
+done:
+	wg.Wait()
+	if timedOut.Load() && ctx.Err() == nil {
+		c.log.Warn("relay: the shared-presence heartbeat ran out of time before it had "+
+			"re-asserted everything this node holds; some of it may be treated as gone by other "+
+			"nodes until a later beat reaches it",
+			"node", c.nodeID, "asserted", asserted.Load(), "held", len(state), "budget", assertPassBudget)
 	}
 }
 

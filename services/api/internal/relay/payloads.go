@@ -117,6 +117,196 @@ func DecodeFrame(data json.RawMessage) (RelayFrame, error) {
 	}, nil
 }
 
+// wireFrame is the zero-copy hot-path representation of a validated `relay.frame`.
+// It enforces the exact same schema rules as DecodeFrame (including stripping unknown keys and
+// rejecting null/non-string/empty fields) while keeping `nonce` and `ciphertext` as validated
+// JSON string literals so forwarding a 64 KiB–1 MiB frame neither unescapes/allocates a Go string
+// copy nor re-marshals it twice.
+type wireFrame struct {
+	Scope          FrameScope
+	MachineID      string
+	SessionID      *string
+	SenderUserID   *string
+	TargetUserID   *string
+	nonceJSON      []byte // valid JSON string literal, len(decoded) >= 1
+	ciphertextJSON []byte // valid JSON string literal, len(decoded) >= 1
+}
+
+func (f *wireFrame) Room(machineID string) string {
+	if f.Scope == ScopeMachine {
+		return "machine:" + machineID
+	}
+	return "session:" + *f.SessionID
+}
+
+// encodeEvent serializes `{"type":"frame","data":{...}}` into a single pre-sized byte slice,
+// reproducing json.Marshal(Envelope{Type:"frame", Data:RelayFrame}) byte-for-byte.
+func (f *wireFrame) encodeEvent() []byte {
+	size := 128 + len(f.MachineID) + len(f.nonceJSON) + len(f.ciphertextJSON)
+	if f.SessionID != nil {
+		size += len(*f.SessionID) + 16
+	}
+	if f.SenderUserID != nil {
+		size += len(*f.SenderUserID) + 20
+	}
+	if f.TargetUserID != nil {
+		size += len(*f.TargetUserID) + 20
+	}
+	buf := make([]byte, 0, size)
+	buf = append(buf, `{"type":"frame","data":{"type":"relay.frame","scope":"`...)
+	buf = append(buf, string(f.Scope)...)
+	buf = append(buf, `","machineId":`...)
+	buf = appendJSONString(buf, f.MachineID)
+	if f.SessionID != nil {
+		buf = append(buf, `,"sessionId":`...)
+		buf = appendJSONString(buf, *f.SessionID)
+	}
+	buf = append(buf, `,"nonce":`...)
+	buf = append(buf, f.nonceJSON...)
+	if f.SenderUserID != nil {
+		buf = append(buf, `,"senderUserId":`...)
+		buf = appendJSONString(buf, *f.SenderUserID)
+	}
+	if f.TargetUserID != nil {
+		buf = append(buf, `,"targetUserId":`...)
+		buf = appendJSONString(buf, *f.TargetUserID)
+	}
+	buf = append(buf, `,"ciphertext":`...)
+	buf = append(buf, f.ciphertextJSON...)
+	buf = append(buf, "}}"...)
+	return buf
+}
+
+func decodeNonEmptyJSONStringLiteral(raw []byte) ([]byte, bool) {
+	if isPlainJSONString(raw, 1) {
+		return raw, true
+	}
+	s, ok := stringMember(raw)
+	if !ok || s == "" {
+		return nil, false
+	}
+	canonical, err := json.Marshal(s)
+	if err != nil {
+		return nil, false
+	}
+	return canonical, true
+}
+
+func decodeRequiredASCIIOrString(raw []byte, present bool) (string, bool) {
+	if !present {
+		return "", false
+	}
+	if isPlainJSONString(raw, 1) {
+		return string(raw[1 : len(raw)-1]), true
+	}
+	s, ok := stringMember(raw)
+	if !ok || s == "" {
+		return "", false
+	}
+	return s, true
+}
+
+func decodeOptionalASCIIOrString(raw []byte, present bool) (*string, bool) {
+	if !present {
+		return nil, true
+	}
+	if isPlainJSONString(raw, 1) {
+		s := string(raw[1 : len(raw)-1])
+		return &s, true
+	}
+	s, ok := stringMember(raw)
+	if !ok || s == "" {
+		return nil, false
+	}
+	return &s, true
+}
+
+// decodeWireFrame parses and validates a `frame` payload without allocating a map or copying
+// `ciphertext` into a Go string. `prevalidated` may be true when `data` was sliced from a buffer
+// that already passed json.Valid (such as Envelope.Data from DecodeEnvelope).
+func decodeWireFrame(data json.RawMessage, prevalidated bool) (wireFrame, error) {
+	if !prevalidated && !json.Valid(data) {
+		return wireFrame{}, ErrMalformedPayload
+	}
+	var (
+		typeRaw, scopeRaw, machineRaw, nonceRaw, cipherRaw []byte
+		hasType, hasScope, hasMachine, hasNonce, hasCipher bool
+		sessionRaw, senderRaw, targetRaw                   []byte
+		hasSession, hasSender, hasTarget                   bool
+	)
+	if !walkJSONObject(data, func(key string, val []byte) bool {
+		switch key {
+		case "type":
+			typeRaw, hasType = val, true
+		case "scope":
+			scopeRaw, hasScope = val, true
+		case "machineId":
+			machineRaw, hasMachine = val, true
+		case "nonce":
+			nonceRaw, hasNonce = val, true
+		case "ciphertext":
+			cipherRaw, hasCipher = val, true
+		case "sessionId":
+			sessionRaw, hasSession = val, true
+		case "senderUserId":
+			senderRaw, hasSender = val, true
+		case "targetUserId":
+			targetRaw, hasTarget = val, true
+		}
+		return true
+	}) {
+		return wireFrame{}, ErrMalformedPayload
+	}
+
+	frameType, ok := decodeRequiredASCIIOrString(typeRaw, hasType)
+	if !ok || frameType != "relay.frame" {
+		return wireFrame{}, ErrMalformedPayload
+	}
+	scopeStr, ok := decodeRequiredASCIIOrString(scopeRaw, hasScope)
+	if !ok || (FrameScope(scopeStr) != ScopeMachine && FrameScope(scopeStr) != ScopeSession) {
+		return wireFrame{}, ErrMalformedPayload
+	}
+	machineID, ok := decodeRequiredASCIIOrString(machineRaw, hasMachine)
+	if !ok {
+		return wireFrame{}, ErrMalformedPayload
+	}
+	if !hasNonce || !hasCipher {
+		return wireFrame{}, ErrMalformedPayload
+	}
+	nonceJSON, ok := decodeNonEmptyJSONStringLiteral(nonceRaw)
+	if !ok {
+		return wireFrame{}, ErrMalformedPayload
+	}
+	cipherJSON, ok := decodeNonEmptyJSONStringLiteral(cipherRaw)
+	if !ok {
+		return wireFrame{}, ErrMalformedPayload
+	}
+	sessionID, ok := decodeOptionalASCIIOrString(sessionRaw, hasSession)
+	if !ok {
+		return wireFrame{}, ErrMalformedPayload
+	}
+	senderUserID, ok := decodeOptionalASCIIOrString(senderRaw, hasSender)
+	if !ok {
+		return wireFrame{}, ErrMalformedPayload
+	}
+	targetUserID, ok := decodeOptionalASCIIOrString(targetRaw, hasTarget)
+	if !ok {
+		return wireFrame{}, ErrMalformedPayload
+	}
+	if FrameScope(scopeStr) == ScopeSession && sessionID == nil {
+		return wireFrame{}, ErrMalformedPayload
+	}
+	return wireFrame{
+		Scope:          FrameScope(scopeStr),
+		MachineID:      machineID,
+		SessionID:      sessionID,
+		SenderUserID:   senderUserID,
+		TargetUserID:   targetUserID,
+		nonceJSON:      nonceJSON,
+		ciphertextJSON: cipherJSON,
+	}, nil
+}
+
 // Room is the room a frame addresses, given the machine it belongs to.
 //
 // The machine id is a parameter rather than read from the frame because the two directions
