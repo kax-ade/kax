@@ -42,6 +42,8 @@ struct Inner {
     blender: crate::blender_tools::Results,
     editors: crate::blender_tools::editors::Editors,
     programs: crate::blender_tools::programs::Programs,
+    #[cfg(all(test, target_os = "macos"))]
+    after_program_probe: Mutex<Option<Arc<tests::ProgramProbePause>>>,
     installer: crate::blender_tools::installer::Toolchains,
     install_commit: Mutex<()>,
     #[allow(clippy::type_complexity)]
@@ -145,6 +147,8 @@ impl Router {
             blender: crate::blender_tools::Results::new(state.clone()),
             editors: crate::blender_tools::editors::Editors::new(state.clone()),
             programs: crate::blender_tools::programs::Programs::new(state.clone()),
+            #[cfg(all(test, target_os = "macos"))]
+            after_program_probe: Mutex::new(None),
             installer: crate::blender_tools::installer::Toolchains::new(state.clone()),
             install_commit: Mutex::new(()),
             install_pending: Mutex::new(HashMap::new()),
@@ -513,6 +517,8 @@ impl Router {
             let check = || self.admitted(generation, &cancelled);
             let version = blender::probe(&engine, scratch.path(), &check).await?;
             if call.method == "blender.program.select" {
+                #[cfg(all(test, target_os = "macos"))]
+                tests::pause_after_program_probe(&self.0.after_program_probe).await;
                 self.editor_authorized(call, ctx, &root, &root_key, generation, &cancelled)
                     .await?;
                 if program_identity.as_ref() != Some(&blender::programs::identity(&engine)?) {
@@ -1562,18 +1568,34 @@ mod tests {
         assert!(!info["interrupted"].as_bool().unwrap());
     }
     #[cfg(target_os = "macos")]
-    fn fake_program(root: &Path, code: &str) -> PathBuf {
+    fn fake_program(root: &Path, script: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let path = root.join("Blender");
-        std::fs::write(&path, format!("#!/usr/bin/python3\n{code}\n")).unwrap();
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         path
     }
     #[cfg(target_os = "macos")]
+    #[derive(Default)]
+    pub(super) struct ProgramProbePause {
+        entered: tokio::sync::Notify,
+        proceed: tokio::sync::Notify,
+    }
+    #[cfg(target_os = "macos")]
+    pub(super) async fn pause_after_program_probe(slot: &Mutex<Option<Arc<ProgramProbePause>>>) {
+        let pause = slot.lock().unwrap().take();
+        if let Some(pause) = pause {
+            pause.entered.notify_one();
+            pause.proceed.notified().await;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    const PROGRAM_TEST_TIMEOUT: Duration = Duration::from_secs(15);
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn blender_program_probe_failure_keeps_previous_choice_and_discovery_never_executes() {
         let (root, router, _) = program_fixture();
-        let engine = fake_program(root.path(), "print('Blender 4.5.3')");
+        let engine = fake_program(root.path(), "echo 'Blender 4.5.3'");
         let selected = ask_program(
             &router,
             root.path(),
@@ -1584,21 +1606,23 @@ mod tests {
         .unwrap();
         fake_program(
             root.path(),
-            "from pathlib import Path; Path(__file__).with_suffix('.executed').write_text('ran'); print('invalid version')",
+            r#"echo ran > "$0.executed"; echo 'invalid version'"#,
         );
         let discovered = ask_program(&router, root.path(), "blender.program.discover", json!({}))
             .await
             .unwrap();
         assert_eq!(selected["revision"], discovered["revision"]);
         assert!(!engine.with_extension("executed").exists());
-        assert!(ask_program(
+        let error = ask_program(
             &router,
             root.path(),
             "blender.program.select",
-            json!({"executable":engine,"expectedChoice":selected["revision"]})
+            json!({"executable":engine,"expectedChoice":selected["revision"]}),
         )
         .await
-        .is_err());
+        .expect_err("the invalid version must be refused");
+        assert!(error.message.contains("did not identify itself as Blender"));
+        assert!(engine.with_extension("executed").exists());
         assert_eq!(
             ask_program(&router, root.path(), "blender.program.discover", json!({}))
                 .await
@@ -1620,32 +1644,39 @@ mod tests {
     async fn blender_program_cancellation_or_owner_revocation_after_probe_cannot_publish_choice() {
         for revoke in [false, true] {
             let (root, router, owner) = program_fixture();
-            let engine = fake_program(
-                root.path(),
-                "from pathlib import Path; import time; Path(__file__).with_suffix('.started').write_text('started'); time.sleep(0.3); print('Blender 4.5.3')",
-            );
-            let flag = Arc::new(AtomicBool::new(false));
-            let cancel = Arc::clone(&flag);
-            let r = router.clone();
+            let engine = fake_program(root.path(), "echo 'Blender 4.5.3'");
+            let cancel = Arc::new(AtomicBool::new(false));
+            let pause = Arc::new(ProgramProbePause::default());
+            *router.0.after_program_probe.lock().unwrap() = Some(pause.clone());
             let call = program_call(
                 root.path(),
                 "blender.program.select",
                 json!({"executable":engine,"expectedChoice":null}),
             );
-            let task = tokio::spawn(async move { r.answer(&call, &ProgramWire, 1, flag).await });
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while !engine.with_extension("started").exists() {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+            let selection = router.answer(&call, &ProgramWire, 1, cancel.clone());
+            tokio::pin!(selection);
+            tokio::select! {
+                result = &mut selection => panic!("selection finished before the probe barrier: {result:?}"),
+                entered = tokio::time::timeout(PROGRAM_TEST_TIMEOUT, pause.entered.notified()) => {
+                    entered.expect("selection did not reach the probe barrier");
                 }
-            })
-            .await
-            .unwrap();
+            }
             if revoke {
                 owner.store(false, Ordering::SeqCst);
             } else {
                 cancel.store(true, Ordering::SeqCst);
             }
-            assert!(task.await.unwrap().is_err());
+            pause.proceed.notify_one();
+            let error = tokio::time::timeout(PROGRAM_TEST_TIMEOUT, selection)
+                .await
+                .expect("selection did not finish after the probe barrier")
+                .expect_err("selection must recheck permission after probing");
+            let expected = if revoke {
+                "permission changed"
+            } else {
+                "cancelled"
+            };
+            assert!(error.message.contains(expected), "{error:?}");
             assert!(router.0.programs.discover().unwrap()["selected"].is_null());
         }
     }
