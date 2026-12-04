@@ -356,6 +356,42 @@ impl PtyHandle {
         // the normal path, not a failure.
         let _ = killer.kill();
     }
+
+    /// Give the adapter child a chance to clean up before forcing it to exit.
+    pub(super) async fn stop_child(&self) {
+        self.kill();
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            struct ForceOnDrop<'a>(&'a PtyHandle);
+
+            impl Drop for ForceOnDrop<'_> {
+                fn drop(&mut self) {
+                    self.0.force_kill();
+                }
+            }
+
+            // Once SIGHUP has been sent, cancellation must still terminate the disarmed child.
+            let _escalation = ForceOnDrop(self);
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(200), self.wait()).await;
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(super) fn force_kill(&self) {
+        let _reap = self
+            .reap_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.exited.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(pid) = i32::try_from(self.channel.pid())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+    }
 }
 
 /// The channel half: what the daemon hands to viewers.
@@ -821,6 +857,7 @@ fn spawn_pty_inner(
     let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
     let reaped = Arc::clone(&exited);
     let reap_gate = Arc::new(Mutex::new(()));
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     let reaper_gate = Arc::clone(&reap_gate);
     #[cfg(windows)]
     let command_terminal = retain_pid_until_reader.then(|| Arc::clone(&process));
@@ -832,18 +869,10 @@ fn spawn_pty_inner(
             // where CADRE has *lost track of the process* was indistinguishable from the ordinary
             // one where it knows precisely what happened.
             //
-            // **`exited` is set only when the child really was reaped.** It used to be set either
-            // way, which is the wrong direction on the one path that matters: `exited` is what makes
-            // [`PtyHandle::kill`] a no-op, so marking a child reaped because the *wait* failed would
-            // retire the only handle anybody has on a process that may well still be running. A
-            // failed wait does not consume a status — an interrupted one is retryable — so the honest
-            // state is "this thread has given up asking", not "there is nothing left to reap". An
-            // exit is still published, because [`PtyHandle::wait`]'s callers must not hang on a
-            // reaper that has stopped waiting; it is marked as CADRE's. (Raised by an independent
-            // review.)
-            // Keep the command's PID reserved while descendants still hold its terminal open.
-            // After EOF, wait without reaping first: taking the gate before a blocking child.wait
-            // would prevent Stop when a running command closes stdout/stderr itself.
+            // Windows keeps a native handle and may still signal it when waiting fails. On Unix,
+            // waitid confirms exit or leaves PID ownership uncertain. In both cases, retire the
+            // numeric PID under the same gate used by the signal paths.
+            // Keep a reply command's PID reserved while descendants still hold its terminal open.
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if retain_pid_until_reader {
                 let (done, changed) = &*reader_done;
@@ -855,49 +884,46 @@ fn spawn_pty_inner(
                         .wait(finished)
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
-                drop(finished);
-                if let Some(pid) = i32::try_from(pid)
-                    .ok()
-                    .and_then(rustix::process::Pid::from_raw)
-                {
-                    loop {
-                        match rustix::process::waitid(
-                            rustix::process::WaitId::Pid(pid),
-                            rustix::process::WaitIdOptions::EXITED
-                                | rustix::process::WaitIdOptions::NOWAIT,
-                        ) {
-                            Err(rustix::io::Errno::INTR) => continue,
-                            Ok(_) => break,
-                            Err(error) => {
-                                // A failed identity-preserving wait must not license another signal.
-                                reaped.store(true, Ordering::SeqCst);
-                                let _ = exit_tx.send(Some(PtyExit::unknown(format!(
-                                    "waiting for reply command identity failed: {error}"
-                                ))));
-                                return;
-                            }
-                        }
-                    }
-                }
             }
-            // Windows retains native process handles rather than a Unix PID. Do not take a gate
-            // before its blocking wait: Stop must still be able to terminate the supervisor.
-            let _reap = (retain_pid_until_reader && !cfg!(windows)).then(|| {
-                reaper_gate
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            });
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            if retain_pid_until_reader && !reaped.load(Ordering::SeqCst) {
-                if let Some(pid) = i32::try_from(pid)
-                    .ok()
-                    .and_then(rustix::process::Pid::from_raw)
-                {
+            let owned_pid = i32::try_from(pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw);
+            // Wait for exit without releasing the PID. Stop needs the gate while the child
+            // runs, and no signal may race with child.wait() freeing the PID for reuse.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let _reap = if let Some(pid) = owned_pid {
+                let status = loop {
+                    match rustix::process::waitid(
+                        rustix::process::WaitId::Pid(pid),
+                        rustix::process::WaitIdOptions::EXITED
+                            | rustix::process::WaitIdOptions::NOWAIT,
+                    ) {
+                        Err(rustix::io::Errno::INTR) => continue,
+                        result => break result,
+                    }
+                };
+                let guard = reaper_gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Err(error) = status {
+                    // A failed identity-preserving wait must not license another signal.
+                    reaped.store(true, Ordering::SeqCst);
+                    let _ = exit_tx.send(Some(PtyExit::unknown(format!(
+                        "waiting for terminal child identity failed: {error}"
+                    ))));
+                    return;
+                }
+                if retain_pid_until_reader && !reaped.load(Ordering::SeqCst) {
                     // The shell exited and its output drained; don't leave same-group jobs that
                     // redirected their terminal descriptors running after the command completes.
                     let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
                 }
-            }
+                reaped.store(true, Ordering::SeqCst);
+                Some(guard)
+            } else {
+                None
+            };
             let status = child.wait();
             if status.is_ok() {
                 reaped.store(true, Ordering::SeqCst);
@@ -925,8 +951,7 @@ fn spawn_pty_inner(
                 Err(error) => {
                     let _ = exit_tx.send(Some(PtyExit::unknown(format!(
                         "waiting on this terminal's child failed ({error}), so this exit code is \
-                         CADRE's stand-in and not the process's; the process may still be running, \
-                         and a kill is still attempted against it"
+                         CADRE's stand-in and not the process's"
                     ))));
                 }
             }
