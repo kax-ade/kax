@@ -15,10 +15,25 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
     await page.evaluate(() => window.__cadreStreamEvent?.({ kind: "status", data: { phase: "responding" } }));
     await expect(page.getByTestId("agent-activity")).not.toContainText("Thinking");
 
-    await page.evaluate(() => window.__cadreStreamEvent?.({ kind: "assistant_text", data: { text: "A **fresh** reply." } }));
+    // Retain the start event even if the reveal ends before Playwright polls the reply.
+    const starts = await page.evaluateHandle(() => {
+      const names: string[] = [];
+      document.addEventListener("animationstart", ({ target, animationName }) => {
+        if (target instanceof HTMLElement
+          && target.matches('[data-turn="assistant"]')
+          && target.textContent?.trim() === "A fresh reply.") {
+          names.push(animationName);
+        }
+      });
+      window.__cadreStreamEvent?.({ kind: "assistant_text", data: { text: "A **fresh** reply." } });
+      return names;
+    });
     const reply = page.locator('[data-turn="assistant"]').filter({ hasText: "A fresh reply." });
-    await expect(reply).toHaveCSS("animation-name", reducedMotion === "reduce" ? "none" : "response-reveal");
+    const expectedStarts = reducedMotion === "reduce" ? [] : ["response-reveal"];
+    if (expectedStarts.length > 0) await expect.poll(() => starts.jsonValue()).toEqual(expectedStarts);
     await expect(reply.locator("strong")).toHaveText("fresh");
+    await expect(reply).not.toHaveAttribute("data-response-reveal");
     await expect(reply).toHaveCSS("animation-name", "none");
+    expect(await starts.jsonValue()).toEqual(expectedStarts);
   });
 }
