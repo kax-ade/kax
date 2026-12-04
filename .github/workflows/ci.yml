@@ -543,11 +543,11 @@ jobs:
         timeout-minutes: 20
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-  e2e:
-    name: client & web e2e (playwright)
+  web-e2e:
+    name: web sign-in e2e (playwright)
     if: github.event_name != 'schedule' && github.event.action != 'closed'
     runs-on: [self-hosted, Linux, X64, build]
-    timeout-minutes: 65
+    timeout-minutes: 20
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../.cadre-playwright-browsers
     services:
@@ -595,6 +595,64 @@ jobs:
           go-version-file: services/api/go.mod
           cache: false
 
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium
+        shell: bash
+        run: |
+          if sudo -n true 2>/dev/null; then
+            pnpm --filter @cadre/web exec playwright install --with-deps chromium \
+              || pnpm --filter @cadre/web exec playwright install chromium
+          else
+            pnpm --filter @cadre/web exec playwright install chromium
+          fi
+
+      - name: Web sign-in e2e
+        timeout-minutes: 10
+        env:
+          DATABASE_URL: ${{ env.WEB_E2E_DATABASE_URL }}
+        run: pnpm --filter @cadre/web test:e2e
+
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-playwright-report
+          path: |
+            packages/web/playwright-report
+            packages/web/test-results
+          retention-days: 3
+
+  client-e2e:
+    name: client e2e (playwright ${{ matrix.shard }}/3)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../.cadre-playwright-browsers
+    steps:
+      - name: Reset sparse checkout state
+        working-directory: ${{ github.workspace }}
+        run: if [ -f .git/config ]; then git config --file .git/config --unset-all core.sparseCheckout || true; fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/checkout-plugins
+        with:
+          token: ${{ secrets.PLUGINS_READ_TOKEN }}
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        with:
+          dest: ${{ runner.temp }}/pnpm-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-${{ matrix.shard }}
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
       - name: Check for the pinned Rust toolchain
         id: cached-rust
         shell: bash
@@ -623,7 +681,6 @@ jobs:
         run: pnpm build
 
       - name: Install Chromium
-        id: chromium
         shell: bash
         run: |
           if sudo -n true 2>/dev/null; then
@@ -634,6 +691,8 @@ jobs:
           fi
 
       - name: Reap leaked scenarios servers and pick port
+        env:
+          E2E_SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           if [ -n "${RUNNER_WORKSPACE:-}" ]; then
@@ -646,9 +705,10 @@ jobs:
               kill -9 "$pid" 2>/dev/null || true
             done
           fi
-          base=$(( GITHUB_RUN_ID % 10000 ))
+          band=$(( (E2E_SHARD - 1) * 3333 ))
+          base=$(( GITHUB_RUN_ID % 3333 ))
           for offset in $(seq 0 49); do
-            port=$(( 20000 + (base + offset) % 10000 ))
+            port=$(( 20000 + band + (base + offset) % 3333 ))
             if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
               continue
             fi
@@ -663,24 +723,15 @@ jobs:
         env:
           CADRE_TEST_BINARY: ${{ runner.temp }}/cadre-bin/cadre
           CADRE_E2E_WORKERS: '4'
-        run: pnpm --filter @cadre/client test:e2e
-
-      - name: Web sign-in e2e
-        if: (success() || failure()) && steps.chromium.outcome == 'success'
-        timeout-minutes: 10
-        env:
-          DATABASE_URL: ${{ env.WEB_E2E_DATABASE_URL }}
-        run: pnpm --filter @cadre/web test:e2e
+        run: pnpm --filter @cadre/client exec playwright test --shard=${{ matrix.shard }}/3
 
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report
+          name: playwright-report-shard-${{ matrix.shard }}
           path: |
             packages/client/playwright-report
             packages/client/test-results
-            packages/web/playwright-report
-            packages/web/test-results
           retention-days: 3
 
       - name: Stop scenarios server
