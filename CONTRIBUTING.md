@@ -424,11 +424,11 @@ will actually hold you to:
 Self-review comes first, followed by an independent pass. For agent review, try Gemini through
 Antigravity CLI with `gemini-4-neon-high`, then Claude, then Codex with `gpt-6.2-sol`. Skip the provider that
 implemented the change. If neither alternative can complete the review, use a fresh session of the
-implementing provider and record the fallback. When review raises a finding, triage it
+implementing provider. Use self-review if that session also fails. When review raises a finding, triage it
 explicitly — confirmed, rejected with a reason, or needs a decision — and verify it against the
 source before acting on it. Silently dropping a finding is indistinguishable from missing a bug.
 Describe the review in the PR. For agent review, include the provider, model, and invocation,
-and record why each unsuccessful route could not complete the review. The
+and record why each unavailable or unsuccessful review route could not complete the review. The
 [agent review example](./AGENTS.md#gemini-review-through-antigravity) shows how to stream a diff
 to Antigravity.
 
