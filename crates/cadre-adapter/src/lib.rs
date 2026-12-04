@@ -80,6 +80,7 @@ pub mod codex_tail;
 pub mod commands;
 pub mod contract;
 pub mod facts;
+pub mod gemini_tail;
 pub mod history;
 pub mod jsonrpc;
 pub mod media;

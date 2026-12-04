@@ -406,7 +406,7 @@ pub(crate) fn opening_preview(
 ) -> SessionRoundsResult {
     let mut result = failure(cmd, "");
     result.error = None;
-    if !matches!(vendor, Vendor::Codex | Vendor::Claude) {
+    if !matches!(vendor, Vendor::Codex | Vendor::Claude | Vendor::Gemini) {
         return result;
     }
     let mut rounds = Vec::new();
