@@ -2402,10 +2402,12 @@ mod tests {
         struct BulkCollector {
             events: Mutex<Vec<DaemonEvent>>,
             frames: Mutex<Vec<(cadre_protocol::generated::BinaryFrameHeader, Vec<u8>)>>,
+            finished: tokio::sync::Notify,
         }
         impl cadre_transport::ReplyChannel for BulkCollector {
             fn reply(&self, event: &DaemonEvent) {
                 self.events.lock().unwrap().push(event.clone());
+                self.finished.notify_one();
             }
             fn supports_binary(&self) -> bool {
                 true
@@ -2419,6 +2421,9 @@ mod tests {
                     .lock()
                     .unwrap()
                     .push((header.clone(), payload.to_vec()));
+                if header.r#final == Some(true) {
+                    self.finished.notify_one();
+                }
             }
         }
         let Some((_, roots)) = crate::plugins::test_support::fixture("host-asset-read") else {
@@ -2444,15 +2449,18 @@ mod tests {
             path: "icon.svg".to_string(),
         };
         host.handle(ClientCommand::MachinePluginsAssetReadCmd(read), &ctx);
-        for _ in 0..50 {
-            if !replies.frames.lock().unwrap().is_empty() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            replies.finished.notified(),
+        )
+        .await
+        .expect("asset read did not finish");
         let frames = replies.frames.lock().unwrap().clone();
         let [(header, payload)] = frames.as_slice() else {
-            panic!("expected one frame, got {frames:?}")
+            panic!(
+                "expected one frame, got {frames:?}; text events: {:?}",
+                replies.events.lock().unwrap()
+            )
         };
         assert_eq!(
             (

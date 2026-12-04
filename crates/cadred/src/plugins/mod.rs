@@ -3551,6 +3551,7 @@ mod tests {
     struct RelayWire {
         events: std::sync::Mutex<Vec<DaemonEvent>>,
         frames: std::sync::Mutex<Vec<(cadre_protocol::generated::BinaryFrameHeader, Vec<u8>)>>,
+        binary_finished: tokio::sync::Notify,
     }
 
     impl RelayWire {
@@ -3567,7 +3568,10 @@ mod tests {
                     }),
                     binding_id: Some("b1".to_string()),
                     local: false,
-                    reply: Arc::new(move |event| events.events.lock().unwrap().push(event)),
+                    reply: Arc::new(move |event| {
+                        events.events.lock().unwrap().push(event);
+                        events.binary_finished.notify_one();
+                    }),
                 },
                 Arc::new(
                     move |header: &cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]| {
@@ -3576,6 +3580,9 @@ mod tests {
                             .lock()
                             .unwrap()
                             .push((header.clone(), payload.to_vec()));
+                        if header.r#final == Some(true) {
+                            frames.binary_finished.notify_one();
+                        }
                     },
                 ),
             )
@@ -3596,24 +3603,16 @@ mod tests {
             self.events()
         }
 
-        /// The bulk frames once the spawned read has sent its **last** one -- `settled` for the
-        /// binary channel, waiting for `final` rather than the first frame so a multi-frame read is
-        /// whole when it is read back.
+        /// Wait for the final binary frame or a refusal on the text channel.
         async fn binary_settled(
             &self,
         ) -> Vec<(cadre_protocol::generated::BinaryFrameHeader, Vec<u8>)> {
-            for _ in 0..50 {
-                if self
-                    .frames
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|(header, _)| header.r#final == Some(true))
-                {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                self.binary_finished.notified(),
+            )
+            .await
+            .expect("relay asset read did not finish");
             self.frames.lock().unwrap().clone()
         }
     }
@@ -5736,7 +5735,12 @@ mod tests {
         )
         .await;
         let frames = wire.binary_settled().await;
-        assert_eq!(frames.len(), 1, "{frames:?}");
+        assert_eq!(
+            frames.len(),
+            1,
+            "{frames:?}; text events: {:?}",
+            wire.events()
+        );
         assert_eq!(frames[0].0.r#type, PLUGIN_ASSET_CHUNK);
         assert_eq!(frames[0].1, b"<svg/>");
         assert!(wire.events().is_empty(), "no refusal beside the frames");
