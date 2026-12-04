@@ -487,9 +487,9 @@ sets `CADRE_PLUGIN_ROOT` to its bundled resources. See the
 `ci.yml` runs on the self-hosted Linux, macOS arm64, and Windows x64 fleet. The Windows Rust job
 and the separate `installer.yml` workflow require the repository variable
 `SELF_HOSTED_WINDOWS=true` and a runner with the `[self-hosted, Windows, X64, build]` labels.
-`ci.yml` uses one concurrency group per PR and a separate group per push branch. A new run
-cancels older work in its group. Closing a PR starts a run in that PR's group whose build jobs
-are skipped.
+`ci.yml` uses one concurrency group per PR and a separate group per push branch. A running
+`main` push completes while the newest push waits in its group. New PR runs cancel older runs
+for that PR. Closing a PR starts a run in that PR's group whose build jobs are skipped.
 
 For installers already published, dispatch [Packaged Smoke](https://github.com/DASHUIBOJI/gear-cadre-releases/actions/workflows/packaged-smoke.yml)
 in the releases repository with the release tag. Its GitHub-hosted Windows x64, Linux x64, and
