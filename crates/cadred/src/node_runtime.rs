@@ -664,7 +664,7 @@ impl NodeRuntimeStore {
         let scratch = root.join(format!(
             ".unpack-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_millis()
+            cadre_daemon_support::timestamps::now_ms()
         ));
         let unpacked = tokio::task::spawn_blocking({
             let scratch = scratch.clone();
@@ -915,7 +915,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "cadre-node-runtime-{tag}-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            crate::timestamps::now_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir

@@ -1058,7 +1058,9 @@ impl Router {
                             cost: price,
                             policy: wallet["policyRevision"].as_u64().unwrap(),
                             phase: allowance::Phase::Reserved,
-                            prepared_at: chrono::Utc::now().to_rfc3339(),
+                            prepared_at: crate::timestamps::format_utc_rfc3339(
+                                time::UtcDateTime::now(),
+                            ),
                             job_id: None,
                             status: "reserved".into(),
                             asset_id: None,

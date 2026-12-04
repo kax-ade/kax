@@ -405,7 +405,7 @@ impl PluginsShared {
         let staging = Staging(plugins_dir.join(format!(
             ".staging-{}-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_millis(),
+            cadre_daemon_support::timestamps::now_ms(),
             // Two installs of *different* sources are not coalesced, and two started in the same
             // millisecond would otherwise unpack into one directory. A counter, because a clock is
             // not an identity.
@@ -565,7 +565,7 @@ impl PluginsShared {
             source: source_name(&source).to_string(),
             url: fetched_url(&source),
             sha256: sha256.clone(),
-            installed_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            installed_at: crate::timestamps::now_utc_millis(),
             platform: deps.platform.clone(),
             permissions: Some(incoming_permissions.clone()),
         };
@@ -1332,7 +1332,7 @@ fn publish(
         let aside = paths::plugins_dir(state_dir).join(format!(
             ".replaced-{}-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_millis(),
+            cadre_daemon_support::timestamps::now_ms(),
             NEXT_STAGING.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         std::fs::rename(&target, &aside).map_err(|err| {
@@ -2711,7 +2711,7 @@ pub(crate) mod tests {
         assert_eq!(record.platform, current_platform());
         assert_eq!(record.url.as_deref(), url, "the recorded URL");
         assert!(
-            chrono::DateTime::parse_from_rfc3339(&record.installed_at).is_ok(),
+            cadre_daemon_support::timestamps::parse_rfc3339(&record.installed_at).is_some(),
             "installedAt is a timestamp: {}",
             record.installed_at
         );

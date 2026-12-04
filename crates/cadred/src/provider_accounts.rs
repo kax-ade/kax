@@ -707,9 +707,9 @@ fn valid_name(name: &str) -> io::Result<()> {
     }
 }
 
-fn quota_time(value: &str) -> io::Result<chrono::DateTime<chrono::FixedOffset>> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .map_err(|_| invalid("invalid provider quota timestamp"))
+fn quota_time(value: &str) -> io::Result<(i64, u32)> {
+    cadre_daemon_support::timestamps::parse_rfc3339(value)
+        .ok_or_else(|| invalid("invalid provider quota timestamp"))
 }
 
 fn valid_quota(quota: &ProviderQuota) -> io::Result<()> {
@@ -971,7 +971,7 @@ mod tests {
             .unwrap();
         store.select(Vendor::Codex, Some(&b.id)).unwrap();
         let measurement: ProviderQuota = serde_json::from_value(serde_json::json!({
-            "measuredAt": "2026-11-06T00:05:00Z", "available": true,
+            "measuredAt": "2026-11-06T00:05:00.000000002Z", "available": true,
             "windows": [{"id": "weekly", "usedPercent": 100, "resetsAt": "2026-11-09T00:00:00Z"}]
         }))
         .unwrap();
@@ -989,7 +989,7 @@ mod tests {
             Some(a.id.as_str())
         );
         let mut older = measurement.clone();
-        older.measured_at = "2026-11-06T00:00:00Z".into();
+        older.measured_at = "2026-11-06T01:05:00.000000001+01:00".into();
         older.available = false;
         older.windows.clear();
         store.record_quota(&launch, &older).unwrap();

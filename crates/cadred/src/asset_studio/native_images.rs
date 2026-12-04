@@ -234,7 +234,7 @@ impl NativeImages {
                 id: id.clone(),
                 prompt: prompt.clone(),
                 status: "running".into(),
-                created_at: chrono::Utc::now().timestamp_millis(),
+                created_at: cadre_daemon_support::timestamps::now_ms(),
                 error: None,
                 code: None,
                 result: None,

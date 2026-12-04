@@ -623,7 +623,7 @@ async fn read_service(
 }
 
 fn now_ms() -> u64 {
-    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0)
+    u64::try_from(cadre_daemon_support::timestamps::now_ms()).unwrap_or(0)
 }
 
 fn unavailable(reason: &str) -> StudioError {

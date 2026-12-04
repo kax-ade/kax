@@ -273,9 +273,9 @@ fn evict(
 
 #[must_use]
 pub fn iso_from_ms(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .unwrap_or_else(chrono::Utc::now)
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    use cadre_daemon_support::timestamps::{format_utc_millis, from_epoch_millis};
+
+    format_utc_millis(from_epoch_millis(ms).unwrap_or_else(time::UtcDateTime::now))
 }
 
 #[cfg(test)]
@@ -310,6 +310,7 @@ mod tests {
             .issue(&caller("c1"), "/ws", &facts("v1"), 100, 0)
             .unwrap();
         assert_eq!(issued.token.len(), 32);
+        assert_eq!(issued.expires_at, "1970-01-01T00:00:01.000Z");
         assert!(
             !serde_json::to_string(&issued).unwrap().contains("/ws"),
             "no path leaks"

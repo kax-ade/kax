@@ -228,7 +228,7 @@ impl SearchService {
             locate,
             locate_cap: MAX_LOCATE_CALLS,
             manager,
-            now_ms: Arc::new(|| chrono::Utc::now().timestamp_millis()),
+            now_ms: Arc::new(cadre_daemon_support::timestamps::now_ms),
         }
     }
 
@@ -559,7 +559,7 @@ impl SearchService {
                     return;
                 }
                 scanned.insert(session_id.to_owned());
-                let Some(ts_ms) = parse_ms(&event.ts) else {
+                let Some(ts_ms) = cadre_daemon_support::timestamps::parse_ms(&event.ts) else {
                     return;
                 };
                 // The constructor rather than a struct literal, which is what made this line a merge
@@ -616,14 +616,6 @@ fn file_modified_ms(path: &Path) -> i64 {
         return 0;
     };
     i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-}
-
-/// An RFC 3339 instant in epoch ms. `None` for anything unparseable, which drops that one event
-/// rather than filing it under an invented time.
-fn parse_ms(ts: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(ts)
-        .ok()
-        .map(|dt| dt.timestamp_millis())
 }
 
 /// The command, if this is one. Named like `project_command` so `DaemonHost`'s match reads the same.

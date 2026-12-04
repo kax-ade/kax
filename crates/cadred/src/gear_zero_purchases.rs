@@ -225,7 +225,7 @@ impl Router {
         wallet::reserve(
             &self.0.client.state_dir,
             &scope,
-            &json!({"server":server,"accountId":quote.account,"assetId":quote.asset,"expectedCoinCost":cost,"preparedAt":chrono::Utc::now().to_rfc3339()}),
+            &json!({"server":server,"accountId":quote.account,"assetId":quote.asset,"expectedCoinCost":cost,"preparedAt":crate::timestamps::format_utc_rfc3339(time::UtcDateTime::now())}),
         )?;
         self.check(generation, owner, view)?;
         self.same_credential(server, credential)?;

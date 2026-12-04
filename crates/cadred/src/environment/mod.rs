@@ -1510,11 +1510,12 @@ fn write_backup(
     permissions: &std::fs::Permissions,
 ) -> Result<PathBuf, String> {
     let dir = display.parent().ok_or("the file has no folder")?;
-    let base = format!(
-        "{}{BACKUP_INFIX}{}",
-        file_name(display)?,
-        chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ")
-    );
+    let stamp = time::UtcDateTime::now()
+        .format(time::macros::format_description!(
+            "[year][month][day]T[hour][minute][second][subsecond digits:3]Z"
+        ))
+        .expect("the backup format uses only UTC date and time components");
+    let base = format!("{}{BACKUP_INFIX}{stamp}", file_name(display)?);
     for n in 0..100 {
         let name = if n == 0 {
             base.clone()
@@ -1552,7 +1553,7 @@ fn replace_if_unchanged(
         ".{}.cadre-tmp-{}-{}",
         file_name(real)?,
         std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        crate::timestamps::now_nanos()
     ));
     if let Err(err) = write_private(&tmp, bytes, permissions) {
         return Err(format!("{} could not be written: {err}", real.display()));
