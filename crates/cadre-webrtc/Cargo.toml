@@ -10,26 +10,8 @@
 # |                   | no such object in a Rust process, and a Rust "port" of it would be a
 # |                   | second daemon peer wearing the browser's name. It stays TypeScript. |
 #
-# ## The webrtc-rs version, and why not the newest
-#
-# `webrtc = "0.17"`. The choices on crates.io at the time of writing (index read 2026-08-15) are
-# three distinct things, not three points on one line:
-#
-# - `0.8.0` — what `cargo info webrtc` prints as "version". Misleading: it is neither the newest
-#   stable nor what `cargo add` resolves to.
-# - `0.11.0` — what the P2P spike validated (`2026-06-10-p2p-spike-findings.md` Track B: "the
-#   plan's skeleton compiled verbatim").
-# - `0.17.2` — the newest release of that **same architecture**: tokio, `APIBuilder`, callback
-#   registration via `on_data_channel`/`on_message`. 0.11 → 0.17 is dependency-version churn
-#   across the `ice`/`dtls`/`sctp`/`turn` sub-crates, not a redesign.
-# - `0.20.x` / `0.21.0-alpha.1` — a **rewrite**. Its dependency list is `rtc`, `smol`,
-#   `quinn-udp`, `async-broadcast` — a sans-IO core with a smol runtime, 24 direct dependencies
-#   where 0.17 has 35 and none of them shared. Adopting it would throw away the one thing the
-#   spike bought (a validated API surface) and put a second async runtime in a tokio daemon.
-#
-# So: newest of the validated lineage. The spike's "zero API drift" finding is inherited for the
-# *shape* of the API, and it is re-checked here rather than assumed — see the port report for what
-# actually differed.
+# The async 0.21 adapter runs on Tokio and uses ring for DTLS. This removes the
+# old DTLS stack's dependency on Dalek 4 (RUSTSEC-2026-0620).
 #
 # ## What is deliberately NOT a dependency
 #
@@ -65,7 +47,9 @@ bytes = "1"
 # Pinned here rather than in `[workspace.dependencies]`: no other crate in this workspace speaks
 # WebRTC, and a central pin would advertise a shared dependency that does not exist. Same
 # reasoning `cadre-transport` applied to `tokio-tungstenite`.
-webrtc = "0.17"
+webrtc = "0.21.2"
+# The async wrapper does not re-export the SCTP limit enum from its settings.
+rtc = { version = "0.21.2", default-features = false }
 async-trait = { workspace = true }
 
 [dev-dependencies]
