@@ -162,7 +162,7 @@ rustix = { version = "1.1.4", features = ["process", "fs", "time"] }
 caseless = "0.2.2"
 exacl = "0.13"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-read-fonts = "0.46"
+read-fonts = "0.47"
 regex = "1"
 security-framework = "3"
 skera = "0.9"

@@ -905,7 +905,7 @@ dependencies = [
  "png",
  "qrcode",
  "rcgen 0.13.2",
- "read-fonts",
+ "read-fonts 0.47.0",
  "regex",
  "rustix",
  "rustls-pki-types",
@@ -2966,6 +2966,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "read-fonts"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a39d2f8f681030a7bcbbcf3e8568775ac2393afd51401a2e2133ee89e3953897"
+dependencies = [
+ "bytemuck",
+ "foldhash",
+ "font-types",
+ "once_cell",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3765,7 +3779,7 @@ checksum = "1304685b8b275337200c0c138d8ca1b0b19be6185e4eb4013aebc9a1c270d761"
 dependencies = [
  "foldhash",
  "hashbrown 0.17.1",
- "read-fonts",
+ "read-fonts 0.46.0",
  "skrifa",
  "thiserror 2.0.21",
  "write-fonts",
@@ -3779,7 +3793,7 @@ checksum = "a7459fb60888ad9a5f367dd293fa2fb9df142cb451aa6bfd6cd66a7d6a9b739d"
 dependencies = [
  "bytemuck",
  "once_cell",
- "read-fonts",
+ "read-fonts 0.46.0",
  "smallvec",
  "yoke",
 ]
@@ -4609,7 +4623,7 @@ checksum = "3e91ad74b39f48f456560ed1ccc75959efa19bf6f0817d1560751bb49db84f6c"
 dependencies = [
  "font-types",
  "log",
- "read-fonts",
+ "read-fonts 0.46.0",
 ]
 
 [[package]]
