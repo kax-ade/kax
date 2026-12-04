@@ -19,9 +19,9 @@ async function openMenu(page: import("@playwright/test").Page): Promise<void> {
   await expect(page.getByRole("menuitem", { name: "workspace settings" })).toBeVisible();
 }
 
-/** The page as the shell frames it: an overlay on the editor area, not a dialog over the window. */
+/** Workspace settings opens as a modal dialog. */
 const settingsPage = (page: import("@playwright/test").Page) =>
-  page.getByRole("region", { name: "Workspace settings" });
+  page.getByRole("dialog", { name: "Workspace settings" });
 
 /**
  * The header is deleted, not hidden.
@@ -98,7 +98,7 @@ test("workspace settings has a rail of its sections, ending in Members", async (
 
   const settings = settingsPage(page);
   const rail = settings.getByRole("navigation", { name: "workspace settings sections" });
-  await expect(rail.getByRole("button")).toHaveText(["General", "Invite", "Connection", "Machines", "Members"]);
+  await expect(rail.getByRole("button")).toHaveText(["Chat list", "Connection", "General", "Invite", "Machines", "Members"]);
   // Lands on the first, and shows only that one: the rail is what chooses.
   await expect(rail.getByRole("button", { name: "General" })).toHaveAttribute("aria-current", "page");
   await expect(settings.locator("[data-workspace-section]")).toHaveCount(1);

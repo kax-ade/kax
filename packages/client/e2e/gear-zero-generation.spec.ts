@@ -1,6 +1,6 @@
 import {test,expect} from "./_fixtures.js";
 import type {Page} from "@playwright/test";
-import {gotoScenario} from "./_ready.js";
+import {gotoScenario,waitForScenarioReady} from "./_ready.js";
 test.setTimeout(90_000);
 async function setup(page:Page,theme="light"){
  await gotoScenario(page,`buddy-gear-zero-generation-${theme}`);
@@ -44,7 +44,7 @@ test("decline leaves zero allowance and interrupted submission remains held",asy
  await expect(view.locator(".generation-panel")).toContainText("0 coins remaining");
  expect(await page.evaluate(()=>window.__gearZeroAssetsFixture!.generationPosts??0)).toBe(0);
  // The host deliberately cools down denied gesture prompts; a new navigation is a new test document.
- await page.reload();await expect(view.locator(".generation-panel summary")).toContainText("0 coins remaining");await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());await page.getByRole("button",{name:/^Maximize (Top|Right) Pane/}).click();await view.locator(".generation-panel summary").click();
+ await page.reload();await waitForScenarioReady(page);await expect(view.locator(".generation-panel summary")).toContainText("0 coins remaining");await page.evaluate(()=>window.__cadreWorkbench!.buddySettled());await page.getByRole("button",{name:/^Maximize (Top|Right) Pane/}).click();await view.locator(".generation-panel summary").click();
  await view.getByRole("button",{name:"Review +50 coins",exact:true}).click();await page.getByRole("dialog").getByRole("button",{name:"Set allowance",exact:true}).click();
  await page.evaluate(()=>{window.__gearZeroAssetsFixture!.generationUncertain=true;});await view.getByLabel("Image generation prompt").fill("sprite");await view.getByRole("button",{name:"Generate image · 10 coins",exact:true}).click();
  await expect(view.getByRole("alert")).toContainText("Reservation retained");await expect(view.locator(".generation-panel")).toContainText("Spent 0 · Held 10 · Remaining 40");

@@ -61,22 +61,23 @@ test("fresh launch owns the whole app, defers, and reopens from one General sett
   await expect(shell).toBeVisible();
   await page.getByRole("button", { name: "Set up later", exact: true }).click();
   await expect(shell).toHaveCount(0);
-  // App settings from the rail's gear (the home page's link is Machine settings now, owner
-  // 2026-10-20). It opens on Daemon, which is where the setup button lives with This machine's own
-  // sections gone to the Machine settings dialog.
-  await page.getByRole("button", { name: "open settings", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Daemon", exact: true })).toHaveAttribute("aria-current", "page");
-  await expect(page.getByRole("button", { name: "Quick setups", exact: true })).toHaveCount(0);
-  await expect(page.locator('[data-quick-setup-target]')).toHaveCount(1);
-  await expect(page.locator('#machine-folders-heading')).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Browse…", exact: true })).toHaveCount(0);
-  const setupButton = page.locator('[data-quick-setup-target="full"]');
+  // Daemon and the setup button live in Machine settings › Daemon now.
+  await page.getByTestId("home-machine-settings").click();
+  const machine = page.locator("[data-cadre-machine-settings]");
+  await expect(machine).toBeVisible();
+  await machine.getByRole("button", { name: "Daemon", exact: true }).click();
+  await expect(machine.getByRole("button", { name: "Daemon", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(machine.getByRole("button", { name: "Quick setups", exact: true })).toHaveCount(0);
+  await expect(machine.locator('[data-quick-setup-target]')).toHaveCount(1);
+  await expect(machine.locator('#machine-folders-heading')).toHaveCount(0);
+  await expect(machine.getByRole("button", { name: "Browse…", exact: true })).toHaveCount(0);
+  const setupButton = machine.locator('[data-quick-setup-target="full"]');
   await setupButton.scrollIntoViewIfNeeded();
   const setupBox = await setupButton.boundingBox();
-  const contentBox = await page.locator('.settings-content').boundingBox();
+  const contentBox = await machine.locator('.settings-content').boundingBox();
   expect(setupBox?.x).toBe((contentBox?.x ?? 0) + 16);
   expect(setupBox?.height).toBe(36);
-  await page.locator('[data-quick-setup-target="full"]').click();
+  await setupButton.click();
   await expect(shell).toBeVisible();
   await page.getByRole("button", { name: "Import sessions", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Import sessions", exact: true })).toBeVisible();
@@ -85,7 +86,7 @@ test("fresh launch owns the whole app, defers, and reopens from one General sett
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Import sessions", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Set up later", exact: true }).click();
-  await expect(page.locator('[data-quick-setup-target="full"]')).toBeFocused();
+  await expect(machine.locator('[data-quick-setup-target="full"]')).toBeFocused();
   await page.screenshot({ path: "screenshots/quick-setup-general-entry.png", animations: "disabled" });
 });
 
@@ -147,20 +148,19 @@ test("setup and Settings render the same daemon, runtime and agent configuration
   await page.getByRole("radio", { name: /^Claude\b/ }).click();
   const provider = page.getByTestId("provider-settings");
   await expect(provider.getByRole("heading", { name: "Executable / CLI", exact: true })).toBeVisible();
+  await expect(provider.getByText("no token · no models listed", { exact: true })).toBeVisible();
   const providerText = await provider.innerText();
 
   await page.getByRole("button", { name: "Set up later", exact: true }).click();
-  await page.getByRole("button", { name: "open settings", exact: true }).click();
-  await page.getByRole("button", { name: "Daemon", exact: true }).click();
-  await expect(daemon).toHaveText(engineText, { useInnerText: true });
-  // This machine's own sections are the Machine settings dialog's; the door replaces App settings.
-  await page.getByRole("button", { name: "Machine settings…", exact: true }).click();
+  await page.getByTestId("home-machine-settings").click();
   const machine = page.locator("[data-cadre-machine-settings]");
   await expect(machine).toBeVisible();
-  await expect(page.getByRole("dialog", { name: "Settings", exact: true })).toHaveCount(0);
+  await machine.getByRole("button", { name: "Daemon", exact: true }).click();
+  await expect(daemon).toHaveText(engineText, { useInnerText: true });
   await machine.getByRole("button", { name: "Node runtime", exact: true }).click();
   await expect(runtime).toHaveText(runtimeText, { useInnerText: true });
-  await machine.getByRole("button", { name: "Claude", exact: true }).click();
+  await machine.getByRole("button", { name: "Providers", exact: true }).click();
+  await machine.getByRole("navigation", { name: "Providers" }).getByRole("button", { name: "Claude", exact: true }).click();
   await expect(provider).toHaveText(providerText, { useInnerText: true });
   await page.keyboard.press("Escape");
   await expect(machine).toHaveCount(0);
@@ -171,7 +171,6 @@ test("setup and Settings render the same daemon, runtime and agent configuration
   await expect(appearance.getByRole("group", { name: "Mode", exact: true }).getByRole("button")).toHaveText(["System", "light", "dark"]);
   await expect(appearance.getByRole("combobox", { name: "display font", exact: true })).toBeVisible();
   await expect(appearance.getByRole("combobox", { name: "transcript detail level", exact: true })).toBeVisible();
-  await expect(appearance.getByRole("switch")).toBeVisible();
   await expect(appearance.getByRole("button", { name: /export theme/i })).toBeVisible();
 });
 

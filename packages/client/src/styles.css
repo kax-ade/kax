@@ -50,7 +50,10 @@
   }
   [data-summary-layout="grouped"] {
     --summary-card-reserve: 19.5rem;
-    --summary-card-right: max(1rem, calc((100% - var(--chat-measure) - 19.5rem) / 2));
+    --summary-card-right: max(1rem, calc((100% - var(--chat-measure) - var(--chat-column-rail, 0px) - 19.5rem) / 2));
+  }
+  [data-summary-layout="grouped"]:has([data-round-nav-inline]) {
+    --chat-column-rail: 1.75rem;
   }
   .chat-column {
     --chat-column-margin: max(1rem, calc((100% - var(--chat-measure) - var(--chat-column-rail, 0px) - var(--summary-card-reserve, 0px)) / 2));

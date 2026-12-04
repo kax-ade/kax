@@ -75,8 +75,13 @@ test("setup returns the macOS controls to the title bar when the chat list is hi
   await page.getByRole("button", { name: "Set up later", exact: true }).click();
   await page.locator("[data-session-sidebar-toggle=titlebar]").click();
   await expect(page.locator("[data-window-title-bar] [data-traffic-lights]")).toHaveCount(1);
-  await page.getByRole("button", { name: "open settings", exact: true }).click();
-  await page.locator('[data-quick-setup-target="full"]').click();
+  await page.getByTestId("home-machine-settings").click();
+  const machine = page.locator("[data-cadre-machine-settings]");
+  await expect(machine).toBeVisible();
+  await machine.getByRole("button", { name: "Daemon", exact: true }).click();
+  const setupButton = machine.locator('[data-quick-setup-target="full"]');
+  await expect(setupButton).toBeVisible();
+  await setupButton.click();
   await expect(page.locator(".quick-setup-shell [data-traffic-lights]")).toHaveCount(1);
   await expect(page.locator("[data-window-title-bar] [data-traffic-lights]")).toHaveCount(0);
   await page.getByRole("button", { name: "Set up later", exact: true }).click();

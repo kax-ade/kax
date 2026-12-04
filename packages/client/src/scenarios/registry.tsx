@@ -1032,13 +1032,48 @@ function answerProjectAdd(mock: MockSessionTransport, store: StoreApi<SessionSta
  * waiting for one. Wrapped over whatever `send` already is, like the answerers around it.
  */
 function answerProvidersRead(mock: MockSessionTransport, providers: readonly MachineProvider[]): void {
+  let current = [...providers];
   const send = mock.send.bind(mock);
   (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
     send(command as never);
-    if (command.type !== "machine.providers.read" && command.type !== "machine.providers.probe") return;
+    if (
+      command.type !== "machine.providers.read"
+      && command.type !== "machine.providers.probe"
+      && command.type !== "machine.providers.write"
+    ) return;
+    if (command.type === "machine.providers.write" && typeof command.vendor === "string") {
+      const nextProfiles = Array.isArray(command.profiles)
+        ? (command.profiles as Array<Record<string, unknown>>).map((profile) => ({
+            id: String(profile.id ?? ""),
+            name: String(profile.name ?? ""),
+            baseUrl: typeof profile.baseUrl === "string" ? profile.baseUrl : "",
+            hasToken: typeof profile.token === "string" ? profile.token.length > 0 : Boolean(profile.hasToken),
+            models: Array.isArray(profile.models) ? [...(profile.models as string[])] : [],
+          }))
+        : [];
+      const vendor = command.vendor as MachineProvider["vendor"];
+      const existing = current.find((entry) => entry.vendor === vendor);
+      const updated: MachineProvider = existing !== undefined
+        ? {
+            ...existing,
+            mode: (command.mode as MachineProvider["mode"]) ?? existing.mode,
+            activeProfileId: typeof command.activeProfileId === "string" ? command.activeProfileId : existing.activeProfileId,
+            profiles: nextProfiles,
+          }
+        : {
+            vendor,
+            mode: (command.mode as MachineProvider["mode"]) ?? "cli",
+            ...(typeof command.activeProfileId === "string" ? { activeProfileId: command.activeProfileId } : {}),
+            profiles: nextProfiles,
+          };
+      current = existing !== undefined
+        ? current.map((entry) => (entry.vendor === vendor ? updated : entry))
+        : [...current, updated];
+    }
     const { requestId } = command;
+    const snapshot = [...current];
     queueMicrotask(() => {
-      mock.emit({ type: "machine.providers.result", requestId, providers: [...providers], models: [] } as never);
+      mock.emit({ type: "machine.providers.result", requestId, providers: snapshot, models: [] } as never);
     });
   };
 }
@@ -1712,11 +1747,17 @@ function registryCatalogScenarios(): Scenario[] {
     // Reset on render, so a reload starts from nothing rather than from the previous page's sends.
     window.__cadrePluginInstalls = [];
     const client = createRegistryClient(SCENARIO_REGISTRY_URL, { fetch: options.fetchImpl });
+    let current = options.plugins;
     return renderComponent(
       store,
       {
         ...controller,
-        readMachinePlugins: async () => ({ plugins: options.plugins, broken: [], unreadable: [], installing: [] }),
+        readMachinePlugins: async () => ({ plugins: current, broken: [], unreadable: [], installing: [] }),
+        setMachinePluginEnabled: async (_machineId, pluginId, enabled) => {
+          current = current.map((plugin) => (plugin.manifest.id === pluginId ? { ...plugin, enabled } : plugin));
+          store.getState().setMachinePlugins("machine-studio", current);
+          return { plugins: current, broken: [], unreadable: [], installing: [] };
+        },
         /*
           Recorded, and answered with a roster that now contains the package -- which is what lets a
           spec assert the *outcome* of a Get rather than the call. The `installed` field is the
@@ -1725,7 +1766,7 @@ function registryCatalogScenarios(): Scenario[] {
         */
         installMachinePlugin: async (_machineId, source) => {
           (window.__cadrePluginInstalls ??= []).push(JSON.stringify(source));
-          if (source.kind !== "registry") return { plugins: options.plugins, broken: [], unreadable: [], installing: [] };
+          if (source.kind !== "registry") return { plugins: current, broken: [], unreadable: [], installing: [] };
           const landed = BUNDLED_PLUGIN_ROSTER.find((plugin) => plugin.manifest.id === "cadre.ui-studio")!;
           const arrived: MachinePluginStateMsg = {
             ...landed,
@@ -1738,9 +1779,9 @@ function registryCatalogScenarios(): Scenario[] {
             enabled: true,
             installed: { version: source.version, source: "registry", url: source.registry, installedAt: "2026-09-09T10:00:00Z", platform: "any" },
           };
-          const plugins = [...options.plugins.filter((plugin) => plugin.manifest.id !== source.pluginId), arrived];
-          store.getState().setMachinePlugins("machine-studio", plugins);
-          return { plugins, broken: [], unreadable: [], installing: [], installed: { pluginId: source.pluginId, version: source.version } };
+          current = [...current.filter((plugin) => plugin.manifest.id !== source.pluginId), arrived];
+          store.getState().setMachinePlugins("machine-studio", current);
+          return { plugins: current, broken: [], unreadable: [], installing: [], installed: { pluginId: source.pluginId, version: source.version } };
         },
       },
       <>
@@ -15482,7 +15523,32 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext();
       activateServer(store);
       seedMachines(store, [MACHINES[0], MACHINES[1]]);
-      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      store.getState().setOrgTree({
+        workspaces: [{
+          workspaceId: "workspace-core",
+          name: "Core",
+          role: "owner",
+          createdAt: "2026-06-25T00:00:00.000Z",
+          projects: [{
+            projectId: "org-project-cadre",
+            workspaceId: "workspace-core",
+            name: "cadre",
+            createdAt: "2026-06-25T00:00:00.000Z",
+            checkouts: [
+              { checkoutId: "co-studio", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre", daemonProjectId: SIDEBAR_PROJECT.projectId, createdAt: "2026-06-25T00:00:00.000Z" },
+              { checkoutId: "co-laptop", projectId: "org-project-cadre", machineId: "machine-laptop", path: "C:/work/cadre", daemonProjectId: "project-cadre-laptop", createdAt: "2026-06-25T00:00:00.000Z" },
+            ],
+          }],
+        }],
+      }, RELAY_USER.serverId);
+      store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
+      store.getState().applyEvent({
+        type: "project.list.result",
+        projects: [
+          SIDEBAR_PROJECT,
+          { ...SIDEBAR_PROJECT, projectId: "project-cadre-laptop", machineId: "machine-laptop" },
+        ],
+      });
       seedSession(store, claudeSession("session-here", "C:/work/cadre", {
         machineId: "machine-studio", name: "Wire the offline bar",
       }));
@@ -18830,7 +18896,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        <MachineSettingsPage route={{ ...machineSettingsRoute("daemon"), machineId: "local", machineName: "This machine" }} />,
         scenarioDaemon(daemonRunning("foreground", false)),
       );
     },
@@ -18881,7 +18947,7 @@ export const SCENARIOS: Scenario[] = [
           {renderComponent(
             store,
             controller,
-            <SettingsModal open initialSection="connection" onClose={() => {}} />,
+            <MachineSettingsPage route={{ ...machineSettingsRoute("daemon"), machineId: "local", machineName: "This machine" }} />,
             daemon,
           )}
         </AutoClickByLabel>
@@ -18902,7 +18968,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        <MachineSettingsPage route={{ ...machineSettingsRoute("daemon"), machineId: "local", machineName: "This machine" }} />,
         scenarioDaemon(daemonRunning("app", true)),
       );
     },
@@ -18924,7 +18990,7 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <AutoClickByLabel label="mirror sessions started outside CADRE">
-          <SettingsModal open initialSection="connection" onClose={() => {}} />
+          <MachineSettingsPage route={{ ...machineSettingsRoute("daemon"), machineId: "local", machineName: "This machine" }} />
         </AutoClickByLabel>,
         scenarioDaemon(daemonRunning("app", true)),
       );
@@ -18940,7 +19006,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        <MachineSettingsPage route={{ ...machineSettingsRoute("daemon"), machineId: "local", machineName: "This machine" }} />,
         scenarioDaemon(daemonRunning("app", true, "0.0.9")),
       );
     },
@@ -19023,7 +19089,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
-        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        <MachineSettingsPage route={{ ...machineSettingsRoute("daemon"), machineId: "local", machineName: "This machine" }} />,
         scenarioDaemon(daemonBuiltAt(daemonRunning("app", true), STALE_ENGINE_BUILD)),
       );
     },
@@ -20449,7 +20515,26 @@ export const SCENARIOS: Scenario[] = [
         noSession: true,
         openFile: true,
         orgTree: {
-          workspaces: [{ workspaceId: "workspace-core", name: "Core", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
+          workspaces: [{
+            workspaceId: "workspace-core",
+            name: "Core",
+            role: "owner",
+            createdAt: "2026-06-25T00:00:00.000Z",
+            projects: [{
+              projectId: "org-project-cadre",
+              workspaceId: "workspace-core",
+              name: WORKBENCH_PROJECT.name,
+              createdAt: "2026-06-25T00:00:00.000Z",
+              checkouts: [{
+                checkoutId: "checkout-cadre",
+                projectId: "org-project-cadre",
+                machineId: WORKBENCH_PROJECT.machineId,
+                path: WORKBENCH_PROJECT.path,
+                daemonProjectId: WORKBENCH_PROJECT.projectId,
+                createdAt: "2026-06-25T00:00:00.000Z",
+              }],
+            }],
+          }],
         },
       });
     },
@@ -20581,14 +20666,7 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         scenarioController,
-        /*
-          The Machine settings dialog beside it, closed: the rail's "Machine settings…" door opens
-          that dialog (owner, 2026-10-20), and without it here the door would open nothing.
-        */
-        <>
-          <SettingsModal open initialSection="connection" onClose={() => {}} />
-          <MachineSettingsDialog />
-        </>,
+        <MachineSettingsPage route={{ ...machineSettingsRoute("daemon"), machineId: "local", machineName: "This machine" }} />,
         scenarioDaemon(daemonRunning("app", true)),
       );
     },

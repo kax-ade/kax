@@ -22,10 +22,16 @@ const anyDialog = (page: Page): Locator => page.locator("[data-cadre-workspace-d
 /** `exact`, because the workspace *rail* beside it is `aria-label="workspaces"` and would match. */
 const nav = (page: Page): Locator => page.getByRole("navigation", { name: "workspace", exact: true });
 
-/** Presses a nav row (or the Search icon) and waits for the dialog it names. */
+/** Presses a dialog trigger (Search icon or Switch machine → Plugin Store) and waits for the dialog. */
 async function openDialog(page: Page, label: string, id: string): Promise<void> {
-  const trigger = label === "Search" ? page.locator("[data-sidebar-search]") : nav(page).getByRole("button", { name: label });
-  await trigger.click();
+  if (label === "Search") {
+    await page.locator("[data-sidebar-search]").click();
+  } else if (label === "Plugin Store") {
+    await page.getByLabel("Switch machine").click();
+    await page.getByRole("menuitem", { name: "Plugin Store" }).click();
+  } else {
+    await nav(page).getByRole("button", { name: label }).click();
+  }
   await expect(anyDialog(page)).toHaveAttribute("data-cadre-workspace-dialog", id);
 }
 
@@ -67,21 +73,20 @@ test("Archived replaces the current main page and leaves the sidebar usable", as
 
 test("a dialog over a page closes back to that page", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
-  await page.getByLabel("Switch machine").click();
-  await page.getByRole("menuitem", { name: /workspace settings/i }).click();
-  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "settings");
+  await nav(page).getByRole("button", { name: "Archived", exact: true }).click();
+  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "archived");
 
   await openDialog(page, "Search", "search");
   await page.getByTestId("workspace-dialog-close").click();
   await expect(anyDialog(page)).toHaveCount(0);
-  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "settings");
+  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "archived");
 
   // Escape too: one press closes the dialog, not the page under it as well (the page host listens
   // for Escape on the window).
   await openDialog(page, "Search", "search");
   await page.keyboard.press("Escape");
   await expect(anyDialog(page)).toHaveCount(0);
-  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "settings");
+  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "archived");
 });
 
 /**
@@ -104,16 +109,18 @@ test("the Machine settings row opens the selected machine's dialog", async ({ pa
  * settings. What this pins is that the door still works and lands on the whole page - Members and
  * Connection one rail click away - and that the Machine settings row does not claim it.
  */
-test("the switcher's menu opens workspace settings, Members and Connection a rail click away", async ({ page }) => {
+test("the switcher's menu opens workspace settings, Chat list and Connection a rail click away", async ({ page }) => {
   await gotoScenario(page, "buddy-session-only");
   await page.getByLabel("Switch machine").click();
   await page.getByRole("menuitem", { name: /workspace settings/i }).click();
-  await expect(anyPage(page)).toHaveAttribute("data-cadre-workspace-page", "settings");
-  await expect(nav(page).getByRole("button", { name: "Machine settings" })).not.toHaveAttribute("aria-current", "page");
+  await expect(anyDialog(page)).toHaveAttribute("data-cadre-workspace-dialog", "settings");
 
   const rail = page.getByRole("navigation", { name: "workspace settings sections" });
-  await rail.getByRole("button", { name: "Members" }).click();
-  await expect(anyPage(page).locator("[data-workspace-section='members']")).toBeVisible();
+  await expect(rail.getByRole("button", { name: "Chat list", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(anyDialog(page).locator("[data-workspace-section='view']")).toBeVisible();
   await rail.getByRole("button", { name: "Connection", exact: true }).click();
-  await expect(anyPage(page).locator("[data-workspace-section='connection']")).toBeVisible();
+  await expect(anyDialog(page).locator("[data-workspace-section='connection']")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(anyDialog(page)).toHaveCount(0);
+  await expect(nav(page).getByRole("button", { name: "Machine settings" })).not.toHaveAttribute("aria-current", "page");
 });

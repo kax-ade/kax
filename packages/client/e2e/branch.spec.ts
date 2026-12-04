@@ -53,10 +53,8 @@ test("the answer's Branch button sends a branch at that message, on the source's
 test("a prompt's Branch button pre-fills the prompt, to edit and resend", async ({ page }) => {
   await gotoScenario(page, "branch-message-actions");
   const prompt = page.locator("[data-message-actions='user']").first();
-  // The `hover()` that stood here is gone, but this click is **not** the guard against the row
-  // returning to a hover gate: `click()` puts the pointer on the button, which lifts such a gate
-  // anyway, and `opacity-0` does not stop a hit test. The guard is `message-actions.spec.ts`'s
-  // pre-hover assertion on the row's opacity and hit-testing, which no click can satisfy for it.
+  // User prompt actions use `pointer-events: none` until the prompt is hovered on fine pointers.
+  await page.locator("[data-turn='user']").first().hover();
   await prompt.getByTestId("message-branch").click();
   const dialog = page.getByTestId("branch-dialog");
   await expect(dialog).toContainText("before this prompt");
