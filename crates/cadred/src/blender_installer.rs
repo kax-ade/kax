@@ -51,10 +51,19 @@ pub struct Toolchains {
     #[cfg(test)]
     download_url: Mutex<Option<String>>,
 }
+// Release the owned flock explicitly before closing its last parent handle. A concurrent
+// fork can briefly inherit the open-file description even when the descriptor is CLOEXEC,
+// keeping the kernel flock held until execve() if drop only closes the fd.
+struct InstallLock(File);
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
 pub struct Install {
     directory: PathBuf,
     stage: Option<tempfile::TempDir>,
-    _lock: File,
+    _lock: InstallLock,
     id: String,
     expected_revision: String,
     #[cfg(target_os = "macos")]
@@ -275,7 +284,7 @@ impl Toolchains {
     }
 }
 
-fn lock(directory: &Path) -> StudioResult<File> {
+fn lock(directory: &Path) -> StudioResult<InstallLock> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
@@ -291,7 +300,7 @@ fn lock(directory: &Path) -> StudioResult<File> {
     }
     file.try_lock()
         .map_err(|_| error("Another process is installing Blender. Wait for it to finish."))?;
-    Ok(file)
+    Ok(InstallLock(file))
 }
 fn lock_busy(directory: &Path) -> StudioResult<bool> {
     let path = directory.join("install.lock");
@@ -311,7 +320,13 @@ fn lock_busy(directory: &Path) -> StudioResult<bool> {
         options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
     }
     let file = options.open(path).map_err(io)?;
-    Ok(file.try_lock().is_err())
+    match file.try_lock() {
+        Ok(()) => {
+            let _ = file.unlock();
+            Ok(false)
+        }
+        Err(_) => Ok(true),
+    }
 }
 
 impl Install {
