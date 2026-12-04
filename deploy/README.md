@@ -603,15 +603,15 @@ nothing.
 
 What is verified, and what is not:
 
-- [x] `deploy/turn-tls.test.sh` (every pull request, no Docker): coturn is started with
-      caddy's certificate, a renewed certificate is installed and signalled with SIGUSR2
+- [x] `deploy/turn-tls.test.sh` (run locally via `pnpm test:deploy`, no Docker): coturn
+      starts with caddy's certificate, a renewed certificate is installed and signalled with SIGUSR2
       without a restart, a missing one fails with the name it waited for, and a stop reaches
       coturn.
-- [x] `deploy-drill.yml`'s last step: through the edge's :443, SNI `drill.localhost` reaches
-      caddy (through the PROXY protocol wrapper) and answers, and SNI `turn.drill.localhost`
-      completes a TLS handshake that verifies against caddy's root for that name without
-      reaching caddy - which only coturn, holding the installed certificate, can do. Green in
-      run [36069302844](https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36069302844),
+- [x] The retired `deploy-drill.yml` checked both routes through the edge's :443. SNI
+      `drill.localhost` reached caddy through the PROXY protocol wrapper and got an
+      answer. SNI `turn.drill.localhost` completed a TLS handshake with coturn that
+      verified against caddy's root for that name. Green in run
+      [36069302844](https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36069302844),
       2026-09-24.
 - [ ] A TURN allocation over TLS from a network that really blocks UDP. Nothing here has
       one; the drill proves the path, not a corporate firewall.
@@ -931,9 +931,10 @@ every archive upload is the failure this is built to prevent:
 | `CADRE_S3=true`, `COMPOSE_PROFILES` without `s3` | `service "cadre-relay" depends on undefined service "garage-init"` |
 | `CADRE_S3=false` with `S3_*` set | not caught by compose, since that is also what an external store looks like; `backup.sh` refuses it (below) |
 
-`deploy/archive-guard.test.sh` pins each row, and `deploy-drill.yml` runs it.
-`services-image.yml` starts Garage from the pinned image, runs `garage-init.sh` twice (the
-second run must change nothing) and boots the registry against it.
+Run `bash deploy/archive-guard.test.sh` from the repository root to check the Compose
+configuration. It needs the Compose CLI and can run without a Docker daemon.
+Before it was retired, `services-image.yml` started Garage from the pinned image, checked
+that a second run of `garage-init.sh` was idempotent and booted the registry against it.
 
 #### Archive retention (`archiveRetentionDays`)
 
@@ -1364,13 +1365,10 @@ dir="$(./backup-fetch.sh)"                      # newest, into backups/fetched/;
 `backup-fetch.sh` unpacks into `$CADRE_BACKUP_DIR/fetched/` (or `-o DIR`) rather than beside
 the local backups, where the newest stamp usually already exists as the local copy.
 
-**Verifying that this works** is `deploy-drill.yml` (see [Re-running the
-drill](#re-running-the-drill)): it runs `backup-offsite.sh` against an S3 store, fetches the
-backup back with `backup-fetch.sh`, and every restore it asserts on is of the copy that came
-back - so a green drill is a green round trip through exactly these two scripts. It runs
-weekly on its own and on demand. It proves the scripts, not your bucket: once the timer is
-on, do one restore from your real store onto a scratch host (the three commands above), and
-repeat it whenever the backup configuration changes.
+The retired `deploy-drill.yml` verified the S3 round trip by uploading with
+`backup-offsite.sh`, fetching with `backup-fetch.sh` and restoring the fetched copy.
+Once the timer is on, verify your own backup store by restoring from it onto a scratch host
+with the three commands above. Repeat the check whenever the backup configuration changes.
 
 **Recovery objectives for the hosted alpha**, as this stack delivers them - state them to
 testers rather than let them assume better:
@@ -1519,17 +1517,19 @@ Two things it cannot check for you:
 
 ### The drill: what was actually exercised
 
-> **Re-run status: run against the Go stack on 2026-09-24, with archive storage off.**
-> `deploy-drill.yml` passed twice on two machines: run [36047613222] on `hnd-runner-01` (86
-> seconds, Docker 29.1.3, Compose v5.5.1), and run [36053610948] on `fuji-runner-01` (2m27s),
-> the second with the plugin-version and second-restore assertions added after the first. It covers the writer shutdown, the dump, the restore, the point-in-time
-> assertion and the checksum refusal. It did **not** cover the object store, because the
+> **Historical runs against the Go stack on 2026-09-24, with archive storage off.**
+> The retired `deploy-drill.yml` passed on two machines. Run [36047613222] on
+> `hnd-runner-01` took 86 seconds with Docker 29.1.3 and Compose v5.5.1. Run [36053610948]
+> on `fuji-runner-01` took 2m27s and added the plugin-version and second-restore assertions.
+> The runs covered writer shutdown, the dump, the restore, the point-in-time assertion
+> and checksum refusal. Archive storage was off because the
 > object-store image the compose file then pinned could no longer be pulled - see
 > [issue #782](https://github.com/DASHUIBOJI/gear-cadre/issues/782). No drill has covered an
 > object store since **2026-08-14**, which ran the TypeScript relay image this stack no longer
-> builds and the store #997 replaced. **Garage (#997) has not been through the drill yet**: its backup and restore paths are
-> covered by `backup.test.sh` and `restore.test.sh` (stubbed Docker), and `services-image.yml`
-> boots and provisions it for real, but no drill run has tarred and restored its volumes.
+> builds and the store #997 replaced. `backup.test.sh` and `restore.test.sh` cover
+> Garage's backup and restore paths with stubbed Docker. The retired
+> `services-image.yml` booted and provisioned Garage. A backup and restore of its volumes
+> still needs an end-to-end run.
 
 [36047613222]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36047613222
 [36053610948]: https://github.com/DASHUIBOJI/gear-cadre/actions/runs/36053610948
@@ -1569,12 +1569,12 @@ What the two 2026-09-24 runs proved, from their logs:
   merely appearing to.
 - **Checksum refusal.** One byte appended to `postgres.dump` produced
   `restore: postgres.dump checksum mismatch (manifest 90d550a7..., file 35a23d43...)` and a
-  non-zero exit. The workflow asserts both; that nothing was stopped first follows from
+  non-zero exit. The workflow asserted both. That nothing was stopped first follows from
   `restore.sh` verifying artifacts before step 1, and is not separately asserted.
 - **Idempotence.** A second `restore.sh` against the same directory converged on the same
   database: `cadre_drill after the second restore: 1:before-the-backup` (asserted from run
   36053610948 on; the first run checked only the exit status and health).
-- **No host ports.** "Build and start the stack" asserts the rendered project publishes none,
+- **No host ports.** "Build and start the stack" asserted the rendered project publishes none,
   which is what makes the drill safe on the shared fleet.
 
 Two things to know about how this drill differs from a production restore. It ran with **no
@@ -1585,13 +1585,10 @@ properties of the drill, not of `restore.sh`.
 
 ### Re-running the drill
 
-Two scripts run the shape of it on every pull request, without Docker (`pnpm test:deploy`),
-and one workflow runs the real stack weekly and on demand (`deploy-drill.yml`):
-
-```
-deploy/restore.test.sh          # restore.sh's writer shutdown, against a docker stub, ~1s
-deploy/offsite.test.sh          # backup-offsite.sh -> backup-fetch.sh over rsync, plain and encrypted
-```
+Run `pnpm test:deploy` from the repository root for the backup, restore, off-site transfer
+and TURN TLS script tests. These tests run without a Docker daemon. Run
+`bash deploy/archive-guard.test.sh` separately with the Compose CLI to check the archive
+configuration.
 
 `restore.test.sh` puts a `docker` stub on `PATH`, drives `restore.sh` through a full run, and asserts what
 the #744 defect was: that all three services meant to go down are stopped **by names taken
@@ -1599,24 +1596,11 @@ out of `deploy/docker-compose.yml`**, that the guard refuses to continue when a 
 survives `compose stop`, and that a service renamed in the compose file aborts the restore
 before anything is stopped. It cannot tell whether a restore actually restores.
 
-For that, **`deploy-drill.yml`** runs every Monday and on dispatch (`gh workflow run
-deploy-drill.yml --ref <branch>`), against a throwaway project. It is also the one CI job that
-brings the **whole** stack up (#748):
-
-1. builds the three images and starts every service - caddy, web and coturn included - and
-   fails unless each reports *healthy*, not merely up;
-2. signs up and signs in through caddy's TLS gateway, and uses the token against the relay
-   (`GET /ice-servers`, which also proves the TURN secret reached it);
-3. seeds a table, then runs **`backup-offsite.sh`** - backup.sh and an encrypted upload to a
-   drill-only S3 endpoint (`offsite-s3`, `rclone serve s3`) - and fetches the backup back with
-   **`backup-fetch.sh`**;
-4. writes a second row, and asserts after `restore.sh` of the *fetched* copy that the table is
-   back and the second row is gone - then that a corrupted dump is refused by its checksum
-   and that a second restore of the same backup converges.
-
-It runs the default stack, which has no object store (#782; Garage since #997 is opt-in), so
-archive storage is off in it. Before `up`, it also runs `archive-guard.test.sh`. By hand, on
-a machine with a Docker daemon and no other stack running:
+GitHub Actions no longer runs the full-stack drill. Use the commands below on a machine with
+a Docker daemon and no other stack running to verify Postgres backup and restore in a
+throwaway Compose project. The commands use a local backup with archive storage off. For
+an off-site round trip, follow [Scheduled off-host backups](#scheduled-off-host-backups).
+For deployment, see [Run](#run) and the [release guide for the hosted relay](../docs/releasing.md#relay-compatibility-minclientversion).
 
 In **bash** - the scripts split `CADRE_COMPOSE_FILES` on whitespace, and so does the
 `$CADRE_COMPOSE_FILES` below, which zsh (macOS's default shell) will not do unasked:
@@ -1644,24 +1628,24 @@ the dev project name would delete a developer's actual dev database.
 **How to break it on purpose, which is the criterion that matters.** Leave a writer
 *running* while `restore.sh` runs - stopping it beforehand is the correct setup, and any
 script restores then. The script stops the writers itself, so the only way to leave one up is
-to make its own `compose stop cadre-api` do nothing: the drill job puts a `docker` shim on
-`PATH` that turns exactly that call into a no-op and forwards everything else, including the
+to make its own `compose stop cadre-api` do nothing. The retired drill job put a `docker` shim on
+`PATH` that turned exactly that call into a no-op and forwarded everything else, including the
 `compose ps` the guard reads, to the real daemon. The fixed script refuses at the writer guard
-and the post-backup row is still there afterwards; the pre-#744 script restored anyway.
+and leaves the post-backup row in place. The pre-#744 script restored anyway.
 
 - [x] `deploy/restore.test.sh` passes, and fails against the pre-#744 `restore.sh` (26 of its
       33 assertions) - including a writer that survives `compose stop`, running or
       restarting.
-- [x] `deploy-drill.yml` dispatched and green: runs 36047613222 and 36053610948, 2026-09-24;
-      with the whole stack and the off-host round trip, 36057319621 and 36060213302.
+- [x] Historical `deploy-drill.yml` runs [36047613222] and [36053610948] passed on 2026-09-24.
+      Runs [36057319621] and [36060213302] verified the off-host round trip.
 - [x] A backup -> mutate -> restore drill against the Go images, on a real host, with the
       post-backup row confirmed gone. Recorded above.
 - [ ] **The object-store half of the drill, since the Go port.** No run since 2026-08-14
       included it: the pinned object-store image became unpullable (#782), so the drill ran archive storage
       off. That also means the "decrypt a transcript back out of the restored object store" leg
-      is unexercised against the Go images. **Not done.** Garage (#997) unblocks it: the image is
-      pullable, backup.sh and restore.sh handle its volumes, and turning `CADRE_S3` on in the
-      drill's env is the remaining step.
+      is unexercised against the Go images. To verify it, configure Garage in the drill
+      environment using [Archive storage](#archive-storage), then verify the volume backup
+      and restore and decrypt an archive from the restored store.
 
 ### Archive key material: what a backup of these volumes cannot give you
 
