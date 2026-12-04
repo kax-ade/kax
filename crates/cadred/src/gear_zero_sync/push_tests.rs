@@ -1114,7 +1114,12 @@ async fn successful_build_command_cannot_reuse_tracked_old_web_output() {
         .workflow(&root, &dir, &mut state, true)
         .await
         .unwrap_err();
-    assert_eq!(error.code, "PLAYABLE_MISSING");
+    assert_eq!(
+        error.code,
+        "PLAYABLE_MISSING",
+        "{error:?}\nGear Zero build log:\n{}",
+        state.log.join("\n")
+    );
     assert!(cloud.calls.lock().unwrap().is_empty());
     assert_eq!(
         std::fs::read_to_string(root.join("dist/index.html")).unwrap(),
