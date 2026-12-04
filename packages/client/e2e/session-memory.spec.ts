@@ -4,6 +4,8 @@ import { gotoScenario } from "./_ready";
 for (const replay of [true, false]) {
   test(`closing and revisiting conversations releases their payloads (replay=${replay})`, async ({ page }) => {
     await gotoScenario(page, "session-memory", { query: { memoryReplay: replay ? "on" : "off" } });
+    // CI reached the 30 s deadline during the reopen checks after completing all 12 visits.
+    test.setTimeout(60_000);
     const retained = page.getByLabel("Retained sessions");
     const cdp = await page.context().newCDPSession(page);
     const heap = async () => {
