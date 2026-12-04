@@ -742,12 +742,10 @@ mod tests {
     #[test]
     #[ignore = "run only as the fake CLI process"]
     fn sleeper() {
-        if std::env::var(SLEEPER).as_deref() == Ok("wait-for-parent") {
+        if std::env::var_os(SLEEPER).is_some() {
             std::fs::write("sleeper-ready", b"").expect("signal sleeper readiness");
             std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink())
                 .expect("wait for parent");
-        } else if std::env::var_os(SLEEPER).is_some() {
-            std::thread::sleep(Duration::from_secs(60));
         }
     }
 
@@ -846,34 +844,50 @@ mod tests {
             }
         }
 
-        /// Start one fake CLI process, wait until the OS lists it, and reap it the moment it exits
-        /// (as a real parent does) -- an unreaped child stays a zombie that `kill -0` still finds.
-        async fn spawn(&self) -> (i64, std::thread::JoinHandle<std::process::ExitStatus>) {
+        /// Keep the fake CLI alive through stdin and return the first plan that lists it.
+        async fn spawn(
+            &self,
+        ) -> (
+            i64,
+            std::process::ChildStdin,
+            std::thread::JoinHandle<std::process::ExitStatus>,
+            MachineProviderCliPlan,
+        ) {
             let mut command = cadre_process::command(&self.cli);
             command
                 .current_dir(self.dir.path())
                 .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
                 .env(SLEEPER, "1")
+                .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             let mut child = spawn_retrying_busy(&mut command).await;
             let pid = i64::from(child.id());
-            let started = std::time::Instant::now();
-            while !cadre_daemon_support::liveness::running_executables()
-                .iter()
-                .any(|(listed, _)| *listed == pid)
-            {
-                assert!(
-                    started.elapsed() < Duration::from_secs(10),
-                    "the fake CLI never started"
-                );
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
+            let stdin = child.stdin.take().expect("sleeper stdin");
+            let exited = std::thread::spawn(move || child.wait().expect("wait for sleeper"));
+            let ready = self.dir.path().join("sleeper-ready");
+            let plan = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    assert!(
+                        !exited.is_finished(),
+                        "the fake CLI exited before it was listed"
+                    );
+                    if ready.is_file() {
+                        let plan = self.confirmed();
+                        if plan.processes.iter().any(|process| process.pid == pid) {
+                            break plan;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the fake CLI never appeared in the plan");
             let mut pids =
                 std::fs::read_to_string(self.dir.path().join("pids")).unwrap_or_default();
             pids.push_str(&format!("{pid}\n"));
             std::fs::write(self.dir.path().join("pids"), pids).expect("pids");
-            (pid, std::thread::spawn(move || child.wait().expect("wait")))
+            (pid, stdin, exited, plan)
         }
 
         fn plan(&self, may_write: bool) -> DaemonEvent {
@@ -939,8 +953,7 @@ mod tests {
     async fn an_update_ends_the_confirmed_processes_and_then_runs_the_update_command() {
         let _serial = SERIAL.lock().await;
         let fixture = Fixture::new();
-        let (pid, exited) = fixture.spawn().await;
-        let plan = fixture.confirmed();
+        let (pid, _stdin, exited, plan) = fixture.spawn().await;
         assert_eq!(
             plan.command,
             vec![fixture.script.clone(), "update".to_owned()]
@@ -1022,40 +1035,7 @@ mod tests {
         let plan = fixture.confirmed();
         assert!(plan.processes.is_empty());
 
-        // The child confirms it entered the sleeper and stays alive until this test drops stdin.
-        let mut command = cadre_process::command(&fixture.cli);
-        command
-            .current_dir(fixture.dir.path())
-            .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
-            .env(SLEEPER, "wait-for-parent")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null());
-        let mut child = spawn_retrying_busy(&mut command).await;
-        let pid = i64::from(child.id());
-        // This pipe also closes during unwinding, letting the waiter reap the child on failure.
-        let stdin = child.stdin.take().expect("sleeper stdin");
-        let exited = std::thread::spawn(move || child.wait().expect("wait for sleeper"));
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                assert!(
-                    !exited.is_finished(),
-                    "the sleeper exited before it was listed"
-                );
-                if fixture.dir.path().join("sleeper-ready").is_file()
-                    && fixture
-                        .confirmed()
-                        .processes
-                        .iter()
-                        .any(|process| process.pid == pid)
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the sleeper never became ready and visible");
-        std::fs::write(fixture.dir.path().join("pids"), format!("{pid}\n")).expect("pids");
+        let (pid, stdin, exited, _) = fixture.spawn().await;
 
         let DaemonEvent::MachineProviderCliUpdated(done) = fixture.update(&plan, true).await else {
             panic!("an update");
@@ -1085,9 +1065,12 @@ mod tests {
     async fn a_confirmed_pid_with_another_start_time_is_not_signalled() {
         let _serial = SERIAL.lock().await;
         let fixture = Fixture::new();
-        let (pid, exited) = fixture.spawn().await;
-        let mut plan = fixture.confirmed();
-        plan.processes[0].start_token = Some("0.000000".to_owned());
+        let (pid, stdin, exited, mut plan) = fixture.spawn().await;
+        plan.processes
+            .iter_mut()
+            .find(|process| process.pid == pid)
+            .expect("the confirmed child")
+            .start_token = Some("0.000000".to_owned());
         let DaemonEvent::MachineProviderCliUpdated(done) = fixture.update(&plan, true).await else {
             panic!("an update");
         };
@@ -1100,7 +1083,8 @@ mod tests {
             !exited.is_finished(),
             "a mismatched start time is a different process"
         );
-        let _ = cadre_daemon_support::liveness::terminate(pid, true);
+        drop(stdin);
+        assert!(exited.join().expect("join sleeper reaper").success());
     }
 
     /// A confirmed entry without a start time cannot be verified against pid reuse, so it is not
@@ -1110,18 +1094,26 @@ mod tests {
     async fn a_confirmed_process_without_a_start_time_is_not_closed() {
         let _serial = SERIAL.lock().await;
         let fixture = Fixture::new();
-        let (pid, exited) = fixture.spawn().await;
-        let mut plan = fixture.confirmed();
-        plan.processes[0].start_token = None;
+        let (pid, stdin, exited, mut plan) = fixture.spawn().await;
+        plan.processes
+            .iter_mut()
+            .find(|process| process.pid == pid)
+            .expect("the confirmed child")
+            .start_token = None;
         let DaemonEvent::MachineProviderCliUpdated(done) = fixture.update(&plan, true).await else {
             panic!("an update");
         };
         assert_eq!(done.ended, 0);
+        assert_eq!(
+            done.unconfirmed.iter().map(|p| p.pid).collect::<Vec<_>>(),
+            vec![pid]
+        );
         assert!(
             !exited.is_finished(),
             "an unverifiable identity is never closed"
         );
-        let _ = cadre_daemon_support::liveness::terminate(pid, true);
+        drop(stdin);
+        assert!(exited.join().expect("join sleeper reaper").success());
     }
 
     /// The update the person confirmed is the one that runs: a changed command is refused, a
@@ -1132,8 +1124,7 @@ mod tests {
     async fn an_update_is_refused_before_it_closes_anything() {
         let _serial = SERIAL.lock().await;
         let fixture = Fixture::new();
-        let (pid, exited) = fixture.spawn().await;
-        let plan = fixture.confirmed();
+        let (_, stdin, exited, plan) = fixture.spawn().await;
 
         assert!(refusal_text(&fixture.plan(false)).contains("only the machine's owner"));
         assert!(
@@ -1155,7 +1146,8 @@ mod tests {
             "nothing was closed by a refused update"
         );
         assert_eq!(fixture.ran_after(), None, "and no update ran");
-        let _ = cadre_daemon_support::liveness::terminate(pid, true);
+        drop(stdin);
+        assert!(exited.join().expect("join sleeper reaper").success());
     }
 
     /// The executable the update replaces is that CLI's process whatever its file is called -- a
@@ -1165,7 +1157,7 @@ mod tests {
     async fn the_resolved_executable_counts_whatever_it_is_called() {
         // A plan is refused while another test holds the update guard, so this one waits its turn.
         let _serial = SERIAL.lock().await;
-        let fixture = Fixture::new();
+        let mut fixture = Fixture::new();
         let renamed = fixture.dir.path().join("agent-2.1");
         std::fs::rename(&fixture.cli, &renamed).expect("rename");
         std::fs::rename(&fixture.script, fixture.dir.path().join("updater-real.sh")).expect("move");
@@ -1187,45 +1179,22 @@ mod tests {
         let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
             crate::adapters::create_adapter_registry(),
         )));
-        let updater = ProviderCliUpdater::new(manager, executables, Arc::new(|| "t".to_owned()))
-            .with_processes(Arc::new(move || {
-                cadre_daemon_support::liveness::running_executables()
-                    .into_iter()
-                    .filter(|(_, path)| path.starts_with(&root))
-                    .collect()
-            }));
-        let mut command = cadre_process::command(&renamed);
-        command
-            .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
-            .env(SLEEPER, "1")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut child = spawn_retrying_busy(&mut command).await;
-        let pid = i64::from(child.id());
-        let started = std::time::Instant::now();
-        let plan = loop {
-            let DaemonEvent::MachineProviderCliPlan(plan) = updater.plan(
-                &MachineProviderCliPlanCmd {
-                    r#type: MachineProviderCliPlanCmd::TYPE.to_string(),
-                    machine_id: "m".into(),
-                    request_id: "r".into(),
-                    vendor: Vendor::Claude,
-                },
-                true,
-            ) else {
-                panic!("a plan");
-            };
-            if !plan.processes.is_empty() || started.elapsed() > Duration::from_secs(10) {
-                break plan;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        };
+        fixture.updater =
+            ProviderCliUpdater::new(manager, executables, Arc::new(|| "t".to_owned()))
+                .with_processes(Arc::new(move || {
+                    cadre_daemon_support::liveness::running_executables()
+                        .into_iter()
+                        .filter(|(_, path)| path.starts_with(&root))
+                        .collect()
+                }));
+        fixture.cli = renamed;
+        let (pid, stdin, exited, plan) = fixture.spawn().await;
         assert_eq!(
             plan.processes.iter().map(|p| p.pid).collect::<Vec<_>>(),
             vec![pid]
         );
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(stdin);
+        assert!(exited.join().expect("join sleeper reaper").success());
     }
 
     /// Before each signal the process must still be what was confirmed -- its start time *and* its
