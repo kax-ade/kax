@@ -605,22 +605,13 @@ mod tests {
         assert!(snapshot(root.path(), "assets/../assets/a.glb").is_err());
         assert!(snapshot(root.path(), "/assets/a.glb").is_err());
     }
-    fn fake(folder: &Path, program: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let path = folder.join("Blender");
-        std::fs::write(&path, format!("#!/usr/bin/python3\n{program}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-        path
-    }
     #[tokio::test]
     async fn fixed_job_uses_a_private_snapshot_and_scrubbed_environment() {
-        let root = tempfile::tempdir().unwrap();
         let scratch = tempfile::tempdir().unwrap();
-        // Apple's /usr/bin/python3 launcher adds SDK/locale variables after env_clear.
-        let engine = fake(
-            root.path(),
-            "import sys,os,json,shutil\nif '--version' in sys.argv:\n print('Blender 4.5.0');sys.exit(0)\nassert '--factory-startup' in sys.argv and '--disable-autoexec' in sys.argv\nassert os.path.realpath(os.environ.get('HOME')) == os.getcwd()\nassert set(os.environ) <= {'HOME','TMPDIR','PATH','BLENDER_USER_RESOURCES','LC_CTYPE','__CF_USER_TEXT_ENCODING','SDKROOT','CPATH','LIBRARY_PATH','MANPATH'}\nassert json.load(open('request.json')) == {'operation':'repair'}\nshutil.copyfile('input.glb','output.glb')\nopen('thumbnail.png','wb').write(__import__('base64').b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='))\njson.dump({'before':{'height':1},'after':{'height':1}},open('report.json','w'))",
-        );
+        // Executing a freshly written fixture can fail with ETXTBSY on Linux while a concurrent
+        // fork holds its writable descriptor.
+        let engine =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/blender_tools/fixtures/fixed-job.py");
         assert_eq!(
             probe(&engine, scratch.path(), &|| Ok(())).await.unwrap(),
             "Blender 4.5.0"
