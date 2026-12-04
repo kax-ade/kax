@@ -2744,7 +2744,8 @@ your AlayaLab/Clerk account. Deleting removes, on that relay:
 
 Existing plugin releases stay available under their original publisher namespace. The namespace
 stays reserved, and neither the erased account nor a trusted workflow can publish new releases
-under it.
+under it. The registry periodically removes the erased account's ID from its ownership and
+publication records. Workflow publication provenance remains available.
 
 It is refused, and nothing is deleted, if it would orphan or destroy something of other people's
 (the refusal names the workspace and why): you are the only owner of a workspace other people use,

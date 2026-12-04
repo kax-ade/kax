@@ -176,7 +176,9 @@ type TrustedIdentity struct {
 
 // Actor is what a trusted publish records as `published_by`. Never a cadre-api user id, and the
 // prefix makes that impossible to mistake for one.
-func (id TrustedIdentity) Actor() string { return "github:" + id.Repository + "@" + id.Ref }
+func (id TrustedIdentity) Actor() string { return workflowActorPrefix + id.Repository + "@" + id.Ref }
+
+const workflowActorPrefix = "github:"
 
 // TrustedPublishingConfig is what NewTrustedPublishing needs.
 type TrustedPublishingConfig struct {

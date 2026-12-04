@@ -203,6 +203,17 @@ func run(settings observe.Settings, structured *slog.Logger) error {
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()
 
+	scrubCtx, stopScrub := context.WithCancel(ctx)
+	scrubDone := make(chan struct{})
+	go func() {
+		defer close(scrubDone)
+		sweepErasedAccounts(scrubCtx, structured, store)
+	}()
+	defer func() {
+		stopScrub()
+		<-scrubDone
+	}()
+
 	select {
 	case err := <-serveErr:
 		if errors.Is(err, http.ErrServerClosed) {
@@ -223,6 +234,28 @@ func run(settings observe.Settings, structured *slog.Logger) error {
 			return err
 		}
 		return nil
+	}
+}
+
+func sweepErasedAccounts(ctx context.Context, logger *slog.Logger, store *registry.Store) {
+	const batchSize = 256
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		pass, cancel := context.WithTimeout(ctx, 15*time.Second)
+		count, err := store.ScrubErasedAccounts(pass, batchSize)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			logger.Warn("scrubbing erased registry accounts", "error", err)
+		}
+		if count > 0 {
+			logger.Info("erased registry account references scrubbed", "count", count)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 

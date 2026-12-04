@@ -110,7 +110,8 @@ func NewStore(database *db.DB) *Store {
 
 // Publisher is one claimed namespace.
 type Publisher struct {
-	Name        string
+	Name string
+	// OwnerUserID is erasedAccount for a reserved namespace whose owner was erased.
 	OwnerUserID string
 	CreatedAt   time.Time
 }
