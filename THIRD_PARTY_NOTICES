@@ -876,7 +876,7 @@ that crate's copyright notice in place of the template's.
 - **rustls-webpki 0.103.16** — `ISC`; in `cadre`; in the desktop app — Copyright 2015 Brian Smith.
 - **untrusted 0.9.0** — `ISC`; in `cadre`; in the desktop app — Copyright 2015-2016 Brian Smith.
 
-### Under MIT (726 crates)
+### Under MIT (725 crates)
 
 - **adler2 2.0.1** — `0BSD OR MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (C) Jonas Schievink <jonasschievink@gmail.com>
 - **aead 0.5.2** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2019 The RustCrypto Project Developers; Copyright (c) 2019 MobileCoin, LLC
@@ -989,7 +989,6 @@ that crate's copyright notice in place of the template's.
 - **crypto-bigint 0.7.9** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2021-2026 The RustCrypto Project Developers
 - **crypto-common 0.1.7** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2021 RustCrypto Developers
 - **crypto-common 0.2.2** — `MIT OR Apache-2.0`; in `cadre`; in the desktop app — Copyright (c) 2021-2026 RustCrypto Developers
-- **crypto_box 0.9.1** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2020-2023 The RustCrypto Project Developers
 - **crypto_secretbox 0.1.1** — `Apache-2.0 OR MIT`; in `cadre` — Copyright (c) 2019-2023 The RustCrypto Project Developers
 - **ctor 1.0.13** — `Apache-2.0 OR MIT`; in the desktop app — (no copyright line in its licence files; authors: Matt Mastracci <matthew@mastracci.com>)
 - **ctr 0.9.2** — `MIT OR Apache-2.0`; in `cadre` — Copyright (c) 2018-2022 RustCrypto Developers; Copyright (c) 2018 Artyom Pavlov

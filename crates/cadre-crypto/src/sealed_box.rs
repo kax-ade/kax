@@ -1,4 +1,4 @@
-//! `nacl.box` → the `crypto_box` crate's `SalsaBox`.
+//! NaCl box framing using Dalek key agreement and RustCrypto's XSalsa20-Poly1305.
 //!
 //! This is how a symmetric key crosses a trust boundary: an `ArchiveKeyWrap` row holds
 //! `box(sessionKey → owner UPK)` sealed by an ephemeral daemon key, and a key grant holds
@@ -15,10 +15,10 @@
 //! ```
 //!
 //! Skipping the HSalsa20 key-derivation step produces a perfectly good AEAD that decrypts
-//! nothing anyone else wrote. `crypto_box::SalsaBox` performs exactly the NaCl construction
-//! (`CryptoBox::new` derives the key with the Salsa20 `Kdf`, i.e. HSalsa20), so the derivation
-//! is delegated rather than reimplemented — but the golden `box` vector is what actually proves
-//! it, since a hand-rolled variant would look identical at this level.
+//! nothing anyone else wrote. We use the same HSalsa20 `Kdf` and XSalsa20-Poly1305
+//! implementations used by `crypto_box` 0.9, and the golden `box` vector checks interoperability.
+//! The key agreement retains that version's reduced scalar for previously sealed raw
+//! Montgomery keys.
 //!
 //! # Framing
 //!
@@ -42,10 +42,12 @@
 //! `@cadre/crypto`. `box_open` is not guarded: that is a read path, and refusing there could
 //! orphan data already sealed.
 
-use crypto_box::aead::generic_array::GenericArray;
-use crypto_box::aead::AeadInPlace as _;
-use crypto_box::{PublicKey, SalsaBox, SecretKey};
+use crypto_secretbox::aead::generic_array::GenericArray;
+use crypto_secretbox::{AeadInPlace as _, Kdf as _, KeyInit as _, XSalsa20Poly1305};
+use curve25519_dalek::montgomery::MontgomeryPoint;
+use curve25519_dalek::scalar::{clamp_integer, Scalar};
 use rand_core::{OsRng, RngCore as _};
+use salsa20::Salsa20;
 use zeroize::Zeroizing;
 
 use crate::codec::{
@@ -56,18 +58,23 @@ use crate::secretbox::{Sealed, KEY_LEN, NONCE_LEN, TAG_LEN};
 use crate::{CryptoError, Result};
 
 /// Build the NaCl box for a (recipient public, sender secret) pair.
-fn salsa_box(public_key_b64: &str, secret_key_b64: &str) -> Result<SalsaBox> {
+fn salsa_box(public_key_b64: &str, secret_key_b64: &str) -> Result<XSalsa20Poly1305> {
     let public = b64_decode_exact(public_key_b64, "curve public key", KEY_LEN)?;
     let secret = b64_decode_secret_exact(secret_key_b64, "curve secret key", KEY_LEN)?;
     let mut public_bytes = [0u8; KEY_LEN];
     public_bytes.copy_from_slice(&public);
-    // `SecretKey::from_bytes` re-clamps. Our input is already clamped by `convert_secret_key`
-    // and clamping is idempotent, so this matches tweetnacl, which also clamps inside
-    // `crypto_scalarmult`.
-    Ok(SalsaBox::new(
-        &PublicKey::from(public_bytes),
-        &SecretKey::from_slice(&secret).expect("32-byte curve secret key"),
-    ))
+    let mut secret_bytes = Zeroizing::new([0u8; KEY_LEN]);
+    secret_bytes.copy_from_slice(&secret);
+    let clamped = Zeroizing::new(clamp_integer(*secret_bytes));
+    // Reduction is part of crypto_box 0.9's behavior for raw Montgomery inputs.
+    let scalar = Zeroizing::new(Scalar::from_bytes_mod_order(*clamped));
+    let mut shared = Zeroizing::new(MontgomeryPoint(public_bytes));
+    *shared *= &*scalar;
+    let key = Zeroizing::new(Salsa20::kdf(
+        GenericArray::from_slice(shared.as_bytes()),
+        &GenericArray::default(),
+    ));
+    Ok(XSalsa20Poly1305::new(&key))
 }
 
 /// Refuse a recipient key whose order divides the cofactor.
@@ -139,7 +146,7 @@ pub fn box_seal(
 ///
 /// Opening many boxes from the same sender with [`box_open_precomputed`] reuses the shared secret
 /// instead of repeating the X25519 scalar multiplication per box.
-pub struct PrecomputedBox(SalsaBox);
+pub struct PrecomputedBox(XSalsa20Poly1305);
 
 impl std::fmt::Debug for PrecomputedBox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -284,5 +291,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(b64_decode(&sealed.ciphertext).unwrap().len(), 32 + TAG_LEN);
+    }
+
+    #[test]
+    fn raw_montgomery_key_preserves_legacy_box_bytes() {
+        let message = b64_encode(b"fixed compatibility message");
+        let public_key = b64_encode(&[0x73; KEY_LEN]);
+        let secret_key = b64_encode(&[0x31; KEY_LEN]);
+        let sealed =
+            box_seal_with_nonce(&message, &public_key, &secret_key, &[0x28; NONCE_LEN]).unwrap();
+        assert_eq!(
+            sealed.ciphertext,
+            "K3HRSr0Xgqzw51TWjlWBPTxT1uMV/rVNiMiiNrzJAyaGGfK3VMfgNa9giw==",
+        );
+        let opener = box_precompute(&public_key, &secret_key).unwrap();
+        assert_eq!(box_open_precomputed(&opener, &sealed), Some(message));
     }
 }
