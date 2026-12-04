@@ -126,13 +126,9 @@ pub struct Ack {
 
 /// The terminal `revoked` payload of §4.3.
 ///
-/// **Transcribed from `internal/relay/payloads.go`'s `RevokedEvent` and NOT verified against a
-/// running relay.** Emitting one requires the revocation watcher, which requires `cadre-api`'s
-/// Postgres schema and its lifecycle outbox; the live fence in `tests/live_relay.rs` runs the
-/// relay against a JSON authorization fixture with no epoch database, and the relay's own
-/// startup line says `floor=NONE - revocation is not enforced`. So the *shape* here is read from
-/// the Go source and the *delivery* is unproven by this crate. `client::Driver` therefore does
-/// not depend on parsing it: a `revoked` envelope is terminal whether or not its payload decodes.
+/// `TestRustClientStopsAfterLifecycleRevocation` checks this payload against the Go relay's
+/// lifecycle watcher and a disposable Postgres database.
+/// The driver treats a `revoked` envelope as terminal even when its payload cannot be decoded.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct RevokedEvent {
     /// The payload's own discriminator, `authorization.revoked` — the envelope carries the event

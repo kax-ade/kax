@@ -1,10 +1,15 @@
 package relay
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -162,6 +167,76 @@ func revokedPayload(t *testing.T, envelope Envelope) RevokedEvent {
 }
 
 // --- the headline ---------------------------------------------------------------------------
+
+// TestRustClientStopsAfterLifecycleRevocation uses the real relay handler and lifecycle watcher
+// over WebSocket and Postgres. Build its Rust client from the repository root:
+//
+//	CADRE_RUST_RELAY_TEST_BIN=$(cargo test --manifest-path crates/Cargo.toml --locked \
+//	  -p cadre-relay-client --test live_relay --no-run --message-format=json | \
+//	  jq -r 'select(.target.name == "live_relay" and .executable != null) | .executable')
+//	export CADRE_RUST_RELAY_TEST_BIN
+//	(cd services/api && go test ./internal/relay -run '^TestRustClientStopsAfterLifecycleRevocation$' -count=1 -v)
+//
+// Set DATABASE_URL for the usual disposable-database fixture.
+func TestRustClientStopsAfterLifecycleRevocation(t *testing.T) {
+	binary := os.Getenv("CADRE_RUST_RELAY_TEST_BIN")
+	if binary == "" {
+		t.Skip("set CADRE_RUST_RELAY_TEST_BIN to the compiled Rust live_relay test")
+	}
+	if strings.TrimSpace(os.Getenv(dbtest.EnvDatabaseURL)) == "" {
+		t.Fatalf("CADRE_RUST_RELAY_TEST_BIN is set and %s must point at a Postgres test instance", dbtest.EnvDatabaseURL)
+	}
+	h := newRevocationHarness(t, "relay_rust_revoked")
+	h.primeAtHead(t)
+
+	ctx, cancel := context.WithTimeout(h.ctx, 50*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "lifecycle_revocation_is_terminal", "--exact", "--ignored", "--nocapture")
+	cmd.Env = append(cmd.Environ(),
+		"CADRE_RELAY_TEST_URL="+h.url,
+		"CADRE_RELAY_TEST_TOKEN="+h.token(t, tokens.KindUser, testOwner),
+	)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("Rust test output: %v", err)
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start Rust test: %v", err)
+	}
+	defer func() {
+		if cmd.ProcessState == nil {
+			cancel()
+			_ = cmd.Wait()
+		}
+	}()
+
+	reader := bufio.NewReader(stdout)
+	var output strings.Builder
+	ready := false
+	for {
+		line, err := reader.ReadString('\n')
+		output.WriteString(line)
+		if strings.TrimRight(line, "\r\n") == "cadre revocation client ready" && !ready {
+			ready = true
+			h.bump(t, lifecycle.KindUser, testOwner, lifecycle.ReasonShareRevoked)
+			h.pollUntilDropped(t, 1)
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read Rust test output: %v\n%s", err, output.String())
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("Rust test: %v\n%s", err, output.String())
+	}
+	if !ready {
+		t.Fatalf("Rust test never joined the session\n%s", output.String())
+	}
+	t.Log(output.String())
+}
 
 // The whole of §4.3 in one case, link by link: a connection admitted at epoch N is dropped when
 // the principal reaches N+1, the token it used stops working, and a client that comes back with
