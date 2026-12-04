@@ -47,6 +47,7 @@ use serde_json::Value;
 use crate::claude_tail::normalize_claude_transcript_record;
 use crate::codex_tail::normalize::normalize_codex_rollout_record;
 use crate::mirror::transcript::TranscriptNormalizeOptions;
+use crate::timestamps::{iso_of, VendorTimestamp};
 use crate::types::NormalizedEvent;
 
 /// Mirrors `SEARCH_LIMIT_MAX` / `SEARCH_LIMIT_DEFAULT` in `packages/protocol/src/search.ts`.
@@ -509,8 +510,7 @@ impl SearchOutcome {
         let mut keyed: Vec<(i64, SessionSearchHit)> = std::mem::take(&mut self.hits)
             .into_iter()
             .map(|hit| {
-                let ms = chrono::DateTime::parse_from_rfc3339(&hit.ts)
-                    .map_or(i64::MIN, |dt| dt.timestamp_millis());
+                let ms = VendorTimestamp::parse(&hit.ts).map_or(i64::MIN, |dt| dt.epoch_millis());
                 (ms, hit)
             })
             .collect();
@@ -1305,19 +1305,11 @@ fn read_line_capped_to(
 /// through a formatter is a chance for the two to disagree about sub-second precision or offset.
 fn timestamp_of(record: &Value, fallback_ms: i64) -> (i64, Timestamp) {
     if let Some(raw) = record.get("timestamp").and_then(Value::as_str) {
-        if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
-            return (parsed.timestamp_millis(), raw.to_owned());
+        if let Some(parsed) = VendorTimestamp::parse(raw) {
+            return (parsed.epoch_millis(), raw.to_owned());
         }
     }
     (fallback_ms, iso_of(fallback_ms))
-}
-
-/// Epoch ms as RFC 3339 in UTC, for a line whose own timestamp is missing or unparseable.
-fn iso_of(ms: i64) -> Timestamp {
-    chrono::DateTime::from_timestamp_millis(ms).map_or_else(
-        || "1970-01-01T00:00:00.000Z".to_owned(),
-        |dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    )
 }
 
 /* ------------------------------------------------------------------ *
@@ -1806,6 +1798,35 @@ fn excerpt_around(
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn vendor_search_keeps_legacy_milliseconds_and_timestamp_bytes() {
+        for (raw, expected) in [
+            ("1969-12-31T23:59:59.999999999Z", -1),
+            ("1970-01-01 00:00:00.123456789123z", 123),
+            ("1970-01-01T00:00:00\u{2212}00:01", 60_000),
+            ("2016-12-31T23:59:60.987Z", 1_483_228_800_987),
+        ] {
+            assert_eq!(
+                timestamp_of(&serde_json::json!({"timestamp": raw}), 0),
+                (expected, raw.to_owned())
+            );
+        }
+        for (ms, expected) in [
+            (-1, "1969-12-31T23:59:59.999Z"),
+            (253_402_300_800_000, "+10000-01-01T00:00:00.000Z"),
+            (8_210_266_876_800_000, "1970-01-01T00:00:00.000Z"),
+            (i64::MAX, "1970-01-01T00:00:00.000Z"),
+        ] {
+            assert_eq!(
+                timestamp_of(
+                    &serde_json::json!({"timestamp": "1970-01-01x00:00:00Z"}),
+                    ms
+                ),
+                (ms, expected.to_owned())
+            );
+        }
+    }
 
     #[test]
     fn an_over_long_line_is_skipped_whole_and_charged_in_full() {

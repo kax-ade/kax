@@ -22,7 +22,7 @@
 use std::io::{BufRead as _, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 
-use cadre_protocol::generated::{SessionHistoryEvent, SessionHistoryEventEvent, Timestamp, Vendor};
+use cadre_protocol::generated::{SessionHistoryEvent, SessionHistoryEventEvent, Vendor};
 use serde_json::Value;
 
 use crate::claude_tail::{
@@ -30,6 +30,7 @@ use crate::claude_tail::{
 };
 use crate::codex_tail::{normalize_codex_rollout, normalize_codex_rollout_record};
 use crate::mirror::transcript::TranscriptNormalizeOptions;
+use crate::timestamps::iso_of;
 use crate::types::NormalizedEvent;
 
 /// Mirrors `HISTORY_MAX_BYTES_*` / `HISTORY_MAX_LINES_*` in `packages/protocol/src/history.ts`.
@@ -1025,14 +1026,6 @@ fn wire_event(seq: i64, event: &NormalizedEvent, modified_ms: i64) -> SessionHis
             .clone()
             .unwrap_or_else(|| iso_of(modified_ms)),
     }
-}
-
-/// Epoch ms as RFC 3339 in UTC. The twin of `crate::search`'s `iso_of`.
-fn iso_of(ms: i64) -> Timestamp {
-    chrono::DateTime::from_timestamp_millis(ms).map_or_else(
-        || "1970-01-01T00:00:00.000Z".to_owned(),
-        |dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    )
 }
 
 /// The file's first line and the offset just past its newline.

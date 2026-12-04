@@ -185,26 +185,12 @@ pub fn human_turn_with_attachments(
 /// form (`+08:00`) names a real instant and is kept as that instant; the reader's own zone is
 /// applied in the UI, by the UI (#447).
 ///
-/// **The leap-second guard is not defensive tidiness; it is the one input that would break the
-/// rule above.** `chrono` accepts `23:59:60` and writes the `60` straight back out, and the wire
-/// does not: `SessionEvent`'s Zod `Timestamp` refuses it (measured), and the browser twin
-/// `vendorTimestamp` refuses it too because `new Date` yields `Invalid Date`. Left in, it would be
-/// the only path in this function that emits a schema-invalid `ts`, *and* the only input on which
-/// the two halves of the mirror disagree — the same archive reading differently in the live tail
-/// and in the page. `subsec_nanos >= 1_000_000_000` is how chrono represents one (measured:
-/// exactly `1_000_000_000` for `…23:59:60.000Z`, against `0` for the second before it).
+/// `SessionEvent`'s Zod `Timestamp` and the browser's `vendorTimestamp` both refuse leap seconds.
+/// The live tail falls back to its clock for those records.
 #[must_use]
 pub fn vendor_timestamp(rec: &Value) -> Option<String> {
     let raw = rec.get("timestamp").and_then(Value::as_str)?;
-    let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
-    if parsed.timestamp_subsec_nanos() >= 1_000_000_000 {
-        return None;
-    }
-    Some(
-        parsed
-            .to_utc()
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-    )
+    crate::timestamps::VendorTimestamp::parse(raw)?.mirror_timestamp()
 }
 
 /// Say that every event a record produced happened at that record's instant.
@@ -274,6 +260,26 @@ pub fn unclassified_record(
 mod tests {
     use super::*;
     use crate::mirror::human_input::extract_claude_human_input;
+
+    #[test]
+    fn vendor_timestamp_keeps_utc_rollover_and_legacy_offset_spellings() {
+        for (raw, expected) in [
+            (
+                "0000-01-01T00:00:00+00:01",
+                Some("-0001-12-31T23:59:00.000Z"),
+            ),
+            (
+                "9999-12-31 23:59:59.999999999999−00:01",
+                Some("+10000-01-01T00:00:59.999Z"),
+            ),
+            ("1970-01-01x00:00:00Z", None),
+        ] {
+            assert_eq!(
+                vendor_timestamp(&json!({"timestamp": raw})).as_deref(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn a_blank_payload_produces_nothing_at_all() {

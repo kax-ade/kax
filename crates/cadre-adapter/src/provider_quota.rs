@@ -1,7 +1,8 @@
 //! Normalize only provider-reported plan limits. No token-cost estimates or credential reads.
 use cadre_protocol::generated::{ProviderQuota, ProviderQuotaWindow};
-use chrono::{DateTime, Utc};
 use serde_json::Value;
+
+use crate::timestamps::VendorTimestamp;
 
 fn percent(value: &Value) -> Option<f64> {
     value
@@ -12,20 +13,15 @@ fn percent(value: &Value) -> Option<f64> {
 fn reset(value: &Value) -> Option<String> {
     value
         .as_str()
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|date| date.to_rfc3339())
-        .or_else(|| {
-            value
-                .as_i64()
-                .and_then(|s| DateTime::from_timestamp(s, 0))
-                .map(|date| date.to_rfc3339())
-        })
+        .and_then(VendorTimestamp::parse)
+        .or_else(|| value.as_i64().and_then(VendorTimestamp::unix_seconds))
+        .map(|date| date.quota_timestamp())
 }
 
 fn snapshot(available: bool, windows: Vec<ProviderQuotaWindow>) -> ProviderQuota {
     ProviderQuota {
         available,
-        measured_at: Utc::now().to_rfc3339(),
+        measured_at: VendorTimestamp::from(time::OffsetDateTime::now_utc()).quota_timestamp(),
         windows,
     }
 }
@@ -129,6 +125,33 @@ pub(crate) fn codex(value: &Value) -> Result<ProviderQuota, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn quota_reset_preserves_offsets_precision_and_epoch_bounds() {
+        for (value, expected) in [
+            (json!(0), Some("1970-01-01T00:00:00+00:00")),
+            (
+                json!("1970-01-01t00:00:00.1z"),
+                Some("1970-01-01T00:00:00.100+00:00"),
+            ),
+            (
+                json!("1970-01-01 00:00:00.000001−00:01"),
+                Some("1970-01-01T00:00:00.000001-00:01"),
+            ),
+            (
+                json!("2017-01-01T00:59:60.987654321987+01:00"),
+                Some("2017-01-01T00:59:60.987654321+01:00"),
+            ),
+            (
+                json!(253_402_300_800_i64),
+                Some("+10000-01-01T00:00:00+00:00"),
+            ),
+            (json!(i64::MAX), None),
+            (json!("1970-01-01x00:00:00Z"), None),
+        ] {
+            assert_eq!(reset(&value).as_deref(), expected, "{value}");
+        }
+    }
     #[test]
     fn quota_preserves_actual_windows_and_never_infers_zero() {
         let quota = codex(&json!({"rateLimits":{"primary":{"usedPercent":35,"windowDurationMins":300,"resetsAt":1800000000},"secondary":{"usedPercent":120,"windowDurationMins":10080}}})).unwrap();
