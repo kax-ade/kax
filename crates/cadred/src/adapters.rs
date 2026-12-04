@@ -1593,6 +1593,7 @@ fn compiled_mirror(driver_id: &str) -> Option<Arc<dyn ad::AgentAdapter>> {
     match driver_id {
         "claude-tail" => Some(Arc::new(ad::claude_tail::ClaudeTailAdapter)),
         "codex-tail" => Some(Arc::new(ad::codex_tail::CodexTailAdapter)),
+        "gemini-tail" => Some(Arc::new(ad::gemini_tail::GeminiTailAdapter)),
         _ => None,
     }
 }

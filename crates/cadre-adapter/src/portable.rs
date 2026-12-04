@@ -1909,15 +1909,35 @@ mod tests {
         }
     }
 
-    /// Gemini has no transcript reader in this crate, so it gets no projection rather than one
-    /// guessed through another vendor's parser.
+    /// Antigravity (`Vendor::Gemini`) transcripts project cleanly through the Gemini normalizer.
     #[test]
-    fn a_vendor_without_a_reader_gets_no_projection() {
+    fn an_antigravity_transcript_projects_to_portable_atif() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = write(dir.path(), "g.jsonl", &[json!({ "anything": true })]);
-        assert_eq!(
-            build_portable_transcript(&path, Vendor::Gemini, &req(1)).err(),
-            Some(HistoryError::UnsupportedVendor(Vendor::Gemini))
+        let path = write(
+            dir.path(),
+            "transcript.jsonl",
+            &[
+                json!({
+                    "step_index": 0,
+                    "source": "USER_EXPLICIT",
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "created_at": "2026-12-04T17:29:46Z",
+                    "content": "<USER_REQUEST>\nhello antigravity\n</USER_REQUEST>"
+                }),
+                json!({
+                    "step_index": 1,
+                    "source": "MODEL",
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": "2026-12-04T17:29:47Z",
+                    "content": "hi from antigravity"
+                }),
+            ],
         );
+        let built = build_portable_transcript(&path, Vendor::Gemini, &req(1))
+            .expect("antigravity projection");
+        assert_eq!(built.schema_version, "ATIF-v1.7");
+        assert_eq!(built.steps.len(), 2);
     }
 }

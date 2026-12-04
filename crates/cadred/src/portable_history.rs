@@ -130,14 +130,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_vendor_without_a_reader_seals_no_projection() {
+    async fn an_antigravity_transcript_seals_a_gemini_projection() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("g.jsonl");
-        std::fs::write(&path, b"{}\n").expect("fixture");
+        let path = dir.path().join("transcript.jsonl");
+        std::fs::write(
+            &path,
+            concat!(
+                r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-04T17:29:46Z","content":"<USER_REQUEST>\nhello\n</USER_REQUEST>"}"#,
+                "\n",
+            ),
+        )
+        .expect("fixture");
         let built = PortableHistory
             .build(&path, ArchiveVendorSchema::Gemini, "s-1", 1)
             .await
-            .expect("not an error");
-        assert!(built.is_none());
+            .expect("not an error")
+            .expect("gemini projection");
+        let document: AtifTrajectory = serde_json::from_slice(&built.document).expect("schema");
+        let root = &document.extra.cadre;
+        assert_eq!(root.provider, "gemini");
+        assert_eq!(document.schema_version, "ATIF-v1.7");
+        assert_eq!(document.steps.len(), 1);
+        assert_eq!(document.steps[0].source, AtifStepSource::User);
+        assert_eq!(document.steps[0].message, Some(serde_json::json!("hello")));
     }
 }

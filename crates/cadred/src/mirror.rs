@@ -107,6 +107,32 @@ pub fn codex_sessions_root() -> std::path::PathBuf {
         .join("sessions")
 }
 
+/// `~/.gemini/antigravity-cli/brain` and `~/.gemini/antigravity/brain`.
+///
+/// Antigravity CLI and Antigravity IDE write compact append-only transcripts to
+/// `<data_dir>/brain/<conversation-uuid>/.system_generated/logs/transcript.jsonl`. Both roots are
+/// disjoint siblings under `~/.gemini/` (and disjoint from Claude and Codex roots).
+#[must_use]
+pub fn antigravity_brain_roots() -> Vec<std::path::PathBuf> {
+    let gemini_home = cadre_daemon_support::home::home_dir().join(".gemini");
+    let cli = std::env::var_os("ANTIGRAVITY_CLI_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .map_or_else(
+            || gemini_home.join("antigravity-cli"),
+            std::path::PathBuf::from,
+        )
+        .join("brain");
+    let ide = std::env::var_os("ANTIGRAVITY_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| gemini_home.join("antigravity"), std::path::PathBuf::from)
+        .join("brain");
+    let mut roots = vec![cli];
+    if !roots.contains(&ide) {
+        roots.push(ide);
+    }
+    roots
+}
+
 /// [`MirrorManager`] over the real session manager.
 ///
 /// Five of the six methods are a rename away from the manager's own; the sixth
@@ -316,13 +342,59 @@ struct VendorLocator {
     vendor: Vendor,
     title_index: Option<std::path::PathBuf>,
     indexed: tokio::sync::Mutex<Option<CachedTitleIndex>>,
+    antigravity_data_dirs: Vec<std::path::PathBuf>,
+    antigravity_dbs:
+        tokio::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedAntigravityDb>>,
 }
 
 type TitleIndex = Arc<std::collections::HashMap<String, String>>;
+type AntigravitySummaryMap =
+    Arc<std::collections::HashMap<String, cadre_daemon_support::antigravity::AntigravitySummary>>;
 
 struct CachedTitleIndex {
     stamp: (std::time::SystemTime, u64),
     titles: TitleIndex,
+}
+
+struct CachedAntigravityDb {
+    stamp: cadre_daemon_support::antigravity::AntigravityDbStamp,
+    summaries: AntigravitySummaryMap,
+}
+
+impl VendorLocator {
+    async fn antigravity_summaries_for(&self, data_dir: &Path) -> Option<AntigravitySummaryMap> {
+        let db_path = data_dir.join("conversation_summaries.db");
+        let stamp = cadre_daemon_support::antigravity::db_stamp(&db_path)?;
+        {
+            let guard = self.antigravity_dbs.lock().await;
+            if let Some(hit) = guard.get(&db_path).filter(|entry| entry.stamp == stamp) {
+                return Some(Arc::clone(&hit.summaries));
+            }
+        }
+        let read_path = db_path.clone();
+        let loaded = tokio::task::spawn_blocking(move || {
+            cadre_daemon_support::antigravity::read_conversation_summaries(&read_path)
+        })
+        .await
+        .ok()
+        .flatten();
+        let mut guard = self.antigravity_dbs.lock().await;
+        if let Some(map) = loaded {
+            let summaries = Arc::new(map);
+            guard.insert(
+                db_path,
+                CachedAntigravityDb {
+                    stamp,
+                    summaries: Arc::clone(&summaries),
+                },
+            );
+            Some(summaries)
+        } else {
+            guard
+                .get(&db_path)
+                .map(|entry| Arc::clone(&entry.summaries))
+        }
+    }
 }
 
 fn parse_codex_title_index(text: &str) -> TitleIndex {
@@ -365,11 +437,25 @@ impl MirrorLocator for VendorLocator {
         let found = match self.vendor {
             Vendor::Claude => cadre_adapter::claude_tail::locate_claude(path).await,
             Vendor::Codex => cadre_adapter::codex_tail::locate_codex(path).await,
-            // Unreachable in practice — discovery only ever constructs a locator for a vendor
-            // that has a transcript root — and answered here rather than asserted, because a
-            // locator's whole contract is "this file is not one of mine" and that is the true
-            // answer for every file when the vendor writes none. See D12.
-            Vendor::Gemini => None,
+            Vendor::Gemini => {
+                let parsed = cadre_adapter::gemini_tail::parse_antigravity_transcript_path(path)?;
+                let meta = self
+                    .antigravity_summaries_for(&parsed.data_dir)
+                    .await
+                    .and_then(|map| map.get(&parsed.conversation_id).cloned())
+                    .map(|row| {
+                        let has_parent = !row.parent_conversation_id.is_empty();
+                        cadre_adapter::gemini_tail::AntigravityConversationMeta {
+                            cwd: cadre_adapter::gemini_tail::first_workspace_cwd(
+                                &row.workspace_uris,
+                            ),
+                            parent_session_id: has_parent.then_some(row.parent_conversation_id),
+                            subagent_path: (has_parent && !row.agent_name.is_empty())
+                                .then_some(row.agent_name),
+                        }
+                    });
+                cadre_adapter::gemini_tail::locate_antigravity_with_meta(path, meta).await
+            }
         }?;
         Some(MirrorLocation {
             vendor: found.vendor,
@@ -391,12 +477,26 @@ impl MirrorLocator for VendorLocator {
         match self.vendor {
             Vendor::Claude => cadre_adapter::claude_tail::claude_title(path).await,
             Vendor::Codex => cadre_adapter::codex_tail::codex_title(path).await,
-            // As above: a vendor that writes no transcript has nothing to derive a title from.
-            Vendor::Gemini => None,
+            Vendor::Gemini => cadre_adapter::gemini_tail::antigravity_title(path).await,
         }
     }
 
     async fn indexed_titles(&self) -> Option<TitleIndex> {
+        if self.vendor == Vendor::Gemini {
+            let mut titles = std::collections::HashMap::new();
+            for data_dir in &self.antigravity_data_dirs {
+                if let Some(summaries) = self.antigravity_summaries_for(data_dir).await {
+                    for (id, row) in summaries.iter() {
+                        let title = row.title.trim();
+                        if !title.is_empty() {
+                            titles.entry(id.clone()).or_insert_with(|| title.to_owned());
+                        }
+                    }
+                }
+            }
+            return (!titles.is_empty()).then(|| Arc::new(titles));
+        }
+
         use tokio::io::AsyncReadExt as _;
 
         const BUDGET: u64 = 16 * 1024 * 1024;
@@ -468,25 +568,39 @@ impl MirrorAdapter<Tail> for TailStarter {
 }
 
 fn source(vendor: Vendor, root: std::path::PathBuf) -> MirrorSource<Tail> {
+    source_with_roots(vendor, vec![root])
+}
+
+fn source_with_roots(vendor: Vendor, roots: Vec<std::path::PathBuf>) -> MirrorSource<Tail> {
     let title_index = if vendor == Vendor::Codex {
-        root.parent().map(|home| home.join("session_index.jsonl"))
+        roots
+            .first()
+            .and_then(|root| root.parent())
+            .map(|home| home.join("session_index.jsonl"))
     } else {
         None
     };
+    let antigravity_data_dirs = if vendor == Vendor::Gemini {
+        roots
+            .iter()
+            .filter_map(|root| root.parent().map(Path::to_path_buf))
+            .collect()
+    } else {
+        Vec::new()
+    };
     MirrorSource {
         vendor,
-        roots: vec![root],
+        roots,
         locate: Arc::new(VendorLocator {
             vendor,
             title_index,
             indexed: tokio::sync::Mutex::new(None),
+            antigravity_data_dirs,
+            antigravity_dbs: tokio::sync::Mutex::new(std::collections::HashMap::new()),
         }),
         adapter: Arc::new(TailStarter {
             // `can_set_model: false` — a transcript mirror is read-only; it cannot even `send`.
             adapter: Arc::new(crate::adapters::BridgedAdapter::new(
-                // The two callers below name Claude and Codex literally, and both have a tail
-                // adapter; a vendor that has none (an ACP one) has no root to give this function
-                // either, so it cannot be reached from `create_discovery`.
                 crate::adapters::tail_adapter(vendor)
                     .expect("discovery is only built over vendors that write a transcript"),
                 false,
@@ -495,12 +609,11 @@ fn source(vendor: Vendor, root: std::path::PathBuf) -> MirrorSource<Tail> {
     }
 }
 
-/// Build discovery over this machine's two vendor roots.
+/// Build discovery over this machine's vendor transcript roots.
 ///
-/// **Roots must be disjoint** ([`MirrorSource`] says so, and enforces nothing): `~/.claude/projects`
-/// and `~/.codex/sessions` are siblings under different dot-directories, so the requirement holds
-/// by construction here. A future third source under one of these would break the tracked-path
-/// keying silently.
+/// **Roots must be disjoint** ([`MirrorSource`] says so, and enforces nothing): `~/.claude/projects`,
+/// `~/.codex/sessions`, `~/.gemini/antigravity-cli/brain`, and `~/.gemini/antigravity/brain` sit
+/// under disjoint directories, so the requirement holds by construction here.
 #[must_use]
 pub fn create_discovery(
     manager: &SessionManager,
@@ -516,6 +629,7 @@ pub fn create_discovery(
         sources: vec![
             source(Vendor::Claude, claude_projects_root()),
             source(Vendor::Codex, codex_sessions_root()),
+            source_with_roots(Vendor::Gemini, antigravity_brain_roots()),
         ],
         machine_id,
         binding_id,
@@ -1651,6 +1765,8 @@ mod tests {
 
 #[cfg(test)]
 mod scope_tests {
+    use std::sync::Arc;
+
     use super::within;
 
     /// The whole point: a registered folder claims itself and its subtree, and nothing else.
@@ -1691,5 +1807,62 @@ mod scope_tests {
         // and must claim nothing for the same reason.
         assert!(!within("/", "C:/work/cadre"));
         assert!(!within(r"\", "C:/work/cadre"));
+    }
+
+    #[tokio::test]
+    async fn discovers_antigravity_compact_transcript_ignoring_transcript_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("antigravity-cli");
+        let id = "221a859c-be91-49b6-9d8a-099405791e24";
+        let logs = data_dir
+            .join("brain")
+            .join(id)
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let line = serde_json::json!({
+            "step_index": 0,
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "created_at": "2026-12-04T17:29:46Z",
+            "content": "<USER_REQUEST>\nMirror this Antigravity session\n</USER_REQUEST>"
+        });
+        std::fs::write(logs.join("transcript.jsonl"), format!("{line}\n")).unwrap();
+        std::fs::write(logs.join("transcript_full.jsonl"), format!("{line}\n")).unwrap();
+        std::fs::write(
+            data_dir.join("history.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::json!({ "conversationId": id, "workspace": "D:\\cadre" })
+            ),
+        )
+        .unwrap();
+
+        let deps = cadre_daemon::Deps::new(Arc::new(crate::adapters::create_adapter_registry()));
+        let manager = super::SessionManager::new(deps);
+        let discovery = super::MirrorDiscovery::new(super::MirrorDiscoveryOptions {
+            manager: Arc::new(super::ManagerMirrors(manager.clone())),
+            sources: vec![super::source_with_roots(
+                super::Vendor::Gemini,
+                vec![data_dir.join("brain")],
+            )],
+            machine_id: "local".into(),
+            binding_id: None,
+            publish_scope: None,
+            route: None,
+            tuning: cadre_daemon_support::mirror::MirrorTuning::default(),
+            now_ms: None,
+        });
+
+        discovery.scan_once().await;
+        discovery.derive_titles().await;
+
+        let list = manager.list_session_summaries();
+        assert_eq!(list.len(), 1, "only transcript.jsonl should be adopted");
+        assert_eq!(list[0].session_id, id);
+        assert_eq!(list[0].vendor, super::Vendor::Gemini);
+        assert_eq!(list[0].cwd, "D:\\cadre");
+        assert_eq!(list[0].name, "Mirror this Antigravity session");
     }
 }
