@@ -758,6 +758,25 @@ mod tests {
         updater: ProviderCliUpdater,
     }
 
+    /// Retry `ExecutableFileBusy` briefly when spawning a freshly copied test executable:
+    /// on Linux, a sibling test thread's concurrent `fork` can inherit the copy's write descriptor
+    /// until `exec` closes it.
+    #[cfg(unix)]
+    async fn spawn_retrying_busy(command: &mut std::process::Command) -> std::process::Child {
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            match command.spawn() {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && std::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                result => break result.expect("spawn"),
+            }
+        }
+    }
+
     #[cfg(unix)]
     impl Fixture {
         /// The fake CLI is **this test binary**, copied under the CLI's name and run as `sleeper`.
@@ -833,19 +852,7 @@ mod tests {
                 .env(SLEEPER, "1")
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            // A sibling fork can briefly inherit the copied executable's write descriptor.
-            let deadline = std::time::Instant::now() + Duration::from_secs(1);
-            let mut child = loop {
-                match command.spawn() {
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::ExecutableFileBusy
-                            && std::time::Instant::now() < deadline =>
-                    {
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                    }
-                    result => break result.expect("spawn"),
-                }
-            };
+            let mut child = spawn_retrying_busy(&mut command).await;
             let pid = i64::from(child.id());
             let started = std::time::Instant::now();
             while !cadre_daemon_support::liveness::running_executables()
@@ -1139,13 +1146,13 @@ mod tests {
                     .filter(|(_, path)| path.starts_with(&root))
                     .collect()
             }));
-        let mut child = cadre_process::command(&renamed)
+        let mut command = cadre_process::command(&renamed);
+        command
             .args(["--exact", "provider_cli::tests::sleeper", "--ignored"])
             .env(SLEEPER, "1")
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn");
+            .stderr(Stdio::null());
+        let mut child = spawn_retrying_busy(&mut command).await;
         let pid = i64::from(child.id());
         let started = std::time::Instant::now();
         let plan = loop {
