@@ -70,7 +70,22 @@ test("a background pane settles when it becomes displayed", async ({ page }) => 
 });
 
 test("a cold open never flashes replay contents while indexed history is pending", async ({ page }) => {
-  await gotoScenario(page, "session-cache-handoff", { query: { coldOpen: "true" } });
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  // pauseAt must target a future time. Pause the blank page before navigation.
+  await page.clock.pauseAt(now + 60_000);
+  await page.goto("/scenarios.html?scenario=session-cache-handoff&coldOpen=true");
+  // Readiness polls animation frames. Advance at most one frame per wall-clock poll
+  // so the spinner can appear without reaching the 1,500 ms replay fallback.
+  await expect.poll(async () => {
+    await page.clock.runFor(16);
+    return page.evaluate(() => {
+      const { scenarioReady, scenarioError } = document.documentElement.dataset;
+      if (scenarioReady === "failed") throw new Error(scenarioError ?? "The scenario did not become ready");
+      return scenarioReady;
+    });
+  }, { intervals: [250], timeout: 15_000 }).toBe("true");
+  await page.clock.runFor(250);
   await expect(page.locator('[data-transcript-first-paint="loading"]')).toBeVisible();
   const answer = page.getByText("Paragraph 14: the cached answer and the indexed answer have the same content.", { exact: true });
   await expect(answer).toHaveCount(0);
@@ -79,6 +94,7 @@ test("a cold open never flashes replay contents while indexed history is pending
   await composer.fill("a draft while history settles");
   await expect(composer).toBeFocused();
   await page.evaluate(() => window.__cadreLoadRoundIndex!());
+  await page.clock.resume();
   await expect(answer).toBeVisible();
   await expect(page.locator('[data-round="indexed-round"]')).toBeVisible();
   await expect(page.locator("[data-log-label]")).toHaveCount(0);
