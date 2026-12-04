@@ -42,6 +42,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -57,7 +58,11 @@ let cleanup = async () => {};
 
 async function fail(message) {
   console.error(`smoke-packaged: ${message}`);
-  await cleanup();
+  try {
+    await cleanup();
+  } catch (error) {
+    console.error("smoke-packaged: cleanup failed", error);
+  }
   process.exit(1);
 }
 
@@ -181,9 +186,15 @@ cleanup = async () => {
     signalApp("SIGTERM");
     const until = Date.now() + SHUTDOWN_GRACE_MS;
     while (exited === null && Date.now() < until) await sleep(100);
-    if (exited === null) signalApp("SIGKILL");
+    if (exited === null) {
+      signalApp("SIGKILL");
+      const killDeadline = Date.now() + SHUTDOWN_GRACE_MS;
+      while (exited === null && Date.now() < killDeadline) await sleep(100);
+      if (exited === null) throw new Error("the packaged app did not exit after being killed");
+    }
   }
-  rmSync(configDir, { recursive: true, force: true });
+  // Windows can briefly keep the scratch directory busy after the app exits.
+  await rm(configDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 };
 
 /**
