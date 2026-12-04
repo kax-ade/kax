@@ -84,7 +84,7 @@ pub fn parse_antigravity_transcript_path(path: &Path) -> Option<AntigravityTrans
 
 /// Convert a `file://` workspace URI from `conversation_summaries.db` into an OS path.
 ///
-/// Handles POSIX URIs (`file:///Users/alice/my%20repo` -> `/Users/alice/my repo`),
+/// Handles POSIX URIs (`file:///Users/you/my%20repo` -> `/Users/you/my repo`),
 /// Windows drive-letter URIs (`file:///D:/cadre` or `file:///c%3A/repo` -> `D:\cadre`),
 /// and UNC share URIs (`file://server/share/repo` -> `\\server\share\repo`).
 #[must_use]
@@ -410,12 +410,12 @@ mod tests {
             Some("c:\\Users\\ADMIN\\my repo")
         );
         assert_eq!(
-            workspace_uri_to_path("file:///Users/alice/my%20project").as_deref(),
-            Some("/Users/alice/my project")
+            workspace_uri_to_path("file:///Users/you/my%20project").as_deref(),
+            Some("/Users/you/my project")
         );
         assert_eq!(
-            workspace_uri_to_path("file://localhost/Users/alice/%E4%B8%AD%E6%96%87").as_deref(),
-            Some("/Users/alice/中文")
+            workspace_uri_to_path("file://localhost/Users/you/%E4%B8%AD%E6%96%87").as_deref(),
+            Some("/Users/you/中文")
         );
         assert_eq!(
             workspace_uri_to_path("File:///D:/cadre").as_deref(),
