@@ -147,9 +147,7 @@ func (m *machineRegistry) sharedState() map[string]func() map[string]string {
 	state := make(map[string]func() map[string]string, len(m.uplinks))
 	for machineID := range m.uplinks {
 		state[machineKey(machineID)] = func() map[string]string {
-			if !m.mu.TryLock() {
-				return nil
-			}
+			m.mu.Lock()
 			defer m.mu.Unlock()
 			if m.uplinks[machineID] == 0 {
 				return nil

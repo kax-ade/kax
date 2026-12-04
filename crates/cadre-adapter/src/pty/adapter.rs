@@ -1831,7 +1831,10 @@ mod tests {
                 "cmd.exe".to_string(),
                 vec!["/c".to_string(), "exit".to_string()],
             ),
-            (false, true) => ("/bin/sh".to_string(), vec!["-i".to_string()]),
+            (false, true) => (
+                "/bin/sh".to_string(),
+                vec!["-c".to_string(), "exec sleep 60".to_string()],
+            ),
             (false, false) => (
                 "/bin/sh".to_string(),
                 vec!["-c".to_string(), "exit 0".to_string()],
